@@ -250,7 +250,12 @@ extension CollectionsController {
     }
 
     func navigate(_ direction: Direction, extending: Bool) {
-        if viewMode == .proof { return stepProofSpread(by: direction == .left || direction == .up ? -1 : 1) }
+        if viewMode == .proof {
+            if proof.layout == .single {
+                return stepProofSpread(by: direction == .left || direction == .up ? -1 : 1)
+            }
+            return stepProofPicture(direction)
+        }
         let ids = activePlacements.map(\.id)
         guard !ids.isEmpty else { return }
         let cols = max(1, gridColumns)
@@ -439,7 +444,8 @@ extension CollectionsController {
             collectionLook: original.collectionLook,
             isPinned: false,
             rating: original.rating,
-            note: original.note
+            note: original.note,
+            focalPoint: original.focalPoint
         )
         let addition = CollectionAddition(source: source, placement: copy)
         do {
@@ -696,6 +702,74 @@ extension CollectionsController {
 
     func setProofPortrait(_ isPortrait: Bool) {
         updatePageStyle(label: "Change Page Orientation", live: false) { $0.isPortrait = isPortrait }
+    }
+
+    func setProofLayout(_ kind: CollectionPageLayout.Kind) {
+        if case .contactSheet(let existing) = activePageStyle.layout {
+            lastContactSheetColumns = existing
+        }
+        let target: CollectionPageLayout = switch kind {
+        case .single: .single
+        case .pair: .pair
+        case .contactSheet: .contactSheet(columns: lastContactSheetColumns)
+        }
+        updatePageStyle(label: "Change Page Layout", live: false) { $0.layout = target }
+    }
+
+    func setProofContactSheetColumns(_ columns: Int, live: Bool) {
+        let clamped = min(
+            CollectionPageLayout.contactSheetColumns.upperBound,
+            max(CollectionPageLayout.contactSheetColumns.lowerBound, columns)
+        )
+        lastContactSheetColumns = clamped
+        updatePageStyle(label: "Change Contact Sheet Columns", live: live) {
+            $0.layout = .contactSheet(columns: clamped)
+        }
+    }
+
+    func setProofFills(_ fills: Bool) {
+        updatePageStyle(label: fills ? "Fill Page Space" : "Fit Whole Picture", live: false) {
+            $0.fills = fills
+        }
+    }
+
+    func setFocalPoint(_ point: CollectionFocalPoint?, for placementID: UUID, live: Bool) {
+        let normalized = point?.normalized
+        let label = (!live && normalized == nil) ? "Centre Focal Point" : "Move Focal Point"
+        beginLiveEdit(label)
+        guard var working = activeCollection else { return }
+        guard working.placements.contains(where: { $0.id == placementID && $0.focalPoint != normalized }) else {
+            if !live { commitPendingGesture() }
+            return
+        }
+        do {
+            try working.update([placementID]) { $0.focalPoint = normalized }
+        } catch {
+            workspace?.reportWorkflowStatus(FailureText.plainReason(for: error))
+            return
+        }
+        liveCollection = working
+        liveEditLabel = label
+        if !live { commitPendingGesture() }
+        if viewMode == .proof { refreshProofPreview() }
+    }
+
+    func resetFocalPoint(for placementID: UUID) {
+        guard let placement = activePlacements.first(where: { $0.id == placementID }),
+              placement.focalPoint != nil else { return }
+        setFocalPoint(nil, for: placementID, live: false)
+        luttyAnnounce("Centred focal point", group: "collections.focalPoint")
+    }
+
+    func nudgeFocalPoint(for placementID: UUID, dx: Double, dy: Double) {
+        guard let placement = activePlacements.first(where: { $0.id == placementID }) else { return }
+        let current = placement.focalPoint ?? .centre
+        let next = CollectionFocalPoint(x: current.x + dx, y: current.y + dy)
+        setFocalPoint(next, for: placementID, live: false)
+        luttyAnnounce(
+            "Focal point \(Int((next.x * 100).rounded()))% horizontal, \(Int((next.y * 100).rounded()))% vertical",
+            group: "collections.focalPoint"
+        )
     }
 
     func setProofMargin(_ margin: Double, live: Bool) {

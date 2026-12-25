@@ -66,9 +66,29 @@ def collections(cli, root):
     proof = root / "proof.pdf"
     pages = call("proof", "Autumn", proof, "--page", "a5", "--captions")
     assert pages["count"] == 4 and pages["lowResolution"] == [1, 2, 3, 4], pages
+    assert pages["layout"] == "single" and pages["fit"] == "whole", pages
+    assert all(len(p["pictures"]) == 1 for p in pages["pages"]), pages
     data = proof.read_bytes()
     assert data.startswith(b"%PDF") and data.count(b"/Type /Page ") == 4 and b"DCTDecode" in data
     call("proof", "Autumn", proof, expected=("E_COLLECTION", 1))
+
+    # Pair and contact sheet layouts, focal point on a placement, and Fill mode.
+    pair_proof = root / "proof-pair.pdf"
+    pair = call("proof", "Autumn", pair_proof, "--page", "a5", "--layout", "pair", "--captions")
+    assert pair["count"] == 2 and pair["layout"] == "pair", pair
+    assert [len(p["pictures"]) for p in pair["pages"]] == [2, 2], pair
+    assert pair["lowResolution"] == [1, 2] and len(pair["lowResolutionPictures"]) == 4, pair
+    assert pair_proof.read_bytes().count(b"/Type /Page ") == 2
+
+    focused = call("set", "Autumn", 1, "--focus", "0.2,0.8")
+    assert abs(focused["pictures"][0]["focus"]["x"] - 0.2) < 1e-6 and abs(focused["pictures"][0]["focus"]["y"] - 0.8) < 1e-6, focused
+    sheet_proof = root / "proof-sheet.pdf"
+    sheet = call("proof", "Autumn", sheet_proof, "--page", "a5", "--layout", "contact-sheet", "--columns", "2", "--fit", "fill")
+    assert sheet["count"] == 1 and sheet["layout"] == "contact-sheet" and sheet["columns"] == 2 and sheet["fit"] == "fill", sheet
+    assert len(sheet["pages"][0]["pictures"]) == 4 and sheet_proof.read_bytes().count(b"/Type /Page ") == 1
+    centred = call("set", "Autumn", 1, "--focus", "centre")
+    assert "focus" not in centred["pictures"][0], centred
+
     call("source", "Autumn", film, "--title", "Autumn Film")
     credited_proof = root / "proof-credited.pdf"
     credited = call("proof", "Autumn", credited_proof, "--page", "a5", "--captions", "--credits")
@@ -107,6 +127,11 @@ def collections(cli, root):
     assert not (root / "stale").exists()
     partial = call("export", "Autumn", root / "partial", "--skip-missing")
     assert partial["count"] == 3 and [o["position"] for o in partial["omitted"]] == [4], partial
+    odd_pair_proof = root / "proof-odd-pair.pdf"
+    odd_pair = call("proof", "Autumn", odd_pair_proof, "--layout", "pair", "--skip-missing")
+    assert odd_pair["count"] == 2 and [len(p["pictures"]) for p in odd_pair["pages"]] == [2, 1], odd_pair
+    assert [o["position"] for o in odd_pair["omitted"]] == [4], odd_pair
+    assert odd_pair_proof.read_bytes().count(b"/Type /Page ") == 2
     call("source", "Autumn", other, "--accept")
     assert {s["state"] for s in call("show", "Autumn")["sources"]} == {"ready"}
     moved = root / "Moved.mov"
@@ -216,12 +241,29 @@ def collections(cli, root):
     # Flags on `collection proof` override for that run only.
     override_proof = root / "winter-override.pdf"
     override_res = _pcall(
-        cli, project2, "collection", "proof", "Winter", override_proof, "--page", "square", "--margin", "5",
+        cli, project2, "collection", "proof", "Winter", override_proof,
+        "--page", "square", "--margin", "5", "--layout", "pair", "--fit", "fill",
         env_overrides=styles_env,
     )
     assert override_res["page"] == "square" and override_res["margin"] == 5, override_res
+    assert override_res["layout"] == "pair" and override_res["fit"] == "fill" and override_res["count"] == 1, override_res
     still_a5 = _pcall(cli, project2, "collection", "page", "Winter", env_overrides=styles_env)
     assert still_a5["page"] == "a5" and still_a5["margin"] == 12, still_a5
+    assert still_a5["layout"] == "single" and still_a5["fit"] == "whole", still_a5
+
+    # Saved page styles persist layout, columns and fit.
+    _pcall(
+        cli, project, "collection", "page", "Spring",
+        "--layout", "contact-sheet", "--columns", "3", "--fit", "fill",
+        env_overrides=styles_env,
+    )
+    sheet_style = _pcall(
+        cli, project, "collection", "style", "save", "SheetStyle", "--from", "Spring",
+        env_overrides=styles_env,
+    )
+    assert sheet_style["layout"] == "contact-sheet" and sheet_style["columns"] == 3 and sheet_style["fit"] == "fill", sheet_style
+    cli.call("collection", "style", "remove", "SheetStyle", without_workspace=True, env_overrides=styles_env)
+    _pcall(cli, project, "collection", "undo", env_overrides=styles_env)
 
     # A missing font is refused with a clear message naming it, unless `--font` supplies a replacement.
     doc = json.loads(styles_file.read_text())

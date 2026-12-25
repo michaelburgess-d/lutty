@@ -18,8 +18,8 @@ enum CollectionCommands {
                 2...5_001, values: ["at", "plan", "picks", "position", "edits"], flags: ["repeat", "dry-run"]),
         Command("collection move NAME PICTURE... --to N", 2...5_001, values: ["to"]),
         Command("collection remove NAME PICTURE...", 2...5_001),
-        Command("collection set NAME PICTURE... [--rating 0-5] [--note TEXT] [--pin on|off] [--step N | --at TIME]",
-                2...5_001, values: ["rating", "note", "pin", "step", "at"]),
+        Command("collection set NAME PICTURE... [--rating 0-5] [--note TEXT] [--pin on|off] [--step N | --at TIME] [--focus X,Y|centre]",
+                2...5_001, values: ["rating", "note", "pin", "step", "at", "focus"]),
         Command("collection look NAME [--source FILE | --picture N,...] [--layer film|collection] (--style STYLE | --lut FILE | --strength N | --clear) [--strength N]",
                 1...1, values: ["source", "picture", "layer", "style", "lut", "strength"], flags: ["clear"]),
         Command("collection source NAME FILE [--edits on|off] [--title TEXT] [--accept]",
@@ -29,8 +29,8 @@ enum CollectionCommands {
         Command("collection redo"),
         Command("collection export NAME DIR [--format png|jpeg] [--contact-sheet] [--credits] [--skip-missing] [--dry-run]",
                 2...2, values: ["format"], flags: ["contact-sheet", "credits", "skip-missing", "dry-run"]),
-        Command("collection proof NAME FILE.pdf [--page a4|a5|letter|square] [--orientation landscape|portrait] [--margin MM] [--captions] [--credits] [--skip-missing] [--dry-run]",
-                2...2, values: ["page", "orientation", "margin"], flags: ["captions", "credits", "skip-missing", "dry-run"]),
+        Command("collection proof NAME FILE.pdf [--page a4|a5|letter|square] [--orientation landscape|portrait] [--layout single|pair|contact-sheet] [--columns 2-6] [--fit whole|fill] [--margin MM] [--captions] [--credits] [--skip-missing] [--dry-run]",
+                2...2, values: ["page", "orientation", "layout", "columns", "fit", "margin"], flags: ["captions", "credits", "skip-missing", "dry-run"]),
     ] + CollectionStyleCommands.commands
 
     /// The project as it was read. Slow work on it runs after the lock is let go.
@@ -271,6 +271,9 @@ enum CollectionCommands {
         row["look"] = try looks.source.map(json)
         row["collectionLook"] = try looks.collection.map(json)
         row["ownLook"] = [placement.look == nil ? nil : "film", placement.collectionLook == nil ? nil : "collection"].compactMap { $0 }
+        if let focal = placement.focalPoint {
+            row["focus"] = ["x": focal.x, "y": focal.y]
+        }
         return row
     }
 
@@ -332,12 +335,26 @@ enum CollectionCommands {
     }
 
     private static func set(_ c: Invocation, _ project: String) async throws -> [String: Any] {
-        guard ["rating", "note", "pin", "step", "at"].contains(where: { c[$0] != nil }), c["step"] == nil || c["at"] == nil else {
-            throw CLIError.usage("Give --rating, --note, --pin, and one of --step or --at.")
+        guard ["rating", "note", "pin", "step", "at", "focus"].contains(where: { c[$0] != nil }), c["step"] == nil || c["at"] == nil else {
+            throw CLIError.usage("Give --rating, --note, --pin, --focus, and one of --step or --at.")
         }
         let rating = try c["rating"].map { try c.integer($0, in: 0...5, label: "rating") }
         let pin = try toggle(c, "pin")
         let step = try c["step"].map { try c.integer($0, in: -10_000...10_000, label: "step") }
+        let focusOverride: (hasFocus: Bool, point: CollectionFocalPoint?) = try {
+            guard let raw = c["focus"] else { return (false, nil) }
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if trimmed == "centre" || trimmed == "center" {
+                return (true, nil)
+            }
+            let parts = trimmed.split(separator: ",", omittingEmptySubsequences: false)
+            guard parts.count == 2 else {
+                throw CLIError.usage("Give --focus as X,Y (each from 0 to 1) or centre.")
+            }
+            let x = try c.number(parts[0].trimmingCharacters(in: .whitespaces), in: CollectionFocalPoint.range, label: "focus")
+            let y = try c.number(parts[1].trimmingCharacters(in: .whitespaces), in: CollectionFocalPoint.range, label: "focus")
+            return (true, CollectionFocalPoint(x: x, y: y).normalized)
+        }()
         var moved: [UUID: (from: CollectionFrame, to: CollectionFrame)] = [:]
         if step != nil || c["at"] != nil {
             let collection = try find(c.arguments[0], in: await read(project, c).collections)
@@ -360,12 +377,20 @@ enum CollectionCommands {
                 moved[placement.id] = (frame, next)
             }
         }
-        return try await edit(project, c, step != nil || c["at"] != nil ? "Change Frame" : "Change Pictures") { collection in
+        let undoLabel: String = if step != nil || c["at"] != nil {
+            "Change Frame"
+        } else if focusOverride.hasFocus, rating == nil, c["note"] == nil, pin == nil {
+            focusOverride.point == nil ? "Centre Focal Point" : "Move Focal Point"
+        } else {
+            "Change Pictures"
+        }
+        return try await edit(project, c, undoLabel) { collection in
             let name = collection.name
             try collection.update(pictures(c.arguments.dropFirst(), in: collection)) { placement in
                 if let rating { placement.rating = rating }
                 if let note = c["note"] { placement.note = note }
                 if let pin { placement.isPinned = pin }
+                if focusOverride.hasFocus { placement.focalPoint = focusOverride.point }
                 guard step != nil || c["at"] != nil else { return }
                 guard let change = moved[placement.id], placement.frame == change.from else {
                     throw LuttyError.message("\(name) changed. Try again.")
@@ -488,6 +513,7 @@ enum CollectionCommands {
         let portraitOverride = try c["orientation"].map {
             try c.choice($0, from: ["landscape", "portrait"], label: "orientation") == "portrait"
         }
+        let layoutOptions = try CollectionStyleCommands.parseLayoutOptions(c)
         let marginOverride = try c["margin"].map {
             try c.number($0, in: CollectionProofOptions.margins, label: "margin")
         }
@@ -496,6 +522,12 @@ enum CollectionCommands {
         var options = CollectionProofOptions(pageStyle: collection.pageStyle ?? CollectionPageStyle())
         if let pageOverride { options.page = pageOverride }
         if let portraitOverride { options.isPortrait = portraitOverride }
+        options.layout = try CollectionStyleCommands.resolveLayout(
+            current: options.layout,
+            layoutKind: layoutOptions.layoutKind,
+            columns: layoutOptions.columns
+        )
+        if let fills = layoutOptions.fills { options.fills = fills }
         if let marginOverride { options.margin = marginOverride }
         if c["captions"] != nil { options.captioned = true }
         if c["credits"] != nil { options.credited = true }
@@ -511,6 +543,12 @@ enum CollectionCommands {
         result["dryRun"] = c["dry-run"] != nil
         result["page"] = options.page.rawValue
         result["orientation"] = options.isPortrait ? "portrait" : "landscape"
+        result["layout"] = options.layout.kind.rawValue
+        if case .contactSheet(let columns) = options.layout {
+            result["columns"] = columns
+        }
+        result["fit"] = options.fills ? "fill" : "whole"
+        result["fills"] = options.fills
         result["margin"] = options.margin
         result["captions"] = options.captioned
         result["credits"] = options.credited

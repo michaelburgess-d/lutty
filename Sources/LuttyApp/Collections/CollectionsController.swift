@@ -83,8 +83,10 @@ final class CollectionsController: ObservableObject {
         let omittedCount: Int
         /// The PDF, when a proof was saved instead of pictures.
         var proof: URL?
-        /// Page numbers of a proof printed at fewer than 150 pixels per inch.
+        /// 1-based page numbers of a proof printed at fewer than 150 pixels per inch.
         var lowResolutionPages: [Int] = []
+        /// Per-picture breakdown of low-resolution slots in a proof.
+        var lowResolutionPictures: [CollectionProofResult.LowResolutionDetail] = []
     }
 
     enum Output: String, CaseIterable, Sendable {
@@ -178,6 +180,7 @@ final class CollectionsController: ObservableObject {
             if viewMode == .proof { refreshProofPreview() }
         }
     }
+    var lastContactSheetColumns = CollectionPageLayout.defaultContactSheetColumns
     @Published var format: FrameOutputFormat = .png
     @Published var destinationDirectory: URL?
     @Published var includeContactSheet = true
@@ -231,9 +234,9 @@ final class CollectionsController: ObservableObject {
     var thumbTasks: [UUID: Task<Void, Never>] = [:]
     var proofPageCache: [CollectionsProofPageKey: CollectionProofPreviewPage] = [:]
     var proofPageOrder: [CollectionsProofPageKey] = []
-    /// The last page drawn for each picture on show, kept up while the next one is drawn.
-    var shownProofPages: [UUID: (key: CollectionsProofPageKey, page: CollectionProofPreviewPage)] = [:]
-    var proofPageResolutions: [CollectionsProofPageKey: Int] = [:]
+    /// The last page drawn for each visible page's slot set, kept up while the next one is drawn.
+    var shownProofPages: [[UUID]: (key: CollectionsProofPageKey, page: CollectionProofPreviewPage)] = [:]
+    var proofPageResolutions: [CollectionsProofPageKey: [CollectionProofPreviewPage.SlotResolution]] = [:]
     var proofPageErrors: [CollectionsProofPageKey: String] = [:]
     var proofTasks: [CollectionsProofPageKey: Task<Void, Never>] = [:]
     var largeTask: Task<Void, Never>?

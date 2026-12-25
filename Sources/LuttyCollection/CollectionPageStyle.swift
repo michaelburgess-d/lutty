@@ -17,6 +17,78 @@ public enum CollectionPageSize: String, Codable, Equatable, Hashable, CaseIterab
     }
 }
 
+/// How pictures are arranged on each page of a collection's PDF proof.
+public enum CollectionPageLayout: Codable, Equatable, Hashable, Sendable {
+    public enum Kind: String, Codable, Equatable, Hashable, CaseIterable, Sendable {
+        case single
+        case pair
+        case contactSheet = "contact-sheet"
+
+        public var displayTitle: String {
+            switch self {
+            case .single: "Single"
+            case .pair: "Pair"
+            case .contactSheet: "Contact Sheet"
+            }
+        }
+    }
+
+    public static let contactSheetColumns: ClosedRange<Int> = 2...6
+    public static let defaultContactSheetColumns = 4
+
+    case single
+    case pair
+    case contactSheet(columns: Int)
+
+    public var kind: Kind {
+        switch self {
+        case .single: .single
+        case .pair: .pair
+        case .contactSheet: .contactSheet
+        }
+    }
+
+    public var columns: Int? {
+        if case .contactSheet(let count) = self { return count }
+        return nil
+    }
+
+    public func validated() throws -> CollectionPageLayout {
+        if case .contactSheet(let count) = self {
+            guard Self.contactSheetColumns.contains(count) else {
+                throw LuttyError.message("Choose from \(Self.contactSheetColumns.lowerBound) to \(Self.contactSheetColumns.upperBound) columns for a contact sheet.")
+            }
+        }
+        return self
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case kind, columns
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let kind = try container.decode(Kind.self, forKey: .kind)
+        switch kind {
+        case .single:
+            self = .single
+        case .pair:
+            self = .pair
+        case .contactSheet:
+            let cols = try container.decodeIfPresent(Int.self, forKey: .columns) ?? Self.defaultContactSheetColumns
+            self = try CollectionPageLayout.contactSheet(columns: cols).validated()
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(kind, forKey: .kind)
+        if case .contactSheet(let count) = self {
+            try container.encode(count, forKey: .columns)
+        }
+    }
+}
+
 /// Reusable page setup and credit typography for a collection's PDF proof.
 ///
 /// Holds layout preferences and font choices only — never file names, film titles, timestamps,
@@ -99,6 +171,9 @@ public struct CollectionPageStyle: Codable, Equatable, Hashable, Sendable {
     public var captioned: Bool
     public var credited: Bool
     public var creditTypography: CreditTypography
+    public var layout: CollectionPageLayout
+    /// False fits the whole picture; true fills its space and crops around the focal point.
+    public var fills: Bool
 
     public init(
         page: CollectionPageSize = .a4,
@@ -106,7 +181,9 @@ public struct CollectionPageStyle: Codable, Equatable, Hashable, Sendable {
         margin: Double = CollectionPageStyle.defaultMargin,
         captioned: Bool = false,
         credited: Bool = false,
-        creditTypography: CreditTypography = .init()
+        creditTypography: CreditTypography = .init(),
+        layout: CollectionPageLayout = .single,
+        fills: Bool = false
     ) {
         self.page = page
         self.isPortrait = isPortrait
@@ -114,10 +191,12 @@ public struct CollectionPageStyle: Codable, Equatable, Hashable, Sendable {
         self.captioned = captioned
         self.credited = credited
         self.creditTypography = creditTypography
+        self.layout = layout
+        self.fills = fills
     }
 
     private enum CodingKeys: String, CodingKey {
-        case page, isPortrait, margin, captioned, credited, creditTypography
+        case page, isPortrait, margin, captioned, credited, creditTypography, layout, columns, fills
     }
 
     public init(from decoder: Decoder) throws {
@@ -128,15 +207,40 @@ public struct CollectionPageStyle: Codable, Equatable, Hashable, Sendable {
         let captioned = try container.decodeIfPresent(Bool.self, forKey: .captioned) ?? false
         let credited = try container.decodeIfPresent(Bool.self, forKey: .credited) ?? false
         let typography = try container.decodeIfPresent(CreditTypography.self, forKey: .creditTypography) ?? .init()
+        let layoutKind = try container.decodeIfPresent(CollectionPageLayout.Kind.self, forKey: .layout) ?? .single
+        let rawColumns = try container.decodeIfPresent(Int.self, forKey: .columns)
+        let layout: CollectionPageLayout = switch layoutKind {
+        case .single: .single
+        case .pair: .pair
+        case .contactSheet: .contactSheet(columns: rawColumns ?? CollectionPageLayout.defaultContactSheetColumns)
+        }
+        let fills = try container.decodeIfPresent(Bool.self, forKey: .fills) ?? false
         let candidate = CollectionPageStyle(
             page: page,
             isPortrait: isPortrait,
             margin: margin,
             captioned: captioned,
             credited: credited,
-            creditTypography: typography
+            creditTypography: typography,
+            layout: layout,
+            fills: fills
         )
         self = try candidate.validated()
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(page, forKey: .page)
+        try container.encode(isPortrait, forKey: .isPortrait)
+        try container.encode(margin, forKey: .margin)
+        try container.encode(captioned, forKey: .captioned)
+        try container.encode(credited, forKey: .credited)
+        try container.encode(creditTypography, forKey: .creditTypography)
+        try container.encode(layout.kind, forKey: .layout)
+        if case .contactSheet(let columns) = layout {
+            try container.encode(columns, forKey: .columns)
+        }
+        try container.encode(fills, forKey: .fills)
     }
 
     public func validated() throws -> CollectionPageStyle {
@@ -144,13 +248,16 @@ public struct CollectionPageStyle: Codable, Equatable, Hashable, Sendable {
             throw LuttyError.message("Choose a margin from 0 to 50 mm.")
         }
         let validatedTypography = try creditTypography.validated()
+        let validatedLayout = try layout.validated()
         return CollectionPageStyle(
             page: page,
             isPortrait: isPortrait,
             margin: margin,
             captioned: captioned,
             credited: credited,
-            creditTypography: validatedTypography
+            creditTypography: validatedTypography,
+            layout: validatedLayout,
+            fills: fills
         )
     }
 
@@ -162,6 +269,15 @@ public struct CollectionPageStyle: Codable, Equatable, Hashable, Sendable {
         } else {
             parts.append("\(page.displayTitle) \(isPortrait ? "portrait" : "landscape")")
         }
+        switch layout {
+        case .single:
+            break
+        case .pair:
+            parts.append("pair")
+        case .contactSheet(let columns):
+            parts.append("contact sheet (\(columns) columns)")
+        }
+        if fills { parts.append("fill") }
         if abs(margin.rounded() - margin) < 0.05 {
             parts.append("\(Int(margin.rounded())) mm")
         } else {

@@ -409,7 +409,7 @@ struct CollectionsInspector: View {
                 detail: { output in
                     output == .pictures
                         ? "Saves every picture as its own full-size file."
-                        : "Saves one PDF to look through or share, with a whole picture on each page. It isn’t meant for a printer."
+                        : "Saves one PDF to look through or share. It isn’t meant for a printer."
                 }
             )
             .accessibilityIdentifier("lutty.collections.saveAs.output")
@@ -504,6 +504,66 @@ struct CollectionsInspector: View {
             .accessibilityIdentifier("lutty.collections.saveAs.orientation")
         }
 
+        LuttySegments(
+            title: "Layout",
+            selection: Binding(
+                get: { style.layout.kind },
+                set: { collections.setProofLayout($0) }
+            ),
+            choices: CollectionPageLayout.Kind.allCases.map { LuttyChoice($0, $0.displayTitle) },
+            showsTitle: true,
+            detail: { kind in
+                switch kind {
+                case .single: "One picture on each page."
+                case .pair: "Two pictures side by side on landscape or square pages, or stacked on portrait pages."
+                case .contactSheet: "A grid of pictures on each page, sized to the page’s shape."
+                }
+            }
+        )
+        .accessibilityIdentifier("lutty.collections.saveAs.layout")
+
+        if case .contactSheet(let columns) = style.layout {
+            LuttySlider(
+                title: "Columns",
+                value: Binding(
+                    get: { Double(columns) },
+                    set: { collections.setProofContactSheetColumns(Int($0.rounded()), live: true) }
+                ),
+                range: Double(CollectionPageLayout.contactSheetColumns.lowerBound)...Double(CollectionPageLayout.contactSheetColumns.upperBound),
+                step: 1,
+                readout: "\(columns)",
+                resetTo: Double(CollectionPageLayout.defaultContactSheetColumns),
+                accessibilityValue: "\(columns) columns",
+                onEditingChanged: { editing in
+                    if !editing { collections.commitPendingGesture() }
+                }
+            )
+            .accessibilityIdentifier("lutty.collections.saveAs.columns")
+        }
+
+        LuttySegments(
+            title: "Fit",
+            selection: Binding(
+                get: { style.fills },
+                set: { collections.setProofFills($0) }
+            ),
+            choices: [
+                LuttyChoice(false, "Fit"),
+                LuttyChoice(true, "Fill"),
+            ],
+            showsTitle: true,
+            detail: { fills in
+                fills
+                    ? "Fills each space and crops the edges. Drag a picture in the preview to set its focal point."
+                    : "Fits the whole picture inside its space without cropping."
+            }
+        )
+        .accessibilityIdentifier("lutty.collections.saveAs.fit")
+
+        if style.fills, let collection = collections.activeCollection {
+            focalPointControls(in: collection)
+        }
+
         LuttySlider(
             title: "Margin",
             value: Binding(
@@ -527,7 +587,7 @@ struct CollectionsInspector: View {
                 set: { collections.setProofCaptioned($0) }
             )
         )
-        .optionTooltip("Add Captions", detail: "Puts each picture’s number, file name and time in the bottom margin.")
+        .optionTooltip("Add Captions", detail: "Puts each picture’s number, file name and time beneath it.")
         .accessibilityLabel("Add captions")
         .accessibilityIdentifier("lutty.collections.saveAs.captions")
 
@@ -547,6 +607,83 @@ struct CollectionsInspector: View {
 
         if style.credited, !collections.activeCollectionHasCredits {
             LuttyRowNote("No films in this collection have a saved title or subtitles yet.")
+        }
+    }
+
+    @ViewBuilder
+    private func focalPointControls(in collection: MediaCollection) -> some View {
+        let selected = collections.selectedPlacements
+        if selected.count == 1, let placement = selected.first,
+           let index = collection.placements.firstIndex(where: { $0.id == placement.id }) {
+            let focal = placement.focalPoint ?? .centre
+            VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
+                HStack(spacing: 6) {
+                    Text("Focal point · picture \(index + 1)")
+                        .font(LuttyTheme.eyebrowFont)
+                        .textCase(.uppercase)
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    LuttyIconButton(
+                        title: "Centre",
+                        systemImage: "arrow.counterclockwise",
+                        detail: "Resets this picture’s focal point to the centre.",
+                        showsTitle: true
+                    ) {
+                        collections.resetFocalPoint(for: placement.id)
+                    }
+                    .luttyDisabled(reason: focal.isCentre ? "Already centred." : nil, title: "Centre")
+                    .accessibilityIdentifier("lutty.collections.saveAs.focalCentre")
+                }
+
+                LuttyInlineSliderRow(
+                    title: "Horizontal",
+                    value: Binding(
+                        get: { focal.x * 100 },
+                        set: {
+                            collections.setFocalPoint(
+                                CollectionFocalPoint(x: $0 / 100, y: focal.y),
+                                for: placement.id,
+                                live: true
+                            )
+                        }
+                    ),
+                    range: 0...100,
+                    resetTo: 50,
+                    step: 1,
+                    readout: { "\(Int($0.rounded()))%" },
+                    accessibilityTitle: "Focal point horizontal",
+                    onEditingChanged: { editing in
+                        if !editing { collections.commitPendingGesture() }
+                    }
+                )
+                .accessibilityIdentifier("lutty.collections.saveAs.focalX")
+
+                LuttyInlineSliderRow(
+                    title: "Vertical",
+                    value: Binding(
+                        get: { focal.y * 100 },
+                        set: {
+                            collections.setFocalPoint(
+                                CollectionFocalPoint(x: focal.x, y: $0 / 100),
+                                for: placement.id,
+                                live: true
+                            )
+                        }
+                    ),
+                    range: 0...100,
+                    resetTo: 50,
+                    step: 1,
+                    readout: { "\(Int($0.rounded()))%" },
+                    accessibilityTitle: "Focal point vertical",
+                    onEditingChanged: { editing in
+                        if !editing { collections.commitPendingGesture() }
+                    }
+                )
+                .accessibilityIdentifier("lutty.collections.saveAs.focalY")
+            }
+        } else {
+            LuttyRowNote("Select one picture to adjust its focal point, or drag it in the proof preview.")
         }
     }
 

@@ -176,6 +176,19 @@ public actor CollectionRenderer {
     /// The picture at full size. `credited` adds the film's title and subtitles after both looks.
     public func image(_ placement: CollectionPlacement, in collection: MediaCollection,
                       credited: Bool = false) async throws -> CIImage {
+        try await proofImage(placement, in: collection, credited: credited).image
+    }
+
+    /// Renders a picture for a proof slot. When `fillSize` is non-nil, crops around the placement's focal point
+    /// before drawing any credits so credits are never cut off. Also returns the full-resolution size after
+    /// any crop (and before any `maxLongEdge` downscaling) for effective PPI calculation.
+    public func proofImage(
+        _ placement: CollectionPlacement,
+        in collection: MediaCollection,
+        credited: Bool = false,
+        fillSize: CGSize? = nil,
+        maxLongEdge: Int? = nil
+    ) async throws -> (image: CIImage, fullSize: CGSize) {
         guard let source = collection.source(of: placement) else {
             throw LuttyError.message("That picture’s file is not in \(collection.name).")
         }
@@ -188,15 +201,36 @@ public actor CollectionRenderer {
         }
         if credited { try source.credit?.validate() }
         let looks = collection.looks(for: placement)
+        let focal = placement.focalPoint ?? .centre
+        let prepare: @Sendable (CIImage) -> (image: CIImage, fullSize: CGSize) = { image in
+            let cropped: CIImage
+            let fullSize: CGSize
+            if let fillSize {
+                let result = CollectionProofPageLayout.cropForFill(image, slotSize: fillSize, focalPoint: focal)
+                cropped = result.image
+                fullSize = result.fullSize
+            } else {
+                cropped = image
+                fullSize = image.extent.size
+            }
+            let sized = maxLongEdge.map { CollectionProofPageLayout.downscaleIfNeeded(cropped, maxLongEdge: $0) } ?? cropped
+            return (sized, fullSize)
+        }
         guard source.kind == .film else {
-            return try await photo(source, showsEdits: placement.showsEdits, looks: looks)
+            let still = try await photo(source, showsEdits: placement.showsEdits, looks: looks)
+            return prepare(still)
         }
         guard let frame = placement.frame else { throw LuttyError.message("That picture has no frame time.") }
         let session = try await session(source, key: key, credit: credited ? source.credit : nil)
         let pick = try await pick(frame, in: session)
         // An open film may still have a credit that has since been taken away.
-        return try await session.image(pick, film: looks.source, book: looks.collection,
-                                       credited: credited && source.credit != nil)
+        return try await session.proofImage(
+            pick,
+            film: looks.source,
+            book: looks.collection,
+            credited: credited && source.credit != nil,
+            prepare: prepare
+        )
     }
 
     public func thumbnail(_ placement: CollectionPlacement, in collection: MediaCollection,
