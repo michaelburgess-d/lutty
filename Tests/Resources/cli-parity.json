@@ -9758,6 +9758,26 @@
       "id": "photos fetch",
       "inCapabilities": true,
       "inCLIdoc": true
+    },
+    {
+      "id": "shared list",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "shared show",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "shared open",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "shared remove",
+      "inCapabilities": true,
+      "inCLIdoc": true
     }
   ]
 }

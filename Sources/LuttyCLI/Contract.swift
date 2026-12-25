@@ -619,6 +619,10 @@ struct Command {
         .init("project import DEST [--composite-json PATH] [--unify-folder DIR] [--name NAME] [--force]",
               1...1, values: ["composite-json", "unify-folder", "name"], flags: ["force"], nameWords: 2),
         .init("project validate PATH", 1...1, nameWords: 2),
+        .init("shared list"),
+        .init("shared show ID", 1...1),
+        .init("shared open ID --project PATH", 1...1, values: ["project"]),
+        .init("shared remove ID", 1...1),
     ]
 }
 

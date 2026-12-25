@@ -210,7 +210,7 @@ extension Workspace {
     }
 
     /// Whether the project lists `file` and it is gone, which may have happened since the project was opened.
-    private func isMissing(_ file: URL) -> Bool {
+    func isMissing(_ file: URL) -> Bool {
         missingFiles.contains { $0 == file || $0.standardizedFileURL == file }
             || (media.contains(file) && !FileManager.default.fileExists(atPath: file.mediaFile.path))
     }
