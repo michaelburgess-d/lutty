@@ -359,6 +359,7 @@ def export_quick(cli, root):
     assert "paused" in paused_env["error"]["message"].lower() and "full" in paused_env["error"]["message"].lower(), paused_env
     assert paused_res["outputs"] == [] and paused_res["jobs"][0]["status"] == "waiting", paused_res
     assert json.loads(cli.workspace.read_text())["state"]["lastExport"]["preset"] == "instagram-feed"
+    wait_for_export_worker()
 
 
 @scenario(name="export_sets", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("export",))
