@@ -26,14 +26,19 @@ extension Workspace {
         }
     }
 
-    /// Refreshes Project Hub lists: recent projects and recoverable scratch projects.
+    /// Refreshes Project Hub lists: drafts, recent projects, and recoverable scratch projects.
     func refreshProjectHubState() async {
         let declinedBeforeScan = DeclinedProjects.ids
         async let recents = RecentProjectsStore.shared.resolvedEntries()
         async let scratch = ScratchProjectManager.discoverRecoverableScratchProjects()
+        async let drafts = ProjectDraftStore.list()
         projectSession.recentProjects = await recents
         let scratchProjects = await scratch
         projectSession.recoverableScratchProjects = scratchProjects
+        let loadedDrafts = await drafts
+        luttyWithAnimation(.easeInOut(duration: 0.16)) {
+            projectSession.drafts = loadedDrafts
+        }
         // The scan runs off the main thread, so a project declined meanwhile may be missing from it. Keep that one.
         DeclinedProjects.keep(only: scratchProjects.map(\.id) + DeclinedProjects.ids.subtracting(declinedBeforeScan))
     }
@@ -365,7 +370,8 @@ extension Workspace {
                     let editWord = opened.remappedEditCount == 1 ? "edit" : "edits"
                     status = "Relinked \(opened.remappedEditCount) saved \(editWord) to media in its new location."
                 }
-                if !scratch && !readOnly, let current = projectSession.activeProject {
+                let isDraft = ProjectFolders.isInDraftsDirectory(standardized)
+                if !scratch && !readOnly && !isDraft, let current = projectSession.activeProject {
                     _ = try? await RecentProjectsStore.shared.recordOpen(
                         manifest: current.manifest,
                         packageURL: current.packageURL)
@@ -1257,10 +1263,7 @@ extension Workspace {
         }) {
             return firstMedia.deletingLastPathComponent().deletingLastPathComponent()
         }
-        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
-                .appending(path: "Documents", directoryHint: .isDirectory)
-        return documents.appending(path: "Lutty Projects", directoryHint: .isDirectory)
+        return ProjectFolders.defaultProjectsDirectory()
     }
 
     private func makeScratchPackageURL() -> URL {
@@ -2460,6 +2463,95 @@ extension Workspace {
                 await refreshProjectHubState()
             } catch {
                 presentProjectError(error, doing: "clear the recent projects")
+            }
+        }
+    }
+
+    // MARK: - Drafts
+
+    /// Moves a draft into the projects folder, removes `draft.json`, adds it to recent projects, and offers Undo.
+    func keepDraft(_ draft: ProjectDraftSummary) async {
+        await withProjectTransition {
+            do {
+                let kept = try await ProjectDraftStore.keep(at: draft.packageURL)
+                succeeded(doing: "keep the draft")
+                let keptFileName = kept.destinationURL.deletingPathExtension().lastPathComponent
+                status = kept.renamedForCollision
+                    ? "Kept ‘\(kept.name)’ as ‘\(keptFileName)’."
+                    : "Kept ‘\(kept.name)’."
+                ProjectUndoNotices.shared.show("Kept ‘\(kept.name)’", systemImage: "checkmark.circle") { [weak self] in
+                    self?.undoKeptDraft(kept)
+                }
+                await refreshProjectHubState()
+            } catch {
+                presentProjectError(error, doing: "keep the draft", unaffected: "The draft is still in Drafts.")
+            }
+        }
+    }
+
+    private func undoKeptDraft(_ kept: KeptDraft) {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            await withProjectTransition {
+                do {
+                    _ = try await ProjectDraftStore.undoKeep(kept)
+                    succeeded(doing: "put the draft back")
+                    status = "Put ‘\(kept.name)’ back in Drafts."
+                } catch {
+                    presentProjectError(error, doing: "put the draft back", unaffected: "It is still in your projects folder.")
+                }
+                await refreshProjectHubState()
+            }
+        }
+    }
+
+    /// Moves a draft to the Trash (never deletes permanently), confirming first if it holds media copies inside
+    /// the package, and offers Undo afterwards.
+    func discardDraft(_ draft: ProjectDraftSummary) async {
+        let contained = ProjectDraftStore.containedMediaPaths(in: draft.packageURL)
+        if !contained.isEmpty {
+            let count = contained.count
+            let fileWord = count == 1 ? "media file" : "media files"
+            let copyWord = count == 1 ? "that copy" : "those copies"
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "Discard ‘\(draft.name)’?"
+            alert.informativeText = "This draft holds \(count) \(fileWord) inside the package. "
+                + "Moving it to the Trash moves \(copyWord) too. "
+                + "Original photos and videos outside the package aren’t affected. "
+                + "You can undo this or put the draft back from the Trash."
+            let cancelButton = alert.addButton(withTitle: "Cancel")
+            let discardButton = alert.addButton(withTitle: "Move to Trash")
+            discardButton.hasDestructiveAction = true
+            guard alert.runModal(escapeChooses: cancelButton) == .alertSecondButtonReturn else { return }
+        }
+        await withProjectTransition {
+            do {
+                let discarded = try await ProjectDraftStore.discard(at: draft.packageURL)
+                succeeded(doing: "discard the draft")
+                status = "Moved ‘\(discarded.name)’ to the Trash."
+                ProjectUndoNotices.shared.show("Moved ‘\(discarded.name)’ to the Trash", systemImage: "trash") { [weak self] in
+                    self?.undoDiscardedDraft(discarded)
+                }
+                await refreshProjectHubState()
+            } catch {
+                presentProjectError(error, doing: "discard the draft", unaffected: "The draft is still in Drafts.")
+            }
+        }
+    }
+
+    private func undoDiscardedDraft(_ discarded: DiscardedDraft) {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            await withProjectTransition {
+                do {
+                    _ = try await ProjectDraftStore.undoDiscard(discarded)
+                    succeeded(doing: "put the draft back")
+                    status = "Put ‘\(discarded.name)’ back in Drafts."
+                } catch {
+                    presentProjectError(error, doing: "put the draft back", unaffected: "It is still in the Trash.")
+                }
+                await refreshProjectHubState()
             }
         }
     }

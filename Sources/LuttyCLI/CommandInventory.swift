@@ -221,6 +221,7 @@ enum CommandInventory {
     static func projectKinds(for command: Command) -> [String] {
         let id = command.id
         if ProjectCommands.directCommandIDs.contains(id)
+            || id.hasPrefix("draft ")
             || id == "frames treat"
             || id == "workspace init"
             || ProjectWorkspaceBridge.workspaceOnlyExportCommands.contains(id) {
@@ -250,6 +251,9 @@ enum CommandInventory {
         }
         if id.hasPrefix("project ") {
             return readOnlyProjectCommands.contains(id) ? .none : .edits
+        }
+        if id.hasPrefix("draft ") {
+            return id == "draft list" ? .none : .edits
         }
         if id.hasPrefix("collection ") {
             return ["collection list", "collection show", "collection search", "collection export", "collection proof"]

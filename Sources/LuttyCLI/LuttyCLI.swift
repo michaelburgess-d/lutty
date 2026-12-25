@@ -206,6 +206,12 @@ struct LuttyCLI {
         if command.command.id.hasPrefix("collection ") {
             return try await CollectionCommands.run(command, project: project)
         }
+        if command.command.id.hasPrefix("draft ") {
+            guard project == nil, workspace == nil else {
+                throw CLIError.usage("\(command.command.id) does not take --project or --workspace.")
+            }
+            return try await DraftCommands.run(command)
+        }
         if command.command.id.hasPrefix("project ") {
             if ProjectCommands.directCommandIDs.contains(command.command.id) {
                 guard project == nil, workspace == nil else {
