@@ -15,8 +15,8 @@ Not in this round: the 30-minute recording check and the camera, drone and phone
 
 - **Shoot:** [92](92-personal-auto-NEXT.md) what is left → [146](146-intelligent-reels-NEXT.md)
 - **Recording:** [154](154-teaching-annotations-NEXT.md) → [119](119-live-legibility-and-show-keys-NEXT.md)
-- **Collections:** [121](121-lesson-to-clips-NEXT.md) first version → [157](157-reusable-assets-NEXT.md)
-- **Protect:** [20](20-captions-and-transcript-editing-NEXT.md) what is left → [167](167-replace-a-passage-NEXT.md)
+- **Collections:** finish and merge what is written of [180](180-book-proofs-NEXT.md), [143](143-shoot-search-NEXT.md) and [121](121-lesson-to-clips-NEXT.md), and start no more film, frame or book work (owner, 25 December 2026). Then, side by side: **iPhone photos and clips into Lutty on the Mac** (write a short plan first; `lutty-cli` must reach Apple Photos too), and **tutorials and help** for the [core scenarios](scenarios/README.md#tutorials-and-help), only for what is already on `main`. Then the rest of [157](157-reusable-assets-NEXT.md).
+- **Protect:** [20](20-captions-and-transcript-editing-NEXT.md) what is left, including saving captions as WebVTT and the transcript as Markdown (scenario S8) → [167](167-replace-a-passage-NEXT.md) → what is left of [123](123-edit-snapshots-and-virtual-copies-NEXT.md)
 
 **Files everyone touches** (`Workspace.swift`, `WorkspaceView.swift`, `CommandPalette.swift`, `LuttyCLI.swift`, `WorkspaceHistory.swift`, `cli-parity.json`, `Package.swift`): add small local edits, put new code in new files, never reorganise. To change a file another stream owns in more than a few lines, message that stream's thread with the exact signature you need, then carry on with something else.
 

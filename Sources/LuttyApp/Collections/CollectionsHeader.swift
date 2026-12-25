@@ -121,6 +121,12 @@ struct CollectionsPrimaryActionHeader: View {
                 collections.goToMediaToAdd()
             }
         }
+        if let page = collections.blockedProofPage {
+            return .init(message: "Page \(page.item.pageNumber) can’t be made: \(page.reason)") {
+                collections.setViewMode(.proof)
+                collections.selectProofPage(placementID: page.item.id)
+            }
+        }
         return .init(message: "Fix the pictures marked in the grid to export") {
             collections.selectBlockedPictures()
         }
@@ -142,9 +148,13 @@ struct CollectionsPrimaryActionHeader: View {
             let omittedNote = completion.omittedCount > 0
                 ? " · \(completion.omittedCount) skipped"
                 : ""
+            let low = completion.lowResolutionPages
+            let lowNote = low.isEmpty ? "" : low.count == 1
+                ? " Page \(low[0]) may look soft in print."
+                : " \(low.count) pages may look soft in print: \(low.prefix(8).map(String.init).joined(separator: ", "))\(low.count > 8 ? "…" : "")."
             LuttyBanner(
-                title: "Exported \(completion.pictureCount) \(noun)",
-                message: "In “\(completion.directory.lastPathComponent)”\(omittedNote).",
+                title: completion.proof == nil ? "Exported \(completion.pictureCount) \(noun)" : "Saved a \(completion.pictureCount)-page proof",
+                message: "In “\(completion.directory.lastPathComponent)”\(omittedNote).\(lowNote)",
                 systemImage: "checkmark.circle",
                 actionTitle: "Show in Finder",
                 action: { collections.revealLastExportInFinder() },

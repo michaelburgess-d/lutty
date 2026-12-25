@@ -72,6 +72,7 @@ The owner approved the behaviour changes listed in [Plans/ux-overhaul/PLAN.md](P
 
 Experimental work on `experiment/sony-a7c2`. Plan and research: [`Plans/sony-a7c2/`](Plans/sony-a7c2/README.md).
 
+- **Lutty Snap handles iPhone photos and clips too (2026-12-25).** It is not only for the Sony. The iPhone part comes first, because it does not wait for the camera-to-phone test.
 - **An iPhone app is in scope.** A small companion, working name Lutty Snap, fetches the newest camera photo, applies a Lutty look and opens the iOS share sheet. The paid Apple developer account is not bought yet.
 - **Never make the owner join the camera's own Wi-Fi,** on the phone or the Mac. It breaks the internet connection and the workflow. The camera joins a network the owner already uses: home Wi-Fi, or the iPhone's Personal Hotspot when out. Prove that route on the owner's camera before buying the account or building the app.
 - **Five stars on the camera means "share this one".** When nothing is starred, use the newest photo.
@@ -88,6 +89,8 @@ Experimental work on `experiment/sony-a7c2`. Plan and research: [`Plans/sony-a7c
 
 - **Keep quick single-video editing and sharing simple.** Multi-clip editing and advanced NLE work belong in a separate tab with their own [deferred plan](Plans/150-multi-clip-editor-DEFER.md). Opening, editing or sharing a single video must never require a sequence or an extra mode choice.
 - Expand the existing plans and mark priority work `-NEXT`. The [roadmap](Plans/README.md) proposes the order and implementation details. This is a planning decision, not approval of individual architectures, model licences or release scope.
+- **Core scenarios (2026-12-25).** Ten jobs from the owner's own work, in [`Plans/scenarios/`](Plans/scenarios/README.md), refine Lutty's core capabilities. They don't exclude other features. Each gets an excellent tutorial and full help, shipped with the capability.
+- **Films, exact frames and photo books are not a priority (2026-12-25).** This changes the place of Make Collection in the next entry. What is built stays.
 - **Focus on three journeys.** Prioritise a quick first result and easy corrections in Finish Shoot, Finish Recording and Make Collection. Photos, Video, Reel, Record, Lessons and Collections describe activities. They do not require six permanent tabs. Keep automation, speed and reliable delivery common to all three.
 - **Keep specialist workflows separate.** Prioritise simple selective adjustments, accurate automatic output and clear speech. Defer professional scopes, advanced mastering and broadcast infrastructure. Full VFX, 3D and professional audio workstations are outside Lutty's scope. The [roadmap](Plans/README.md) details the split.
 

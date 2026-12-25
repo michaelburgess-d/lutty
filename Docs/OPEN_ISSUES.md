@@ -6,13 +6,15 @@ This file lists what is still open. Delivered work is in [CHANGELOG.md](CHANGELO
 
 - **The export notice comes too early:** when files and a Reel are exported together, it appears once the files are done, before the Reel is.
 - **Key names:** a few in Style & Send still say Photo when the set has videos.
-- **New controls not tried in the app:** ordering, slide and Reel views, Match Light and several destinations have not been checked on screen or with 300 files.
+- **Match Light can turn a neutral picture green,** because it copies the subject's colour as well as the light. Being fixed on `stream/shoot`.
+- **Slow to show on reopening:** tiles stayed empty for over six seconds after reopening a project, on a very busy Mac. Time it once on a quiet one.
+- **Needs a person:** dragging a tile, its right-click menu, a single video, and a set of 300 files.
 - **Holding ⌥←** refreshes the whole set once for every key repeat.
 - **Not tested:** sending, Stop, Retry, quitting while a Reel is being prepared and switching project have no automated test. Speed with a large set or 4K clips is unknown.
 
 ## Collections (Plan 179) · 25 December 2026
 
-- **The page has not been tried by hand:** layout, dragging, keyboard use, VoiceOver and Full Keyboard Access.
+- **Needs a person:** dragging, right-click menus, arrow keys, Space, ⇧→ and ⌥→, VoiceOver and Full Keyboard Access. The keys did nothing in a hidden test window, which never has keyboard focus.
 - **Automation doesn't record collection changes.** Undo and the command line cover them. Whether it should is the owner's decision.
 - **Search in a collection is untested,** because no search model is installed here. It also loads the whole saved picture index into memory.
 - **⌘Z on a relink** that changed a collection is proved by a test, not in the app.
@@ -34,6 +36,8 @@ This file lists what is still open. Delivered work is in [CHANGELOG.md](CHANGELO
 
 ## Relinking and checked exports (Plan 99) · 25 December 2026
 
+- **Moving a file and moving it back strands its edits.** If the file moves while its project is open and is later put back, it opens with no edits or snapshots and no warning. They are still in the project, filed under the other path. Being fixed on `stream/protect`.
+- **A file moved while its project is open isn't found:** Check Missing Media says nothing is missing and the file won't open. `lutty-cli project media status` does find it. Being fixed on `stream/protect`.
 - **Record attachments:** relinking in an open project doesn't change them.
 - **Relinking from the command line** doesn't match `/private` aliases, or names that differ only in upper and lower case.
 - **Not checked after export:** Reel covers, GIF and WebP. The quick check of an MKV doesn't decode its sound, and can take up to 35 seconds.
