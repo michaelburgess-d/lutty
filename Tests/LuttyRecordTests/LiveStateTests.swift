@@ -188,6 +188,14 @@ struct StreamReadinessTests {
         } else {
             #expect(readiness.message?.contains(row.message) == true)
         }
+        if row.level == .ready {
+            // Whole-display advice appears only for a display until dismissed for the session, never altering readiness.
+            #expect(WholeDisplayAdvice.shouldShow(screenTargetKind: .display, dismissedForSession: false))
+            #expect(!WholeDisplayAdvice.shouldShow(screenTargetKind: .display, dismissedForSession: true))
+            #expect(!WholeDisplayAdvice.shouldShow(screenTargetKind: .window, dismissedForSession: false))
+            #expect(!WholeDisplayAdvice.shouldShow(screenTargetKind: .application, dismissedForSession: false))
+            #expect(!WholeDisplayAdvice.shouldShow(screenTargetKind: nil, dismissedForSession: false))
+        }
     }
 }
 

@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import LuttyCore
 
 /// Whether the programme would show anything, what is missing, and how to fix it. "Ready" is only ever said when a
 /// picture would reach the meeting.
@@ -254,5 +255,21 @@ public enum UnexpectedOffAir: Equatable, Sendable {
         case .outputWindow:
             return outputWindowOpen ? nil : .outputWindowClosed
         }
+    }
+}
+
+// MARK: - Whole-display advice
+
+/// Advice shown in Stream's readiness area while a whole display is chosen.
+/// Never blocks going on air, never changes `StreamReadiness.level`, and isn't announced as an error.
+public enum WholeDisplayAdvice {
+    public static let message = "Notifications and other windows on this display will show."
+    public static let actionTitle = "Share One App Instead"
+
+    public static func shouldShow(
+        screenTargetKind: RecordDeviceMetadata.ScreenTargetKind?,
+        dismissedForSession: Bool
+    ) -> Bool {
+        !dismissedForSession && screenTargetKind == .display
     }
 }

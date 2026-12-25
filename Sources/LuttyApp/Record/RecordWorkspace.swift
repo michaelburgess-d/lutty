@@ -1425,6 +1425,17 @@ final class RecordWorkspace: ObservableObject {
         screen == .picker ? pickerScreenFilter != nil : screen != .none
     }
 
+    /// What kind of screen target is currently chosen (display, window, or application), or `nil` when none is.
+    var selectedScreenTargetKind: RecordDeviceMetadata.ScreenTargetKind? {
+        switch screen {
+        case .none: nil
+        case .picker: pickerScreenFilter?.targetKind
+        case .display: .display
+        case .window: .window
+        case .application: .application
+        }
+    }
+
     var hasAnySource: Bool { cameraID != nil || microphoneID != nil || hasSelectedScreen }
 
     var previewSuspendedByOcclusion: Bool { previewSuspensionReason == .windowOccluded }

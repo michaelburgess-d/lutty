@@ -93,6 +93,8 @@ final class StreamWorkspace: ObservableObject {
     @Published private(set) var screenFeedNotice: ScreenFeedNotice?
     /// The chosen camera disconnected or stopped while on air, until it returns, another is chosen, or dismissed.
     @Published private(set) var cameraFeedNotice: CameraFeedNotice?
+    /// Closed by the presenter for the rest of this session.
+    @Published private(set) var wholeDisplayAdviceDismissed = false
     @Published private(set) var onAirElapsedSeconds: Int = 0
     @Published private(set) var activeContentIndex: Int?
     @Published private(set) var isContentPlaying: Bool = false
@@ -410,6 +412,17 @@ final class StreamWorkspace: ObservableObject {
         cameraFeedNotice = nil
         record?.dismissNotice(RecordNotice.missingID(.camera))
         MenuBarCompanion.shared.refreshFromRecord()
+    }
+
+    var showsWholeDisplayAdvice: Bool {
+        WholeDisplayAdvice.shouldShow(
+            screenTargetKind: record?.selectedScreenTargetKind,
+            dismissedForSession: wholeDisplayAdviceDismissed
+        )
+    }
+
+    func dismissWholeDisplayAdvice() {
+        wholeDisplayAdviceDismissed = true
     }
 
     /// The chosen camera disconnected while on air and not recording. Clears its frame and alerts once.
