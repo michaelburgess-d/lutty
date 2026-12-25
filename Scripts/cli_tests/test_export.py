@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+from urllib.parse import unquote, urlparse
 from uuid import uuid4
 
 from .fixtures import (
@@ -472,6 +473,465 @@ def export_quick(cli, root):
     finally:
         subprocess.run(["osascript", "-l", "JavaScript", "-e", clear_pb_js], capture_output=True)
 
+    # Clear the simulated full-volume pause before testing --file exports.
+    wait_for_export_worker()
+    unpaused_state = json.loads(cli.workspace.read_text())
+    unpaused_state["state"].pop("pausedExportVolumes", None)
+    unpaused_state["state"]["jobs"] = [
+        job for job in unpaused_state["state"]["jobs"] if job["status"] != "waiting"
+    ]
+    cli.workspace.write_text(json.dumps(unpaused_state))
+
+    # --file exports the named item on export run and export quick without changing which file is current,
+    # and still saves lastExport when the job finishes.
+    cli.call("media", "select", first)
+    file_run_dir = root / "file-flag-run"
+    file_run = cli.call(
+        "export", "run", file_run_dir,
+        "--file", second,
+        "--preset", "custom",
+        "--settings", '{"format":"png","longEdge":40}',
+    )
+    assert file_run["failures"] == 0 and len(file_run["jobs"]) == 1, file_run
+    assert Path(file_run["jobs"][0]["file"]).resolve() == second.resolve(), file_run
+    file_run_out = Path(file_run["jobs"][0]["output"])
+    file_run_size = image_size(file_run_out)
+    assert file_run_size["width"] == 40 and file_run_size["height"] == 20, file_run_size
+    assert Path(cli.call("workspace", "status")["current"]).resolve() == first.resolve()
+    saved_after_file_run = json.loads(cli.workspace.read_text())["state"]["lastExport"]
+    assert saved_after_file_run["preset"] == "custom", saved_after_file_run
+    saved_folder = unquote(urlparse(saved_after_file_run["destination"]).path)
+    assert Path(saved_folder).resolve() == file_run_dir.resolve(), saved_after_file_run
+
+    # export quick --file reuses lastExport for the named file while still leaving current unchanged.
+    file_quick = cli.call("export", "quick", "--file", second)
+    assert file_quick["failures"] == 0 and len(file_quick["jobs"]) == 1, file_quick
+    assert Path(file_quick["jobs"][0]["file"]).resolve() == second.resolve(), file_quick
+    file_quick_size = image_size(Path(file_quick["jobs"][0]["output"]))
+    assert file_quick_size["width"] == 40 and file_quick_size["height"] == 20, file_quick_size
+    assert Path(cli.call("workspace", "status")["current"]).resolve() == first.resolve()
+
+    # Without --file, export quick exports the current item (first) and names its source file in the job.
+    current_quick = cli.call("export", "quick")
+    assert current_quick["failures"] == 0 and len(current_quick["jobs"]) == 1, current_quick
+    assert Path(current_quick["jobs"][0]["file"]).resolve() == first.resolve(), current_quick
+    current_quick_size = image_size(Path(current_quick["jobs"][0]["output"]))
+    assert current_quick_size["width"] == 40 and current_quick_size["height"] == 27, current_quick_size
+
+    # A path not in the workspace, or combining --file with --scope, is a usage error that writes nothing.
+    outside = root / "outside.png"
+    write_solid_png(outside, 32, 32, (20, 20, 20))
+    outside_dir = root / "outside-out"
+    cli.call("export", "run", outside_dir, "--file", outside, "--preset", "custom", expected=("E_USAGE", 2))
+    assert not outside_dir.exists()
+    before_quick_files = sorted(file_run_dir.iterdir())
+    cli.call("export", "quick", "--file", outside, expected=("E_USAGE", 2))
+    assert sorted(file_run_dir.iterdir()) == before_quick_files
+    cli.call("export", "run", outside_dir, "--file", second, "--scope", "current", expected=("E_USAGE", 2))
+    cli.call("export", "quick", "--file", second, "--scope", "current", expected=("E_USAGE", 2))
+    assert not outside_dir.exists()
+    assert Path(cli.call("workspace", "status")["current"]).resolve() == first.resolve()
+
+    # Under --project, --file accepts a virtual copy path, rejects outside paths, and preserves current.
+    vc_project = root / "vc-export.luttyproj"
+    cli.call("project", "init", vc_project, "--kind", "edit", without_workspace=True)
+    cli.call("--project", vc_project, "media", "add", first, second, without_workspace=True)
+    cli.call("--project", vc_project, "media", "select", first, without_workspace=True)
+    vc_created = cli.call("--project", vc_project, "media", "copy", "create", "--file", second, "--name", "Mono",
+                          without_workspace=True)
+    copy_path = vc_created["copies"][0]["file"]
+    # Validate --file and --scope before checking for a saved previous export.
+    cli.call("--project", vc_project, "export", "quick", "--file", outside, expected=("E_USAGE", 2),
+             without_workspace=True)
+    cli.call("--project", vc_project, "export", "quick", "--file", copy_path, "--scope", "current",
+             expected=("E_USAGE", 2), without_workspace=True)
+    vc_out_dir = root / "vc-out"
+    vc_run = cli.call(
+        "--project", vc_project, "export", "run", vc_out_dir,
+        "--file", copy_path,
+        "--preset", "custom",
+        "--settings", '{"format":"png","longEdge":40}',
+        without_workspace=True,
+    )
+    assert vc_run["failures"] == 0 and len(vc_run["jobs"]) == 1, vc_run
+    assert vc_run["jobs"][0]["file"] == copy_path, vc_run
+    vc_out_file = Path(vc_run["jobs"][0]["output"])
+    assert vc_out_file.is_file() and "second - Mono" in vc_out_file.name, vc_out_file
+    assert image_size(vc_out_file) == {"width": 40, "height": 20}
+    assert Path(cli.call("--project", vc_project, "workspace", "status", without_workspace=True)["current"]).resolve() == first.resolve()
+
+    vc_quick = cli.call("--project", vc_project, "export", "quick", "--file", copy_path, without_workspace=True)
+    assert vc_quick["failures"] == 0 and len(vc_quick["jobs"]) == 1, vc_quick
+    assert vc_quick["jobs"][0]["file"] == copy_path, vc_quick
+    assert Path(vc_quick["jobs"][0]["output"]).is_file(), vc_quick
+    # The Shared list knows which copy was shared, so reopening it can't put the copy's edit on the photo itself.
+    vc_shared = cli.call("shared", "list", without_workspace=True)["items"]
+    assert "Mono" in [item["virtualCopyName"] for item in vc_shared], vc_shared
+    assert Path(cli.call("--project", vc_project, "workspace", "status", without_workspace=True)["current"]).resolve() == first.resolve()
+
+    vc_outside_dir = root / "vc-outside-out"
+    cli.call("--project", vc_project, "export", "run", vc_outside_dir, "--file", outside, "--preset", "custom",
+             expected=("E_USAGE", 2), without_workspace=True)
+    assert not vc_outside_dir.exists()
+    vc_before_quick = sorted(vc_out_dir.iterdir())
+    cli.call("--project", vc_project, "export", "quick", "--file", outside, expected=("E_USAGE", 2),
+             without_workspace=True)
+    assert sorted(vc_out_dir.iterdir()) == vc_before_quick
+
+    # Shared list & kept copies of originals: export a small photo with a look and crop, verify
+    # deduplication (sharing twice, same bytes at another path, same-size different bytes),
+    # reference-counted removal, restoring from a kept copy into LUTTY_STATE_DIR/Restored after
+    # removing the original, `shared remove --copy` / `--copies`, and the detached
+    # `--shared-copy-worker` (with no path in argv) — all isolated under LUTTY_STATE_DIR.
+    import struct
+    import time
+    import zlib
+
+    def with_png_note(base_bytes: bytes, tag: bytes) -> bytes:
+        assert base_bytes.endswith(b"\x00\x00\x00\x00IEND\xae\x42\x60\x82")
+        payload = b"LuttyNote\x00" + tag
+        chunk = (
+            struct.pack(">I", len(payload))
+            + b"tEXt"
+            + payload
+            + struct.pack(">I", zlib.crc32(b"tEXt" + payload) & 0xFFFFFFFF)
+        )
+        return base_bytes[:-12] + chunk + base_bytes[-12:]
+
+    def wait_shared(env, expected_count: int, *, timeout: float = 60.0):  # Copying runs at background priority.
+        deadline = time.monotonic() + timeout
+        last = None
+        while True:
+            last = cli.call("shared", "list", without_workspace=True, env_overrides=env)
+            # A finished export is listed at once. Only its copy is made in the background.
+            assert last["count"] == expected_count, last
+            if all(item["hasKeptCopy"] for item in last["items"]):
+                return last
+            if time.monotonic() >= deadline:
+                raise AssertionError(f"Timed out waiting for {expected_count} shared entries with copies: {last}")
+            time.sleep(0.05)
+
+    shared_state = root / "shared-state"
+    shared_env = {"LUTTY_STATE_DIR": str(shared_state)}
+    originals_dir = shared_state / "Originals"
+    restored_root = shared_state / "Restored"
+    shared_photo = root / "shared-photo.png"
+    write_solid_png(shared_photo, 120, 90, (70, 140, 210))
+    base_png = shared_photo.read_bytes()
+    shared_photo_bytes = with_png_note(base_png, b"aaaa")
+    same_size_bytes = with_png_note(base_png, b"bbbb")
+    assert len(shared_photo_bytes) == len(same_size_bytes) and shared_photo_bytes != same_size_bytes
+    shared_photo.write_bytes(shared_photo_bytes)
+
+    cli.call("media", "add", shared_photo)
+    cli.call("media", "select", shared_photo)
+    cli.call("grade", "auto", "off")
+    cube = root / "Cool.cube"
+    cube.write_text("LUT_3D_SIZE 2\n" + "".join(
+        f"{r * 0.8} {g} {b}\n" for b in (0, 1) for g in (0, 1) for r in (0, 1)))
+    cli.call("look", "import", cube)
+    cli.call("look", "select", "Cool", "--strength", "0.65")
+    cli.call("picture", "crop", "--aspect", "4:5", "--rect", "0.1,0.1,0.6,0.8")
+    expected_grade = cli.call("grade", "show")
+
+    shared_export = cli.call(
+        "export", "run", root / "shared-out",
+        "--preset", "whatsapp",
+        env_overrides=shared_env,
+    )
+    assert shared_export["failures"] == 0 and len(shared_export["jobs"]) == 1, shared_export
+
+    listed = wait_shared(shared_env, 1)
+    assert listed["count"] == 1 and len(listed["items"]) == 1, listed
+    assert listed["totalCopyBytes"] == len(shared_photo_bytes), listed
+    shared_entry = listed["items"][0]
+    shared_id = shared_entry["id"]
+    assert shared_entry["destinationID"] == "whatsapp", shared_entry
+    assert shared_entry["originalAvailable"] is True, shared_entry
+    assert shared_entry["thumbnailPath"] and Path(shared_entry["thumbnailPath"]).is_file(), shared_entry
+    assert shared_entry["hasKeptCopy"] is True and shared_entry["keptCopyBytes"] == len(shared_photo_bytes), shared_entry
+    first_copy_path = Path(shared_entry["keptCopyPath"])
+    assert first_copy_path.is_file() and first_copy_path.parent.resolve() == originals_dir.resolve(), shared_entry
+
+    # Sharing the same original again (different destination) reuses the single kept copy.
+    second_export = cli.call(
+        "export", "run", root / "shared-out-ig",
+        "--preset", "instagram-feed",
+        env_overrides=shared_env,
+    )
+    assert second_export["failures"] == 0 and len(second_export["jobs"]) == 1, second_export
+    listed_twice = wait_shared(shared_env, 2)
+    assert listed_twice["count"] == 2 and listed_twice["totalCopyBytes"] == len(shared_photo_bytes), listed_twice
+    second_entry = next(item for item in listed_twice["items"] if item["id"] != shared_id)
+    assert Path(second_entry["keptCopyPath"]).resolve() == first_copy_path.resolve(), listed_twice
+
+    # Identical bytes at another path make no second copy.
+    twin_photo = root / "shared-photo-twin.png"
+    twin_photo.write_bytes(shared_photo_bytes)
+    cli.call("media", "add", twin_photo)
+    cli.call("media", "select", twin_photo)
+    twin_export = cli.call(
+        "export", "run", root / "shared-out-twin",
+        "--preset", "whatsapp",
+        env_overrides=shared_env,
+    )
+    assert twin_export["failures"] == 0, twin_export
+    listed_twin = wait_shared(shared_env, 3)
+    assert listed_twin["count"] == 3 and listed_twin["totalCopyBytes"] == len(shared_photo_bytes), listed_twin
+    twin_entry = next(item for item in listed_twin["items"] if item["id"] not in {shared_id, second_entry["id"]})
+    assert Path(twin_entry["keptCopyPath"]).resolve() == first_copy_path.resolve(), listed_twin
+
+    # A different file of the exact same size makes a second kept copy.
+    same_size_photo = root / "shared-photo-same-size.png"
+    same_size_photo.write_bytes(same_size_bytes)
+    cli.call("media", "add", same_size_photo)
+    cli.call("media", "select", same_size_photo)
+    same_size_export = cli.call(
+        "export", "run", root / "shared-out-same-size",
+        "--preset", "whatsapp",
+        env_overrides=shared_env,
+    )
+    assert same_size_export["failures"] == 0, same_size_export
+    listed_four = wait_shared(shared_env, 4)
+    assert listed_four["count"] == 4 and listed_four["totalCopyBytes"] == 2 * len(shared_photo_bytes), listed_four
+    same_size_entry = next(
+        item for item in listed_four["items"]
+        if item["id"] not in {shared_id, second_entry["id"], twin_entry["id"]}
+    )
+    second_copy_path = Path(same_size_entry["keptCopyPath"])
+    assert second_copy_path.is_file() and second_copy_path.resolve() != first_copy_path.resolve(), listed_four
+
+    # Removing one of the entries sharing the first copy keeps the file on disk.
+    cli.call("shared", "remove", twin_entry["id"], without_workspace=True, env_overrides=shared_env)
+    assert first_copy_path.is_file()
+    removed_copy_only = cli.call(
+        "shared", "remove", second_entry["id"], "--copy",
+        without_workspace=True, env_overrides=shared_env,
+    )
+    assert removed_copy_only["removed"] is False and removed_copy_only["removedCopy"] is True, removed_copy_only
+    assert first_copy_path.is_file()
+    cli.call("shared", "remove", second_entry["id"], without_workspace=True, env_overrides=shared_env)
+    assert first_copy_path.is_file()
+
+    # A failed export adds nothing to the Shared list.
+    broken_photo = root / "broken-shared.jpg"
+    broken_photo.write_bytes(b"not-a-valid-image")
+    cli.call("media", "add", broken_photo)
+    cli.call("media", "select", broken_photo)
+    failed_export = cli.call(
+        "export", "run", root / "shared-fail-out",
+        "--preset", "whatsapp",
+        env_overrides=shared_env,
+        expected=("E_EXPORT", 1), return_envelope=True,
+    )
+    assert failed_export["result"]["failures"] == 1, failed_export
+    listed_after_fail = cli.call("shared", "list", without_workspace=True, env_overrides=shared_env)
+    assert listed_after_fail["count"] == 2, listed_after_fail
+
+    # `shared show` returns the shared edit, kept copy metadata and total, and `shared open` preserves the edit.
+    shown = cli.call("shared", "show", shared_id, without_workspace=True, env_overrides=shared_env)
+    assert shown["hasKeptCopy"] is True and shown["keptCopyBytes"] == len(shared_photo_bytes), shown
+    assert shown["totalCopyBytes"] == 2 * len(shared_photo_bytes), shown
+    assert shown["edit"]["look"] == expected_grade["look"], (shown["edit"], expected_grade)
+    assert shown["edit"]["crop"] == expected_grade["crop"], (shown["edit"], expected_grade)
+
+    reopened_proj = root / "reopened-shared.luttyproj"
+    opened = cli.call(
+        "shared", "open", shared_id, "--project", reopened_proj,
+        without_workspace=True, env_overrides=shared_env,
+    )
+    assert Path(opened["projectPath"]).is_dir() and opened["restoredFromCopy"] is False, opened
+    reopened_grade = cli.call("--project", reopened_proj, "grade", "show", without_workspace=True, env_overrides=shared_env)
+    assert reopened_grade["look"] == expected_grade["look"], (reopened_grade, expected_grade)
+    assert abs(reopened_grade["strength"] - expected_grade["strength"]) < 1e-6, (reopened_grade, expected_grade)
+    assert reopened_grade["crop"] == expected_grade["crop"], (reopened_grade, expected_grade)
+    assert reopened_grade["rectangle"] == expected_grade["rectangle"], (reopened_grade, expected_grade)
+    assert reopened_grade["auto"] == expected_grade["auto"], (reopened_grade, expected_grade)
+
+    # Removing the original and running `shared open` restores the kept copy into shared_state/Restored
+    # with the same bytes and edit, reuses it on a second open, and keeps the project's file intact
+    # after removing the Shared entry (which deletes the kept copy in Originals/).
+    shared_photo.unlink()
+    reopened_from_copy = root / "reopened-from-copy.luttyproj"
+    opened_from_copy = cli.call(
+        "shared", "open", shared_id, "--project", reopened_from_copy,
+        without_workspace=True, env_overrides=shared_env,
+    )
+    assert opened_from_copy["restoredFromCopy"] is True, opened_from_copy
+    restored_path = Path(opened_from_copy["originalPath"])
+    assert restored_path.is_file() and restored_path.read_bytes() == shared_photo_bytes, opened_from_copy
+    assert restored_path.resolve().is_relative_to(restored_root.resolve()), restored_path
+    assert not restored_path.resolve().is_relative_to(originals_dir.resolve()), restored_path
+    restored_grade = cli.call("--project", reopened_from_copy, "grade", "show", without_workspace=True, env_overrides=shared_env)
+    assert restored_grade["look"] == expected_grade["look"], (restored_grade, expected_grade)
+    assert abs(restored_grade["strength"] - expected_grade["strength"]) < 1e-6, (restored_grade, expected_grade)
+    assert restored_grade["crop"] == expected_grade["crop"], (restored_grade, expected_grade)
+    assert restored_grade["rectangle"] == expected_grade["rectangle"], (restored_grade, expected_grade)
+
+    # Opening a second time uses the file already put back.
+    reopened_second = root / "reopened-from-copy-2.luttyproj"
+    opened_second = cli.call(
+        "shared", "open", shared_id, "--project", reopened_second,
+        without_workspace=True, env_overrides=shared_env,
+    )
+    assert opened_second["restoredFromCopy"] is False, opened_second
+    assert Path(opened_second["originalPath"]).resolve() == restored_path.resolve(), opened_second
+
+    # Removing the entry deletes its thumbnail and kept copy, while the restored project file stays.
+    thumb_path = Path(shared_entry["thumbnailPath"])
+    removed = cli.call("shared", "remove", shared_id, without_workspace=True, env_overrides=shared_env)
+    assert removed["removed"] is True, removed
+    assert not thumb_path.exists()
+    assert not first_copy_path.exists()
+    assert restored_path.is_file() and restored_path.read_bytes() == shared_photo_bytes
+
+    # Deleting the original and removing the kept copy with `--copy` makes `shared open` fail cleanly
+    # while leaving the entry in the list.
+    # While the original is gone, every way to delete that copy needs `--confirm`.
+    same_size_photo.unlink()
+    for target in ([same_size_entry["id"]], [same_size_entry["id"], "--copy"], ["--copies"]):
+        refusal = cli.call(
+            "shared", "remove", *target,
+            without_workspace=True, env_overrides=shared_env, expected=("E_OPERATION", 1),
+        )
+        assert "--confirm" in refusal and "only original left" in refusal, (target, refusal)
+        assert second_copy_path.is_file(), target
+    removed_second_copy = cli.call(
+        "shared", "remove", same_size_entry["id"], "--copy", "--confirm",
+        without_workspace=True, env_overrides=shared_env,
+    )
+    assert removed_second_copy["removed"] is False and removed_second_copy["removedCopy"] is True, removed_second_copy
+    assert removed_second_copy["totalCopyBytes"] == 0 and not second_copy_path.exists(), removed_second_copy
+    missing_msg = cli.call(
+        "shared", "open", same_size_entry["id"], "--project", root / "missing-shared.luttyproj",
+        without_workspace=True, env_overrides=shared_env, expected=("E_MEDIA", 1),
+    )
+    assert "original" in missing_msg.lower(), missing_msg
+    assert not (root / "missing-shared.luttyproj").exists()
+    still_listed = cli.call("shared", "list", without_workspace=True, env_overrides=shared_env)
+    assert still_listed["count"] == 1 and still_listed["items"][0]["originalAvailable"] is False, still_listed
+    cli.call("shared", "remove", same_size_entry["id"], without_workspace=True, env_overrides=shared_env)
+    assert cli.call("shared", "list", without_workspace=True, env_overrides=shared_env)["count"] == 0
+
+    # Direct `--shared-copy-worker` test: argv holds no file path, reads pending entry from shared.json,
+    # and creates its kept copy in Originals/.
+    worker_state = root / "worker-only-state"
+    worker_state.mkdir(parents=True, exist_ok=True)
+    worker_photo = root / "worker-photo.png"
+    worker_photo.write_bytes(shared_photo_bytes)
+    worker_stat = worker_photo.stat()
+    worker_entry_id = str(uuid4()).upper()
+    (worker_state / "shared.json").write_text(json.dumps({
+        "version": 1,
+        "sent": [{
+            "id": worker_entry_id,
+            "date": "2026-12-25T12:00:00Z",
+            "isVideo": False,
+            "originalPath": str(worker_photo.resolve()),
+            "originalFileSize": worker_stat.st_size,
+            "originalModifiedSeconds": int(worker_stat.st_mtime_ns // 1_000_000_000),
+            "originalModifiedNanoseconds": int(worker_stat.st_mtime_ns % 1_000_000_000),
+            "projectPath": str(reopened_proj.resolve()),
+            "pendingCopy": True,
+        }],
+    }))
+    worker_argv = [str(cli.binary), "--shared-copy-worker"]
+    assert len(worker_argv) == 2 and str(worker_photo) not in " ".join(worker_argv), worker_argv
+    worker_proc = subprocess.run(
+        worker_argv,
+        env={**os.environ, "LUTTY_STATE_DIR": str(worker_state)},
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert worker_proc.returncode == 0, (worker_proc.returncode, worker_proc.stderr)
+    worker_listed = cli.call(
+        "shared", "list", without_workspace=True,
+        env_overrides={"LUTTY_STATE_DIR": str(worker_state)},
+    )
+    assert worker_listed["count"] == 1 and worker_listed["totalCopyBytes"] == len(shared_photo_bytes), worker_listed
+    worker_item = worker_listed["items"][0]
+    assert worker_item["id"] == worker_entry_id and worker_item["hasKeptCopy"] is True, worker_item
+    assert Path(worker_item["keptCopyPath"]).read_bytes() == shared_photo_bytes
+
+    # While the project it was shared from still exists, opening the copy in another one keeps the old place in the
+    # list. Only that place lets the first project relink the file.
+    worker_photo.unlink()
+    worker_opened = cli.call(
+        "shared", "open", worker_entry_id, "--project", root / "worker-reopened.luttyproj",
+        without_workspace=True, env_overrides={"LUTTY_STATE_DIR": str(worker_state)},
+    )
+    assert worker_opened["restoredFromCopy"] is True, worker_opened
+    worker_after = cli.call(
+        "shared", "list", without_workspace=True,
+        env_overrides={"LUTTY_STATE_DIR": str(worker_state)},
+    )
+    assert worker_after["items"][0]["originalPath"] == worker_item["originalPath"], worker_after
+
+    # Trimmed clip + `export run --enqueue`: Reel creation (`unify run`) adds nothing to Shared,
+    # exporting a trimmed clip via `--enqueue` records one entry, `shared open` preserves the trim,
+    # and `shared remove --copies` removes all kept copies while keeping entries.
+    clip_path = root / "shared-clip.mp4"
+    cli.call(
+        "unify", "run", clip_path, first, second,
+        "--options", '{"style":"slideshow","draft":true,"fps":24,"photoSeconds":1.0}',
+        without_workspace=True, env_overrides=shared_env,
+    )
+    assert clip_path.is_file()
+    assert cli.call("shared", "list", without_workspace=True, env_overrides=shared_env)["count"] == 0
+
+    cli.call("media", "add", clip_path)
+    cli.call("media", "select", clip_path)
+    cli.call("grade", "auto", "off")
+    full_timeline = cli.call("timeline", "inspect")
+    trim_split = cli.call("timeline", "split", "0.8")
+    cli.call("timeline", "delete", trim_split["segments"][0]["id"])
+    expected_timeline = cli.call("timeline", "inspect")
+    assert expected_timeline["totalDuration"] < full_timeline["totalDuration"] - 0.5, (expected_timeline, full_timeline)
+
+    enqueued = cli.call(
+        "export", "run", root / "shared-clip-out",
+        "--preset", "custom",
+        "--settings", '{"longEdge":160}',
+        "--enqueue",
+        env_overrides=shared_env,
+    )
+    assert len(enqueued["jobs"]) == 1, enqueued
+    enqueued_id = enqueued["jobs"][0]["id"]
+    waited = cli.call("export", "wait", enqueued_id, "--seconds", "30", env_overrides=shared_env)
+    assert waited["status"] == "done", waited
+
+    listed_clip = wait_shared(shared_env, 1)
+    assert listed_clip["count"] == 1, listed_clip
+    clip_entry = listed_clip["items"][0]
+    assert clip_entry["isVideo"] is True and clip_entry["originalAvailable"] is True, clip_entry
+    assert clip_entry["hasKeptCopy"] is True and listed_clip["totalCopyBytes"] == clip_path.stat().st_size, listed_clip
+    clip_copy_path = Path(clip_entry["keptCopyPath"])
+    assert clip_copy_path.is_file()
+
+    reopened_clip_proj = root / "reopened-clip.luttyproj"
+    cli.call(
+        "shared", "open", clip_entry["id"], "--project", reopened_clip_proj,
+        without_workspace=True, env_overrides=shared_env,
+    )
+    reopened_timeline = cli.call(
+        "--project", reopened_clip_proj, "timeline", "inspect",
+        without_workspace=True, env_overrides=shared_env,
+    )
+    assert abs(reopened_timeline["totalDuration"] - expected_timeline["totalDuration"]) < 0.05, (
+        reopened_timeline, expected_timeline
+    )
+    assert len(reopened_timeline["segments"]) == len(expected_timeline["segments"]), (
+        reopened_timeline, expected_timeline
+    )
+    assert reopened_timeline["totalDuration"] < full_timeline["totalDuration"] - 0.5, reopened_timeline
+
+    cleared_copies = cli.call("shared", "remove", "--copies", without_workspace=True, env_overrides=shared_env)
+    assert cleared_copies["removedCopies"] == 1 and cleared_copies["totalCopyBytes"] == 0, cleared_copies
+    assert not clip_copy_path.exists()
+    after_clear_copies = cli.call("shared", "list", without_workspace=True, env_overrides=shared_env)
+    assert after_clear_copies["count"] == 1 and after_clear_copies["items"][0]["hasKeptCopy"] is False, after_clear_copies
+
 
 @scenario(name="export_sets", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("export",))
 def export_sets(cli, root):
@@ -722,7 +1182,8 @@ def export_sets(cli, root):
     assert late_export["failures"] == 0, late_export
     late_preview_rgb = sample_center_rgb(late_preview_path)
     late_export_rgb = sample_center_rgb(Path(late_export["jobs"][0]["output"]))
-    assert abs(late_preview["time"] - 1.2) < 0.01, late_preview
+    # The reported time is that of the frame shown, the last one at or before 1.2 s.
+    assert abs(late_preview["time"] - 28 / 24) < 0.01, late_preview
     assert late_preview_rgb[2] > 160 and late_preview_rgb[0] < 90, f"expected blue t=1.2 preview, got {late_preview_rgb}"
     assert late_export_rgb[2] > 160 and late_export_rgb[0] < 90, f"expected blue t=1.2 export, got {late_export_rgb}"
 
@@ -2131,8 +2592,9 @@ def export_inspect(cli, root):
     [saved] = job["deliveries"]
     assert saved["report"]["mode"] == "quick" and saved["report"]["outcome"] == "passed", saved
     [good] = cli.call("export", "inspect", job["id"], "--full")["files"]
+    assert good["output"] == job["output"]
     assert good["report"]["outcome"] == "passed" and not good["changedSinceExport"], good
-    assert str(root) not in json.dumps(good)
+    assert str(root) not in json.dumps(good["report"])
 
     # Another file in its place gets no benefit from that pass.
     output = Path(job["output"])
@@ -2190,3 +2652,360 @@ def export_inspect(cli, root):
     sample_webp.write_bytes(base64.b64decode("UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA="))
     webp_report = cli.call("export", "inspect", sample_webp, without_workspace=True)
     assert webp_report["outcome"] == "passed", webp_report
+
+
+@scenario(name="export_course", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("export", "transcript"))
+def export_course(cli, root):
+    """Course clip export: first export, safe replacement, media.toml preservation, ownership refusal, and rollback on failure."""
+    import re
+    import tomllib
+
+    clip = root / "course-source.mp4"
+    # Tiny 64x36 4.0 s clip: blue 0..2 s, orange 2..4 s, with voiced tone and middle silence.
+    subprocess.run(
+        [
+            "ffmpeg", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", "color=c=#224466:s=64x36:r=24:d=2.0",
+            "-f", "lavfi", "-i", "color=c=#cc6622:s=64x36:r=24:d=2.0",
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=1.5",
+            "-f", "lavfi", "-i", "anullsrc=channel_layout=mono:sample_rate=48000:duration=1.5",
+            "-f", "lavfi", "-i", "sine=frequency=520:sample_rate=48000:duration=1.0",
+            "-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0[v];[2:a][3:a][4:a]concat=n=3:v=0:a=1[a]",
+            "-map", "[v]", "-map", "[a]",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "96k",
+            "-metadata", "creation_time=2020-01-02T03:04:05Z",
+            "-shortest", str(clip),
+        ],
+        check=True,
+        timeout=30,
+    )
+    source_digest = digest(clip)
+
+    fixture = root / "course-transcript.json"
+    fixture.write_text(json.dumps({
+        "language": "en-GB",
+        "tokens": [
+            {"text": "Open", "startSeconds": 0.10, "endSeconds": 0.40},
+            {"text": "um", "startSeconds": 0.42, "endSeconds": 0.80},
+            {"text": "the", "startSeconds": 0.80, "endSeconds": 1.20},
+            {"text": "file.", "startSeconds": 1.25, "endSeconds": 1.60},
+            {"text": "Then", "startSeconds": 2.60, "endSeconds": 2.80},
+            {"text": "save", "startSeconds": 2.85, "endSeconds": 3.30},
+            {"text": "it.", "startSeconds": 3.35, "endSeconds": 3.70},
+        ],
+    }))
+    env_overrides = {"LUTTY_TRANSCRIPT_FIXTURE": str(fixture)}
+
+    cli.call("workspace", "init")
+    cli.call("media", "add", clip)
+    cli.call("media", "select", clip)
+
+    # 1. Validation before exporting anything (ts-builder rules, trailing newlines, and missing transcript).
+    uncreated_dir = root / "not-created-yet"
+    cli.call("export", "course", uncreated_dir, "--id", "123bad", "--title", "Valid", expected=("E_USAGE", 2))
+    cli.call("export", "course", uncreated_dir, "--id", "../escape", "--title", "Valid", expected=("E_USAGE", 2))
+    cli.call("export", "course", uncreated_dir, "--id", "demo-join\n", "--title", "Valid", expected=("E_USAGE", 2))
+    cli.call("export", "course", uncreated_dir, "--id", "demo-join", "--title", "   ", expected=("E_USAGE", 2))
+    cli.call("export", "course", uncreated_dir, "--id", "demo-join", "--title", "Valid", "--kind", "bogus", expected=("E_USAGE", 2))
+    cli.call("export", "course", uncreated_dir, "--id", "demo-join", "--title", "Valid", "--alt", "  ", expected=("E_USAGE", 2))
+    cli.call("export", "course", uncreated_dir, "--id", "demo-join", "--title", "Valid", "--lang", "123", expected=("E_USAGE", 2))
+    cli.call("export", "course", uncreated_dir, "--id", "demo-join", "--title", "Valid", "--lang", "en-GB\n", expected=("E_USAGE", 2))
+    no_transcript = cli.call(
+        "export", "course", uncreated_dir,
+        "--id", "demo-join", "--title", "Join two tables",
+        env_overrides=env_overrides,
+        expected=("E_OPERATION", 1),
+    )
+    assert "transcript analyze" in no_transcript, no_transcript
+    assert not uncreated_dir.exists(), "failed pre-checks must not create the destination folder"
+
+    # Transcribe, apply an imported custom look (whose name must not leak into MP4 metadata), and cut a filler.
+    secret_look = root / "SecretClientLook.cube"
+    secret_look.write_text(
+        "TITLE \"SecretClientLook\"\n"
+        "LUT_3D_SIZE 2\n"
+        "0.0 0.0 0.0\n"
+        "1.0 0.0 0.0\n"
+        "0.0 1.0 0.0\n"
+        "1.0 1.0 0.0\n"
+        "0.0 0.0 1.0\n"
+        "1.0 0.0 1.0\n"
+        "0.0 1.0 1.0\n"
+        "1.0 1.0 1.0\n",
+        encoding="utf-8",
+    )
+    cli.call("look", "import", secret_look)
+    cli.call("look", "select", secret_look)
+    cli.call("transcript", "analyze", env_overrides=env_overrides)
+    cli.call("timeline", "split", "0.5")
+    cut_segment = cli.call("timeline", "split", "0.875")["segments"][1]
+    cli.call("timeline", "delete", cut_segment["id"])
+
+    # 2. First export into a folder with an existing media.toml containing comments, CRLF endings,
+    # another entry with arrays, multi-line strings, script, and [[media.voices]], plus a different-files entry.
+    media_dir = root / "courseware" / "unit01-sql" / "learner" / "module01-joins" / "clips"
+    media_dir.mkdir(parents=True)
+    media_toml = media_dir / "media.toml"
+    existing_prefix = (
+        "# Course media catalogue — keep this comment\r\n"
+        "\r\n"
+        "[[media]]\r\n"
+        'id = "existing-clip" # inline comment\r\n'
+        'kind = "screencast"\r\n'
+        'title = "Keep this entry untouched"\r\n'
+        'script = "script-owned.md"\r\n'
+        'alt = """Multi-line\r\n'
+        '[[media]] not a header\r\n'
+        '"""\r\n'
+        'review-manifests = [\r\n'
+        '  "review/a.json",\r\n'
+        '  "review/b.json",\r\n'
+        ']\r\n'
+        'poster = "existing-clip.png"\r\n'
+        "minutes = 1.5\r\n"
+        "[[media.voices]]\r\n"
+        'name = "Alice"\r\n'
+        'file = "alice-owned.mp4"\r\n'
+        'captions = "alice-owned.vtt"\r\n'
+        "\r\n"
+        "[[media]]\r\n"
+        'id = "m-grain"\r\n'
+        'kind = "animation"\r\n'
+        'title = "Name the grain"\r\n'
+        'file = "grain.webm"\r\n'
+        'captions = "grain.en.vtt"\r\n'
+        'transcript = "grain.md"\r\n'
+        'poster = "grain.png"\r\n'
+        "minutes = 0.5\r\n"
+    )
+    media_toml.write_bytes(existing_prefix.encode("utf-8"))
+
+    workspace_before = digest(cli.workspace)
+    first = cli.call(
+        "export", "course", media_dir,
+        "--id", "demo-join",
+        "--title", "Join two tables",
+        "--kind", "demo",
+        "--lang", "en-GB",
+        "--poster", "0.4",
+        "--alt", "Demonstrate joining two tables",
+        env_overrides=env_overrides,
+    )
+    assert digest(cli.workspace) == workspace_before, "export course must not mutate the workspace"
+    assert first["id"] == "demo-join" and first["kind"] == "demo" and first["lang"] == "en-GB", first
+    assert first["replaced"] is False, first
+    assert first["lessonLine"] == "![Demonstrate joining two tables](clips/demo-join.mp4){media=demo-join}", first
+
+    video_path = media_dir / "demo-join.mp4"
+    vtt_path = media_dir / "demo-join.vtt"
+    md_path = media_dir / "demo-join.md"
+    poster_path = media_dir / "demo-join.png"
+    expected_files = {
+        "video": str(video_path),
+        "captions": str(vtt_path),
+        "transcript": str(md_path),
+        "poster": str(poster_path),
+        "mediaToml": str(media_toml),
+    }
+    assert first["files"] == expected_files, first
+    assert first["outputs"] == [
+        str(video_path), str(vtt_path), str(md_path), str(poster_path), str(media_toml)
+    ], first
+    assert sorted(p.name for p in media_dir.iterdir()) == [
+        "demo-join.md", "demo-join.mp4", "demo-join.png", "demo-join.vtt", "media.toml",
+    ]
+
+    # Verify exported video, poster, captions, transcript, and privacy (no date, look name, source name, GPS or serial).
+    movie_info = ffprobe_movie(video_path)
+    video_streams = [s for s in movie_info["streams"] if s.get("codec_type") == "video"]
+    assert len(video_streams) == 1 and video_streams[0]["codec_name"] == "h264", movie_info
+    exported_duration = float(movie_info["format"]["duration"])
+    assert abs(exported_duration - 3.625) < 0.25, exported_duration
+    format_tags = {k.lower(): str(v) for k, v in movie_info["format"].get("tags", {}).items()}
+    assert not any("location" in k or "serial" in k or "gps" in k for k in format_tags), format_tags
+    mp4_bytes = video_path.read_bytes()
+    assert b"SecretClientLook" not in mp4_bytes, "imported look name must not appear in exported MP4"
+    assert b"course-source" not in mp4_bytes, "source clip name must not appear in exported MP4"
+    assert b"2020-01-02" not in mp4_bytes and "2020-01-02" not in json.dumps(movie_info), format_tags
+    assert "date" not in format_tags and "description" not in format_tags and "comment" not in format_tags, format_tags
+
+    assert image_size(poster_path) == {"width": 64, "height": 36}
+    poster_meta = inspect_still_metadata([poster_path])[str(poster_path)]
+    assert not poster_meta["hasGPS"] and "model" not in poster_meta, poster_meta
+    first_poster_digest = digest(poster_path)
+
+    vtt_text = vtt_path.read_text(encoding="utf-8")
+    assert vtt_text.startswith("WEBVTT\n\n"), vtt_text
+    assert "um" not in vtt_text and "Open the file." in vtt_text and "Then save it." in vtt_text, vtt_text
+    cue_ends = re.findall(r"-->\s+(\d{2}):(\d{2}):(\d{2}\.\d{3})", vtt_text)
+    assert cue_ends, vtt_text
+    last_cue_end = max(int(h) * 3600 + int(m) * 60 + float(s) for h, m, s in cue_ends)
+    md_text = md_path.read_text(encoding="utf-8")
+    assert md_text.startswith("# Join two tables\n\n"), md_text
+    assert "course-source" not in md_text, md_text
+    assert "Open the file." in md_text and "Then save it." in md_text and "um" not in md_text, md_text
+
+    # Verify media.toml kept existing comments, arrays, voices, and entries byte-for-byte, kept CRLF, and passes ts-builder rules.
+    toml_raw = media_toml.read_bytes()
+    assert toml_raw.startswith(existing_prefix.encode("utf-8")), toml_raw
+    assert b"\r\n" in toml_raw and b"\n" not in toml_raw.replace(b"\r\n", b""), toml_raw
+    catalogue = tomllib.loads(toml_raw.decode("utf-8"))
+    assert list(catalogue.keys()) == ["media"] and len(catalogue["media"]) == 3, catalogue
+    assert catalogue["media"][0]["id"] == "existing-clip" and catalogue["media"][1]["id"] == "m-grain", catalogue
+    entry = catalogue["media"][2]
+    assert entry["id"] == "demo-join" and entry["kind"] == "demo" and entry["title"] == "Join two tables", entry
+    assert entry["file"] == "demo-join.mp4" and entry["captions"] == "demo-join.vtt", entry
+    assert entry["transcript"] == "demo-join.md" and entry["poster"] == "demo-join.png", entry
+    assert entry["lang"] == "en-GB", entry
+    assert entry["minutes"] > 0 and entry["minutes"] * 60 >= last_cue_end, (entry, last_cue_end)
+
+    # 3. Second export with the same id replaces files in place, keeping unmanaged fields, comments, and other entries.
+    with_unmanaged = toml_raw.decode("utf-8") + '# Keep my note\r\nalt = "Author custom field"\r\n'
+    media_toml.write_bytes(with_unmanaged.encode("utf-8"))
+
+    second = cli.call(
+        "export", "course", media_dir,
+        "--id", "demo-join",
+        "--title", "Join two tables (updated)",
+        "--kind", "screencast",
+        "--poster", "2.5",
+        "--alt", "Updated join demo",
+        env_overrides=env_overrides,
+    )
+    assert second["replaced"] is True, second
+    assert second["lessonLine"] == "![Updated join demo](clips/demo-join.mp4){media=demo-join}", second
+    assert sorted(p.name for p in media_dir.iterdir()) == [
+        "demo-join.md", "demo-join.mp4", "demo-join.png", "demo-join.vtt", "media.toml",
+    ]
+    assert digest(poster_path) != first_poster_digest, "poster at 2.5 s (orange) must differ from 0.4 s (blue)"
+    assert md_path.read_text(encoding="utf-8").startswith("# Join two tables (updated)\n\n")
+
+    replaced_raw = media_toml.read_bytes()
+    assert replaced_raw.startswith(existing_prefix.encode("utf-8")), replaced_raw
+    assert b"# Keep my note\r\n" in replaced_raw, replaced_raw
+    assert b'alt = "Author custom field"\r\n' in replaced_raw, replaced_raw
+    assert b'lang = "en-GB"\r\n' in replaced_raw, replaced_raw
+    assert b"\n" not in replaced_raw.replace(b"\r\n", b""), replaced_raw
+    replaced_catalogue = tomllib.loads(replaced_raw.decode("utf-8"))
+    assert len(replaced_catalogue["media"]) == 3, replaced_catalogue
+    updated_entry = replaced_catalogue["media"][2]
+    assert updated_entry["title"] == "Join two tables (updated)" and updated_entry["kind"] == "screencast", updated_entry
+    assert updated_entry["alt"] == "Author custom field" and updated_entry["lang"] == "en-GB", updated_entry
+
+    # 4. Refusal for entries with other files, voices-owned files (case-insensitively), unowned files, source file, and unsafe media.toml.
+    toml_before_refusal = digest(media_toml)
+    cli.call(
+        "export", "course", media_dir,
+        "--id", "m-grain", "--title", "Must not hijack m-grain",
+        env_overrides=env_overrides,
+        expected=("E_EXISTS", 1),
+    )
+    assert digest(media_toml) == toml_before_refusal and not (media_dir / "m-grain.mp4").exists()
+
+    # Refuses overwriting a voice or script file belonging to another entry, even with different letter case.
+    cli.call(
+        "export", "course", media_dir,
+        "--id", "Alice-Owned", "--title", "Must not overwrite voice file",
+        env_overrides=env_overrides,
+        expected=("E_EXISTS", 1),
+    )
+    cli.call(
+        "export", "course", media_dir,
+        "--id", "Script-Owned", "--title", "Must not overwrite script file",
+        env_overrides=env_overrides,
+        expected=("E_EXISTS", 1),
+    )
+    assert digest(media_toml) == toml_before_refusal
+    assert not (media_dir / "Alice-Owned.mp4").exists() and not (media_dir / "Script-Owned.md").exists()
+
+    stranger = media_dir / "stranger.mp4"
+    stranger.write_bytes(b"hand-made video")
+    stranger_digest = digest(stranger)
+    refused_unowned = cli.call(
+        "export", "course", media_dir,
+        "--id", "stranger", "--title", "Should not overwrite",
+        env_overrides=env_overrides,
+        expected=("E_EXISTS", 1),
+    )
+    assert "stranger.mp4" in refused_unowned, refused_unowned
+    assert digest(stranger) == stranger_digest and digest(media_toml) == toml_before_refusal
+    assert not (media_dir / "stranger.vtt").exists()
+    assert not (media_dir / "stranger.md").exists()
+    assert not (media_dir / "stranger.png").exists()
+    stranger.unlink()
+
+    # Never overwrite the source file being edited.
+    cli.call(
+        "export", "course", root,
+        "--id", "course-source", "--title", "Must not clobber source",
+        env_overrides=env_overrides,
+        expected=("E_EXPORT", 1),
+    )
+    assert digest(clip) == source_digest
+
+    # Never modify a media.toml that cannot be parsed safely.
+    bad_dir = root / "bad-toml-media"
+    bad_dir.mkdir()
+    bad_toml = bad_dir / "media.toml"
+    bad_toml.write_text('[[media]]\nid = "unclosed\n', encoding="utf-8")
+    bad_digest = digest(bad_toml)
+    cli.call(
+        "export", "course", bad_dir,
+        "--id", "demo-join", "--title", "Should fail safely",
+        env_overrides=env_overrides,
+        expected=("E_EXPORT", 1),
+    )
+    assert digest(bad_toml) == bad_digest
+    assert sorted(p.name for p in bad_dir.iterdir()) == ["media.toml"]
+
+    # 5. A failed re-export leaves every file of the old clip and media.toml intact.
+    snapshot_before_failure = {
+        path.name: digest(path)
+        for path in (video_path, vtt_path, md_path, poster_path, media_toml)
+    }
+
+    # Muting the clip's sound must be refused before export and leave the old set intact.
+    cli.call("audio", "set", '{"muted":true}')
+    muted_msg = cli.call(
+        "export", "course", media_dir,
+        "--id", "demo-join", "--title", "Should fail when muted",
+        env_overrides=env_overrides,
+        expected=("E_OPERATION", 1),
+    )
+    assert "muted" in muted_msg or "removed" in muted_msg, muted_msg
+    for path in (video_path, vtt_path, md_path, poster_path, media_toml):
+        assert digest(path) == snapshot_before_failure[path.name], f"{path.name} changed after muted export"
+    cli.call("history", "undo")
+
+    # Mute all shots so no transcribed words can be heard; export must fail and keep the old set untouched.
+    cli.call("timeline", "speed", "0", "1", "--pitch", "mute")
+    cli.call("timeline", "speed", "1", "1", "--pitch", "mute")
+    cli.call(
+        "export", "course", media_dir,
+        "--id", "demo-join", "--title", "Should fail on muted clip",
+        env_overrides=env_overrides,
+        expected=("E_OPERATION", 1),
+    )
+    for path in (video_path, vtt_path, md_path, poster_path, media_toml):
+        assert digest(path) == snapshot_before_failure[path.name], f"{path.name} changed after failed export"
+    cli.call("history", "undo")
+    cli.call("history", "undo")
+
+    # A corrupt clip selected with --file also fails cleanly without touching the existing set or leaving staging dirs.
+    broken = root / "broken.mp4"
+    broken.write_bytes(b"not a valid movie")
+    cli.call("media", "add", broken)
+    cli.call(
+        "export", "course", media_dir,
+        "--id", "demo-join", "--title", "Should fail on broken clip",
+        "--file", broken,
+        env_overrides=env_overrides,
+        expected=("E_OPERATION", 1),
+    )
+    for path in (video_path, vtt_path, md_path, poster_path, media_toml):
+        assert digest(path) == snapshot_before_failure[path.name], f"{path.name} changed after broken-clip failure"
+    assert sorted(p.name for p in media_dir.iterdir()) == [
+        "demo-join.md", "demo-join.mp4", "demo-join.png", "demo-join.vtt", "media.toml",
+    ]
+    assert digest(clip) == source_digest

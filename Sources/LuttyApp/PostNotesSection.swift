@@ -70,7 +70,7 @@ struct PostNotesSection: View {
 
                 VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
                     if showsMultiScopeNote, let currentFile = workspace.selection {
-                        LuttyRowNote("Notes are saved per file. Editing notes for \(currentFile.lastPathComponent).")
+                        LuttyRowNote("Notes are saved per file. Editing notes for \(currentFile.itemName).")
                             .accessibilityIdentifier("lutty.export.postNotes.perFileNote")
                     }
 
@@ -101,6 +101,7 @@ struct PostNotesSection: View {
                             .accessibilityLabel(isSocialPreset ? "Instagram caption" : "Caption")
                             .optionTooltip("Caption", detail: "The words to post with this file. Exporting can copy them for you.")
                     }
+                    .tutorialTarget(.copyCaption)
 
                     LuttyDisclosure(
                         "Alt Text",
@@ -142,6 +143,8 @@ struct PostNotesSection: View {
                             showsTitle: true
                         ) {
                             if workspace.copyCaptionToPasteboard() {
+                                // The caption is finished, so ⌘↩ exports again.
+                                NSApp.keyWindow?.makeFirstResponder(nil)
                                 feedback.flashCaption()
                             }
                         }

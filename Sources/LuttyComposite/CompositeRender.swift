@@ -234,9 +234,13 @@ public enum CompositeRender {
             neededSourceIDs.insert(id)
         }
 
+        let neededSources = neededSourceIDs.sorted().compactMap { plan.project.source(forID: $0) }
+        let replacementSessions = try await openPictureReplacementSessions(for: neededSources, baseDirectory: effectiveBase, sourceEdits: sourceEdits)
+        defer { replacementSessions.values.forEach { $0.close() } }
+
         let prefer422 = plan.project.output.codec.isProRes
         let (descriptors, decodeSlotBySourceID, stillImages) = try buildSharedMediaBindings(
-            for: neededSourceIDs.sorted().compactMap { plan.project.source(forID: $0) },
+            for: neededSources,
             baseDirectory: effectiveBase,
             sourceEdits: sourceEdits,
             prefer422: prefer422,
@@ -269,6 +273,7 @@ public enum CompositeRender {
             preloadedBorderImages: preloadedLayoutAssets.borderImages,
             preloadedPartImages: preloadedLayoutAssets.partImages,
             sourceEdits: sourceEdits,
+            pictureReplacementSessions: replacementSessions,
             tokenContext: tokenContext,
             baseDirectory: effectiveBase,
             engine: engine
@@ -293,8 +298,19 @@ public enum CompositeRender {
         }
         let engine = GradeEngine(context: GradeEngine.overlappedContext())
 
-        // 1. Open one shared reader pool for all visual video sources (deduplicated per parent file) and preload stills.
+        // 1. Refuse clips with replaced voice, validate screen replacements, and open shared readers.
+        for source in plan.project.sources {
+            if let audio = sourceEdits[source.id]?.audioEdits {
+                let url = source.resolvedURL(relativeTo: effectiveBase)
+                try VoiceReplacementMixer.refuseUnsupportedExport(
+                    clipName: url.itemName, audio: audio, exportKind: "Composite"
+                )
+            }
+        }
         let visualSources = plan.project.sources.filter(\.role.isVisual)
+        let replacementSessions = try await openPictureReplacementSessions(for: visualSources, baseDirectory: effectiveBase, sourceEdits: sourceEdits)
+        defer { replacementSessions.values.forEach { $0.close() } }
+
         let prefer422 = plan.project.output.codec.isProRes
         let (descriptors, decodeSlotBySourceID, stillImages) = try buildSharedMediaBindings(
             for: visualSources,
@@ -361,6 +377,7 @@ public enum CompositeRender {
             preloadedBorderImages: preloadedLayoutAssets.borderImages,
             preloadedPartImages: preloadedLayoutAssets.partImages,
             sourceEdits: sourceEdits,
+            pictureReplacementSessions: replacementSessions,
             tokenContext: tokenContext,
             baseDirectory: effectiveBase,
             engine: engine
@@ -380,6 +397,19 @@ public enum CompositeRender {
     }
 
     // MARK: - Private Helpers
+
+    private static func openPictureReplacementSessions(
+        for sources: [CompositeSource], baseDirectory: URL?, sourceEdits: [String: CompositeSourceEditOverrides]
+    ) async throws -> [String: PictureReplacementSession] {
+        var sessions: [String: PictureReplacementSession] = [:], ok = false
+        defer { if !ok { sessions.values.forEach { $0.close() } } }
+        for source in sources where source.role.isVisual {
+            let url = source.resolvedURL(relativeTo: baseDirectory)
+            if GradeEngine.isVideo(url), let g = sourceEdits[source.id]?.effectiveVisualGrade(),
+               let s = try await PictureReplacementRenderer.openForExport(of: g, clipURL: url) { sessions[source.id] = s }
+        }
+        ok = true; return sessions
+    }
 
     private struct SharedDecodeKey: Hashable {
         let canonicalPath: String
@@ -428,7 +458,7 @@ public enum CompositeRender {
                     stillImages[source.id] = cached
                 } else {
                     guard let image = loadNormalizedStill(url: url, inputProfile: profile, engine: engine) else {
-                        throw LuttyError.message("Could not decode \(url.lastPathComponent).")
+                        throw LuttyError.message("Could not decode \(url.itemName).")
                     }
                     stillByKey[key] = image
                     stillImages[source.id] = image
@@ -643,6 +673,7 @@ public enum CompositeRender {
         let preloadedBorderImages: [String: CIImage]
         let preloadedPartImages: [String: CIImage]
         let sourceEdits: [String: CompositeSourceEditOverrides]
+        let pictureReplacementSessions: [String: PictureReplacementSession]
         let tokenContext: TextTokenContext?
         let baseDirectory: URL?
         let engine: GradeEngine
@@ -656,6 +687,7 @@ public enum CompositeRender {
             preloadedBorderImages: [String: CIImage] = [:],
             preloadedPartImages: [String: CIImage] = [:],
             sourceEdits: [String: CompositeSourceEditOverrides],
+            pictureReplacementSessions: [String: PictureReplacementSession] = [:],
             tokenContext: TextTokenContext?,
             baseDirectory: URL?,
             engine: GradeEngine
@@ -668,6 +700,7 @@ public enum CompositeRender {
             self.preloadedBorderImages = preloadedBorderImages
             self.preloadedPartImages = preloadedPartImages
             self.sourceEdits = sourceEdits
+            self.pictureReplacementSessions = pictureReplacementSessions
             self.tokenContext = tokenContext
             self.baseDirectory = baseDirectory
             self.engine = engine
@@ -800,13 +833,15 @@ public enum CompositeRender {
                 )
             }
 
-            if let overrides = sourceEdits[sourceID], let grade = overrides.effectiveVisualGrade() {
+            if let overrides = sourceEdits[sourceID], var grade = overrides.effectiveVisualGrade() {
+                grade.pictureReplacementSession = pictureReplacementSessions[sourceID]
                 let gradeTime = sourceTime.isNumeric ? sourceTime.seconds : nil
                 let sharedSlotID = decodeSlotBySourceID[sourceID] ?? SourceSlotID(sourceID)
                 let hasHDRTransfer = stillImages[sourceID] == nil
                     && (pool?.info(for: sharedSlotID)?.transfer.isHDR == true)
                 let sourceIsHDR = ViewerSurface.isHighDynamicRange(sourceIsTaggedHDR: hasHDRTransfer, input: grade.input)
                 image = engine.render(image, with: grade, at: gradeTime, sourceIsHDR: sourceIsHDR)
+                try grade.pictureReplacementSession?.checkFailure()
                 if image.extent.origin != .zero, !image.extent.isInfinite {
                     image = image.transformed(
                         by: CGAffineTransform(translationX: -image.extent.minX, y: -image.extent.minY)

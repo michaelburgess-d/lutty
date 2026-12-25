@@ -441,6 +441,9 @@ public final class FrameFXPreviewRenderer {
         engine: GradeEngine,
         progress: (@Sendable (Double) -> Void)? = nil
     ) async throws -> FrameFXVideoPreviewResult {
+        let replacementSession = try await PictureReplacementRenderer.openForExport(of: grade, clipURL: source)
+        defer { replacementSession?.close() }
+
         let loopProgress: (@Sendable (Double) -> Void)? = progress.map { cb in
             { @Sendable fraction in cb(fraction * 0.65) }
         }
@@ -531,6 +534,7 @@ public final class FrameFXPreviewRenderer {
             } : nil
 
             var renderGrade = frame.isGap ? Grade() : grade
+            renderGrade.pictureReplacementSession = frame.isGap ? nil : replacementSession
             renderGrade.textOverlays = grade.textOverlays
             renderGrade.textTokenContext = grade.textTokenContext
             let rendered = ProductionExport.render(
@@ -548,6 +552,7 @@ public final class FrameFXPreviewRenderer {
                 skipSpatialNoiseReduction: frame.temporalApplied,
                 enhanceGraded: enhanceClosure
             )
+            try replacementSession?.checkFailure()
 
             var pixelBuffer: CVPixelBuffer?
             if let pool = adaptor.pixelBufferPool {

@@ -272,9 +272,6 @@ struct PicturePanel: View {
                                     shortcut: .cancelCrop, showsTitle: true, action: workspace.cancelCrop)
                     Button {
                         workspace.finishCrop()
-                        if workspace.grade.crop == .square, workspace.selection == tutorials.run?.source {
-                            tutorials.perform(.applyCrop)
-                        }
                     } label: {
                         HStack(spacing: 5) {
                             if workspace.cropDraftChanged {
@@ -305,6 +302,7 @@ struct PicturePanel: View {
                                     detail: "Shows handles on the picture so you can drag, resize or move the crop. A ratio or Straighten below is already applied.",
                                     shortcut: .crop, showsTitle: true, action: workspace.beginCrop)
                         .disabled(workspace.sourceSize == .zero)
+                        .tutorialTarget(.applyCrop, enabled: workspace.sourceSize != .zero)
                     autoFrameControls
                 }
             }

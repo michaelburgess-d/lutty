@@ -147,7 +147,7 @@ public enum CollectionDelivery {
                 written.omitted.append(.init(position: index + 1, id: placement.id, source: source.name, reason: state.rawValue))
                 continue
             }
-            let stem = String(source.url.deletingPathExtension().lastPathComponent.prefix(48).map {
+            let stem = String(source.url.itemStem.prefix(48).map {
                 $0.isLetter || $0.isNumber || $0 == "-" ? $0 : "_"
             })
             let time = placement.frame.map { "-" + String(format: "%012lld", Int64(($0.seconds * 1000).rounded())) } ?? ""
@@ -167,7 +167,7 @@ public enum CollectionDelivery {
         "\(position)  \(source)" + (seconds.map { "  " + FrameSearch.timecode($0) } ?? "")
     }
 
-    static func exists(_ file: URL) -> Bool {
+    package static func exists(_ file: URL) -> Bool {
         var info = stat()
         return lstat(file.path, &info) == 0
     }

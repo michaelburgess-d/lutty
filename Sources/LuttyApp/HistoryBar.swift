@@ -32,6 +32,8 @@ struct HistoryStatusItem: View {
     var workflowGraph: AutomationWorkspace? = nil
     /// The project's collections when Media › Collections' Undo and Redo are active.
     var collections: CollectionsController? = nil
+    /// The project's clip sequences when Media › Clip Sequence's Undo and Redo are active.
+    var clips: ClipSequenceController? = nil
     @Binding var showHistory: Bool
     let apply: (EditDirection, EditScope?, UUID?) -> Void
 
@@ -80,6 +82,8 @@ struct HistoryStatusItem: View {
                 WorkflowGraphHistoryTrigger(automation: workflowGraph, workspace: workspace, showHistory: showHistory, toggle: toggle)
             } else if let collections {
                 CollectionsHistoryTrigger(collections: collections, workspace: workspace, showHistory: showHistory, toggle: toggle)
+            } else if let clips {
+                ClipsHistoryTrigger(clips: clips, workspace: workspace, showHistory: showHistory, toggle: toggle)
             } else {
                 StatusItem(id: "history", symbol: "clock.arrow.circlepath", title: "History",
                            active: true, symbolTint: showHistory ? LuttyTheme.accent : nil,
@@ -260,6 +264,8 @@ struct HistoryStatusItem: View {
                 WorkflowGraphHistoryQuickButtons(automation: workflowGraph, workspace: workspace) { apply($0, nil, nil) }
             } else if let collections {
                 CollectionsHistoryQuickButtons(collections: collections, workspace: workspace) { apply($0, nil, nil) }
+            } else if let clips {
+                ClipsHistoryQuickButtons(clips: clips, workspace: workspace) { apply($0, nil, nil) }
             } else {
                 Text("History")
                     .font(LuttyTheme.sectionFont)
@@ -288,6 +294,7 @@ struct HistoryStatusItem: View {
             || recordCapture != nil
             || workflowGraph != nil
             || collections != nil
+            || clips != nil
         if !showsQuickButtonsHeader,
            let next = history.availability(navigation.direction).entry {
             Text(workspace.formattedEditHistoryNextHeader(for: navigation.direction, entry: next))
@@ -374,7 +381,7 @@ struct HistoryStatusItem: View {
         let entry = entry.showing(workspace.picturePairs.shown)
         var parts = [entry.scope.title]
         if entry.media.count == 1 {
-            parts.append(entry.media[0].lastPathComponent)
+            parts.append(entry.media[0].itemName)
         } else if entry.media.count > 1 {
             parts.append("\(entry.media.count) items")
         }
@@ -947,5 +954,51 @@ private struct CollectionsHistoryQuickButtons: View {
         }
         .disabled(!canApply)
         .accessibilityIdentifier("lutty.history.quickCollections.\(direction.title.lowercased())")
+    }
+}
+
+/// Observes `ClipSequenceController` when Media › Clip Sequence uses its own undo history.
+private struct ClipsHistoryTrigger: View {
+    @ObservedObject var clips: ClipSequenceController
+    @ObservedObject var workspace: Workspace
+    @ObservedObject private var settings = LuttySettings.shared
+    let showHistory: Bool
+    let toggle: () -> Void
+
+    var body: some View {
+        StatusItem(id: "history", symbol: "clock.arrow.circlepath", title: "History",
+                   active: true, symbolTint: showHistory ? LuttyTheme.accent : nil,
+                   tooltip: "History", detail: detail, shortcut: .showHistory, action: toggle)
+    }
+
+    private var detail: String {
+        let undoKey = HistoryStatusItem.shortcutHint(for: .undo, shortcuts: settings.shortcuts)
+        let redoKey = HistoryStatusItem.shortcutHint(for: .redo, shortcuts: settings.shortcuts)
+        let undo = workspace.formattedClipsHistoryTitle(for: .undo).map { "\($0)\(undoKey)" } ?? "Undo\(undoKey)"
+        let redo = workspace.formattedClipsHistoryTitle(for: .redo).map { "\($0)\(redoKey)" } ?? "Redo\(redoKey)"
+        return "\(undo) · \(redo). Click to browse media edit history."
+    }
+}
+
+/// Quick Undo/Redo buttons inside the History popover while on Clip Sequence.
+private struct ClipsHistoryQuickButtons: View {
+    @ObservedObject var clips: ClipSequenceController
+    @ObservedObject var workspace: Workspace
+    let apply: (EditDirection) -> Void
+
+    var body: some View {
+        button(.undo, icon: "arrow.uturn.backward", canApply: clips.canUndo)
+        button(.redo, icon: "arrow.uturn.forward", canApply: clips.canRedo)
+    }
+
+    private func button(_ direction: EditDirection, icon: String, canApply: Bool) -> some View {
+        let formatted = workspace.formattedClipsHistoryTitle(for: direction)
+        let detail = formatted.map { "\($0)." } ?? "No clip sequence change to \(direction.title.lowercased())."
+        return LuttyIconButton(title: direction.title, systemImage: icon, detail: detail,
+                               shortcut: direction == .undo ? .undo : .redo) {
+            apply(direction)
+        }
+        .disabled(!canApply)
+        .accessibilityIdentifier("lutty.history.quickClips.\(direction.title.lowercased())")
     }
 }

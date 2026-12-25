@@ -53,10 +53,23 @@ struct TranscriptInspectorSection: View {
             } else {
                 VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
                     headerControls
+                    if let problem = transcript.setupProblem {
+                        LuttyBanner(
+                            severity: .warning,
+                            title: problem.setting == .dictation ? "Turn On Dictation" : "Allow Speech Recognition",
+                            message: problem.message,
+                            actionTitle: "Open Settings",
+                            action: { if let url = problem.settingsURL { NSWorkspace.shared.open(url) } },
+                            dismissal: .dismiss { transcript.setupProblem = nil }
+                        )
+                        .accessibilityIdentifier("lutty.text.transcript.setupProblem")
+                    }
                     if transcript.isTranscribing {
                         progressRow
                     } else if let document = transcript.currentDocument {
                         readyContent(document)
+                    } else if let reason = transcript.transcribeDisabledReason {
+                        LuttyRowNote(reason, font: LuttyTheme.captionFont)
                     } else {
                         LuttyRowNote(
                             "Transcribe speech on this Mac to select mistakes and cut picture and sound together.",
@@ -117,6 +130,7 @@ struct TranscriptInspectorSection: View {
                 transcript.transcribeCurrent(force: hasDocument)
             }
             .disabled(transcript.isTranscribing)
+            .luttyDisabled(reason: transcript.transcribeDisabledReason, title: "Transcribe")
             .accessibilityIdentifier("lutty.text.transcript.transcribe")
         }
     }
@@ -244,6 +258,37 @@ struct TranscriptInspectorSection: View {
             } else if let review = transcript.review {
                 reviewPanel(review)
             }
+
+            // Sound that runs past a cut can be heard over a picture that isn't its own.
+            fileButtons(noWords: visible.isEmpty && !workspace.grade.timeline.hasTransitions)
+        }
+    }
+
+    private func fileButtons(noWords: Bool) -> some View {
+        let reason: String? = noWords ? "There are no words to save."
+            : transcript.isSavingFile ? "Saving the last file." : nil
+        return HStack(spacing: 6) {
+            LuttyIconButton(
+                title: "Save Captions…",
+                systemImage: "captions.bubble",
+                detail: "Save captions timed to the edited video, as a WebVTT file.",
+                showsTitle: true
+            ) {
+                transcript.saveFile(.vtt)
+            }
+            .luttyDisabled(reason: reason, title: "Save Captions")
+            .accessibilityIdentifier("lutty.text.transcript.saveCaptions")
+
+            LuttyIconButton(
+                title: "Save Transcript…",
+                systemImage: "doc.text",
+                detail: "Save the words left in the edited video, with times, as a Markdown file.",
+                showsTitle: true
+            ) {
+                transcript.saveFile(.markdown)
+            }
+            .luttyDisabled(reason: reason, title: "Save Transcript")
+            .accessibilityIdentifier("lutty.text.transcript.saveTranscript")
         }
     }
 

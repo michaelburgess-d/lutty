@@ -242,6 +242,9 @@ public struct Grade: Sendable {
     public var timeline = TimelineEdits()
     public var shotGrades = ShotGrades()
     public var audio = AudioEdits()
+    public var pictureReplacements: [PictureReplacement] = []
+    /// Runtime-only per-export or per-preview screen replacement decoders; never persisted or in undo history.
+    public var pictureReplacementSession: PictureReplacementSession? = nil
     public var reelCover: ReelCover? = nil
 
     public var effectiveCropRatio: Double? {
@@ -322,6 +325,7 @@ public struct Grade: Sendable {
             || textOverlays.hasAnimation
             || styleLayers.contains(where: { $0.enabled && $0.isTimeRanged })
             || timeline.hasTransitions
+            || !pictureReplacements.isEmpty
             || (picture.depth?.blur.keyframes.isEmpty == false)
     }
 
@@ -446,7 +450,16 @@ public struct GradeEngine: Sendable {
                                      sourceIsHDR: sourceIsHDR,
                                      skipSpatialNoiseReduction: skipSpatialNoiseReduction,
                                      clipDuration: clipDuration)
-        let result = rendered.applyingGrain(at: time)
+        var result = rendered.applyingGrain(at: time)
+        if let lostDetail = maskOverlay?.lostDetail {
+            // What was black before the edit isn't marked.
+            let unedited = lostDetail.side == .dark
+                ? renderPicture(image, with: grade.uneditedForExposure, at: time, showFullCanvas: showFullCanvas,
+                                sourceScale: sourceScale, pictureOwner: pictureOwner, sourceTime: sourceTime,
+                                clipDuration: clipDuration).picture
+                : result
+            result = markLostDetail(result, lostDetail, unedited: unedited)
+        }
         guard includeText, !grade.textOverlays.isEmpty else { return result }
         if let frame = rendered.textFrame {
             guard !frame.isNull, !frame.isEmpty else { return result }
@@ -753,19 +766,40 @@ public struct GradeEngine: Sendable {
         let activeColourHighlight = maskOverlay?.colourHighlight.flatMap {
             $0.mode != .off && $0.change.isValid ? $0 : nil
         }
+        var effectiveGrade = sourceGrade
+        let effectiveSource: CIImage
+        let isReplacedFrame: Bool
+        if let time, let replacement = sourceGrade.activePictureReplacement(at: time) {
+            effectiveSource = PictureReplacementRenderer.frame(
+                for: replacement,
+                at: time,
+                targetExtent: sourceImage.extent,
+                engine: self,
+                session: sourceGrade.pictureReplacementSession
+            )
+            // Treat a replaced frame as ordinary SDR display video and never move it with stabilisation.
+            effectiveGrade.input = .display
+            effectiveGrade.technicalLook = nil
+            effectiveGrade.stabilisation.enabled = false
+            effectiveGrade.stabilisationSolution = nil
+            isReplacedFrame = true
+        } else {
+            effectiveSource = sourceImage
+            isReplacedFrame = false
+        }
         let stage = renderPreStyleStage(
-            sourceImage,
-            with: sourceGrade,
+            effectiveSource,
+            with: effectiveGrade,
             at: time,
             sourceTime: sourceTime,
             sourceScale: sourceScale,
             pictureOwner: pictureOwner,
-            sourceIsHDR: sourceIsHDR,
+            sourceIsHDR: isReplacedFrame ? false : sourceIsHDR,
             includeDepthOverlay: depthOverlay != nil && depthOverlay?.mode != .off,
             interactiveDepth: interactiveDepth,
             resolveLayerStyle: resolve,
             coverageMemo: coverageMemo,
-            skipSpatialNoiseReduction: skipSpatialNoiseReduction,
+            skipSpatialNoiseReduction: isReplacedFrame ? false : skipSpatialNoiseReduction,
             captureSelectiveColourEntry: activeColourHighlight != nil && activeColourHighlight?.layerID == nil
         )
         let grade = stage.grade

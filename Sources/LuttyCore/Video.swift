@@ -194,9 +194,20 @@ public extension GradeEngine {
     }
 
     package func exportVideoVerified(from source: URL, with grade: Grade, to destination: URL,
-                                     maximumDuration: Double = 3) async throws -> UnifyFileIdentity {
+                                     maximumDuration: Double = 3,
+                                     onActivity: (@Sendable (String) -> Void)? = nil) async throws -> UnifyFileIdentity {
+        onActivity?("preparing")
         try grade.timeline.requireUnretimedPlayback()
         var exportGrade = grade
+        if !exportGrade.audio.removed, !exportGrade.audio.voiceReplacements.isEmpty {
+            try await VoiceReplacementMixer.validate(
+                exportGrade.audio.voiceReplacements, forClip: source,
+                timeline: exportGrade.timeline, audioRemoved: exportGrade.audio.removed
+            )
+        }
+        let replacementSession = try await PictureReplacementRenderer.openForExport(of: exportGrade, clipURL: source)
+        defer { replacementSession?.close() }
+        exportGrade.pictureReplacementSession = replacementSession
         if DepthResolver.gradeRequiresDepth(exportGrade) {
             let depthResolver = DepthResolver.override ?? .live
             let duration = (try? await Self.videoInfo(source).duration) ?? exportGrade.depthMap?.sourceDuration?.seconds ?? maximumDuration
@@ -207,12 +218,14 @@ public extension GradeEngine {
                 false
             }
             if !covered {
+                onActivity?("depth analysis")
                 let report = try await depthResolver.analyze(
                     source: source,
                     grade: exportGrade,
                     scope: .clip,
                     sourceTime: nil,
-                    maximumSourceSeconds: maximumDuration
+                    maximumSourceSeconds: maximumDuration,
+                    onProgress: { _ in onActivity?("depth analysis") }
                 )
                 exportGrade.depthMap = report.map
                 let maskResolver = SmartMaskResolver.override ?? .live
@@ -221,11 +234,12 @@ public extension GradeEngine {
         }
         let asset = try await MediaFormats.prepareVideoAsset(source)
         return try await exportVideo(asset, with: exportGrade, to: destination, maximumDuration: maximumDuration,
-                                     on: MediaReaderQueue("video.export"))
+                                     onActivity: onActivity, on: MediaReaderQueue("video.export"))
     }
 
     private func exportVideo(_ asset: AVURLAsset, with grade: Grade, to destination: URL,
-                             maximumDuration: Double, on queue: isolated MediaReaderQueue) async throws
+                             maximumDuration: Double, onActivity: (@Sendable (String) -> Void)? = nil,
+                             on queue: isolated MediaReaderQueue) async throws
         -> UnifyFileIdentity {
         let (reader, output, track) = try await videoReader(asset, on: queue)
         let orientation = try await track.load(.preferredTransform)
@@ -268,10 +282,12 @@ public extension GradeEngine {
         }
         try folder.recordMovie(staging, since: beforeStart)
         writer.startSession(atSourceTime: .zero)
+        onActivity?("video encoding")
         var start: CMTime?
         var frameIndex = 0
         while let sample = output.copyNextSampleBuffer(), let pixels = sample.imageBuffer {
             try Task.checkCancellation()
+            onActivity?("video encoding")
             let pts = sample.presentationTimeStamp
             if start == nil { start = pts }
             let time = pts - (start ?? pts)
@@ -289,6 +305,7 @@ public extension GradeEngine {
             let image = geometry.present(pixels, using: self, input: grade.input)
             let sourceIsHDR = Self.receivesHDRInputTransform(pixels, input: grade.input)
             let result = render(image, with: grade, at: time.seconds, sourceTime: pts, sourceIsHDR: sourceIsHDR)
+            try grade.pictureReplacementSession?.checkFailure()
             // Same Lanczos minification and 8-bit dither as the production video path.
             let scaled = ProductionExport.resample(result, to: CGSize(width: width, height: height))
             let quantized = ExportDither.apply8Bit(scaled, in: Self.rec709, seed: frameIndex)
@@ -304,6 +321,7 @@ public extension GradeEngine {
         try Task.checkCancellation()
         guard folder.holdsRecordedFile(staging) else { throw ExportPublication.error(ESTALE, at: staging) }
         writerInput.markAsFinished()
+        onActivity?("finalising")
         await writer.finishWriting()
         guard writer.status == .completed else {
             throw writer.error ?? LuttyError.message("Video export did not finish.")

@@ -28,6 +28,8 @@ enum TranscriptCommands {
             return (try await review(command, file: file, url: url, state: state), nil)
         case "transcript apply":
             return try await apply(command, file: file, url: url, state: state)
+        case "transcript export":
+            return (try await export(command, file: file, url: url, state: state), nil)
         default:
             throw CLIError.usage("Unknown transcript command.")
         }
@@ -52,6 +54,8 @@ enum TranscriptCommands {
             )
         } catch let error as LuttyError {
             throw CLIError.failed("E_OPERATION", error.localizedDescription)
+        } catch let error as TranscriptSetupError {
+            throw CLIError.failed("E_OPERATION", error.message)
         } catch {
             throw CLIError.failed("E_OPERATION", "Transcript analysis failed: \(error.localizedDescription)")
         }
@@ -327,6 +331,49 @@ enum TranscriptCommands {
             "segments": segmentRows,
         ]
         return (payload, updatedState)
+    }
+
+    // MARK: - transcript export
+
+    private static func export(
+        _ command: Invocation,
+        file: String,
+        url: URL,
+        state: WorkspaceState
+    ) async throws -> [String: Any] {
+        guard let formatRaw = command["format"], let outputRaw = command["output"] else {
+            throw CLIError.usage("Specify --format vtt|markdown and --output PATH.")
+        }
+        guard let format = TranscriptFile(rawValue: formatRaw) else {
+            throw CLIError.usage("format must be one of vtt, markdown.")
+        }
+        let output = URL(fileURLWithPath: WorkspaceState.path(outputRaw))
+        // The extension also keeps --overwrite away from the video itself.
+        guard output.pathExtension.lowercased() == format.fileExtension else {
+            throw CLIError.usage("Use a .\(format.fileExtension) output path with --format \(formatRaw).")
+        }
+        let overwrite = command["overwrite"] != nil
+        if !overwrite { try Render.requireNewFile(output) }
+        guard let doc = TranscriptAnalyzer.cachedDocument(for: url) else {
+            throw CLIError.failed("E_OPERATION", "There is no transcript for this version of the video, so nothing was saved. Run transcript analyze first, and again whenever the file changes.")
+        }
+
+        let decision = state.decision(file)
+        let text: String
+        do {
+            text = try await format.text(for: url, document: doc, timeline: decision.timeline ?? TimelineEdits(),
+                                         audio: decision.audio ?? AudioEdits())
+        } catch let error as LuttyError {
+            throw CLIError.failed("E_OPERATION", "\(error.localizedDescription) Nothing was saved.")
+        }
+        do {
+            try Render.withNewOutput(output) { try TranscriptFile.save(text, to: output, replacing: overwrite) }
+        } catch let error as CLIError {
+            throw error
+        } catch {
+            throw CLIError.failed("E_IO", FailureText(doing: "save \(output.lastPathComponent)", unaffected: "No file was changed.", error: error).text)
+        }
+        return ["file": file, "format": formatRaw, "output": output.path]
     }
 
     // MARK: - Helpers

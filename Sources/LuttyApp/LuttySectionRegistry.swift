@@ -31,6 +31,7 @@ import LuttyProject
 enum LuttySectionScope: Hashable, Sendable {
     case page(Page)
     case collections
+    case clips
     case exportReel
     case exportComposite
     case recordStream
@@ -42,6 +43,7 @@ enum LuttySectionScope: Hashable, Sendable {
         switch self {
         case .page(let page): "on \(page.rawValue)"
         case .collections: "on Collections"
+        case .clips: "on Clip Sequence"
         case .exportReel: "on Export Reel"
         case .exportComposite: "on Export Composite"
         case .recordStream: "in Record › Stream"
@@ -151,7 +153,7 @@ enum LuttySectionRegistry {
     /// Every disclosure in an inspector, in panel order within each scope. A new `LuttyDisclosure` in an inspector
     /// is added here with the same id and level.
     static let entries: [LuttySectionEntry] = Array([
-        media, mediaCollections, styles, touchUp, picture, video, videoEffects, audio, text, export, exportReel, exportComposite, record, recordStream, composite, unify, batch, generation, workflows, help, updates, settings,
+        media, mediaCollections, mediaClips, styles, touchUp, picture, video, videoEffects, audio, text, export, exportReel, exportComposite, record, recordStream, composite, unify, batch, generation, workflows, help, updates, settings,
     ].joined())
 
     private static let media: [LuttySectionEntry] = [
@@ -178,6 +180,17 @@ enum LuttySectionRegistry {
 
     private static let mediaCollections: [LuttySectionEntry] = mediaCollectionsRaw.map {
         LuttySectionEntry(id: $0.id, scope: .collections, level: $0.level, storage: $0.storage, isPrefix: $0.isPrefix)
+    }
+
+    /// Media › Clip Sequence sections. Runtime scope is `.clips` so Setup and Export start open independently of Media.
+    private static let mediaClipsRaw: [LuttySectionEntry] = [
+        .section("media.clips.setup", .page(.media)),
+        .section("media.clips.clip", .page(.media)),
+        .section("media.clips.export", .page(.media)),
+    ]
+
+    private static let mediaClips: [LuttySectionEntry] = mediaClipsRaw.map {
+        LuttySectionEntry(id: $0.id, scope: .clips, level: $0.level, storage: $0.storage, isPrefix: $0.isPrefix)
     }
 
     private static let styles: [LuttySectionEntry] = [
@@ -229,6 +242,7 @@ enum LuttySectionRegistry {
         .section("video.clip", .page(.video)),
         .section("video.shot", .page(.video)),
         .section("video.transitions", .page(.video)),
+        .section("video.replaceScreen", .page(.video)),
         .section("video.shots", .page(.video)),
         .section("media.moments", .page(.video)),
         // Find Frames replaces the tab's inspector while it is open and always starts closed up, so its own
@@ -250,6 +264,7 @@ enum LuttySectionRegistry {
 
     private static let audio: [LuttySectionEntry] = [
         .section("audio.level", .page(.audio)),
+        .section("audio.replaceVoice", .page(.audio)),
         .section("audio.cleanup", .page(.audio)),
         .section("audio.equalizer", .page(.audio)),
         .group("audio.equalizer.bands", .page(.audio)),
@@ -494,7 +509,7 @@ enum LuttySectionRegistry {
         guard let entry = entry(sectionID) else { return nil }
         switch entry.scope {
         case .page(let page): return page
-        case .collections: return .media
+        case .collections, .clips: return .media
         case .exportReel, .exportComposite: return .export
         case .recordStream: return .record
         case .composite: return .unify
@@ -533,6 +548,8 @@ enum LuttySectionRegistry {
             return [state.mediaHasUserFolder ? "media.filter" : "media.library"]
         case .collections:
             return ["media.collections.picture", "media.collections.looks"]
+        case .clips:
+            return ["media.clips.setup", "media.clips.export"]
         // Adjustments opens too: Exposure is the most used control in a photo editor, so it can't start hidden.
         case .page(.looks): return ["styles.library", "styles.controls"]
         case .page(.touchUp): return ["picture.retouch"]
@@ -745,10 +762,14 @@ final class LuttySectionTracker: ObservableObject {
         isComposite: Bool = false,
         isRecordStream: Bool = false,
         isCollections: Bool = false,
+        isClips: Bool = false,
         projectKind: ProjectKind? = nil
     ) -> LuttySectionScope {
         if page == .media && (isCollections || reports.values.contains { LuttySectionRegistry.entry($0.id)?.scope == .collections }) {
             return .collections
+        }
+        if page == .media && (isClips || reports.values.contains { LuttySectionRegistry.entry($0.id)?.scope == .clips }) {
+            return .clips
         }
         if page == .settings { return .settings(settingsSection ?? .interface) }
         if page == .export {

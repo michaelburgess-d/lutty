@@ -303,7 +303,7 @@ struct MenuBarPopoverView: View {
         let subtitle: String = if companion.isOnAir {
             "What people see"
         } else if let selection = workspace.selection {
-            selection.lastPathComponent
+            selection.itemName
         } else {
             "Idle"
         }

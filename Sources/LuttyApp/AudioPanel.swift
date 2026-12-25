@@ -10,6 +10,7 @@ struct AudioPanel: View {
     @StateObject private var loudnessProbe = LoudnessProbe()
     @StateObject private var matchTo = AudioMatchToController()
     @StateObject private var batchMatch = BatchAudioMatchController()
+    @StateObject private var replaceVoice = ReplaceVoiceController()
     @ObservedObject private var tutorials: GuidedTutorials
 
     @MainActor
@@ -38,6 +39,7 @@ struct AudioPanel: View {
             let highPassHz: Double?
             let noiseReduction: Double
             let voiceMode: AudioEdits.VoiceMode
+            let voiceReplacements: [VoiceReplacement]
             let silenced: Bool
             let transitions: [ResolvedTransitionSpan]
             let levels: ShotLevels
@@ -66,6 +68,7 @@ struct AudioPanel: View {
                 hasher.combine(highPassHz)
                 hasher.combine(noiseReduction)
                 hasher.combine(voiceMode)
+                hasher.combine(voiceReplacements)
                 hasher.combine(silenced)
                 hasher.combine(transitions)
             }
@@ -165,6 +168,7 @@ struct AudioPanel: View {
                     // Task-frequency order (UX-071): Loudness (starting section), Cleanup, Equaliser, Track, Match, Waveform.
                     // A palette jump to Audio Gain or Normalise Loudness opens Loudness ("audio.level") in `PaletteJumpModel.begin`.
                     levels
+                    replaceVoiceSection
                     cleanup
                     equalizer
                     track
@@ -308,6 +312,7 @@ struct AudioPanel: View {
             highPassHz: audio.highPassHz,
             noiseReduction: audio.noiseReduction,
             voiceMode: audio.voiceMode,
+            voiceReplacements: audio.voiceReplacements,
             silenced: audio.muted || audio.removed || (audio.leftMuted && audio.rightMuted),
             transitions: workspace.playbackTransitions,
             levels: workspace.playbackLevels
@@ -841,6 +846,48 @@ struct AudioPanel: View {
             }
         }
         .font(LuttyTheme.secondaryFont)
+    }
+
+    // MARK: - Replace Voice
+
+    private var replaceVoiceSection: some View {
+        let items = workspace.grade.audio.voiceReplacements, missingIDs = Set(workspace.missingVoiceReplacements.map(\.id))
+        return LuttyDisclosure(
+            "Replace Voice",
+            id: "audio.replaceVoice",
+            systemImage: "mic",
+            detail: PassageReplacementUI.detail(count: items.count, missingCount: missingIDs.count)
+        ) {
+            PassageReplacementUI.content(
+                count: items.count, missingCount: missingIDs.count,
+                missingOne: "A replacement voice file is missing. Relink or remove it before exporting.",
+                missingMany: "\(missingIDs.count) replacement voice files are missing. Relink or remove them before exporting.",
+                missingDismiss: "Clears once every replacement voice file is found or removed.",
+                buttonTitle: "Replace Voice…", buttonIcon: "mic.badge.plus",
+                buttonDetail: "Replace the sound of a passage by recording a new take or choosing an audio file.",
+                buttonID: "lutty.audio.replaceVoice",
+                onOpen: { replaceVoice.open(workspace: workspace) }
+            ) {
+                ForEach(items) { item in
+                    let isMissing = missingIDs.contains(item.id)
+                    let range = "\(PassageRangeState.formatTime(item.start)) – \(PassageRangeState.formatTime(item.end))"
+                    PassageReplacementUI.row(
+                        fileName: item.sourceFileName, subtitle: isMissing ? "\(range) · Missing file" : "\(range) · \(Self.formatSignedDB(item.gainDB))", isMissing: isMissing,
+                        relinkLabel: "Relink missing replacement voice \(item.sourceFileName)", relinkDetail: "Locate the missing replacement voice file on disk.",
+                        editLabel: "Edit voice replacement \(item.sourceFileName)", editDetail: "Adjust this replacement’s range, start offset or gain.",
+                        removeLabel: "Remove voice replacement \(item.sourceFileName)", removeDetail: "Restore the original sound for this passage. ⌘Z undoes it.",
+                        onRelink: { workspace.relinkVoiceReplacement(id: item.id) },
+                        onEdit: { replaceVoice.open(workspace: workspace, editing: item) },
+                        onRemove: { workspace.removeVoiceReplacement(id: item.id) }
+                    )
+                }
+            }
+        }
+        .resetAction(title: "Clear Voice Replacements", detail: "Remove all voice replacements on this clip. ⌘Z restores them.", disabled: items.isEmpty) {
+            workspace.clearVoiceReplacements()
+        }
+        .accessibilityHint("Replace the sound of one passage with a recorded take or chosen audio file.")
+        .sheet(isPresented: $replaceVoice.isPresented) { ReplaceVoiceSheet(workspace: workspace, controller: replaceVoice) }
     }
 
     // MARK: - Match Audio (UX-070, Plan 113)

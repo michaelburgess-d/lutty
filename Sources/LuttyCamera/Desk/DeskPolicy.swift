@@ -109,7 +109,7 @@ public extension CameraPresence {
     func screen(shooting: Bool? = nil) -> DeskScreen {
         switch link {
         case .remote: shooting == false ? .pick : .shoot
-        case .storage: shooting == true ? .needsRemote : .pick
+        case .storage: shooting == true && capabilities.canShoot ? .needsRemote : .pick
         case .streaming(let id): .webcam(deviceID: id)
         case .transferOnly: .transferOnly
         }
@@ -601,6 +601,13 @@ public enum DeskDestination: String, CaseIterable, Identifiable, Sendable {
 
     /// Takes the original files instead of a finished picture.
     public var takesOriginals: Bool { self == .importFiles || self == .openInLutty }
+
+    /// The destination Return runs for `targets` on a source with `capabilities`.
+    /// On a drone (`opensClipsInLutty`), Return on clips copies and checks the original and opens it in Lutty.
+    public static func primary(chosen: DeskDestination, targets: [RollItem], capabilities: SourceCapabilities) -> DeskDestination {
+        guard capabilities.opensClipsInLutty, !targets.isEmpty, targets.allSatisfy({ $0.kind == .clip }) else { return chosen }
+        return .openInLutty
+    }
 }
 
 public enum DeskCrop: String, CaseIterable, Identifiable, Sendable {

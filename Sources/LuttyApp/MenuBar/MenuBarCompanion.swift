@@ -1286,7 +1286,7 @@ final class MenuBarCompanion: NSObject, ObservableObject, NSMenuDelegate, NSPopo
                 workspace.useExportScopeOnce(.selected)
             } else {
                 guard workspace.selection?.standardizedFileURL == first.standardizedFileURL else {
-                    workspace.status = "Lutty didn’t export \(first.lastPathComponent), because another file was opened."
+                    workspace.status = "Lutty didn’t export \(first.itemName), because another file was opened."
                     return
                 }
                 workspace.useExportScopeOnce(.current)

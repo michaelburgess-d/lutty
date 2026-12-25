@@ -93,6 +93,16 @@ public struct TimelineRetimingMap: Sendable {
                 let sourceStart = max(before.sourceStart, after.sourceStart)
                 let sourceEnd = min(before.sourceEnd, after.sourceEnd)
                 guard sourceEnd - sourceStart > Self.epsilon else { continue }
+                if before.isGap || after.isGap {
+                    // A partly kept gap has rate 0 on its segment; map its source span linearly so timed items survive.
+                    guard before.isGap && after.isGap else { continue }
+                    pieces.append(Piece(oldStart: before.start + (sourceStart - before.sourceStart),
+                                        oldEnd: before.start + (sourceEnd - before.sourceStart),
+                                        newStart: after.start + (sourceStart - after.sourceStart),
+                                        newEnd: after.start + (sourceEnd - after.sourceStart),
+                                        footage: nil))
+                    continue
+                }
                 pieces.append(Piece(oldStart: before.editedTime(forSourceTime: sourceStart),
                                     oldEnd: before.editedTime(forSourceTime: sourceEnd),
                                     newStart: after.editedTime(forSourceTime: sourceStart),
@@ -155,6 +165,60 @@ public struct TimelineRetimingMap: Sendable {
             ?? pieces.first { $0.oldStart >= cover.timeSeconds }?.newStart
             ?? pieces.last?.newEnd ?? cover.timeSeconds
         return updated
+    }
+
+    /// Moves voice replacements with the footage under them. If the leading edge is trimmed away, `sourceStart`
+    /// advances by the trimmed amount so the remaining words stay aligned. Replacements whose footage has all gone
+    /// are dropped.
+    public func remap(_ replacements: [VoiceReplacement]) -> [VoiceReplacement] {
+        remapPassages(replacements, minimumDuration: VoiceReplacement.minimumDurationSeconds,
+                      start: \.start, end: \.end, sourceStart: \.sourceStart)
+    }
+
+    /// Moves picture replacements with the footage under them, advancing `sourceStart` when the leading edge is trimmed.
+    public func remap(_ replacements: [PictureReplacement]) -> [PictureReplacement] {
+        remapPassages(replacements, minimumDuration: PictureReplacement.minimumDurationSeconds,
+                      start: \.start, end: \.end, sourceStart: \.sourceStart)
+    }
+
+    private func remapPassages<Item>(
+        _ replacements: [Item],
+        minimumDuration: Double,
+        start: WritableKeyPath<Item, Double>,
+        end: WritableKeyPath<Item, Double>,
+        sourceStart: WritableKeyPath<Item, Double>
+    ) -> [Item] {
+        guard !replacements.isEmpty, !pieces.isEmpty else { return replacements }
+        return replacements.compactMap { item in
+            let from = max(0, item[keyPath: start])
+            let to = max(from, item[keyPath: end])
+            if from >= oldDuration - Self.epsilon {
+                let delta = newDuration - oldDuration
+                let newStart = moved(from, to: from + delta)
+                let newEnd = moved(to, to: to + delta)
+                guard newEnd - newStart >= minimumDuration else { return nil }
+                var updated = item
+                updated[keyPath: start] = newStart
+                updated[keyPath: end] = newEnd
+                return updated
+            }
+            guard let first = pieces.firstIndex(where: { $0.oldEnd > from + Self.epsilon }),
+                  let last = pieces.lastIndex(where: { $0.oldStart < to - Self.epsilon }),
+                  first <= last else { return nil }
+            let firstPiece = pieces[first]
+            let clampedOldStart = max(from, firstPiece.oldStart)
+            let trimmedLead = max(0, clampedOldStart - from)
+            let newStart = moved(from, to: holdStart(firstPiece.newTime(from)))
+            let newEnd = moved(to, to: pieces[last].newTime(to))
+            guard newEnd - newStart >= minimumDuration else { return nil }
+            var updated = item
+            updated[keyPath: start] = newStart
+            updated[keyPath: end] = newEnd
+            if trimmedLead > Self.epsilon {
+                updated[keyPath: sourceStart] = item[keyPath: sourceStart] + trimmedLead
+            }
+            return updated
+        }
     }
 
     // MARK: - Times
@@ -346,23 +410,33 @@ public extension Grade {
         if videoFX.contains(where: \.movesWithFootage) { return true }
         if styleLayers.contains(where: { $0.isTimeRanged }) { return true }
         if retouch.contains(where: { $0.isTimed }) || retouchOperations.contains(where: { $0.isTimed }) { return true }
+        if !audio.voiceReplacements.isEmpty { return true }
+        if !pictureReplacements.isEmpty { return true }
         if let reelCover, reelCover.sourceTimeSeconds == nil { return true }
         return clipMotion.hasKeyframes
     }
 
     /// Moves everything timed with the footage under it, after `timeline` has changed from `oldTimeline`.
-    /// Every edit in the app that moves footage in time calls this. In `lutty-cli`, `timeline delete` and `timeline reset`
-    /// always do, and the other edits do with `--retime-overlays`.
-    mutating func keepTimedItemsInStep(from oldTimeline: TimelineEdits, sourceDuration: CMTime) {
-        guard timeline != oldTimeline, hasTimedItems,
-              sourceDuration.isNumeric, sourceDuration > .zero else { return }
+    /// Picture and voice replacements always move with their content, whatever `includeOverlays` says.
+    mutating func keepTimedItemsInStep(
+        from oldTimeline: TimelineEdits,
+        sourceDuration: CMTime,
+        includeOverlays: Bool = true
+    ) {
+        guard timeline != oldTimeline, sourceDuration.isNumeric, sourceDuration > .zero else { return }
+        let hasReplacements = !audio.voiceReplacements.isEmpty || !pictureReplacements.isEmpty
+        guard (includeOverlays && hasTimedItems) || hasReplacements else { return }
         let map = TimelineRetimingMap(from: oldTimeline, to: timeline, sourceDuration: sourceDuration)
-        textOverlays = map.remap(textOverlays)
-        videoFX = map.remap(videoFX)
-        clipMotion = map.remap(clipMotion)
-        styleLayers = map.remap(styleLayers)
-        retouch = map.remap(retouch)
-        retouchOperations = map.remap(retouchOperations)
-        reelCover = reelCover.map { map.remap($0) }
+        if includeOverlays {
+            textOverlays = map.remap(textOverlays)
+            videoFX = map.remap(videoFX)
+            clipMotion = map.remap(clipMotion)
+            styleLayers = map.remap(styleLayers)
+            retouch = map.remap(retouch)
+            retouchOperations = map.remap(retouchOperations)
+            reelCover = reelCover.map { map.remap($0) }
+        }
+        audio.voiceReplacements = map.remap(audio.voiceReplacements)
+        pictureReplacements = map.remap(pictureReplacements)
     }
 }

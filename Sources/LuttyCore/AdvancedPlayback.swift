@@ -6,6 +6,7 @@ import Foundation
 public actor VideoFrameTimeline {
     public let duration: Double
     public let fps: Double
+    public let frameSize: CGSize
     package let durationTime: CMTime
     package let sourceFrameDuration: CMTime
     package let hasHDRTransfer: Bool
@@ -54,6 +55,7 @@ public actor VideoFrameTimeline {
         self.edits = segments.filter { !$0.isEmpty }.map(\.timeMapping)
         self.sourceGaps = segments.filter(\.isEmpty).map(\.timeMapping.target).filter { !$0.isEmpty }
         self.geometry = geometry
+        self.frameSize = geometry.bounds.size
         self.pixelSettings = pixelSettings
         self.hasHDRTransfer = hasHDRTransfer
         self.matchesSDRVideo = !hasHDRTransfer && descriptions.allSatisfy { format in
@@ -214,6 +216,37 @@ public actor VideoFrameTimeline {
                      frameDuration: CMTime? = nil) -> CMTime? {
         return TimelineTimeMath.steppedOutputTime(from: time, by: frames, end: end,
                                                   step: frameDuration ?? outputFrameDuration)
+    }
+
+    /// Snaps an edited timeline time to the nearest frame time of this clip's edited timeline.
+    public func snapEditedTime(_ seconds: Double, for timeline: TimelineEdits, allowEnd: Bool = false) throws -> Double {
+        guard seconds.isFinite else { return 0 }
+        let segments = timeline.hasRetimeEdits ? try retimedSegments(for: timeline) : try snappedSegments(for: timeline)
+        let end = segments.last?.endTime ?? durationTime
+        let clamped = min(max(0, seconds), end.seconds)
+        var candidates: [CMTime] = allowEnd ? [end] : []
+        if timeline.hasRetimeEdits {
+            let step = timeline.conformedFrameRate?.frameDuration
+            if let a = retimedTime(from: clamped, by: 0, end: end, frameDuration: step) {
+                candidates.append(a)
+                if let b = retimedTime(from: a, by: 1, end: end, frameDuration: step) { candidates.append(b) }
+            }
+        } else if !timeline.changesPlayback {
+            if let a = try? steppedTimestamp(from: clamped, by: 0) {
+                candidates.append(a)
+                if let b = try? steppedTimestamp(from: a, by: 1) { candidates.append(b) }
+            }
+        } else if let seg = TimelineSegment.containing(clamped, in: segments) ?? segments.last {
+            candidates.append(seg.startTime)
+            if allowEnd || seg.endTime < end { candidates.append(seg.endTime) }
+            if !seg.isGap, let a = try? steppedTimestamp(from: seg.sourceTime(at: TimelineEdits.roundedTime(clamped)), by: 0) {
+                for s in [a, try? steppedTimestamp(from: a, by: 1)].compactMap({ $0 })
+                where s >= seg.sourceStartTime && s < seg.sourceEndTime {
+                    candidates.append(seg.editedTime(forSourceTime: s))
+                }
+            }
+        }
+        return candidates.min(by: { abs($0.seconds - clamped) < abs($1.seconds - clamped) })?.seconds ?? clamped
     }
 
     package func retimedFrame(at seconds: Double, segments: [TimelineSegment], input: InputProfile,

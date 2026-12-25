@@ -4125,6 +4125,38 @@
       "reason": ""
     },
     {
+      "kind": "workspaceMethod",
+      "id": "UnifyWorkspace.swapShot",
+      "where": "Sources/LuttyApp/UnifyWorkspace.swift:1119",
+      "cli": [
+        "unify plan",
+        "unify frame",
+        "unify run",
+        "unify recipe"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "UnifyWorkspace.duplicateShot",
+      "where": "Sources/LuttyApp/UnifyWorkspace.swift:1251",
+      "cli": [
+        "unify plan",
+        "unify frame",
+        "unify run",
+        "unify recipe"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
       "kind": "automationStep",
       "id": "picture",
       "where": "Sources/LuttyCore/AutomationWorkflow.swift:414",
@@ -6461,6 +6493,24 @@
       "reason": ""
     },
     {
+      "kind": "project",
+      "id": "projectDrafts",
+      "where": "Sources/LuttyProject/ProjectDraftStore.swift:1",
+      "cli": [
+        "draft create",
+        "draft list",
+        "draft update",
+        "draft keep",
+        "draft discard",
+        "draft undo"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
       "kind": "workspaceMethod",
       "id": "enqueueCarouselSplit",
       "where": "Sources/LuttyApp/WorkspaceCarousel.swift:113",
@@ -7679,6 +7729,19 @@
       "cli": [
         "media cull auto-pick",
         "media cull reject-flagged"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.cullSuggestPhotos",
+      "where": "Sources/LuttyApp/WorkspaceCull.swift:49",
+      "cli": [
+        "media cull suggest"
       ],
       "status": "covered",
       "history": "recorded",

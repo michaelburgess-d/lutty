@@ -5,6 +5,7 @@ from __future__ import annotations
 import atexit
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+import errno
 import hashlib
 import json
 import os
@@ -15,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from typing import Any, Callable, Iterable, Sequence
 
 _IO_LOCK = threading.Lock()
@@ -222,6 +224,8 @@ class CLI:
             LUTTY_EXPORT_SETS_DIR=str(base / "export-sets"),
             LUTTY_EXPORT_PRESETS_DIR=str(base / "export-presets"),
             LUTTY_EXPORT_PRESETS_PATH=str(base / "ExportPresets.json"),
+            LUTTY_PAGE_STYLES_DIR=str(base / "page-styles"),
+            LUTTY_PAGE_STYLES_PATH=str(base / "CollectionPageStyles.json"),
             LUTTY_CUSTOM_STYLES_DIR=str(base / "custom-styles"),
             LUTTY_RECIPES_DIR=str(base / "recipes"),
             LUTTY_SEMANTIC_INDEX_DIR=str(base / "semantic-index"),
@@ -231,6 +235,8 @@ class CLI:
             LUTTY_GENERATION_DIR=str(base / "generation"),
             LUTTY_PREFERENCES_DIR=str(base / "preferences"),
             LUTTY_STATE_DIR=str(base / "state"),
+            LUTTY_PROJECTS_DIR=str(base / "projects"),
+            LUTTY_TRASH_DIR=str(base / "trash"),
             XDG_CONFIG_HOME=str(base / "xdg-config"),
             XDG_CACHE_HOME=str(base / "xdg-cache"),
         )
@@ -410,6 +416,19 @@ def visual(cli, root, app=None):
     assert result["page"] == "help" and result["tutorial"] == "video" and digest(tutorial) != outputs["help"]
 
 
+def _delete_case_folder(folder, patience=20.0):
+    """Deletes a scenario's folder. `lutty-cli` copies shared originals in a process that outlives the
+    command, so a file can appear while the folder is being deleted: then try again."""
+    deadline = time.monotonic() + patience
+    while True:
+        try:
+            return folder.cleanup()
+        except OSError as error:
+            if error.errno != errno.ENOTEMPTY or time.monotonic() > deadline:
+                raise
+        time.sleep(0.05)
+
+
 def _execute_case(name, case, cli_binary, output_dir, keep_temp=False):
     if keep_temp:
         root = Path(tempfile.mkdtemp(prefix=f"lutty-cli-test-{name}-"))
@@ -439,7 +458,7 @@ def _execute_case(name, case, cli_binary, output_dir, keep_temp=False):
             return name, "FAIL", str(error), f"  temp: {root}" if keep_temp else None
     finally:
         if cleanup:
-            tmp_ctx.cleanup()
+            _delete_case_folder(tmp_ctx)
 
 
 def _report_outcome(name, status, detail, extra=None):

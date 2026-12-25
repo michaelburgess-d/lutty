@@ -66,14 +66,14 @@ public struct ProjectExportPlan: Codable, Equatable, Sendable {
 
     // MARK: - Destination resolution
 
-    /// Filesystem-safe form of a project name for use in export folder and filename stems.
-    static func sanitisedStem(_ name: String) -> String {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let replaced = trimmed.unicodeScalars.map { scalar -> Character in
-            (scalar == "/" || scalar == ":") ? "-" : Character(scalar)
+    /// Filesystem-safe form of a project name for use in export folder, package, and filename stems.
+    package static func sanitisedStem(_ name: String, fallback: String = "Untitled") -> String {
+        let replaced = name.trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars.map {
+            ($0 == "/" || $0 == ":") ? Character("-") : Character($0)
         }
-        let result = String(replaced).trimmingCharacters(in: .whitespacesAndNewlines)
-        return result.isEmpty ? "Untitled" : result
+        let result = String(replaced)
+            .trimmingCharacters(in: CharacterSet(charactersIn: ".").union(.whitespacesAndNewlines))
+        return result.isEmpty ? fallback : String(result.prefix(120))
     }
 
     /// Sanitised filename stem from an optional custom stem, falling back to the project name.

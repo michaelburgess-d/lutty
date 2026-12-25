@@ -337,7 +337,7 @@ extension Workspace {
             "Shot Match",
             kind: .media,
             detail: "Matching to \(referenceName)",
-            scope: targetURL.lastPathComponent,
+            scope: targetURL.itemName,
             sourceDestination: .picture(file: targetURL, section: "styles.controls"),
             deduplicationKey: "shot-match:\(targetURL.standardizedFileURL.path)",
             isStillValid: { [weak self] in
@@ -1354,7 +1354,7 @@ extension Workspace {
 
         guard failures.isEmpty else {
             let reason = failures.first.map {
-                "\(failures.count) of \(originals.count) failed. \($0.0.lastPathComponent): \($0.1)"
+                "\(failures.count) of \(originals.count) failed. \($0.0.itemName): \($0.1)"
             } ?? "No file could be matched."
             let failure = FailureText(doing: "match these files", unaffected: "Nothing was changed.", reason: reason)
             shotMatchState.batchErrorMessage = failure.text

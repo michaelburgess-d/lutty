@@ -109,8 +109,8 @@ struct MediaSelector: View {
                 LuttyDivider().allowsHitTesting(false)
             }
         }
-        // The whole tray is the `select` or `reelAdd` step's target. A background marker keeps the tray's identity,
-        // and its scroll position, when the step starts and ends.
+        // The whole tray is the target of the `select`, `reelAdd` and `copyForWhatsApp` steps. A background marker keeps
+        // the tray's identity, and its scroll position, when the step starts and ends.
         .background { Color.clear.tutorialTarget(MediaSelectorHelpers.tutorialTarget(role, tutorials: tutorials)) }
         .onChange(of: role, initial: true) {
             unifyChanges.track(MediaSelectorHelpers.unify(workspace: workspace, role: role))
@@ -1273,7 +1273,7 @@ private struct MediaSelectorStripTileContent: View, Equatable {
                 guard role == .choose else { return }
                 MediaSelectorHelpers.openTileForEditing(url, isExample: state.isExample, workspace: workspace)
             })
-            .onDrag { NSItemProvider(object: url.mediaFile as NSURL) }
+            .onDrag { workspace.dragOriginalFromMedia(url) }
             .popover(isPresented: Binding(
                 get: { role == .compositeSources && interaction.compositeRolePopoverURL == url },
                 set: { if !$0, interaction.compositeRolePopoverURL == url { interaction.compositeRolePopoverURL = nil } }
@@ -1434,7 +1434,7 @@ private struct MediaSelectorGridTileContent: View, Equatable {
                 guard role == .choose else { return }
                 MediaSelectorHelpers.openTileForEditing(url, isExample: state.isExample, workspace: workspace)
             })
-            .onDrag { NSItemProvider(object: url.mediaFile as NSURL) }
+            .onDrag { workspace.dragOriginalFromMedia(url) }
             .popover(isPresented: Binding(
                 get: { role == .compositeSources && interaction.compositeRolePopoverURL == url },
                 set: { if !$0, interaction.compositeRolePopoverURL == url { interaction.compositeRolePopoverURL = nil } }
@@ -2135,6 +2135,7 @@ private enum MediaSelectorHelpers {
         switch (tutorials.expected, role) {
         case (.select(let count)?, .choose): .select(count)
         case (.reelAdd(let count)?, .storyboardMembership): .reelAdd(count)
+        case (.copyForWhatsApp?, .choose): .copyForWhatsApp
         default: nil
         }
     }

@@ -71,6 +71,10 @@ struct StabilisationControls: View {
         }
     }
 
+    private var isAlreadyStabilisedByDrone: Bool {
+        session.cameraStabilisation != nil
+    }
+
     private var headerDetail: String? {
         guard isAvailable else {
             return workspace.selection != nil ? "Video only" : nil
@@ -78,11 +82,15 @@ struct StabilisationControls: View {
         switch session.state {
         case .stale:
             return "Outdated"
-        case .analysing, .idle, .failed:
+        case .analysing, .failed:
             return nil
+        case .idle:
+            return isAlreadyStabilisedByDrone ? "Already stabilised" : nil
         case .ready:
             guard workspace.grade.stabilisation.enabled,
-                  let solution = workspace.activeStabilisationSolution else { return nil }
+                  let solution = workspace.activeStabilisationSolution else {
+                return isAlreadyStabilisedByDrone ? "Already stabilised" : nil
+            }
             if solution.settings.framing == .keepFullFrame {
                 return "Full frame"
             }
@@ -155,9 +163,23 @@ struct StabilisationControls: View {
 
     // MARK: - Idle (Plan 100 calm CTA + concise feedforward)
 
+    private var alreadyStabilisedBanner: some View {
+        LuttyBanner(
+            severity: .warning,
+            message: CameraStabilisation.alreadyStabilisedNotice,
+            dismissal: .whileTrue("Shown while this clip carries in-camera stabilisation metadata."),
+            announces: false
+        )
+        .accessibilityIdentifier("lutty.stabilisation.alreadyStabilised")
+    }
+
     private var idleView: some View {
         let defaultZoomPercent = Int(((StabilisationSettings.defaultMaxZoom - 1) * 100).rounded())
         return VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
+            if isAlreadyStabilisedByDrone {
+                alreadyStabilisedBanner
+            }
+
             Button {
                 workspace.enableStabilisation()
             } label: {
@@ -168,7 +190,7 @@ struct StabilisationControls: View {
                 }
                 .frame(maxWidth: .infinity)
             }
-            .buttonStyle(LuttyButtonStyle(prominent: true))
+            .buttonStyle(LuttyButtonStyle(prominent: !isAlreadyStabilisedByDrone))
             .accessibilityLabel("Enable video stabilisation")
             .optionTooltip("Enable Stabilisation",
                            detail: "Smooths handheld camera shake on-device using Vision motion analysis.",
@@ -192,6 +214,9 @@ struct StabilisationControls: View {
                 AnalysisInspectorStatusRow(input: input, badgeDetail: badgeDetail)
             }
             if let motionNote { LuttyRowNote(motionNote) }
+            if isAlreadyStabilisedByDrone {
+                alreadyStabilisedBanner
+            }
 
             Toggle("Enable Stabilisation", isOn: enableBinding)
                 .font(LuttyTheme.secondaryFont)

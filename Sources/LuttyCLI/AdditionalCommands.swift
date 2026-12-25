@@ -92,7 +92,7 @@ enum AdditionalCommands {
             let copies = state.virtualCopyPaths(of: path)
             var item: [String: Any] = [
                 "path": path,
-                "name": url.lastPathComponent,
+                "name": url.itemName,
                 "hasEdits": state.decisions[path] != nil || !state.snapshots(for: path).isEmpty || !copies.isEmpty,
                 "hasMoments": !state.moments(for: path).moments.isEmpty
                     || copies.contains { !state.moments(for: $0).moments.isEmpty },
@@ -335,12 +335,18 @@ enum AdditionalCommands {
         if state.inheritedDefaults == nil { state.inheritedDefaults = [:] }
         state.inheritedDefaults?[new] = defaults
         if let decision = state.decisions.removeValue(forKey: old) { state.decisions[new] = decision }
+        for (fileKey, var d) in state.decisions {
+            let (p, a) = (WorkspaceHistory.relinkPictureReplacements(d.pictureReplacements, from: old, to: new),
+                          WorkspaceHistory.relinkAudio(d.audio, from: old, to: new))
+            if p != d.pictureReplacements || a != d.audio { d.pictureReplacements = p; d.audio = a; state.decisions[fileKey] = d }
+        }
         state.history?.relink(from: old, to: new)
         if let moments = state.momentsByFile?.removeValue(forKey: old) { state.momentsByFile?[new] = moments }
         if let record = state.enhanceByFile?.removeValue(forKey: old) { state.enhanceByFile?[new] = record }
         if let mark = state.marks?.removeValue(forKey: old) { state.marks?[new] = mark }
         if let notes = state.postNotes?.removeValue(forKey: old) { state.postNotes?[new] = notes }
         if let snapshots = state.editSnapshots?.removeValue(forKey: old) { state.editSnapshots?[new] = snapshots }
+        state.editSnapshots = state.editSnapshots?.mapValues { WorkspaceHistory.relinkSnapshots($0, from: old, to: new) }
         if let copy = state.virtualCopies?.removeValue(forKey: old) { state.virtualCopies?[new] = copy }
         // With its stars known, the file is not new, so a mark that was cleared stays cleared.
         if let facts = state.cameraFacts?.removeValue(forKey: old) { state.cameraFacts?[new] = facts }

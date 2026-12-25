@@ -284,7 +284,7 @@ extension ProjectPathRemap {
             batch.profileGridOrder = .some(.some(moved))
         }
         if !batch.isEmpty { try await store.saveMutations(batch) }
-        return movedCount
+        return movedCount > 0 ? movedCount : batch.upsertEdits.count
     }
 
     /// Saved edits as they would read if the project could be written to and its rows had moved.
@@ -364,10 +364,20 @@ extension ProjectPathRemap {
 // MARK: - Project files
 
 extension ProjectPathRemap {
+    /// Updates file paths kept in `viewState.unknownFields`, such as `clipsFilmPath`.
+    func apply(to viewState: inout ProjectViewState) {
+        guard !isEmpty else { return }
+        if case .string(let path) = viewState.unknownFields["clipsFilmPath"],
+           let moved = newPath(for: path) {
+            viewState.unknownFields["clipsFilmPath"] = .string(moved)
+        }
+    }
+
     /// Updates everything in memory that names a file in a project, except its manifest.
     func apply(to project: inout OpenedProjectPackage) throws {
         guard !isEmpty else { return }
         project.manifest.removedMedia = project.manifest.removedMedia.map { $0.following(self) }
+        apply(to: &project.manifest.viewState)
         if let changed = try updated(project.exportConfiguration) { project.exportConfiguration = changed }
         if let state = project.unifyState, let changed = try updated(state) { project.unifyState = changed }
         if let composite = project.compositeProject,
@@ -377,5 +387,6 @@ extension ProjectPathRemap {
         if let state = project.recordState, let changed = try updated(state) { project.recordState = changed }
         if let state = project.batchState, let changed = try updated(state) { project.batchState = changed }
         if let state = project.collections, let changed = try updated(state) { project.collections = changed }
+        if let state = project.clips, let changed = try updated(state) { project.clips = changed }
     }
 }

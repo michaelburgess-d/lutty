@@ -439,9 +439,11 @@ public enum DialogueLevelling {
 
     /// Measures each audible clip shot on the original unlevelled sound (`timeline.withoutShotVolumes`)
     /// using Match Audio's `AudioMatchEditedPCM` / `AudioMatchProfile` pipeline, then returns suggestions.
+    /// A shot with a replaced voice is judged on the new words, which its volume also changes.
     public static func analyze(
         url: URL,
         timeline: TimelineEdits = TimelineEdits(),
+        voiceReplacements: [VoiceReplacement] = [],
         preferredTrackID: CMPersistentTrackID? = nil,
         options: Options = Options(),
         onProgress: (@Sendable (_ completed: Int, _ total: Int) -> Void)? = nil
@@ -535,6 +537,7 @@ public enum DialogueLevelling {
                         track: selectedTrack,
                         transitions: [],
                         levels: .none,
+                        voiceReplacements: voiceReplacements,
                         editedRange: range
                     )
                     completed += 1
@@ -567,6 +570,7 @@ public enum DialogueLevelling {
                     profile = try await AudioMatchEditedPCM.measure(
                         retimed: input,
                         delivery: delivery,
+                        voiceReplacements: voiceReplacements,
                         editedRange: range
                     )
                     completed += 1
@@ -594,6 +598,7 @@ public enum DialogueLevelling {
                         track: matchedCompTrack,
                         transitions: [],
                         levels: .none,
+                        voiceReplacements: voiceReplacements,
                         editedRange: range
                     )
                     completed += 1

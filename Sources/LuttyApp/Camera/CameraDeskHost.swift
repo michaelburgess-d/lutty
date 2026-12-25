@@ -42,7 +42,8 @@ private struct CameraDeskNotice: View {
             switch notice {
             case .arrived(let presence):
                 LuttyBanner(severity: .info,
-                            message: presence.notice(new: desk.noticeRoll?.newCount, starred: desk.noticeRoll?.newFiveStarCount),
+                            message: presence.notice(new: desk.noticeRoll?.newCount,
+                                                     starred: presence.capabilities.hasCameraStars ? desk.noticeRoll?.newFiveStarCount : nil),
                             systemImage: "camera", actionTitle: "Open Camera", action: { desk.open(presence) },
                             dismissal: .dismiss(desk.dismissNotice))
                     .accessibilityIdentifier("lutty.camera.notice")

@@ -28,8 +28,17 @@ struct DeskDelivery: Sendable {
         var recipe: DeskRecipe
     }
 
+    /// A finished photo or clip with its original and grade, for recording in the Shared list once delivery succeeds.
+    struct Delivered: Sendable {
+        var source: URL
+        var output: URL
+        var grade: Grade
+        var lookToken: String?
+    }
+
     struct Outcome: Sendable {
         var files: [URL] = []
+        var delivered: [Delivered] = []
         var imports: [Import] = []
         var ids: [RollItem.ID] = []
         /// What went wrong with one of them, in plain words. The others were still delivered.
@@ -38,6 +47,7 @@ struct DeskDelivery: Sendable {
 
     var jobs: [Job]
     var destination: DeskDestination
+    var sourceCapabilities: SourceCapabilities = .sony
     var write: @Sendable (URL, Grade, QuickDelivery.Target, URL, GradeEngine) async throws -> URL
 
     func progressText(_ index: Int) -> String {
@@ -58,7 +68,9 @@ struct DeskDelivery: Sendable {
                 let report: @Sendable (Double) -> Void = { part in Task { await progress(text, part) } }
                 do {
                     if let outbox {
-                        outcome.files.append(try await finish(job, into: outbox, engine: engine, report: report))
+                        let result = try await finish(job, into: outbox, engine: engine, report: report)
+                        outcome.files.append(result.output)
+                        outcome.delivered.append(result)
                         if let id = job.id { outcome.ids.append(id) }
                     } else {
                         if destination == .openInLutty, !job.canOpen {
@@ -80,33 +92,41 @@ struct DeskDelivery: Sendable {
                 } catch is CancellationError {
                     throw CancellationError()
                 } catch {
-                    let reason = FailureText.cameraReason(for: error, doing: "deliver a picture from the camera")
+                    let reason: String
+                    if !sourceCapabilities.hasConnectionHelp, (error as? CameraError)?.isDisconnectedOrRemoved == true {
+                        reason = "\(sourceCapabilities.sentenceSubject) was disconnected before copying finished. Reconnect it and try again."
+                    } else {
+                        reason = FailureText.cameraReason(for: error, doing: "deliver a picture from \(sourceCapabilities.subject)")
+                    }
                     outcome.failure = jobs.count > 1 ? "\(job.name) failed: \(reason)" : reason
                 }
             }
         } catch {
             if !FailureText.isCancellation(error) {
-                outcome.failure = FailureText.cameraReason(for: error, doing: "prepare pictures from the camera")
+                outcome.failure = FailureText.cameraReason(for: error, doing: "prepare pictures from \(sourceCapabilities.subject)")
             }
         }
         return outcome
     }
 
-    private func finish(_ job: Job, into folder: URL, engine: GradeEngine, report: @escaping @Sendable (Double) -> Void) async throws -> URL {
+    private func finish(_ job: Job, into folder: URL, engine: GradeEngine, report: @escaping @Sendable (Double) -> Void) async throws -> Delivered {
         guard job.canOpen else {
             throw LuttyError.message("\(job.name) is in a RAW format Lutty cannot open. Use Import to copy the file instead.")
         }
         guard let source = try await job.quick(report).first else { throw LuttyError.message("\(job.name) has no file Lutty can use.") }
-        let grade = try await job.recipe.placed(on: source, engine: engine).grade(input: await DeskPictures.input(for: source))
+        let placed = try await job.recipe.placed(on: source, engine: engine)
+        let grade = placed.grade(input: await DeskPictures.input(for: source))
+        let lookToken = placed.look.cube != nil ? placed.look.id : nil
         guard GradeEngine.isVideo(source) else {
-            return try await write(source, grade, photoTarget, folder, engine)
+            let output = try await write(source, grade, photoTarget, folder, engine)
+            return Delivered(source: source, output: output, grade: grade, lookToken: lookToken)
         }
         let output = folder.appending(path: source.deletingPathExtension().lastPathComponent + ".mp4")
         try await ProductionExport.run(source: source, grade: grade, destination: output, preset: clipPreset, aspect: "keep",
                                        includeLocation: false, settings: [:]) { step in
             if case .encoding(let part) = step { report(part) }
         }
-        return output
+        return Delivered(source: source, output: output, grade: grade, lookToken: lookToken)
     }
 
     private var photoTarget: QuickDelivery.Target {

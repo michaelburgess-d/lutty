@@ -194,7 +194,9 @@ extension Workspace {
         case .shown:
             return visibleMedia
         case .unifyReel:
-            return unifyLoaded ? unify.selection : []
+            guard unifyLoaded else { return [] }
+            var seen: Set<String> = []
+            return unify.selection.filter { seen.insert($0.standardizedFileURL.path).inserted }
         case .compositeProject:
             return []
         }
@@ -523,7 +525,7 @@ extension Workspace {
             source: source,
             image: poster,
             statusLabel: isInputNode ? "Input" : "Evaluating…",
-            detail: source.lastPathComponent
+            detail: source.itemName
         )
 
         let baseGrade = resolvedGrade(for: source)
@@ -543,7 +545,7 @@ extension Workspace {
                     source: source,
                     image: poster,
                     statusLabel: "Input",
-                    detail: source.lastPathComponent
+                    detail: source.itemName
                 )
                 if Task.isCancelled { return }
                 await MainActor.run { [weak self] in

@@ -36,7 +36,7 @@ extension FrameFinder {
         try input.options.credit?.validate()
         var plan = input
         plan.setNumber = nil
-        let stem = String(source.deletingPathExtension().lastPathComponent.prefix(48).map {
+        let stem = String(source.itemStem.prefix(48).map {
             $0.isLetter || $0.isNumber || $0 == "-" ? $0 : "_"
         })
         let ext = plan.options.format == "jpeg" ? "jpg" : plan.options.format
@@ -285,6 +285,24 @@ package struct FrameSession: Sendable {
         options.filmLook = film
         options.bookLook = book
         return try await image(pick, treatment: FrameTreatment(options, matchVideo: matchesVideo), credited: credited)
+    }
+
+    /// Runs `prepare` (e.g. Fill crop and slot downscale) after looks and before drawing credits,
+    /// so credits are never clipped by a crop and resolution can be measured from the full cropped size.
+    func proofImage(
+        _ pick: FramePick,
+        film: FrameLook?,
+        book: FrameLook?,
+        credited: Bool,
+        prepare: @Sendable (CIImage) -> (image: CIImage, fullSize: CGSize)
+    ) async throws -> (image: CIImage, fullSize: CGSize) {
+        var options = options
+        options.filmLook = film
+        options.bookLook = book
+        let frame = try await FrameTreatment(options, matchVideo: matchesVideo).render(cleanImage(pick))
+        let prepared = prepare(frame)
+        guard credited, let creditRenderer else { return prepared }
+        return (try creditRenderer.render(prepared.image, pick: pick), prepared.fullSize)
     }
 
     private func image(_ pick: FramePick, treatment: FrameTreatment, credited: Bool) async throws -> CIImage {

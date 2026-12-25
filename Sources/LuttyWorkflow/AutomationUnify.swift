@@ -166,7 +166,8 @@ public struct UnifyHistory: Sendable {
 ///
 /// - `style`: choose a style, with the Unify tab's rules for overrides.
 /// - `styleDefaults: true`: return style-driven options to the style's recipe.
-/// - `options` and `fields`: copy only the named fields from `options`, leaving every other option as it was.
+/// - `options` and `fields`: copy only the named fields from `options`, leaving every other option as it was. As in
+///   the Unify tab, a new pace releases the shots that aren't kept.
 /// - `sources`: set the reel to these absolute paths, in order. Such a step names specific files.
 public struct AutomationUnifyStep: Codable, Identifiable, Equatable, Sendable {
     public enum Change: Equatable, Sendable {
@@ -196,8 +197,13 @@ public struct AutomationUnifyStep: Codable, Identifiable, Equatable, Sendable {
 
     /// This step sets the reel to specific files, so it does not carry over to other media.
     public var namesFiles: Bool {
-        if case .sources = change { return true }
-        return false
+        switch change {
+        case .sources: true
+        case let .options(options, names):
+            (names.contains("shots") && !options.shots.isEmpty)
+                || (names.contains("shotIDs") && options.shotIDs != nil)
+        case .style, .styleDefaults: false
+        }
     }
 
     /// Option fields a step can carry. `style` has its own step and `draft` is never recorded.
@@ -212,7 +218,8 @@ public struct AutomationUnifyStep: Codable, Identifiable, Equatable, Sendable {
         if before.files != after.files {
             changes.append((.sources(after.files), after.label(from: before)))
         }
-        var base = before.options
+        // Shots that left with their files need no step of their own.
+        var base = UnifyCommit(files: after.files, options: before.options).options
         let target = after.options
         if target.style != base.style {
             base = base.choosing(target.style)
@@ -221,7 +228,12 @@ public struct AutomationUnifyStep: Codable, Identifiable, Equatable, Sendable {
             base = target
             changes.append((.styleDefaults, "Use \(target.style.title) Defaults"))
         }
-        let changed = fields.filter { $0.differs(base, target) }.map(\.name)
+        var changed = fields.filter { $0.differs(base, target) }.map(\.name)
+        if changed.contains("shots") {
+            // A new pace releases shots by itself.
+            let others = changed.filter { $0 != "shots" }
+            if copying(others, from: target, to: base).shots == target.shots { changed = others }
+        }
         if !changed.isEmpty {
             changes.append((.options(target, fields: changed), "Adjust Unify Options"))
         }
@@ -243,20 +255,31 @@ public struct AutomationUnifyStep: Codable, Identifiable, Equatable, Sendable {
         case .styleDefaults:
             options = options.withStyleDefaults()
         case let .options(source, names):
-            for field in Self.fields where names.contains(field.name) { field.copy(&options, source) }
+            options = Self.copying(names, from: source, to: options)
         case let .sources(urls):
             let missing = urls.filter { url in
                 var folder: ObjCBool = false
                 return !FileManager.default.fileExists(atPath: url.path, isDirectory: &folder) || folder.boolValue
             }
             guard missing.isEmpty else {
-                let names = missing.prefix(3).map(\.lastPathComponent).joined(separator: ", ")
+                let names = missing.prefix(3).map(\.itemName).joined(separator: ", ")
                 throw LuttyError.message("The recorded media is missing: \(names)\(missing.count > 3 ? ", …" : "").")
             }
             files = urls
         }
         try options.validate()
         return UnifyCommit(files: files, options: options)
+    }
+
+    private static func copying(_ names: [String], from source: UnifyOptions, to options: UnifyOptions) -> UnifyOptions {
+        var result = options
+        for field in fields where names.contains(field.name) && field.name != "shots" && field.name != "shotIDs" {
+            field.copy(&result, source)
+        }
+        result.releaseShots(ifPacingChangedFrom: options)
+        if names.contains("shotIDs") { result.shotIDs = source.shotIDs }
+        if names.contains("shots") { result.shots = source.shots }
+        return result
     }
 
     // MARK: Validation
@@ -277,10 +300,17 @@ public struct AutomationUnifyStep: Codable, Identifiable, Equatable, Sendable {
             if names.contains("audio.soundtrack"), let soundtrack = options.audio.soundtrack, !soundtrack.path.hasPrefix("/") {
                 throw LuttyError.message("A Reel soundtrack in a workflow must be an absolute path.")
             }
+            if names.contains("shots"),
+               !options.shots.keys.allSatisfy({ $0.hasPrefix("/") || UnifyOptions.isSyntheticShotID($0) }) {
+                throw LuttyError.message("Reel shots in a workflow must be absolute paths or shot identifiers.")
+            }
+            if names.contains("shotIDs"), let ids = options.shotIDs,
+               !ids.allSatisfy({ $0.hasPrefix("/") || UnifyOptions.isSyntheticShotID($0) }) {
+                throw LuttyError.message("Reel shot identifiers in a workflow must be absolute paths or shot identifiers.")
+            }
         case let .sources(urls):
-            guard urls.count <= MediaFiles.limit, urls.allSatisfy({ $0.isFileURL && $0.path.hasPrefix("/") }),
-                  Set(urls.map(\.path)).count == urls.count else {
-                throw LuttyError.message("Reel media in a workflow must be distinct absolute paths.")
+            guard urls.count <= MediaFiles.limit, urls.allSatisfy({ $0.isFileURL && $0.path.hasPrefix("/") }) else {
+                throw LuttyError.message("Reel media in a workflow must be absolute paths.")
             }
         }
     }
@@ -356,7 +386,7 @@ public struct AutomationUnifyStep: Codable, Identifiable, Equatable, Sendable {
             Field("seed", \.seed), Field("styling", \.styling), Field("vibeStrength", \.vibeStrength),
             Field("beforeAfter", \.beforeAfter), Field("beatSync", \.beatSync), Field("title", \.title),
             Field("endCard", \.endCard), Field("captions", \.captions), Field("targetSeconds", \.targetSeconds),
-            Field("codec", \.codec),
+            Field("codec", \.codec), Field("shots", \.shots), Field("shotIDs", \.shotIDs),
             Field("audio.clipAudio", \.audio.clipAudio), Field("audio.normalize", \.audio.normalize),
             Field("audio.noiseReduction", \.audio.noiseReduction), Field("audio.soundtrack", \.audio.soundtrack),
             Field("audio.soundtrackVolume", \.audio.soundtrackVolume), Field("audio.duck", \.audio.duck),

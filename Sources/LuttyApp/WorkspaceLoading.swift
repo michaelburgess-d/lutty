@@ -117,21 +117,24 @@ extension Workspace {
         let names = Set(guide.steps.filter { $0.action.kind != .example }.flatMap(\.samples))
         let samples = examples.filter { names.contains($0.deletingPathExtension().lastPathComponent) }
         let kinds = Set(guide.steps.map(\.action.kind))
-        if clearSelectionOnSelectStep, kinds.contains(.select) { clearSelection() }
-        // Select and Add steps are done in the media selector, which is their spotlight target, so a hidden one shows.
-        // Steps whose control is in the inspector need it on screen, so a hidden inspector shows. Split at Playhead is
-        // in the video lane, so collapsed lanes expand. One layout change.
+        // Copy for WhatsApp takes the whole selection, so one left from an earlier guide would be copied instead.
+        if clearSelectionOnSelectStep, kinds.contains(.select) || kinds.contains(.copyForWhatsApp) { clearSelection() }
+        // Select, Add and Copy for WhatsApp steps mark the media selector, so a hidden one shows.
+        // Steps whose control is in the inspector need it on screen, so a hidden inspector shows. Split at Playhead and
+        // the ruler are in the lanes, so collapsed lanes expand. One layout change.
         let inspectorSteps = guide.steps.contains(where: { $0.target?.area == .inspector })
         changeLayout { layout in
-            if kinds.contains(.select) || kinds.contains(.reelAdd) { layout.setShown(true, .selector) }
+            if kinds.contains(.select) || kinds.contains(.reelAdd) || kinds.contains(.copyForWhatsApp) {
+                layout.setShown(true, .selector)
+            }
             if inspectorSteps { layout.setShown(true, .inspector) }
             if kinds.contains(.split) || kinds.contains(.speed) || kinds.contains(.freeze)
-                || kinds.contains(.trimStart) || kinds.contains(.trimEnd) { layout.setShown(true, .lanes) }
+                || kinds.contains(.trimStart) || kinds.contains(.trimEnd) || kinds.contains(.reelCover) { layout.setShown(true, .lanes) }
         }
         if !kinds.contains(.exportScope) && !kinds.contains(.select) && !kinds.contains(.batchExport) {
             exportScope = .current
         }
-        if kinds.contains(.batchPreset) || kinds.contains(.batchExport) {
+        if kinds.contains(.batchPreset) || kinds.contains(.batchExport) || kinds.contains(.preset) {
             batchExportMode = .files
         }
         return samples
@@ -401,6 +404,8 @@ extension Workspace {
             folder: folder, opensProject: opensProject, completion: completion,
             interrupted: interrupted ?? (current?.folder == folder ? current?.interrupted : current))
         folderOpening = opening
+        // The project's own folder isn't being read any more, so nothing should go on waiting for it.
+        if !opensProject { projectSession.finishInitialMediaLoad() }
         let scan = Task.detached(priority: .utility) {
             let files = try MediaFiles.scan(folder, recursive: recursive)
             try Task.checkCancellation()
@@ -555,6 +560,7 @@ extension Workspace {
     }
 
     func dropFiles(_ urls: [URL]) -> Bool {
+        originalLocationNotices.clearActiveDrag()
         guard !urls.isEmpty else { return false }
         if frameFinderOpen, let subtitleURL = urls.first(where: {
             let ext = $0.pathExtension.lowercased()
@@ -1228,6 +1234,8 @@ extension Workspace {
         grade = resolvedGrade(for: url, includingSelection: false)
         exportReelCover = grade.reelCover != nil
         ensureTextTokenMetadata(for: url)
+        originalLocationNotices.clearActiveDrag()
+        mediaCatalog.prefetchMetadata(for: [url])
         // A missing style file keeps its loaded tables; say so rather than replacing the warning with the file name.
         status = styleWarning ?? missingStyleWarning(for: grade) ?? url.itemName
         if isVideo { loadVideo(url) } else { loadStill(url) }
@@ -1555,7 +1563,7 @@ extension Workspace {
                 if readsFrameTimes { startFrameTimeline(for: url) }
                 if preparingMatroska {
                     status = prepared.warnings.isEmpty
-                        ? missingStyleWarning(for: grade) ?? url.lastPathComponent
+                        ? missingStyleWarning(for: grade) ?? url.itemName
                         : prepared.warnings.joined(separator: " ")
                 }
                 if let background { jobs.finish(background, detail: prepared.warnings.first) }

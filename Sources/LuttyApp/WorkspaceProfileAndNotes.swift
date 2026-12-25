@@ -119,6 +119,7 @@ extension Workspace {
         edit("Set Reel Cover", scope: .timeline, grade: next)
         exportReelCover = true
         status = "Reel cover set to \(Self.formatCoverTime(time))."
+        if selection == tutorials.run?.source { tutorials.perform(.reelCover) }
     }
 
     func setReelCover(timeSeconds: Double, gridOffset: Double? = nil) {
@@ -194,7 +195,7 @@ extension Workspace {
         )
         let deliveryID = coverJob.id
         exportJobs.append(coverJob)
-        let jobID = jobs.start("Export Reel Cover", kind: .export, detail: destination.lastPathComponent)
+        let jobID = jobs.start("Export Reel Cover", kind: .export, detail: destination.lastPathComponent, id: deliveryID)
         Task.detached(priority: .userInitiated) { [weak self] in
             do {
                 let result = try await ReelCover.exportCover(
@@ -209,25 +210,40 @@ extension Workspace {
                 await MainActor.run {
                     guard let self else { return }
                     self.activeCoverExportDestinations.remove(destination)
+                    let coverDeliveries = result.delivery.map {
+                        [DeliveredFile(url: result.destination, record: $0)]
+                    } ?? []
                     if let idx = self.exportJobs.firstIndex(where: { $0.id == deliveryID }) {
                         self.exportJobs[idx].status = .done
                         self.exportJobs[idx].actualBytes = result.bytes
                         self.exportJobs[idx].warnings = result.warnings
+                        self.exportJobs[idx].deliveries = coverDeliveries
                     }
                     let notes = self.postNotes(for: source)
                     let sidecarText = self.exportWriteCaptionSidecar ? notes.sidecarText() : nil
+                    let summary = (["Exported cover \(result.destination.lastPathComponent)"] + result.warnings).joined(separator: " · ")
+                    self.jobs.finish(
+                        jobID,
+                        detail: summary,
+                        outputURL: result.destination,
+                        deliveries: coverDeliveries,
+                        exportWarnings: result.warnings
+                    )
+                    let findingsCount = coverDeliveries.reduce(0) { $0 + $1.findingAlertCount }
+                    let checkState = ExportSuccessNotice.checkState(for: coverDeliveries, outputs: [result.destination])
                     let writtenSidecar = self.didCompleteExportHandoff(
                         outputs: [result.destination],
                         captionText: notes.caption,
                         sidecarText: sidecarText,
-                        sidecarDestination: result.destination
+                        sidecarDestination: result.destination,
+                        findingsCount: findingsCount,
+                        checkState: checkState,
+                        seeReportJobID: coverDeliveries.isEmpty ? nil : jobID
                     )
                     if let writtenSidecar, let idx = self.exportJobs.firstIndex(where: { $0.id == deliveryID }) {
                         self.exportJobs[idx].captionSidecarOutput = writtenSidecar
                     }
                     self.trimExportHistory()
-                    let summary = (["Exported cover \(result.destination.lastPathComponent)"] + result.warnings).joined(separator: " · ")
-                    self.jobs.finish(jobID, detail: summary)
                     self.succeeded(doing: "export the cover")
                     self.status = summary
                 }
@@ -418,6 +434,7 @@ extension Workspace {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(caption, forType: .string)
         status = "Caption copied to clipboard."
+        if target == tutorials.run?.source { tutorials.perform(.copyCaption) }
         return true
     }
 

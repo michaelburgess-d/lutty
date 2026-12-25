@@ -191,13 +191,24 @@ extension Workspace {
     /// Formatted Undo title for the active `historyDocument`, prefixed with the active domain when inside a
     /// Reel, Talk & Composite, or Live Stream project (Plan 103.4). `nil` when nothing can be undone.
     var activeUndoTitle: String? {
-        formattedHistoryTitle(for: .undo, document: historyDocument)
+        if clipsActive { return formattedClipsHistoryTitle(for: .undo) }
+        return formattedHistoryTitle(for: .undo, document: historyDocument)
     }
 
     /// Formatted Redo title for the active `historyDocument`, prefixed with the active domain when inside a
     /// Reel, Talk & Composite, or Live Stream project (Plan 103.4). `nil` when nothing can be redone.
     var activeRedoTitle: String? {
-        formattedHistoryTitle(for: .redo, document: historyDocument)
+        if clipsActive { return formattedClipsHistoryTitle(for: .redo) }
+        return formattedHistoryTitle(for: .redo, document: historyDocument)
+    }
+
+    func formattedClipsHistoryTitle(for direction: EditDirection, rawTitle: String? = nil) -> String? {
+        guard clipsLoaded else { return nil }
+        let canApply = direction == .undo ? clips.canUndo : clips.canRedo
+        guard canApply else { return nil }
+        let raw = rawTitle ?? (direction == .undo ? clips.undoTitle : clips.redoTitle)
+        let action = raw.map { Self.strippingHistoryPrefix($0, direction: direction) } ?? "Clip Change"
+        return "\(direction.title) Clip Sequence · \(action)"
     }
 
     /// Formats the next Undo or Redo title for `document`, returning `nil` when that domain has nothing to apply.
@@ -323,6 +334,14 @@ extension Workspace {
 
     /// Undo or redo on the current tab's history. The labelled history browser still applies edits explicitly.
     func performHistory(_ direction: EditDirection) {
+        if clipsActive {
+            let label = direction == .undo ? clips.undo() : clips.redo()
+            if let label {
+                let action = Self.strippingHistoryPrefix(label, direction: direction)
+                setHistoryNotice(direction, actionTitle: "Clip Sequence · \(action)")
+            }
+            return
+        }
         performHistory(direction, document: historyDocument)
     }
 
@@ -427,7 +446,10 @@ extension Workspace {
 
     private func setHistoryNotice(_ direction: EditDirection, actionTitle: String) {
         let verb = direction == .undo ? "Undid" : "Redid"
-        lastCommandNotice = "\(verb): \(actionTitle)"
+        let notice = "\(verb): \(actionTitle)"
+        lastCommandNotice = notice
+        // The words beside the arrows are hidden in a narrow window.
+        notices.showResult(notice)
         luttyAnnounce("\(verb) \(actionTitle)")
     }
 
@@ -455,7 +477,8 @@ extension Workspace {
             currentMoments: { projectSession.deletedVirtualCopies[$0]?.moments?.moments ?? clipMoments(for: $0) },
             currentMark: { projectSession.deletedVirtualCopies[$0]?.mark ?? workflow.mark(for: $0) },
             currentNotes: { projectSession.deletedVirtualCopies[$0]?.postNotes ?? postNotes(for: $0) },
-            currentSnapshots: { Self.encoded(projectSession.deletedVirtualCopies[$0]?.edit.snapshots ?? snapshots(for: $0)) }
+            currentSnapshots: { Self.encoded(projectSession.deletedVirtualCopies[$0]?.edit.snapshots ?? snapshots(for: $0)) },
+            currentName: { projectSession.deletedVirtualCopies[$0]?.edit.virtualCopy?.name ?? virtualCopyName(of: $0) }
         ) else {
             let next = editHistory.availability(direction, scope: scope, target: target)
             if let problem = next.reason ?? next.entry.map({
@@ -469,7 +492,8 @@ extension Workspace {
         let relinked = Set(application.relinks.flatMap { [$0.from, $0.to] })
         let mixed = application.membership.contains { relinked.contains($0.media.mediaFile) }
             ? "A file was relinked and added or removed in these steps. Take them one at a time." : nil
-        if let problem = mixed ?? historyMembershipProblem(application.membership)
+        if let problem = mixed ?? historyMembershipProblem(application.membership, renames: application.renames)
+            ?? historyRenameProblem(application.renames)
             ?? historyRelinkProblem(application.relinks, direction) {
             status = problem
             luttyAnnounce(problem)
@@ -500,9 +524,9 @@ extension Workspace {
         defer { applyingEditHistory = false }
         let styles = currentStyles
         // Returning copies need their edit row back before grades, marks or snapshots from the same jump write over it.
-        for change in application.membership where change.isAdded && !media.contains(change.media)
+        for change in application.membership where (change.isAdded || change.keepsSavedCopy) && !media.contains(change.media)
             && VirtualCopyKey.isCopy(change.media.path) {
-            if (try? change.media.mediaFile.resourceValues(forKeys: [.contentModificationDateKey])) != nil {
+            if !change.isAdded || (try? change.media.mediaFile.resourceValues(forKeys: [.contentModificationDateKey])) != nil {
                 saveReturnedVirtualCopy(change.media)
             }
         }
@@ -543,6 +567,7 @@ extension Workspace {
         }
         if !notes.isEmpty { applyHistoryNotes(notes) }
         applyHistorySnapshots(application.snapshots)
+        applyHistoryRenames(application.renames)
         if let order = application.order { saveFinishOrder(order) }
         if let clocks = application.clocks { saveCameraClocks(clocks) }
         let lost = applyHistoryMembership(application.membership)
@@ -551,6 +576,7 @@ extension Workspace {
             .union(application.marks.keys)
             .union(application.notes.keys)
             .union(application.snapshots.keys)
+            .union(application.renames.keys)
             .union(application.membership.map(\.media))
             .union(applyHistoryRelinks(application.relinks, direction))
         if let currentSelection, application.grades[currentSelection] != nil,
@@ -583,7 +609,7 @@ extension Workspace {
         }
     }
 
-    private func repairEditSelection() {
+    func repairEditSelection() {
         repairStyleSelection()
         if !grade.textOverlays.contains(where: { $0.id == selectedTextOverlay }) {
             selectedTextOverlay = nil
@@ -1032,10 +1058,12 @@ extension Workspace {
 
     private func runAutomationPrepared(
         _ workflow: AutomationWorkflow,
-        on urls: [URL],
+        on rawURLs: [URL],
         purpose: AutomationRunPurpose,
         objectMaskHandling: BatchObjectMaskHandling? = nil
     ) {
+        var seenURLs: Set<String> = []
+        let urls = rawURLs.filter { seenURLs.insert($0.standardizedFileURL.path).inserted }
         guard !urls.isEmpty, !automation.running, automation.canEdit else { return }
         let usesMoments = workflow.hasMomentSteps
         let usesEnhance = workflow.allSteps.contains { $0.enhance != nil }

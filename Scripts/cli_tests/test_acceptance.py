@@ -468,6 +468,46 @@ def edit_picture(cli, root):
     assert reset["rectangle"] == existing["rectangle"] and reset["auto"] == existing["auto"]
     assert all(value == 0 for value in cli.call("picture", "show")["picture"].values())
 
+    # Check Exposure: detail that an edit lost has a fix that works, and white that is in the file has none.
+    def grey_fixture(name, level):
+        path = root / name
+        row = b"".join(bytes([level(x)] * 3) for x in range(64))
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", "64x36", "-i", "-",
+                        "-frames:v", "1", str(path)], input=row * 36, check=True, timeout=15)
+        cli.call("media", "add", path)
+        cli.call("media", "select", path)
+        cli.call("grade", "auto", "off")
+        return path
+
+    sky = grey_fixture("sky.png", lambda x: 128 if x < 40 else 238 + (x - 40) * 13 // 23)
+    assert "side" not in cli.call("picture", "check")["check"]
+    cli.call("picture", "set", dumps({"highlights": 1, "contrast": 1}))
+    saved = digest(cli.workspace)
+    lost = cli.call("picture", "check")
+    assert lost["check"]["side"] == "bright" and lost["check"]["lostBeforeEdit"] is False, lost
+    assert lost["check"]["fix"]["control"] == "highlights" and "Highlights" in lost["summary"], lost
+    assert digest(cli.workspace) == saved
+    cli.call("picture", "check", "--time", 1, expected=("E_USAGE", 2))
+    cli.call("picture", "set", dumps({"highlights": lost["check"]["fix"]["value"]}))
+    assert cli.call("picture", "check")["check"]["brightArea"] < lost["check"]["brightArea"] * 0.3
+    clipped = grey_fixture("clipped.png", lambda x: 128 if x < 40 else 255)
+    cli.call("media", "select", sky)
+    source_loss = cli.call("picture", "check", clipped)
+    assert Path(source_loss["file"]).name == clipped.name, source_loss
+    assert source_loss["check"]["lostBeforeEdit"] and "fix" not in source_loss["check"], source_loss
+
+    # A one-second clip that turns partly white halfway, so the answer depends on the frame.
+    clip = root / "flash.mov"
+    frames = b"".join(bytes([128] * 120 + [level] * 72) * 36 for level in [128] * 6 + [255] * 6)
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", "64x36", "-r", "12", "-i", "-",
+                    "-c:v", "libx264", "-qp", "1", "-pix_fmt", "yuv420p", str(clip)], input=frames, check=True, timeout=15)
+    cli.call("media", "add", clip)
+    cli.call("media", "select", clip)
+    cli.call("grade", "auto", "off")
+    early, late = (cli.call("picture", "check", clip, "--time", time)["check"] for time in (0.2, 0.8))
+    assert "side" not in early and abs(early["time"] - 0.2) < 0.1, early
+    assert late["side"] == "bright" and late["brightArea"] > 0.3 and abs(late["time"] - 0.8) < 0.1, late
+
 
 @scenario(name="picture-retouch", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("grading",), legacy_suite="extension")
 def picture_retouch(cli, root):
@@ -1027,6 +1067,9 @@ def text_and_titles(cli, root):
 
 @scenario(name="batch-shared-recipe", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("batch",), legacy_suite="extension")
 def shared_batch_recipe(cli, root):
+    # Lutty's own state folder is in the root, and holds pictures for the Shared list.
+    root = root / "media"
+    root.mkdir()
     image = root / "red.png"
     clip = root / "blue.mp4"
     flat_fixture(image, "red")
@@ -1569,7 +1612,8 @@ def workflow_frame_capture(cli, root):
     cli.call("timeline", "delete", end)
     last = root / "last.png"
     result = cli.call("export", "frame", last, "--time", 1)
-    assert (result["width"], result["height"], result["time"]) == (90, 90, 1)
+    # The last frame of a 24 fps, 1 s timeline starts at 23/24 s, and that is the time reported.
+    assert (result["width"], result["height"]) == (90, 90) and abs(result["time"] - 23 / 24) < 0.001, result
     pixels = rgb_frame(last)
     assert pixels[0] > 180 and pixels[2] < 35
     cli.call("export", "frame", last, "--time", 1, expected=("E_EXISTS", 1))

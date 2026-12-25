@@ -1,6 +1,7 @@
 import AppKit
 import CoreImage
 import LuttyCore
+import LuttyFoundation
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -29,6 +30,8 @@ extension Workspace {
     /// Marks `markTargets` as one undo step and reports how many files changed.
     func markCurrent(_ mark: MediaMark) {
         if collectionsActive {
+            // Search results cover the pictures, so nothing out of sight is changed.
+            guard !collections.isSearchActive else { return }
             switch mark {
             case .pick: collections.setRating(5)
             case .unmarked: collections.setRating(0)
@@ -644,6 +647,17 @@ enum CanonicalMediaThumbnailMenu {
                 enabled: selectable
             )
         }
+        if workspace.supportsClips && menuTargets.count == 1 && GradeEngine.isVideo(url) {
+            LuttyNativeMenu.addItem(
+                to: menu,
+                title: "Make Clip Sequence…",
+                symbol: "film.stack",
+                enabled: selectable,
+                toolTip: "Split this video into a numbered sequence of short clips to review and export."
+            ) {
+                workspace.clips.open(film: url)
+            }
+        }
         let canMakeReel = workspace.batchSelection.count >= 2
         let reelVisible = workspace.activeTabPolicy.isVisible(.unify)
         let reelMenuTitle = reelVisible ? "Make Reel from Selection" : "Make Reel from Selection…"
@@ -713,9 +727,21 @@ enum CanonicalMediaThumbnailMenu {
             toolTip: menuTargets.count > 1
                 ? "Show the \(menuTargets.count) original files in Finder." : "Show the original file in Finder."
         ) {
-            NSWorkspace.shared.activateFileViewerSelecting(Array(Set(menuTargets.map(\.mediaFile))))
+            workspace.revealOriginalsInFinder(Array(menuTargets))
         }
         LuttyNativeMenu.addSeparator(to: menu)
+        if workspace.activeProject?.kind == .mediaEdit, menuTargets.count == 1, VirtualCopyKey.isCopy(url.path) {
+            let renameProblem = workspace.renameVirtualCopyProblem(url)
+            LuttyNativeMenu.addItem(
+                to: menu,
+                title: Workspace.renameVirtualCopyLabel,
+                symbol: "pencil",
+                enabled: renameProblem == nil,
+                toolTip: renameProblem ?? Workspace.renameVirtualCopyDetail
+            ) {
+                workspace.askToRenameVirtualCopy(url)
+            }
+        }
         let removeProblem = workspace.removeFromProjectProblem(menuTargets)
         LuttyNativeMenu.addItem(
             to: menu,

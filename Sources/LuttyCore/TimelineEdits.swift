@@ -1363,7 +1363,7 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
 
     /// Keeps only the specified source-time ranges within currently visible `.clip` footage,
     /// marking every non-retained span `.remove` (ripple-deleted) while preserving existing speed rates.
-    /// `keepsGaps` leaves gaps where they are instead of closing them.
+    /// `keepsGaps` keeps gaps, with their holds, wherever they overlap `sourceRanges`, instead of closing them.
     /// Returns `false` if no retained range overlaps visible footage or the resulting timeline is unchanged.
     @discardableResult
     public mutating func keepOnly(sourceRanges: [Range<CMTime>], sourceDuration: CMTime, keepsGaps: Bool = false,
@@ -1411,9 +1411,9 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
             let start = index == 0 ? .zero : min(section.time(), sourceDuration)
             let nextStart = index + 1 < sections.count ? min(sections[index + 1].time(), sourceDuration) : sourceDuration
             guard start < nextStart else { continue }
-            guard section.disposition == .keep else {
-                rawPieces.append(SpanPiece(start: start, end: nextStart,
-                                           disposition: keepsGaps ? section.disposition : .remove,
+            let keepAsGap = keepsGaps && section.disposition == .gap
+            guard section.disposition == .keep || keepAsGap else {
+                rawPieces.append(SpanPiece(start: start, end: nextStart, disposition: .remove,
                                            rate: nil, ramp: nil, audioMode: .keepPitch, slowMotionMethod: .automatic,
                                            isConformed: false, gainDB: 0, hold: nil,
                                            reuseID: start == .zero ? Self.firstSectionID : section.id,
@@ -1437,6 +1437,16 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
                                                wasRemoved: false))
                 }
                 let atSectionStart = overlapStart == start
+                if keepAsGap {
+                    rawPieces.append(SpanPiece(start: overlapStart, end: overlapEnd, disposition: .gap,
+                                               rate: nil, ramp: nil, audioMode: .keepPitch, slowMotionMethod: .automatic,
+                                               isConformed: false, gainDB: 0,
+                                               hold: atSectionStart ? section.hold : nil,
+                                               reuseID: atSectionStart ? section.id : nil,
+                                               wasRemoved: false))
+                    cursor = overlapEnd
+                    continue
+                }
                 let pieceRamp: SpeedRamp?
                 if let ramp = section.ramp {
                     if overlapStart == start && overlapEnd == nextStart {
@@ -1527,7 +1537,8 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
                                 slowMotionMethod: piece.disposition == .keep ? piece.slowMotionMethod : .automatic,
                                 isConformed: piece.disposition == .keep ? piece.isConformed : false,
                                 gainDB: piece.disposition == .keep ? piece.gainDB : 0)
-            if piece.disposition == .keep, let hold = piece.hold, usedIDs.insert(hold.id).inserted {
+            if (piece.disposition == .keep || (keepsGaps && piece.disposition == .gap)),
+               let hold = piece.hold, usedIDs.insert(hold.id).inserted {
                 built.hold = hold
             }
             rebuilt.append(built)

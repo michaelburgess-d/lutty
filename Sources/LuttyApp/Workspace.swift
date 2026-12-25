@@ -104,6 +104,8 @@ final class Workspace: ObservableObject {
     let jobs = BackgroundJobs()
     /// Failures and results for the status bar. Report failures through `report(_:doing:)` (WorkspaceNotices.swift).
     let notices = WorkspaceNotices()
+    /// Privacy notice shown when original files holding a location leave Lutty (OriginalLocationNotice.swift).
+    let originalLocationNotices = OriginalLocationNoticeCenter()
     /// Per-project session state (Plan 101.2): the active `.luttyproj`, its project-scoped library store
     /// and lock, Project Hub lists, and transient save/error banners. Isolated as an `@Observable` store so
     /// project bookkeeping never re-renders unrelated workspace views.
@@ -168,6 +170,8 @@ final class Workspace: ObservableObject {
         unifyLoaded = true
         let model = UnifyWorkspace(jobs: jobs)
         model.grades = { [weak self] files in self?.unifyGrades(for: files) ?? [] }
+        model.clipMoments = { [weak self] url in self?.clipMoments(for: url) ?? ClipMoments() }
+        model.editForMeEvidence = { [weak self] files in await self?.unifyEditForMeEvidence(for: files) ?? [:] }
         model.cameraClocks = { [weak self] in self?.cameraClocks ?? CameraClocks() }
         model.onCommit = { [weak self] before, after, label, coalesces in
             if self?.lastCommandNotice != nil { self?.lastCommandNotice = nil }
@@ -231,11 +235,13 @@ final class Workspace: ObservableObject {
         let controller = CollectionsController(workspace: self)
         // What the menus, trays and shortcuts outside the page show.
         collectionsObserver = Publishers.MergeMany([
-            controller.$isOpen.dropFirst().removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            controller.$isOpen.dropFirst().removeDuplicates().map { [weak self] open in
+                MainActor.assumeIsolated { if open, let self, self.clipsLoaded { self.clips.close() } }
+            }.eraseToAnyPublisher(),
             controller.$nameSheet.dropFirst().map { _ in () }.eraseToAnyPublisher(),
             controller.$returnCollectionID.dropFirst().removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
             controller.$selectedCollectionID.dropFirst().removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
-            controller.$selectedPlacementIDs.dropFirst().map(\.isEmpty).removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            controller.$selectedPlacementIDs.dropFirst().map(\.count).removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
             controller.$liveCollection.dropFirst().map { $0 == nil }.removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
             controller.$store.dropFirst().map { [weak self] _ in
                 MainActor.assumeIsolated { self?.lastCommandNotice = nil }
@@ -253,6 +259,34 @@ final class Workspace: ObservableObject {
     /// True when Media is showing the Collections page.
     var collectionsActive: Bool {
         page == .media && collectionsLoaded && collections.isOpen && supportsCollections
+    }
+    /// Set once `clips` exists so projects that never open Clip Sequence avoid creating it early.
+    private(set) var clipsLoaded = false
+    /// Project Clip Sequence controller (Media › Clip Sequence).
+    lazy var clips: ClipSequenceController = {
+        clipsLoaded = true
+        let controller = ClipSequenceController(workspace: self)
+        clipsObserver = Publishers.MergeMany([
+            controller.$isOpen.dropFirst().removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            controller.$filmURL.dropFirst().removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            controller.$returnFilmURL.dropFirst().removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            controller.$selectedClipID.dropFirst().removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            controller.$liveSequence.dropFirst().map { $0 == nil }.removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            controller.$exporting.dropFirst().removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            controller.$store.dropFirst().map { [weak self] _ in
+                MainActor.assumeIsolated { self?.lastCommandNotice = nil }
+            }.eraseToAnyPublisher(),
+        ])
+        .sink { [weak self] _ in
+            MainActor.assumeIsolated { self?.objectWillChange.send() }
+        }
+        return controller
+    }()
+    /// True when the active project type offers Clip Sequences (Photo & Video and Reel).
+    var supportsClips: Bool { hasActiveProject && (activeProject?.kind.supportsClipSequences ?? false) }
+    /// True when Media is showing the Clip Sequence page.
+    var clipsActive: Bool {
+        page == .media && clipsLoaded && clips.isOpen && supportsClips
     }
     /// Set once `frameFinder` exists so normal sessions avoid instantiating it eagerly.
     private(set) var frameFinderLoaded = false
@@ -344,6 +378,7 @@ final class Workspace: ObservableObject {
     func openFrameFinder(initialMode: FrameLocateMode?, initialTime: Double?) {
         // Both take over the preview, so only one can be open.
         if collectionsLoaded { collections.close() }
+        if clipsLoaded { clips.close() }
         frameFinder.open(initialMode: initialMode, initialTime: initialTime)
     }
 
@@ -363,6 +398,7 @@ final class Workspace: ObservableObject {
         }
         if shotVolumePopoverPresented { shotVolumePopoverPresented = false }
         if collectionsLoaded { collections.close() }
+        if clipsLoaded { clips.close() }
         goToTimePresented = true
     }
     /// Active Settings subsection, mirrored from `WorkspaceView` so menu bar / palette section commands act on it.
@@ -457,6 +493,7 @@ final class Workspace: ObservableObject {
     private var compositeReturnObserver: AnyCancellable?
     private var cullModeObserver: AnyCancellable?
     private var collectionsObserver: AnyCancellable?
+    private var clipsObserver: AnyCancellable?
     private var helpTopicObserver: AnyCancellable?
     private var smartMaskOverlayTutorialObserver: AnyCancellable?
     /// Shared Help › Search Help query & expanded HelpTopic ID (`UX-127`).
@@ -497,6 +534,11 @@ final class Workspace: ObservableObject {
     @Published var heldColourArea: ColourPick?
     var colourPickTask: Task<Void, Never>? {
         didSet { teardownBag.track("colourPickTask", task: colourPickTask) }
+    }
+    /// The answer of Check Exposure for the file, edit and frame on screen (`ExposureCheckControls.swift`).
+    @Published var exposureCheck: ShownExposureCheck?
+    @Published var exposureCheckTask: Task<Void, Never>? {
+        didSet { teardownBag.track("exposureCheckTask", task: exposureCheckTask) }
     }
     /// One-shot flag consumed by `StylesPanel` to jump straight to `+ Add Mask › Brush` presets (Plan 106 / Plan 108).
     @Published var pendingOpenBrushPresets: Bool = false
@@ -627,7 +669,7 @@ final class Workspace: ObservableObject {
 
     /// Explicit workspace facts fed to the shared Core column-layout resolver (`LuttyCore.PreviewLayout`).
     var columnLayoutInputs: LuttyCore.PreviewLayout.Inputs {
-        let media: PreviewMediaKind = collectionsActive ? .none : PreviewMediaKind(url: selection)
+        let media: PreviewMediaKind = (collectionsActive || clipsActive) ? .none : PreviewMediaKind(url: selection)
         let durationReady = media == .video && isSourceDurationReady
         let compositeTray = isCompositeActive || isCompositeExportActive
         let layoutPage: String = (compositeTray || isReelExportActive) ? "unify" : page.automationName
@@ -645,7 +687,7 @@ final class Workspace: ObservableObject {
             preferences: layout,
             mode: previewMode,
             media: media,
-            hasLibraryMedia: collectionsActive ? false : showsTraySelector,
+            hasLibraryMedia: (collectionsActive || clipsActive) ? false : showsTraySelector,
             hasStoredMoments: durationReady && hasStoredVisibleMoments,
             durationReady: durationReady,
             recordSection: activeRecordSection,
@@ -717,7 +759,7 @@ final class Workspace: ObservableObject {
     /// or Compose › Composite has discovered session takes), whatever the current tab's filters, so it keeps its
     /// place; a tab whose filters match nothing shows an empty strip. Hidden completely on Record (Capture / Stream).
     var showsTraySelector: Bool {
-        if collectionsActive { return false }
+        if collectionsActive || clipsActive { return false }
         if frameFinderOpen && isVideo { return true }
         if page == .record { return false }
         if isCompositeActive || isCompositeExportActive {
@@ -788,6 +830,7 @@ final class Workspace: ObservableObject {
                 quickLookOriginalSelectionChanged()
                 clearBrushTileGuardNotice()
                 endPickingColour()
+                clearExposureCheck()
                 if stylesDrilledMaskID != nil { stylesDrilledMaskID = nil }
                 carouselSplitFocusSlide = nil
                 exportSelectionChanged()
@@ -1198,7 +1241,7 @@ final class Workspace: ObservableObject {
             ordered.reserveCapacity(1 + semantic.rankedMatches.count)
             var seen: Set<URL> = []
             if available.contains(anchor),
-               kindFilter.matches(name: anchor.lastPathComponent, isVideo: GradeEngine.isVideo(anchor), mark: .unmarked),
+               kindFilter.matches(name: anchor.itemName, isVideo: GradeEngine.isVideo(anchor), mark: .unmarked),
                seen.insert(anchor).inserted {
                 ordered.append(anchor)
             }
@@ -1280,7 +1323,7 @@ final class Workspace: ObservableObject {
         case "SLog3-Cine-MovingChart": "Moving colour chart"
         case "Sony-a7IV": "Sony a7 IV · RAW"
         case "Sony-RX100V-Flower": "Sony RX100 V · RAW"
-        default: url.deletingPathExtension().lastPathComponent
+        default: url.itemStem
         }
     }
 
@@ -2281,6 +2324,30 @@ final class Workspace: ObservableObject {
     /// RNNoise and Apple Sound Isolation availability, probed off the main thread for each clip.
     @Published var audioEngines: AudioCleanupEngines?
     @Published var audioPlaybackSession: AudioEditing.PlaybackSession?
+    /// In-progress voice replacement auditioned in the Replace Voice sheet before Keep.
+    @Published var voiceReplacementPreview: VoiceReplacement? = nil {
+        didSet {
+            if voiceReplacementPreview != oldValue {
+                refreshAudioMix()
+            }
+        }
+    }
+    /// True while Replace Voice is starting or recording from the microphone.
+    @Published var isRecordingVoiceTake = false
+    /// Stops an in-progress Replace Voice take before closing the project or quitting.
+    var stopVoiceTakeForClose: (@MainActor () async -> Void)?
+    /// In-progress screen replacement previewed in the Replace Screen sheet before Keep.
+    @Published var pictureReplacementPreview: PictureReplacement? = nil {
+        didSet {
+            if pictureReplacementPreview != oldValue {
+                preloadPictureReplacements()
+                viewerRedraw.send()
+            }
+        }
+    }
+    /// Preview-owned screen replacement decoders, cleared when the clip or project changes.
+    let previewPictureReplacements = PictureReplacementSession(mode: .preview)
+    var pictureReplacementPreloadTask: Task<Void, Never>?
     weak var audioPlaybackItem: AVPlayerItem?
     var audioPlaybackTransitions: [ResolvedTransitionSpan] = []
     var retimedCarrier: RetimedPlaybackCarrier?
@@ -2410,6 +2477,7 @@ final class Workspace: ObservableObject {
     @Published var playing = false {
         didSet {
             if playing {
+                clearExposureCheck()
                 frameFXPreview.exitLoop(workspace: self, redraw: false)
                 frameFXPreview.cancelPausedRender()
             } else if oldValue != playing {
@@ -2430,6 +2498,7 @@ final class Workspace: ObservableObject {
         didSet {
             guard oldValue != page, !revertingPageTransition else { return }
             if oldValue == .media, collectionsLoaded { collections.commitPendingGesture() }
+            if oldValue == .media, clipsLoaded { clips.commitPendingGesture() }
             if oldValue == .picture, cropEditing {
                 if cropDraftChanged {
                     let destination = page
@@ -2558,6 +2627,7 @@ final class Workspace: ObservableObject {
     }
 
     private func gradeDidChange(from oldValue: Grade) {
+        clearExposureCheck()
         do {
             if oldValue.timeline != grade.timeline {
                 refreshTimelineSegments()
@@ -2616,7 +2686,11 @@ final class Workspace: ObservableObject {
                 oldValue.styleLayers != grade.styleLayers || oldValue.textOverlays != grade.textOverlays ||
                 oldValue.timeline != grade.timeline || oldValue.audio != grade.audio ||
                 oldValue.clipMotion != grade.clipMotion || oldValue.videoFX != grade.videoFX ||
+                oldValue.pictureReplacements != grade.pictureReplacements ||
                 oldValue.reelCover != grade.reelCover {
+                if oldValue.pictureReplacements != grade.pictureReplacements {
+                    preloadPictureReplacements()
+                }
                 if !switchingMedia, !applyingEditHistory, let selection {
                     let intent = editIntent.map { (label: $0.label, scope: $0.scope) } ?? labelEdit(from: oldValue)
                     let merge: String? = if let editIntent {
@@ -2694,6 +2768,7 @@ final class Workspace: ObservableObject {
             let changed = playbackPosition.seconds != newValue
             playbackPosition.seconds = newValue
             if changed {
+                clearExposureCheck()
                 frameFXPreview.schedulePausedPreviewIfNeeded(workspace: self)
             }
         }
@@ -3225,6 +3300,20 @@ final class Workspace: ObservableObject {
             }
         }
         teardownBag.storeNotificationObserver("autoBiasStoreChange", token: autoBiasObserver)
+        let sharedHistoryObserver = NotificationCenter.default.addObserver(
+            forName: .luttySharedHistoryDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, !self.hasActiveProject else { return }
+                async let entries = SharedHistoryStore.shared.resolvedEntries()
+                async let copiesBytes = SharedHistoryStore.shared.totalCopiesBytes()
+                self.projectSession.sharedItems = await entries
+                self.projectSession.sharedCopiesBytes = await copiesBytes
+            }
+        }
+        teardownBag.storeNotificationObserver("sharedHistoryChange", token: sharedHistoryObserver)
         loadExportSets()
         loadUserExportPresets()
     }
@@ -3354,6 +3443,7 @@ final class Workspace: ObservableObject {
             return grade.reelCover == nil ? ("Clear Reel Cover", .timeline) : ("Set Reel Cover", .timeline)
         }
         if original.audio != grade.audio { return ("Adjust Audio", .audio) }
+        if original.pictureReplacements != grade.pictureReplacements { return ("Replace Screen", .timeline) }
         if original.textOverlays != grade.textOverlays { return ("Edit Text Overlays", .text) }
         if original.geometry.normalized != grade.geometry.normalized {
             if original.geometry.straighten != grade.geometry.straighten { return ("Straighten", .picture) }

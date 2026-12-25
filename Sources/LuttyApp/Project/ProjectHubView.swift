@@ -20,6 +20,7 @@ struct ProjectHubView: View {
         @Published var recentFoldersExpanded = false
         @Published var isDropTargeted = false
         @Published var showsAllRecents = false
+        @Published var showsAllShared = false
     }
 
     private static let backdrop = Bundle.main.url(forResource: "ViewerBackdrop", withExtension: "png")
@@ -52,12 +53,23 @@ struct ProjectHubView: View {
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
 
-            GeometryReader { hub in ScrollView(.vertical) {
+            GeometryReader { hub in ScrollViewReader { scrollProxy in ScrollView(.vertical) {
                 VStack(alignment: .center, spacing: LuttyTheme.sectionSpacing) {
                     ProjectHubHeaderView(wordmark: Self.wordmark)
                     ProjectHubBannersSection(workspace: workspace, settings: settings, session: session)
+                    if !session.drafts.isEmpty {
+                        ProjectHubDraftsSection(
+                            workspace: workspace,
+                            drafts: session.drafts,
+                            isBusy: session.isTransitioning
+                        )
+                    }
                     if !session.recentProjects.isEmpty {
                         continueSection(session: session)
+                    }
+                    if !session.sharedItems.isEmpty {
+                        sharedSection(session: session)
+                            .id("lutty.project.hub.sharedAnchor")
                     }
                     startArea(
                         selectedKind: selectedKind,
@@ -65,6 +77,10 @@ struct ProjectHubView: View {
                     kindChooser(selectedKind: selectedKind)
                     if session.recentProjects.isEmpty {
                         continueSection(session: session)
+                    }
+                    if session.sharedItems.isEmpty {
+                        sharedSection(session: session)
+                            .id("lutty.project.hub.sharedAnchor")
                     }
                     if !workspace.recentFolders.isEmpty {
                         ProjectHubRecentFoldersSection(
@@ -87,13 +103,21 @@ struct ProjectHubView: View {
                 .frame(maxWidth: 860)
                 .padding(.horizontal, LuttyTheme.paneInset)
                 .padding(.vertical, 28)
-                // Centred when there's little to show; pictures of recent projects start at the top.
+                // Centred when there's little to show; drafts, recent projects or shared items start at the top.
                 .frame(
                     maxWidth: .infinity, minHeight: hub.size.height,
-                    alignment: session.recentProjects.isEmpty ? .center : .top)
-            } }
+                    alignment: (session.recentProjects.isEmpty && session.drafts.isEmpty
+                        && session.sharedItems.isEmpty) ? .center : .top)
+            }
+            .onChange(of: session.sharedScrollToken) { _, token in
+                guard token != nil else { return }
+                scrollProxy.scrollTo("lutty.project.hub.sharedAnchor", anchor: .top)
+            } } }
         }
         .undoNoticeBanner(ProjectUndoNotices.shared)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { await workspace.refreshProjectHubState() }
+        }
         .dropDestination(for: URL.self) { urls, _ in
             workspace.dropFiles(urls)
         } isTargeted: { targeted in
@@ -112,6 +136,17 @@ struct ProjectHubView: View {
             recents: session.recentProjects,
             isBusy: session.isTransitioning,
             showsAll: $state.showsAllRecents)
+    }
+
+    // MARK: - Shared
+
+    private func sharedSection(session: ProjectSessionStore) -> some View {
+        ProjectHubSharedSection(
+            workspace: workspace,
+            items: session.sharedItems,
+            copyBytes: session.sharedCopiesBytes,
+            isBusy: session.isTransitioning,
+            showsAll: $state.showsAllShared)
     }
 
     // MARK: - Start
@@ -198,10 +233,7 @@ struct ProjectHubView: View {
     // MARK: - Actions
 
     private func createAndSaveProject(kind: ProjectKind, consolidateMedia: Bool) {
-        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
-                .appending(path: "Documents", directoryHint: .isDirectory)
-        let defaultDir = documents.appending(path: "Lutty Projects", directoryHint: .isDirectory)
+        let defaultDir = ProjectDraftStore.defaultProjectsDirectory()
         try? FileManager.default.createDirectory(at: defaultDir, withIntermediateDirectories: true)
 
         let projectType = UTType(filenameExtension: ProjectPackageLayout.fileExtension) ?? .package
@@ -224,7 +256,8 @@ struct ProjectHubView: View {
     }
 
     fileprivate static func relativeDateString(_ date: Date) -> String {
-        relativeDateFormatter.localizedString(for: date, relativeTo: Date())
+        // A date a moment ahead of the clock would otherwise read “in 0 sec”.
+        abs(date.timeIntervalSinceNow) < 60 ? "just now" : relativeDateFormatter.localizedString(for: date, relativeTo: Date())
     }
 
     fileprivate static func abbreviatedParentPath(for packagePath: String) -> String {
@@ -575,6 +608,155 @@ private struct ProjectHubPrimaryActionsRow: View {
     }
 }
 
+// MARK: - Drafts
+
+@MainActor
+private struct ProjectHubDraftsSection: View {
+    @ObservedObject var workspace: Workspace
+    let drafts: [ProjectDraftSummary]
+    let isBusy: Bool
+
+    var body: some View {
+        let readyCount = drafts.count(where: { $0.ready && !$0.isDamaged })
+        VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
+            HStack(spacing: LuttyTheme.rowSpacing) {
+                Text("Drafts")
+                    .font(LuttyTheme.sectionFont)
+                    .foregroundStyle(LuttyTheme.primary)
+                    .accessibilityAddTraits(.isHeader)
+                Text(readyCount == 0 ? "\(drafts.count) waiting" : "\(readyCount) of \(drafts.count) ready")
+                    .font(LuttyTheme.captionFont.monospacedDigit())
+                    .foregroundStyle(LuttyTheme.secondary)
+                Spacer(minLength: 8)
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(drafts) { draft in
+                    DraftProjectRow(
+                        draft: draft,
+                        relativeModified: ProjectHubView.relativeDateString(draft.modifiedAt),
+                        isBusy: isBusy,
+                        onOpen: { Task { await workspace.openProject(at: draft.packageURL) } },
+                        onKeep: { Task { await workspace.keepDraft(draft) } },
+                        onDiscard: { Task { await workspace.discardDraft(draft) } }
+                    )
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Drafts")
+        .accessibilityIdentifier("lutty.project.hub.drafts")
+    }
+}
+
+@MainActor
+private struct DraftProjectRow: View {
+    let draft: ProjectDraftSummary
+    let relativeModified: String
+    let isBusy: Bool
+    let onOpen: () -> Void
+    let onKeep: () -> Void
+    let onDiscard: () -> Void
+
+    @StateObject private var picture = RecentProjectPicture()
+
+    var body: some View {
+        let disabledReason = draft.problem
+        let kind = draft.kind ?? .mediaEdit
+        LuttyListRow(horizontalPadding: 10, verticalPadding: 8) {
+            HStack(alignment: .center, spacing: 12) {
+                ZStack {
+                    if let image = picture.image {
+                        Image(nsImage: image).resizable().scaledToFill()
+                    } else {
+                        kind.accentColor.opacity(0.14)
+                        Image(systemName: draft.isDamaged ? "exclamationmark.triangle" : kind.symbolName)
+                            .font(LuttyTheme.sectionFont)
+                            .foregroundStyle(draft.isDamaged ? LuttyTheme.warning : kind.accentColor)
+                    }
+                }
+                .frame(width: 84, height: 54)
+                .clipShape(RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius))
+                .accessibilityHidden(true)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 8) {
+                        Text(draft.name)
+                            .font(LuttyTheme.secondaryFont.weight(.semibold))
+                            .foregroundStyle(LuttyTheme.primary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        statusPill
+                    }
+                    HStack(spacing: 5) {
+                        if let kind = draft.kind {
+                            Text(kind.displayName)
+                            LuttyMiddleDot()
+                        }
+                        Text(relativeModified)
+                    }
+                    .font(LuttyTheme.captionFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .lineLimit(1)
+
+                    if let problem = draft.problem {
+                        Text(problem).font(LuttyTheme.captionFont).foregroundStyle(LuttyTheme.warning).lineLimit(2)
+                    } else {
+                        if !draft.asked.isEmpty {
+                            Text("Asked: \(draft.asked)").font(LuttyTheme.captionFont).foregroundStyle(LuttyTheme.secondary).lineLimit(2)
+                        }
+                        if !draft.decided.isEmpty {
+                            Text("Decided: \(draft.decided)").font(LuttyTheme.captionFont).foregroundStyle(LuttyTheme.muted).lineLimit(2)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                HStack(spacing: 6) {
+                    draftButton("Open", id: "open", detail: "Open ‘\(draft.name)’ to review or adjust its edits.",
+                                disabledReason: disabledReason, action: onOpen)
+                    draftButton("Keep", id: "keep", detail: "Move ‘\(draft.name)’ into your projects folder and add it to Continue.",
+                                disabledReason: disabledReason, action: onKeep)
+                    draftButton("Discard", id: "discard",
+                                detail: "Move ‘\(draft.name)’ to the Trash. Original photos and videos outside the package aren’t affected.",
+                                disabledReason: nil, action: onDiscard)
+                }
+                .fixedSize()
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("lutty.project.hub.draft.\(draft.name)")
+        .task(id: draft.pictureURL) { await picture.load(draft.pictureURL) }
+    }
+
+    private func draftButton(
+        _ title: String, id: String, detail: String, disabledReason: String?, action: @escaping () -> Void
+    ) -> some View {
+        Button(title, action: action)
+            .buttonStyle(LuttyButtonStyle(compact: true))
+            .disabled(isBusy)
+            .accessibilityLabel("\(title) draft \(draft.name)")
+            .accessibilityIdentifier("lutty.project.hub.draft.\(id).\(draft.name)")
+            .optionTooltip(title, detail: detail)
+            .luttyDisabled(reason: disabledReason, title: title)
+    }
+
+    private var statusPill: some View {
+        let label = draft.isDamaged ? "Needs attention" : (draft.isBusy ? "Busy" : (draft.ready ? "Ready" : "Not ready"))
+        let symbol = draft.isDamaged ? "exclamationmark.triangle" : (draft.isBusy ? "clock" : (draft.ready ? "checkmark.circle.fill" : "clock"))
+        let tint: Color = draft.isDamaged ? LuttyTheme.warning : (!draft.isBusy && draft.ready ? LuttyTheme.success : LuttyTheme.secondary)
+        let fill: Color = draft.isDamaged ? LuttyTheme.warning.opacity(0.16)
+            : (!draft.isBusy && draft.ready ? LuttyTheme.success.opacity(0.16) : LuttyTheme.elevated)
+        return HStack(spacing: 4) {
+            Image(systemName: symbol).font(LuttyTheme.microFont.weight(.medium)).foregroundStyle(tint).accessibilityHidden(true)
+            Text(label).font(LuttyTheme.microFont.weight(.medium)).foregroundStyle(LuttyTheme.primary)
+        }
+        .padding(.horizontal, 7).padding(.vertical, 2)
+        .background(Capsule().fill(fill))
+        .fixedSize()
+    }
+}
+
 // MARK: - Continue
 
 @MainActor
@@ -677,6 +859,269 @@ private struct ProjectHubContinueSection: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("lutty.project.hub.recentProjects")
         .tutorialTarget(.openProject)
+    }
+}
+
+// MARK: - Shared
+
+@MainActor
+private struct ProjectHubSharedSection: View {
+    @ObservedObject var workspace: Workspace
+    let items: [ResolvedSharedItem]
+    let copyBytes: Int64
+    let isBusy: Bool
+    @Binding var showsAll: Bool
+
+    /// One row at the Hub's full width.
+    private static let collapsedCount = 4
+
+    var body: some View {
+        let visible = showsAll ? items : Array(items.prefix(Self.collapsedCount))
+        let totalCopyBytes = max(copyBytes, SharedHistoryStore.totalCopiesBytes(in: items))
+        VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
+            HStack(spacing: LuttyTheme.rowSpacing) {
+                Text("Shared")
+                    .font(LuttyTheme.sectionFont)
+                    .foregroundStyle(LuttyTheme.primary)
+                    .accessibilityAddTraits(.isHeader)
+                if totalCopyBytes > 0 {
+                    Text("Copies use up to \(ByteCountFormatter.string(fromByteCount: totalCopyBytes, countStyle: .file))")
+                        .font(LuttyTheme.captionFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .lineLimit(1)
+                        .accessibilityIdentifier("lutty.project.hub.sharedCopiesSize")
+                }
+                Spacer(minLength: 8)
+                if totalCopyBytes > 0 {
+                    Button("Remove All Copies…") {
+                        workspace.confirmRemoveAllSharedCopies()
+                    }
+                    .buttonStyle(LuttyLinkButtonStyle(quiet: true))
+                    .disabled(isBusy)
+                    .accessibilityLabel("Remove All Kept Copies")
+                    .accessibilityIdentifier("lutty.project.hub.removeAllSharedCopies")
+                    .optionTooltip(
+                        "Remove All Copies…",
+                        detail: "Removes kept copies to free space after asking. Items stay in Shared."
+                    )
+                }
+                if !items.isEmpty {
+                    Button("Clear List") {
+                        workspace.confirmClearSharedHistory()
+                    }
+                    .buttonStyle(LuttyLinkButtonStyle(quiet: true))
+                    .disabled(isBusy)
+                    .accessibilityLabel("Clear Shared List")
+                    .accessibilityIdentifier("lutty.project.hub.clearShared")
+                    .optionTooltip(
+                        "Clear List",
+                        detail: totalCopyBytes > 0
+                            ? "Empties this list and deletes kept copies after asking. Projects and exported files stay where they are."
+                            : "Empties this list after asking. Your originals and exported files stay where they are."
+                    )
+                }
+            }
+
+            if items.isEmpty {
+                Text("Photos and clips you export or copy appear here.")
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 6)
+                    .accessibilityIdentifier("lutty.project.hub.sharedEmpty")
+            } else {
+                LazyVGrid(
+                    columns: [GridItem(
+                        .adaptive(minimum: 180, maximum: 280), spacing: LuttyTheme.controlSpacing, alignment: .top)],
+                    alignment: .leading,
+                    spacing: LuttyTheme.controlSpacing
+                ) {
+                    ForEach(visible) { resolved in
+                        SharedItemTile(
+                            resolved: resolved,
+                            relativeDate: ProjectHubView.relativeDateString(resolved.item.date),
+                            isBusy: isBusy,
+                            onOpen: {
+                                Task { await workspace.openSharedItem(resolved) }
+                            },
+                            onReveal: {
+                                guard !resolved.resolvedOutputURLs.isEmpty else { return }
+                                NSWorkspace.shared.activateFileViewerSelecting(resolved.resolvedOutputURLs)
+                            },
+                            onRemoveCopy: {
+                                workspace.confirmRemoveSharedCopy(resolved)
+                            },
+                            onRemove: {
+                                workspace.removeSharedItem(resolved.id)
+                            }
+                        )
+                    }
+                }
+                if items.count > Self.collapsedCount {
+                    Button(showsAll ? "Show Fewer" : "Show All \(items.count)") {
+                        showsAll.toggle()
+                    }
+                    .buttonStyle(LuttyLinkButtonStyle(quiet: true))
+                    .accessibilityLabel(showsAll ? "Show fewer shared items" : "Show all \(items.count) shared items")
+                    .accessibilityIdentifier("lutty.project.hub.showAllShared")
+                    .optionTooltip(
+                        showsAll ? "Show Fewer" : "Show All \(items.count)",
+                        detail: showsAll ? "Shows only the newest row of shared items." : "Shows all \(items.count) shared items."
+                    )
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Shared")
+        .accessibilityIdentifier("lutty.project.hub.shared")
+    }
+}
+
+@MainActor
+private struct SharedItemTile: View {
+    let resolved: ResolvedSharedItem
+    let relativeDate: String
+    let isBusy: Bool
+    let onOpen: () -> Void
+    let onReveal: () -> Void
+    let onRemoveCopy: () -> Void
+    let onRemove: () -> Void
+
+    @StateObject private var hover = LuttyHoverBox()
+    @StateObject private var picture = RecentProjectPicture()
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        let item = resolved.item
+        let available = resolved.canOpen
+        let hasOutputs = !resolved.resolvedOutputURLs.isEmpty
+        let destination = item.displayDestination
+        let detailText: String = if available {
+            relativeDate
+        } else if !resolved.hasOriginalOnThisMac {
+            "Not on this Mac"
+        } else if resolved.isOriginalUnmountedVolume {
+            "Drive not connected"
+        } else {
+            "Original missing"
+        }
+        let statusLine = destination.map { "\($0) · \(detailText)" } ?? detailText
+        let accessibilityText = destination.map { "\(item.displayName), \($0), shared \(relativeDate)" }
+            ?? "\(item.displayName), shared \(relativeDate)"
+        let availableTooltip: String = if resolved.isOriginalAvailable {
+            destination.map {
+                "Shared for \($0) \(relativeDate). Click to reopen with the edit it was shared with."
+            } ?? "Shared \(relativeDate). Click to reopen with the edit it was shared with."
+        } else if resolved.isOriginalUnmountedVolume {
+            "The original’s drive or card isn’t connected. Click to reopen from its kept copy."
+        } else {
+            "The original is gone. Click to reopen from its kept copy."
+        }
+
+        VStack(alignment: .leading, spacing: 0) {
+            Button(action: onOpen) {
+                VStack(alignment: .leading, spacing: 0) {
+                    pictureView(isVideo: item.isVideo, available: available)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(item.displayName)
+                            .font(LuttyTheme.secondaryFont.weight(.medium))
+                            .foregroundStyle(available ? LuttyTheme.primary : LuttyTheme.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .padding(.trailing, 28)
+                        Text(statusLine)
+                            .font(LuttyTheme.captionFont)
+                            .foregroundStyle(available ? LuttyTheme.secondary : LuttyTheme.warning)
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .focused($isFocused)
+            .luttyOwnsKeys([.space, .returnKey], focused: isFocused)
+            .onKeyPress(.return) {
+                guard !isBusy else { return .ignored }
+                onOpen()
+                return .handled
+            }
+            .disabled(isBusy)
+            .accessibilityLabel(accessibilityText)
+            .accessibilityIdentifier("lutty.project.hub.shared.\(resolved.id.uuidString)")
+            .optionTooltip(
+                item.displayName,
+                detail: available
+                    ? availableTooltip
+                    : !resolved.hasOriginalOnThisMac
+                        ? "This original isn’t on this Mac."
+                        : resolved.isOriginalUnmountedVolume
+                            ? "Connect the drive or card holding the original, or click to relink it."
+                            : "The original moved or was removed. Click to relink it."
+            )
+        }
+        .overlay(alignment: .bottomTrailing) {
+            LuttyIconMenu(
+                title: "Actions for \(item.displayName)",
+                systemImage: "ellipsis",
+                detail: resolved.hasKeptCopy
+                    ? "Open with its shared edit, show the finished file in Finder, remove its copy, or take it off this list."
+                    : "Open with its shared edit, show the finished file in Finder, or take it off this list."
+            ) {
+                Button("Open", systemImage: "arrow.up.forward.square", action: onOpen)
+                    .disabled(isBusy)
+                Button("Show in Finder", systemImage: "folder", action: onReveal)
+                    .disabled(!hasOutputs)
+                Divider()
+                if resolved.hasKeptCopy {
+                    Button("Remove Copy", systemImage: "trash", action: onRemoveCopy)
+                        .disabled(isBusy)
+                }
+                Button("Remove from List", systemImage: "minus.circle", action: onRemove)
+                    .disabled(isBusy)
+            }
+            .padding(6)
+            .accessibilityIdentifier("lutty.project.hub.shared.menu.\(resolved.id.uuidString)")
+        }
+        .background(hover.isHovered ? LuttyTheme.elevated : LuttyTheme.surface)
+        .clipShape(RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius))
+        .focusEffectDisabled()
+        .luttyFocusRing(
+            isFocused && NSApp.isFullKeyboardAccessEnabled, cornerRadius: LuttyTheme.controlCornerRadius)
+        .onHover { hover.isHovered = $0 }
+        .task(id: PictureKey(url: resolved.thumbnailURL, date: item.date)) {
+            await picture.load(resolved.thumbnailURL)
+        }
+    }
+
+    private struct PictureKey: Equatable {
+        let url: URL?
+        let date: Date
+    }
+
+    private func pictureView(isVideo: Bool, available: Bool) -> some View {
+        Color.clear
+            .aspectRatio(16.0 / 10.0, contentMode: .fit)
+            .overlay {
+                if let image = picture.image {
+                    Image(nsImage: image)
+                        .resizable()
+                        .scaledToFill()
+                } else {
+                    ZStack {
+                        LuttyTheme.accent.opacity(0.14)
+                        Image(systemName: isVideo ? "film" : "photo")
+                            .font(LuttyTheme.titleFont)
+                            .foregroundStyle(LuttyTheme.accent)
+                    }
+                }
+            }
+            .clipped()
+            .opacity(available ? 1 : LuttyTheme.disabledOpacity)
+            .accessibilityHidden(true)
     }
 }
 

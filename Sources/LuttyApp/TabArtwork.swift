@@ -54,6 +54,20 @@ struct LuttyPaneMasthead: View {
                                 systemImage: kind == .reel ? "film.stack" : "rectangle.split.2x1")
         } else if page == .generation {
             CloudAIMastheadSwitcher(workspace: workspace, generation: workspace.generation, fit: mastheadFit, accent: tabAccent)
+        } else if page == .media && workspace.clipsActive && pages.count > 1 {
+            LuttyWordSwitcher(
+                words: pages.map { tabPage in
+                    let w = word(tabPage)
+                    return LuttyWord(Optional(tabPage), title: w.title, accessibilityTitle: w.accessibilityTitle,
+                                     detail: w.detail, systemImage: w.systemImage, shortcut: w.shortcut,
+                                     also: w.also, identifier: w.identifier, hasLiveDot: w.hasLiveDot)
+                },
+                current: nil as TabPage?, fit: mastheadFit, accent: tabAccent,
+                currentValue: "Current page"
+            ) { if let target = $0 { workspace.open(target) } }
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel(page.railPage.railLabel + " sections")
+                .accessibilityIdentifier("lutty.sections." + page.railPage.automationName)
         } else if pages.count > 1 {
             LuttyWordSwitcher(words: pages.map(word), current: currentTabPage, fit: mastheadFit, accent: tabAccent,
                               currentValue: "Current page") { workspace.open($0) }
@@ -449,6 +463,7 @@ struct LuttySectionsChevron: View {
             isComposite: workspace.isCompositeActive,
             isRecordStream: page == .record && workspace.loadedRecord?.section == .stream,
             isCollections: workspace.collectionsActive,
+            isClips: workspace.clipsActive,
             projectKind: workspace.activeProject?.kind
         )
         let action = tracker.action(in: scope)

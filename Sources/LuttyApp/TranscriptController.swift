@@ -1,8 +1,10 @@
+import AppKit
 import Combine
 import CoreMedia
 import Foundation
 import LuttyCore
 import LuttyDesignSystem
+import UniformTypeIdentifiers
 
 /// Observable transcript state, on-device transcription, word selection, and filler/pause cut review
 /// for the current video clip in `TextPanel` (Plan 20).
@@ -15,6 +17,8 @@ final class TranscriptController: ObservableObject {
     @Published private(set) var isTranscribing = false
     @Published private(set) var progress: Double = 0
     @Published private(set) var progressStage = ""
+    /// The setting to turn on before anything can be transcribed. The section shows it with a button.
+    @Published var setupProblem: TranscriptSetupError?
     @Published var selectedLanguage = "auto"
     @Published private(set) var selectedTokenIDs: Set<String> = []
     @Published private(set) var selectionAnchorID: String?
@@ -24,6 +28,7 @@ final class TranscriptController: ObservableObject {
     @Published var minimumPauseSeconds: Double = TranscriptReview.defaultMinimumPauseSeconds
     @Published private(set) var isBuildingReview = false
     @Published private(set) var auditioningProposalID: String?
+    @Published private(set) var isSavingFile = false
 
     private let teardownBag = KeyedTaskBag()
     private var subscriptions: Set<AnyCancellable> = []
@@ -86,6 +91,13 @@ final class TranscriptController: ObservableObject {
     var currentVideo: URL? {
         guard let workspace, let url = workspace.selection, GradeEngine.isVideo(url.mediaFile) else { return nil }
         return url
+    }
+
+    /// Why the current video can't be transcribed, or nil. Says nothing until the clip has loaded.
+    var transcribeDisabledReason: String? {
+        guard let workspace, currentVideo != nil, workspace.sourceDurationTime.isNumeric,
+              workspace.sourceDurationTime > .zero, !workspace.hasAudioTrack else { return nil }
+        return "This video has no audio track, so there is nothing to transcribe."
     }
 
     var currentDocument: TranscriptDocument? {
@@ -194,8 +206,9 @@ final class TranscriptController: ObservableObject {
     // MARK: - Transcription
 
     func transcribeCurrent(force: Bool = false) {
-        guard let workspace, let url = currentVideo else { return }
+        guard let workspace, let url = currentVideo, transcribeDisabledReason == nil else { return }
         let mediaURL = url.mediaFile
+        setupProblem = nil
         stopAudition()
         cancelReview()
         review = nil
@@ -264,7 +277,12 @@ final class TranscriptController: ObservableObject {
                 self.isTranscribing = false
                 self.progress = 0
                 self.progressStage = ""
-                workspace.report(error, doing: "transcribe this video", unaffected: "Nothing was changed.")
+                if let setup = error as? TranscriptSetupError {
+                    workspace.succeeded(doing: "transcribe this video")
+                    self.setupProblem = setup
+                } else {
+                    workspace.report(error, doing: "transcribe this video", unaffected: "Nothing was changed.")
+                }
             }
         }
     }
@@ -419,6 +437,43 @@ final class TranscriptController: ObservableObject {
             acceptEstimated: true,
             sourceDuration: reviewSourceDuration ?? workspace.sourceDurationTime
         )
+    }
+
+    // MARK: - Caption & Transcript Files
+
+    /// Asks where to save the captions or the words of the edited clip, then writes the file. The panel asks before
+    /// replacing one. This only reads the edit, so there is nothing to undo.
+    func saveFile(_ format: TranscriptFile) {
+        guard let workspace, let url = currentVideo, let document = currentDocument, !isSavingFile else { return }
+        let doing = format == .vtt ? "save the captions" : "save the transcript as Markdown"
+        do {
+            try TranscriptFile.requireCurrent(document, for: url)
+            try TranscriptFile.requireSound(workspace.grade.audio)
+        } catch {
+            workspace.report(error, doing: doing, unaffected: "No file was changed.")
+            return
+        }
+        let timeline = workspace.grade.timeline, audio = workspace.grade.audio
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [UTType(filenameExtension: format.fileExtension)].compactMap { $0 }
+        panel.nameFieldStringValue = "\(url.itemStem).\(format.fileExtension)"
+        panel.directoryURL = workspace.mainExportDestination ?? url.mediaFile.deletingLastPathComponent()
+        guard panel.runModal() == .OK, let destination = panel.url else { return }
+
+        isSavingFile = true
+        Task { [weak self, weak workspace] in
+            do {
+                try await Task.detached(priority: .userInitiated) {
+                    let text = try await format.text(for: url, document: document, timeline: timeline, audio: audio)
+                    try TranscriptFile.save(text, to: destination, replacing: true)
+                }.value
+                workspace?.succeeded(doing: doing)
+                workspace?.reportWorkflowStatus("Saved \(destination.lastPathComponent).")
+            } catch {
+                workspace?.report(error, doing: doing, unaffected: "No file was changed.")
+            }
+            self?.isSavingFile = false
+        }
     }
 
     // MARK: - Auditioning

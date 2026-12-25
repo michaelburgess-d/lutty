@@ -22,7 +22,9 @@ public enum ProjectPackageLayout: Sendable {
     public static let recordStateFileName = "record.json"
     public static let batchStateFileName = "batch.json"
     public static let collectionsFileName = "collections.json"
+    public static let clipsFileName = "clips.json"
     public static let cliHistoryFileName = "cli-history.json"
+    public static let draftFileName = "draft.json"
     public static let thumbnailFileName = "thumbnail.jpg"
     public static let lockFileName = ".project.lock"
     public static let mediaDirectoryName = "media"
@@ -109,6 +111,7 @@ public struct OpenedProjectPackage: Sendable {
     public var recordState: ProjectRecordState?
     public var batchState: ProjectBatchState?
     public var collections: ProjectCollections?
+    public var clips: ProjectClipSequences?
     public var resolvedMedia: [ResolvedMediaRef]
     public var resolvedLinkedFolder: URL?
     public var libraryStore: LibraryStore
@@ -129,6 +132,7 @@ public struct OpenedProjectPackage: Sendable {
         recordState: ProjectRecordState? = nil,
         batchState: ProjectBatchState? = nil,
         collections: ProjectCollections? = nil,
+        clips: ProjectClipSequences? = nil,
         resolvedMedia: [ResolvedMediaRef] = [],
         resolvedLinkedFolder: URL? = nil,
         libraryStore: LibraryStore,
@@ -144,6 +148,7 @@ public struct OpenedProjectPackage: Sendable {
         self.recordState = recordState
         self.batchState = batchState
         self.collections = collections
+        self.clips = clips
         self.resolvedMedia = resolvedMedia
         self.resolvedLinkedFolder = resolvedLinkedFolder
         self.libraryStore = libraryStore
@@ -411,6 +416,18 @@ public enum ProjectPackageStore: Sendable {
             )
         }
 
+        let clips: ProjectClipSequences? = try readOptionalJSON(
+            ProjectClipSequences.self,
+            from: standardizedPackage.appending(path: ProjectPackageLayout.clipsFileName),
+            fileName: ProjectPackageLayout.clipsFileName
+        )
+        if let clips {
+            try validateSidecarSchemaVersion(
+                clips.schemaVersion,
+                maxSupported: ProjectClipSequences.currentSchemaVersion
+            )
+        }
+
         let packageMove = manifest.packagePath.flatMap {
             ProjectPathRemap.PackageMove(from: $0, to: standardizedPackage.path)
         }
@@ -467,6 +484,7 @@ public enum ProjectPackageStore: Sendable {
             recordState: recordState,
             batchState: batchState,
             collections: collections,
+            clips: clips,
             resolvedMedia: resolvedMedia,
             resolvedLinkedFolder: resolvedLinkedFolder,
             libraryStore: libraryStore,
@@ -510,6 +528,9 @@ public enum ProjectPackageStore: Sendable {
                 }
                 if let state = opened.collections, state != collections {
                     try saveCollections(state, in: standardizedPackage)
+                }
+                if let state = opened.clips, state != clips {
+                    try saveClipSequences(state, in: standardizedPackage)
                 }
             }
 
@@ -637,6 +658,17 @@ public enum ProjectPackageStore: Sendable {
         )
     }
 
+    public static func saveClipSequences(_ sequences: ProjectClipSequences, in packageURL: URL) throws {
+        let standardizedPackage = packageURL.standardizedFileURL
+        try validatePackageDirectory(at: standardizedPackage, mustExist: true)
+        try writeJSON(
+            sequences,
+            to: standardizedPackage.appending(path: ProjectPackageLayout.clipsFileName),
+            in: standardizedPackage,
+            fileName: ProjectPackageLayout.clipsFileName
+        )
+    }
+
     public static func saveThumbnail(_ jpegData: Data, in packageURL: URL) throws {
         let standardizedPackage = packageURL.standardizedFileURL
         try validatePackageDirectory(at: standardizedPackage, mustExist: true)
@@ -731,7 +763,82 @@ public enum ProjectPackageStore: Sendable {
         return false
     }
 
-    // MARK: - Save As, Consolidate & Spawn
+    // MARK: - Move, Save As, Consolidate & Spawn
+
+    /// Moves a `.luttyproj` package without replacing anything, refreshing sibling-relative paths
+    /// and remapping package-internal paths in `edits.sqlite` and sidecars so links and edits keep working.
+    public static func movePackage(
+        from sourceURL: URL,
+        to destinationURL: URL,
+        holdLock: Bool = true
+    ) async throws -> ProjectManifest {
+        let source = sourceURL.standardizedFileURL
+        let destination = destinationURL.standardizedFileURL
+        try validatePackageDirectory(at: source, mustExist: true)
+        if source == destination { return try readValidatedManifest(in: source) }
+        let sourcePrefix = source.path == "/" ? "/" : source.path + "/"
+        if destination.path.hasPrefix(sourcePrefix) {
+            throw ProjectError.ioFailed("Destination cannot be placed inside the source project package.")
+        }
+        try validateDestinationForReplace(at: destination, overwrite: false)
+        let destinationParent = destination.deletingLastPathComponent()
+        try ensureNonSymlinkDirectory(at: destinationParent)
+
+        let lock: ProjectPackageLockHandle? = holdLock ? try acquireLock(for: source, exclusive: true) : nil
+        defer { lock?.release() }
+
+        let oldManifest = try readValidatedManifest(in: source)
+        var updatedManifest = oldManifest
+        refreshSiblingPaths(in: &updatedManifest, from: source, to: destinationParent)
+        let pathsFrom = oldManifest.packagePath ?? storedPackagePath(source)
+        let wroteManifest = updatedManifest != oldManifest || oldManifest.packagePath == nil
+        if wroteManifest {
+            try writeManifest(updatedManifest, pathsFrom: pathsFrom, in: source)
+        }
+        do {
+            try FileManager.default.moveItem(at: source, to: destination)
+        } catch {
+            if wroteManifest { try? writeManifest(oldManifest, pathsFrom: pathsFrom, in: source) }
+            throw ProjectError.ioFailed(
+                "Could not move project package to ‘\(destination.lastPathComponent)’: \(error.localizedDescription)"
+            )
+        }
+        do {
+            let reopened = try await open(at: destination, readOnly: false)
+            await reopened.libraryStore.checkpointAndClose()
+            return reopened.manifest
+        } catch {
+            do {
+                try FileManager.default.moveItem(at: destination, to: source)
+            } catch {
+                throw ProjectError.ioFailed(
+                    "Could not finish moving ‘\(destination.lastPathComponent)’ and could not put it back; the project is now at ‘\(destination.path)’: \(error.localizedDescription)"
+                )
+            }
+            // Any edits/sidecars already remapped to `destination` must remap back to `source`.
+            try? writeManifest(oldManifest, pathsFrom: storedPackagePath(destination), in: source)
+            if let rolledBack = try? await open(at: source, readOnly: false) {
+                await rolledBack.libraryStore.checkpointAndClose()
+            }
+            throw error
+        }
+    }
+
+    private static func refreshSiblingPaths(in manifest: inout ProjectManifest, from source: URL, to destinationParent: URL) {
+        manifest.mediaItems = manifest.mediaItems.map { ref in
+            var copy = ref
+            if ref.packageRelativePath == nil,
+               let target = ProjectPathResolver.resolve(mediaRef: ref, packageURL: source, checkSymlinkEscape: true).resolvedURL {
+                copy.siblingRelativePath = ProjectPathResolver.relativePath(from: destinationParent, to: target)
+            }
+            return copy
+        }
+        if var folder = manifest.linkedFolder,
+           let target = ProjectPathResolver.resolve(folderRef: folder, packageURL: source).url {
+            folder.siblingRelativePath = ProjectPathResolver.relativePath(from: destinationParent, to: target)
+            manifest.linkedFolder = folder
+        }
+    }
 
     /// Clones the package cleanly to `destinationURL` (excluding `.project.lock` and transient SQLite WAL/SHM
     /// files), assigns a fresh project identity, updates every path that points into the package, and optionally
@@ -806,33 +913,7 @@ public enum ProjectPackageStore: Sendable {
         // Recompute sibling-relative paths relative to the new destination's parent directory.
         // Everything inside the package keeps its previous full path here. `open(at:)` updates them all, because the
         // manifest still says which package they point into.
-        manifest.mediaItems = manifest.mediaItems.map { ref in
-            var copy = ref
-            if ref.packageRelativePath == nil {
-                let resolved = ProjectPathResolver.resolve(
-                    mediaRef: ref,
-                    packageURL: standardizedSource,
-                    checkSymlinkEscape: true
-                )
-                if let targetURL = resolved.resolvedURL {
-                    copy.siblingRelativePath = ProjectPathResolver.relativePath(
-                        from: destinationParent,
-                        to: targetURL
-                    )
-                }
-            }
-            return copy
-        }
-        if var folderRef = manifest.linkedFolder {
-            let resolvedFolder = ProjectPathResolver.resolve(folderRef: folderRef, packageURL: standardizedSource)
-            if let folderURL = resolvedFolder.url {
-                folderRef.siblingRelativePath = ProjectPathResolver.relativePath(
-                    from: destinationParent,
-                    to: folderURL
-                )
-            }
-            manifest.linkedFolder = folderRef
-        }
+        refreshSiblingPaths(in: &manifest, from: standardizedSource, to: destinationParent)
 
         try writeManifest(
             manifest,
@@ -1131,6 +1212,13 @@ public enum ProjectPackageStore: Sendable {
             pathMapping[path] = LibraryPathKey.normalizedFilePath(try copyIn(file).url.path)
         }
 
+        // Voice replacements live in clip edits rather than the project's media list.
+        for file in try await filesNamedByEdits(in: libraryStore, packageURL: standardizedPackage) {
+            let path = LibraryPathKey.normalizedFilePath(file.path)
+            guard pathMapping[path] == nil else { continue }
+            pathMapping[path] = LibraryPathKey.normalizedFilePath(try copyIn(file).url.path)
+        }
+
         if includeStyles && !stylePaths.isEmpty {
             var usedStyleNames = existingLowercasedEntries(in: stylesDir)
             let stylesPrefix = stylesDir.standardizedFileURL.path + "/"
@@ -1178,7 +1266,7 @@ public enum ProjectPackageStore: Sendable {
                 moving.pendingMoves = ProjectPathRemap(files: pathMapping)
                 try saveManifest(moving, in: standardizedPackage)
                 do {
-                    _ = try await libraryStore.remapFilePaths(pathMapping)
+                    _ = try await ProjectPathRemap(files: pathMapping).apply(to: libraryStore)
                 } catch {
                     // Without its old list back, the project on disk still names the copies.
                     do { try saveManifest(original, in: standardizedPackage) } catch { keepsCopies = true }
@@ -1246,7 +1334,7 @@ public enum ProjectPackageStore: Sendable {
         let back = remap.reversed(
             preferring: Set(manifest.mediaItems.map { LibraryPathKey.normalizedFilePath($0.absolutePath) }))
         guard !back.isEmpty else { return }
-        _ = try await libraryStore.remapFilePaths(back.files)
+        _ = try await back.apply(to: libraryStore)
         try remapSidecars(in: packageURL, using: back)
         try saveManifest(manifest, in: packageURL)
     }
@@ -1425,6 +1513,21 @@ public enum ProjectPackageStore: Sendable {
         }
 
         do {
+            if let clips: ProjectClipSequences = try readOptionalJSON(
+                ProjectClipSequences.self,
+                from: standardized.appending(path: ProjectPackageLayout.clipsFileName),
+                fileName: ProjectPackageLayout.clipsFileName
+            ) {
+                try validateSidecarSchemaVersion(
+                    clips.schemaVersion,
+                    maxSupported: ProjectClipSequences.currentSchemaVersion
+                )
+            }
+        } catch {
+            issues.append(error.localizedDescription)
+        }
+
+        do {
             if let unify: ProjectUnifyState = try readOptionalJSON(
                 ProjectUnifyState.self,
                 from: standardized.appending(path: ProjectPackageLayout.unifyStateFileName),
@@ -1581,7 +1684,7 @@ public enum ProjectPackageStore: Sendable {
         return try validateManifest(raw, supportedCapabilities: ProjectCapability.supported)
     }
 
-    internal static func ensureNonSymlinkDirectory(at url: URL) throws {
+    package static func ensureNonSymlinkDirectory(at url: URL) throws {
         var st = Darwin.stat()
         let rc = url.withUnsafeFileSystemRepresentation { path -> Int32 in
             guard let path else { errno = EINVAL; return -1 }
@@ -1967,6 +2070,7 @@ public enum ProjectPackageStore: Sendable {
         let excludedRootNames: Set<String> = [
             ProjectPackageLayout.lockFileName,
             ProjectPackageLayout.cliHistoryFileName,
+            ProjectPackageLayout.draftFileName,
             // Copied by its own store, so a save can't land halfway through.
             ProjectPackageLayout.editsDatabaseFileName,
             "\(ProjectPackageLayout.editsDatabaseFileName)-wal",
@@ -2089,6 +2193,13 @@ public enum ProjectPackageStore: Sendable {
         ), let updated = try remap.updated(collections) {
             try saveCollections(updated, in: packageURL)
         }
+        if let clips: ProjectClipSequences = try readOptionalJSON(
+            ProjectClipSequences.self,
+            from: packageURL.appending(path: ProjectPackageLayout.clipsFileName),
+            fileName: ProjectPackageLayout.clipsFileName
+        ), let updated = try remap.updated(clips) {
+            try saveClipSequences(updated, in: packageURL)
+        }
     }
 
     /// The folder a Composite's sources are named from when they aren't full paths: the take they came from.
@@ -2117,7 +2228,8 @@ public enum ProjectPackageStore: Sendable {
             }
         }
         for name in [ProjectPackageLayout.unifyStateFileName, ProjectPackageLayout.compositeProjectFileName,
-                     ProjectPackageLayout.recordStateFileName, ProjectPackageLayout.collectionsFileName] {
+                     ProjectPackageLayout.recordStateFileName, ProjectPackageLayout.collectionsFileName,
+                     ProjectPackageLayout.clipsFileName] {
             if let json: LibraryJSONValue = try readOptionalJSON(
                 LibraryJSONValue.self, from: packageURL.appending(path: name), fileName: name) { collect(json) }
         }
@@ -2133,6 +2245,34 @@ public enum ProjectPackageStore: Sendable {
         let styleExtensions = Cube.supportedExtensions.subtracting(["png"])
         return Set(named.map(LibraryPathKey.normalizedFilePath)).filter { path in
             !path.hasPrefix(inside) && !styleExtensions.contains((path as NSString).pathExtension.lowercased())
+        }.sorted().map { URL(fileURLWithPath: $0) }.filter { regularFileSizeIfPresent(at: $0) != nil }
+    }
+
+    /// External files named by clip edits (such as voice and screen replacements) outside `packageURL`, in a steady order.
+    private static func filesNamedByEdits(in libraryStore: LibraryStore, packageURL: URL) async throws -> [URL] {
+        let snapshot = try await libraryStore.loadSnapshot()
+        var named: Set<String> = []
+        func collect(from edit: LibrarySnapshot.Edit) {
+            if let replacements = edit.audio?.voiceReplacements {
+                for replacement in replacements where replacement.sourcePath.hasPrefix("/") {
+                    named.insert(replacement.sourcePath)
+                }
+            }
+            if let replacements = edit.pictureReplacements {
+                for replacement in replacements where replacement.sourcePath.hasPrefix("/") {
+                    named.insert(replacement.sourcePath)
+                }
+            }
+        }
+        for edit in snapshot.edits.values {
+            collect(from: edit)
+            if let snapshots = edit.snapshots {
+                for snap in snapshots { collect(from: snap.edit) }
+            }
+        }
+        let inside = LibraryPathKey.normalizedFolderPath(packageURL.path) + "/"
+        return Set(named.map(LibraryPathKey.normalizedFilePath)).filter { path in
+            !path.hasPrefix(inside)
         }.sorted().map { URL(fileURLWithPath: $0) }.filter { regularFileSizeIfPresent(at: $0) != nil }
     }
 

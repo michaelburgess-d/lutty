@@ -162,51 +162,42 @@ private struct MediaExportSummaryCard: View {
                     activityJob?.cachedDeliveredFileExists($0) ?? FileManager.default.fileExists(atPath: $0.path)
                 }
                 let hasOutput = !shareable.isEmpty
-                let findingsCount = activityJob?.deliveryWarningCount
-                    ?? job.deliveries.reduce(0) { $0 + $1.warningCount }
-                let hasFault = activityJob?.deliveryHasFault
-                    ?? job.deliveries.contains(where: \.hasFault)
-                let hasTrackedDeliveries = !(activityJob?.deliveries.isEmpty ?? true)
-                let isMissing = hasTrackedDeliveries ? (activityJob?.allDeliveredFilesMissing ?? false) : !hasOutput
-                let anyMissing = hasTrackedDeliveries
-                    ? (activityJob?.deliveries.contains(where: { $0.fileState == .missing }) ?? false)
-                    : !hasOutput
-                let anyReplaced = activityJob?.hasReplacedDeliveredFile ?? false
-                let baseStatus = job.actualBytes.map { "Done · \($0.formatted(.byteCount(style: .file)))" } ?? "Done"
-                let statusLine: String = if anyMissing {
-                    "File moved or deleted"
-                } else if anyReplaced {
-                    "File changed since it was checked"
-                } else if hasFault {
-                    "The file has a fault. Export it again."
-                } else if findingsCount > 0 {
-                    "\(baseStatus) · \(DeliveredFile.thingsToCheckPhrase(findingsCount))"
-                } else {
-                    baseStatus
-                }
+                let deliveries = activityJob?.deliveries ?? job.deliveries
+                let status = QueueDeliveryStatus(
+                    deliveries: deliveries,
+                    outputs: outputs,
+                    hasOutput: hasOutput,
+                    activeScan: jobs.activeDeliveryScans[job.id]
+                )
+                let sizeText = job.actualBytes.map { $0.formatted(.byteCount(style: .file)) }
+                let statusLine = status.singleLine(sizeText: sizeText)
                 HStack(spacing: 6) {
+                    if status.showsNeutralIcon {
+                        Image(systemName: "info.circle")
+                            .font(LuttyTheme.captionFont.weight(.medium))
+                            .foregroundStyle(LuttyTheme.secondary)
+                            .accessibilityHidden(true)
+                    }
                     Text(statusLine)
                         .font(LuttyTheme.captionFont.monospacedDigit())
-                        .foregroundStyle(hasFault && !anyMissing && !anyReplaced ? LuttyTheme.error : LuttyTheme.secondary)
+                        .foregroundStyle(status.showsFault ? LuttyTheme.error : LuttyTheme.secondary)
                         .lineLimit(2)
-                    if !anyMissing && !anyReplaced {
-                        if hasFault {
-                            LuttyStatusPill("Faulty", icon: "xmark.octagon", tint: LuttyTheme.error, style: .badge)
-                        } else if findingsCount > 0 {
-                            LuttyStatusPill(
-                                "\(findingsCount) to check",
-                                icon: "exclamationmark.triangle",
-                                tint: LuttyTheme.warning,
-                                style: .badge
-                            )
-                        } else if !job.warnings.isEmpty {
-                            LuttyStatusPill(
-                                job.warnings.count == 1 ? "1 warning" : "\(job.warnings.count) warnings",
-                                icon: "exclamationmark.triangle",
-                                tint: LuttyTheme.warning,
-                                style: .badge
-                            )
-                        }
+                    if status.showsFault {
+                        LuttyStatusPill("Faulty", icon: "xmark.octagon", tint: LuttyTheme.error, style: .badge)
+                    } else if status.showsWarnings {
+                        LuttyStatusPill(
+                            "\(status.warningCount) to check",
+                            icon: "exclamationmark.triangle",
+                            tint: LuttyTheme.warning,
+                            style: .badge
+                        )
+                    } else if status.canShowExportWarnings && !job.warnings.isEmpty {
+                        LuttyStatusPill(
+                            job.warnings.count == 1 ? "1 warning" : "\(job.warnings.count) warnings",
+                            icon: "exclamationmark.triangle",
+                            tint: LuttyTheme.warning,
+                            style: .badge
+                        )
                     }
                 }
                 LuttyFlowLayout(spacing: 6, rowSpacing: 6) {
@@ -231,11 +222,11 @@ private struct MediaExportSummaryCard: View {
                             jobs.refreshDeliveryFileStates(for: job.id)
                         }
                     }
-                    .luttyDisabled(reason: isMissing ? "The file has been moved or deleted." : nil, title: "Show in Finder")
+                    .luttyDisabled(reason: status.allMissing ? "The file has been moved or deleted." : nil, title: "Show in Finder")
                     if hasOutput {
                         ShareButton(urls: shareable)
                     }
-                    if (hasFault || findingsCount > 0 || anyReplaced), let activityJob, !activityJob.deliveries.isEmpty {
+                    if status.showsSeeReport, let activityJob, !activityJob.deliveries.isEmpty {
                         LuttyIconButton(
                             title: "See Report",
                             systemImage: "doc.text.magnifyingglass",
@@ -292,6 +283,24 @@ private struct MediaExportSummaryCard: View {
         let failedJobs = jobs.filter { $0.status == .failed }
         let outputs = doneJobs.flatMap(workspace.exportActivityShareableOutputs)
         let hasRetryable = jobs.contains { ($0.status == .failed || $0.status == .cancelled) && $0.grade != nil }
+        let activityJob = isFinished ? self.jobs.entries.first(where: { $0.id == groupID }) : nil
+        let shareable = isFinished
+            ? ShareButton.shareableOutputs(finished: !outputs.isEmpty, outputs: outputs) {
+                activityJob?.cachedDeliveredFileExists($0) ?? FileManager.default.fileExists(atPath: $0.path)
+            }
+            : []
+        let hasOutput = !shareable.isEmpty
+        let deliveryStatus: QueueDeliveryStatus? = isFinished
+            ? QueueDeliveryStatus(
+                deliveries: activityJob?.deliveries ?? doneJobs.flatMap(\.deliveries),
+                outputs: outputs,
+                hasOutput: hasOutput,
+                activeScan: self.jobs.activeDeliveryScans[groupID]
+            )
+            : nil
+        let headerShowsNeutralCheck = isFinished
+            && (summary.map { $0.failedCount == 0 && $0.cancelledCount == 0 } ?? false)
+            && (deliveryStatus?.showsNeutralIcon == true)
 
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
@@ -302,9 +311,36 @@ private struct MediaExportSummaryCard: View {
                     .truncationMode(.middle)
                 Spacer(minLength: 4)
                 if let summary {
-                    Text(summary.statusText)
-                        .font(LuttyTheme.captionFont.monospacedDigit())
-                        .foregroundStyle(summary.failedCount > 0 ? LuttyTheme.warning : LuttyTheme.secondary)
+                    if !isFinished || summary.failedCount > 0 || summary.cancelledCount > 0 {
+                        Text(summary.statusText)
+                            .font(LuttyTheme.captionFont.monospacedDigit())
+                            .foregroundStyle(summary.failedCount > 0 ? LuttyTheme.warning : LuttyTheme.secondary)
+                    } else if let deliveryStatus {
+                        if deliveryStatus.showsFault {
+                            LuttyStatusPill("Faulty", icon: "xmark.octagon", tint: LuttyTheme.error, style: .badge)
+                        } else if deliveryStatus.showsWarnings {
+                            LuttyStatusPill(
+                                "\(deliveryStatus.warningCount) to check",
+                                icon: "exclamationmark.triangle",
+                                tint: LuttyTheme.warning,
+                                style: .badge
+                            )
+                        } else if deliveryStatus.showsNeutralIcon, let headerPhrase = deliveryStatus.neutralHeaderText {
+                            HStack(spacing: 4) {
+                                Image(systemName: "info.circle")
+                                    .font(LuttyTheme.captionFont.weight(.medium))
+                                    .foregroundStyle(LuttyTheme.secondary)
+                                    .accessibilityHidden(true)
+                                Text(headerPhrase)
+                                    .font(LuttyTheme.captionFont.monospacedDigit())
+                                    .foregroundStyle(LuttyTheme.secondary)
+                            }
+                        } else if !deliveryStatus.replacesDoneHeader {
+                            Text(summary.statusText)
+                                .font(LuttyTheme.captionFont.monospacedDigit())
+                                .foregroundStyle(LuttyTheme.secondary)
+                        }
+                    }
                 }
             }
 
@@ -319,43 +355,31 @@ private struct MediaExportSummaryCard: View {
                 ) {
                     workspace.cancelExportGroup(groupID)
                 }
-            } else {
-                let activityJob = self.jobs.entries.first(where: { $0.id == groupID })
-                let shareable = ShareButton.shareableOutputs(finished: !outputs.isEmpty, outputs: outputs) {
-                    activityJob?.cachedDeliveredFileExists($0) ?? FileManager.default.fileExists(atPath: $0.path)
-                }
-                let hasOutput = !shareable.isEmpty
-                let findingsCount = activityJob?.deliveryWarningCount
-                    ?? doneJobs.flatMap(\.deliveries).reduce(0) { $0 + $1.warningCount }
-                let hasFault = activityJob?.deliveryHasFault
-                    ?? doneJobs.flatMap(\.deliveries).contains(where: \.hasFault)
-                let hasTrackedDeliveries = !(activityJob?.deliveries.isEmpty ?? true)
-                let isMissing = hasTrackedDeliveries ? (activityJob?.allDeliveredFilesMissing ?? false) : !hasOutput
-                let anyMissing = hasTrackedDeliveries
-                    ? (activityJob?.deliveries.contains(where: { $0.fileState == .missing }) ?? false)
-                    : (!outputs.isEmpty && !hasOutput)
-                let anyReplaced = activityJob?.hasReplacedDeliveredFile ?? false
+            } else if let deliveryStatus {
                 let totalBytes = doneJobs.compactMap(\.actualBytes).reduce(Int64(0), +)
                 let groupSummaryLine: String? = {
                     var parts: [String] = []
                     if totalBytes > 0 {
                         parts.append("\(outputs.count) \(outputs.count == 1 ? "file" : "files") · \(totalBytes.formatted(.byteCount(style: .file)))")
                     }
-                    if anyMissing {
-                        parts.append("File moved or deleted")
-                    } else if anyReplaced {
-                        parts.append("File changed since it was checked")
-                    } else if hasFault {
-                        parts.append("The file has a fault. Export it again.")
-                    } else if findingsCount > 0 {
-                        parts.append(DeliveredFile.thingsToCheckPhrase(findingsCount))
+                    if let note = deliveryStatus.groupNote,
+                       !(headerShowsNeutralCheck && deliveryStatus.showsNeutralIcon) {
+                        parts.append(note)
                     }
                     return parts.isEmpty ? nil : parts.joined(separator: " · ")
                 }()
                 if let groupSummaryLine {
-                    Text(groupSummaryLine)
-                        .font(LuttyTheme.captionFont.monospacedDigit())
-                        .foregroundStyle(hasFault && !anyMissing && !anyReplaced ? LuttyTheme.error : LuttyTheme.secondary)
+                    HStack(spacing: 5) {
+                        if deliveryStatus.showsNeutralIcon && !headerShowsNeutralCheck {
+                            Image(systemName: "info.circle")
+                                .font(LuttyTheme.captionFont.weight(.medium))
+                                .foregroundStyle(LuttyTheme.secondary)
+                                .accessibilityHidden(true)
+                        }
+                        Text(groupSummaryLine)
+                            .font(LuttyTheme.captionFont.monospacedDigit())
+                            .foregroundStyle(deliveryStatus.showsFault ? LuttyTheme.error : LuttyTheme.secondary)
+                    }
                 }
                 // The first few say enough; the rest are in Activity.
                 ForEach(failedJobs.prefix(3)) { job in
@@ -385,12 +409,12 @@ private struct MediaExportSummaryCard: View {
                                 self.jobs.refreshDeliveryFileStates(for: groupID)
                             }
                         }
-                        .luttyDisabled(reason: isMissing ? "The file has been moved or deleted." : nil, title: "Show in Finder")
+                        .luttyDisabled(reason: deliveryStatus.allMissing ? "The file has been moved or deleted." : nil, title: "Show in Finder")
                     }
                     if hasOutput {
                         ShareButton(urls: shareable)
                     }
-                    if (hasFault || findingsCount > 0 || anyReplaced), let activityJob, !activityJob.deliveries.isEmpty {
+                    if deliveryStatus.showsSeeReport, let activityJob, !activityJob.deliveries.isEmpty {
                         LuttyIconButton(
                             title: "See Report",
                             systemImage: "doc.text.magnifyingglass",
@@ -526,27 +550,36 @@ private struct ReelLatestExportStrip: View {
                     activityJob?.cachedDeliveredFileExists($0) ?? FileManager.default.fileExists(atPath: $0.path)
                 }
                 let hasOutput = !shareable.isEmpty
-                let findingsCount = activityJob?.deliveryWarningCount ?? (export.delivery?.warningCount ?? 0)
-                let hasFault = activityJob?.deliveryHasFault ?? (export.delivery?.hasFault ?? false)
-                let hasTrackedDeliveries = !(activityJob?.deliveries.isEmpty ?? true)
-                let isMissing = hasTrackedDeliveries ? (activityJob?.allDeliveredFilesMissing ?? false) : !hasOutput
-                let isReplaced = activityJob?.hasReplacedDeliveredFile ?? (export.delivery?.fileState == .replaced)
-                let baseSummary = export.summary.map { "Reel · \($0)" } ?? "Reel · Done"
-                let lineText: String = if isMissing {
-                    "Reel · File moved or deleted"
-                } else if isReplaced {
-                    "Reel · File changed since it was checked"
-                } else if hasFault {
-                    "Reel · The file has a fault. Export it again."
-                } else if findingsCount > 0 {
-                    "\(baseSummary) · \(DeliveredFile.thingsToCheckPhrase(findingsCount))"
-                } else {
-                    baseSummary
+                let deliveries = activityJob?.deliveries ?? export.delivery.map { [$0] } ?? []
+                let status = QueueDeliveryStatus(
+                    deliveries: deliveries,
+                    outputs: [outputURL],
+                    hasOutput: hasOutput,
+                    activeScan: jobs.activeDeliveryScans[export.job]
+                )
+                let lineText = status.prefixedLine(prefix: "Reel", doneDetail: export.summary)
+                HStack(spacing: 6) {
+                    if status.showsNeutralIcon {
+                        Image(systemName: "info.circle")
+                            .font(LuttyTheme.captionFont.weight(.medium))
+                            .foregroundStyle(LuttyTheme.secondary)
+                            .accessibilityHidden(true)
+                    }
+                    Text(lineText)
+                        .font(LuttyTheme.captionFont)
+                        .foregroundStyle(status.showsFault ? LuttyTheme.error : LuttyTheme.secondary)
+                        .lineLimit(2)
+                    if status.showsFault {
+                        LuttyStatusPill("Faulty", icon: "xmark.octagon", tint: LuttyTheme.error, style: .badge)
+                    } else if status.showsWarnings {
+                        LuttyStatusPill(
+                            "\(status.warningCount) to check",
+                            icon: "exclamationmark.triangle",
+                            tint: LuttyTheme.warning,
+                            style: .badge
+                        )
+                    }
                 }
-                Text(lineText)
-                    .font(LuttyTheme.captionFont)
-                    .foregroundStyle(hasFault && !isMissing && !isReplaced ? LuttyTheme.error : LuttyTheme.secondary)
-                    .lineLimit(2)
                 if let notice = export.notice {
                     LuttyBanner(severity: .warning, message: notice, systemImage: "arrow.turn.down.right",
                                 dismissal: .whileTrue("Goes when the export leaves the list."))
@@ -560,14 +593,14 @@ private struct ReelLatestExportStrip: View {
                     ) {
                         NSWorkspace.shared.activateFileViewerSelecting([outputURL])
                     }
-                    .luttyDisabled(reason: isMissing ? "The file has been moved or deleted." : nil, title: "Show in Finder")
+                    .luttyDisabled(reason: status.allMissing ? "The file has been moved or deleted." : nil, title: "Show in Finder")
                     .accessibilityIdentifier("lutty.export.queue.reel.reveal")
 
                     if hasOutput {
                         ShareButton(urls: shareable)
                             .accessibilityIdentifier("lutty.export.queue.reel.share")
                     }
-                    if (hasFault || findingsCount > 0 || isReplaced), let activityJob, !activityJob.deliveries.isEmpty {
+                    if status.showsSeeReport, let activityJob, !activityJob.deliveries.isEmpty {
                         LuttyIconButton(
                             title: "See Report",
                             systemImage: "doc.text.magnifyingglass",
@@ -701,25 +734,18 @@ private struct CompositeLatestExportStrip: View {
                     activityJob?.cachedDeliveredFileExists($0) ?? FileManager.default.fileExists(atPath: $0.path)
                 }
                 let hasOutput = !shareable.isEmpty
-                let findingsCount = activityJob?.deliveryWarningCount ?? (composite.lastExportDelivery?.warningCount ?? 0)
-                let hasFault = activityJob?.deliveryHasFault ?? (composite.lastExportDelivery?.hasFault ?? false)
-                let hasTrackedDeliveries = !(activityJob?.deliveries.isEmpty ?? true)
-                let isMissing = hasTrackedDeliveries ? (activityJob?.allDeliveredFilesMissing ?? false) : !hasOutput
-                let isReplaced = activityJob?.hasReplacedDeliveredFile ?? (composite.lastExportDelivery?.fileState == .replaced)
+                let deliveries = activityJob?.deliveries ?? composite.lastExportDelivery.map { [$0] } ?? []
+                let activeScan = composite.lastCompletedExportJobID.flatMap { jobs.activeDeliveryScans[$0] }
+                let status = QueueDeliveryStatus(
+                    deliveries: deliveries,
+                    outputs: [url],
+                    hasOutput: hasOutput,
+                    activeScan: activeScan
+                )
                 let fileBytes = activityJob?.attachment?.byteSize
                     ?? composite.lastExportDelivery?.record.report.bytes
-                let baseLine = fileBytes.map { "Composite · Done · \($0.formatted(.byteCount(style: .file)))" } ?? "Composite · Done"
-                let statusLine: String = if isMissing {
-                    "Composite · File moved or deleted"
-                } else if isReplaced {
-                    "Composite · File changed since it was checked"
-                } else if hasFault {
-                    "Composite · The file has a fault. Export it again."
-                } else if findingsCount > 0 {
-                    "\(baseLine) · \(DeliveredFile.thingsToCheckPhrase(findingsCount))"
-                } else {
-                    baseLine
-                }
+                let sizeText = fileBytes.map { $0.formatted(.byteCount(style: .file)) }
+                let statusLine = status.prefixedLine(prefix: "Composite", doneDetail: sizeText, includeDoneWithDetail: true)
 
                 HStack(spacing: 6) {
                     Image(systemName: "rectangle.split.2x1")
@@ -732,9 +758,27 @@ private struct CompositeLatestExportStrip: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
-                Text(statusLine)
-                    .font(LuttyTheme.captionFont)
-                    .foregroundStyle(hasFault && !isMissing && !isReplaced ? LuttyTheme.error : LuttyTheme.secondary)
+                HStack(spacing: 6) {
+                    if status.showsNeutralIcon {
+                        Image(systemName: "info.circle")
+                            .font(LuttyTheme.captionFont.weight(.medium))
+                            .foregroundStyle(LuttyTheme.secondary)
+                            .accessibilityHidden(true)
+                    }
+                    Text(statusLine)
+                        .font(LuttyTheme.captionFont)
+                        .foregroundStyle(status.showsFault ? LuttyTheme.error : LuttyTheme.secondary)
+                    if status.showsFault {
+                        LuttyStatusPill("Faulty", icon: "xmark.octagon", tint: LuttyTheme.error, style: .badge)
+                    } else if status.showsWarnings {
+                        LuttyStatusPill(
+                            "\(status.warningCount) to check",
+                            icon: "exclamationmark.triangle",
+                            tint: LuttyTheme.warning,
+                            style: .badge
+                        )
+                    }
+                }
 
                 LuttyFlowLayout(spacing: 6, rowSpacing: 6) {
                     LuttyIconButton(
@@ -745,14 +789,14 @@ private struct CompositeLatestExportStrip: View {
                     ) {
                         NSWorkspace.shared.activateFileViewerSelecting([url])
                     }
-                    .luttyDisabled(reason: isMissing ? "The file has been moved or deleted." : nil, title: "Show in Finder")
+                    .luttyDisabled(reason: status.allMissing ? "The file has been moved or deleted." : nil, title: "Show in Finder")
                     .accessibilityIdentifier("lutty.export.queue.composite.reveal")
 
                     if hasOutput {
                         ShareButton(urls: shareable)
                             .accessibilityIdentifier("lutty.export.queue.composite.share")
                     }
-                    if (hasFault || findingsCount > 0 || isReplaced),
+                    if status.showsSeeReport,
                        let jobID = composite.lastCompletedExportJobID,
                        let activityJob,
                        !activityJob.deliveries.isEmpty {
@@ -774,6 +818,127 @@ private struct CompositeLatestExportStrip: View {
         .optionTooltip(composite.project.name, detail: composite.lastExportURL?.path ?? "")
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("lutty.export.queue.composite")
+    }
+}
+
+// MARK: - Queue Delivery Status
+
+/// Worst-first delivery summary shared by the finished export cards in this file.
+private struct QueueDeliveryStatus {
+    let deliveries: [DeliveredFile]
+    let activeScan: ActiveDeliveryScan?
+    let allMissing: Bool
+    let hasFault: Bool
+    let warningCount: Int
+    let anyMissing: Bool
+    let anyReplaced: Bool
+    let cancelledScan: DeliveredFile.CancelledScan?
+    let allNotChecked: Bool
+    let isPartlyChecked: Bool
+
+    init(
+        deliveries: [DeliveredFile],
+        outputs: [URL],
+        hasOutput: Bool,
+        activeScan: ActiveDeliveryScan?
+    ) {
+        self.deliveries = deliveries
+        self.activeScan = activeScan
+        let hasTracked = !deliveries.isEmpty
+        self.allMissing = hasTracked ? deliveries.allSatisfy { $0.fileState == .missing } : (!outputs.isEmpty && !hasOutput)
+        self.hasFault = deliveries.contains { $0.fileState == .unchanged && $0.hasFault }
+        self.warningCount = deliveries.reduce(0) { $0 + ($1.fileState == .unchanged ? $1.warningCount : 0) }
+        self.anyMissing = hasTracked ? deliveries.contains { $0.fileState == .missing } : (!outputs.isEmpty && !hasOutput)
+        self.anyReplaced = deliveries.contains { $0.fileState == .replaced }
+        self.cancelledScan = deliveries.compactMap(\.cancelledScan).last
+        self.allNotChecked = hasTracked && deliveries.allSatisfy(\.isNotChecked)
+        let writtenURLs = Set(outputs.map(\.standardizedFileURL))
+        let checkedURLs = Set(deliveries.map(\.url))
+        let allWrittenPassed = hasTracked
+            && !writtenURLs.isEmpty
+            && writtenURLs.isSubset(of: checkedURLs)
+            && deliveries.allSatisfy { file in
+                file.fileState == .unchanged
+                    && !file.isNotChecked
+                    && !file.isPartlyChecked
+                    && file.record.report.outcome == .passed
+            }
+        self.isPartlyChecked = hasTracked && !allNotChecked && !allWrittenPassed
+    }
+
+    var showsFault: Bool { activeScan == nil && !allMissing && hasFault }
+    var showsWarnings: Bool { activeScan == nil && !allMissing && !hasFault && warningCount > 0 }
+    var canShowExportWarnings: Bool {
+        activeScan == nil && !allMissing && !hasFault && warningCount == 0 && !anyMissing && !anyReplaced
+    }
+    var showsNeutralIcon: Bool {
+        activeScan == nil && !allMissing && !hasFault && warningCount == 0
+            && !anyMissing && !anyReplaced
+            && (cancelledScan != nil || allNotChecked || isPartlyChecked)
+    }
+    var replacesDoneHeader: Bool {
+        activeScan != nil || allMissing || hasFault || warningCount > 0
+            || anyMissing || anyReplaced || cancelledScan != nil || allNotChecked || isPartlyChecked
+    }
+    var showsSeeReport: Bool {
+        activeScan != nil || hasFault || warningCount > 0 || anyMissing || anyReplaced
+            || cancelledScan != nil || allNotChecked || isPartlyChecked
+    }
+
+    var neutralHeaderText: String? {
+        if let cancelledScan { return "Cancelled at \(cancelledScan.percent)%" }
+        if allNotChecked { return "Not checked" }
+        if isPartlyChecked { return "Partly checked" }
+        return nil
+    }
+
+    var groupNote: String? {
+        if let activeScan { return "Inspecting · \(activeScan.percent)%" }
+        if allMissing { return deliveries.count > 1 ? "Files moved or deleted" : "File moved or deleted" }
+        if hasFault { return deliveries.count > 1 ? "A file has a fault. Export it again." : "The file has a fault. Export it again." }
+        if warningCount > 0 { return DeliveredFile.thingsToCheckPhrase(warningCount) }
+        if anyMissing { return "File moved or deleted" }
+        if anyReplaced { return "File changed since it was checked" }
+        if let cancelledScan { return "Inspection cancelled at \(cancelledScan.percent)%" }
+        if allNotChecked { return "Not checked" }
+        if isPartlyChecked { return "Partly checked" }
+        return nil
+    }
+
+    func singleLine(sizeText: String?) -> String {
+        let baseDone = sizeText.map { "Done · \($0)" } ?? "Done"
+        if let activeScan { return "Inspecting · \(activeScan.percent)%" }
+        if allMissing { return deliveries.count > 1 ? "Files moved or deleted" : "File moved or deleted" }
+        if hasFault { return deliveries.count > 1 ? "A file has a fault. Export it again." : "The file has a fault. Export it again." }
+        if warningCount > 0 { return "\(baseDone) · \(DeliveredFile.thingsToCheckPhrase(warningCount))" }
+        if anyMissing { return "File moved or deleted" }
+        if anyReplaced { return "File changed since it was checked" }
+        if let cancelledScan { return "Inspection cancelled at \(cancelledScan.percent)%" }
+        if allNotChecked { return sizeText.map { "Not checked · \($0)" } ?? "Not checked" }
+        if isPartlyChecked { return sizeText.map { "Partly checked · \($0)" } ?? "Partly checked" }
+        return baseDone
+    }
+
+    func prefixedLine(prefix: String, doneDetail: String?, includeDoneWithDetail: Bool = false) -> String {
+        let baseDone: String = if let doneDetail {
+            includeDoneWithDetail ? "\(prefix) · Done · \(doneDetail)" : "\(prefix) · \(doneDetail)"
+        } else {
+            "\(prefix) · Done"
+        }
+        if let activeScan { return "\(prefix) · Inspecting · \(activeScan.percent)%" }
+        if allMissing { return "\(prefix) · File moved or deleted" }
+        if hasFault { return "\(prefix) · The file has a fault. Export it again." }
+        if warningCount > 0 { return "\(baseDone) · \(DeliveredFile.thingsToCheckPhrase(warningCount))" }
+        if anyMissing { return "\(prefix) · File moved or deleted" }
+        if anyReplaced { return "\(prefix) · File changed since it was checked" }
+        if let cancelledScan { return "\(prefix) · Inspection cancelled at \(cancelledScan.percent)%" }
+        if allNotChecked {
+            return doneDetail.map { "\(prefix) · Not checked · \($0)" } ?? "\(prefix) · Not checked"
+        }
+        if isPartlyChecked {
+            return doneDetail.map { "\(prefix) · Partly checked · \($0)" } ?? "\(prefix) · Partly checked"
+        }
+        return baseDone
     }
 }
 

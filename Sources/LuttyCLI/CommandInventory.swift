@@ -15,6 +15,7 @@ enum CommandInventory {
         "E_AMBIGUOUS_AUDIO_TRACK",
         "E_ANALYSIS_CACHE",
         "E_ANALYSIS_EMPTY",
+        "E_AUDIO",
         "E_AUDIO_MATCH",
         "E_AUTOMATION",
         "E_CAMERA",
@@ -23,6 +24,7 @@ enum CommandInventory {
         "E_CAMERA_SETTING",
         "E_CANCELLED",
         "E_CARD",
+        "E_CLIPS",
         "E_COLLECTION",
         "E_COLOUR",
         "E_COMPOSITE",
@@ -54,12 +56,14 @@ enum CommandInventory {
         "E_MODEL_UNTRUSTED_HOST",
         "E_MOMENT",
         "E_NETWORK",
+        "E_NOT_FOUND",
         "E_NOT_IMPLEMENTED",
         "E_NOT_SET_UP",
         "E_NO_CAMERA",
         "E_NO_HISTORY",
         "E_NO_IPHONE",
         "E_NO_PHOTO",
+        "E_NO_SPEECH",
         "E_OPERATION",
         "E_PERMISSION",
         "E_PHOTOS",
@@ -138,6 +142,8 @@ enum CommandInventory {
         "auto bias remove",
         "recipe rename",
         "recipe remove",
+        "shared open",
+        "shared remove",
     ]
 
     /// Commands that leave the project alone, so they need no lock on it, but change something else Lutty keeps.
@@ -226,6 +232,7 @@ enum CommandInventory {
     static func projectKinds(for command: Command) -> [String] {
         let id = command.id
         if ProjectCommands.directCommandIDs.contains(id)
+            || id.hasPrefix("draft ")
             || id == "frames treat"
             || id == "workspace init"
             || ProjectWorkspaceBridge.workspaceOnlyExportCommands.contains(id) {
@@ -255,6 +262,9 @@ enum CommandInventory {
         }
         if id.hasPrefix("project ") {
             return readOnlyProjectCommands.contains(id) ? .none : .edits
+        }
+        if id.hasPrefix("draft ") {
+            return id == "draft list" ? .none : .edits
         }
         if id.hasPrefix("collection ") {
             return ["collection list", "collection show", "collection search", "collection export", "collection proof"]

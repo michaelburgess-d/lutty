@@ -91,6 +91,47 @@ struct SonyFilesTests {
         #expect(cut)
         let left = ShotMarkMoments.suggestions(for: file.url, timeline: timeline)
         #expect(left.map(\.sourceTime.seconds) == [9.96] && left.first?.sourceStart.seconds == 9)
+
+        // Clips without sound or with completely silent audio signals are judged on picture alone (matching audio == nil),
+        // while clips with real quiet sound keep the blended audio+visual scoring.
+        let bins = 40
+        var motion = [Float](repeating: 0.1, count: bins)
+        var saliency = [Float](repeating: 0.1, count: bins)
+        let instability = [Float](repeating: 0.2, count: bins)
+        for index in 12..<20 {
+            motion[index] = 0.85
+            saliency[index] = 0.90
+        }
+        let visual = MomentVisualSignals(
+            duration: 20,
+            binDuration: 0.5,
+            cameraInstability: instability,
+            subjectMotion: motion,
+            facePresence: [Float](repeating: 0, count: bins),
+            saliency: saliency
+        )
+        let pictureOnly = MomentDetector.detect(signals: MomentSignalBundle(duration: 20, binDuration: 0.5, audio: nil, visual: visual))
+        let silentSignals = MomentAudioSignals.silent(duration: 20, binDuration: 0.5)
+        let withSilentAudio = MomentDetector.detect(signals: MomentSignalBundle(duration: 20, binDuration: 0.5, audio: silentSignals, visual: visual))
+        #expect(!pictureOnly.suggested.isEmpty)
+        #expect(withSilentAudio.suggested == pictureOnly.suggested)
+        #expect(withSilentAudio.interest == pictureOnly.interest)
+
+        // Real quiet sound (non-zero novelty) still uses the combined audio+visual branch, reducing the picture-only peak.
+        var quietNovelty = [Float](repeating: 0, count: bins)
+        quietNovelty[0] = 0.05
+        let quietAudio = MomentAudioSignals(
+            duration: 20,
+            binDuration: 0.5,
+            loudnessNovelty: quietNovelty,
+            speech: [Float](repeating: 0, count: bins),
+            laughter: [Float](repeating: 0, count: bins),
+            shout: [Float](repeating: 0, count: bins),
+            noisePenalty: [Float](repeating: 0, count: bins)
+        )
+        let quietScores = MomentDetector.scoreBins(signals: MomentSignalBundle(duration: 20, binDuration: 0.5, audio: quietAudio, visual: visual)).scores
+        let pictureScores = MomentDetector.scoreBins(signals: MomentSignalBundle(duration: 20, binDuration: 0.5, audio: nil, visual: visual)).scores
+        #expect(quietScores[15] < pictureScores[15] - 0.05)
     }
 
     /// The clip's own XML, then its first frame, then the XML beside it. Anything less certain is not log.
@@ -241,6 +282,7 @@ struct SonyFilesTests {
             guard let movie = try SonyMP4(source) else { return }
             _ = try movie.firstFrame()?.colour
             _ = try movie.videoTiming()
+            _ = try movie.comment()
             _ = try movie.item(named: SonyEmbeddedLook.itemName, limit: 1 << 16)
         }
     }

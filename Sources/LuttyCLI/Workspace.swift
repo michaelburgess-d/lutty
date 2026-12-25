@@ -32,6 +32,7 @@ struct Decision: Codable, Equatable {
     var timeline: TimelineEdits?
     var shotGrades: ShotGrades?
     var audio: AudioEdits?
+    var pictureReplacements: [PictureReplacement]?
     var reelCover: ReelCover?
 
     /// The default decision for an unedited file. A video takes its camera log tag (Apple Log) once
@@ -97,6 +98,7 @@ struct Decision: Codable, Equatable {
         grade.timeline = timeline ?? TimelineEdits()
         grade.shotGrades = shotGrades ?? ShotGrades()
         grade.audio = audio ?? AudioEdits()
+        grade.pictureReplacements = pictureReplacements ?? []
         grade.reelCover = reelCover
         return grade
     }
@@ -355,6 +357,9 @@ struct WorkspaceState: Codable {
         var groupName: String? = nil
         /// Saved to `state.lastExport` when this job finishes, so failed or queued runs never overwrite it early.
         var pendingLastExport: QuickExportConfiguration? = nil
+        /// The project the export came from, for the Shared list.
+        var projectID: UUID? = nil
+        var projectPath: String? = nil
     }
 
     static func path(_ value: String) -> String { CanonicalPath.standardized(value) }
@@ -524,7 +529,7 @@ struct WorkspaceState: Codable {
         var addedFiles: [String] = []
         for url in additions {
             guard MediaFiles.isMedia(url) else {
-                throw CLIError.failed("E_MEDIA", "Unsupported media item \(url.lastPathComponent).")
+                throw CLIError.failed("E_MEDIA", "Unsupported media item \(url.itemName).")
             }
             let path = url.path
             if takenOut.remove(path) != nil { removed?.removeAll { $0 == path } }
