@@ -178,7 +178,7 @@ extension Workspace {
 
     private func computeActiveShotMatchStale() -> Bool {
         guard let match = activeShotMatch,
-              match.reference.referenceMode == .graded,
+              match.reference.referenceMode != .source,
               let path = match.reference.path,
               let recordedHash = match.reference.referenceGradeHash else {
             return false
@@ -201,7 +201,7 @@ extension Workspace {
             for: currentGrade,
             sourceURL: refURL,
             role: .reference,
-            referenceMode: .graded,
+            referenceMode: match.reference.referenceMode,
             pictureOwner: match.reference.shotSectionID
         )
         return currentHash != recordedHash
@@ -221,7 +221,7 @@ extension Workspace {
             return
         }
         guard let match = newMatch,
-              match.reference.referenceMode == .graded,
+              match.reference.referenceMode != .source,
               let path = match.reference.path,
               let selection,
               URL(fileURLWithPath: path).standardizedFileURL == selection else {
@@ -431,9 +431,11 @@ extension Workspace {
         let resolvedReferenceMode = referenceMode ?? LuttySettings.shared.shotMatchDefaultMode
         let resolvedSkinAwareMode = skinAwareMode
             ?? (LuttySettings.shared.shotMatchSkinAwareWhenFacesFound ? .auto : .off)
+        // None of the targets is the reference, so for its light it keeps a match of its own.
+        let keepsOwnMatch = resolvedReferenceMode == .light
         guard let initialRef = resolveShotMatchReference(
             reference,
-            defaultTargetURL: selection,
+            defaultTargetURL: keepsOwnMatch ? nil : selection,
             targetShotID: nil,
             prefetchIfUnloaded: false
         ) else {
@@ -500,7 +502,7 @@ extension Workspace {
                     guard self.shotMatchRuntime.requestID == requestID, !Task.isCancelled else { return }
                     if let reloaded = self.resolveShotMatchReference(
                         reference,
-                        defaultTargetURL: self.selection,
+                        defaultTargetURL: keepsOwnMatch ? nil : self.selection,
                         targetShotID: nil,
                         prefetchIfUnloaded: false
                     ) {
@@ -1118,7 +1120,7 @@ extension Workspace {
             if isVideo {
                 if let frameTime, frameTime.isFinite {
                     resolvedTime = max(0, frameTime)
-                } else if standardized == selection {
+                } else if defaultTargetURL != nil, standardized == selection {
                     resolvedTime = max(0, playhead)
                 } else {
                     resolvedTime = nil
@@ -1305,7 +1307,13 @@ extension Workspace {
                     continue
                 }
                 let current = resolvedGrade(for: item.url)
-                guard EditHistoryChange(media: item.url, before: original, after: current).inferredScope == nil else {
+                var measured = original, now = current
+                if layer.reference.referenceMode == .light {
+                    // Another look or crop chosen meanwhile is not part of the light.
+                    (measured, now) = (original.withoutLook, current.withoutLook)
+                    (measured.crop, measured.cropRectangle, measured.customCropRatio) = (now.crop, now.cropRectangle, now.customCropRatio)
+                }
+                guard EditHistoryChange(media: item.url, before: measured, after: now).inferredScope == nil else {
                     failures.append((item.url, "The file was edited while Shot Match was running."))
                     continue
                 }
@@ -1358,7 +1366,7 @@ extension Workspace {
             if !isVideo { sourceOnly.technicalLook = nil }
             prepared = sourceOnly
         } else {
-            prepared = try await engine.preparedGrade(for: url, with: grade)
+            prepared = try await engine.preparedGrade(for: url, with: mode == .light ? grade.withoutLook : grade)
         }
         try Task.checkCancellation()
 

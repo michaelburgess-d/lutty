@@ -16,7 +16,7 @@ extension FinishScreen {
             var revision: Int
         }
 
-        var destination: FinishDestination
+        var destinations: Set<FinishDestination>
         var folder: URL?
         var photos: [Item]
         var makes: [FinishMake]
@@ -41,6 +41,8 @@ extension FinishScreen {
         var carouselFolder: URL?
         var reel: Reel?
         var makes: [FinishMake]
+        /// How many places the files go to.
+        var destinations = 1
         /// The edits when Export was pressed, by path. The Reel starts later than the files, and gets the same ones.
         var grades: [String: (grade: Grade, fingerprint: Data)] = [:]
         /// What was asked for, in its order.
@@ -84,7 +86,7 @@ extension FinishScreen {
     var made: [FinishMake] { makes.made(from: sendable.count) }
     /// The grid is the order of the slides and of the Reel's shots.
     var isOrdered: Bool { made.contains { $0 != .files } }
-    var exportTitle: String { FinishWords.export(made, count: sendable.count) }
+    var exportTitle: String { FinishWords.export(made, count: sendable.count, destinations: destinations.count) }
 
     /// The place of each file in the carousel and the Reel, from 1. Empty when only separate files are made.
     var places: [URL: Int] {
@@ -210,6 +212,7 @@ extension FinishScreen {
 
     private func reelChanged() {
         objectWillChange.send()
+        largeReelChanged()
         if let reelExport, reelExport.state == .completed {
             sent?.reel = .made(reelExport.output)
             workspace.succeeded(doing: "export the Reel")
@@ -264,8 +267,9 @@ extension FinishScreen {
     func send(_ list: [URL], set: SentSet?, auto: (URL, Grade) -> AutoAdjustment?) {
         let makes = makes.made(from: list.count)
         var next = Sent(makes: makes, list: list, set: set)
+        next.destinations = destinations.count
         if makes.contains(.files) || makes.contains(.carousel),
-           let queued = workspace.exportFinished(list, to: makes.contains(.files) ? destination : nil,
+           let queued = workspace.exportFinished(list, to: makes.contains(.files) ? destinations : [],
                                                  slides: makes.contains(.carousel) ? slideFrame : nil, auto: auto) {
             next.files = queued.files
             next.slides = queued.slides

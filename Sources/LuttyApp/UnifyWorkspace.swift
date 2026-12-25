@@ -1371,6 +1371,19 @@ final class UnifyWorkspace: ObservableObject {
         }
     }
 
+    /// The Reel where `file` is on screen, as it will be exported. Nil while the plan is on its way.
+    func picture(of file: URL) async -> CGImage? {
+        let path = file.standardizedFileURL.path
+        guard canRender, let prepared, let item = prepared.keys.firstIndex(where: { $0.url.standardizedFileURL.path == path }),
+              let segment = prepared.plan.segments.first(where: { $0.item == item }) else { return nil }
+        let engine = engine
+        let drawing = Task.detached(priority: .userInitiated) {
+            try? await Self.frame(prepared.sources, prepared.plan, prepared.options, at: prepared.plan.posterTime(for: segment.index),
+                                  longEdge: 1600, engine: engine)
+        }
+        return await withTaskCancellationHandler { await drawing.value } onCancel: { drawing.cancel() }
+    }
+
     private nonisolated static func frame(_ sources: [UnifySource], _ plan: UnifyPlan, _ options: UnifyOptions,
                                           at seconds: Double, longEdge: CGFloat, engine: GradeEngine) async throws -> CGImage? {
         let image = try await Unify.frame(sources: sources, plan: plan, options: options, at: seconds, engine: engine)

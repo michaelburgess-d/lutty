@@ -52,7 +52,8 @@ struct FinishView: View {
         // Return does nothing while photos are being exported, or when all are left out.
         let main = finish.solidButton == nil
             ? "" : "↩ \(finish.isDone ? "Show in Finder" : finish.exportTitle)   "
-        return "Click or arrows select   ⌘A all   Space large   E edit   X leave out   A Auto   \(main)Esc back"
+        let move = finish.canRun(.reorder(.later)) ? "⌥ ← → reorder   " : ""
+        return "Click or arrows select   ⌘A all   \(move)Space large   E edit   X leave out   A Auto   \(main)Esc back"
     }
 }
 
@@ -132,6 +133,7 @@ private struct FinishPhotos: View {
                               spacing: FinishGrid.spacing) {
                         ForEach(finish.shown, id: \.self) { photo in
                             FinishTileView(photo: photo, isSelected: finish.selection.selected.contains(photo),
+                                           isLead: finish.selection.selected.count > 1 && finish.selection.lead == photo,
                                            tile: finish.tile(photo), place: places[photo].map { place in
                                                .init(number: place, isCover: place == 1 && slides > 0, isLeftOut: place > slides && !hasReel)
                                            }, finish: finish)
@@ -149,8 +151,9 @@ private struct FinishPhotos: View {
                     if let current = finish.selection.current { scroll.scrollTo(current) }
                 }
                 .onChange(of: count) { finish.columns = count }
-                .onChange(of: finish.selection.current) { _, photo in
-                    if let photo { scroll.scrollTo(photo) }
+                // The place, so that it also follows one that is moved.
+                .onChange(of: finish.selection.current.flatMap { finish.shown.firstIndex(of: $0) }) {
+                    if let photo = finish.selection.current { scroll.scrollTo(photo) }
                 }
             }
         }
@@ -163,6 +166,8 @@ private struct FinishPhotos: View {
 private struct FinishTileView: View {
     let photo: URL
     let isSelected: Bool
+    /// The one Match Light would match the other selected ones to.
+    let isLead: Bool
     @ObservedObject var tile: FinishTile
     let place: Place?
     /// Not observed: a tile redraws for its own photo only.
@@ -180,6 +185,8 @@ private struct FinishTileView: View {
     }
 
     @StateObject private var hover = LuttyHoverBox()
+    /// Another one is dragged over this one.
+    @StateObject private var drop = LuttyHoverBox()
 
     var body: some View {
         Button(action: press) { picture }
@@ -188,6 +195,9 @@ private struct FinishTileView: View {
             .onHover { hover.isHovered = $0 }
             .onAppear { finish.appeared(photo) }
             .onDisappear { finish.disappeared(photo) }
+            .onDrag { NSItemProvider(object: photo.path as NSString) }
+            .onDrop(of: [.plainText], isTargeted: Binding(get: { drop.isHovered }, set: { drop.isHovered = $0 && finish.canReorder }),
+                    perform: take)
             .luttyContextMenu { menu }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(spokenName)
@@ -195,6 +205,13 @@ private struct FinishTileView: View {
             .accessibilityAction { finish.click(photo) }
             .accessibilityAction(named: "Show Large") { finish.toggleLarge(photo) }
             .accessibilityAction(named: "Leave Out") { finish.remove(photo) }
+            .accessibilityActions {
+                if finish.canReorder {
+                    Button("Move Earlier") { finish.reorder(.earlier, photo) }
+                    Button("Move Later") { finish.reorder(.later, photo) }
+                    Button("Move to Front") { finish.reorder(.first, photo) }
+                }
+            }
             .accessibilityIdentifier("lutty.finish.photo.\(photo.lastPathComponent)")
     }
 
@@ -205,6 +222,18 @@ private struct FinishTileView: View {
         } else {
             finish.click(photo, modifiers: event?.modifierFlags ?? [])
         }
+    }
+
+    /// Only another file of the set. Text from elsewhere does nothing.
+    private func take(_ providers: [NSItemProvider]) -> Bool {
+        guard finish.canReorder, let provider = providers.first(where: { $0.canLoadObject(ofClass: NSString.self) }) else { return false }
+        _ = provider.loadObject(ofClass: NSString.self) { [finish, photo] object, _ in
+            guard let path = object as? String else { return }
+            Task { @MainActor in
+                if let dragged = finish.photos.first(where: { $0.path == path }) { finish.drop(dragged, on: photo) }
+            }
+        }
+        return true
     }
 
     private var picture: some View {
@@ -233,6 +262,9 @@ private struct FinishTileView: View {
         .overlay(alignment: .topLeading) {
             if let place { Text(place.title).opacity(place.isLeftOut ? 0.5 : 1).modifier(DeskOverPicture()) }
         }
+        .overlay(alignment: .topTrailing) {
+            if isLead { Image(systemName: "sun.max.fill").modifier(DeskOverPicture()) }
+        }
         .overlay(alignment: .bottomTrailing) {
             if let duration = tile.duration {
                 HStack(spacing: 5) {
@@ -243,6 +275,7 @@ private struct FinishTileView: View {
             }
         }
         .overlay { if isSelected { shape.strokeBorder(LuttyTheme.accent, lineWidth: 2.5) } }
+        .overlay { if drop.isHovered { shape.strokeBorder(LuttyTheme.primary, style: .init(lineWidth: 2.5, dash: [6, 4])) } }
         .contentShape(Rectangle())
     }
 
@@ -250,6 +283,19 @@ private struct FinishTileView: View {
         let menu = LuttyNativeMenu.menu(title: photo.lastPathComponent)
         LuttyNativeMenu.addItem(to: menu, title: "Show Large", symbol: "arrow.up.left.and.arrow.down.right") { finish.toggleLarge(photo) }
         LuttyNativeMenu.addItem(to: menu, title: "Open in Editor", symbol: "slider.horizontal.3") { finish.openInEditor(photo) }
+        if finish.sendable.count > 1, finish.lightMatch == nil, tile.problem?.preventsExport != true {
+            LuttyNativeMenu.addItem(to: menu, title: "Match Light to This", symbol: "sun.max",
+                                    toolTip: "Matches the other selected ones, or all that were taken in the same light.") {
+                finish.matchLight(to: photo)
+            }
+        }
+        if finish.canReorder {
+            LuttyNativeMenu.addSeparator(to: menu)
+            LuttyNativeMenu.addItem(to: menu, title: "Move Earlier", symbol: "arrow.left") { finish.reorder(.earlier, photo) }
+            LuttyNativeMenu.addItem(to: menu, title: "Move Later", symbol: "arrow.right") { finish.reorder(.later, photo) }
+            LuttyNativeMenu.addItem(to: menu, title: "Move to Front", symbol: "arrow.left.to.line",
+                                    toolTip: "The first one is the cover of a carousel.") { finish.reorder(.first, photo) }
+        }
         LuttyNativeMenu.addSeparator(to: menu)
         LuttyNativeMenu.addItem(to: menu, title: "Leave Out", symbol: "star.slash", toolTip: "Clears the stars. The file stays in the project.") {
             finish.remove(photo)
@@ -261,7 +307,8 @@ private struct FinishTileView: View {
     }
 
     private var spokenName: String {
-        [photo.lastPathComponent, tile.duration.map { "video, \(Self.length($0))" }, place?.spoken, tile.problem?.title]
+        [photo.lastPathComponent, tile.duration.map { "video, \(Self.length($0))" }, place?.spoken, isLead ? "reference for Match Light" : nil,
+         tile.problem?.title]
             .compactMap { $0 }.joined(separator: ", ")
     }
 
@@ -292,6 +339,7 @@ private struct FinishLarge: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(Rectangle())
         .onTapGesture(count: 2) { finish.toggleLarge() }
+        .overlay(alignment: .bottomTrailing) { framing.padding(8) }
         .overlay(alignment: .bottomLeading) {
             HStack(spacing: 8) {
                 Text(large.photo.lastPathComponent).fontWeight(.semibold)
@@ -321,6 +369,28 @@ private struct FinishLarge: View {
         .padding(.vertical, 10)
     }
 
+    /// The same photo in each shape it is sent in.
+    @ViewBuilder private var framing: some View {
+        let all = finish.framings(of: large.photo)
+        HStack(spacing: 8) {
+            if finish.largeFraming == .reel, large.framing != .reel {
+                Text(finish.isLargeUnreadable ? "Shot can’t be read" : "Measuring the shots…").modifier(DeskOverPicture())
+            }
+            if all.count > 1 {
+                LuttySegments(title: "Shown as", selection: Binding(get: { finish.largeFraming }, set: finish.show(as:)),
+                              choices: all.map { LuttyChoice($0, $0.framingTitle) }, showsTitle: true, detail: { make in
+                                  switch make {
+                                  case .files: "As its own file."
+                                  case .carousel: "As its slide of the carousel."
+                                  case .reel: "As its shot in the Reel."
+                                  }
+                              }, key: { ControlKey.finish(.make($0)) })
+                    .frame(width: CGFloat(all.count) * 64)
+                    .accessibilityIdentifier("lutty.finish.framing")
+            }
+        }
+    }
+
     private var problem: FinishProblem? { finish.problems[large.photo] }
 
     private var place: String? {
@@ -329,7 +399,7 @@ private struct FinishLarge: View {
     }
 
     private var spoken: String {
-        [large.photo.lastPathComponent, place, problem?.title].compactMap { $0 }.joined(separator: ", ")
+        [large.photo.lastPathComponent, place, finish.isOrdered ? "shown as \(large.framing.framingTitle)" : nil, problem?.title].compactMap { $0 }.joined(separator: ", ")
     }
 }
 
@@ -435,10 +505,24 @@ private struct FinishBar: View {
         .accessibilityValue(finish.choices.auto.map { $0 ? "On" : "Off" } ?? "On for some")
         .accessibilityIdentifier("lutty.finish.auto")
 
+        if finish.sendable.count > 1 {
+            LuttyChip("Match Light", icon: "sun.max", detail: matchDetail, key: ControlKey.finish(.matchLight)) { finish.matchLight() }
+                .luttyDisabled(reason: finish.lightMatch != nil ? "It is being matched."
+                    : finish.lightReference == nil ? "Select the one that looks right first." : nil, title: "Match Light")
+                .fixedSize()
+                .accessibilityIdentifier("lutty.finish.matchLight")
+        }
+
         LuttySegments(title: "Crop", selection: Binding(get: { finish.choices.crop }, set: { if let crop = $0 { finish.choose(crop) } }),
                       choices: FinishCrop.allCases.map { LuttyChoice(Optional($0), $0.title) }, showsTitle: true, detail: { $0?.detail ?? "" })
             .frame(width: 208)
             .accessibilityIdentifier("lutty.finish.crop")
+    }
+
+    private var matchDetail: String {
+        finish.large == nil && finish.selection.selected.count > 1
+            ? "Gives the other selected ones the light and colour of the one with the sun. Their look stays."
+            : "Gives all that were taken in the same light the light and colour of this one. Their look stays."
     }
 
     private var scope: String {
@@ -493,6 +577,15 @@ private struct FinishBar: View {
                 Text(finish.isExportWaiting ? "Exports once the crops are placed…" : "Placing the crops…")
             }
             .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary).lineLimit(1)
+        } else if finish.lightMatch != nil {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small).accessibilityHidden(true)
+                Text(finish.isExportWaiting ? "\(finish.lightMatchWords), then exports" : finish.lightMatchWords).monospacedDigit()
+                Button("Stop", action: finish.stopLightMatch).buttonStyle(LuttyButtonStyle())
+                    .accessibilityLabel("Stop matching the light")
+                    .accessibilityIdentifier("lutty.finish.matchLight.stop")
+            }
+            .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary).lineLimit(1)
         } else if let note = finish.note {
             Text(note).font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary).lineLimit(2).frame(maxWidth: 380, alignment: .trailing)
         } else if finish.large == nil, let result = finish.outcome {
@@ -532,7 +625,10 @@ private struct FinishBar: View {
 
     /// A carousel, a Reel and the files go to different places, so each is shared by itself.
     @ViewBuilder private func share(_ result: FinishScreen.SentOutcome) -> some View {
-        let parts = [("Files", result.files), ("Carousel", result.slides), ("Reel", result.reel.map { [$0] } ?? [])].filter { !$0.1.isEmpty }
+        // Files for two places are in two folders, and are shared apart.
+        let folders = Dictionary(grouping: result.files) { $0.deletingLastPathComponent().lastPathComponent }
+        let files = finish.sent?.destinations ?? 1 > 1 ? folders.keys.sorted().map { ($0, folders[$0] ?? []) } : [("Files", result.files)]
+        let parts = (files + [("Carousel", result.slides), ("Reel", result.reel.map { [$0] } ?? [])]).filter { !$0.1.isEmpty }
         if parts.count > 1 {
             Menu("Share") {
                 ForEach(parts, id: \.0) { part in Button("\(part.0)…") { ShareButton.present(urls: part.1) } }
@@ -558,11 +654,16 @@ private struct FinishBar: View {
                     .accessibilityLabel("What to make")
             }
             if made.contains(.files) {
-                options(finish.destination.title, "to \(folder.map { $0.pathComponents.suffix(2).joined(separator: "/") } ?? "Exports")",
-                        name: "Where to", detail: finish.destination.detail + (folder.map { " Saved in \($0.path)." } ?? ""),
+                options(FinishDestination.title(of: finish.destinations), "to \(folder.map { $0.pathComponents.suffix(2).joined(separator: "/") } ?? "Exports")",
+                        name: "Where to", detail: destinationDetail + (folder.map { " Saved in \($0.path)." } ?? ""),
                         id: "lutty.finish.destination") {
                     ForEach(FinishDestination.allCases) { destination in
-                        choice(destination.title, finish.destination == destination) { finish.choose(destination) }
+                        choice(destination.title, finish.destinations == [destination]) { finish.choose(destination) }
+                    }
+                    Menu("Also Send To") {
+                        ForEach(FinishDestination.allCases) { destination in
+                            choice(destination.title, finish.destinations.contains(destination)) { finish.toggleAlso(destination) }
+                        }
                     }
                 }
             }
@@ -599,9 +700,10 @@ private struct FinishBar: View {
                 solid("Show in Finder", detail: "Selects what was exported.", action: finish.showInFinder)
                     .accessibilityIdentifier("lutty.finish.showInFinder")
             } else {
-                solid(title, detail: (made == [.files] ? finish.destination.detail + " " : "") + "Nothing is ever overwritten.") { finish.export() }
+                solid(title, detail: (made == [.files] ? destinationDetail + " " : "") + "Nothing is ever overwritten.") { finish.export() }
                     .luttyDisabled(reason: count == 0 ? "None of these files can be read." : nil, title: title)
-                    .accessibilityLabel("Export \(FinishWords.things(made, count: count, noun: FinishScreen.noun(of: finish.sendable)))")
+                    .accessibilityLabel("Export \(FinishWords.things(made, count: count, noun: FinishScreen.noun(of: finish.sendable)))"
+                        + (made.contains(.files) && finish.destinations.count > 1 ? ", files for \(finish.destinations.count) places" : ""))
                     .accessibilityIdentifier("lutty.finish.export")
             }
         }
@@ -665,6 +767,10 @@ private struct FinishBar: View {
         .buttonStyle(LuttyButtonStyle(prominent: true))
         .optionTooltip(title, detail: detail, drawnKey: ControlKey.finish(.main))
         .accessibilityLabel(title)
+    }
+
+    private var destinationDetail: String {
+        finish.destinations.count > 1 ? "Each has its own folder, with all the files." : finish.destinations.first?.detail ?? ""
     }
 
     private var folder: URL? { finish.photos.first.map(workspace.finishFolder) }

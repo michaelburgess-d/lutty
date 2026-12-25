@@ -336,6 +336,22 @@ struct ShotMatchTests {
             #expect(hash(grade, referenceURL) == recorded)
             #expect(hash(try await engine.preparedGrade(for: referenceURL, with: grade), referenceURL) == recorded)
 
+            // Match Light: both have the look already, so it is not matched too and then put on twice.
+            var styled = matched(nil)
+            styled.look = Cube(stock: .warm)
+            let targets = try #require(CIImage(contentsOf: targetURL)), references = try #require(CIImage(contentsOf: referenceURL))
+            var left: [ShotMatchReference.Mode: Double] = [:]
+            for mode in [ShotMatchReference.Mode.light, .graded] {
+                let layer = try await ShotMatcher(engine: engine, cache: nil).match(target: ShotMatchInput(url: targetURL, grade: styled),
+                                                    reference: ShotMatchInput(url: referenceURL, grade: styled),
+                                                    referenceMode: mode, options: plain)
+                var result = styled
+                result.shotMatch = layer
+                left[mode] = colourDifference(engine.render(targets, with: result), engine.render(references, with: styled))
+            }
+            let light = try #require(left[.light]), graded = try #require(left[.graded])
+            #expect(light < 0.035 && light < graded * 0.5, "\(light), \(graded)")
+
             // Styles loaded again after a relaunch are the same styles.
             var relaunched = grade
             relaunched.look = Cube(stock: .warm)

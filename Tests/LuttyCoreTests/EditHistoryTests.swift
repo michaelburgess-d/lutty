@@ -338,7 +338,7 @@ struct EditHistoryTests {
     }
 
     @Test func everyKindOfStepReplaysAloneAndFollowsARelinkedFile() throws {
-        let start = ContinuousClock.now
+        let start = ContinuousClock.now, third = URL(fileURLWithPath: "/clips/three.mov")
         var exposed = Grade()
         exposed.picture.exposure = 0.75
         let kept = try makeMoments()
@@ -368,9 +368,19 @@ struct EditHistoryTests {
         }
         session.record(.init(media: asset, before: exposed, after: exposed, beforeMoments: edited), label: "Remove Moment",
                        scope: .timeline)
+        // A held key moves the file twice, past one that only makes room.
+        for (index, change) in [([], [other, asset, third]), ([other, asset, third], [other, third, asset])].enumerated() {
+            session.history.record(EditHistoryOrderChange(media: [asset], before: change.0, after: change.1), label: "Move",
+                                   coalescingKey: "order", at: start.advanced(by: .milliseconds(index * 100)))
+        }
         // Typing and dragging each left one step.
-        let labels = ["Mark Pick", "Edit Post Notes", "Exposure", "Set Moment", "Remove Moment"]
+        let labels = ["Mark Pick", "Edit Post Notes", "Exposure", "Set Moment", "Remove Moment", "Move"]
         #expect(session.history.entries.map(\.label) == labels)
+
+        // An order from before a later one can't go back alone, whichever files the two moved.
+        var orders = session.history
+        orders.record(EditHistoryOrderChange(media: [other], before: [other, third, asset], after: [third, other, asset]), label: "Move")
+        #expect(!orders.availability(.undo, scope: .media, target: orders.entries[5].id).canApply)
 
         // The mark goes back alone, past the later steps on the same file.
         let markStep = try #require(session.history.entries.first?.id)
@@ -381,19 +391,21 @@ struct EditHistoryTests {
 
         // Each step takes back its own kind of edit and no other.
         let undone = try labels.map { _ in try session.replay(.undo) }
-        #expect(undone.map(\.moments) == [[asset: edited], [asset: ClipMoments()], [:], [:], [:]])
-        #expect(undone.map(\.notes) == [[:], [:], [:], [asset: PostNotes()], [:]])
-        #expect(undone.map(\.marks) == [[:], [:], [:], [:], [asset: .unmarked]])
-        #expect(undone.map { $0.grades[asset]?.picture.exposure } == [nil, nil, 0, nil, nil])
+        #expect(undone.map(\.moments) == [[:], [asset: edited], [asset: ClipMoments()], [:], [:], [:]])
+        #expect(undone.map(\.notes) == [[:], [:], [:], [:], [asset: PostNotes()], [:]])
+        #expect(undone.map(\.marks) == [[:], [:], [:], [:], [:], [asset: .unmarked]])
+        #expect(undone.map { $0.grades[asset]?.picture.exposure } == [nil, nil, nil, 0, nil, nil])
+        #expect(undone.map(\.order) == [[], nil, nil, nil, nil, nil])
 
         session.relink(from: asset, to: moved)
         let redone = try labels.map { _ in try session.replay(.redo) }
         #expect(redone.map { $0.entries.map(\.label) } == labels.map { [$0] })
         #expect(redone.allSatisfy { $0.entries.first?.media == [moved] })
-        #expect(redone.map(\.marks) == [[moved: .pick], [:], [:], [:], [:]])
-        #expect(redone.map(\.notes) == [[:], [moved: blankNotes], [:], [:], [:]])
-        #expect(redone.map(\.moments) == [[:], [:], [:], [moved: edited], [moved: ClipMoments()]])
-        #expect(redone.map { Array($0.grades.keys) } == [[], [], [moved], [], []])
+        #expect(redone.map(\.marks) == [[moved: .pick], [:], [:], [:], [:], [:]])
+        #expect(redone.map(\.notes) == [[:], [moved: blankNotes], [:], [:], [:], [:]])
+        #expect(redone.map(\.moments) == [[:], [:], [:], [moved: edited], [moved: ClipMoments()], [:]])
+        #expect(redone.map(\.order) == [nil, nil, nil, nil, nil, [other, third, moved]])
+        #expect(redone.map { Array($0.grades.keys) } == [[], [], [moved], [], [], []])
         #expect(redone[2].grades[moved]?.picture.exposure == 0.75)
     }
 

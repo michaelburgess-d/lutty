@@ -61,6 +61,15 @@ public enum FinishDestination: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
+    /// With several destinations each has its own folder, so it is plain what goes where.
+    public var folderName: String { self == .web ? "Good Quality" : title }
+
+    /// "Instagram + Full Size", in the order of the menu.
+    public static func title(of chosen: Set<FinishDestination>) -> String {
+        if chosen.count == 1, let only = chosen.first { return only.title }
+        return allCases.filter(chosen.contains).map(\.folderName).joined(separator: " + ")
+    }
+
     /// An export preset and its settings for one destination and media kind.
     public struct Preset: Equatable, Sendable {
         public var id: String
@@ -252,17 +261,22 @@ public struct FinishSelection<ID: Hashable & Sendable>: Equatable, Sendable {
     /// Where the arrow keys go on from, and the photo shown large.
     public private(set) var current: ID?
     private var anchor: ID?
+    /// The first one that was selected. The light of the others is matched to it.
+    public private(set) var lead: ID?
 
     public init() {}
 
     public mutating func select(_ id: ID) {
         selected = [id]
+        lead = id
         current = id
         anchor = id
     }
 
     public mutating func toggle(_ id: ID) {
+        if selected.isEmpty { lead = id }
         if selected.remove(id) == nil { selected.insert(id) }
+        if lead == id, !selected.contains(id) { lead = nil }
         current = id
         anchor = id
     }
@@ -271,10 +285,12 @@ public struct FinishSelection<ID: Hashable & Sendable>: Equatable, Sendable {
     public mutating func extend(to id: ID, in shown: [ID]) {
         guard let from = shown.firstIndex(where: { $0 == anchor ?? current }), let to = shown.firstIndex(of: id) else { return select(id) }
         selected = Set(shown[min(from, to)...max(from, to)])
+        if lead.map(selected.contains) != true { lead = shown[from] }
         current = id
     }
 
     public mutating func selectAll(_ shown: [ID]) {
+        if selected.isEmpty { lead = nil }
         selected = Set(shown)
         current = current ?? shown.first
     }
@@ -282,6 +298,7 @@ public struct FinishSelection<ID: Hashable & Sendable>: Equatable, Sendable {
     public mutating func clear() {
         selected = []
         anchor = nil
+        lead = nil
     }
 
     /// One place on, or a row up or down when `step` is a row. Past the last full row it goes to the last photo.
@@ -308,6 +325,7 @@ public struct FinishSelection<ID: Hashable & Sendable>: Equatable, Sendable {
     public mutating func settle(in shown: [ID], before: [ID]) {
         let here = Set(shown), hadSelection = !selected.isEmpty
         selected.formIntersection(here)
+        if let lead, !selected.contains(lead) { self.lead = nil }
         if let anchor, !here.contains(anchor) { self.anchor = nil }
         guard let old = current, !here.contains(old) else { return }
         let place = before.firstIndex(of: old) ?? 0
@@ -318,6 +336,35 @@ public struct FinishSelection<ID: Hashable & Sendable>: Equatable, Sendable {
     /// What a look, Auto or a crop changes.
     public func targets(in shown: [ID]) -> [ID] {
         selected.isEmpty ? shown : shown.filter(selected.contains)
+    }
+}
+
+/// Another place for the selected files in the order they are sent in. Files that are apart come together.
+public enum FinishReorder: Sendable {
+    case earlier, later, first
+
+    public func applied<ID: Hashable>(to list: [ID], moving ids: Set<ID>) -> [ID] {
+        guard let first = list.firstIndex(where: ids.contains), let last = list.lastIndex(where: ids.contains) else { return list }
+        let count = list.count(where: ids.contains)
+        let place = switch self {
+        case .earlier: first - 1
+        case .later: last - count + 2
+        case .first: 0
+        }
+        return Self.placed(ids, at: place, in: list)
+    }
+
+    /// Dropped on `target`, which they take the place of: it makes room towards where they came from.
+    public static func dropping<ID: Hashable>(_ ids: Set<ID>, on target: ID, in list: [ID]) -> [ID] {
+        guard !ids.contains(target), let to = list.firstIndex(of: target), let from = list.firstIndex(where: ids.contains) else { return list }
+        let before = list[..<to].count { !ids.contains($0) }
+        return placed(ids, at: from < to ? before + 1 : before, in: list)
+    }
+
+    private static func placed<ID: Hashable>(_ ids: Set<ID>, at place: Int, in list: [ID]) -> [ID] {
+        var rest = list.filter { !ids.contains($0) }
+        rest.insert(contentsOf: list.filter(ids.contains), at: min(rest.count, max(0, place)))
+        return rest
     }
 }
 
@@ -447,6 +494,7 @@ public enum FinishCommand: Equatable, Sendable {
     public enum Direction: Sendable { case left, right, up, down }
 
     case move(Direction, extending: Bool)
+    case reorder(FinishReorder)
     /// The solid button: Export in the grid, and the next photo in the large view.
     case main
     /// Shows the photo large, or goes back to the grid.
@@ -455,6 +503,8 @@ public enum FinishCommand: Equatable, Sendable {
     /// Clears the stars, so the photo leaves the set.
     case remove
     case auto
+    /// Matches the light of the others to one.
+    case matchLight
     /// Switches files, the carousel or the Reel on or off.
     case make(FinishMake)
     case exportSelected
@@ -521,12 +571,19 @@ public struct FinishKey: Equatable, Sendable {
               chords: [.init("up", .shift)], row: "Extend Selection"),
         .init(id: "finish.extendDown", title: "Extend Selection to the Row Below", group: .photos, action: .move(.down, extending: true),
               chords: [.init("down", .shift)], row: "Extend Selection"),
+        .init(id: "finish.moveEarlier", title: "Move Earlier", group: .photos, action: .reorder(.earlier),
+              chords: [.init("left", .option)], row: "Move Earlier or Later"),
+        .init(id: "finish.moveLater", title: "Move Later", group: .photos, action: .reorder(.later),
+              chords: [.init("right", .option)], row: "Move Earlier or Later"),
+        .init(id: "finish.moveFirst", title: "Move to Front", group: .photos, action: .reorder(.first),
+              chords: [.init("left", [.option, .shift])]),
         .init(id: "finish.selectAll", title: "Select All", group: .photos, action: .selectAll, chords: [.init("a", .command)]),
         .init(id: "finish.large", title: "Show Large", group: .photos, action: .large, chords: [.init("space")]),
         .init(id: "finish.edit", title: "Open in Editor", group: .photos, action: .openInEditor, chords: [.init("e")]),
         .init(id: "finish.remove", title: "Clear Stars and Leave Out", group: .photos, action: .remove, chords: [.init("x")]),
 
         .init(id: "finish.auto", title: "Auto On or Off", group: .send, action: .auto, chords: [.init("a")]),
+        .init(id: "finish.matchLight", title: "Match Light", group: .send, action: .matchLight, chords: [.init("m")]),
         .init(id: "finish.main", title: "Press the Solid Button", group: .send, action: .main, chords: [.init("return")]),
         .init(id: "finish.makeFiles", title: "Files On or Off", group: .send, action: .make(.files), chords: [.init("1")],
               row: "Make Files, Carousel or Reel"),

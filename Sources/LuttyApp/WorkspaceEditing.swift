@@ -479,6 +479,7 @@ extension Workspace {
         if !application.notes.isEmpty {
             applyHistoryNotes(application.notes)
         }
+        if let order = application.order { saveFinishOrder(order) }
         let lost = applyHistoryMembership(application.membership)
         let affected = Set(application.grades.keys)
             .union(application.moments.keys)
