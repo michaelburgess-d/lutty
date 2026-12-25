@@ -513,6 +513,10 @@ struct WorkspaceHistory: Codable {
             if isFullReset && (!other.domains.isEmpty || other.isFullReset) { return true }
             if other.isFullReset && (!domains.isEmpty || isFullReset) { return true }
             if !domains.isDisjoint(with: other.domains) { return true }
+            if (domains.contains(.styles) && other.domains.contains(.lookLink))
+                || (domains.contains(.lookLink) && other.domains.contains(.styles)) {
+                return true
+            }
             if domains.contains(.timeline) && (other.domains.contains(.shotGrades) || other.changesTimedItems) {
                 return true
             }
@@ -1286,16 +1290,20 @@ struct WorkspaceHistory: Codable {
 
     private static func lookSelectLabel(after afterState: WorkspaceState, patches: [CompoundPatch]) -> String {
         guard let patch = patches.first,
-              case .styles(let before, let after) = patch.deltas.first(where: { $0.domain == .styles }),
-              patches.allSatisfy({ candidate in
-                  guard case .styles(_, let candidateAfter) = candidate.deltas.first(where: { $0.domain == .styles }) else {
-                      return false
-                  }
-                  return candidateAfter.look == after.look
-              }) else {
+              case .styles(_, let after) = patch.deltas.first(where: { $0.domain == .styles }) else {
             return "Adjust Style"
         }
-        if patches.count == 1, before.look == after.look { return "Adjust Style" }
+        var changedLook = false
+        for candidate in patches {
+            guard case .styles(let candidateBefore, let candidateAfter) = candidate.deltas.first(where: { $0.domain == .styles }),
+                  candidateAfter.look == after.look else {
+                return "Adjust Style"
+            }
+            if candidateBefore.look != candidateAfter.look {
+                changedLook = true
+            }
+        }
+        guard changedLook else { return "Adjust Style" }
         guard let key = after.look else { return "Clear Style" }
         if let stock = StockLook(rawValue: key) { return "Choose \(stock.title)" }
         if let imported = afterState.looks.first(where: { $0.path == key }) { return "Choose \(imported.title)" }
@@ -1503,10 +1511,11 @@ struct WorkspaceHistory: Codable {
                     return
                 }
             }
-            // Spreading a style-layer edit onto a linked neighbour with a legacy look slot changes `look` or `strength` too.
+            // Spreading a style-layer edit onto a linked neighbour can change `look` or `strength`, and localising a
+            // shared layer clears `lookLink` on the file itself.
             if field == .styles, files.contains(where: { file in
                 let old = before.decision(file), new = after.decision(file)
-                return old.look != new.look || old.strength != new.strength
+                return old.look != new.look || old.strength != new.strength || old.lookLink != new.lookLink
             }) {
                 let compoundPatches = files.sorted().compactMap { file -> CompoundPatch? in
                     let deltas = DomainDelta.diff(from: before.decision(file), to: after.decision(file))

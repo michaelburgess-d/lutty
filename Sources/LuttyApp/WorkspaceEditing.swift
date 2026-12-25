@@ -580,17 +580,22 @@ extension Workspace {
     /// does not capture the change as a per-file step, because the caller records its own step.
     func applyGradeChanges(_ changes: [EditHistoryChange], grades: [URL: Grade], label: String, scope: EditScope,
                            moments: [URL: ClipMoments] = [:], enhance: EnhanceRecording? = nil,
-                           recordAutomation: Bool = true) {
+                           recordAutomation: Bool = true, propagateLinkedLooks: Bool = true) {
         var recordedChanges = changes
         var recordedGrades = grades
-        let linked = LinkedLooks.propagating(&recordedChanges) { id in
-            linkedLookMembers(for: id)
-        }
-        for change in recordedChanges where recordedGrades[change.media] != nil {
-            recordedGrades[change.media] = change.after
-        }
-        for change in linked {
-            recordedGrades[change.media] = change.after
+        if propagateLinkedLooks {
+            let linked = LinkedLooks.propagating(&recordedChanges) { id in
+                linkedLookMembers(for: id)
+            }
+            for (original, updated) in zip(changes, recordedChanges) {
+                if recordedGrades[updated.media] != nil
+                    || EditHistoryChange(media: updated.media, before: original.after, after: updated.after).inferredScope != nil {
+                    recordedGrades[updated.media] = updated.after
+                }
+            }
+            for change in linked {
+                recordedGrades[change.media] = change.after
+            }
         }
         guard editHistory.record(recordedChanges, label: label, scope: scope) else { return }
         if recordAutomation, let target = automation.recordingAsset,
@@ -640,10 +645,20 @@ extension Workspace {
     }
 
     /// Loaded files in the open project belonging to linked look group `id`.
-    func linkedLookMembers(for id: UUID) -> [URL: Grade] {
+    func linkedLookMembers(
+        for id: UUID,
+        excluding excluded: Set<URL> = [],
+        styles: [UUID: Cube]? = nil,
+        layerStyles: [String: Cube]? = nil
+    ) -> [URL: Grade] {
+        let matching = media.filter { !excluded.contains($0) && isLibraryFileLoaded($0) && lookLinkID(for: $0) == id }
+        guard !matching.isEmpty else { return [:] }
+        let resolvedStyles = styles ?? currentStyles
+        let resolvedLayerStyles = layerStyles ?? importedLayerStyles
         var members: [URL: Grade] = [:]
-        for file in media where isLibraryFileLoaded(file) && lookLinkID(for: file) == id {
-            members[file] = resolvedGrade(for: file)
+        members.reserveCapacity(matching.count)
+        for file in matching {
+            members[file] = resolvedGrade(for: file, styles: resolvedStyles, layerStyles: resolvedLayerStyles)
         }
         return members
     }
@@ -655,6 +670,66 @@ extension Workspace {
             let decision = change.after.refreshingStyles(styles)
             decisions[change.media] = decision
             saveDecision(decision, for: change.media)
+        }
+        if let path = activeShotMatch?.reference.path, !path.isEmpty {
+            let refURL = URL(fileURLWithPath: path).standardizedFileURL
+            if changes.contains(where: { $0.media.standardizedFileURL == refURL }) {
+                refreshActiveShotMatchStale()
+            }
+        }
+    }
+
+    /// Clears `lookLink` on returning files whose saved shared look differs from already-loaded members of the same
+    /// group. Not a history step: it stops a returning file's next edit from overwriting the group.
+    func unlinkStaleReturningLooks(for returning: [URL], excludingFromExisting excluded: Set<URL>? = nil) {
+        let returningSet = Set(returning)
+        guard !returningSet.isEmpty else { return }
+        let candidates = returning.filter { isLibraryFileLoaded($0) && lookLinkID(for: $0) != nil }
+        guard !candidates.isEmpty else { return }
+        let exclude = excluded ?? returningSet
+        let styles = currentStyles
+        let layerStyles = importedLayerStyles
+        let stale = LinkedLooks.staleReturningLinks(
+            in: candidates,
+            grade: { resolvedGrade(for: $0, styles: styles, layerStyles: layerStyles) },
+            existingMembers: { id in
+                linkedLookMembers(for: id, excluding: exclude, styles: styles, layerStyles: layerStyles)
+            }
+        )
+        guard !stale.isEmpty else { return }
+        var wroteAny = false
+        for file in stale {
+            let key = LibraryPathKey.normalizedFilePath(file.path)
+            if file == selection {
+                clearCurrentLookLink()
+                if saveEnabled {
+                    saveDecision(grade, for: file)
+                } else {
+                    librarySlice.edits[key]?.lookLink = nil
+                }
+                wroteAny = true
+            } else if var decision = decisions[file] {
+                decision.lookLink = nil
+                decisions[file] = decision
+                if saveEnabled {
+                    saveDecision(decision, for: file)
+                } else {
+                    librarySlice.edits[key]?.lookLink = nil
+                }
+                wroteAny = true
+            } else {
+                var updated = resolvedGrade(for: file, styles: styles, layerStyles: layerStyles)
+                updated.lookLink = nil
+                if saveEnabled {
+                    saveDecision(updated, for: file)
+                } else {
+                    librarySlice.edits[key]?.lookLink = nil
+                }
+                wroteAny = true
+            }
+        }
+        if wroteAny {
+            scheduleLibraryWrite(byPerson: false)
         }
     }
 

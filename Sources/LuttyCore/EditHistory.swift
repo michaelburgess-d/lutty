@@ -1013,6 +1013,8 @@ private struct MediaPatch: Sendable {
         return deltas.contains { ours in
             other.deltas.contains { theirs in
                 ours.field == theirs.field ||
+                    (ours.field == .styles && theirs.field == .lookLink) ||
+                    (ours.field == .lookLink && theirs.field == .styles) ||
                     (ours.field == .timeline && (theirs.changesTimedItems || theirs.field == .shotGrades)) ||
                     (theirs.field == .timeline && (ours.changesTimedItems || ours.field == .shotGrades))
             }
