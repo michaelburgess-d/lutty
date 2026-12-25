@@ -589,11 +589,12 @@ extension Workspace {
         }
         let reelSettings = activeProject?.exportConfiguration.reel ?? ReelExportSettings()
         let folder = projectExportDestinationURL()
-        let observer: UnifyWorkspace.ExportObserver? = tutorials.expected == .reelExport
-            ? { [weak tutorials = self.tutorials] export in
+        var observer: UnifyWorkspace.ExportObserver?
+        if tutorials.expected == .reelExport {
+            observer = { [weak tutorials = self.tutorials] export in
                 if let tutorials { UnifyPrimaryActionHeader.report(export, to: tutorials) }
             }
-            : nil
+        }
         if reelSettings.askDestinationEachTime {
             try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             unify.chooseExportDestination(defaultFolder: folder, observer: observer)
