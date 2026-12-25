@@ -9,6 +9,19 @@ import LuttyProject
 extension Workspace {
     static let removeFromProjectLabel = "Remove from Project"
 
+    static func removeFromProjectLabel(_ file: URL?) -> String {
+        file.map { VirtualCopyKey.isCopy($0.path) } == true ? "Delete Virtual Copy" : removeFromProjectLabel
+    }
+
+    /// What removing `files` keeps and deletes, for the command's help.
+    static func removeFromProjectDetail(_ files: Set<URL>) -> String {
+        let copies = files.count { VirtualCopyKey.isCopy($0.path) }
+        if copies == 0 { return "Originals and edits are kept, so adding a file again brings its edits back." }
+        return copies == files.count
+            ? "Deletes the edits made to \(copies == 1 ? "this copy" : "these copies"). The original file is kept."
+            : "Originals and their edits are kept. The virtual copies and their edits are deleted."
+    }
+
     /// Why `files` can't be removed now, or nil.
     func removeFromProjectProblem(_ files: Set<URL>) -> String? {
         guard let project = activeProject else { return "Open or create a project first." }
@@ -37,13 +50,18 @@ extension Workspace {
         }
         LuttyOpenEdits.finish()
         let shown = pictures.filter(files.contains)
-        let files = picturePairs.covering(files)
+        let files = coveringVirtualCopies(picturePairs.covering(files))
         let changes = media.enumerated().filter { files.contains($0.element) }.map {
             EditHistoryMembershipChange(media: $0.element, isAdded: false, position: $0.offset)
         }
         takeOutOfProject(Set(changes.map(\.media)))
-        editHistory.record(changes, label: Self.removeFromProjectLabel)
+        editHistory.record(changes, label: Self.removeFromProjectLabel(shown.count == 1 ? shown[0] : nil))
         scheduleProjectSidecarSave()
+        if shown.count == 1, VirtualCopyKey.isCopy(shown[0].path) {
+            status = "Deleted the copy “\(shown[0].itemName)”. Its original is still here, and Undo brings the copy back."
+            luttyAnnounce(status)
+            return
+        }
         let name = shown.count == 1 ? shown[0].lastPathComponent : "\(shown.count) files"
         status = "Removed \(name) from the project. The \(changes.count == 1 ? "original and its" : "originals and their") "
             + "edits are kept."
@@ -62,7 +80,8 @@ extension Workspace {
         let returned = Set(added).intersection(removedMedia)
         guard !returned.isEmpty else { return }
         removedMedia.removeAll(where: returned.contains)
-        editHistory.record(media.enumerated().filter { returned.contains($0.element) }.map {
+        let restored = coveringVirtualCopies(returned)
+        editHistory.record(media.enumerated().filter { restored.contains($0.element) }.map {
             EditHistoryMembershipChange(media: $0.element, isAdded: true, position: $0.offset)
         }, label: "Add to Project")
         scheduleProjectSidecarSave()
@@ -70,7 +89,10 @@ extension Workspace {
 
     /// Why Undo or Redo can't change which files are in the project, or nil.
     func historyMembershipProblem(_ changes: [EditHistoryMembershipChange]) -> String? {
-        projectUseProblem(Set(changes.filter { !$0.isAdded }.map(\.media)))
+        if activeProject?.kind != .mediaEdit, changes.contains(where: { VirtualCopyKey.isCopy($0.media.path) }) {
+            return "Virtual copies only work in a photo and video project. Change the project type back first."
+        }
+        return returningCopyNameProblem(changes) ?? projectUseProblem(Set(changes.filter { !$0.isAdded }.map(\.media)))
     }
 
     /// Whether a file going back into the project hasn't had its saved edits read. Shown without them, it would look
@@ -98,18 +120,22 @@ extension Workspace {
     func applyHistoryMembership(_ changes: [EditHistoryMembershipChange]) -> [URL] {
         guard !changes.isEmpty else { return [] }
         let present = Set(media)
-        takeOutOfProject(Set(changes.filter { !$0.isAdded }.map(\.media)).intersection(present))
+        let leaving = Set(changes.filter { !$0.isAdded }.map(\.media))
+        takeOutOfProject(leaving.intersection(present))
+        // Undoing past a copy's creation while its file was out of the project. The copy isn't on show, but it is saved.
+        forgetVirtualCopies(leaving.subtracting(present))
         var files = media
         var returned: Set<URL> = []
         var lost: [URL] = []
         for change in changes where change.isAdded && !present.contains(change.media) {
-            guard let values = try? change.media.resourceValues(forKeys: [.contentModificationDateKey]) else {
+            guard let values = try? change.media.mediaFile.resourceValues(forKeys: [.contentModificationDateKey]) else {
                 lost.append(change.media)
                 continue
             }
             mediaDates[change.media] = values.contentModificationDate
             files.insert(change.media, at: min(change.position, files.count))
             returned.insert(change.media)
+            saveReturnedVirtualCopy(change.media)
         }
         if !returned.isEmpty {
             removedMedia.removeAll(where: returned.contains)
@@ -130,7 +156,10 @@ extension Workspace {
                 ?? pictures.first { !files.contains($0) })
         }
         batchSelection.subtract(files)
-        removedMedia += media.filter { files.contains($0) && !removedMedia.contains($0) }
+        removedMedia += media.filter {
+            files.contains($0) && !removedMedia.contains($0) && !VirtualCopyKey.isCopy($0.path)
+        }
+        forgetVirtualCopies(files)
         media.removeAll(where: files.contains)
         if clipsLoaded { clips.purgeRemovedMedia(files) }
         for file in files { projectSession.unresolvedMedia.forget(file) }

@@ -1,6 +1,6 @@
 # 60 · Quick exposure guidance
 
-**NEXT.** Help someone see and fix a problem while choosing a look. Keep [professional scopes](181-professional-scopes-DEFER.md) out of the quick path.
+**NEXT.** Help someone see and fix a problem while choosing a look. Keep professional scopes (Plan 181, deferred) out of the quick path.
 
 1. In Picture, Styles and delivery proofs offer **Check exposure**. Show a small highlight or shadow warning only when it matters. Selecting it reveals the affected pixels and a short explanation such as “Bright detail is lost in this export”. Offer Compare, a reversible adjustment and Dismiss. Leave intentional silhouettes and specular highlights alone.
 2. Measure the graded image and selected output separately using [147](147-automatic-colour-NEXT.md). Count affected area by channel, exclude diagnostic overlays and identify the sampled time. For a reliable face region, distinguish facial clipping from bright background. Sample clips around cuts and exposure changes, state the coverage and jump to a flagged frame.

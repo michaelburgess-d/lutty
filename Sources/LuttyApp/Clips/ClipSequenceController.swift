@@ -287,7 +287,8 @@ final class ClipSequenceController: ObservableObject {
 
     func open(film rawURL: URL) {
         guard let workspace, workspace.supportsClips else { return }
-        let url = rawURL.standardizedFileURL
+        // Clips belong to the real file, as in a Reel, so a virtual copy opens its original.
+        let url = rawURL.mediaFile.standardizedFileURL
         guard GradeEngine.isVideo(url) else { workspace.reportWorkflowStatus("Select a video to make a clip sequence."); return }
         if workspace.collectionsLoaded { workspace.collections.close() }
         if workspace.frameFinderOpen { workspace.closeFrameFinder() }

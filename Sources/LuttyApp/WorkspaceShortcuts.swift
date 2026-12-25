@@ -316,6 +316,7 @@ extension Workspace {
             case .edits: editHistory.availability(.redo).canApply
             }
         case .exportCollection: collectionsActive && collections.canExport
+        case .copyForWhatsApp: copyForWhatsAppUnavailableReason == nil
         case .firstPage, .secondPage, .thirdPage: tabPageUnavailableReason(action) == nil
         case .applyBatch: batchApplyUnavailableReason == nil
         case .revealOutput: exportJobs.contains { $0.status == .done }
@@ -752,6 +753,7 @@ extension Workspace {
         case .addWatermark: addTextOverlay(.signature)
         case .deleteOverlay: if let selectedTextOverlay { deleteTextOverlay(selectedTextOverlay) }
         case .quickExport: quickExport()
+        case .copyForWhatsApp: copyForWhatsApp()
         case .exportCollection: collections.startExport()
         case .exportBatch: exportBatch()
         case .applyBatch: applyToBatchTargets()
@@ -1005,6 +1007,7 @@ extension Workspace {
         case .setReelCover: "Needs a selected video"
         case .copyCaption: selection == nil ? "Needs selected media" : "No caption drafted for this item"
         case .shareLastExport: "No finished export yet"
+        case .copyForWhatsApp: copyForWhatsAppUnavailableReason ?? "Select a photo or video first"
         case .exportCollection:
             if !collectionsActive { "Only in Collections" }
             else if collections.activeCollection == nil { "Create a collection first" }

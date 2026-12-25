@@ -1571,6 +1571,204 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
         keepOnly(sourceRanges: Self.sourceRanges(for: moments, scope: scope), sourceDuration: sourceDuration)
     }
 
+    /// Ripple-removes the specified half-open source-time ranges from currently visible `.clip` footage,
+    /// preserving unaffected gaps, existing removals, speeds, ramps, holds, shot volumes, transitions,
+    /// and the saved `rippleDelete` preference. Returns `false` if nothing changes or if removing the
+    /// ranges would leave no playable footage.
+    @discardableResult
+    public mutating func remove(sourceRanges: [Range<CMTime>], sourceDuration: CMTime) -> Bool {
+        guard TimelineTimeMath.isTimelineTime(sourceDuration), sourceDuration > .zero else { return false }
+        let clamped: [Range<CMTime>] = sourceRanges.compactMap { range in
+            guard TimelineTimeMath.isTimelineTime(range.lowerBound),
+                  TimelineTimeMath.isTimelineTime(range.upperBound) else { return nil }
+            let start = max(.zero, min(sourceDuration, range.lowerBound))
+            let end = max(.zero, min(sourceDuration, range.upperBound))
+            return start < end ? start..<end : nil
+        }.sorted { lhs, rhs in
+            lhs.lowerBound == rhs.lowerBound ? lhs.upperBound < rhs.upperBound : lhs.lowerBound < rhs.lowerBound
+        }
+        guard !clamped.isEmpty else { return false }
+
+        var merged: [Range<CMTime>] = []
+        for range in clamped {
+            if let last = merged.last, range.lowerBound <= last.upperBound {
+                merged[merged.count - 1] = last.lowerBound..<max(last.upperBound, range.upperBound)
+            } else {
+                merged.append(range)
+            }
+        }
+
+        struct SpanPiece {
+            let start: CMTime
+            let end: CMTime
+            let disposition: Disposition
+            let rate: RationalRate?
+            let ramp: SpeedRamp?
+            let audioMode: SegmentAudioSpeedMode
+            let slowMotionMethod: SlowMotionMethod
+            let isConformed: Bool
+            let gainDB: Double
+            let hold: Hold?
+            let reuseID: UUID?
+            let wasRemoved: Bool
+        }
+
+        func slicedRamp(for section: Section, pieceStart: CMTime, pieceEnd: CMTime,
+                        sectionStart: CMTime, sectionEnd: CMTime) -> SpeedRamp? {
+            guard let ramp = section.ramp else { return nil }
+            if pieceStart == sectionStart && pieceEnd == sectionEnd { return ramp }
+            let span = (sectionEnd - sectionStart).seconds
+            let u0 = span > 0 ? min(1.0, max(0.0, (pieceStart - sectionStart).seconds / span)) : 0.0
+            let u1 = span > 0 ? min(1.0, max(u0, (pieceEnd - sectionStart).seconds / span)) : 1.0
+            var sliced: SpeedRamp? = ramp
+            if u1 < 1.0 - SpeedRamp.minimumPointSpacing {
+                sliced = sliced?.split(atSourceFraction: u1)?.before
+            }
+            if u0 > SpeedRamp.minimumPointSpacing, u1 > SpeedRamp.minimumPointSpacing {
+                let localU0 = u0 / min(1.0, u1)
+                if localU0 > SpeedRamp.minimumPointSpacing && localU0 < 1.0 - SpeedRamp.minimumPointSpacing {
+                    sliced = sliced?.split(atSourceFraction: localU0)?.after
+                }
+            }
+            return sliced ?? SpeedRamp(points: [
+                SpeedRampPoint(sourceFraction: 0, rate: ramp.rate(atSourceFraction: u0)),
+                SpeedRampPoint(sourceFraction: 1, rate: ramp.rate(atSourceFraction: u1)),
+            ])
+        }
+
+        var rawPieces: [SpanPiece] = []
+        var removedAny = false
+
+        for (index, section) in sections.enumerated() {
+            let start = index == 0 ? .zero : min(section.time(), sourceDuration)
+            let nextStart = index + 1 < sections.count ? min(sections[index + 1].time(), sourceDuration) : sourceDuration
+            guard start < nextStart else { continue }
+            guard section.disposition == .keep else {
+                rawPieces.append(SpanPiece(start: start, end: nextStart, disposition: section.disposition,
+                                           rate: section.disposition == .gap ? section.rate : nil,
+                                           ramp: section.disposition == .gap ? section.ramp : nil,
+                                           audioMode: section.disposition == .gap ? section.audioMode : .keepPitch,
+                                           slowMotionMethod: section.disposition == .gap ? section.slowMotionMethod : .automatic,
+                                           isConformed: false, gainDB: 0,
+                                           hold: section.disposition == .gap ? section.hold : nil,
+                                           reuseID: start == .zero ? Self.firstSectionID : section.id,
+                                           wasRemoved: section.disposition == .remove))
+                continue
+            }
+
+            var cursor = start
+            for cutRange in merged {
+                guard cutRange.upperBound > cursor else { continue }
+                if cutRange.lowerBound >= nextStart { break }
+                let overlapStart = max(cursor, cutRange.lowerBound)
+                let overlapEnd = min(nextStart, cutRange.upperBound)
+                guard overlapStart < overlapEnd else { continue }
+
+                if cursor < overlapStart {
+                    let atSectionStart = cursor == start
+                    let pieceRamp = slicedRamp(for: section, pieceStart: cursor, pieceEnd: overlapStart,
+                                               sectionStart: start, sectionEnd: nextStart)
+                    rawPieces.append(SpanPiece(start: cursor, end: overlapStart, disposition: .keep,
+                                               rate: pieceRamp == nil ? section.rate : nil,
+                                               ramp: pieceRamp,
+                                               audioMode: section.audioMode,
+                                               slowMotionMethod: section.slowMotionMethod,
+                                               isConformed: pieceRamp == nil ? section.isConformed : false,
+                                               gainDB: section.gainDB,
+                                               hold: atSectionStart ? section.hold : nil,
+                                               reuseID: atSectionStart ? section.id : nil,
+                                               wasRemoved: false))
+                }
+                rawPieces.append(SpanPiece(start: overlapStart, end: overlapEnd, disposition: .remove,
+                                           rate: nil, ramp: nil, audioMode: .keepPitch, slowMotionMethod: .automatic,
+                                           isConformed: false, gainDB: 0, hold: nil,
+                                           reuseID: overlapStart == .zero ? Self.firstSectionID : nil,
+                                           wasRemoved: false))
+                removedAny = true
+                cursor = overlapEnd
+            }
+            if cursor < nextStart {
+                let atSectionStart = cursor == start
+                let pieceRamp = slicedRamp(for: section, pieceStart: cursor, pieceEnd: nextStart,
+                                           sectionStart: start, sectionEnd: nextStart)
+                rawPieces.append(SpanPiece(start: cursor, end: nextStart, disposition: .keep,
+                                           rate: pieceRamp == nil ? section.rate : nil,
+                                           ramp: pieceRamp,
+                                           audioMode: section.audioMode,
+                                           slowMotionMethod: section.slowMotionMethod,
+                                           isConformed: pieceRamp == nil ? section.isConformed : false,
+                                           gainDB: section.gainDB,
+                                           hold: atSectionStart ? section.hold : nil,
+                                           reuseID: atSectionStart ? section.id : nil,
+                                           wasRemoved: false))
+            }
+        }
+
+        guard removedAny else { return false }
+
+        var compacted: [SpanPiece] = []
+        for piece in rawPieces {
+            if piece.disposition == .remove, piece.wasRemoved,
+               let last = compacted.last, last.disposition == .remove, last.wasRemoved {
+                compacted[compacted.count - 1] = SpanPiece(start: last.start, end: piece.end, disposition: .remove,
+                                                           rate: nil, ramp: nil, audioMode: .keepPitch,
+                                                           slowMotionMethod: .automatic, isConformed: false,
+                                                           gainDB: 0, hold: nil, reuseID: last.reuseID,
+                                                           wasRemoved: true)
+            } else {
+                compacted.append(piece)
+            }
+        }
+
+        var next = self
+        var usedIDs: Set<UUID> = []
+        var rebuilt: [Section] = []
+        rebuilt.reserveCapacity(compacted.count)
+        for (index, piece) in compacted.enumerated() {
+            let id: UUID
+            if index == 0, piece.start == .zero, usedIDs.insert(Self.firstSectionID).inserted {
+                id = Self.firstSectionID
+            } else if let reuse = piece.reuseID, usedIDs.insert(reuse).inserted {
+                id = reuse
+            } else {
+                var fresh = UUID()
+                while !usedIDs.insert(fresh).inserted { fresh = UUID() }
+                id = fresh
+            }
+            var built = Section(id: id, start: piece.start.seconds, startTime: piece.start,
+                                disposition: piece.disposition,
+                                rate: piece.disposition == .remove ? nil : piece.rate,
+                                ramp: piece.disposition == .remove ? nil : piece.ramp,
+                                audioMode: piece.disposition == .remove ? .keepPitch : piece.audioMode,
+                                slowMotionMethod: piece.disposition == .remove ? .automatic : piece.slowMotionMethod,
+                                isConformed: piece.disposition == .keep ? piece.isConformed : false,
+                                gainDB: piece.disposition == .keep ? piece.gainDB : 0)
+            if piece.disposition != .remove, let hold = piece.hold, usedIDs.insert(hold.id).inserted {
+                built.hold = hold
+            }
+            rebuilt.append(built)
+        }
+
+        next.sections = rebuilt
+        next.pruneOrphanedTransitions()
+        let resolvedBefore = segments(sourceDuration: sourceDuration)
+        let resolvedAfter = next.segments(sourceDuration: sourceDuration)
+        guard resolvedAfter.contains(where: { $0.kind == .clip }) else { return false }
+        if next.hasRetimeEdits, !next.hasExactSegments(resolvedAfter) { return false }
+
+        let samePlayback = resolvedBefore.count == resolvedAfter.count && zip(resolvedBefore, resolvedAfter).allSatisfy { lhs, rhs in
+            lhs.kind == rhs.kind && lhs.sourceStartTime == rhs.sourceStartTime &&
+                lhs.sourceEndTime == rhs.sourceEndTime && lhs.rationalRate == rhs.rationalRate &&
+                lhs.ramp == rhs.ramp && lhs.audioMode == rhs.audioMode && lhs.slowMotionMethod == rhs.slowMotionMethod &&
+                lhs.isConformed == rhs.isConformed && lhs.gainDB == rhs.gainDB &&
+                lhs.startTime == rhs.startTime && lhs.endTime == rhs.endTime
+        }
+        guard !samePlayback else { return false }
+
+        self = next
+        return true
+    }
+
     // Scrub positions use edited time. Recorded cuts are stored in source time so earlier
     // deletions do not change the location of a later cut during replay.
     package struct AutomationChange: Codable, Sendable {

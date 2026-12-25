@@ -15,18 +15,19 @@ enum GenerationMedia {
 
     static func imageReference(_ url: URL, stripMetadata: Bool) throws -> String {
         guard url.isFileURL else { throw GenerationError.invalidMedia }
-        let properties = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+        let file = url.mediaFile
+        let properties = try file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
         guard properties.isRegularFile == true, let size = properties.fileSize, size > 0,
               size <= 128 * 1024 * 1024 else { throw GenerationError.invalidMedia }
-        if url.pathExtension.lowercased() == "arw" {
+        if file.pathExtension.lowercased() == "arw" {
             let engine = GradeEngine()
-            return try imageReference(PreviewMedia.scaled(engine.openStill(url, preview: true), longEdge: 1600),
+            return try imageReference(PreviewMedia.scaled(engine.openStill(file, preview: true), longEdge: 1600),
                                       context: engine.context)
         }
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { throw GenerationError.invalidMedia }
+        guard let source = CGImageSourceCreateWithURL(file as CFURL, nil) else { throw GenerationError.invalidMedia }
         if !stripMetadata, size <= 8 * 1024 * 1024,
            let ext = rasterExtension(source), let mime = UTType(filenameExtension: ext)?.preferredMIMEType {
-            let data = try Data(contentsOf: url)
+            let data = try Data(contentsOf: file)
             return "data:\(mime);base64,\(data.base64EncodedString())"
         }
         let options: [CFString: Any] = [
@@ -104,6 +105,7 @@ enum GenerationMedia {
     }
 
     static func videoEditDuration(_ file: URL) async throws -> Int {
+        let file = file.mediaFile
         guard file.pathExtension.lowercased() == "mp4",
               let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
               values.isRegularFile == true, let bytes = values.fileSize, (1 ... videoEditLimit).contains(bytes),
@@ -119,7 +121,7 @@ enum GenerationMedia {
     }
 
     static func videoEditReference(_ file: URL) throws -> String {
-        let handle = try FileHandle(forReadingFrom: file)
+        let handle = try FileHandle(forReadingFrom: file.mediaFile)
         defer { try? handle.close() }
         guard let data = try handle.read(upToCount: videoEditLimit + 1),
               !data.isEmpty, data.count <= videoEditLimit else { throw GenerationError.invalidMedia }
@@ -153,14 +155,15 @@ enum GenerationMedia {
     }
 
     static func videoExtension(at url: URL) async throws -> String {
-        let handle = try FileHandle(forReadingFrom: url)
+        let file = url.mediaFile
+        let handle = try FileHandle(forReadingFrom: file)
         defer { try? handle.close() }
         let header = try handle.read(upToCount: 12) ?? Data()
         guard header.count == 12, header.subdata(in: 4 ..< 8) == Data("ftyp".utf8) else {
             throw GenerationError.invalidMedia
         }
         let isQuickTime = header.suffix(4) == Data("qt  ".utf8)
-        let asset = AVURLAsset(url: url, options: [AVURLAssetOverrideMIMETypeKey: isQuickTime ? "video/quicktime" : "video/mp4"])
+        let asset = AVURLAsset(url: file, options: [AVURLAssetOverrideMIMETypeKey: isQuickTime ? "video/quicktime" : "video/mp4"])
         let tracks = try? await asset.loadTracks(withMediaType: .video)
         guard tracks?.isEmpty == false else { throw GenerationError.invalidMedia }
         return isQuickTime ? "mov" : "mp4"

@@ -192,6 +192,7 @@ enum PaletteCommand: Sendable {
     case recordSteps
     /// Selects every file marked Pick across the library (`UX-104`).
     case selectPicks
+    case createVirtualCopy
     /// Links the whole-frame look across the selected files (Plan 153).
     case linkLook
     /// Unlinks the look on the selected files (Plan 153).
@@ -658,7 +659,7 @@ extension Workspace {
             return [.openFolder, .importMedia, .importStyles, .fullScreenPreview, .openSegmentSpeed, .pasteEditsSpecial, .showHistory, .focusSearch,
                     .focusGenerationPrompt, .reviewGeneration, .commandPalette, .retouch, .openModels, .openCamera, .styleAndSend].contains(action)
         case .recentFolder, .control, .inspectorSection, .setting, .tutorial, .resumeTutorial, .helpTopic, .whatsNew,
-             .findFrames, .goToTime, .setShotVolume, .makeClipSequence, .inspectLastExport:
+             .findFrames, .goToTime, .setShotVolume, .makeClipSequence, .inspectLastExport, .createVirtualCopy:
             // A jump needs the palette gone to show the control, setting or help view it opens.
             return true
         case .collection(let command):
@@ -849,6 +850,8 @@ extension Workspace {
             performWorkflowRecordingCommand()
         case .selectPicks:
             selectPicks()
+        case .createVirtualCopy:
+            if let selection { askForVirtualCopy(of: selection) }
         case .linkLook:
             linkLooks(editPasteTargets)
         case .unlinkLook:
@@ -1061,7 +1064,7 @@ extension Workspace {
             return projectNavigationUnavailableReason(forTab: .cull)
         case .focusGenerationPrompt, .addGenerationReference, .reviewGeneration:
             return projectNavigationUnavailableReason(forTab: .generation)
-        case .quickExport:
+        case .quickExport, .copyForWhatsApp:
             return projectNavigationUnavailableReason(forTab: .export)
         case .applyBatch, .exportBatch:
             return projectNavigationUnavailableReason(forTab: .batch)
@@ -1246,6 +1249,8 @@ extension Workspace {
         case .selectPicks:
             if let reason = projectNavigationUnavailableReason(forTab: .cull) { return reason }
             return fileScopeCounts.picked == 0 ? "Give files five stars in Media › Cull first" : nil
+        case .createVirtualCopy:
+            return virtualCopyProblem(selection)
         case .linkLook:
             if let reason = projectNavigationUnavailableReason(for: .looks) { return reason }
             return editPasteTargets.count >= 2 ? nil : "Select two or more files first"
@@ -1515,6 +1520,16 @@ extension Workspace {
             disabledReason: paletteUnavailableReason(.selectPicks)
         )
         entries.append((selectPicksEntry, .selectPicks))
+
+        let createVirtualCopyEntry = PaletteEntry(
+            id: "action.createVirtualCopy",
+            kind: .action,
+            title: Self.createVirtualCopyLabel,
+            keywords: ["virtual copy", "duplicate", "version", "second edit", "variant"],
+            suggestedAction: "Run",
+            disabledReason: paletteUnavailableReason(.createVirtualCopy)
+        )
+        entries.append((createVirtualCopyEntry, .createVirtualCopy))
 
         let linkLookEntry = PaletteEntry(
             id: "action.linkLook",

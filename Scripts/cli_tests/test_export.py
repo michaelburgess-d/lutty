@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
@@ -52,9 +53,17 @@ def exports(cli, root):
     corrupted.write_bytes(b"broken")
     cli.call("media", "add", corrupted)
     cli.call("media", "select", corrupted, PHOTO)
-    partial = cli.call("export", "run", directory, "--scope", "selection")
+    partial_env = cli.call(
+        "export", "run", directory, "--scope", "selection",
+        expected=("E_EXPORT", 1), return_envelope=True,
+    )
+    partial = partial_env["result"]
+    assert "1 of 2 exports failed" in partial_env["error"]["message"], partial_env
+    assert partial["failures"] == 1, partial
     assert [job["status"] for job in partial["jobs"]] == ["failed", "done"]
     assert not Path(partial["jobs"][0]["output"]).exists()
+    assert partial["outputs"] == [partial["jobs"][1]["output"]], partial
+    assert Path(partial["outputs"][0]).is_file()
     direct = root / "direct.jpg"
     cli.call("frame", PHOTO, direct, "--lut", WARM, without_workspace=True)
     assert probe(direct)["width"] == 7008
@@ -242,6 +251,225 @@ def export_quick(cli, root):
     cli.call("media", "select", first)
     resaved_state = json.loads(cli.workspace.read_text())["state"]
     assert "lastExport" not in resaved_state, resaved_state
+
+    # Exporting into a folder without write permission exits 1, reports no written outputs,
+    # writes no caption sidecar, and leaves lastExport unset.
+    cli.call("notes", "set", "--file", first, "--caption", "Good photo caption")
+    locked_dir = root / "no-write-dir"
+    locked_dir.mkdir()
+    os.chmod(locked_dir, 0o500)
+    try:
+        locked_env = cli.call(
+            "export", "run", locked_dir, "--preset", "whatsapp", "--write-caption",
+            expected=("E_EXPORT", 1), return_envelope=True,
+        )
+    finally:
+        os.chmod(locked_dir, 0o755)
+    locked_res = locked_env["result"]
+    assert "1 export failed" in locked_env["error"]["message"], locked_env
+    assert locked_res["failures"] == 1 and locked_res["outputs"] == [], locked_res
+    assert locked_res["jobs"][0]["status"] == "failed", locked_res
+    assert not Path(locked_res["jobs"][0]["output"]).exists()
+    assert "captionSidecar" not in locked_res and "captionSidecars" not in locked_res, locked_res
+    assert not list(locked_dir.iterdir()), list(locked_dir.iterdir())
+    assert "lastExport" not in json.loads(cli.workspace.read_text())["state"]
+
+    # A broken clip beside a good photo exits 1, lists only the good photo in outputs,
+    # writes a caption sidecar only for the good photo, and records lastExport for the written file.
+    broken = root / "broken.mp4"
+    broken.write_bytes(b"broken")
+    cli.call("media", "add", broken)
+    cli.call("notes", "set", "--file", broken, "--caption", "Broken clip caption")
+    cli.call("media", "select", broken, first)
+    mixed_dir = root / "mixed-partial"
+    mixed_env = cli.call(
+        "export", "run", mixed_dir, "--scope", "selection", "--preset", "whatsapp", "--write-caption",
+        expected=("E_EXPORT", 1), return_envelope=True,
+    )
+    mixed_res = mixed_env["result"]
+    assert "1 of 2 exports failed" in mixed_env["error"]["message"], mixed_env
+    assert mixed_res["failures"] == 1, mixed_res
+    jobs_by_name = {Path(job["file"]).name: job for job in mixed_res["jobs"]}
+    assert jobs_by_name["broken.mp4"]["status"] == "failed", mixed_res
+    assert jobs_by_name["first.png"]["status"] == "done", mixed_res
+    good_out = jobs_by_name["first.png"]["output"]
+    broken_out = jobs_by_name["broken.mp4"]["output"]
+    assert mixed_res["outputs"] == [good_out], mixed_res
+    assert broken_out not in mixed_res["outputs"] and not Path(broken_out).exists()
+    assert Path(good_out).is_file()
+    assert mixed_res.get("captionSidecars") == [mixed_res.get("captionSidecar")], mixed_res
+    good_sidecar = Path(mixed_res["captionSidecar"])
+    assert good_sidecar.is_file() and good_sidecar.stem == Path(good_out).stem, mixed_res
+    assert len(list(mixed_dir.glob("*.txt"))) == 1, list(mixed_dir.glob("*.txt"))
+    assert json.loads(cli.workspace.read_text())["state"]["lastExport"]["preset"] == "whatsapp"
+
+    # --enqueue stays a success with empty outputs; once waited, export quick uses the new preset.
+    cli.call("media", "select", first)
+    enqueued_dir = root / "enqueued-out"
+    enqueued = cli.call("export", "run", enqueued_dir, "--preset", "instagram-feed", "--enqueue")
+    assert enqueued["outputs"] == [] and len(enqueued["jobs"]) == 1, enqueued
+    assert cli.call("export", "wait", enqueued["jobs"][0]["id"], "--seconds", 20)["status"] == "done"
+    assert json.loads(cli.workspace.read_text())["state"]["lastExport"]["preset"] == "instagram-feed"
+    cli.call("media", "select", second)
+    quick_after_enq = cli.call("export", "quick")
+    assert quick_after_enq["failures"] == 0 and len(quick_after_enq["outputs"]) == 1, quick_after_enq
+    assert quick_after_enq["jobs"][0]["recipe"]["preset"] == "instagram-feed", quick_after_enq
+    assert Path(quick_after_enq["outputs"][0]).is_file()
+
+    # A carousel with --write-caption where one slide fails exits 1, lists only the written slides,
+    # and writes caption.txt for the written slides only.
+    cli.call("notes", "set", "--file", first, "--caption", "Good photo caption", "--alt-text", "First slide alt")
+    cli.call("notes", "set", "--file", broken, "--caption", "Broken clip caption", "--alt-text", "Broken clip alt")
+    cli.call("notes", "set", "--file", second, "--alt-text", "Second slide alt")
+    cli.call("media", "select", first, broken, second)
+    partial_carousel_dir = root / "partial-carousel"
+    carousel_env = cli.call(
+        "export", "carousel", partial_carousel_dir, "--scope", "selection", "--write-caption",
+        expected=("E_EXPORT", 1), return_envelope=True,
+    )
+    carousel_res = carousel_env["result"]
+    assert "1 of 3 exports failed" in carousel_env["error"]["message"], carousel_env
+    assert carousel_res["failures"] == 1, carousel_res
+    assert [job["status"] for job in carousel_res["jobs"]] == ["done", "failed", "done"], carousel_res
+    expected_slides = [carousel_res["jobs"][0]["output"], carousel_res["jobs"][2]["output"]]
+    assert carousel_res["outputs"] == expected_slides, carousel_res
+    assert not Path(carousel_res["jobs"][1]["output"]).exists()
+    assert all(Path(path).is_file() for path in expected_slides)
+    carousel_caption = Path(carousel_res["captionSidecar"])
+    assert carousel_caption.is_file() and carousel_caption.name == "caption.txt", carousel_res
+    carousel_text = carousel_caption.read_text(encoding="utf-8")
+    assert "Good photo caption" in carousel_text, carousel_text
+    assert "Slide 1: First slide alt" in carousel_text and "Slide 3: Second slide alt" in carousel_text, carousel_text
+    assert "Broken clip alt" not in carousel_text and "Broken clip caption" not in carousel_text, carousel_text
+
+    # A synchronous export to a paused volume fails with exit 1 instead of reporting success.
+    cli.call("media", "select", first)
+    wait_for_export_worker()
+    mount = root.resolve()
+    while not mount.is_mount() and mount.parent != mount:
+        mount = mount.parent
+    paused_state = json.loads(cli.workspace.read_text())
+    paused_state["state"]["pausedExportVolumes"] = [str(mount)]
+    cli.workspace.write_text(json.dumps(paused_state))
+    paused_env = cli.call(
+        "export", "run", root / "paused-out", "--preset", "whatsapp",
+        expected=("E_EXPORT", 1), return_envelope=True,
+    )
+    paused_res = paused_env["result"]
+    assert "paused" in paused_env["error"]["message"].lower() and "full" in paused_env["error"]["message"].lower(), paused_env
+    assert paused_res["outputs"] == [] and paused_res["jobs"][0]["status"] == "waiting", paused_res
+    assert json.loads(cli.workspace.read_text())["state"]["lastExport"]["preset"] == "instagram-feed"
+    wait_for_export_worker()
+
+    # The disk has space again.
+    resumed_state = json.loads(cli.workspace.read_text())
+    del resumed_state["state"]["pausedExportVolumes"]
+    cli.workspace.write_text(json.dumps(resumed_state))
+    cli.call("media", "select", first)
+
+    # Instagram photo presets default to Fill Frame (`set`) without mutating edits; explicit `--aspect keep` keeps bars.
+    ig_plan = cli.call("export", "plan", root / "ig-default-plan", "--preset", "instagram-feed")
+    assert ig_plan["aspect"] == "set", ig_plan
+    assert ig_plan["details"][0]["plan"]["crop"][1] == [64, 80], ig_plan["details"][0]["plan"]
+    ig_preview = cli.call("export", "preview", root / "ig-default-preview.png", "--preset", "instagram-feed")
+    assert ig_preview["padding"] is False, ig_preview
+    ig_run = cli.call("export", "run", root / "ig-default-run", "--preset", "instagram-feed")
+    assert ig_run["failures"] == 0 and ig_run["jobs"][0]["recipe"]["aspect"] == "set", ig_run
+    assert cli.call("grade", "show")["crop"] == "original"
+
+    ig_keep_plan = cli.call("export", "plan", root / "ig-keep-plan", "--preset", "instagram-feed", "--aspect", "keep")
+    assert ig_keep_plan["aspect"] == "keep", ig_keep_plan
+    assert ig_keep_plan["details"][0]["plan"]["crop"][1] == [120, 80], ig_keep_plan["details"][0]["plan"]
+    ig_keep_preview = cli.call("export", "preview", root / "ig-keep-preview.png", "--preset", "instagram-feed", "--aspect", "keep")
+    assert ig_keep_preview["padding"] is True, ig_keep_preview
+
+    ig_fill_color_plan = cli.call(
+        "export", "plan", root / "ig-fillcolor-plan",
+        "--preset", "instagram-feed",
+        "--settings", '{"fillColor":"112233"}',
+    )
+    assert ig_fill_color_plan["aspect"] == "keep", ig_fill_color_plan
+    ig_fill_color_preview = cli.call(
+        "export", "preview", root / "ig-fillcolor-preview.png",
+        "--preset", "instagram-feed",
+        "--settings", '{"fillColor":"112233"}',
+    )
+    assert ig_fill_color_preview["padding"] is True, ig_fill_color_preview
+
+    # `export run --copy` rejects `--enqueue`, and copies finished outputs in order onto a named pasteboard.
+    cli.call("export", "run", root / "copy-enqueue", "--copy", "--enqueue", expected=("E_USAGE", 2))
+    from urllib.parse import unquote, urlparse
+
+    pb_name = f"lutty-cli-export-copy-{uuid4().hex}"
+    read_pb_js = (
+        "ObjC.import('AppKit');"
+        f"const pb = $.NSPasteboard.pasteboardWithName($({json.dumps(pb_name)}));"
+        "const items = pb.pasteboardItems;"
+        "const out = [];"
+        "if (items && !items.isNil()) {"
+        "  for (let i = 0; i < items.count; i++) {"
+        "    const item = items.objectAtIndex(i);"
+        "    const url = item.stringForType($.NSPasteboardTypeFileURL);"
+        "    const jpg = item.dataForType($('public.jpeg'));"
+        "    out.push({url: (url && !url.isNil()) ? ObjC.unwrap(url) : null, hasJpeg: Boolean(jpg && !jpg.isNil() && jpg.length > 0)});"
+        "  }"
+        "}"
+        "JSON.stringify(out);"
+    )
+    clear_pb_js = (
+        "ObjC.import('AppKit');"
+        f"const pb = $.NSPasteboard.pasteboardWithName($({json.dumps(pb_name)}));"
+        "pb.clearContents;"
+        "pb.releaseGlobally;"
+    )
+    try:
+        copy_jpg = cli.call(
+            "export", "run", root / "copy-jpg",
+            "--preset", "instagram-feed",
+            "--copy",
+            env_overrides={"LUTTY_PASTEBOARD": pb_name},
+        )
+        assert copy_jpg["failures"] == 0 and copy_jpg["copied"] is True, copy_jpg
+        jpg_out = copy_jpg["jobs"][0]["output"]
+        assert copy_jpg["copiedFiles"] == [jpg_out], copy_jpg
+        pb_items = json.loads(subprocess.check_output(["osascript", "-l", "JavaScript", "-e", read_pb_js], text=True))
+        assert len(pb_items) == 1 and pb_items[0]["hasJpeg"] is True, pb_items
+        assert Path(unquote(urlparse(pb_items[0]["url"]).path)).resolve() == Path(jpg_out).resolve(), pb_items
+        assert Path(unquote(urlparse(pb_items[0]["url"]).path)).resolve() != first.resolve(), pb_items
+
+        cli.call("media", "select", first, second)
+        copy_png = cli.call(
+            "export", "run", root / "copy-png",
+            "--scope", "selection",
+            "--preset", "custom",
+            "--settings", '{"format":"png","longEdge":48}',
+            "--copy",
+            env_overrides={"LUTTY_PASTEBOARD": pb_name},
+        )
+        assert copy_png["failures"] == 0 and copy_png["copied"] is True, copy_png
+        png_outs = [job["output"] for job in copy_png["jobs"]]
+        assert len(png_outs) == 2 and copy_png["copiedFiles"] == png_outs, copy_png
+        pb_png_items = json.loads(subprocess.check_output(["osascript", "-l", "JavaScript", "-e", read_pb_js], text=True))
+        assert [Path(unquote(urlparse(item["url"]).path)).resolve() for item in pb_png_items] == [
+            Path(p).resolve() for p in png_outs
+        ], pb_png_items
+        assert all(item["hasJpeg"] is False for item in pb_png_items), pb_png_items
+
+        # A `--copy` run that exports nothing reports `copied: false` and leaves the named pasteboard intact.
+        cli.call("media", "select", first)
+        copy_none = cli.call(
+            "export", "run", root / "copy-none",
+            "--preset", "instagram-reel",
+            "--copy",
+            env_overrides={"LUTTY_PASTEBOARD": pb_name},
+        )
+        assert copy_none["jobs"] == [] and copy_none["copied"] is False, copy_none
+        pb_after_none = json.loads(subprocess.check_output(["osascript", "-l", "JavaScript", "-e", read_pb_js], text=True))
+        assert [Path(unquote(urlparse(item["url"]).path)).resolve() for item in pb_after_none] == [
+            Path(p).resolve() for p in png_outs
+        ], pb_after_none
+    finally:
+        subprocess.run(["osascript", "-l", "JavaScript", "-e", clear_pb_js], capture_output=True)
 
 
 @scenario(name="export_sets", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("export",))
@@ -526,21 +754,33 @@ def export_sets(cli, root):
         ],
     }))
     partial_out = root / "out-partial"
-    partial = cli.call("export", "run", partial_out, "--set", "Partial Failure Set")
+    partial_env = cli.call(
+        "export", "run", partial_out, "--set", "Partial Failure Set",
+        expected=("E_EXPORT", 1), return_envelope=True,
+    )
+    partial = partial_env["result"]
     assert partial["failures"] == 1, partial
     assert partial["group"]["total"] == 2 and partial["group"]["completed"] == 1 and partial["group"]["failed"] == 1, partial
     statuses = {job["recipe"]["preset"]: job["status"] for job in partial["jobs"]}
     assert statuses == {"youtube-1080p": "failed", "poster-frame": "done"}, statuses
-    poster_ok = Path([job["output"] for job in partial["jobs"] if job["recipe"]["preset"] == "poster-frame"][0])
+    poster_job = [job for job in partial["jobs"] if job["recipe"]["preset"] == "poster-frame"][0]
+    assert partial["outputs"] == [poster_job["output"]], partial
+    poster_ok = Path(poster_job["output"])
     assert poster_ok.is_file()
 
     isolated_out = root / "out-isolated"
-    isolated = cli.call("export", "run", isolated_out, "--set", "Bad Member Settings Set")
+    isolated_env = cli.call(
+        "export", "run", isolated_out, "--set", "Bad Member Settings Set",
+        expected=("E_EXPORT", 1), return_envelope=True,
+    )
+    isolated = isolated_env["result"]
     assert isolated["failures"] == 1, isolated
     assert isolated["group"]["total"] == 2 and isolated["group"]["completed"] == 1 and isolated["group"]["failed"] == 1, isolated
     iso_statuses = {job["recipe"]["preset"]: job["status"] for job in isolated["jobs"]}
     assert iso_statuses == {"poster-frame": "failed", "youtube-1080p": "done"}, iso_statuses
-    yt_ok = Path([job["output"] for job in isolated["jobs"] if job["recipe"]["preset"] == "youtube-1080p"][0])
+    yt_job = [job for job in isolated["jobs"] if job["recipe"]["preset"] == "youtube-1080p"][0]
+    assert isolated["outputs"] == [yt_job["output"]], isolated
+    yt_ok = Path(yt_job["output"])
     assert yt_ok.is_file()
 
     # 9. Corrupt sets.json returns E_EXPORT across set commands without clobbering disk
@@ -1129,6 +1369,50 @@ def instagram_workflow(cli, root):
     mixed_fit = cli.call("export", "plan", root / "out-mixed-fit", "--preset", "instagram-feed",
                          "--scope", "filtered", "--settings", json.dumps({"autoFit8MB": "on"}))
     assert len(mixed_fit["details"]) == 2
+
+    # WhatsApp video preset caps at 30 fps and `export run --preset whatsapp --copy` copies a clip onto a named pasteboard.
+    wa_meta = cli.call("export", "preset", "whatsapp", without_workspace=True)
+    assert wa_meta["fps"] == [24, 25, 30], wa_meta
+    from urllib.parse import unquote, urlparse
+
+    wa_pb = f"lutty-cli-wa-copy-{uuid4().hex}"
+    read_wa_pb_js = (
+        "ObjC.import('AppKit');"
+        f"const pb = $.NSPasteboard.pasteboardWithName($({json.dumps(wa_pb)}));"
+        "const items = pb.pasteboardItems;"
+        "const out = [];"
+        "if (items && !items.isNil()) {"
+        "  for (let i = 0; i < items.count; i++) {"
+        "    const url = items.objectAtIndex(i).stringForType($.NSPasteboardTypeFileURL);"
+        "    out.push((url && !url.isNil()) ? ObjC.unwrap(url) : null);"
+        "  }"
+        "}"
+        "JSON.stringify(out);"
+    )
+    clear_wa_pb_js = (
+        "ObjC.import('AppKit');"
+        f"const pb = $.NSPasteboard.pasteboardWithName($({json.dumps(wa_pb)}));"
+        "pb.clearContents;"
+        "pb.releaseGlobally;"
+    )
+    try:
+        cli.call("media", "select", clip)
+        wa_copy = cli.call(
+            "export", "run", root / "out-wa-copy",
+            "--preset", "whatsapp",
+            "--copy",
+            env_overrides={"LUTTY_PASTEBOARD": wa_pb},
+        )
+        assert wa_copy["failures"] == 0 and wa_copy["copied"] is True, wa_copy
+        wa_out = wa_copy["jobs"][0]["output"]
+        assert wa_copy["copiedFiles"] == [wa_out], wa_copy
+        assert probe(Path(wa_out))["codec_name"] == "h264"
+        wa_pb_urls = json.loads(subprocess.check_output(["osascript", "-l", "JavaScript", "-e", read_wa_pb_js], text=True))
+        assert len(wa_pb_urls) == 1 and wa_pb_urls[0] is not None, wa_pb_urls
+        assert Path(unquote(urlparse(wa_pb_urls[0]).path)).resolve() == Path(wa_out).resolve(), wa_pb_urls
+        assert Path(unquote(urlparse(wa_pb_urls[0]).path)).resolve() != clip.resolve(), wa_pb_urls
+    finally:
+        subprocess.run(["osascript", "-l", "JavaScript", "-e", clear_wa_pb_js], capture_output=True)
 
     # 5. Safe-zone guides: view safe-zone, view layout, text list safeZoneOverlaps, ui action, Reset UI
     cli.call("view", "safe-zone", "instagram-reel", "--grid-crop", "on")
@@ -1892,3 +2176,16 @@ def export_inspect(cli, root):
     assert longer["deliveries"][0]["report"]["outcome"] == "passed", longer
     # A format that Lutty reads but doesn't write is played through as well.
     assert "decode" not in checks(cli.call("export", "inspect", outro, "--full", without_workspace=True), "failure")
+
+    # GIF and WebP files are also checked for opening, size and frame count.
+    sample_gif = root / "sample.gif"
+    ffmpeg("-f", "lavfi", "-i", "testsrc2=s=32x32:r=5:d=0.4", sample_gif)
+    gif_report = cli.call("export", "inspect", sample_gif, without_workspace=True)
+    assert gif_report["outcome"] == "passed", gif_report
+    bad_gif = root / "bad.gif"
+    bad_gif.write_bytes(b"GIF89a\x00")
+    assert cli.call("export", "inspect", bad_gif, without_workspace=True)["outcome"] == "failed"
+    sample_webp = root / "sample.webp"
+    sample_webp.write_bytes(base64.b64decode("UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA="))
+    webp_report = cli.call("export", "inspect", sample_webp, without_workspace=True)
+    assert webp_report["outcome"] == "passed", webp_report

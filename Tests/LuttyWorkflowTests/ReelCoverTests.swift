@@ -5,6 +5,7 @@ import Foundation
 import ImageIO
 import LuttyTestSupport
 import Testing
+import UniformTypeIdentifiers
 @testable import LuttyCore
 @testable import LuttyWorkflow
 
@@ -138,6 +139,46 @@ struct ReelCoverTests {
         #expect(exported.width == 1080)
         #expect(exported.height == 1920)
         #expect(FileManager.default.fileExists(atPath: coverDest.path))
+        let coverDelivery = try #require(exported.delivery)
+        #expect(coverDelivery.report.outcome == .passed)
+        #expect(coverDelivery.report.applies(to: coverDest))
+
+        // GIF and WebP files are checked for opening, dimensions, and frame count.
+        let gifURL = dir.appending(path: "sample.gif")
+        let gifDest = try #require(CGImageDestinationCreateWithURL(gifURL as CFURL, UTType.gif.identifier as CFString, 2, nil))
+        let rgb = CGColorSpaceCreateDeviceRGB()
+        var bytes = [UInt8](repeating: 0, count: 8 * 8 * 4)
+        for i in 0..<(8 * 8) {
+            bytes[i * 4] = 200; bytes[i * 4 + 1] = 80; bytes[i * 4 + 2] = 40; bytes[i * 4 + 3] = 255
+        }
+        let provider = try #require(CGDataProvider(data: Data(bytes) as CFData))
+        let sampleFrame = try #require(CGImage(
+            width: 8, height: 8, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: 8 * 4,
+            space: rgb, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+            provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent
+        ))
+        CGImageDestinationAddImage(gifDest, sampleFrame, nil)
+        CGImageDestinationAddImage(gifDest, sampleFrame, nil)
+        #expect(CGImageDestinationFinalize(gifDest))
+
+        let goodGIF = try await DeliveryInspector.quick(
+            gifURL, expecting: DeliveryExpectation(kind: .still, width: 8, height: 8, container: "gif", frameCount: 2))
+        #expect(goodGIF.outcome == .passed)
+        let wrongCountGIF = try await DeliveryInspector.quick(
+            gifURL, expecting: DeliveryExpectation(kind: .still, width: 8, height: 8, container: "gif", frameCount: 3))
+        #expect(wrongCountGIF.outcome == .failed && wrongCountGIF.findings.contains { $0.check == .timing })
+        let wrongSizeGIF = try await DeliveryInspector.quick(
+            gifURL, expecting: DeliveryExpectation(kind: .still, width: 16, height: 16, container: "gif", frameCount: 2))
+        #expect(wrongSizeGIF.outcome == .failed && wrongSizeGIF.findings.contains { $0.check == .dimensions })
+
+        let webpURL = dir.appending(path: "sample.webp")
+        try #require(Data(base64Encoded: "UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=")).write(to: webpURL)
+        let goodWebP = try await DeliveryInspector.quick(
+            webpURL, expecting: DeliveryExpectation(kind: .still, width: 1, height: 1, container: "webp", frameCount: 1))
+        #expect(goodWebP.outcome == .passed)
+        let wrongCountWebP = try await DeliveryInspector.quick(
+            webpURL, expecting: DeliveryExpectation(kind: .still, width: 1, height: 1, container: "webp", frameCount: 2))
+        #expect(wrongCountWebP.outcome == .failed && wrongCountWebP.findings.contains { $0.check == .timing })
 
         let cgImage = try loadCGImage(at: coverDest)
         #expect(cgImage.width == 1080)

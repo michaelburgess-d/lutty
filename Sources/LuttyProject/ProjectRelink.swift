@@ -2,6 +2,7 @@ import Foundation
 import LuttyCollection
 import LuttyComposite
 import LuttyCore
+import LuttyFoundation
 import LuttyUnify
 
 /// Why a file can't take the place of another, as a sentence for the person.
@@ -34,6 +35,9 @@ public enum ProjectRelink {
         var targets: Set<String> = []
         let sources = Set(moves.map { LibraryPathKey.normalizedFilePath($0.missing.path) })
         for move in moves {
+            if VirtualCopyKey.isCopy(move.missing.path) {
+                return "A virtual copy can’t be relinked on its own. Relink its file instead."
+            }
             guard let relink = LibraryRelink(from: move.missing, to: move.replacement),
                   MediaFiles.isMedia(move.replacement),
                   GradeEngine.isVideo(move.missing) == GradeEngine.isVideo(move.replacement) else { return kindProblem }
@@ -49,18 +53,32 @@ public enum ProjectRelink {
         return nil
     }
 
-    /// Why `replacement` can't be used because the project's Reel, Composite or a collection uses it already. Undo
-    /// could not tell the two files apart afterwards.
+    /// Where the listed files that are gone from their places are now, for those the project can still find. A file in
+    /// the Trash was thrown away, not moved.
+    public static func movedFiles(_ gone: [URL], in manifest: ProjectManifest, packageURL: URL) -> [Move] {
+        let missing = Dictionary(gone.map { (LibraryPathKey.normalizedFilePath($0.path), $0) }) { first, _ in first }
+        let refs = manifest.mediaItems.filter { missing[LibraryPathKey.normalizedFilePath($0.absolutePath)] != nil }
+        return ProjectPathResolver.resolve(mediaRefs: refs, packageURL: packageURL).compactMap { item in
+            guard let old = missing[LibraryPathKey.normalizedFilePath(item.ref.absolutePath)],
+                  let new = item.resolvedURL, LibraryRelink(from: old, to: new) != nil,
+                  !new.pathComponents.contains(".Trash"), !new.pathComponents.contains(".Trashes") else { return nil }
+            return Move(missing: old, replacement: new)
+        }
+    }
+
+    /// Why `replacement` can't be used because the project's Reel, Composite, Record setup or a collection uses it already.
+    /// Undo could not tell the two files apart afterwards.
     public static func useProblem(
         _ replacement: URL, reel: UnifyCommit?, composite: CompositeProject?, compositeFolder: URL?,
-        collections: ProjectCollections?,
-        clips: ProjectClipSequences? = nil
+        record: ProjectRecordState? = nil, collections: ProjectCollections? = nil, clips: ProjectClipSequences? = nil
     ) -> String? {
         let probe = ProjectPathRemap(files: [LibraryPathKey.normalizedFilePath(replacement.path): "/"])
         let place: String? = if let reel, (try? probe.updated(reel)) != nil {
             "the Reel"
         } else if let composite, (try? probe.updated(composite, relativeTo: compositeFolder)) != nil {
             "the Composite"
+        } else if let record, (try? probe.updated(record)) != nil {
+            "the Record setup"
         } else if let collections, (try? probe.updated(collections)) != nil {
             "a collection"
         } else if let clips, (try? probe.updated(clips)) != nil {
@@ -91,7 +109,8 @@ public enum ProjectRelink {
             }
             if let problem = useProblem(move.replacement, reel: opened.unifyState?.commit,
                                         composite: opened.compositeProject, compositeFolder: opened.compositeFolder,
-                                        collections: opened.collections, clips: opened.clips) {
+                                         record: opened.recordState,
+                                         collections: opened.collections, clips: opened.clips) {
                 throw ProjectRelinkRefusal(problem)
             }
         }
@@ -108,9 +127,11 @@ public enum ProjectRelink {
         for (relink, ref) in zip(relinks, refs) {
             relink.apply(to: &slice, pending: &batch, bookmark: ref.bookmarkData)
         }
-        let moved = Set(batch.upsertEdits.keys).union(batch.upsertMoments.keys).union(batch.upsertMarks.keys)
-            .union(batch.upsertPostNotes.keys).union(batch.upsertEnhance.keys)
-            .intersection(relinks.map(\.to)).count
+        let moved = Set(
+            Set(batch.upsertEdits.keys).union(batch.upsertMoments.keys).union(batch.upsertMarks.keys)
+                .union(batch.upsertPostNotes.keys).union(batch.upsertEnhance.keys)
+                .map(VirtualCopyKey.sourcePath)
+        ).intersection(relinks.map(\.to)).count
 
         try ProjectPackageStore.saveManifest(next.manifest, in: opened.packageURL)
         do {

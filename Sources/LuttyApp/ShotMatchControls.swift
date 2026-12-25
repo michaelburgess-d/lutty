@@ -3,6 +3,7 @@ import AVFoundation
 import CoreImage
 import CoreMedia
 import LuttyCore
+import LuttyFoundation
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -811,7 +812,7 @@ private struct MatchReferenceLibraryRow: View {
                     self.warning = ShotMatchReferenceDiagnostics.frameWarning(for: cg)
                     return
                 }
-                let asset = AVURLAsset(url: url)
+                let asset = AVURLAsset(url: url.mediaFile)
                 let dur = (try? await asset.load(.duration)).map { CMTimeGetSeconds($0) } ?? 0
                 let validDuration = (dur.isFinite && dur > 0) ? dur : 0
                 let initialTime: Double?
@@ -859,7 +860,7 @@ private struct MatchReferenceLibraryRow: View {
             scrubTask = Task { [weak self] in
                 do { try await Task.sleep(for: .milliseconds(35)) } catch { return }
                 guard !Task.isCancelled else { return }
-                let asset = AVURLAsset(url: url)
+                let asset = AVURLAsset(url: url.mediaFile)
                 let generator = AVAssetImageGenerator(asset: asset)
                 generator.appliesPreferredTrackTransform = true
                 generator.maximumSize = CGSize(width: 160, height: 90)

@@ -194,15 +194,23 @@ public struct QuickCaptureResolution: Equatable, Sendable {
 /// Actionable failure returned when Quick Capture cannot resolve a valid source set or plan.
 public enum QuickCaptureFailure: Error, Equatable, Sendable, LocalizedError {
     case noSourcesAvailable(String)
-    case permissionRequired(String)
+    /// Some of the sources used last time aren't there. Nothing starts, because a lesson without its sound or screen
+    /// can't be put right afterwards.
+    case sourceMissing([QuickCaptureGap])
+    case permissionRequired([RecordStreamKind])
     case invalidPlan(String)
 
     public var errorDescription: String? {
         switch self {
         case let .noSourcesAvailable(message): message
-        case let .permissionRequired(message): message
+        case let .sourceMissing(gaps): gaps.map(\.message).joined(separator: " ")
+        case let .permissionRequired(streams): streams.map(Self.permissionMessage).joined(separator: "; ")
         case let .invalidPlan(message): message
         }
+    }
+
+    static func permissionMessage(_ stream: RecordStreamKind) -> String {
+        stream == .screen ? "Screen Recording permission required" : "\(stream.sourceTitle) permission required"
     }
 }
 
@@ -230,11 +238,15 @@ public struct QuickCaptureAvailability: Equatable, Sendable {
 }
 
 /// Pure Quick Capture resolver turning saved Capture settings and a live device/permission snapshot
-/// into a resolved source set and canonical `RecordPlan` without silent device substitution (Plan 118).
+/// into a resolved source set and canonical `RecordPlan` (Plan 118).
+///
+/// Every mode follows one rule. A source someone chose is used, or nothing records and the failure names it. None stays
+/// none. Only a source nobody ever chose gets the default, and it is left out when there is none or it isn't allowed.
 public enum QuickCaptureResolver {
     public static func resolve(
         mode: QuickCaptureMode,
         savedSettings: RecordPlanSettings,
+        choices: CaptureChoices = CaptureChoices(),
         environment: QuickCaptureEnvironment,
         folderOverride: URL? = nil,
         nameOverride: String? = nil,
@@ -248,391 +260,132 @@ public enum QuickCaptureResolver {
             resolvedSettings.name = trimmed
         }
 
-        let connectedCameras = environment.cameras.filter { $0.kind == .camera && $0.isConnected }
-        let connectedMicrophones = environment.microphones.filter { $0.kind == .microphone && $0.isConnected }
-
-        var resolvedCamera: RecordCaptureDeviceDescriptor?
-        var resolvedMicrophone: RecordCaptureDeviceDescriptor?
-        var resolvedDisplay: RecordScreenDisplayDescriptor?
-        var resolvedWindow: RecordScreenWindowDescriptor?
-        var resolvedApplication: RecordScreenApplicationDescriptor?
-        var screenPixelSize: RecordScreenPixelSize?
+        let targets = environment.screenTargets
+        /// Sources that were chosen but aren't allowed, or aren't there. Either stops the recording.
+        var blocked: [RecordStreamKind] = []
+        var missing: [QuickCaptureGap] = []
+        /// Sources nobody chose that are left out.
         var gaps: [QuickCaptureGap] = []
+        var gapsNeedPermission = true
 
-        switch mode {
-        case .last:
-            let requestedCameraID = trimmedNonEmpty(savedSettings.cameraDeviceID)
-            let requestedMicrophoneID = trimmedNonEmpty(savedSettings.microphoneDeviceID)
-            let requestedScreen = savedSettings.screen
+        func device(
+            _ stream: RecordStreamKind, savedID: String?, in devices: [RecordCaptureDeviceDescriptor],
+            status: RecordCaptureAuthorizationStatus
+        ) -> RecordCaptureDeviceDescriptor? {
+            guard !choices.declined.contains(stream) else { return nil }
+            let connected = devices.filter { $0.kind == stream && $0.isConnected }
+            guard let savedID = trimmedNonEmpty(savedID) else {
+                guard mode != .last else { return nil }
+                if isPermissionBlocked(status) {
+                    gaps.append(QuickCaptureGap(stream: stream, message: QuickCaptureFailure.permissionMessage(stream)))
+                    return nil
+                }
+                let standard = connected.first(where: \.isDefault) ?? connected.first
+                if standard == nil, mode == .all {
+                    gapsNeedPermission = false
+                    gaps.append(QuickCaptureGap(stream: stream, message: "no \(stream.sourceTitle.lowercased()) found"))
+                }
+                return standard
+            }
+            if isPermissionBlocked(status) {
+                blocked.append(stream)
+                return nil
+            }
+            if let found = connected.first(where: { $0.id == savedID }) { return found }
+            let name = choices.names[savedID] ?? devices.first(where: { $0.id == savedID })?.name
+            missing.append(QuickCaptureGap(stream: stream, requestedID: savedID,
+                                           message: MissingSourceText.message(stream, requestedID: savedID, name: name)))
+            return nil
+        }
 
-            guard requestedCameraID != nil || requestedMicrophoneID != nil || requestedScreen != nil else {
+        if mode == .last {
+            guard trimmedNonEmpty(savedSettings.cameraDeviceID) != nil
+                || trimmedNonEmpty(savedSettings.microphoneDeviceID) != nil || savedSettings.screen != nil else {
                 return .failure(
                     .noSourcesAvailable("No previous capture sources saved. Choose sources in Record › Capture first.")
                 )
             }
+        }
 
-            var permissionReasons: [String] = []
+        let resolvedCamera = mode == .last || mode == .all
+            ? device(.camera, savedID: savedSettings.cameraDeviceID, in: environment.cameras,
+                     status: environment.permissions.camera)
+            : nil
+        let resolvedMicrophone = device(.microphone, savedID: savedSettings.microphoneDeviceID,
+                                        in: environment.microphones, status: environment.permissions.microphone)
 
-            if let camID = requestedCameraID {
-                if isPermissionBlocked(environment.permissions.camera) {
-                    resolvedSettings.cameraDeviceID = nil
-                    let message = "Camera permission required"
-                    gaps.append(QuickCaptureGap(stream: .camera, requestedID: camID, message: message))
-                    permissionReasons.append(message)
-                } else if let matched = connectedCameras.first(where: { $0.id == camID }) {
-                    resolvedCamera = matched
-                    resolvedSettings.cameraDeviceID = matched.id
-                } else {
-                    // Plan 118: never silently substitute an unplugged device in `.last`.
-                    resolvedSettings.cameraDeviceID = nil
-                    let label = environment.cameras.first(where: { $0.id == camID })?.name ?? camID
-                    gaps.append(
-                        QuickCaptureGap(
-                            stream: .camera,
-                            requestedID: camID,
-                            message: "Saved camera '\(label)' is unavailable"
-                        )
-                    )
-                }
-            } else {
-                resolvedSettings.cameraDeviceID = nil
-            }
-
-            if let micID = requestedMicrophoneID {
-                if isPermissionBlocked(environment.permissions.microphone) {
-                    resolvedSettings.microphoneDeviceID = nil
-                    let message = "Microphone permission required"
-                    gaps.append(QuickCaptureGap(stream: .microphone, requestedID: micID, message: message))
-                    permissionReasons.append(message)
-                } else if let matched = connectedMicrophones.first(where: { $0.id == micID }) {
-                    resolvedMicrophone = matched
-                    resolvedSettings.microphoneDeviceID = matched.id
-                } else {
-                    resolvedSettings.microphoneDeviceID = nil
-                    let label = environment.microphones.first(where: { $0.id == micID })?.name ?? micID
-                    gaps.append(
-                        QuickCaptureGap(
-                            stream: .microphone,
-                            requestedID: micID,
-                            message: "Saved microphone '\(label)' is unavailable"
-                        )
-                    )
-                }
-            } else {
-                resolvedSettings.microphoneDeviceID = nil
-            }
-
-            if let screenChoice = requestedScreen {
-                if isPermissionBlocked(environment.permissions.screen) {
-                    resolvedSettings.screen = nil
-                    let message = "Screen Recording permission required"
-                    gaps.append(
-                        QuickCaptureGap(
-                            stream: .screen,
-                            requestedID: screenChoiceID(screenChoice),
-                            message: message
-                        )
-                    )
-                    permissionReasons.append(message)
-                } else {
-                    switch screenChoice {
-                    case let .display(id):
-                        if let display = environment.screenTargets.display(withID: CGDirectDisplayID(id)) {
-                            resolvedDisplay = display
-                            resolvedSettings.screen = screenChoice
-                            screenPixelSize = display.nativePixelSize
-                        } else {
-                            resolvedSettings.screen = nil
-                            if environment.permissions.screen == .notDetermined
-                                && environment.screenTargets.displays.isEmpty {
-                                let message = "Screen Recording permission required"
-                                gaps.append(QuickCaptureGap(stream: .screen, requestedID: "display:\(id)", message: message))
-                                permissionReasons.append(message)
-                            } else {
-                                gaps.append(
-                                    QuickCaptureGap(
-                                        stream: .screen,
-                                        requestedID: "display:\(id)",
-                                        message: "Saved display \(id) is unavailable"
-                                    )
-                                )
-                            }
-                        }
-
-                    case let .window(id):
-                        if let window = environment.screenTargets.window(withID: CGWindowID(id)) {
-                            resolvedWindow = window
-                            resolvedSettings.screen = screenChoice
-                            screenPixelSize = pixelSize(for: window, displays: environment.screenTargets.displays)
-                        } else {
-                            resolvedSettings.screen = nil
-                            if environment.permissions.screen == .notDetermined
-                                && environment.screenTargets.windows.isEmpty {
-                                let message = "Screen Recording permission required"
-                                gaps.append(QuickCaptureGap(stream: .screen, requestedID: "window:\(id)", message: message))
-                                permissionReasons.append(message)
-                            } else {
-                                gaps.append(
-                                    QuickCaptureGap(
-                                        stream: .screen,
-                                        requestedID: "window:\(id)",
-                                        message: "Saved window \(id) is unavailable"
-                                    )
-                                )
-                            }
-                        }
-
-                    case let .application(bundleIdentifier, displayID):
-                        let appMatch = environment.screenTargets.application(bundleIdentifier: bundleIdentifier)
-                        let displayMatch: RecordScreenDisplayDescriptor?
-                        let displayOK: Bool
-                        if let displayID {
-                            displayMatch = environment.screenTargets.display(withID: CGDirectDisplayID(displayID))
-                            displayOK = displayMatch != nil
-                        } else {
-                            displayMatch = environment.screenTargets.displays.first(where: \.isMain)
-                                ?? environment.screenTargets.displays.first
-                            displayOK = true
-                        }
-                        if let appMatch, displayOK {
-                            resolvedApplication = appMatch
-                            resolvedDisplay = displayMatch
-                            resolvedSettings.screen = screenChoice
-                            screenPixelSize = displayMatch?.nativePixelSize
-                        } else {
-                            resolvedSettings.screen = nil
-                            if environment.permissions.screen == .notDetermined
-                                && environment.screenTargets.applications.isEmpty {
-                                let message = "Screen Recording permission required"
-                                gaps.append(
-                                    QuickCaptureGap(
-                                        stream: .screen,
-                                        requestedID: "application:\(bundleIdentifier)",
-                                        message: message
-                                    )
-                                )
-                                permissionReasons.append(message)
-                            } else {
-                                gaps.append(
-                                    QuickCaptureGap(
-                                        stream: .screen,
-                                        requestedID: "application:\(bundleIdentifier)",
-                                        message: "Saved application '\(bundleIdentifier)' is unavailable"
-                                    )
-                                )
-                            }
-                        }
-                    }
-                }
-            } else {
-                resolvedSettings.screen = nil
-            }
-
-            if resolvedSettings.screen == nil {
-                resolvedSettings.systemAudio = false
-            }
-            if resolvedSettings.microphoneDeviceID == nil {
-                resolvedSettings.separateVoiceFile = false
-            }
-
-            if resolvedSettings.cameraDeviceID == nil
-                && resolvedSettings.microphoneDeviceID == nil
-                && resolvedSettings.screen == nil {
-                if !permissionReasons.isEmpty && permissionReasons.count == gaps.count {
-                    return .failure(.permissionRequired(permissionReasons.joined(separator: "; ")))
-                }
-                let reason = gaps.isEmpty
-                    ? "No saved capture sources are currently available"
-                    : gaps.map(\.message).joined(separator: "; ")
-                return .failure(.noSourcesAvailable(reason))
-            }
-
+        let screenStatus = environment.permissions.screen
+        let mainDisplay = targets.displays.first(where: \.isMain) ?? targets.displays.first
+        var resolvedScreen: ResolvedScreenMatch?
+        switch mode {
         case .desktop:
-            if isPermissionBlocked(environment.permissions.screen) {
-                return .failure(.permissionRequired("Screen Recording permission required"))
-            }
-            guard let display = environment.screenTargets.displays.first(where: \.isMain)
-                ?? environment.screenTargets.displays.first else {
-                if environment.permissions.screen == .notDetermined {
-                    return .failure(.permissionRequired("Screen Recording permission required"))
-                }
+            if let mainDisplay, !isPermissionBlocked(screenStatus) {
+                resolvedScreen = ResolvedScreenMatch(display: mainDisplay)
+            } else if isPermissionBlocked(screenStatus) || screenStatus == .notDetermined {
+                blocked.append(.screen)
+            } else {
                 return .failure(.noSourcesAvailable("no display found"))
             }
 
-            resolvedSettings.cameraDeviceID = nil
-            resolvedDisplay = display
-            resolvedSettings.screen = .display(id: UInt32(display.displayID))
-            screenPixelSize = display.nativePixelSize
-
-            if !isPermissionBlocked(environment.permissions.microphone) {
-                let mic = preferredConnectedDevice(
-                    savedID: savedSettings.microphoneDeviceID,
-                    connected: connectedMicrophones
-                )
-                resolvedMicrophone = mic
-                resolvedSettings.microphoneDeviceID = mic?.id
-            } else {
-                resolvedSettings.microphoneDeviceID = nil
-            }
-            if resolvedSettings.microphoneDeviceID == nil {
-                resolvedSettings.separateVoiceFile = false
-            }
-
         case .frontmostWindow:
-            if isPermissionBlocked(environment.permissions.screen) {
-                return .failure(.permissionRequired("Screen Recording permission required"))
-            }
-
-            let window: RecordScreenWindowDescriptor?
-            if let requestedWindowID = environment.frontmostWindowID {
-                window = environment.screenTargets.window(withID: requestedWindowID)
+            let window = if let requested = environment.frontmostWindowID {
+                targets.window(withID: requested)
             } else {
-                window = environment.screenTargets.windows.first(where: { $0.isOnScreen && $0.isActive })
-                    ?? environment.screenTargets.windows.first(where: \.isOnScreen)
-                    ?? environment.screenTargets.windows.first
+                targets.windows.first(where: { $0.isOnScreen && $0.isActive })
+                    ?? targets.windows.first(where: \.isOnScreen)
+                    ?? targets.windows.first
             }
-
-            guard let resolved = window else {
-                if environment.permissions.screen == .notDetermined
-                    && environment.screenTargets.windows.isEmpty {
-                    return .failure(.permissionRequired("Screen Recording permission required"))
-                }
+            if let window, !isPermissionBlocked(screenStatus) {
+                resolvedScreen = ResolvedScreenMatch(
+                    window: window, pixelSize: pixelSize(for: window, displays: targets.displays))
+            } else if isPermissionBlocked(screenStatus) || (screenStatus == .notDetermined && targets.windows.isEmpty) {
+                blocked.append(.screen)
+            } else {
                 return .failure(.noSourcesAvailable("no shareable window found"))
             }
 
-            resolvedSettings.cameraDeviceID = nil
-            resolvedWindow = resolved
-            resolvedSettings.screen = .window(id: UInt32(resolved.windowID))
-            screenPixelSize = pixelSize(for: resolved, displays: environment.screenTargets.displays)
-
-            if !isPermissionBlocked(environment.permissions.microphone) {
-                let mic = preferredConnectedDevice(
-                    savedID: savedSettings.microphoneDeviceID,
-                    connected: connectedMicrophones
-                )
-                resolvedMicrophone = mic
-                resolvedSettings.microphoneDeviceID = mic?.id
-            } else {
-                resolvedSettings.microphoneDeviceID = nil
-            }
-            if resolvedSettings.microphoneDeviceID == nil {
-                resolvedSettings.separateVoiceFile = false
-            }
-
-        case .all:
-            var permissionReasons: [String] = []
-
-            if isPermissionBlocked(environment.permissions.camera) {
-                resolvedSettings.cameraDeviceID = nil
-                let message = "Camera permission required"
-                gaps.append(
-                    QuickCaptureGap(
-                        stream: .camera,
-                        requestedID: trimmedNonEmpty(savedSettings.cameraDeviceID),
-                        message: message
-                    )
-                )
-                permissionReasons.append(message)
-            } else if let camera = preferredConnectedDevice(
-                savedID: savedSettings.cameraDeviceID,
-                connected: connectedCameras
-            ) {
-                resolvedCamera = camera
-                resolvedSettings.cameraDeviceID = camera.id
-            } else {
-                resolvedSettings.cameraDeviceID = nil
-                gaps.append(
-                    QuickCaptureGap(
-                        stream: .camera,
-                        requestedID: trimmedNonEmpty(savedSettings.cameraDeviceID),
-                        message: "no camera found"
-                    )
-                )
-            }
-
-            if isPermissionBlocked(environment.permissions.screen) {
-                resolvedSettings.screen = nil
-                let message = "Screen Recording permission required"
-                gaps.append(
-                    QuickCaptureGap(
-                        stream: .screen,
-                        requestedID: savedSettings.screen.map(screenChoiceID),
-                        message: message
-                    )
-                )
-                permissionReasons.append(message)
-            } else {
-                let matchedSavedScreen = resolveExistingScreen(
-                    choice: savedSettings.screen,
-                    targets: environment.screenTargets
-                )
-                if let matched = matchedSavedScreen {
-                    resolvedSettings.screen = matched.choice
-                    resolvedDisplay = matched.display
-                    resolvedWindow = matched.window
-                    resolvedApplication = matched.application
-                    screenPixelSize = matched.pixelSize
-                } else if let mainDisplay = environment.screenTargets.displays.first(where: \.isMain)
-                    ?? environment.screenTargets.displays.first {
-                    resolvedDisplay = mainDisplay
-                    resolvedSettings.screen = .display(id: UInt32(mainDisplay.displayID))
-                    screenPixelSize = mainDisplay.nativePixelSize
-                } else {
-                    resolvedSettings.screen = nil
-                    if environment.permissions.screen == .notDetermined {
-                        let message = "Screen Recording permission required"
-                        gaps.append(QuickCaptureGap(stream: .screen, requestedID: nil, message: message))
-                        permissionReasons.append(message)
+        case .last, .all:
+            if let choice = savedSettings.screen {
+                resolvedScreen = isPermissionBlocked(screenStatus)
+                    ? nil : resolveExistingScreen(choice: choice, choices: choices, targets: targets)
+                if resolvedScreen == nil {
+                    // Without the permission nothing is listed, so a missing window says nothing about the window.
+                    if screenStatus == .authorized {
+                        let id = screenChoiceID(choice)
+                        missing.append(QuickCaptureGap(
+                            stream: .screen, requestedID: id,
+                            message: MissingSourceText.message(.screen, requestedID: id, name: choices.names[id])))
                     } else {
-                        gaps.append(QuickCaptureGap(stream: .screen, requestedID: nil, message: "no display found"))
+                        blocked.append(.screen)
                     }
                 }
-            }
-
-            if isPermissionBlocked(environment.permissions.microphone) {
-                resolvedSettings.microphoneDeviceID = nil
-                let message = "Microphone permission required"
-                gaps.append(
-                    QuickCaptureGap(
-                        stream: .microphone,
-                        requestedID: trimmedNonEmpty(savedSettings.microphoneDeviceID),
-                        message: message
-                    )
-                )
-                permissionReasons.append(message)
-            } else if let microphone = preferredConnectedDevice(
-                savedID: savedSettings.microphoneDeviceID,
-                connected: connectedMicrophones
-            ) {
-                resolvedMicrophone = microphone
-                resolvedSettings.microphoneDeviceID = microphone.id
-            } else {
-                resolvedSettings.microphoneDeviceID = nil
-                gaps.append(
-                    QuickCaptureGap(
-                        stream: .microphone,
-                        requestedID: trimmedNonEmpty(savedSettings.microphoneDeviceID),
-                        message: "no microphone found"
-                    )
-                )
-            }
-
-            if resolvedSettings.screen == nil {
-                resolvedSettings.systemAudio = false
-            }
-            if resolvedSettings.microphoneDeviceID == nil {
-                resolvedSettings.separateVoiceFile = false
-            }
-
-            if resolvedSettings.cameraDeviceID == nil
-                && resolvedSettings.microphoneDeviceID == nil
-                && resolvedSettings.screen == nil {
-                if !permissionReasons.isEmpty && permissionReasons.count == gaps.count {
-                    return .failure(.permissionRequired(permissionReasons.joined(separator: "; ")))
+            } else if mode == .all {
+                // "All sources" always includes a screen. Record starts with None there, so None isn't a refusal.
+                if let mainDisplay, !isPermissionBlocked(screenStatus) {
+                    resolvedScreen = ResolvedScreenMatch(display: mainDisplay)
+                } else if screenStatus == .authorized {
+                    gapsNeedPermission = false
+                    gaps.append(QuickCaptureGap(stream: .screen, message: "no display found"))
+                } else {
+                    gaps.append(QuickCaptureGap(stream: .screen, message: QuickCaptureFailure.permissionMessage(.screen)))
                 }
-                return .failure(.noSourcesAvailable("no camera, screen or microphone available"))
             }
         }
+
+        // A permission comes first: until it is given, nothing else can be told for sure.
+        if !blocked.isEmpty { return .failure(.permissionRequired(blocked)) }
+        if !missing.isEmpty { return .failure(.sourceMissing(missing)) }
+        guard resolvedCamera != nil || resolvedMicrophone != nil || resolvedScreen != nil else {
+            return .failure(!gaps.isEmpty && gapsNeedPermission
+                ? .permissionRequired(gaps.map(\.stream))
+                : .noSourcesAvailable("no camera, screen or microphone available"))
+        }
+
+        resolvedSettings.cameraDeviceID = resolvedCamera?.id
+        resolvedSettings.microphoneDeviceID = resolvedMicrophone?.id
+        resolvedSettings.screen = resolvedScreen?.choice
+        if resolvedScreen == nil { resolvedSettings.systemAudio = false }
+        if resolvedMicrophone == nil { resolvedSettings.separateVoiceFile = false }
 
         let plan: RecordPlan
         do {
@@ -640,7 +393,7 @@ public enum QuickCaptureResolver {
                 try RecordPlanner.plan(
                     resolvedSettings,
                     camera: resolvedCamera,
-                    screenPixelSize: screenPixelSize,
+                    screenPixelSize: resolvedScreen?.pixelSize,
                     existingTakeNumbers: environment.existingTakeNumbers,
                     date: environment.date,
                     timeZone: environment.timeZone,
@@ -653,9 +406,9 @@ public enum QuickCaptureResolver {
 
         let summary = formatSummary(
             camera: resolvedCamera,
-            display: resolvedDisplay,
-            window: resolvedWindow,
-            application: resolvedApplication,
+            display: resolvedScreen?.display,
+            window: resolvedScreen?.window,
+            application: resolvedScreen?.application,
             microphone: resolvedMicrophone,
             gaps: gaps
         )
@@ -667,8 +420,8 @@ public enum QuickCaptureResolver {
                 plan: plan,
                 camera: resolvedCamera,
                 microphone: resolvedMicrophone,
-                screenDisplay: resolvedDisplay,
-                screenWindow: resolvedWindow,
+                screenDisplay: resolvedScreen?.display,
+                screenWindow: resolvedScreen?.window,
                 gaps: gaps,
                 summary: summary
             )
@@ -678,9 +431,10 @@ public enum QuickCaptureResolver {
     public static func availability(
         mode: QuickCaptureMode,
         savedSettings: RecordPlanSettings,
+        choices: CaptureChoices = CaptureChoices(),
         environment: QuickCaptureEnvironment
     ) -> QuickCaptureAvailability {
-        switch resolve(mode: mode, savedSettings: savedSettings, environment: environment) {
+        switch resolve(mode: mode, savedSettings: savedSettings, choices: choices, environment: environment) {
         case let .success(resolution):
             return QuickCaptureAvailability(
                 mode: mode,
@@ -713,17 +467,6 @@ public enum QuickCaptureResolver {
         return trimmed
     }
 
-    private static func preferredConnectedDevice(
-        savedID: String?,
-        connected: [RecordCaptureDeviceDescriptor]
-    ) -> RecordCaptureDeviceDescriptor? {
-        if let savedID = trimmedNonEmpty(savedID),
-           let saved = connected.first(where: { $0.id == savedID }) {
-            return saved
-        }
-        return connected.first(where: \.isDefault) ?? connected.first
-    }
-
     private static func screenChoiceID(_ choice: RecordScreenChoice) -> String {
         switch choice {
         case let .display(id): "display:\(id)"
@@ -733,53 +476,60 @@ public enum QuickCaptureResolver {
     }
 
     private struct ResolvedScreenMatch {
-        let choice: RecordScreenChoice
-        let display: RecordScreenDisplayDescriptor?
-        let window: RecordScreenWindowDescriptor?
-        let application: RecordScreenApplicationDescriptor?
-        let pixelSize: RecordScreenPixelSize?
+        var choice: RecordScreenChoice
+        var display: RecordScreenDisplayDescriptor?
+        var window: RecordScreenWindowDescriptor?
+        var application: RecordScreenApplicationDescriptor?
+        var pixelSize: RecordScreenPixelSize?
+
+        init(display: RecordScreenDisplayDescriptor) {
+            choice = .display(id: UInt32(display.displayID))
+            self.display = display
+            pixelSize = display.nativePixelSize
+        }
+
+        init(window: RecordScreenWindowDescriptor, pixelSize: RecordScreenPixelSize?) {
+            choice = .window(id: UInt32(window.windowID))
+            self.window = window
+            self.pixelSize = pixelSize
+        }
+
+        init(application: RecordScreenApplicationDescriptor, choice: RecordScreenChoice,
+             display: RecordScreenDisplayDescriptor?) {
+            self.choice = choice
+            self.application = application
+            self.display = display
+            pixelSize = display?.nativePixelSize
+        }
     }
 
     private static func resolveExistingScreen(
-        choice: RecordScreenChoice?,
+        choice: RecordScreenChoice,
+        choices: CaptureChoices,
         targets: RecordScreenShareableTargets
     ) -> ResolvedScreenMatch? {
-        guard let choice else { return nil }
         switch choice {
         case let .display(id):
-            guard let display = targets.display(withID: CGDirectDisplayID(id)) else { return nil }
-            return ResolvedScreenMatch(
-                choice: choice,
-                display: display,
-                window: nil,
-                application: nil,
-                pixelSize: display.nativePixelSize
-            )
+            return targets.display(withID: CGDirectDisplayID(id)).map(ResolvedScreenMatch.init(display:))
         case let .window(id):
-            guard let window = targets.window(withID: CGWindowID(id)) else { return nil }
-            return ResolvedScreenMatch(
-                choice: choice,
-                display: nil,
-                window: window,
-                application: nil,
-                pixelSize: pixelSize(for: window, displays: targets.displays)
-            )
+            guard let found = ChosenWindow.find(CGWindowID(id), ownerBundleIdentifier: choices.windowOwner,
+                                                title: choices.windowTitle, in: targets.windows),
+                  let window = targets.window(withID: found) else { return nil }
+            return ResolvedScreenMatch(window: window, pixelSize: pixelSize(for: window, displays: targets.displays))
         case let .application(bundleIdentifier, displayID):
             guard let app = targets.application(bundleIdentifier: bundleIdentifier) else { return nil }
-            let display: RecordScreenDisplayDescriptor?
-            if let displayID {
-                guard let matchedDisplay = targets.display(withID: CGDirectDisplayID(displayID)) else { return nil }
-                display = matchedDisplay
-            } else {
-                display = targets.displays.first(where: \.isMain) ?? targets.displays.first
+            guard let displayID else {
+                return ResolvedScreenMatch(application: app, choice: choice,
+                                           display: targets.displays.first(where: \.isMain) ?? targets.displays.first)
             }
+            // Someone chooses the app. Lutty picks the display it is on, so an unplugged one is picked again.
+            let display = targets.display(withID: CGDirectDisplayID(displayID))
+                ?? targets.preferredDisplayID(forApplication: bundleIdentifier)
+                    .flatMap { targets.display(withID: CGDirectDisplayID($0)) }
             return ResolvedScreenMatch(
-                choice: choice,
-                display: display,
-                window: nil,
                 application: app,
-                pixelSize: display?.nativePixelSize
-            )
+                choice: .application(bundleIdentifier: bundleIdentifier, displayID: display.map { UInt32($0.displayID) }),
+                display: display)
         }
     }
 

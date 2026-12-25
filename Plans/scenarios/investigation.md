@@ -55,6 +55,8 @@ Item 1 leads because only it can harm other people. The rest are in order of how
 
 ## 3. Decisions only you can make
 
+**All six recommendations were approved on 25 December 2026.** They are recorded in [DECISIONS.md](../../DECISIONS.md).
+
 1. **May agents leave work in a Drafts folder?** The stream rules currently leave out drafts with approval states. *Recommend yes, in the smallest form:* an ordinary project, plus one small file saying what was asked, what was decided and whether it is ready. No revisions or approval history.
 2. **Should the Shared list keep a copy of each original?** *Recommend yes,* with its size shown. A Sony RAW is about 35 MB.
 3. **Which photo comes first: the newest, or the five-star ones?** *Recommend the newest.* You have usually just taken it.

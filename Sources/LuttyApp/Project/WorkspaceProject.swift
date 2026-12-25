@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import ImageIO
 import LuttyCore
+import LuttyFoundation
 import UniformTypeIdentifiers
 import LuttyUnify
 import LuttyComposite
@@ -163,6 +164,11 @@ extension Workspace {
                 if kind == .reel {
                     unify.beginNewReel()
                     // A project saved to a chosen place keeps its shape even if it is closed while still empty.
+                    if !isScratch, !isCaptureSession { try persistProjectSidecarsNow() }
+                } else if kind == .stream {
+                    record.beginNewStream()
+                    recordSetupWatch.opened(with: record.projectSetup)
+                    // A saved stream project keeps its Screen starting layout even if closed right away.
                     if !isScratch, !isCaptureSession { try persistProjectSidecarsNow() }
                 }
                 await addNewProjectMedia(kind, folder: folder, others: mediaURLs)
@@ -488,6 +494,9 @@ extension Workspace {
             projectSession.unresolvedMedia.finishLoading(present: media)
             missingFiles = missingIncludingUnresolved(missingFiles)
             restoreProjectSelection(viewState: viewState, manifest: manifest, resolved: resolved)
+            if let batchState = opened.batchState {
+                restoreProjectBatchSelection(batchState, manifest: manifest, resolved: resolved)
+            }
         }
         if let linkedFolder = opened.resolvedLinkedFolder {
             openFolder(linkedFolder, opensProject: true) { [weak self] in
@@ -553,7 +562,7 @@ extension Workspace {
                 recordWorkspace.composite.loadSavedProject(synced)
             }
             if let recordState = opened.recordState {
-                recordWorkspace.applyProjectRecordState(recordState)
+                recordWorkspace.applyProjectRecordState((try? relinks.updated(recordState)) ?? recordState)
             }
         } else if let recordWorkspace = loadedRecord,
                   recordWorkspace.composite.project.name != activeDisplayName {
@@ -581,6 +590,7 @@ extension Workspace {
         }
         applyProjectViewState(viewState, kind: manifest.kind)
         automation.clampRunScope(for: activeTabPolicy)
+        if let loadedRecord { recordSetupWatch.opened(with: loadedRecord.projectSetup) }
     }
 
     /// Where the open project keeps its takes, or nil for the shared folder: a project that was never saved could be
@@ -614,6 +624,7 @@ extension Workspace {
         let url = resolved.first(where: { $0.ref.id == selectedID })?.resolvedURL
             ?? manifest.mediaItems.first(where: { $0.id == selectedID })
                 .map { URL(fileURLWithPath: $0.absolutePath).standardizedFileURL }
+            ?? media.first { VirtualCopyKey.parts(of: $0.path)?.id == selectedID }
         guard let url, media.contains(url) else { return }
         select(url)
     }
@@ -662,7 +673,7 @@ extension Workspace {
         }
     }
 
-    private func applyProjectBatchState(
+    private func restoreProjectBatchSelection(
         _ state: ProjectBatchState,
         manifest: ProjectManifest,
         resolved: [ResolvedMediaRef]
@@ -675,7 +686,18 @@ extension Workspace {
         for ref in manifest.mediaItems where urlByID[ref.id] == nil {
             urlByID[ref.id] = URL(fileURLWithPath: ref.absolutePath).standardizedFileURL
         }
+        for copy in media {
+            if let id = VirtualCopyKey.parts(of: copy.path)?.id { urlByID[id] = copy }
+        }
         batchSelection = Set(state.selectedMediaIDs.compactMap { urlByID[$0] })
+    }
+
+    private func applyProjectBatchState(
+        _ state: ProjectBatchState,
+        manifest: ProjectManifest,
+        resolved: [ResolvedMediaRef]
+    ) {
+        restoreProjectBatchSelection(state, manifest: manifest, resolved: resolved)
         batchApplyKind = batchApplyKind(fromProjectValue: state.applyKind)
         workflow.selectedBatchRecipeID = state.selectedRecipeID
         automation.batchWorkflowID = state.selectedWorkflowID
@@ -1294,6 +1316,11 @@ extension Workspace {
             updated.manifest = sidecars.manifest
             projectSession.activeProject = updated
             projectSession.markUserMutation()
+            if newKind == .mediaEdit {
+                showHiddenVirtualCopies()
+            } else {
+                hideVirtualCopies()
+            }
             if newKind != .stream {
                 loadedRecord?.stream.goOffAirSynchronously()
             }
@@ -1314,6 +1341,7 @@ extension Workspace {
             automation.clampRunScope(for: activeTabPolicy)
             if newKind == .composite || newKind == .stream {
                 record.setProjectTakesDirectory(projectTakesDirectory)
+                recordSetupWatch.opened(with: record.projectSetup)
                 if newKind == .composite, record.composite.project.name != updated.displayName {
                     if record.composite.project.sources.isEmpty && !record.composite.canUndo {
                         var synced = record.composite.project
@@ -1446,7 +1474,7 @@ extension Workspace {
         guard !projectSession.isTransitioning, let project = projectSession.activeProject else { return }
         let selectedURLs: [URL]
         if let urls {
-            selectedURLs = urls
+            selectedURLs = VirtualCopyKey.mediaFiles(of: urls)
         } else if !batchSelection.isEmpty {
             selectedURLs = filesForNewProject(batchSelection, kind: kind)
         } else if let selection {
@@ -1509,8 +1537,9 @@ extension Workspace {
 
     /// An Edit project takes both files of a picture, and the others one file for each picture.
     private func filesForNewProject(_ chosen: Set<URL>, kind: ProjectKind) -> [URL] {
-        let files = kind == .mediaEdit ? picturePairs.covering(chosen) : chosen
-        return media.filter(files.contains)
+        let real = Set(chosen.map(\.mediaFile))
+        let files = kind == .mediaEdit ? picturePairs.covering(real) : real
+        return media.filter { !VirtualCopyKey.isCopy($0.path) && files.contains($0) }
     }
 
     /// Creates a new project of `kind` from the current Batch selection (or current file), copying
@@ -1553,11 +1582,13 @@ extension Workspace {
     }
 
     /// Creates a new unsaved Talk & Composite scratch project seeded with a finished Capture take.
-    func spawnCompositeProjectFromTake(_ take: RecordTakeSummary) async {
-        guard !projectSession.isTransitioning else { return }
+    /// Returns whether that project is now open.
+    @discardableResult
+    func spawnCompositeProjectFromTake(_ take: RecordTakeSummary) async -> Bool {
+        guard !projectSession.isTransitioning else { return false }
         guard let takeDirectory = take.takeDirectory else {
             status = "This take has no saved folder to open in Composite."
-            return
+            return false
         }
         do {
             let composite = try await CompositeProject.fromSession(at: takeDirectory)
@@ -1569,10 +1600,12 @@ extension Workspace {
             if await openNewScratchProject(opened.packageURL) {
                 succeeded(doing: "open the take in Composite")
                 status = "Created an unsaved Talk & Composite project from \(take.title)."
+                return true
             }
         } catch {
             presentProjectError(error, doing: "open the take in Composite", unaffected: "The take is unchanged.")
         }
+        return false
     }
 
     // MARK: - Close & quit
@@ -1968,6 +2001,7 @@ extension Workspace {
         }
         if let recordWorkspace = loadedRecord {
             recordWorkspace.composite.pause()
+            recordSetupWatch.closed()
             recordWorkspace.resetForProjectSwitch()
         }
         if frameFinderLoaded {
@@ -2192,6 +2226,9 @@ extension Workspace {
             if sidecars.composite == nil, let composite = loadedRecord?.composite.project, !composite.sources.isEmpty {
                 sidecars.composite = composite
             }
+            if sidecars.record == nil, let recordWorkspace = loadedRecord, recordWorkspace.recordStateForRelinkCheck != nil {
+                sidecars.record = recordWorkspace.snapshotProjectRecordState()
+            }
         }
         return sidecars
     }
@@ -2203,7 +2240,7 @@ extension Workspace {
             idByPath[LibraryPathKey.normalizedFilePath(ref.absolutePath)] = ref.id
         }
         let selectedIDs = batchSelection.compactMap {
-            idByPath[LibraryPathKey.normalizedFilePath($0.standardizedFileURL.path)]
+            VirtualCopyKey.parts(of: $0.path)?.id ?? idByPath[LibraryPathKey.normalizedFilePath($0.standardizedFileURL.path)]
         }
         return ProjectBatchState(
             selectedMediaIDs: selectedIDs,
@@ -2233,7 +2270,7 @@ extension Workspace {
         let individual = Set(individuallyAddedFiles.map { LibraryPathKey.normalizedFilePath($0.path) })
         let items = UnresolvedProjectMedia.list(
             existing: manifest.mediaItems,
-            present: media,
+            present: media.filter { !VirtualCopyKey.isCopy($0.path) },
             isKept: { unresolved.keeps($0) || missing.contains($0) },
             makeRef: {
                 preparedRefs[LibraryPathKey.normalizedFilePath($0.path)]
@@ -2258,6 +2295,7 @@ extension Workspace {
         // The saved selection is restored once the files are in.
         if !unresolved.isLoading {
             viewState.selectedMediaID = selection.flatMap { selected in
+                if let id = VirtualCopyKey.parts(of: selected.path)?.id { return id }
                 let key = LibraryPathKey.normalizedFilePath(selected.standardizedFileURL.path)
                 return items.first(where: { LibraryPathKey.normalizedFilePath($0.absolutePath) == key })?.id
             }
@@ -2304,6 +2342,7 @@ extension Workspace {
         newProjectExportPresetIDs = [:]
         isApplyingSavedExportPreset = true
         defer { isApplyingSavedExportPreset = false }
+        exportFramingIsAutomatic = false
         exportScope = switch settings.scope {
         case .current: .current
         case .selected: .selected
@@ -2325,12 +2364,20 @@ extension Workspace {
         batchVideoPresetID = settings.videoPresetID
         if settings.activePresetID.hasPrefix(UserExportPreset.idPrefix) {
             selectedUserExportPresetID = settings.activePresetID
-            if let base = selectedUserExportPreset.flatMap({ ExportTarget(rawValue: $0.basePreset) }) {
-                exportTarget = base
+            if let saved = selectedUserExportPreset {
+                exportMediaMode = saved.mediaKind
+                if let base = ExportTarget(rawValue: saved.basePreset) {
+                    exportTarget = base
+                }
             }
         } else if let active = ExportTarget(rawValue: settings.activePresetID) {
             selectedUserExportPresetID = nil
             exportTarget = active
+            if active.supports(.photo) && !active.supports(.video) {
+                exportMediaMode = .photo
+            } else if active.supports(.video) && !active.supports(.photo) {
+                exportMediaMode = .video
+            }
         }
         selectedExportSetID = settings.selectedExportSetID
         exportSetChosenDespiteMediaKind = false

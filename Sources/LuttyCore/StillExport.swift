@@ -2,6 +2,7 @@ import CoreImage
 import CoreMedia
 import Darwin
 import Foundation
+import LuttyFoundation
 import ImageIO
 import UniformTypeIdentifiers
 
@@ -83,7 +84,7 @@ extension ProductionExport {
     /// The source metadata a still export keeps, or nothing when it keeps none.
     private static func stillProperties(of source: URL, includeMetadata: Bool) -> [String: Any] {
         guard includeMetadata, !GradeEngine.isVideo(source),
-              let input = CGImageSourceCreateWithURL(source as CFURL, nil) else { return [:] }
+              let input = CGImageSourceCreateWithURL(source.mediaFile as CFURL, nil) else { return [:] }
         return CGImageSourceCopyPropertiesAtIndex(input, CGImageSourceGetPrimaryImageIndex(input), nil) as? [String: Any] ?? [:]
     }
 

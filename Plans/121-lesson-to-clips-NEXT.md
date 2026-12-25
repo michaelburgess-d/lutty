@@ -4,7 +4,9 @@ Turn one long recording — a lesson, talk, podcast, meeting or event — into a
 
 **Built.** Stage 1: **Make Clip Sequence…** on a video finds clips from Moments or silence, or takes them by hand. They can be reviewed, reordered, trimmed, split, merged and exported with the film's own edits, on their own page or with `clips`. The list is saved in the project with its own undo.
 
-**Left:** shapes, captions and a chapter list (being written), title cards, transcript titles, and editorial suggestions.
+**Built.** Each clip can also be reframed to a shape such as 9:16, carry its captions, and be listed in a chapter file.
+
+**Left:** title cards, transcript titles, and editorial suggestions.
 
 ## Why
 
@@ -34,7 +36,7 @@ The valuable unit of a two-hour lesson is rarely the two hours. It is the twelve
 
 - A `ClipSequence` is a lightweight document (source identity + ordered ranges + titles + trim rules + export set) stored in the project beside the source's edit, referencing source time only. Rendering resolves each clip through the source's *existing* grade, timeline and audio edits first, then applies the clip's trim and cards — so improving the master grade and re-running updates every clip.
 - Title detection is analysis, cached through the shared analysis store (Plan 00): transcript segmentation from Plan 20, OCR via Vision, Moments from Plan 54. Each detector is optional; the plan states which evidence each clip's title came from.
-- Vertical variants reuse per-aspect crop variants and [Plan 72](72-unify-comic-split-screen-DEFER.md)/Unify framing where present; a subject-centred AutoFrame suggestion is offered per clip but never applied silently.
+- Vertical variants reuse per-aspect crop variants and Plan 72 (deferred)/Unify framing where present; a subject-centred AutoFrame suggestion is offered per clip but never applied silently.
 
 ## Implementation
 

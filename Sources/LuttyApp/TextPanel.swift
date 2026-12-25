@@ -40,6 +40,7 @@ struct TextPanel: View {
     @ObservedObject private var focusBus = TextInlineEditFocusBus.shared
     @ObservedObject private var hoverHost = TextPresetHoverPreviewHost.shared
     @ObservedObject private var tutorials: GuidedTutorials
+    @ObservedObject private var transcript: TranscriptController
     @Environment(\.inspectorPopoverEdge) private var popoverEdge
     @StateObject private var presets = Presets()
     @FocusState private var focusedPreset: TextPreset?
@@ -55,6 +56,7 @@ struct TextPanel: View {
     init(workspace: Workspace) {
         self.workspace = workspace
         _tutorials = ObservedObject(wrappedValue: workspace.tutorials)
+        _transcript = ObservedObject(wrappedValue: workspace.transcript)
     }
 
     /// The Add Title tutorial expects a preset tile (VIDEO, AUDIO & TEXT tutorials).
@@ -155,6 +157,8 @@ struct TextPanel: View {
             hoverHost.cancel()
             focusBus.clear()
         }
+
+        TranscriptInspectorSection(workspace: workspace, transcript: transcript)
     }
 
     private var textLayersDetail: String? {

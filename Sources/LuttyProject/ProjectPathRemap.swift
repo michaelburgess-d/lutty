@@ -65,6 +65,9 @@ public struct ProjectPathRemap: Codable, Equatable, Sendable {
         guard !isEmpty, path.hasPrefix("/") else { return nil }
         let key = LibraryPathKey.normalizedFilePath(path)
         if let moved = files[key] { return moved == key ? nil : moved }
+        if let copy = VirtualCopyKey.parts(of: key) {
+            return newPath(for: copy.source).map { VirtualCopyKey.path(copying: $0, id: copy.id) }
+        }
         guard let packageMove else { return nil }
         if key == packageMove.from { return packageMove.to }
         guard key.hasPrefix(packageMove.from + "/") else { return nil }
@@ -107,6 +110,10 @@ public struct ProjectPathRemap: Codable, Equatable, Sendable {
     public func updated(_ state: ProjectRecordState) throws -> ProjectRecordState? {
         guard var next: ProjectRecordState = try updatedPaths(state) else { return nil }
         for (key, ref) in next.attachments where ref.absolutePath != state.attachments[key]?.absolutePath {
+            if let oldPath = state.attachments[key].map({ LibraryPathKey.normalizedFilePath($0.absolutePath) }),
+               files[oldPath] != nil {
+                next.attachments[key]?.packageRelativePath = nil
+            }
             next.attachments[key]?.siblingRelativePath = nil
             next.attachments[key]?.bookmarkData = nil
         }

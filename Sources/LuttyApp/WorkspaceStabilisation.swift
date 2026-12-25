@@ -826,7 +826,7 @@ extension Workspace {
                 )
                 let jobRequest = AnalysisJobRequest(
                     cacheKey: schedulerKey,
-                    title: "Stabilise \(source.lastPathComponent)",
+                    title: "Stabilise \(source.itemName)",
                     featureID: StabilisationAnalyzer.featureID,
                     sourceURL: source,
                     modelID: nil,
@@ -857,10 +857,10 @@ extension Workspace {
                 // Register in the Jobs tray only if analysis takes longer than 500 ms.
                 self.stabilisationSession.delayedJob = self.jobs.startDelayed(
                     after: .milliseconds(500),
-                    "Stabilise \(source.lastPathComponent)",
+                    "Stabilise \(source.itemName)",
                     kind: .analysis,
                     detail: detail,
-                    scope: source.lastPathComponent,
+                    scope: source.itemName,
                     resumable: true,
                     sourceDestination: .picture(file: source, section: "picture.stabilisation"),
                     deduplicationKey: dedupKey,

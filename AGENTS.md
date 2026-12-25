@@ -1,121 +1,59 @@
 # Working on Lutty with agents
 
-Read this before starting work, and before starting subagents. It sets out how to build, test and split work without overloading the machine. The rules come from real failures: seven agents building at once took load to about 300 on 8 cores, single test runs hung for more than 10 minutes, and provider quotas ran out mid-task. Open verification items live in `Docs/OPEN_ISSUES.md`.
+- **Owner decisions are in [`DECISIONS.md`](DECISIONS.md).** Read it before planning, coordinating or releasing. Record a new decision there, in the same commit as the work it affects, never in agent memory.
+- **Open faults and untested work are in [`Docs/OPEN_ISSUES.md`](Docs/OPEN_ISSUES.md).** The four parallel threads also follow [`Plans/parallel-streams.md`](Plans/parallel-streams.md).
+- **Lutty has no users yet.** Choose the simplest correct design. Write no migrations or compatibility code.
+- **Some Macs have Apple's `sed`, `date` and `find`, not GNU's.** Write portable commands, or use Python.
 
-**Owner decisions live in [`DECISIONS.md`](DECISIONS.md).** That covers working agreements, release rules and architecture approvals. Read it before planning or orchestrating work. Record new owner decisions there, in the same commit as the work they affect. Never use per-agent memory files for them. Some Macs have GNU tools first and others only Apple's `sed`, `date` and `find`, so write portable commands or use Python.
+## Build and test
 
-## Building and testing
-
-`Scripts/lutty-dev.toml` selects the native SwiftPM backend for debug and release builds. **For everyday work use the debug profiles, `core` and `dev`,** which share their work with the tests. The default `fast` profile is a release build and compiles everything again.
-
-The repo builds with Command Line Tools and no Xcode. That needs one workaround: Swift Testing's macro plugin must be passed explicitly.
-
-The wrappers pass the same four-job limit and Swift Testing plugin path to builds and tests. Changing compiler flags between commands can force SwiftPM to recompile unchanged targets. RNNoise weights ship as a separate compressed resource.
+Use `Scripts/dev` for everything. Never run `swift build` or `swift test` directly, and never pass `--scratch-path`. The script sets the right flags, locks the worktree, runs at most two builds at once on the Mac, refuses to start below 20 GB free, and stops hung tests. "Waiting for a build slot" is normal. Don't wait for a low load average.
 
 ```sh
-# Unified developer CLI (Plans 137–139; defaults in Scripts/lutty-dev.toml, local overrides in .lutty-dev.local.toml)
-Scripts/dev build --profile dev         # LuttyApp, debug: use this to check app changes
-Scripts/dev build                       # Default `fast` profile: a RELEASE Lutty.app, only when you need the app itself
-Scripts/dev build --profile complete    # Lutty.app + lutty-cli + Lutty_Models.bundle
-Scripts/dev build --profile core        # LuttyCore library only
-Scripts/dev check                       # All 8 static checkers in one shared-lexer pass (~1s)
-Scripts/dev test                        # Default Swift `fast` tier (never builds lutty-cli)
-Scripts/dev test --changed              # Run only the Swift tests affected by git diff
-Scripts/dev test all --filter 'GeometryTests|PictureControlsTests'
-Scripts/dev test cli                    # Default `smoke` tier (no Samples or FFmpeg; builds lutty-cli on demand)
-Scripts/dev test cli --tier full --match '<name>'  # One scenario outside the smoke tier
-Scripts/dev test parity                 # Strict CLI parity check
+Scripts/dev build --profile core     # LuttyCore, debug
+Scripts/dev build --profile dev      # The app, debug: the everyday check
+Scripts/dev check                    # Static checks, a few seconds
+Scripts/dev test all --filter 'SuiteA|SuiteB'
+Scripts/dev test --changed           # Tests affected by your changes
+Scripts/dev test                     # The everyday tier
+Scripts/dev test cli                 # Smoke tier of the command-line scenarios
+Scripts/dev test cli --tier full --match '<name>'
+Scripts/dev test parity              # App actions and commands agree
 # Coordinator only
-Scripts/dev test media
+Scripts/dev build                    # RELEASE Lutty.app. Compiles everything a second time
+Scripts/dev build --profile complete # Release app, lutty-cli and models
 Scripts/dev test all
-Scripts/dev test cli --tier full        # All headless CLI scenarios (parallel --jobs 4)
-Scripts/dev release shared --version vX.Y.Z  # Locked atomic ~/Shared/lutty publish + auto verification
-Scripts/dev release github vX.Y.Z       # Every test + atomic gh release create (Lutty.app only)
+Scripts/dev test cli --tier full
+Scripts/dev release shared --version vX.Y.Z
+Scripts/dev release github vX.Y.Z
 ```
 
-All build, static check, test, model, and release workflows go through `Scripts/dev` (`Scripts/lutty_dev/`).
-
-- **Use the worktree's default `.build` folder.** Don't pass `--scratch-path` to a private folder. When two processes use the same `.build`, SwiftPM makes the second wait, which serialises builds for free. The build and test wrappers share a worktree lock. A private folder per agent forces a full 3–8 minute build for each one, all at the same time.
-- **Cap `--jobs`.** `FLAGS` uses `--jobs 4` on this 8-core machine. Don't change it per command, because that changes the flag set too. Wait for other builds instead.
-- **Build slots and disk.** `Scripts/dev` runs at most two builds or test runs at once across all worktrees on a Mac (`LUTTY_BUILD_SLOTS`), and refuses to start with less than 25 GB free (`LUTTY_MIN_FREE_GB`).
-- **Run the whole suite serially.** Parallel runs can hang on AVFoundation reads; serial runs of the same tests finish in seconds. Unfiltered `Scripts/dev test` automatically splits pure-CPU suites (parallel, phase 1) from AVFoundation/media/serial suites (serial, phase 2), and `LUTTY_SERIAL_TESTS=1` forces a single serial pass. Only the coordinator runs the whole suite or the full CLI tier.
-- **Stop anything that runs too long.** Give up on a filtered test run after 5 minutes. A test using a full core for minutes is hung or doing too much: kill it, find the test, and bound it or move it to a script.
-- **Don't wait for a low load average.** The build slots above already limit how much runs at once. Just start the build.
-- **Rebuild only what changed.** Workspace code is split across Workspace.swift and its extensions in LuttyApp. Group related changes before rebuilding the app.
-
-Build releases on any Mac whose Command Line Tools match an entry in `release_toolchains` in `Scripts/lutty-dev.toml`. `Scripts/dev doctor` reports whether this one does.
-
-## Batching development
-
-Compile and test cycles are the expensive part. Do more thinking and editing per cycle.
-
-1. **Read, then plan the whole change.** Before compiling, read every file the change touches and decide the full edit set: signatures, call sites and tests.
-2. **Make all related edits, then build once.** Don't build after each small edit. Group edits by module, and finish all `LuttyCore` work before moving to the app or CLI.
-3. **Compile the smallest target that proves the change.** Use `Scripts/dev build --profile core` for core work, `--profile dev` when app code changed, and focused `--filter` tests last.
-4. **Fix all compiler errors in one pass.** Read the whole error list, fix every error, then rebuild.
-5. **Write tests that are small and bounded.**
-   - Use tiny generated images and clips, such as 64×36 pixels and one second, rather than the bundled 1080p, 4K or RAW samples, unless the test needs real footage.
-   - Give each suite a `.timeLimit`.
-   - Stress runs, accuracy sweeps and benchmarks belong in `Scripts/` and print numbers. They are not tests.
-6. **Don't busy-wait.** If the build is broken by someone else's in-progress code, wait a few minutes before retrying. Don't loop rebuilds.
+**Batch the work.** Read every file involved, make all the edits, build once, fix every error, then build again. Finish `LuttyCore` before the app and command line.
 
 ## Which tests to write
 
-The owner cut the Swift tests from 2,995 to about 700, and 720 is the limit. Most of what went repeated another test or restated the code.
-
 - **Write one for** lost work, a wrong picture or sound, a preview that differs from the export, privacy, money, and bugs that came back.
-- **Don't write one for** default values, labels, simple JSON round trips, code that only passes values on, or anything the command-line scenarios already prove.
-- **Look for a home first.** Add a case (`@Test(arguments:)`) or a step to the test that already covers the behaviour.
-- **See it fail.** Break the code on purpose and check that the test catches it, then restore the code.
-- **No silent passes.** A test must not return early, skip its check or compare something with itself. If a sample or tool is missing, use `.enabled(if:)` or `#require`.
-- **No fixed waits.** Wait for the event itself, with a limit.
+- **Don't write one for** default values, labels, simple JSON round trips, code that only passes values on, or anything the command-line scenarios prove.
+- **Look for a home first.** Add a case (`@Test(arguments:)`) or a step to a test that covers the behaviour.
+- **See it fail.** Break the code, check that the test catches it, then restore the code.
+- **Never pass silently.** Use `.enabled(if:)` or `#require` when a sample or tool is missing.
+- **Keep it fast.** Use tiny generated media, such as 64 × 36 pixels and one second. Give each suite a `.timeLimit`. Wait for events, never for a fixed time. Benchmarks and stress runs belong in `Scripts/`.
+- **There is a time limit, not a number limit.** `Scripts/dev test` says when the everyday tier is over its limit. Then make slow tests faster, or move them to the media tier.
 
-## Using subagents
+## Opening Lutty
 
-Subagents are worth it for independent work: separate areas, separate files, or research and review that doesn't compile. They cost tokens, CPU and coordination time, so use as few as the work needs.
+**Only the coordinator opens Lutty,** hidden copies and UI benchmarks included, and only a finished, tested build. An unfinished copy once crashed twice on the owner's screen. Use [`Scripts/ui-capture`](Scripts/ui-capture/README.md), which never takes the focus. After a crash, fix the cause before opening it again. Everyone else checks with builds, tests and `lutty-cli`, and says so.
 
-### Before starting any
+## Subagents
 
-- **Write a brief that stands alone.** The agent sees nothing else. Include:
-  - the goal;
-  - the files it owns;
-  - what it must not touch;
-  - the build and test commands from this file;
-  - what to report.
+- **Brief them fully:** the goal, their files, what not to touch, the commands to run and what to report. Give each its own files, or its own worktree.
+- **In a shared checkout** they don't commit, stash, reset or switch branches. In their own worktree they commit to their own branch.
+- **They don't edit shared docs.** They list the lines needed, and the coordinator adds them.
+- **They report** what is done, tested, skipped and unverified, and every file outside their own. Check a report against the code before passing it on.
+- **Only the coordinator** merges to `main`, pushes and releases.
 
-  Point to reports and specs on disk rather than retyping them.
-- **Give each agent its own files.** In a shared file, allow only small local edits in a named region. Never let two agents restructure the same file.
-- **Snapshot before big parallel work.** Commit the starting point on a branch, or save `git diff` and the untracked files to a backup folder outside temp storage. Cancelled or failed agents leave edits behind, and you need a known baseline to separate them from earlier work.
+## What must stay true
 
-### While they run
-
-- **At most three agents that compile at a time, and usually two.** Research, review and planning agents that don't build can run alongside them.
-- **One builder is often better.** When several agents' changes must compile together, let them edit and have one agent, or the coordinator, build and test once.
-- **No git state changes from subagents.** No commit, stash, checkout, reset or add. Only the coordinator commits, and only when the owner asks.
-- **No doc edits from subagents.** Each lists the doc changes it needs in its report, and the coordinator applies them once. This avoids conflicts in `README.md`, `Docs/README.md`, `Docs/DESIGN.md` and `Docs/CLI.md`.
-- **Don't open Lutty.** Only the coordinator does, including hidden `lutty_ui.py` copies and UI benchmarks, and only on a finished, tested build. An unfinished copy once crashed twice on the owner's screen. After a crash, fix the cause before opening it again. Verify app changes with `Scripts/dev build --profile dev`, tests and `lutty-cli`, and say so in the report.
-
-### When things go wrong
-
-- **Interrupted work** — Check what changed against the original baseline and verify any partial edits before continuing.
-- **CPU starvation:** stop the extra agents and kill their build processes. Their edits stay on disk; resume them later with a takeover brief, two at a time.
-- **Stopping gracefully:** first ask the agents to wrap up: no new fixes, leave files compiling, report unfixed findings with file:line. If they keep working, stop them. Then build once yourself and record anything unverified in `OPEN_ISSUES.md`.
-
-### Reports
-
-Each agent's final message should give:
-1. Each item as done and verified, fixed, newly implemented, or skipped (with the reason).
-2. Every file edited, flagging edits outside its owned files.
-3. User-visible behaviour changes.
-4. Tests added, with the exact build and test commands and results.
-5. Doc updates needed.
-
-The coordinator checks reports against the code before relaying them, and records anything not done in `OPEN_ISSUES.md`.
-
-## Repo conventions that matter to agents
-
-- `main` is the integration branch. Do large efforts in a T3 worktree on their own branch, and merge when done.
-- Living documentation lives in `Docs/` (`Docs/README.md`, `Docs/CLI.md`, `Docs/CHANGELOG.md`, `Docs/DESIGN.md`, `Docs/DESIGN-GUIDE.md`, `Docs/OPEN_ISSUES.md`).
-- Active plans for upcoming features are in `Plans/`, indexed in `Plans/README.md` (completed plans are archived locally in gitignored `Plans/archive/`).
-- To see the app, use `Scripts/ui-capture/lutty_ui.py` (see its README). It screenshots a hidden, isolated Lutty instance with every tab, section, popover and menu, without taking focus or needing Screen Recording. Agents still can't click through the GUI any other way.
-- Preview and export must render the same pixels. Anything a user commits must be undoable, recorded by Automation, and available from the CLI.
+- **Preview and export show the same picture and sound.**
+- **Edits to media, timelines and projects** can be undone, are recorded by Automation where a recipe can hold them, and work from `lutty-cli`. Settings go through `lutty-cli settings`. Camera control, live streaming, exports and other actions that aren't edits need no Undo or Automation.
+- **Living docs** are in `Docs/`, and plans for work not yet built are in [`Plans/`](Plans/README.md).

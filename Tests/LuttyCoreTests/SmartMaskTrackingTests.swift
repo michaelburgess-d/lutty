@@ -233,6 +233,33 @@ struct SmartMaskTrackingTests {
         // Where frames are further apart, so is the reach of each.
         #expect(shows(56))
         #expect(matte.resolvedImage(atEditedTime: 43.0 / 30, timeline: TimelineEdits()) == nil)
+
+        // 7. Rewriting a mask track pack with the same key must not serve stale frames from MaskTrackFrameCache.
+        let sharedCache = MaskTrackFrameCache(maxFramesPerTrack: 8, maxTotalBytes: 1024 * 1024)
+        let rewriteURL = dir.appending(path: "rewrite.lmask")
+        try MaskTrackStore.writePack(
+            to: rewriteURL, width: width, height: height,
+            frames: [MaskTrackFrameInput(pts: .zero, pixels: [UInt8](repeating: 40, count: width * height))],
+            cuts: [], coverage: [MaskTrackRange(start: 0, end: 1)]
+        )
+        let firstHandle = try MaskTrackStore.open(fileURL: rewriteURL, key: "same-key", frameCache: sharedCache)
+        let firstImg = try #require(firstHandle.decodeFrame(at: 0))
+        #expect(try #require(SmartMatteRefinement.extractGray8(from: firstImg)).first == 40)
+
+        try MaskTrackStore.writePack(
+            to: rewriteURL, width: width, height: height,
+            frames: [MaskTrackFrameInput(pts: .zero, pixels: [UInt8](repeating: 200, count: width * height))],
+            cuts: [], coverage: [MaskTrackRange(start: 0, end: 1)]
+        )
+        let secondHandle = try MaskTrackStore.open(fileURL: rewriteURL, key: "same-key", frameCache: sharedCache)
+        let secondImg = try #require(secondHandle.decodeFrame(at: 0))
+        #expect(try #require(SmartMatteRefinement.extractGray8(from: secondImg)).first == 200)
+        // The older handle still reads its own pack's frame without cross-poisoning.
+        let firstAgain = try #require(firstHandle.decodeFrame(at: 0))
+        #expect(try #require(SmartMatteRefinement.extractGray8(from: firstAgain)).first == 40)
+        #expect(sharedCache.frameCount(forTrack: "same-key") == 2)
+        sharedCache.removeAll(forTrack: "same-key")
+        #expect(sharedCache.frameCount(forTrack: "same-key") == 0)
     }
 
     @Test func guidedFilterAndBrushOverSmartMaskOrderAndParity() throws {
@@ -714,6 +741,34 @@ struct SmartMaskTrackingMediaTests {
         let shown = crossfade.timeMap(sourceDuration: CMTime(value: 1, timescale: 1)).shownSourceRanges(excluding: [])
         #expect(shown.map(\.end).first.map { abs($0 - 0.6) < 0.01 } == true, "\(shown)")
         #expect(shown.map(\.start).last.map { abs($0 - 0.4) < 0.01 } == true, "\(shown)")
+
+        // A late-starting picture track (frames only on 0.4...1.0) is neither untracked nor falsely blank before 0.4.
+        let lateShown = TimelineEdits().timeMap(sourceDuration: CMTime(value: 1, timescale: 1))
+            .shownSourceRanges(excluding: [], within: MaskTrackRange(start: 0.4, end: 1.0))
+        #expect(lateShown.count == 1 && abs(lateShown[0].start - 0.4) < 1e-6 && abs(lateShown[0].end - 1.0) < 1e-6)
+        let lateFrames = (4...9).map { idx in
+            MaskTrackStore.compressFrame(
+                pts: CMTime(value: CMTimeValue(idx), timescale: 10),
+                shotIndex: 0,
+                pixels: [UInt8](repeating: 255, count: 16 * 16)
+            )
+        }
+        let lateKey = try AnalysisCacheKey(
+            source: try #require(SourceFingerprint(clipURL)),
+            featureID: "smartMask.lateStartTest",
+            modelID: "test",
+            modelVersion: "1",
+            parameters: "late",
+            schemaVersion: 1
+        )
+        let lateTrack = try MaskTrackStore.saveCompressed(
+            width: 16, height: 16, frames: lateFrames, cuts: [],
+            coverage: [MaskTrackRange(start: 0.0, end: 1.0)],
+            for: lateKey, cache: cache
+        )
+        #expect(lateTrack.covers(rangeStart: 0.0, rangeEnd: 1.0))
+        let lateCoverage = MaskCoverage(track: lateTrack, excluded: [], timeline: TimelineEdits(), duration: 1.0)
+        #expect(lateCoverage.missing.isEmpty && !lateCoverage.isEmpty)
 
         // Cut down to the three dark frames, the same track finds nothing that the export shows, as in a photo without
         // a subject.

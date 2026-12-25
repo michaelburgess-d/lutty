@@ -1,5 +1,6 @@
 import CoreImage
 import Foundation
+import LuttyFoundation
 import ImageIO
 
 /// What a crop must keep in one picture. It is found once, and then the crop of any shape costs nothing.
@@ -134,7 +135,7 @@ public extension GradeEngine {
     /// too small or shows only a part.
     func decodedSmallPicture(of photo: URL, longEdge: Int) -> (image: CIImage, fullSize: CGSize)? {
         let isRaw = photo.pathExtension.lowercased() == "arw"
-        if let source = CGImageSourceCreateWithURL(photo as CFURL, nil) {
+        if let source = CGImageSourceCreateWithURL(photo.mediaFile as CFURL, nil) {
             let index = CGImageSourceGetPrimaryImageIndex(source)
             // Only a RAW's built-in picture is large enough. Others may hold a 160 pixel one with black bars.
             let picture = CGImageSourceCreateThumbnailAtIndex(source, index, [
@@ -162,5 +163,58 @@ public extension GradeEngine {
     private static func hasShape(_ picture: CGImage, of full: CGSize) -> Bool {
         let shape = max(full.width, full.height) / min(full.width, full.height)
         return abs(CGFloat(max(picture.width, picture.height)) / CGFloat(min(picture.width, picture.height)) / shape - 1) < 0.015
+    }
+}
+
+/// Caches detected `CropSubjects` per photo file and normalized `PictureGeometry` off the main actor, so export
+/// preview redraws, preset switches, and the export itself detect people once per photo and geometry.
+internal actor ExportSubjectsCache {
+    static let shared = ExportSubjectsCache()
+
+    private struct Key: Hashable, Sendable {
+        let path: String
+        let fileSize: Int64?
+        let modified: TimeInterval?
+        let geometry: PictureGeometry
+    }
+
+    private var entries: [Key: CropSubjects] = [:]
+    private var order: [Key] = []
+    private var inFlight: [Key: Task<CropSubjects?, Never>] = [:]
+    private static let limit = 64
+
+    func subjects(for source: URL, geometry: PictureGeometry) async -> CropSubjects? {
+        let normalized = geometry.normalized
+        let key = Self.key(for: source, geometry: normalized)
+        if let cached = entries[key] { return cached }
+        if let existing = inFlight[key] { return await existing.value }
+        let task = Task.detached(priority: .userInitiated) { () -> CropSubjects? in
+            let engine = GradeEngine(context: SharedCIContexts.working)
+            return try? engine.cropSubjects(for: source, geometry: normalized)
+        }
+        inFlight[key] = task
+        let result = await task.value
+        inFlight[key] = nil
+        if let result {
+            entries[key] = result
+            order.removeAll { $0 == key }
+            order.append(key)
+            while order.count > Self.limit, let oldest = order.first {
+                order.removeFirst()
+                entries.removeValue(forKey: oldest)
+            }
+        }
+        return result
+    }
+
+    private static func key(for source: URL, geometry: PictureGeometry) -> Key {
+        let resolved = source.resolvingSymlinksInPath().standardizedFileURL
+        let values = try? resolved.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+        return Key(
+            path: resolved.path,
+            fileSize: values?.fileSize.map(Int64.init),
+            modified: values?.contentModificationDate?.timeIntervalSinceReferenceDate,
+            geometry: geometry
+        )
     }
 }

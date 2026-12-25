@@ -55,7 +55,7 @@ public enum FinishDestination: String, CaseIterable, Identifiable, Sendable {
     public var detail: String {
         switch self {
         case .web: "Sharp on any screen, and small enough to send."
-        case .whatsApp: "1600 px photos and compact 480p video, sized for WhatsApp."
+        case .whatsApp: "1600 px photos and 720p video, sized for WhatsApp."
         case .instagram: "1080 px wide in the crop you chose. Files without one keep their shape."
         case .fullSize: "Every pixel: JPEG for photos, MP4 for video."
         }
@@ -108,7 +108,7 @@ public enum FinishDestination: String, CaseIterable, Identifiable, Sendable {
         ])
         switch self {
         case .web: return webVideo
-        case .whatsApp: return Preset(id: "whatsapp-480p")
+        case .whatsApp: return Preset(id: "whatsapp")
         case .fullSize: return Preset(id: ExportPresetCatalog.originalID)
         case .instagram:
             switch crop {

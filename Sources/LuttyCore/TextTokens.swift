@@ -45,7 +45,7 @@ public struct TextTokenContext: Codable, Hashable, Sendable {
         fallbackTimeZone: TimeZone = .current,
         title: String? = nil
     ) {
-        let stem = source.deletingPathExtension().lastPathComponent
+        let stem = source.itemStem
         self.fileName = Self.nonEmpty(stem)
         let captured = metadata?.captureDate
         self.captureDate = captured

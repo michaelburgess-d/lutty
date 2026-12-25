@@ -4,6 +4,7 @@ import CoreImage
 import CoreMedia
 import CoreVideo
 import Foundation
+import LuttyFoundation
 import ImageIO
 import os
 import simd
@@ -1048,7 +1049,7 @@ public enum PictureMetadata {
     /// Read the upright dimensions and focal length together when loading a still.
     public static func stillProperties(for url: URL) -> (size: CGSize?, focalLength35: Double?) {
         guard !GradeEngine.isVideo(url),
-              let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let source = CGImageSourceCreateWithURL(url.mediaFile as CFURL, nil),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, CGImageSourceGetPrimaryImageIndex(source), nil)
                 as? [CFString: Any] else { return (nil, nil) }
         let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue ?? 0
@@ -1068,7 +1069,7 @@ public enum PictureMetadata {
         if ext == "mkv" {
             return await ffprobeSampleAspectRatio(for: url)
         }
-        let asset = AVURLAsset(url: url)
+        let asset = AVURLAsset(url: url.mediaFile)
         guard let track = try? await asset.loadTracks(withMediaType: .video).first,
               let descriptions = try? await track.load(.formatDescriptions),
               let format = descriptions.first else { return nil }
@@ -1098,7 +1099,7 @@ public enum PictureMetadata {
               let data = try? await FFmpegCall.run(tools.ffprobe, arguments: [
                   "-v", "error", "-select_streams", "v:0",
                   "-show_entries", "stream=sample_aspect_ratio",
-                  "-of", "default=noprint_wrappers=1:nokey=1", url.path,
+                  "-of", "default=noprint_wrappers=1:nokey=1", url.mediaFile.path,
               ], title: "inspect sample aspect ratio") else { return nil }
         let output = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         guard let ratio = FrameCrop.parseRatio(output),
