@@ -1,3 +1,4 @@
+import CoreMedia
 import Foundation
 import LuttyCore
 import LuttyFoundation
@@ -15,7 +16,7 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
     /// Whether this step needs a version 20 workflow.
     var changesScenes: Bool {
         switch change {
-        case .scenes, .titleCardLength, .annotations, .improveDraft, .turnOffDraft: true
+        case .scenes, .removePassage, .titleCardLength, .annotations, .improveDraft, .turnOffDraft: true
         default: false
         }
     }
@@ -45,6 +46,8 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
         case scenes([CompositeScene], layouts: [CompositeLayout], openingShiftSeconds: Double? = nil)
         /// How long the title card that starts at `atSeconds` shows. What follows it moves too.
         case titleCardLength(seconds: Double, atSeconds: Double)
+        /// Cuts a passage out of every recording of a take at once, in Composite timeline seconds.
+        case removePassage(startSeconds: Double, endSeconds: Double)
         /// Every timed teaching annotation as an edit left it.
         case annotations([CompositeAnnotation])
         /// The improved draft of a recording, with what was measured in it. Another recording keeps its own length.
@@ -75,6 +78,8 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             case hideIgnoredRegionsOverride
             case scenes
             case layouts
+            case startSeconds
+            case endSeconds
             case openingShiftSeconds
             case annotations
             case draft
@@ -92,6 +97,7 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             case cleanupPreset
             case scenes
             case titleCardLength
+            case removePassage
             case annotations
             case improveDraft
             case turnOffDraft
@@ -164,6 +170,11 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
                     seconds: try container.decode(Double.self, forKey: .durationSeconds),
                     atSeconds: try container.decode(Double.self, forKey: .atSeconds)
                 )
+            case .removePassage:
+                self = .removePassage(
+                    startSeconds: try container.decode(Double.self, forKey: .startSeconds),
+                    endSeconds: try container.decode(Double.self, forKey: .endSeconds)
+                )
             case .annotations:
                 self = .annotations(try container.decode([CompositeAnnotation].self, forKey: .annotations))
             case .improveDraft:
@@ -222,6 +233,10 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
                 try container.encode(Kind.titleCardLength, forKey: .kind)
                 try container.encode(seconds, forKey: .durationSeconds)
                 try container.encode(atSeconds, forKey: .atSeconds)
+            case let .removePassage(startSeconds, endSeconds):
+                try container.encode(Kind.removePassage, forKey: .kind)
+                try container.encode(startSeconds, forKey: .startSeconds)
+                try container.encode(endSeconds, forKey: .endSeconds)
             case let .annotations(annotations):
                 try container.encode(Kind.annotations, forKey: .kind)
                 try container.encode(annotations, forKey: .annotations)
@@ -381,6 +396,11 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             guard seconds.isFinite, seconds > 0, atSeconds.isFinite, atSeconds >= 0 else {
                 throw LuttyError.message("A Composite title card length step needs a positive length and a valid start time.")
             }
+        case let .removePassage(startSeconds, endSeconds):
+            guard startSeconds.isFinite, startSeconds >= 0,
+                  endSeconds.isFinite, endSeconds > startSeconds else {
+                throw LuttyError.message("A Composite remove passage step needs a valid start and end time.")
+            }
         case let .annotations(annotations):
             try CompositeProject.validateAnnotations(annotations)
         case let .improveDraft(proposal):
@@ -393,9 +413,12 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
     }
 
     /// Replays this single step deterministically onto `project`.
-    /// `sourceEdits` are the recordings' own edits from Video, which the improved draft works around.
-    public func applying(to project: CompositeProject,
-                         sourceEdits: [String: CompositeSourceEditOverrides] = [:]) -> CompositeProject {
+    /// `sourceEdits` are the recordings' own edits from Video, which cuts and the improved draft work around.
+    public func applying(
+        to project: CompositeProject,
+        sourceDurations: [String: CMTime] = [:],
+        sourceEdits: [String: CompositeSourceEditOverrides] = [:]
+    ) throws -> CompositeProject {
         switch change {
         case let .layout(layoutID, atSeconds):
             guard project.layout(forID: layoutID) != nil else { return project }
@@ -543,6 +566,26 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             rebuilt.marks = project.marks
             rebuilt.redoMarkers = project.redoMarkers
             rebuilt.sourceSessionDirectory = project.sourceSessionDirectory
+            // The recording keeps its trims and removed passages, and its scenes their place, as in the app.
+            if let existing = project.sources.first(where: { $0.path == recordingPath }) {
+                for index in rebuilt.sources.indices where rebuilt.sources[index].path == recordingPath {
+                    rebuilt.sources[index].offsetSeconds = existing.offsetSeconds
+                    rebuilt.sources[index].trimStartSeconds = existing.trimStartSeconds
+                    rebuilt.sources[index].trimEndSeconds = existing.trimEndSeconds
+                    rebuilt.sources[index].removedRanges = existing.removedRanges
+                }
+                let start = max(0, existing.offsetSeconds)
+                for index in rebuilt.scenes.indices {
+                    let native = rebuilt.scenes[index].startSeconds
+                    rebuilt.scenes[index].startSeconds = native <= 1e-6
+                        ? start : max(start, CompositeProject.masterTime(for: existing, atNativeSeconds: native))
+                }
+                // Scenes that a trim or cut left no time for.
+                let starts = rebuilt.scenes.map(\.startSeconds)
+                rebuilt.scenes = rebuilt.scenes.indices.filter { index in
+                    index + 1 >= starts.count || starts[index + 1] > starts[index] + 1e-6
+                }.map { rebuilt.scenes[$0] }
+            }
             return rebuilt.takingAnnotations(project.annotations)
 
         case let .cleanupPreset(preset, silenceTrimStart, silenceTrimEnd, hideIgnoredRegionsOverride):
@@ -601,6 +644,14 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             guard let scene = project.scenes.first(where: { $0.titleCard != nil && abs($0.startSeconds - atSeconds) <= 0.01 })
             else { return project }
             return project.settingTitleCardSeconds(seconds, sceneID: scene.id)
+
+        case let .removePassage(startSeconds, endSeconds):
+            return try CompositePlanner.removing(
+                [startSeconds..<endSeconds],
+                from: project,
+                sourceDurations: sourceDurations,
+                sourceEdits: sourceEdits
+            )
         case let .annotations(annotations):
             // Another project may not have these sources. Its main picture takes their place.
             let main = project.defaultFocusSourceID(at: 0) ?? project.sources.first(where: \.role.isVisual)?.id
@@ -639,10 +690,20 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
 
 public extension CompositeProject {
     /// Replays `steps` sequentially onto this Composite project, returning the resulting project.
-    func applying(_ steps: [AutomationCompositeStep],
-                  sourceEdits: [String: CompositeSourceEditOverrides] = [:]) -> CompositeProject {
-        steps.reduce(self) { current, step in
-            step.applying(to: current, sourceEdits: sourceEdits)
+    func applying(
+        _ steps: [AutomationCompositeStep],
+        sourceDurations: [String: CMTime] = [:],
+        sourceEdits: [String: CompositeSourceEditOverrides] = [:]
+    ) throws -> CompositeProject {
+        try steps.reduce(self) { current, step in
+            // A step may give a recording's sources new IDs. What is known about the file still holds.
+            func known<Value>(_ values: [String: Value]) -> [String: Value] {
+                current.sources.reduce(into: values) { result, source in
+                    guard result[source.id] == nil else { return }
+                    result[source.id] = sources.first { $0.path == source.path && values[$0.id] != nil }.flatMap { values[$0.id] }
+                }
+            }
+            return try step.applying(to: current, sourceDurations: known(sourceDurations), sourceEdits: known(sourceEdits))
         }
     }
 }
@@ -651,11 +712,14 @@ public extension AutomationWorkflow {
     var hasCompositeSteps: Bool { !composite.isEmpty }
 
     /// Validates this workflow and replays its Composite steps sequentially onto `project`.
-    func applyingComposite(to project: CompositeProject,
-                           sourceEdits: [String: CompositeSourceEditOverrides] = [:]) throws -> CompositeProject {
+    func applyingComposite(
+        to project: CompositeProject,
+        sourceDurations: [String: CMTime] = [:],
+        sourceEdits: [String: CompositeSourceEditOverrides] = [:]
+    ) throws -> CompositeProject {
         try validate()
         try project.validate()
-        let result = project.applying(composite, sourceEdits: sourceEdits)
+        let result = try project.applying(composite, sourceDurations: sourceDurations, sourceEdits: sourceEdits)
         try result.validate()
         return result
     }

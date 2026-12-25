@@ -857,7 +857,7 @@ public enum ClipExport {
                     let changed = clipGrade.timeline.keepOnly(
                         sourceRanges: [startTime..<endTime],
                         sourceDuration: sourceDuration,
-                        preservingGaps: true
+                        keepsGaps: true
                     )
                     let alreadyMatchesClip = oldSegments.allSatisfy { segment in
                         if segment.isFreeze {
