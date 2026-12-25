@@ -53,6 +53,30 @@ final class CollectionsController: ObservableObject {
         }
     }
 
+    enum PageStyleSheet: Identifiable, Equatable {
+        case save(initialName: String)
+        case rename(currentName: String)
+        case remove(SavedCollectionPageStyle)
+        case replaceMissingFonts(
+            saved: SavedCollectionPageStyle,
+            missingCreditFont: String?,
+            missingSubtitleFont: String?
+        )
+
+        var id: String {
+            switch self {
+            case .save(let initialName):
+                "save-\(initialName)"
+            case .rename(let currentName):
+                "rename-\(currentName)"
+            case .remove(let saved):
+                "remove-\(saved.name)"
+            case .replaceMissingFonts(let saved, let credit, let subtitle):
+                "fonts-\(saved.name)-\(credit ?? "")-\(subtitle ?? "")"
+            }
+        }
+    }
+
     struct ExportCompletion: Equatable {
         let directory: URL
         let pictureCount: Int
@@ -122,6 +146,9 @@ final class CollectionsController: ObservableObject {
     /// Set when the person clicks "Add From Media" so a return pill appears in Media's top strip.
     @Published var returnCollectionID: UUID?
     @Published var nameSheet: NameSheet?
+    @Published var pageStyleSheet: PageStyleSheet?
+    @Published var savedPageStyles: [SavedCollectionPageStyle] = []
+    @Published var pageStylesLoadError: String?
 
     /// Source availability checked off the main thread (`ready`, `missing`, `changed`).
     @Published var sourceStates: [UUID: CollectionSourceState] = [:]
@@ -139,11 +166,11 @@ final class CollectionsController: ObservableObject {
             handleOutputChanged()
         }
     }
-    @Published var proof = CollectionProofOptions() {
-        didSet {
-            guard oldValue != proof else { return }
-            handleProofOptionsChanged()
-        }
+    var activePageStyle: CollectionPageStyle {
+        activeCollection?.pageStyle ?? CollectionPageStyle()
+    }
+    var proof: CollectionProofOptions {
+        CollectionProofOptions(pageStyle: activePageStyle)
     }
     @Published var proofFacingPages = false {
         didSet {
@@ -309,6 +336,7 @@ final class CollectionsController: ObservableObject {
         steppedOrigins = [:]
         returnCollectionID = nil
         nameSheet = nil
+        pageStyleSheet = nil
         exportError = nil
         lastExportCompletion = nil
         destinationDirectory = nil
@@ -340,6 +368,7 @@ final class CollectionsController: ObservableObject {
             && viewState.lastPage == Page.media.automationName
             && savedOpen
         isOpen = shouldOpen
+        refreshSavedPageStyles()
         if isOpen {
             refreshSourceStates()
             refreshLargeImage()
@@ -378,6 +407,7 @@ final class CollectionsController: ObservableObject {
         proofFacingPages = false
         returnCollectionID = nil
         nameSheet = nil
+        pageStyleSheet = nil
         sourceStates = [:]
         renderFailures = [:]
         steppedOrigins = [:]
@@ -436,6 +466,7 @@ final class CollectionsController: ObservableObject {
             isOpen = true
             workspace.scheduleProjectSidecarSave(marksChange: false)
         }
+        refreshSavedPageStyles()
         refreshSourceStates()
         scheduleVisibleThumbnails()
         refreshLargeImage()
@@ -485,6 +516,7 @@ final class CollectionsController: ObservableObject {
         viewMode = output == .proof && !(id.flatMap { store[$0]?.placements.isEmpty } ?? true) ? .proof : .grid
         clearSearch()
         syncSelectionToActiveCollection()
+        refreshSavedPageStyles()
         refreshSourceStates()
         scheduleVisibleThumbnails()
         refreshLargeImage()

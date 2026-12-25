@@ -126,14 +126,18 @@ public struct MediaCollection: Identifiable, Codable, Equatable, Sendable {
     public var name: String
     /// Goes over every picture, after its source's own look.
     public var look: FrameLook?
+    /// Saved PDF proof page setup and credit typography. Nil uses the defaults.
+    public var pageStyle: CollectionPageStyle?
     public internal(set) var sources: [CollectionSource]
     public internal(set) var placements: [CollectionPlacement]
 
     public init(id: UUID = UUID(), name: String, look: FrameLook? = nil,
+                pageStyle: CollectionPageStyle? = nil,
                 sources: [CollectionSource] = [], placements: [CollectionPlacement] = []) {
         self.id = id
         self.name = name
         self.look = look
+        self.pageStyle = pageStyle
         self.sources = sources
         self.placements = placements
     }
@@ -145,6 +149,49 @@ public struct MediaCollection: Identifiable, Codable, Equatable, Sendable {
     /// The looks a placement is drawn with, in order: its source's, then the collection's.
     public func looks(for placement: CollectionPlacement) -> (source: FrameLook?, collection: FrameLook?) {
         (placement.look ?? source(of: placement)?.look, placement.collectionLook ?? look)
+    }
+
+    /// Page setup and credit typography for saving as a reusable page style.
+    /// Picks up credit fonts and scale from the collection's films when any have credits.
+    public func effectivePageStyle() -> CollectionPageStyle {
+        var style = pageStyle ?? CollectionPageStyle()
+        let credits = sources.compactMap(\.credit)
+        guard let first = credits.first else { return style }
+        if let titled = credits.first(where: { !$0.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+            style.creditTypography.creditFont = titled.creditFont
+        } else if let font = first.creditFont {
+            style.creditTypography.creditFont = font
+        }
+        if let subtitled = credits.first(where: \.hasSubtitles) {
+            style.creditTypography.subtitleFont = subtitled.subtitleFont
+        } else if let font = first.subtitleFont {
+            style.creditTypography.subtitleFont = font
+        }
+        style.creditTypography.scale = first.scale
+        return style
+    }
+
+    /// Applies a page style's layout and copies its credit typography onto every film credit in this collection,
+    /// leaving film titles, subtitle files, tracks and offsets untouched.
+    public mutating func applyPageStyle(
+        _ style: CollectionPageStyle,
+        creditFontOverride: String? = nil,
+        subtitleFontOverride: String? = nil
+    ) throws {
+        var resolved = try style.validated()
+        if let creditFontOverride {
+            resolved.creditTypography.creditFont = creditFontOverride == FrameCredit.defaultFont ? nil : creditFontOverride
+        }
+        if let subtitleFontOverride {
+            resolved.creditTypography.subtitleFont = subtitleFontOverride == FrameCredit.defaultFont ? nil : subtitleFontOverride
+        }
+        resolved = try resolved.validated()
+        pageStyle = resolved == CollectionPageStyle() ? nil : resolved
+        for index in sources.indices where sources[index].kind == .film && sources[index].credit != nil {
+            sources[index].credit?.creditFont = resolved.creditTypography.creditFont
+            sources[index].credit?.subtitleFont = resolved.creditTypography.subtitleFont
+            sources[index].credit?.scale = resolved.creditTypography.scale
+        }
     }
 
     /// `placements` keeps its order. Pinned placements stay at their number, or as near as the count allows.

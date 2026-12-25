@@ -127,3 +127,145 @@ def collections(cli, root):
     _, _, relinked = export("relinked-undone")
     assert relinked[0] == before[0] and relinked[2] == before[2]
     assert json.loads((project / "collections.json").read_text())["schemaVersion"] == 1
+
+    # Saved page styles: save from one project, reuse in another, undo, proof without flags, missing font, independence.
+    styles_file = root / "page-styles" / "CollectionPageStyles.json"
+    styles_env = {"LUTTY_PAGE_STYLES_PATH": str(styles_file)}
+
+    styled_plan = root / "styled-picks.json"
+    cli.call(
+        "frames", "extract", moved, "--at", "0.2",
+        "--credit-title", "Book One Title", "--credit-font", "Helvetica Neue", "--credit-scale", "1.2",
+        "--save-plan", styled_plan, without_workspace=True, env_overrides=styles_env,
+    )
+    _pcall(cli, project, "collection", "create", "Spring", env_overrides=styles_env)
+    _pcall(cli, project, "collection", "add", "Spring", moved, "--plan", styled_plan, env_overrides=styles_env)
+    page_set = _pcall(
+        cli, project, "collection", "page", "Spring",
+        "--page", "a5", "--orientation", "portrait", "--margin", "12", "--captions", "on", "--credits", "on",
+        env_overrides=styles_env,
+    )
+    assert page_set["changed"] and page_set["page"] == "a5" and page_set["orientation"] == "portrait", page_set
+    assert page_set["margin"] == 12 and page_set["captions"] is True and page_set["credits"] is True, page_set
+    page_read = _pcall(cli, project, "collection", "page", "Spring", env_overrides=styles_env)
+    assert not page_read["changed"] and page_read["page"] == "a5" and page_read["margin"] == 12, page_read
+
+    saved_style = _pcall(
+        cli, project, "collection", "style", "save", "Monograph", "--from", "Spring",
+        env_overrides=styles_env,
+    )
+    assert saved_style["name"] == "Monograph" and saved_style["page"] == "a5", saved_style
+    assert saved_style["orientation"] == "portrait" and saved_style["margin"] == 12, saved_style
+    assert saved_style["captions"] is True and saved_style["credits"] is True, saved_style
+    assert saved_style["creditTypography"]["creditFont"] == "Helvetica Neue", saved_style
+    assert abs(saved_style["creditTypography"]["scale"] - 1.2) < 1e-6, saved_style
+    raw_store = styles_file.read_text()
+    assert "Book One Title" not in raw_store and "Moved.mov" not in raw_store and "Private words" not in raw_store
+
+    _pcall(
+        cli, project, "collection", "style", "save", "Monograph", "--from", "Spring",
+        expected=("E_EXISTS", 1), env_overrides=styles_env,
+    )
+    listed = cli.call("collection", "style", "list", without_workspace=True, env_overrides=styles_env)
+    assert listed["count"] == 1 and listed["styles"][0]["name"] == "Monograph", listed
+    shown_style = cli.call("collection", "style", "show", "Monograph", without_workspace=True, env_overrides=styles_env)
+    assert shown_style["name"] == "Monograph" and shown_style["margin"] == 12, shown_style
+
+    # Second project with different media and its own credit title.
+    photo2, film2, project2 = root / "photo2.png", root / "SecondFilm.mov", root / "Second.luttyproj"
+    tiny_png(photo2, (40, 120, 160))
+    make_video(film2, "0x308050", duration=0.5)
+    cli.call("project", "init", project2, "--kind", "edit", without_workspace=True)
+    _pcall(cli, project2, "project", "media", "add", photo2, film2)
+    _pcall(cli, project2, "collection", "create", "Winter", env_overrides=styles_env)
+    _pcall(cli, project2, "collection", "add", "Winter", photo2, env_overrides=styles_env)
+    _pcall(cli, project2, "collection", "add", "Winter", film2, "--at", "0.2", env_overrides=styles_env)
+    _pcall(cli, project2, "collection", "source", "Winter", film2, "--title", "Winter Film", env_overrides=styles_env)
+
+    applied = _pcall(cli, project2, "collection", "style", "apply", "Monograph", "Winter", env_overrides=styles_env)
+    assert applied["changed"] and applied["undo"] == "Apply Page Style" and applied["updatedCredits"] == 1, applied
+    winter = _pcall(cli, project2, "collection", "show", "Winter", env_overrides=styles_env)
+    assert winter["pageStyle"]["page"] == "a5" and winter["pageStyle"]["orientation"] == "portrait", winter
+    assert winter["pageStyle"]["margin"] == 12 and winter["pageStyle"]["captions"] is True and winter["pageStyle"]["credits"] is True, winter
+    film2_source = next(s for s in winter["sources"] if s["file"] == cli_path(film2))
+    assert film2_source["title"] == "Winter Film", film2_source
+    assert film2_source["creditFont"] == "Helvetica Neue" and abs(film2_source["creditScale"] - 1.2) < 1e-6, film2_source
+
+    # Undoing reverts both page setup and credit typography while keeping the film title.
+    undone = _pcall(cli, project2, "collection", "undo", env_overrides=styles_env)
+    assert undone["undone"] == "Apply Page Style", undone
+    winter_undone = _pcall(cli, project2, "collection", "show", "Winter", env_overrides=styles_env)
+    assert winter_undone["pageStyle"]["page"] == "a4" and winter_undone["pageStyle"]["margin"] == 15, winter_undone
+    assert winter_undone["pageStyle"]["captions"] is False and winter_undone["pageStyle"]["credits"] is False, winter_undone
+    film2_undone = next(s for s in winter_undone["sources"] if s["file"] == cli_path(film2))
+    assert film2_undone["title"] == "Winter Film" and film2_undone["creditFont"] is None, film2_undone
+    assert abs(film2_undone["creditScale"] - 1.0) < 1e-6, film2_undone
+
+    # Redo restores the applied style, and `collection proof` without flags uses it.
+    _pcall(cli, project2, "collection", "redo", env_overrides=styles_env)
+    winter_proof = root / "winter-proof.pdf"
+    proof_res = _pcall(cli, project2, "collection", "proof", "Winter", winter_proof, env_overrides=styles_env)
+    assert proof_res["count"] == 2 and proof_res["page"] == "a5" and proof_res["orientation"] == "portrait", proof_res
+    assert proof_res["margin"] == 12 and proof_res["captions"] is True and proof_res["credits"] is True, proof_res
+    pdf_bytes = winter_proof.read_bytes()
+    assert pdf_bytes.startswith(b"%PDF") and pdf_bytes.count(b"/Type /Page ") == 2
+    media_box = re.search(rb"/MediaBox\s*\[\s*0\s+0\s+([0-9.]+)\s+([0-9.]+)\s*\]", pdf_bytes)
+    assert media_box and abs(float(media_box.group(1)) - 419.53) < 1.0 and abs(float(media_box.group(2)) - 595.28) < 1.0
+
+    # Flags on `collection proof` override for that run only.
+    override_proof = root / "winter-override.pdf"
+    override_res = _pcall(
+        cli, project2, "collection", "proof", "Winter", override_proof, "--page", "square", "--margin", "5",
+        env_overrides=styles_env,
+    )
+    assert override_res["page"] == "square" and override_res["margin"] == 5, override_res
+    still_a5 = _pcall(cli, project2, "collection", "page", "Winter", env_overrides=styles_env)
+    assert still_a5["page"] == "a5" and still_a5["margin"] == 12, still_a5
+
+    # A missing font is refused with a clear message naming it, unless `--font` supplies a replacement.
+    doc = json.loads(styles_file.read_text())
+    missing_entry = json.loads(json.dumps(doc["styles"][0]))
+    missing_entry["name"] = "MissingFontStyle"
+    missing_entry["style"]["creditTypography"]["creditFont"] = "NoSuchLuttyFont999"
+    doc["styles"].append(missing_entry)
+    styles_file.write_text(json.dumps(doc))
+
+    missing_err = _pcall(
+        cli, project2, "collection", "style", "apply", "MissingFontStyle", "Winter",
+        expected=("E_COLLECTION", 1), env_overrides=styles_env,
+    )
+    assert "NoSuchLuttyFont999" in missing_err, missing_err
+    replaced = _pcall(
+        cli, project2, "collection", "style", "apply", "MissingFontStyle", "Winter", "--font", "Menlo",
+        env_overrides=styles_env,
+    )
+    assert replaced["replacedFonts"] == {"NoSuchLuttyFont999": "Menlo"}, replaced
+    winter_menlo = _pcall(cli, project2, "collection", "show", "Winter", env_overrides=styles_env)
+    film2_menlo = next(s for s in winter_menlo["sources"] if s["file"] == cli_path(film2))
+    assert film2_menlo["title"] == "Winter Film" and film2_menlo["creditFont"] == "Menlo", film2_menlo
+    _pcall(cli, project2, "collection", "undo", env_overrides=styles_env)
+
+    # Changing, renaming or removing the saved style afterwards leaves existing projects untouched.
+    _pcall(
+        cli, project, "collection", "page", "Spring",
+        "--page", "letter", "--orientation", "landscape", "--margin", "25", "--captions", "off", "--credits", "off",
+        env_overrides=styles_env,
+    )
+    _pcall(
+        cli, project, "collection", "style", "save", "Monograph", "--from", "Spring", "--replace",
+        env_overrides=styles_env,
+    )
+    renamed = cli.call(
+        "collection", "style", "rename", "Monograph", "Monograph v2",
+        without_workspace=True, env_overrides=styles_env,
+    )
+    assert renamed["name"] == "Monograph v2" and renamed["page"] == "letter", renamed
+    cli.call("collection", "style", "remove", "Monograph v2", without_workspace=True, env_overrides=styles_env)
+    cli.call("collection", "style", "remove", "MissingFontStyle", without_workspace=True, env_overrides=styles_env)
+    assert cli.call("collection", "style", "list", without_workspace=True, env_overrides=styles_env)["count"] == 0
+
+    winter_after = _pcall(cli, project2, "collection", "show", "Winter", env_overrides=styles_env)
+    assert winter_after["pageStyle"]["page"] == "a5" and winter_after["pageStyle"]["orientation"] == "portrait", winter_after
+    assert winter_after["pageStyle"]["margin"] == 12 and winter_after["pageStyle"]["captions"] is True, winter_after
+    film2_after = next(s for s in winter_after["sources"] if s["file"] == cli_path(film2))
+    assert film2_after["title"] == "Winter Film" and film2_after["creditFont"] == "Helvetica Neue", film2_after
