@@ -378,7 +378,7 @@ def queue_wait_during_write(cli, root):
         expected=("E_EXPORT", 1), return_envelope=True,
     )
     assert missing_env["result"]["status"] == "failed", missing_env
-    assert "without writing" in missing_env["result"]["error"], missing_env
+    assert "exported file is missing" in missing_env["result"]["error"], missing_env
 
 
 @scenario(name="auxiliary-publications", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("storage",), legacy_suite="extension")

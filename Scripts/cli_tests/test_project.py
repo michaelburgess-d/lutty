@@ -13,7 +13,7 @@ from .fixtures import decode_rgba_pixels, image_size, tiny_png
 from .harness import cli_path, scenario
 
 
-def _pcall(cli, project_path, *args, expected=None, env_overrides=None):
+def _pcall(cli, project_path, *args, expected=None, env_overrides=None, return_envelope=False):
     return cli.call(
         "--project",
         project_path,
@@ -21,6 +21,7 @@ def _pcall(cli, project_path, *args, expected=None, env_overrides=None):
         expected=expected,
         without_workspace=True,
         env_overrides=env_overrides,
+        return_envelope=return_envelope,
     )
 
 
@@ -322,6 +323,24 @@ def project_lifecycle(cli, root):
     assert run_location("--strip-gps", project=new_proj) == "omit"
     assert delivery(second_proj)["stripGPS"] is True
     cli.call("settings", "reset", "--all", without_workspace=True)
+
+    # A failed --project export returns exit 1 with empty outputs and leaves export.json unchanged.
+    export_json_before = (second_proj / "export.json").read_bytes()
+    locked_proj_out = root / "project-locked-out"
+    locked_proj_out.mkdir()
+    os.chmod(locked_proj_out, 0o500)
+    try:
+        failed_proj_env = _pcall(
+            cli, second_proj, "export", "run", locked_proj_out, "--preset", "instagram-feed",
+            expected=("E_EXPORT", 1), return_envelope=True,
+        )
+    finally:
+        os.chmod(locked_proj_out, 0o755)
+    failed_proj_res = failed_proj_env["result"]
+    assert "1 export failed" in failed_proj_env["error"]["message"], failed_proj_env
+    assert failed_proj_res["failures"] == 1 and failed_proj_res["outputs"] == [], failed_proj_res
+    assert failed_proj_res["jobs"][0]["status"] == "failed", failed_proj_res
+    assert (second_proj / "export.json").read_bytes() == export_json_before
 
 
 @scenario(name="project_folders_and_removed_media", tier="full", needs_samples=False, needs_ffmpeg=False, tags=("project", "media"))

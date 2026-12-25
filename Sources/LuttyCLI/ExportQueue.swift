@@ -230,6 +230,7 @@ enum ExportQueue {
                     state[index].status = "done"
                     state[index].error = nil
                     clearSpacePause(for: job, in: &state, at: index)
+                    promoteLastExport(in: &state, at: index)
                     continue
                 }
                 let present = splitURLs.filter {
@@ -251,6 +252,7 @@ enum ExportQueue {
                 state[index].status = "done"
                 state[index].error = nil
                 clearSpacePause(for: job, in: &state, at: index)
+                promoteLastExport(in: &state, at: index)
                 continue
             }
             // A restarted worker cannot verify ownership of abandoned scratch or a different public file.
@@ -479,6 +481,7 @@ enum ExportQueue {
                     state[index].deliveries = output.deliveries.map { $0.published(at: destination) }
                     state[index].status = "done"
                     clearSpacePause(for: job, in: &state, at: index)
+                    promoteLastExport(in: &state, at: index)
                     published = true
                 } else {
                     fail(at: index, in: &state, error: ExportPublication.error(ESTALE, at: destination), writing: destination)
@@ -513,6 +516,13 @@ enum ExportQueue {
             let storage = ExportFailure.Storage(destination: URL(fileURLWithPath: job.output))
             state.pausedExportVolumes?.subtract(storage.pauses(in: volumes))
             state[index].spaceRetryVolumes = nil
+        }
+    }
+
+    private static func promoteLastExport(in state: inout ExportQueueState, at index: Int) {
+        if let pending = state[index].pendingLastExport {
+            state.lastExport = pending
+            state[index].pendingLastExport = nil
         }
     }
 
