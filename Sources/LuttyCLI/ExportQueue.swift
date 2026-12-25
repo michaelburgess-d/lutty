@@ -1,10 +1,134 @@
 import Darwin
 import Foundation
 import LuttyCore
+import os
 
 enum ExportQueue {
     private static let terminal: Set<String> = ["done", "failed", "cancelled"]
     private static let active: Set<String> = ["rendering", "cancelling", "publishing"]
+    private static let defaultStallSeconds: Double = 60
+    private static let maxStallAttempts = 2
+
+    private struct ExportStallError: Error, Sendable {
+        let stage: String
+    }
+
+    private struct AttemptOutcome<T: Sendable>: Sendable {
+        let result: Result<T, Error>
+        let abandonedWork: Bool
+    }
+
+    /// Tracks the last sign of life on a clock that pauses while the Mac sleeps.
+    private final class ExportProgressTracker: Sendable {
+        private struct State {
+            var lastActivity: SuspendingClock.Instant = .now
+            var stage: String = "preparing"
+        }
+
+        private let state = OSAllocatedUnfairLock(initialState: State())
+
+        func record(stage: String) {
+            state.withLock { data in
+                data.lastActivity = .now
+                data.stage = stage
+            }
+        }
+
+        func stalledStage(after limit: Duration) -> String? {
+            state.withLock { data in
+                SuspendingClock.now - data.lastActivity >= limit ? data.stage : nil
+            }
+        }
+    }
+
+    /// Races the export task against cancellation and the stall watchdog without awaiting a stuck call.
+    private final class AttemptCoordinator<T: Sendable>: @unchecked Sendable {
+        private struct State {
+            var result: Result<T, Error>?
+            var workResult: Result<T, Error>?
+            var workDone = false
+            var continuation: CheckedContinuation<Result<T, Error>, Never>?
+        }
+
+        private let lock = OSAllocatedUnfairLock(initialState: State())
+
+        var isWorkDone: Bool { lock.withLock { $0.workDone } }
+        var workResult: Result<T, Error>? { lock.withLock { $0.workResult } }
+
+        func completeWork(_ result: Result<T, Error>) {
+            let cont: CheckedContinuation<Result<T, Error>, Never>? = lock.withLock { state in
+                state.workDone = true
+                state.workResult = result
+                guard state.result == nil else { return nil }
+                state.result = result
+                let c = state.continuation
+                state.continuation = nil
+                return c
+            }
+            cont?.resume(returning: result)
+        }
+
+        func abort(_ error: Error) {
+            let cont: CheckedContinuation<Result<T, Error>, Never>? = lock.withLock { state in
+                guard state.result == nil else { return nil }
+                state.result = .failure(error)
+                let c = state.continuation
+                state.continuation = nil
+                return c
+            }
+            cont?.resume(returning: .failure(error))
+        }
+
+        func wait() async -> Result<T, Error> {
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { continuation in
+                    let immediate: Result<T, Error>? = lock.withLock { state in
+                        if let result = state.result { return result }
+                        state.continuation = continuation
+                        return nil
+                    }
+                    if let immediate {
+                        continuation.resume(returning: immediate)
+                    }
+                }
+            } onCancel: {
+                self.abort(CancellationError())
+            }
+        }
+    }
+
+    private static var stallLimitSeconds: Double {
+        if let raw = ProcessInfo.processInfo.environment["LUTTY_TEST_EXPORT_STALL_SECONDS"],
+           let value = Double(raw), value.isFinite, value > 0 {
+            return value
+        }
+        return defaultStallSeconds
+    }
+
+    private static func formattedSeconds(_ seconds: Double) -> String {
+        let rounded = seconds.rounded()
+        if abs(seconds - rounded) < 1e-6 {
+            let whole = Int(rounded)
+            return whole == 1 ? "1 second" : "\(whole) seconds"
+        }
+        let text = String(format: "%.2g", locale: Locale(identifier: "en_US_POSIX"), seconds)
+        return "\(text) seconds"
+    }
+
+    private static func stallFailureError(for job: WorkspaceState.Job, stage: String, seconds: Double) -> Error {
+        let fileName = URL(fileURLWithPath: job.file).itemName
+        let duration = formattedSeconds(seconds)
+        return LuttyError.message(
+            "\(fileName) stopped making progress during \(stage) (no progress for \(duration), tried twice)."
+        )
+    }
+
+    private static func isCancelledInWorkspace(jobID: String, workspace: String) -> Bool {
+        guard let (file, _) = try? WorkspaceRevision.open(workspace),
+              let data = try? file.readToEnd(),
+              let state = try? ExportQueueSnapshot.decode(data) else { return false }
+        return state.jobs.first(where: { $0.id == jobID })?.status != "rendering"
+    }
 
     static func kick(_ workspace: String) throws {
         guard !workerIsActive(workspace) else { return }
@@ -31,30 +155,58 @@ enum ExportQueue {
             recover(&state)
             return nil
         }.next
-        while let job = claimed { claimed = try await run(job, store: store) }
+        var hadAbandonedWork = false
+        while let job = claimed { claimed = try await run(job, store: store, hadAbandonedWork: &hadAbandonedWork) }
+        if hadAbandonedWork {
+            // An abandoned AVFoundation call may still sit blocked on a reader queue and hold
+            // process teardown; exit directly after queue state is saved and the lease released.
+            close(lease)
+            fflush(nil)
+            Darwin._exit(0)
+        }
     }
 
     /// Runs one job and returns the next, already claimed.
-    private static func run(_ job: WorkspaceState.Job, store: ExportQueueStore) async throws -> WorkspaceState.Job? {
+    private static func run(_ job: WorkspaceState.Job, store: ExportQueueStore,
+                            hadAbandonedWork: inout Bool) async throws -> WorkspaceState.Job? {
         if let splitPaths = job.carouselSplitOutputs, !splitPaths.isEmpty {
-            return try await runCarouselSplitJob(job, outputs: splitPaths.map { URL(fileURLWithPath: $0) }, store: store)
+            return try await runCarouselSplitJob(job, outputs: splitPaths.map { URL(fileURLWithPath: $0) },
+                                                 store: store, hadAbandonedWork: &hadAbandonedWork)
         }
         let destination = URL(fileURLWithPath: job.output)
-        let staging: ExportStaging
-        do {
-            staging = try ExportStaging(beside: destination, prefix: ".lutty-job-")
-        } catch {
-            return try beginPublication(job, result: .failure(error), to: destination,
-                                        writing: ExportFailure.Storage(destination: destination).scratchParent,
-                                        store: store).next
+        let seconds = stallLimitSeconds
+        let limit = Duration.seconds(seconds)
+        for attempt in 1...maxStallAttempts {
+            let staging: ExportStaging
+            do {
+                staging = try ExportStaging(beside: destination, prefix: ".lutty-job-")
+            } catch {
+                return try beginPublication(job, result: .failure(error), to: destination,
+                                            writing: ExportFailure.Storage(destination: destination).scratchParent,
+                                            store: store).next
+            }
+            let staged = staging.url.appending(path: destination.lastPathComponent)
+            let outcome = await encode(job, at: staged, in: staging, store: store, stallLimit: limit, attempt: attempt)
+            if outcome.abandonedWork { hadAbandonedWork = true }
+            if case let .failure(stall as ExportStallError) = outcome.result {
+                staging.discardAbandoned()
+                if isCancelledInWorkspace(jobID: job.id, workspace: store.workspace) {
+                    return try beginPublication(job, result: .failure(CancellationError()), to: destination,
+                                                writing: staged, store: store).next
+                }
+                if attempt < maxStallAttempts { continue }
+                let error = stallFailureError(for: job, stage: stall.stage, seconds: seconds)
+                return try beginPublication(job, result: .failure(error), to: destination,
+                                            writing: staged, store: store).next
+            }
+            defer { staging.finish() }
+            let (started, next) = try beginPublication(job, result: outcome.result, to: destination,
+                                                       writing: staged, store: store)
+            guard let output = started else { return next }
+            let publication = Result { try ExportPublication.publish(staged, expected: output.identity, to: destination) }
+            return try finishPublication(job, output: output, publication: publication, at: destination, store: store)
         }
-        defer { staging.finish() }
-        let staged = staging.url.appending(path: destination.lastPathComponent)
-        let result = await encode(job, at: staged, in: staging, store: store)
-        let (started, next) = try beginPublication(job, result: result, to: destination, writing: staged, store: store)
-        guard let output = started else { return next }
-        let publication = Result { try ExportPublication.publish(staged, expected: output.identity, to: destination) }
-        return try finishPublication(job, output: output, publication: publication, at: destination, store: store)
+        return nil
     }
 
     private static func recover(_ state: inout ExportQueueState) {
@@ -111,71 +263,129 @@ enum ExportQueue {
         }
     }
 
-    private static func withCancelObserver<T: Sendable>(
+    private static func runObservedAttempt<T: Sendable>(
         jobID: String,
         store: ExportQueueStore,
-        work: @escaping @Sendable () async -> Result<T, Error>
-    ) async -> Result<T, Error> {
+        stallLimit: Duration,
+        work: @escaping @Sendable (@escaping @Sendable (String) -> Void) async -> Result<T, Error>
+    ) async -> AttemptOutcome<T> {
         let workspace = store.workspace
         // The claim saved this revision, with the job rendering.
         let claimed = store.revision
-        return await withTaskGroup(of: Result<T, Error>.self) { tasks in
-            tasks.addTask { await work() }
-            tasks.addTask {
-                var observer = WorkspaceObserver(after: claimed)
-                while !Task.isCancelled {
-                    do {
-                        if let state = try observer.changedData(workspace).map(ExportQueueSnapshot.decode),
-                           state.jobs.first(where: { $0.id == jobID })?.status != "rendering" { break }
-                        try await Task.sleep(for: .milliseconds(180))
-                    } catch is CancellationError { break }
-                    catch { return .failure(error) }
-                }
-                return .failure(CancellationError())
-            }
-            let first = await tasks.next() ?? .failure(CancellationError())
-            tasks.cancelAll()
-            // Cancellation can wake the observer just before the writer reports a full disk.
-            if case .failure = first,
-               case let .failure(error)? = await tasks.next(), ExportFailure.isDiskFull(error) {
-                return .failure(error)
-            }
-            return first
+        let tracker = ExportProgressTracker()
+        let coordinator = AttemptCoordinator<T>()
+        let pollInterval = min(Duration.milliseconds(200), max(Duration.milliseconds(10), stallLimit / 4))
+
+        let workTask = Task.detached(priority: .userInitiated) {
+            let result = await work { stage in tracker.record(stage: stage) }
+            coordinator.completeWork(result)
         }
+        let cancelTask = Task.detached(priority: .utility) {
+            var observer = WorkspaceObserver(after: claimed)
+            while !Task.isCancelled {
+                do {
+                    if let state = try observer.changedData(workspace).map(ExportQueueSnapshot.decode),
+                       state.jobs.first(where: { $0.id == jobID })?.status != "rendering" {
+                        coordinator.abort(CancellationError())
+                        return
+                    }
+                    try await Task.sleep(for: .milliseconds(180))
+                } catch is CancellationError { return }
+                catch {
+                    coordinator.abort(error)
+                    return
+                }
+            }
+        }
+        let monitorTask = Task.detached(priority: .utility) {
+            while !Task.isCancelled {
+                if let stage = tracker.stalledStage(after: stallLimit) {
+                    coordinator.abort(ExportStallError(stage: stage))
+                    return
+                }
+                try? await Task.sleep(for: pollInterval)
+            }
+        }
+        defer {
+            cancelTask.cancel()
+            monitorTask.cancel()
+            workTask.cancel()
+        }
+
+        let first = await coordinator.wait()
+        cancelTask.cancel()
+        monitorTask.cancel()
+        workTask.cancel()
+
+        // Cancellation can wake the observer just before the writer reports a full disk.
+        if case let .failure(error) = first, error is CancellationError, !coordinator.isWorkDone {
+            let deadline = SuspendingClock.now + .milliseconds(150)
+            while !coordinator.isWorkDone && SuspendingClock.now < deadline {
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        if case let .failure(firstError) = first,
+           !(firstError is ExportStallError),
+           case let .failure(error)? = coordinator.workResult, ExportFailure.isDiskFull(error) {
+            return AttemptOutcome(result: .failure(error), abandonedWork: false)
+        }
+        return AttemptOutcome(result: first, abandonedWork: !coordinator.isWorkDone)
     }
 
     private static func encode(_ job: WorkspaceState.Job, at staged: URL, in staging: ExportStaging,
-                               store: ExportQueueStore) async -> Result<ExportRunner.Output, Error> {
-        await withCancelObserver(jobID: job.id, store: store) {
-            await ExportRunner.result(for: job, at: staged, in: staging)
+                               store: ExportQueueStore, stallLimit: Duration,
+                               attempt: Int) async -> AttemptOutcome<ExportRunner.Output> {
+        await runObservedAttempt(jobID: job.id, store: store, stallLimit: stallLimit) { onActivity in
+            await ExportRunner.result(for: job, at: staged, in: staging, attempt: attempt,
+                                      stallLimit: stallLimit, onActivity: onActivity)
         }
     }
 
     private static func runCarouselSplitJob(_ job: WorkspaceState.Job, outputs: [URL],
-                                            store: ExportQueueStore) async throws -> WorkspaceState.Job? {
+                                            store: ExportQueueStore,
+                                            hadAbandonedWork: inout Bool) async throws -> WorkspaceState.Job? {
         let primary = outputs[0]
-        let staging: ExportStaging
-        do {
-            staging = try ExportStaging(beside: primary, prefix: ".lutty-job-")
-        } catch {
-            return try beginPublication(job, result: .failure(error), to: primary,
-                                        writing: ExportFailure.Storage(destination: primary).scratchParent,
-                                        store: store).next
+        let seconds = stallLimitSeconds
+        let limit = Duration.seconds(seconds)
+        for attempt in 1...maxStallAttempts {
+            let staging: ExportStaging
+            do {
+                staging = try ExportStaging(beside: primary, prefix: ".lutty-job-")
+            } catch {
+                return try beginPublication(job, result: .failure(error), to: primary,
+                                            writing: ExportFailure.Storage(destination: primary).scratchParent,
+                                            store: store).next
+            }
+            let outcome = await runObservedAttempt(jobID: job.id, store: store, stallLimit: limit) { onActivity in
+                await ExportRunner.stageCarouselSplit(for: job, outputs: outputs, in: staging, attempt: attempt,
+                                                      stallLimit: limit, onActivity: onActivity)
+            }
+            if outcome.abandonedWork { hadAbandonedWork = true }
+            let stagedResult = outcome.result
+            if case let .failure(stall as ExportStallError) = stagedResult {
+                staging.discardAbandoned()
+                if isCancelledInWorkspace(jobID: job.id, workspace: store.workspace) {
+                    return try beginPublication(job, result: .failure(CancellationError()), to: primary,
+                                                writing: staging.url, store: store).next
+                }
+                if attempt < maxStallAttempts { continue }
+                let error = stallFailureError(for: job, stage: stall.stage, seconds: seconds)
+                return try beginPublication(job, result: .failure(error), to: primary,
+                                            writing: staging.url, store: store).next
+            }
+            defer { staging.finish() }
+            let outputResult = stagedResult.map(\.output)
+            let stagedPrimary = (try? stagedResult.get())?.staged.slides.first?.stagedURL ?? staging.url
+            let (started, next) = try beginPublication(job, result: outputResult, to: primary,
+                                                       writing: stagedPrimary, store: store)
+            guard let output = started, case let .success(stagedSplit) = stagedResult else { return next }
+            let publication = Result {
+                try ProductionExport.publishCarouselSplit(staged: stagedSplit.staged, to: outputs)
+            }
+            return try finishCarouselSplitPublication(job, output: output, publication: publication,
+                                                      outputs: outputs, store: store)
         }
-        defer { staging.finish() }
-        let stagedResult = await withCancelObserver(jobID: job.id, store: store) {
-            await ExportRunner.stageCarouselSplit(for: job, outputs: outputs, in: staging)
-        }
-        let outputResult = stagedResult.map(\.output)
-        let stagedPrimary = (try? stagedResult.get())?.staged.slides.first?.stagedURL ?? staging.url
-        let (started, next) = try beginPublication(job, result: outputResult, to: primary,
-                                                   writing: stagedPrimary, store: store)
-        guard let output = started, case let .success(stagedSplit) = stagedResult else { return next }
-        let publication = Result {
-            try ProductionExport.publishCarouselSplit(staged: stagedSplit.staged, to: outputs)
-        }
-        return try finishCarouselSplitPublication(job, output: output, publication: publication,
-                                                  outputs: outputs, store: store)
+        return nil
     }
 
     private static func finishCarouselSplitPublication(

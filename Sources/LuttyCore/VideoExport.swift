@@ -201,7 +201,8 @@ struct ExportVideoSource {
     func write(to destination: URL, in staging: ExportStaging, configuration: ProductionExport.Configuration, plan: ProductionExport.Plan,
                grade: Grade, engine: GradeEngine, loudness: AudioEditing.LoudnessAnalysis?, includeLocation: Bool,
                audioCalibration: inout AudioCalibrationCache, stallTimeout: Duration = .seconds(45),
-               progress: (@Sendable (ProductionExport.Progress) async -> Void)?) async throws -> (audioTracks: Int, warnings: [String]) {
+               progress: (@Sendable (ProductionExport.Progress) async -> Void)?,
+               onActivity: (@Sendable (String) -> Void)? = nil) async throws -> (audioTracks: Int, warnings: [String]) {
         let end = exportEnd(configuration: configuration)
         let truncated = end < duration
         let retimedScale = try retimedOutputTimeScale(configuration: configuration, plan: plan)
@@ -299,12 +300,15 @@ struct ExportVideoSource {
                     retimedInput = input
                     boundaries = .empty
                     route = try AudioPipe.setup(retimed: input, plan: trackPlan, writer: writer, timeRange: range)
-                    gain = try await AudioEditing.gain(for: input, edits: grade.audio, delivery: delivery, tapes: tapes)
+                    onActivity?("loudness measurement")
+                    gain = try await AudioEditing.gain(for: input, edits: grade.audio, delivery: delivery, tapes: tapes,
+                                                       recordProgress: { onActivity?("loudness measurement") })
                 } else {
                     retimedInput = nil
                     boundaries = if trackPlan.processedDelivery != nil {
                         try await audioCalibration.boundaries(for: audioTrack, transitions: resolvedTransitions,
-                                                              levels: shotLevels)
+                                                              levels: shotLevels,
+                                                              recordProgress: { onActivity?("preparing audio") })
                     } else { .empty }
                     // Each audio track has its own reader across composition edit boundaries.
                     let audioReader = try AVAssetReader(asset: asset)
@@ -314,16 +318,18 @@ struct ExportVideoSource {
                     gain = if let delivery = route.plan.processedDelivery {
                         try await AudioEditing.gain(for: audioTrack, asset: asset, edits: grade.audio,
                                                     analysis: loudness, delivery: delivery, boundaries: boundaries,
-                                                    tapes: tapes)
+                                                    tapes: tapes, recordProgress: { onActivity?("loudness measurement") })
                     } else { 1 }
                 }
                 if route.plan.verifiesAAC {
+                    onActivity?("audio calibration")
                     let calibrated: AudioCalibrationCache.Result
                     if let retimedInput {
                         // The legacy retry cache does not identify a snapped timeline.
                         let result = try await AudioCodecCeiling.calibrate(
                             trackPlan, retimed: retimedInput, edits: grade.audio, gain: gain,
-                            timeRange: range, in: staging, stallTimeout: stallTimeout, tapes: tapes)
+                            timeRange: range, in: staging, stallTimeout: stallTimeout, tapes: tapes,
+                            onProgress: { onActivity?("audio calibration") })
                         calibrated = .init(plan: result.plan, gain: result.gain,
                                            loudnessShortfallLU: result.loudnessShortfallLU)
                     } else {
@@ -333,7 +339,7 @@ struct ExportVideoSource {
                             let result = try await AudioCodecCeiling.calibrate(
                                 trackPlan, track: audioTrack, asset: asset, edits: grade.audio, gain: gain,
                                 timeRange: range, boundaries: boundaries, in: staging, stallTimeout: stallTimeout,
-                                tapes: tapes)
+                                tapes: tapes, onProgress: { onActivity?("audio calibration") })
                             return .init(plan: result.plan, gain: result.gain,
                                          loudnessShortfallLU: result.loudnessShortfallLU)
                         }
@@ -408,7 +414,8 @@ struct ExportVideoSource {
         // AVAssetWriter.cancelWriting() can delete a substituted path. Close the pumps on
         // abort and let the writer unwind once any append or finalization call releases it.
         let pipes = UncheckedBox(sound)
-        let pumpState = ExportPumpState(trackCount: 1 + sound.count) {
+        let pumpState = ExportPumpState(trackCount: 1 + sound.count,
+                                        onProgress: { onActivity?("video encoding") }) {
             videoReader.cancel()
             // Each pipe stops at its next read and releases its reader and chain on its own queue.
             for pipe in pipes.value { pipe.cancel() }
@@ -657,6 +664,7 @@ struct ExportVideoSource {
         }
         defer { progressTask?.cancel() }
 
+        onActivity?("video encoding")
         videoPump.start()
         for pump in audioPumps { pump.start() }
         // Keep pumps alive until running has finished. Their writer callbacks hold weak references.
@@ -665,6 +673,7 @@ struct ExportVideoSource {
         await progressTask?.value
 
         try Task.checkCancellation()
+        onActivity?("finalising")
         await progress?(.finalizing)
         try Task.checkCancellation()
         guard staging.holdsRecordedFile(destination) else {
@@ -691,8 +700,10 @@ struct ExportVideoSource {
                 AudioWrittenTrack(id: CMPersistentTrackID(index + 2), format: pipe.plan.writtenFormat,
                                   ceilingDB: pipe.plan.verifiesAAC ? pipe.plan.delivery.ceilingDB : nil)
             }
+            onActivity?("audio verification")
             try await AudioCodecCeiling.verify(of: destination, expected: expected, timeout: stallTimeout,
-                                               keeping: staging.holdForReadback())
+                                               keeping: staging.holdForReadback(),
+                                               onProgress: { onActivity?("audio verification") })
         }
         FrameProcessingCalibrationStore.record(frameFXBox.value.observedStats)
         return (sound.count, warnings)
@@ -1913,10 +1924,12 @@ package final class ExportPumpState: @unchecked Sendable {
     }
 
     private let lock: OSAllocatedUnfairLock<Data>
+    private let onProgress: (@Sendable () -> Void)?
     private let onAbort: @Sendable () -> Void
 
-    package init(trackCount: Int, onAbort: @escaping @Sendable () -> Void) {
+    package init(trackCount: Int, onProgress: (@Sendable () -> Void)? = nil, onAbort: @escaping @Sendable () -> Void) {
         self.lock = OSAllocatedUnfairLock(initialState: Data(remainingTracks: trackCount))
+        self.onProgress = onProgress
         self.onAbort = onAbort
     }
 
@@ -1931,6 +1944,7 @@ package final class ExportPumpState: @unchecked Sendable {
                 data.latestFraction = max(data.latestFraction, fraction)
             }
         }
+        onProgress?()
     }
 
     package func snapshot() -> (lastActivity: SuspendingClock.Instant, latestFraction: Double, isDone: Bool) {
@@ -1950,6 +1964,7 @@ package final class ExportPumpState: @unchecked Sendable {
             }
             return nil
         }
+        onProgress?()
         cont?.resume()
     }
 
