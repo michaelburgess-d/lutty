@@ -516,7 +516,7 @@ extension Workspace {
                 let pathRemap = ProjectPathRemap(files: [oldKey: newPath])
                 for (url, decision) in self.decisions where url != selectedClip {
                     let moved = decision.movingReferences(remap)
-                    if moved != decision { self.decisions[url] = moved }
+                    if moved.audio != decision.audio { self.decisions[url] = moved }
                 }
                 var updatedLibrary = false
                 for (path, savedEdit) in self.librarySlice.edits {

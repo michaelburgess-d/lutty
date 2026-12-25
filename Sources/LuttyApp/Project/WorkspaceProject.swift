@@ -1724,10 +1724,9 @@ extension Workspace {
     }
 
     private func confirmStoppingLiveWork(quitting: Bool) -> Bool {
-        if isRecordingVoiceTake {
-            let question = LiveWorkQuestion(action: quitting ? .quit : .closeProject, recording: .running, isOnAir: false)
-            if !question.confirm() { return false }
-        }
+        if isRecordingVoiceTake,
+           let question = LiveWorkQuestion(action: quitting ? .quit : .closeProject, recording: .running, isOnAir: false),
+           !question.confirm() { return false }
         let live = loadedRecord ?? RecordWorkspace.loaded
         guard let question = live?.liveWorkQuestion(before: quitting ? .quit : .closeProject) else { return true }
         return question.confirm()
