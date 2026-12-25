@@ -93,17 +93,6 @@ enum CommandInventory {
         "project export",
     ]
 
-    private static let readOnlyCompositeCommands: Set<String> = [
-        "composite layouts",
-        "composite layout inspect",
-        "composite layout style list",
-        "composite regions detect",
-        "composite regions list",
-        "composite plan",
-        "composite frame",
-        "composite run",
-    ]
-
     private static let readOnlyCameraCommands: Set<String> = [
         "camera help",
         "camera detect",
@@ -253,7 +242,9 @@ enum CommandInventory {
             return .none
         }
         if id.hasPrefix("composite ") {
-            return readOnlyCompositeCommands.contains(id) ? .none : .edits
+            // These two need no project at all.
+            if id == "composite layouts" || id == "composite layout style list" { return .none }
+            return ProjectWorkspaceBridge.readOnlyCompositeCommands.contains(id) ? .none : .edits
         }
         if id.hasPrefix("record ") {
             if id == "record attach" { return .edits }

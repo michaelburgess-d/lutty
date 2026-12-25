@@ -77,6 +77,12 @@ enum ProjectWorkspaceBridge {
         "export sets remove",
     ]
 
+    /// Composite commands that leave a project as it is, so they need no lock.
+    static let readOnlyCompositeCommands: Set<String> = [
+        "composite plan", "composite frame", "composite run", "composite layout inspect",
+        "composite regions detect", "composite regions list",
+    ]
+
     static let workspaceOnlyExportCommands: Set<String> = [
         "export wait",
         "export cancel",
@@ -782,9 +788,8 @@ enum ProjectWorkspaceBridge {
             if id == "composite layouts" || id == "composite layout style list" {
                 return try await CompositeCommands.run(command, workspace: nil)
             }
-            let onlyReads = ["composite plan", "composite frame", "composite run", "composite layout inspect",
-                             "composite regions detect", "composite regions list"].contains(id)
-            return try await runWithTempWorkspace(projectPath: projectPath, commandID: id, mutating: !onlyReads) { tempPath in
+            let mutating = !readOnlyCompositeCommands.contains(id)
+            return try await runWithTempWorkspace(projectPath: projectPath, commandID: id, mutating: mutating) { tempPath in
                 try await CompositeCommands.run(command, workspace: tempPath)
             }
         }
