@@ -78,6 +78,7 @@ extension Workspace {
         }
         if previewLoadFailed { return "This clip could not be prepared for playback." }
         if !hasAudioTrack { return SingleClipShotNaming.noAudioShotVolumeDisabledReason }
+        if grade.audio.removed { return SingleClipShotNaming.removedAudioShotVolumeDisabledReason }
         let clipShots = timelineSegments.filter { $0.kind == .clip }
         if clipShots.count < 2 { return "Split the clip into at least two shots first." }
         let audibleShots = clipShots.filter { $0.audioMode != .mute }
