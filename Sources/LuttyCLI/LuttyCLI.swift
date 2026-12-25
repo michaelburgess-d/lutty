@@ -224,6 +224,9 @@ struct LuttyCLI {
             }
             return try await ProjectCommands.runWithProject(command, projectPath: project)
         }
+        if command.command.id.hasPrefix("shared ") {
+            return try await SharedCommands.run(command, project: project)
+        }
         if let project {
             let id = command.command.id
             if !isGlobalOnlyCommand(id) {
@@ -568,7 +571,8 @@ struct LuttyCLI {
     static func isGlobalOnlyCommand(_ id: String) -> Bool {
         if id.hasPrefix("settings ") || id.hasPrefix("export sets ") || id.hasPrefix("export presets ")
             || id.hasPrefix("models ") || id.hasPrefix("analysis ") || id.hasPrefix("shortcuts ")
-            || id.hasPrefix("tutorial ") || id.hasPrefix("updates ") || id.hasPrefix("photos ") {
+            || id.hasPrefix("tutorial ") || id.hasPrefix("updates ") || id.hasPrefix("photos ")
+            || id.hasPrefix("shared ") {
             return true
         }
         switch id {

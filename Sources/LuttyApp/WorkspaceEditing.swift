@@ -583,7 +583,7 @@ extension Workspace {
         }
     }
 
-    private func repairEditSelection() {
+    func repairEditSelection() {
         repairStyleSelection()
         if !grade.textOverlays.contains(where: { $0.id == selectedTextOverlay }) {
             selectedTextOverlay = nil

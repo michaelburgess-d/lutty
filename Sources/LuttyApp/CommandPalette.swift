@@ -38,6 +38,7 @@ enum ShellLayoutCommand: String, CaseIterable, Sendable {
 enum ProjectPaletteCommand: String, CaseIterable, Sendable {
     case newProject
     case openProject
+    case showShared
     case saveProject
     case saveProjectAs
     case projectSettings
@@ -52,6 +53,7 @@ enum ProjectPaletteCommand: String, CaseIterable, Sendable {
         switch self {
         case .newProject: "New Project…"
         case .openProject: "Open Project…"
+        case .showShared: "Show Shared"
         case .saveProject: "Save Project"
         case .saveProjectAs: "Save Project As…"
         case .projectSettings: "Project Settings…"
@@ -72,7 +74,7 @@ enum ProjectPaletteCommand: String, CaseIterable, Sendable {
         case .saveProjectAs: .saveProjectAs
         case .projectSettings: .projectSettings
         case .closeProject: .closeProject
-        case .consolidateMedia, .createReelFromSelection, .createCompositeFromSelection: nil
+        case .showShared, .consolidateMedia, .createReelFromSelection, .createCompositeFromSelection: nil
         }
     }
 
@@ -80,6 +82,7 @@ enum ProjectPaletteCommand: String, CaseIterable, Sendable {
         switch self {
         case .newProject: ["project", "hub", "home", "switch project", "create project", "new"]
         case .openProject: ["project", "luttyproj", "open", "import", "composite json"]
+        case .showShared: ["shared", "sent", "exports", "whatsapp", "instagram", "reopen", "hub", "history"]
         case .saveProject: ["project", "save", "luttyproj", "flush"]
         case .saveProjectAs: ["project", "save as", "duplicate", "luttyproj"]
         case .projectSettings: ["project", "settings", "rename", "customise tabs", "project type", "change type", "storage"]
@@ -683,6 +686,8 @@ extension Workspace {
                 presentNewProjectHub()
             case .openProject:
                 openProjectPanel()
+            case .showShared:
+                showSharedList()
             case .saveProject:
                 Task { @MainActor [weak self] in await self?.saveProject() }
             case .saveProjectAs:
@@ -1126,7 +1131,7 @@ extension Workspace {
                 return "Wait for the current project transition to finish"
             }
             switch projectCommand {
-            case .newProject, .openProject:
+            case .newProject, .openProject, .showShared:
                 return nil
             case .saveProject, .saveProjectAs, .projectSettings:
                 return hasActiveProject ? nil : "Open or start a project first"
