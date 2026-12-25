@@ -178,10 +178,34 @@ public extension Unify {
         let crop = grade.cropBounds(in: clip.bounds)
         let hasAudio = !clip.audio.isEmpty && !source.grade.audio.silencesTrack
         let activity = hasAudio ? try activityEnvelope(clip, on: queue) : nil
+        let speechRanges: [SpeechActivityRange]?
+        if hasAudio {
+            speechRanges = try await measuredSpeechRanges(for: source)
+        } else {
+            speechRanges = nil
+        }
         return UnifyItem(url: url, kind: .clip, width: Int(crop.width), height: Int(crop.height),
                          duration: clip.duration, fps: clip.fps, hasAudio: hasAudio,
                          meanLuma: lumas.reduce(0, +) / Double(lumas.count),
-                         captureDate: await videoDate(clip.original, url: url), hasEdits: hasEdits, activity: activity)
+                         captureDate: await videoDate(clip.original, url: url), hasEdits: hasEdits,
+                         activity: activity, speechRanges: speechRanges)
+    }
+
+    /// Speech-active ranges on the clip's edited timeline via Match Audio's cached profiler,
+    /// or nil when speech cannot be measured so ducking falls back to clip-presence behaviour.
+    private static func measuredSpeechRanges(for source: UnifySource) async throws -> [SpeechActivityRange]? {
+        do {
+            let result = try await AudioMatchProfiler.profile(
+                url: source.url,
+                timeline: source.grade.timeline,
+                useCache: true
+            )
+            return result.profile.speechRanges
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            return nil
+        }
     }
 
     /// Oriented full size, a small oriented proxy and, unless RAW, the metadata of a still.

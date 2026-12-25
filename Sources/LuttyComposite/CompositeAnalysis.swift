@@ -31,6 +31,90 @@ public enum CompositeAnalysis {
         return true
     }
 
+    /// Measures speech activity ranges (in edited seconds) for the primary voice of `project`
+    /// using Match Audio's speech classifier, cached through `AnalysisCache`.
+    ///
+    /// Returns an empty dictionary when ducking is off, there is no music source, there is no primary
+    /// voice, or the voice cannot be measured (in which case `CompositePlanner.plan` keeps clip-span ducking).
+    public static func measurePrimaryVoiceSpeechRanges(
+        for project: CompositeProject,
+        sourceDurations: [String: CMTime] = [:],
+        sourceEdits: [String: CompositeSourceEditOverrides] = [:],
+        baseDirectory: URL? = nil,
+        useCache: Bool = true
+    ) async throws -> [String: [SpeechActivityRange]] {
+        try await measurePrimaryVoiceSpeechRanges(
+            for: project,
+            sourceDurations: sourceDurations,
+            sourceEdits: sourceEdits,
+            baseDirectory: baseDirectory,
+            cache: useCache ? .shared : nil
+        )
+    }
+
+    /// Package entry point allowing callers and tests to inject a dedicated `AnalysisCache` or `nil`.
+    package static func measurePrimaryVoiceSpeechRanges(
+        for project: CompositeProject,
+        sourceDurations: [String: CMTime] = [:],
+        sourceEdits: [String: CompositeSourceEditOverrides] = [:],
+        baseDirectory: URL? = nil,
+        cache: AnalysisCache? = .shared
+    ) async throws -> [String: [SpeechActivityRange]] {
+        try Task.checkCancellation()
+        guard CompositePlanner.hasDuckableMusic(in: project),
+              let primaryVoiceID = CompositePlanner.resolvePrimaryVoiceID(in: project),
+              let source = project.source(forID: primaryVoiceID),
+              !source.isStillImage else {
+            return [:]
+        }
+
+        let effectiveBase: URL?
+        if let baseDirectory {
+            effectiveBase = baseDirectory.standardizedFileURL
+        } else if let sessionDir = project.sourceSessionDirectory,
+                  !sessionDir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            effectiveBase = URL(fileURLWithPath: sessionDir, isDirectory: true).standardizedFileURL
+        } else {
+            effectiveBase = nil
+        }
+
+        let url = source.resolvedURL(relativeTo: effectiveBase)
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            return [:]
+        }
+
+        var duration = sourceDurations[primaryVoiceID]
+        if duration == nil, source.durationSeconds == nil,
+           sourceEdits[primaryVoiceID]?.timeMap == nil,
+           source.trimStartSeconds != nil || source.trimEndSeconds != nil {
+            let asset = try? await MediaFormats.prepareVideoAsset(url, preciseTiming: true)
+            if let probed = try? await asset?.load(.duration), probed.isNumeric, probed > .zero {
+                duration = probed
+            }
+        }
+
+        let timeMap = CompositePlanner.effectiveTimeMap(
+            for: source,
+            duration: duration,
+            sourceEdits: sourceEdits
+        )
+
+        do {
+            let result = try await AudioMatchProfiler.profile(
+                url: url,
+                timeMap: timeMap,
+                cache: cache
+            )
+            // The project says this is a voice. If none is recognised, the music goes down for all of it.
+            guard !result.profile.speechRanges.isEmpty else { return [:] }
+            return [primaryVoiceID: result.profile.speechRanges]
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            return [:]
+        }
+    }
+
     /// Samples evenly spaced frames across `recordingURL`, computes edge/flatness/highlight metrics
     /// and Vision face/landmark/text observations, scans audio silence bounds, and returns the
     /// analyzed `CompositeRegionDetectionResult`.

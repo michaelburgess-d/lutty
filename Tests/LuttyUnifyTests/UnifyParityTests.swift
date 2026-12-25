@@ -319,7 +319,11 @@ private func loudestFrame(in samples: [Float], near second: Double) throws -> In
     let photo = directory.appending(path: "photo.png")
     try writeBands(photo, [(0.4, 0.5, 0.6)])
     let talking = directory.appending(path: "talking.mov")
-    try await writeMovie(talking, videoSeconds: 1.8, sounds: [MovieSound(channels: 2, end: 1.8, sample: sine(1_000, 0.25))])
+    let speechTone: @Sendable (Double) -> Float = { time in
+        let envelope = 0.05 + 0.95 * 0.5 * (1.0 - cos(2.0 * .pi * 4.0 * time))
+        return Float(0.35 * envelope * sin(2.0 * .pi * 1_000 * time))
+    }
+    try await writeMovie(talking, videoSeconds: 1.8, sounds: [MovieSound(channels: 2, end: 1.8, sample: speechTone)])
     let music = directory.appending(path: "music.wav")
     try writeWAV(music, seconds: 1, sample: sine(220, 0.3))
     // The clip's second shot is 12 dB down. Nothing is cut.
@@ -336,6 +340,7 @@ private func loudestFrame(in samples: [Float], near second: Double) throws -> In
     options.audio.fadeOutSeconds = 0.3
     let plan = try await Unify.prepare(sources, options: options).plan.tiny
     try #require(plan.segments.map(\.start) == [0, 1.5] && plan.segments[1].playsAudio)
+    #expect(plan.segments[1].speechRanges?.isEmpty == false)
     let output = directory.appending(path: "mix.mp4")
     #expect(try await Unify.render(sources: sources, plan: plan, options: options, to: output).hasAudio)
     let asset = AVURLAsset(url: output)
@@ -344,7 +349,7 @@ private func loudestFrame(in samples: [Float], near second: Double) throws -> In
     #expect(abs(try #require(audio) - plan.duration) < 0.05)
     #expect(abs(try #require(video) - plan.duration) <= 1.0 / 30 + 1e-6)
 
-    // The soundtrack loops past its first second and drops by 9.5 dB while the clip plays.
+    // The soundtrack loops past its first second and drops by 9.5 dB while the speech plays.
     let samples = try await decodedStereo(output)
     #expect(samples.allSatisfy { abs($0) <= 1 })
     let musicAlone = toneLevel(220, in: samples, from: 0.5, to: 1.3)
@@ -357,6 +362,68 @@ private func loudestFrame(in samples: [Float], near second: Double) throws -> In
     let drop = toneLevel(1_000, in: samples, from: split + 0.1, to: split + 0.4)
         / toneLevel(1_000, in: samples, from: split - 0.4, to: split - 0.1)
     #expect(abs(drop - pow(10, -12.0 / 20)) < 0.03, "The second shot is at \(drop) of the first")
+
+    // Speech with a 0.25 s breath (< 0.45 s hold) and a 1.2 s pause (> hold + release):
+    // music stays ducked across the breath, recovers in the long pause, is identical after a seek
+    // and across chunk sizes, and stays bit-identical when ducking is off.
+    let dialogue = directory.appending(path: "dialogue.mov")
+    try await writeMovie(dialogue, videoSeconds: 4.0, sounds: [
+        MovieSound(channels: 2, end: 4.0, pcm: true) { time in
+            if time < 1.0 || (time >= 1.25 && time < 2.0) || time >= 3.2 {
+                return speechTone(time)
+            }
+            return 0
+        },
+    ])
+    var dialogueOptions = draftOptions(.slideshow)
+    dialogueOptions.transition = .cut
+    dialogueOptions.fullClips = true
+    dialogueOptions.audio.soundtrack = music
+    dialogueOptions.audio.soundtrackVolume = 0.6
+    dialogueOptions.audio.normalize = false
+    dialogueOptions.audio.noiseReduction = 0
+    dialogueOptions.audio.fadeOutSeconds = 0
+    let dialogueSources = [UnifySource(url: dialogue)]
+    let dialoguePlan = try await Unify.prepare(dialogueSources, options: dialogueOptions).plan.tiny
+    let exportPCM = try await mixedPCM(dialogueSources, plan: dialoguePlan, options: dialogueOptions)
+    let duckedInSpeech = toneLevel(220, in: exportPCM, from: 0.65, to: 0.95)
+    let duckedInBreath = toneLevel(220, in: exportPCM, from: 1.05, to: 1.20)
+    let recoveredInPause = toneLevel(220, in: exportPCM, from: 2.96, to: 3.06)
+    let duckedAgain = toneLevel(220, in: exportPCM, from: 3.35, to: 3.85)
+    #expect(recoveredInPause > 0.12)
+    #expect(duckedInSpeech < recoveredInPause * 0.45 && duckedInSpeech > recoveredInPause * 0.25)
+    #expect(duckedInBreath < recoveredInPause * 0.45 && duckedInBreath > recoveredInPause * 0.25)
+    #expect(duckedAgain < recoveredInPause * 0.45 && duckedAgain > recoveredInPause * 0.25)
+
+    // Chunk-size invariance on the speech-driven mixer.
+    let smallChunkMixer = try await UnifyAudioMixer(sources: dialogueSources, plan: dialoguePlan, options: dialogueOptions, progress: nil)
+    var smallChunkPCM: [Float] = []
+    while let chunk = try smallChunkMixer.next(maxFrames: 257) { smallChunkPCM += chunk }
+    #expect(smallChunkPCM == exportPCM)
+
+    // Live seek parity during breath and pause recovery.
+    let dialogueReel = try UnifyLiveReel(sources: dialogueSources, plan: dialoguePlan, options: dialogueOptions,
+                                         revisions: [Data([1])], engine: GradeEngine())
+    for start in [1.1, 2.96] {
+        let live = try await liveMix(dialogueReel, from: start)
+        let wanted = Int(start * UnifyAudioMixer.rate) * 2
+        try #require(live.first * 2 <= wanted && live.first * 2 + live.samples.count == exportPCM.count)
+        let played = live.samples[(wanted - live.first * 2)...]
+        let diff = zip(played, exportPCM[wanted...]).map { abs($0 - $1) }.max() ?? 1
+        #expect(diff < 2e-3, "seek at \(start) s differed by \(diff)")
+    }
+
+    // Steady non-speech tone does not trigger ducking once analyzed.
+    let steady = directory.appending(path: "steady.mov")
+    try await writeMovie(steady, videoSeconds: 1.5, sounds: [MovieSound(channels: 2, end: 1.5, pcm: true, sample: sine(1_000, 0.2))])
+    let steadySources = [UnifySource(url: steady)]
+    let steadyPlan = try await Unify.prepare(steadySources, options: dialogueOptions).plan.tiny
+    #expect(steadyPlan.segments[0].speechRanges == [])
+    let steadyDuckedOn = try await mixedPCM(steadySources, plan: steadyPlan, options: dialogueOptions)
+    var noDuckOptions = dialogueOptions
+    noDuckOptions.audio.duck = false
+    let steadyDuckedOff = try await mixedPCM(steadySources, plan: steadyPlan, options: noDuckOptions)
+    #expect(steadyDuckedOn == steadyDuckedOff)
 }
 
 // MARK: Live playback

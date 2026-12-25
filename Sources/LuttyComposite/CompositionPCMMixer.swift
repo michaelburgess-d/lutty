@@ -44,6 +44,13 @@ public struct CompositionGainEnvelope: Equatable, Hashable, Codable, Sendable {
             .map(\.element)
     }
 
+    /// Creates a piecewise-linear gain envelope directly from a shared `SpeechDuckingEnvelope`.
+    public init(_ speechEnvelope: SpeechDuckingEnvelope) {
+        self.init(keyframes: speechEnvelope.knots.map {
+            CompositionGainKeyframe(timeSeconds: $0.timeSeconds, gain: $0.gain)
+        })
+    }
+
     /// Evaluates the linear gain at `masterTimeSeconds`.
     /// Empty envelopes return `1.0`; times outside the keyframe span hold the nearest endpoint.
     public func gain(at masterTimeSeconds: Double) -> Double {

@@ -334,8 +334,9 @@ public struct ResolvedTransitionSpan: Equatable, Hashable, Sendable {
         let videoClamped = requestedVideo > 0 && (effectiveDuration + 1e-9 < requestedVideo)
         let splitClamped = abs(requestedSplit) > TimelineTransition.activeSplitThreshold
             && (abs(effectiveAudioSplitOffset) + 1e-9 < abs(requestedSplit))
-        let audioXfadeClamped = requestedVideo == 0 && requestedAudioXfade > 0
-            && (effectiveAudioCrossfade + 1e-9 < requestedAudioXfade)
+        let audioXfadeClamped = (requestedVideo == 0 || transition.audioCrossfadeDuration != nil)
+            && baseRequestedAudioXfade > 0
+            && (effectiveAudioCrossfade + 1e-9 < baseRequestedAudioXfade)
 
         return ResolvedTransitionSpan(
             incomingSectionID: incoming.id,
