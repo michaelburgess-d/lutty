@@ -737,7 +737,19 @@ extension WorkspaceOperation {
         } else {
             effectiveScope = rawScope
         }
-        let files = try manifestFiles ?? state.scope(effectiveScope)
+        let files: [String]
+        if let requestedFile = command["file"] {
+            guard command["scope"] == nil else {
+                throw CLIError.usage("Choose either --file or --scope.")
+            }
+            guard let matched = CanonicalPath.match(requestedFile, in: state.files) else {
+                let container = state.isProject ? "project" : "workspace"
+                throw CLIError.usage("\(requestedFile) is not in this \(container).")
+            }
+            files = [matched]
+        } else {
+            files = try manifestFiles ?? state.scope(effectiveScope)
+        }
         if let manifestFiles {
             // `run` refreshed the workspace's own tags. A manifest can name clips outside the workspace: read their
             // camera log tags before any decision is built, so a never-opened Apple Log clip gets the same default
