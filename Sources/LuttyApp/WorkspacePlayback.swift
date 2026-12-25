@@ -446,6 +446,7 @@ extension Workspace {
             && next.timeline.segments(sourceDuration: sourceDuration).count(where: \.isFreeze)
                 < original.segments(sourceDuration: sourceDuration).count(where: \.isFreeze)
         edit(side == .start ? "Trim Start to Playhead" : "Trim End to Playhead", scope: .timeline, grade: next)
+        if tutorials.run?.source == url { tutorials.perform(side == .start ? .trimStart : .trimEnd) }
         selectedTimelineSegment = kept
         let shot = next.timeline.segments(sourceDuration: sourceDuration).first { $0.id == kept }
         reloadTimeline(url, at: (side == .start ? shot?.start : shot?.lastFrameTime(frameRate: effectiveTimelineFPS))

@@ -365,6 +365,7 @@ def export_quick(cli, root):
     # The disk has space again.
     resumed_state = json.loads(cli.workspace.read_text())
     del resumed_state["state"]["pausedExportVolumes"]
+    resumed_state["state"]["jobs"] = [job for job in resumed_state["state"]["jobs"] if job["status"] != "waiting"]
     cli.workspace.write_text(json.dumps(resumed_state))
     cli.call("media", "select", first)
 
