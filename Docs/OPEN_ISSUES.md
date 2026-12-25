@@ -23,6 +23,15 @@ This file lists what is still open. Delivered work is in [CHANGELOG.md](CHANGELO
 - **No test covers** undo within half a second, interrupted drags or switching clips during a drag.
 - **Preview not compared:** exports of clips without shot volumes are identical to v2.2.0, but the preview was not compared.
 
+## Snapshots, workflows and masks (Plans 123, 142 and 144) · 25 December 2026
+
+- **Not tried in the app:** Composite Undo while recording, the mask bar, and ⌘Z after restoring a snapshot.
+- **Snapshots:** undoing the first snapshot of an unedited file leaves an empty saved edit behind. The list can be out of date if a file is relinked while History is open.
+- **Title cards:** a workflow recorded over an existing opening title card replays the card over the recording instead of moving it.
+- **Masks:** a video track that starts late can still be reported as untracked.
+- **`project consolidate --dry-run`** reads the manifest again during a relink.
+- **Not covered by tests:** mask fixes for variable frame rate and late-starting clips, and relink fixes for Shot Match references and paired JPEGs.
+
 ## Relinking and checked exports (Plan 99) · 25 December 2026
 
 - **Record attachments:** relinking in an open project doesn't change them.

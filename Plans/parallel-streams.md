@@ -9,7 +9,14 @@ Four T3 threads each take one part of the [roadmap](README.md) in their own work
 | **Collections** | `stream/collections` | [179](179-make-collection-NEXT.md) first version → [Find Frames hand-off](frame-finder/implementation.md) → [180](180-book-proofs-NEXT.md) PDF proof → [143](143-shoot-search-NEXT.md) coverage and search across a collection | `LuttySemantic`, `LuttyApp/FrameFinder`, new collection code (its own module if that keeps builds small) |
 | **Protect** | `stream/protect` | [99](99-robustness-performance-and-code-quality-pass-NEXT.md) "First work" (save, move, recover; then Inspect the delivered file) → [144](144-masks-and-portraits-NEXT.md) parts 1–2 → [142](142-automation-and-cli-NEXT.md) "Close the gaps" and open-project reads → [123](123-edit-snapshots-and-virtual-copies-NEXT.md) | `LuttyProject`, `LuttyWorkflow`, `SmartMask*`, `MaskTrackStore`, video and output code in `ProductionExport`, export jobs, `Workspace` save, open and relink |
 
-Not in this round: the 30-minute recording check and the camera, drone and phone checks need the owner. Drift correction waits for that recording. Plans 92, 119, 121, 124 and the rest follow once a stream finishes its list.
+Not in this round: the 30-minute recording check and the camera, drone and phone checks need the owner. Drift correction waits for that recording. 
+
+**After the first list** (start these as soon as a delegate is free):
+
+- **Shoot:** [92](92-personal-auto-NEXT.md) what is left → [146](146-intelligent-reels-NEXT.md)
+- **Recording:** [154](154-teaching-annotations-NEXT.md) → [119](119-live-legibility-and-show-keys-NEXT.md)
+- **Collections:** [121](121-lesson-to-clips-NEXT.md) first version → [157](157-reusable-assets-NEXT.md)
+- **Protect:** [20](20-captions-and-transcript-editing-NEXT.md) what is left → [167](167-replace-a-passage-NEXT.md)
 
 **Files everyone touches** (`Workspace.swift`, `WorkspaceView.swift`, `CommandPalette.swift`, `LuttyCLI.swift`, `WorkspaceHistory.swift`, `cli-parity.json`, `Package.swift`): add small local edits, put new code in new files, never reorganise. To change a file another stream owns in more than a few lines, message that stream's thread with the exact signature you need, then carry on with something else.
 
@@ -34,15 +41,15 @@ Not in this round: the 30-minute recording check and the camera, drone and phone
 ## Who does what
 
 - **Manager:** Claude Opus 5.6 medium on claude-100. It reads the code, decides the design, writes briefs, checks diffs, builds and commits. It makes small edits itself when a brief would take longer.
-- **Implementation and research:** `delegate_task` to `antigravity`, model `gemini-4-neon`, `thought_level: high`.
+- **Implementation and research:** `delegate_task` to `antigravity_gemini_200` (gemini-200), model `gemini-4-neon`, `thought_level: high`. If it runs out of quota, use the same model on `antigravity` (gemini-80).
 - **Code review:** the same model at `thought_level: xhigh`, once per milestone, on the whole milestone diff. One round of fixes, then merge.
 - **UI design and UI review:** `delegate_task` to `claudeAgent_claude_mjb`, model `claude-opus-5-6`, `effort: high`. One design brief before building a new surface, against `Docs/UX-CRITERIA.md` and `Docs/DESIGN-GUIDE.md`. Only for new or redesigned screens, one review of real screenshots. **Only the coordinator opens Lutty**, including the hidden `lutty_ui.py` copies, and only on a merged, tested build. It sends you the screenshots. Say in your report which screens you need.
-- If a model is unavailable or out of quota, tell the coordinator. Don't switch.
+- If both Gemini accounts are out of quota, tell the coordinator. Don't switch models.
 
 ## Keep moving
 
-- **At most two delegates at once** per stream, in your own worktree with separate files. Delegates edit. **They don't build, test, commit or edit docs**, unless the brief says otherwise. The manager builds once for all of them.
-- **Keep the next plan moving.** While your worktree builds, tests or waits for review, have at least one delegate writing the next plan or stage in its own worktree (`isolation: "worktree"`, based on your stream branch). It edits and commits on its own branch, and doesn't build. You merge that branch into the stream after the current milestone, then build once. Write code yourself only when it is smaller than the brief would be.
+- **Two delegates writing, always.** Each takes a different plan or stage, in its own worktree (`isolation: "worktree"`, based on your stream branch). They edit and commit on their own branch. They don't build, test or edit docs. When one finishes, start the next before you do anything else. Reviews come on top of these two.
+- **The manager doesn't write features.** It writes briefs, merges finished branches, builds once for all of them, and fixes compile errors and small review findings. Anything over about 50 lines goes to a delegate.
 - **Never idle.** While a delegate or build runs, write the next brief, read the next plan or check a diff. End your turn only when nothing else can be done until a delegate returns.
 - **Decide, don't ask.** Take the plan's recommended choice, or the simplest one that fits `DECISIONS.md`, and note it in your report. Only a decision that is expensive to reverse goes to the coordinator, and work continues on something else meanwhile.
 - **Plans can be out of date.** v2.2.0 already fixed some of what they describe. Check the code before building, and skip what is done.
