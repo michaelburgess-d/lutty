@@ -643,6 +643,7 @@ These rules hold on every tab. Component rules are in [DESIGN-GUIDE.md](DESIGN-G
 - **Find Frames.** Export stays above the scroll and counts what it has saved. Expert controls are under Advanced. A second set in one folder is numbered.
 - **Composite.** Title cards stay editable, on the picture and in the inspector. Export results show beside the Export button. In the preview, a retimed clip with a dissolve plays its edited sound through `CompositeEditedSoundPlayer`, built from the same plan as the export.
 - **Composite drafts and live recovery.** `CompositeProject.appliedDraft` holds what the draft wrote. Compare Original is the project with those changes turned off; it is never saved, and ends before any edit or on leaving Compose. `ScreenFeedRecovery` allows one retry per failure, only when ScreenCaptureKit stops or errors. `ProjectRecordSetupWatch` tells a person's changes from Lutty's.
+- **Cutting a whole take.** Each Composite recording keeps its cuts as `removedRanges`, in the recording's own time. `CompositePlanner` adds them to the file's own edits from Video, which don't change. Scenes, marks and later recordings move up. Music, backgrounds and stills play on uncut.
 - **Cloud AI.** Off until it is turned on; saving a key doesn't turn it on. Setup suggests a US$20 monthly limit, and prices show before a quote.
 - **Cinematic Focus** is hidden (`CinematicFocusFeature.isAvailable`) until it changes the picture.
 

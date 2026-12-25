@@ -185,7 +185,7 @@ public enum EscapeStep: String, CaseIterable, Codable, Hashable, Sendable {
     case retouchDiscardDrag, retouchStopComparing, retouchCancelSearch, retouchCancelDust, retouchDismissDust
     case retouchDeselect, leaveRetouch
     case closeGoToTime, closeShotVolume, closeFrameFinder, leaveWorkflowGraph, stopEditingText
-    case deselectRegion, leaveRegions, leaveFocusRegion, deselectAnnotation, deselectLayoutPart, leaveLayoutStudio
+    case deselectRegion, leaveRegions, leaveFocusRegion, deselectAnnotation, clearPassageMark, deselectLayoutPart, leaveLayoutStudio
     case leaveMatchReference, leaveSectionCompare
     case stopChoosingFocus, stopEffectsPreview, stopPickingFocusPoint, stopPickingDepth, stopPickingColour
     case cancelObjectBrush, stopBrushing, stopPickingObject
@@ -213,6 +213,7 @@ public enum EscapeStep: String, CaseIterable, Codable, Hashable, Sendable {
         case .leaveRegions: "Cancel Editing Regions"
         case .leaveFocusRegion: "Cancel Editing the Focus Region"
         case .deselectAnnotation: "Deselect the Callout"
+        case .clearPassageMark: "Clear the Passage Mark"
         case .deselectLayoutPart: "Deselect the Part"
         case .leaveLayoutStudio: "Leave the Layout Studio"
         case .leaveMatchReference: "Hide the Match Reference"

@@ -2,16 +2,38 @@ import Foundation
 
 /// Shared Help topic metadata indexed by the Command Palette, Help search, and CLI (Plan 93 UX-126).
 public struct HelpTopic: Identifiable, Hashable, Sendable {
+    /// A titled section inside a full help page (variants, setup, troubleshooting, agents).
+    public struct Section: Hashable, Sendable {
+        public let heading: String
+        public let body: String
+
+        public init(heading: String, body: String) {
+            self.heading = heading
+            self.body = body
+        }
+    }
+
     public let id: String
     public let title: String
     public let summary: String
     public let keywords: [String]
+    public let sections: [Section]
+    public let tutorialID: String?
 
-    public init(id: String, title: String, summary: String, keywords: [String]) {
+    public init(
+        id: String,
+        title: String,
+        summary: String,
+        keywords: [String],
+        sections: [Section] = [],
+        tutorialID: String? = nil
+    ) {
         self.id = id
         self.title = title
         self.summary = summary
         self.keywords = keywords
+        self.sections = sections
+        self.tutorialID = tutorialID
     }
 
     public static let allHelpTopics: [HelpTopic] = [
@@ -122,6 +144,111 @@ public struct HelpTopic: Identifiable, Hashable, Sendable {
             title: "Last Tutorial & Help",
             summary: "Resume your last interactive tutorial, browse guided walkthroughs, and share feedback or bug reports.",
             keywords: ["last tutorial", "tutorials", "walkthrough", "getting started", "feedback", "report bug", "support", "help"]
+        ),
+        HelpTopic(
+            id: "trim-and-send",
+            title: "Trim & Send a Clip",
+            summary: "Cut both ends of a clip with Q and W, add a look, export a WhatsApp-sized MP4 and copy it into the chat.",
+            keywords: [
+                "trim", "send", "clip", "whatsapp", "cut", "shorten", "video", "share", "copy", "finder",
+                "hdr", "slog3", "s-log3", "480p", "16 mb", "quick export", "s2",
+            ],
+            sections: [
+                Section(
+                    heading: "Quickest route",
+                    body: "Drop the clip onto Lutty (or press ⇧⌘I). Click the timeline ruler where the good part starts and press Q, then where it ends and press W. Press ⌘2 to pick a look, press ⌘9 for Export › WhatsApp (or ⌘E for Quick Export if WhatsApp was your last preset), then click Show in Finder (the MP4 is already selected), press ⌘C and press ⌘V in WhatsApp. WhatsApp isn’t in the Mac’s Share menu; use Share… on the export card for Messages, Mail or AirDrop."
+                ),
+                Section(
+                    heading: "Variants and finer cuts",
+                    body: "For longer clips, choose WhatsApp 480p (854 × 480 MP4 targeting 16 MB). You can also drag a shot’s left and right edges on the timeline, nudge the start by one frame with ⌃, and ⌃., nudge the end with ⌃⇧, and ⌃⇧., or cut out a middle pause by pressing B at both ends and ⌫ to remove it. iPhone HDR and Sony S-Log3 clips are colour-managed automatically so they look right on the receiving phone, and sideways clips export upright. Location is left out by default."
+                ),
+                Section(
+                    heading: "If something goes wrong",
+                    body: "Nothing trimmed? Move the playhead inside the clip first — Q and W do nothing at 0.0 s or the very end. Clip looks flat or grey? Open Styles › Input Profile and choose the camera’s log profile (such as S-Log3 / S-Gamut3.Cine). Export looks soft on a long clip? Trim tighter or switch from WhatsApp 480p to WhatsApp (1280 px). Press ⌘Z to undo any trim or look."
+                ),
+                Section(
+                    heading: "What agents can do",
+                    body: "On request, an agent can prepare a trimmed WhatsApp draft using lutty-cli (run lutty-cli help trim-and-send for a worked example). Agents never send or share files on your behalf and never delete originals."
+                ),
+            ],
+            tutorialID: "trim-and-send"
+        ),
+        HelpTopic(
+            id: "snap-and-send",
+            title: "Snap & Send (Sony Photo at the Mac)",
+            summary: "Take the newest Sony photo, pick a look and crop, and copy it for WhatsApp with ⌘C on the Camera page (⇧⌘K) or with lutty-cli camera latest.",
+            keywords: [
+                "snap", "send", "sony", "a7c", "camera", "whatsapp", "copy", "newest", "hotspot",
+                "wifi", "wi-fi", "usb", "remote shoot", "mass storage", "card reader", "five stars", "s1",
+            ],
+            sections: [
+                Section(
+                    heading: "Equipment needed",
+                    body: "The Camera page (⇧⌘K) needs a Sony camera (tested on A7C II) over USB in Remote Shoot (PC Remote) or Mass Storage mode, a camera card in a reader, or wireless receiving over Wi-Fi or your iPhone’s Personal Hotspot. Without a camera, start the Snap & Send tutorial to practise the same look, crop and WhatsApp export on the bundled Sony RAW sample — then click Show in Finder, press ⌘C and press ⌘V in WhatsApp."
+                ),
+                Section(
+                    heading: "Quickest route on the Camera page",
+                    body: "Connect the camera or card and press ⇧⌘K (or click Open Camera on the arrival banner). The newest photo opens first, and 1 shows the five-star ones. For an iPhone photo, choose Photos or iPhone at the top. Press ↑ and ↓ to switch looks (your last look is already on), A to toggle Auto Adjust, choose Full, 4:5 or 9:16 in Crop, and press ⌘C (Copy for WhatsApp) — then press ⌘V in WhatsApp."
+                ),
+                Section(
+                    heading: "Other destinations and variants",
+                    body: "Open the menu beside Copy for WhatsApp for Copy for WhatsApp HD (4096 px), Copy for Instagram (4:5), Copy for Instagram Story (9:16), Share… (for AirDrop, Messages and Mail — WhatsApp isn’t in the Mac’s Share menu), Save to Photos, Import (⌘S) or Open in Lutty (⌘O). To style several shots together, press P to give each five stars and press ↩ (Style N Photos). Delivered photos strip GPS location, serial number and owner name by default."
+                ),
+                Section(
+                    heading: "One-time Wi-Fi or iPhone hotspot setup",
+                    body: "Never join the camera’s own Wi-Fi — it breaks your internet connection. Instead, join this Mac to your home Wi-Fi or your iPhone’s Personal Hotspot, plug the camera in once in Remote Shoot (PC Remote), click Receive over Wi-Fi… in Camera’s top bar and click Set Up Camera. Unplug the cable, join the camera to the same Wi-Fi or hotspot, and click Start Receiving. Each new photo appears in Pick. On a different network later, choose Set Up Again…. Choose Turn Off to read the card over USB again."
+                ),
+                Section(
+                    heading: "If something goes wrong",
+                    body: "macOS keeping the camera back? Turn on Removable Volumes for Lutty in System Settings › Privacy & Security › Files & Folders, then reopen Lutty. Camera not answering? Close Photos, Image Capture or Imaging Edge and click Try Again. Camera in MTP mode? On the camera, press MENU › Setup › USB › USB Connection Mode › Remote Shoot (or Mass Storage). Firewall blocking Wi-Fi receiving? Allow incoming connections for Lutty in System Settings › Network › Firewall › Options."
+                ),
+                Section(
+                    heading: "What agents can do",
+                    body: "Run lutty-cli camera detect to check the camera’s USB mode, lutty-cli camera latest ./share --look warm --target whatsapp to finish the newest photo as a clean 1600 px JPEG (add --from photos or --from iphone for an iPhone photo), or lutty-cli camera receive setup and camera receive ./incoming --seconds 600 to receive photos over Wi-Fi (run lutty-cli help snap-and-send for the worked example). Agents never delete originals, empty cards or send messages for you."
+                ),
+            ],
+            tutorialID: "snap-and-send"
+        ),
+        HelpTopic(
+            id: "teach-live",
+            title: "Teach on Zoom or Teams",
+            summary: "Set up Stream, rehearse off air, share Lutty Stream into Zoom, Teams, Meet or Slack, switch layouts with global keys, record as well and recover cleanly if anything fails.",
+            keywords: [
+                "teach", "teach live", "zoom", "teams", "microsoft teams", "google meet", "slack",
+                "stream", "on air", "virtual display", "rehearse", "rehearsal", "timetable", "live keys", "cue keys",
+                "record while on air", "fallback", "class", "code", "optimize for video clip", "s6",
+            ],
+            sections: [
+                Section(
+                    heading: "Before class (setup and rehearsal)",
+                    body: "Open a Live Stream project (press ⌘5 to return to Stream at any time). Your display size, pointer guard and meeting app are remembered; check your camera, screen and layout under Sources and Layout & Recording before class. The readiness bar at the top flags missing permissions or unplugged devices before class starts. Under Output Display, choose Full HD (1920×1080) at 30 fps so 14-point code stays readable in Screen layout (use about 18-point code beside a camera), keep Pointer Guard on, and use Safe Area (preview-only) to check margins. Try switching layouts with 1–9 and cycling focus with N before going on air."
+                ),
+                Section(
+                    heading: "Going live in Zoom, Teams, Meet or Slack",
+                    body: "Click Go On Air when ready. In your meeting app, share the display named \"Lutty Stream\" (or the \"Lutty Output\" window in Output Window mode). Open Connect to… for each app’s steps. In Zoom, leave \"Optimize for video clip\" off when sharing code or a screen — turn it on only for a full-screen video clip (it can blur small text). Enable \"Share sound\" (Zoom) or \"Include sound\" (Teams) only if you play content videos with sound. Turn off your camera inside the meeting app so you do not appear twice. Your voice always goes through the meeting app’s own microphone — mute yourself there, never in Lutty."
+                ),
+                Section(
+                    heading: "Live keys while teaching in another app",
+                    body: "Live keys work from your editor or terminal while on air or recording (customise them in Settings › Shortcuts): ⌃⌥1–9 switch layouts (1 Presenter, 2 Presenter with Thumbnail, 3 Side by Side, 4 Screen, 5 Picture in Picture, 6 Camera, 7 Camera with Panel, 8 Two Up, 9 Title Card), ⌃⌥⇥ cycles focus, ⌃⌥[ and ⌃⌥] start Content 1 and 2, ⌃⌥M drops a mark for chapters after class, ⌃⌥⌫ marks Redo from Here, and ⌃⌥. stops recording (keeping you on air unless changed in Settings)."
+                ),
+                Section(
+                    heading: "Record while teaching",
+                    body: "Before going on air, turn on Record while on air under Layout & Recording, choose your recording microphone and check the Save folder. Going on air then records each source to its own file and going off air stops and saves the take. Muting the recording mic (M on Record) silences only the recording, never your meeting. Turn on macOS Focus (Do Not Disturb) so notifications never appear on a shared screen."
+                ),
+                Section(
+                    heading: "15-minute rehearsal before your first class",
+                    body: "Run this once on a non-teaching day in a test call with a phone or second laptop joined (muted, call window about 720p). Turn on Record while on air and judge every check on the second device:\n• 0–2 min — Quit Lutty, time reopening and going on air, and check whether your screen is still chosen.\n• 2–5 min — Share \"Lutty Stream\" in Zoom, open 14-point code, switch between Screen (⌃⌥4) and Presenter (⌃⌥1), check readability and 1080p in Zoom statistics, and make sure \"Optimize for video clip\" stays off (turning it on can blur code).\n• 5–6 min — Talk and clap on camera, play a short clip with sound, and check lip sync and echo.\n• 6–8 min — Share a whole display via Choose Screen…, send yourself a message and open the menu-bar panel to check neither leaks; from an editor, press ⌃⌥M and ⌃⌥⌫ to confirm Lutty handles them without deleting text.\n• 8–10 min — Click Stop Sharing in the macOS menu bar to see what learners see and what Lutty reports; go on air again and unplug an external camera.\n• 10–12 min — Close the lid for 20 seconds, reopen, and check whether the share stays live and the recording opens.\n• 12–15 min — Go on air again, Force Quit Lutty, switch to Zoom’s own screen share (time the clicks), then reopen Lutty and test Recover from the Recover banner on the Project Hub or at the top of Stream.\nRepeat the code-readability (2–5 min) and fallback (12–15 min) checks in Microsoft Teams on another day."
+                ),
+                Section(
+                    heading: "If something goes wrong",
+                    body: "Go On Air blocked? Click the fix button in the readiness bar to allow Camera or Screen Recording (after allowing Screen Recording in System Settings, restart Lutty once). Virtual display unavailable? Output mode Automatic (Virtual Display) falls back to a second monitor or the Lutty Output window, which any meeting app can share. If Lutty stalls or drops mid-class, click Go Off Air and share your screen directly in Zoom or Teams in one step — the class carries on, and any interrupted take can be repaired from the Recover banner on the Project Hub or at the top of Stream."
+                ),
+                Section(
+                    heading: "What agents can do",
+                    body: "Before class, an agent can check devices and permissions (lutty-cli record devices), check virtual display and stream readiness (lutty-cli stream status), print meeting-app sharing steps (lutty-cli stream help zoom or teams), and dry-run a recording plan (lutty-cli record plan --display 1 --folder ./Sessions --name \"Tuesday Class\") — run lutty-cli help teach-live for the worked example. Agents never change anything while you are on air, never go on air or start a recording unasked, and never share learner faces, names or voices."
+                ),
+            ],
+            tutorialID: "teach-live"
         ),
     ]
 }
@@ -313,6 +440,13 @@ package struct PaletteIndex: Sendable {
                 keywords.append(contentsOf: ["clip motion", "ken burns", "push in", "zoom in", "pan", "keyframe", "keyframes", "animate", "motion"])
             case .moments:
                 keywords.append(contentsOf: ["moments", "moment", "highlights", "best bits", "keep only moments", "add moment", "trim to highlights"])
+            // Whole-job scenario tutorials
+            case .trimAndSend:
+                keywords.append(contentsOf: ["trim", "trim and send", "send clip", "whatsapp", "shorten", "cut ends", "trim start", "trim end", "share video", "quick video", "s2"])
+            case .snapAndSend:
+                keywords.append(contentsOf: ["snap", "snap and send", "sony", "a7c", "camera", "whatsapp", "copy for whatsapp", "newest photo", "hotspot", "wifi", "share photo", "s1"])
+            case .teachLive:
+                keywords.append(contentsOf: ["teach", "teach live", "zoom", "teams", "microsoft teams", "google meet", "slack", "stream", "on air", "virtual display", "rehearse", "rehearsal", "timetable", "live keys", "cue keys", "record while on air", "class", "s6"])
             default:
                 break
             }

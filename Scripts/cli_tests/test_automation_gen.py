@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 from uuid import uuid4
@@ -925,11 +926,15 @@ def preview_and_tutorial(cli, root):
         # VIDEO tutorials (round 2)
         "transitions", "clip-motion", "moments",
         # PICTURE tutorials (round 2)
-        "adjust-photo", "custom-style", "straighten-lens"]
+        "adjust-photo", "custom-style", "straighten-lens",
+        # Whole-job scenario tutorials
+        "trim-and-send", "snap-and-send", "teach-live"]
     fix_part = tutorial("list", "--group", "fix-part")["tutorials"]
     assert [g["id"] for g in fix_part] == ["smart-masks", "depth", "objectTracking", "touch-up", "local-brush"]
+    record_stream = tutorial("list", "--group", "record-stream")["tutorials"]
+    assert [g["id"] for g in record_stream] == ["teach-live"]
     checked = tutorial("check")
-    assert checked["ok"] and checked["checked"] == 30 and checked["problems"] == []
+    assert checked["ok"] and checked["checked"] == 33 and checked["problems"] == []
     guide = tutorial("show", "video")
     assert guide["stepCount"] == 14
     assert [step["action"] for step in guide["steps"]] == [
@@ -968,6 +973,106 @@ def preview_and_tutorial(cli, root):
         events.write_text(json.dumps(actions))
         verified = tutorial("verify", new_guide_id, events)
         assert verified["complete"] and verified["skippedSteps"] == 1 and verified["completedSteps"] == shown["stepCount"]
+
+    expected_scenario_steps = {
+        "trim-and-send": [
+            "tab:media", "example:video", "trim-start", "trim-end", "tab:looks", "style:warm",
+            "tab:export", "preset:whatsapp", "export", "reveal-export",
+        ],
+        "snap-and-send": [
+            "tab:media", "example:photo", "tab:looks", "style:warm", "tab:picture", "crop:4:5",
+            "tab:export", "preset:whatsapp", "export", "reveal-export",
+        ],
+        "teach-live": [
+            "tab:record", "stream-connect-app", "stream-display-preset", "stream-safe-area",
+            "stream-layout", "stream-focus", "stream-record-too",
+        ],
+    }
+    for guide_id, expected_actions in expected_scenario_steps.items():
+        shown = tutorial("show", guide_id)
+        assert shown["stepCount"] == len(expected_actions), (guide_id, shown["stepCount"])
+        assert [step["action"] for step in shown["steps"]] == expected_actions
+        events.write_text(json.dumps(expected_actions))
+        verified = tutorial("verify", guide_id, events)
+        assert verified == {
+            "guide": guide_id,
+            "complete": True,
+            "completedSteps": len(expected_actions),
+            "skippedSteps": 0,
+            "totalSteps": len(expected_actions),
+            "ignoredEvents": 0,
+        }
+        skipped = list(expected_actions)
+        skipped[3] = "skipped"
+        events.write_text(json.dumps(skipped))
+        verified_skip = tutorial("verify", guide_id, events)
+        assert verified_skip["complete"] and verified_skip["skippedSteps"] == 1
+        out_of_order = [expected_actions[2], expected_actions[0], expected_actions[3], expected_actions[1]]
+        events.write_text(json.dumps(out_of_order))
+        partial = tutorial("verify", guide_id, events)
+        assert not partial["complete"] and partial["completedSteps"] == 2 and partial["ignoredEvents"] == 2
+        assert partial["nextStep"]["action"] == expected_actions[2]
+
+    examples_help = cli.call("help", "examples", without_workspace=True)
+    assert examples_help["topics"] == ["trim-and-send", "snap-and-send", "teach-live"]
+    caps = cli.call("capabilities", without_workspace=True)
+    ready_commands = {entry["command"]: entry for entry in caps["commands"] if entry["status"] == "ready"}
+    max_verb_words = max(len(cmd.split()) for cmd in ready_commands)
+    scenario_tmp = root / "scenario-help-check"
+    scenario_tmp.mkdir(exist_ok=True)
+    dry_run_checked = 0
+    for scenario_id, expected_scenario, aliases in (
+        ("trim-and-send", "S2", ("s2",)),
+        ("snap-and-send", "S1", ("s1", "s1c")),
+        ("teach-live", "S6", ("s6",)),
+    ):
+        scenario_help = cli.call("help", scenario_id, without_workspace=True)
+        assert scenario_help["id"] == scenario_id and scenario_help["scenario"] == expected_scenario and scenario_help["commands"]
+        for alias in (scenario_id, *aliases):
+            by_alias = cli.call("help", alias, without_workspace=True)
+            assert by_alias["id"] == scenario_id
+            human = subprocess.run(
+                [cli.binary, "help", alias],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                env=cli.env(),
+            )
+            assert human.returncode == 0 and scenario_help["title"].split("(")[0].strip() in human.stdout
+        for command_line in scenario_help["commands"]:
+            tokens = shlex.split(command_line)
+            assert tokens[0] == "lutty-cli", command_line
+            rest = tokens[1:]
+            while rest and rest[0] in ("--json", "--project", "--workspace"):
+                flag = rest.pop(0)
+                if flag in ("--project", "--workspace"):
+                    assert rest, command_line
+                    rest.pop(0)
+            matched_verb = None
+            for length in range(min(max_verb_words, len(rest)), 0, -1):
+                candidate = " ".join(rest[:length])
+                if candidate in ready_commands:
+                    matched_verb = rest[:length]
+                    break
+            assert matched_verb is not None, f"Unrecognised ScenarioHelp command: {command_line}"
+            help_proc = subprocess.run(
+                [cli.binary, *matched_verb, "--help"],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                env=cli.env(),
+            )
+            assert help_proc.returncode == 0 and help_proc.stdout.strip(), (command_line, help_proc.stderr)
+            verb_id = " ".join(matched_verb)
+            operands = rest[len(matched_verb):]
+            if verb_id == "project init":
+                target_proj = scenario_tmp / f"{scenario_id}-{dry_run_checked}.luttyproj"
+                cli.call("project", "init", str(target_proj), *operands[1:], without_workspace=True)
+                dry_run_checked += 1
+            elif verb_id in ("stream sizes", "stream status", "stream help"):
+                cli.call(*matched_verb, *operands, without_workspace=True)
+                dry_run_checked += 1
+    assert dry_run_checked >= 7
     docs_out = root / "shortcuts-ref.md"
     generated = cli.call("docs", "generate", "shortcuts", docs_out, without_workspace=True)
     assert generated["kind"] == "shortcuts" and docs_out.exists() and docs_out.stat().st_size > 100
