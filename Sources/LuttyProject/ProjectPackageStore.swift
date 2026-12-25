@@ -1131,6 +1131,13 @@ public enum ProjectPackageStore: Sendable {
             pathMapping[path] = LibraryPathKey.normalizedFilePath(try copyIn(file).url.path)
         }
 
+        // Voice replacements live in clip edits rather than the project's media list.
+        for file in try await filesNamedByEdits(in: libraryStore, packageURL: standardizedPackage) {
+            let path = LibraryPathKey.normalizedFilePath(file.path)
+            guard pathMapping[path] == nil else { continue }
+            pathMapping[path] = LibraryPathKey.normalizedFilePath(try copyIn(file).url.path)
+        }
+
         if includeStyles && !stylePaths.isEmpty {
             var usedStyleNames = existingLowercasedEntries(in: stylesDir)
             let stylesPrefix = stylesDir.standardizedFileURL.path + "/"
@@ -1178,7 +1185,7 @@ public enum ProjectPackageStore: Sendable {
                 moving.pendingMoves = ProjectPathRemap(files: pathMapping)
                 try saveManifest(moving, in: standardizedPackage)
                 do {
-                    _ = try await libraryStore.remapFilePaths(pathMapping)
+                    _ = try await ProjectPathRemap(files: pathMapping).apply(to: libraryStore)
                 } catch {
                     // Without its old list back, the project on disk still names the copies.
                     do { try saveManifest(original, in: standardizedPackage) } catch { keepsCopies = true }
@@ -1246,7 +1253,7 @@ public enum ProjectPackageStore: Sendable {
         let back = remap.reversed(
             preferring: Set(manifest.mediaItems.map { LibraryPathKey.normalizedFilePath($0.absolutePath) }))
         guard !back.isEmpty else { return }
-        _ = try await libraryStore.remapFilePaths(back.files)
+        _ = try await back.apply(to: libraryStore)
         try remapSidecars(in: packageURL, using: back)
         try saveManifest(manifest, in: packageURL)
     }
@@ -2126,6 +2133,34 @@ public enum ProjectPackageStore: Sendable {
         let styleExtensions = Cube.supportedExtensions.subtracting(["png"])
         return Set(named.map(LibraryPathKey.normalizedFilePath)).filter { path in
             !path.hasPrefix(inside) && !styleExtensions.contains((path as NSString).pathExtension.lowercased())
+        }.sorted().map { URL(fileURLWithPath: $0) }.filter { regularFileSizeIfPresent(at: $0) != nil }
+    }
+
+    /// External files named by clip edits (such as voice and screen replacements) outside `packageURL`, in a steady order.
+    private static func filesNamedByEdits(in libraryStore: LibraryStore, packageURL: URL) async throws -> [URL] {
+        let snapshot = try await libraryStore.loadSnapshot()
+        var named: Set<String> = []
+        func collect(from edit: LibrarySnapshot.Edit) {
+            if let replacements = edit.audio?.voiceReplacements {
+                for replacement in replacements where replacement.sourcePath.hasPrefix("/") {
+                    named.insert(replacement.sourcePath)
+                }
+            }
+            if let replacements = edit.pictureReplacements {
+                for replacement in replacements where replacement.sourcePath.hasPrefix("/") {
+                    named.insert(replacement.sourcePath)
+                }
+            }
+        }
+        for edit in snapshot.edits.values {
+            collect(from: edit)
+            if let snapshots = edit.snapshots {
+                for snap in snapshots { collect(from: snap.edit) }
+            }
+        }
+        let inside = LibraryPathKey.normalizedFolderPath(packageURL.path) + "/"
+        return Set(named.map(LibraryPathKey.normalizedFilePath)).filter { path in
+            !path.hasPrefix(inside)
         }.sorted().map { URL(fileURLWithPath: $0) }.filter { regularFileSizeIfPresent(at: $0) != nil }
     }
 

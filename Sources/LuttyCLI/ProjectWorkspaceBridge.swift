@@ -1364,6 +1364,7 @@ enum ProjectWorkspaceBridge {
         decision.timeline = edit.timeline
         decision.shotGrades = edit.shotGrades
         decision.audio = edit.audio
+        decision.pictureReplacements = edit.pictureReplacements
         decision.reelCover = edit.reelCover
         return decision
     }
@@ -1419,6 +1420,7 @@ enum ProjectWorkspaceBridge {
             stabilisation: decision.stabilisation,
             clipMotion: decision.clipMotion,
             videoFX: decision.videoFX,
+            pictureReplacements: decision.pictureReplacements,
             reelCover: decision.reelCover,
             unknownFields: existing?.unknownFields ?? [:]
         )

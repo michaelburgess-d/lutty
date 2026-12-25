@@ -242,6 +242,7 @@ public struct Grade: Sendable {
     public var timeline = TimelineEdits()
     public var shotGrades = ShotGrades()
     public var audio = AudioEdits()
+    public var pictureReplacements: [PictureReplacement] = []
     public var reelCover: ReelCover? = nil
 
     public var effectiveCropRatio: Double? {
@@ -322,6 +323,7 @@ public struct Grade: Sendable {
             || textOverlays.hasAnimation
             || styleLayers.contains(where: { $0.enabled && $0.isTimeRanged })
             || timeline.hasTransitions
+            || !pictureReplacements.isEmpty
             || (picture.depth?.blur.keyframes.isEmpty == false)
     }
 
@@ -753,8 +755,19 @@ public struct GradeEngine: Sendable {
         let activeColourHighlight = maskOverlay?.colourHighlight.flatMap {
             $0.mode != .off && $0.change.isValid ? $0 : nil
         }
+        let effectiveSource: CIImage
+        if let time, let replacement = sourceGrade.activePictureReplacement(at: time) {
+            effectiveSource = PictureReplacementRenderer.frame(
+                for: replacement,
+                at: time,
+                targetExtent: sourceImage.extent,
+                engine: self
+            )
+        } else {
+            effectiveSource = sourceImage
+        }
         let stage = renderPreStyleStage(
-            sourceImage,
+            effectiveSource,
             with: sourceGrade,
             at: time,
             sourceTime: sourceTime,

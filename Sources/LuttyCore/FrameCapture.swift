@@ -44,6 +44,9 @@ public extension GradeEngine {
             }
             decision = gap
         } else {
+            if !grade.pictureReplacements.isEmpty {
+                try await PictureReplacementRenderer.preload(grade.pictureReplacements)
+            }
             decision = try await preparedGrade(for: source, with: grade)
         }
         let sourceIsHDR = !frame.isGap && ViewerSurface.isHighDynamicRange(

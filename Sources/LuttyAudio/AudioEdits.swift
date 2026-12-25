@@ -100,6 +100,8 @@ public struct AudioEdits: Codable, Equatable, Sendable {
     /// An explicit target, or nil for Automatic: Social for YouTube, Instagram and WhatsApp exports,
     /// Podcast elsewhere. Settings saved before Automatic existed decode with an explicit Podcast target.
     public var loudnessTarget: LoudnessTarget?
+    /// Replaced voice passages on the clip's edited timeline, ordered by start time.
+    public var voiceReplacements: [VoiceReplacement] = []
 
     public init() {}
 
@@ -190,7 +192,8 @@ public struct AudioEdits: Codable, Equatable, Sendable {
             EQBand.allCases.allSatisfy { band in
                 EQChannel.allCases.allSatisfy { Self.eqRange.contains(eqGain(for: band, channel: $0)) }
             } &&
-            (highPassHz.map { $0.isFinite && Self.highPassRangeHz.contains($0) } ?? true)
+            (highPassHz.map { $0.isFinite && Self.highPassRangeHz.contains($0) } ?? true) &&
+            voiceReplacements.allSatisfy(\.isValid)
     }
 
     package var silencesTrack: Bool { muted || removed || (leftMuted && rightMuted) }
@@ -209,6 +212,7 @@ public struct AudioEdits: Codable, Equatable, Sendable {
         source.highPassHz = highPassHz
         source.noiseReduction = noiseReduction
         source.voiceMode = voiceMode
+        source.voiceReplacements = voiceReplacements
         // The analysis gain depends on the target, so a target change needs a new analysis.
         source.loudnessTarget = resolvedLoudnessTarget
         return source
@@ -219,6 +223,7 @@ public struct AudioEdits: Codable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case muted, removed, leftMuted, rightMuted, normalizeLoudness, gainDB, bassDB, midDB, trebleDB
         case noiseReduction, voiceMode, lowMidDB, highMidDB, leftEQ, rightEQ, highPassHz, eqPresetID, loudnessTarget
+        case voiceReplacements
     }
 
     /// Version 2 writes `"loudnessTarget": "automatic"` for Normalize Loudness with no explicit target.
@@ -252,6 +257,7 @@ public struct AudioEdits: Codable, Equatable, Sendable {
         } else {
             loudnessTarget = normalizeLoudness ? .podcast : nil
         }
+        voiceReplacements = try value(.voiceReplacements, [])
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -276,6 +282,9 @@ public struct AudioEdits: Codable, Equatable, Sendable {
         if loudnessTarget != nil || normalizeLoudness {
             try container.encode(LoudnessTargetSetting(loudnessTarget), forKey: .loudnessTarget)
         }
+        if !voiceReplacements.isEmpty {
+            try container.encode(voiceReplacements, forKey: .voiceReplacements)
+        }
     }
 
     /// Store only the knobs a recorded step changes, so replay retains other audio settings.
@@ -299,12 +308,13 @@ public struct AudioEdits: Codable, Equatable, Sendable {
         package var voiceMode: VoiceMode?
         /// Steps recorded before Automatic existed hold an explicit target, including Podcast.
         package var loudnessTarget: LoudnessTargetSetting?
+        package var voiceReplacements: [VoiceReplacement]?
 
         package var isEmpty: Bool {
             muted == nil && removed == nil && leftMuted == nil && rightMuted == nil && normalizeLoudness == nil &&
                 gainDB == nil && bassDB == nil && midDB == nil && trebleDB == nil && lowMidDB == nil && highMidDB == nil &&
                 leftEQ == nil && rightEQ == nil && highPassHz == nil && eqPresetID == nil && noiseReduction == nil &&
-                voiceMode == nil && loudnessTarget == nil
+                voiceMode == nil && loudnessTarget == nil && voiceReplacements == nil
         }
 
         package init?(before: AudioEdits, after: AudioEdits) {
@@ -330,6 +340,7 @@ public struct AudioEdits: Codable, Equatable, Sendable {
             noiseReduction = changed(\.noiseReduction)
             voiceMode = changed(\.voiceMode)
             loudnessTarget = before.loudnessTarget == after.loudnessTarget ? nil : LoudnessTargetSetting(after.loudnessTarget)
+            voiceReplacements = changed(\.voiceReplacements)
         }
 
         package func apply(to audio: inout AudioEdits) {
@@ -351,6 +362,7 @@ public struct AudioEdits: Codable, Equatable, Sendable {
             if let noiseReduction { audio.noiseReduction = noiseReduction }
             if let voiceMode { audio.voiceMode = voiceMode }
             if let loudnessTarget { audio.loudnessTarget = loudnessTarget.target }
+            if let voiceReplacements { audio.voiceReplacements = voiceReplacements }
         }
     }
 }

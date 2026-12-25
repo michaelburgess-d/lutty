@@ -198,6 +198,9 @@ public extension GradeEngine {
                                      onActivity: (@Sendable (String) -> Void)? = nil) async throws -> UnifyFileIdentity {
         onActivity?("preparing")
         try grade.timeline.requireUnretimedPlayback()
+        if !grade.pictureReplacements.isEmpty {
+            try await PictureReplacementRenderer.preload(grade.pictureReplacements)
+        }
         var exportGrade = grade
         if DepthResolver.gradeRequiresDepth(exportGrade) {
             let depthResolver = DepthResolver.override ?? .live

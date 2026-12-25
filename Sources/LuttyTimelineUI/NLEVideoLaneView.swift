@@ -916,8 +916,11 @@ package struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: Vie
                 let lastIdx = min(tiles.count - 1, Int(ceil((localStartX + size.width) / stepW)))
                 guard firstIdx <= lastIdx else { return }
                 for index in firstIdx...lastIdx {
-                    let sampleTime = tiles[index]
-                    let key = NLEFilmstripCache.Key(urlPath: urlPath, timeSeconds: sampleTime, isStill: request.isStill)
+                    let tile = resolvedTileSource(
+                        for: item, request: request, index: index, count: tiles.count,
+                        defaultURL: url, defaultPath: urlPath, sampleTime: tiles[index]
+                    )
+                    let key = NLEFilmstripCache.Key(urlPath: tile.urlPath, timeSeconds: tile.sampleTime, isStill: request.isStill)
                     guard let cgImage = loaded[key] else { continue }
                     let tileRect = CGRect(
                         x: CGFloat(index) * stepW - localStartX,
@@ -969,10 +972,31 @@ package struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: Vie
         }
     }
 
+    private func resolvedTileSource(
+        for item: NLEVideoItem,
+        request: NLEThumbnailRequest,
+        index: Int,
+        count: Int,
+        defaultURL: URL,
+        defaultPath: String,
+        sampleTime: Double?
+    ) -> (url: URL, urlPath: String, sampleTime: Double?) {
+        guard !request.isStill, !request.pictureReplacements.isEmpty, item.timeRange.duration > 0 else {
+            return (defaultURL, defaultPath, sampleTime)
+        }
+        let fraction = (Double(index) + 0.5) / Double(max(1, count))
+        let editedTime = item.timeRange.start + item.timeRange.duration * fraction
+        guard let replacement = request.pictureReplacements.active(at: editedTime) else {
+            return (defaultURL, defaultPath, sampleTime)
+        }
+        let repURL = replacement.sourceURL.standardizedFileURL
+        return (repURL, repURL.path, replacement.sourceTime(forEditedTime: editedTime))
+    }
+
     private var sourceSignature: String {
-        Set(Set(items.compactMap { $0.thumbnailRequest?.sourceURL }).map { $0.standardizedFileURL.path })
-            .sorted()
-            .joined(separator: "|")
+        let urls = Set(items.compactMap { $0.thumbnailRequest?.sourceURL }).map { $0.standardizedFileURL.path }.sorted()
+        let repKeys = items.compactMap { $0.thumbnailRequest?.pictureReplacements.cacheKeyFragment }.filter { !$0.isEmpty }
+        return (urls + repKeys).joined(separator: "|")
     }
 
     private func computeTileRequests(visibleRange: NLETimeRange) -> [NLEFilmstripLoader.TileRequest] {
@@ -1011,7 +1035,11 @@ package struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: Vie
                         continue
                     }
                 }
-                let tileReq = NLEFilmstripLoader.TileRequest(url: url, urlPath: urlPath, timeSeconds: sampleTime,
+                let tile = resolvedTileSource(
+                    for: item, request: req, index: idx, count: count,
+                    defaultURL: url, defaultPath: urlPath, sampleTime: sampleTime
+                )
+                let tileReq = NLEFilmstripLoader.TileRequest(url: tile.url, urlPath: tile.urlPath, timeSeconds: tile.sampleTime,
                                                              isStill: req.isStill)
                 if seen.insert(tileReq.key).inserted {
                     requests.append(tileReq)

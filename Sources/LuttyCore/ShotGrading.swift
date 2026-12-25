@@ -620,6 +620,7 @@ public extension Grade {
             textOverlays == other.textOverlays &&
             timeline == other.timeline &&
             audio == other.audio &&
+            pictureReplacements == other.pictureReplacements &&
             reelCover == other.reelCover
     }
 
@@ -646,6 +647,7 @@ public extension Grade {
             textOverlays == other.textOverlays &&
             timeline == other.timeline &&
             audio == other.audio &&
+            pictureReplacements == other.pictureReplacements &&
             reelCover == other.reelCover
     }
 

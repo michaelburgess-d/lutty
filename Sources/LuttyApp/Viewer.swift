@@ -649,6 +649,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         let textTokenContext: TextTokenContext?
         let clipMotion: ClipMotion
         let videoFX: [VideoFXSpan]
+        let pictureReplacements: [PictureReplacement]
         let animatedTime: Double?
         let transitionKey: String?
         let clipDuration: Double?
@@ -921,7 +922,13 @@ final class Renderer: NSObject, MTKViewDelegate {
             ? workspace.retouchSession.pendingCommits.map(\.operation).filter { $0.id != activeRetouchOperation?.id } : []
         let activeRetouchRevision = workspace.retouchSession.liveStrokeRevision
         let hasTimedRetouch = workspace.grade.retouchOperations.contains(where: \.isTimed)
-        let isAnimated = workspace.grade.hasAnimatedGrade
+        let isAnimated = workspace.grade.hasAnimatedGrade || workspace.pictureReplacementPreview != nil
+        let effectivePictureReplacements: [PictureReplacement] = {
+            guard let preview = workspace.pictureReplacementPreview else { return workspace.grade.pictureReplacements }
+            var probe = workspace.grade
+            probe.setPictureReplacement(preview)
+            return probe.pictureReplacements
+        }()
         let activeTransition: TransitionFramePayload? = if workspace.isVideo,
             !workspace.showingTimelineGap,
             workspace.compareMode == nil,
@@ -957,9 +964,13 @@ final class Renderer: NSObject, MTKViewDelegate {
            lastRender.compareMode == workspace.compareMode,
            lastRender.activeSectionCompare == sectionCompare,
            lastRender.transitionKey == transitionKey,
+           lastRender.pictureReplacements == effectivePictureReplacements,
            (!isAnimated && workspace.grade.textOverlays.isEmpty && !textHoverHost.hasActivePreview && !hasTrackedSmartMask && !hasTrackedDepthMap && !hasTimedRetouch) || lastOverlayTime == time { return }
         controlsChanged = true
         var grade = workspace.grade
+        if let preview = workspace.pictureReplacementPreview {
+            grade.setPictureReplacement(preview)
+        }
         grade.retouchOperations += waitingRetouchOperations
         if !workspace.isVideo {
             // Render with the input the loaded still was developed for, so a RAW whose development is
@@ -1161,6 +1172,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                             overlays: overlays, textTokenContext: tokenContext,
                             clipMotion: grade.clipMotion,
                             videoFX: grade.videoFX,
+                            pictureReplacements: grade.pictureReplacements,
                             animatedTime: isAnimated ? time : nil,
                             transitionKey: transitionKey,
                             clipDuration: clipDuration,

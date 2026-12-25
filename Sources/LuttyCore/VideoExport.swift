@@ -129,6 +129,9 @@ struct ExportVideoSource {
     func audioPlans(for plan: ProductionExport.Plan, edits: AudioEdits,
                     truncated: Bool = false) async throws -> [CMPersistentTrackID: AudioTrackPlan] {
         guard plan.audioMode != .none else { return [:] }
+        if !edits.removed, !edits.voiceReplacements.isEmpty {
+            try VoiceReplacementMixer.validate(edits.voiceReplacements)
+        }
         guard retimedSegments == nil || !truncated else {
             throw LuttyError.message("Truncation is unavailable for retimed audio export.")
         }
@@ -207,6 +210,13 @@ struct ExportVideoSource {
                onActivity: (@Sendable (String) -> Void)? = nil) async throws -> (audioTracks: Int, warnings: [String]) {
         let end = exportEnd(configuration: configuration)
         let truncated = end < duration
+        if configuration.id != "prototype", plan.audioMode != .none,
+           !grade.audio.removed, !grade.audio.voiceReplacements.isEmpty {
+            try VoiceReplacementMixer.validate(grade.audio.voiceReplacements)
+        }
+        if !grade.pictureReplacements.isEmpty {
+            try await PictureReplacementRenderer.preload(grade.pictureReplacements)
+        }
         let retimedScale = try retimedOutputTimeScale(configuration: configuration, plan: plan)
         let isProRes = plan.codec.hasPrefix("prores")
         let decodeSettings = try await GradeEngine.videoPixelSettings(for: track, pixelFormat422: isProRes)
@@ -283,6 +293,9 @@ struct ExportVideoSource {
         var warnings: [String] = []
         if configuration.id != "prototype", plan.audioMode != .none {
             let plans = try await audioPlans(for: plan, edits: grade.audio, truncated: truncated)
+            let voiceReplacementSources = (!grade.audio.silencesTrack && !grade.audio.voiceReplacements.isEmpty)
+                ? try await VoiceReplacementMixer.load(grade.audio.voiceReplacements)
+                : []
             let tapes = audioCalibration.tapes
             for audioTrack in audio {
                 guard var trackPlan = plans[audioTrack.trackID] else { continue }
@@ -303,9 +316,11 @@ struct ExportVideoSource {
                     guard input.plan.runs.contains(where: { $0.sourceFrames != nil }) else { continue }
                     retimedInput = input
                     boundaries = .empty
-                    route = try AudioPipe.setup(retimed: input, plan: trackPlan, writer: writer, timeRange: range)
+                    route = try AudioPipe.setup(retimed: input, plan: trackPlan, writer: writer, timeRange: range,
+                                                voiceReplacements: voiceReplacementSources)
                     onActivity?("loudness measurement")
-                    gain = try await AudioEditing.gain(for: input, edits: grade.audio, delivery: delivery, tapes: tapes,
+                    gain = try await AudioEditing.gain(for: input, edits: grade.audio, delivery: delivery,
+                                                       tapes: tapes, voiceReplacements: voiceReplacementSources,
                                                        recordProgress: { onActivity?("loudness measurement") })
                 } else {
                     retimedInput = nil
@@ -321,12 +336,14 @@ struct ExportVideoSource {
                     let audioReader = try AVAssetReader(asset: asset)
                     if let range { audioReader.timeRange = range }
                     route = try AudioPipe.setup(track: audioTrack, plan: trackPlan, boundaries: boundaries,
-                                                reader: audioReader, writer: writer)
+                                                reader: audioReader, writer: writer,
+                                                voiceReplacements: voiceReplacementSources)
                     if let delivery = route.plan.processedDelivery {
                         onActivity?("loudness measurement")
                         gain = try await AudioEditing.gain(for: audioTrack, asset: asset, edits: grade.audio,
                                                            analysis: loudness, delivery: delivery, boundaries: boundaries,
-                                                           tapes: tapes, recordProgress: { onActivity?("loudness measurement") })
+                                                           tapes: tapes, voiceReplacements: voiceReplacementSources,
+                                                           recordProgress: { onActivity?("loudness measurement") })
                     } else {
                         gain = 1
                     }
@@ -339,6 +356,7 @@ struct ExportVideoSource {
                         let result = try await AudioCodecCeiling.calibrate(
                             trackPlan, retimed: retimedInput, edits: grade.audio, gain: gain,
                             timeRange: range, in: staging, stallTimeout: stallTimeout, tapes: tapes,
+                            voiceReplacements: voiceReplacementSources,
                             onProgress: { onActivity?("audio calibration") })
                         calibrated = .init(plan: result.plan, gain: result.gain,
                                            loudnessShortfallLU: result.loudnessShortfallLU)
@@ -349,7 +367,8 @@ struct ExportVideoSource {
                             let result = try await AudioCodecCeiling.calibrate(
                                 trackPlan, track: audioTrack, asset: asset, edits: grade.audio, gain: gain,
                                 timeRange: range, boundaries: boundaries, in: staging, stallTimeout: stallTimeout,
-                                tapes: tapes, onProgress: { onActivity?("audio calibration") })
+                                tapes: tapes, voiceReplacements: voiceReplacementSources,
+                                onProgress: { onActivity?("audio calibration") })
                             return .init(plan: result.plan, gain: result.gain,
                                          loudnessShortfallLU: result.loudnessShortfallLU)
                         }
