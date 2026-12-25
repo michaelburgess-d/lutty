@@ -399,6 +399,9 @@ struct StreamPanel: View {
         if let offAir = stream.offAirNotice {
             RecordNoticeBanner(notice: .offAir(offAir, stream: stream))
         }
+        if let screenFailure = stream.screenFeedNotice {
+            RecordNoticeBanner(notice: .screenFeedStopped(screenFailure, stream: stream))
+        }
         if stream.hasPendingDisplayChange {
             pendingDisplayChangeBanner
         }

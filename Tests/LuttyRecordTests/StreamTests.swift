@@ -225,5 +225,66 @@ struct StreamTests {
         #expect(chosenWindow.route == .outputWindow(size: .vertical))
         #expect(chosenWindow.fallbackNotice == nil)
         #expect(mainOnly.events == [.openOutputWindow(.outputWindow(size: .vertical))])
+
+        verifyScreenFeedRecovery()
+    }
+
+    private func verifyScreenFeedRecovery() {
+        // First failure on air restarts once; if that restart fails immediately, report and stop retrying.
+        var recovery = ScreenFeedRecovery(recoveryGraceSeconds: 10)
+        recovery.startFeed(id: 1)
+        recovery.feedRunning(id: 1, at: 100)
+        #expect(recovery.feedFailed(id: 1, reason: "Screen sharing was stopped.", isOnAir: true, at: 120) == .restartOnce)
+        recovery.startFeed(id: 2)
+        #expect(recovery.feedFailed(id: 2, reason: "Window closed.", isOnAir: true, at: 121) == .reportFailure("Window closed."))
+        // Never loops restarts after reporting failure.
+        #expect(recovery.feedFailed(id: 2, reason: "Window closed.", isOnAir: true, at: 122) == .ignore)
+
+        // Stopping again soon after a restart started running reports failure instead of looping.
+        var quickDrop = ScreenFeedRecovery(recoveryGraceSeconds: 10)
+        quickDrop.startFeed(id: 1)
+        #expect(quickDrop.feedFailed(id: 1, reason: "Dropped.", isOnAir: true, at: 10) == .restartOnce)
+        quickDrop.startFeed(id: 2)
+        quickDrop.feedRunning(id: 2, at: 11)
+        #expect(quickDrop.feedFailed(id: 2, reason: "Dropped again.", isOnAir: true, at: 15) == .reportFailure("Dropped again."))
+
+        // Staying healthy past the recovery grace window allows a fresh single retry later, still without looping.
+        var recovered = ScreenFeedRecovery(recoveryGraceSeconds: 10)
+        recovered.startFeed(id: 1)
+        #expect(recovered.feedFailed(id: 1, reason: "Glitch.", isOnAir: true, at: 10) == .restartOnce)
+        recovered.startFeed(id: 2)
+        recovered.feedRunning(id: 2, at: 11)
+        #expect(recovered.feedFailed(id: 2, reason: "Later drop.", isOnAir: true, at: 25) == .restartOnce)
+        recovered.startFeed(id: 3)
+        #expect(recovered.feedFailed(id: 3, reason: "Still gone.", isOnAir: true, at: 26) == .reportFailure("Still gone."))
+
+        // Choosing a source again after failure allows a fresh single retry.
+        recovered.resetForSourceChange()
+        recovered.startFeed(id: 4)
+        #expect(recovered.feedFailed(id: 4, reason: "New drop.", isOnAir: true, at: 30) == .restartOnce)
+
+        // A callback from an old feed generation never affects the active feed.
+        var stale = ScreenFeedRecovery(recoveryGraceSeconds: 10)
+        stale.startFeed(id: 1)
+        stale.startFeed(id: 2)
+        #expect(stale.feedFailed(id: 1, reason: "Old feed.", isOnAir: true, at: 20) == .ignore)
+        #expect(stale.activeFeedID == 2)
+        #expect(stale.failedReason == nil)
+        #expect(stale.feedFailed(id: 2, reason: "Current feed.", isOnAir: true, at: 21) == .restartOnce)
+
+        // A deliberate stop is never treated as a failure.
+        var stopped = ScreenFeedRecovery(recoveryGraceSeconds: 10)
+        stopped.startFeed(id: 1)
+        stopped.deliberateStop()
+        #expect(stopped.feedFailed(id: 1, reason: "Stopped.", isOnAir: true, at: 20) == .ignore)
+
+        // Off-air failures never trigger an automatic on-air restart.
+        var offAir = ScreenFeedRecovery(recoveryGraceSeconds: 10)
+        offAir.startFeed(id: 1)
+        #expect(offAir.feedFailed(id: 1, reason: "Closed.", isOnAir: false, at: 20) == .ignore)
+
+        // The notice names the screen or window in plain words.
+        let notice = ScreenFeedNotice(sourceName: "VS Code — App.swift", reason: "Screen sharing was stopped.")
+        #expect(notice.message == "VS Code — App.swift stopped showing. Screen sharing was stopped.")
     }
 }

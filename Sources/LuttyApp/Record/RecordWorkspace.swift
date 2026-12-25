@@ -3775,6 +3775,7 @@ final class RecordWorkspace: ObservableObject {
 
         switch decision.screen {
         case .run:
+            if stream.isHoldingFailedScreenFeed { break }
             screenMonitorEpoch &+= 1
             screenStopTask?.cancel()
             screenStopTask = nil
@@ -3825,6 +3826,42 @@ final class RecordWorkspace: ObservableObject {
         if (decision.camera == .run || decision.screen == .run) && (stream.isOnAir || section == .stream) {
             stream.attachPreviewTaps()
         }
+    }
+
+    /// Restarts the live screen preview for Stream's single automatic retry or manual Restart Screen action.
+    /// Returns `false` when no screen feed can be started right now.
+    func restartScreenPreviewForStream() -> Bool {
+        guard phase == .idle || phase == .review else { return false }
+        let canRun: Bool = switch screen {
+        case .none: false
+        case .picker: pickerScreenFilter != nil
+        case .display, .window, .application: permission(.screen) == .authorized
+        }
+        guard canRun else { return false }
+        screenMonitorEpoch &+= 1
+        screenStopTask?.cancel()
+        screenStopTask = nil
+        pickerExclusionForPreview = (screen == .picker)
+        updatePickerWindowExclusion()
+        let useStreamTarget = stream.isOnAir || section == .stream
+        screenPreview.start(
+            selection: screen,
+            prebuiltFilter: screen == .picker ? pickerScreenFilter : nil,
+            showsCursor: showsCursor,
+            maxSize: useStreamTarget
+                ? stream.activeOutputDisplaySize.cgSize
+                : CGSize(
+                    width: RecordScreenPreviewSupport.maxPreviewWidth,
+                    height: RecordScreenPreviewSupport.maxPreviewHeight
+                ),
+            frameRate: useStreamTarget
+                ? Double(stream.frameRate.rawValue)
+                : RecordScreenPreviewSupport.defaultPreviewFrameRate
+        )
+        if stream.isOnAir || section == .stream {
+            stream.attachPreviewTaps()
+        }
+        return true
     }
 
     private var monitoredMicrophone: String?

@@ -53,6 +53,32 @@ struct RecordNotice: Identifiable {
             dismiss: { [weak stream] in stream?.dismissOffAirNotice() })
     }
 
+    /// The screen feed stopped while on air and could not recover on its own.
+    @MainActor
+    static func screenFeedStopped(
+        _ notice: ScreenFeedNotice,
+        stream: StreamWorkspace,
+        showRecord: ShowRecord? = nil
+    ) -> RecordNotice {
+        RecordNotice(
+            id: "screenFeedStopped", severity: .error, title: ScreenFeedNotice.title, message: notice.message,
+            symbol: "display.trianglebadge.exclamationmark",
+            actions: [
+                .init(title: "Restart Screen", isProminent: true) { [weak stream] in
+                    stream?.restartScreenFeed()
+                },
+                .init(title: "Choose Screen") { [weak stream] in
+                    guard let stream else { return }
+                    if let showRecord, stream.record?.permission(.screen) == .authorized {
+                        showRecord { stream.perform(.chooseScreen) }
+                    } else {
+                        stream.perform(.chooseScreen)
+                    }
+                },
+            ],
+            dismiss: { [weak stream] in stream?.dismissScreenFeedNotice() })
+    }
+
     /// Everything wrong with going on air, for the menu bar.
     @MainActor
     static func onAir(_ stream: StreamWorkspace, showRecord: @escaping ShowRecord) -> [RecordNotice] {
@@ -77,6 +103,9 @@ struct RecordNotice: Identifiable {
         }
         if let reason = stream.offAirNotice {
             list.append(.offAir(reason, stream: stream))
+        }
+        if let screenFailure = stream.screenFeedNotice {
+            list.append(.screenFeedStopped(screenFailure, stream: stream, showRecord: showRecord))
         }
         if let fallback = stream.fallbackNotice {
             list.append(RecordNotice(id: "fallback", severity: .warning, message: fallback, symbol: "info.circle",
