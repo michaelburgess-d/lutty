@@ -4,6 +4,10 @@ Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet u
 
 ## Unreleased
 
+- **Reels with repeated shots** — Use one clip several times, each with its own part. Swap or duplicate a shot, keep whole Moments with Beat Sync, and put shots in the order they were filmed.
+- **Suggest Ten** — Cull suggests ten good photos, without near copies.
+- **Check Exposure** — See what is lost in bright and dark areas, and fix it where the file allows.
+- **Shared list** — The Project Hub lists what you exported or copied, and reopens each one with the edit it was shared with.
 - **Two cameras in the right order** — Style & Send, exports, carousels and new Reels follow the time each photo was taken.
 - **Match Camera Clocks** — When one camera's clock was wrong, choose a photo or video of the same moment from each, and Lutty lines up the rest. Your files are not changed.
 - **Show Area** — Paints the part of the picture that a colour changes.
