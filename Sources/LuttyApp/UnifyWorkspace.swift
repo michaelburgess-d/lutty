@@ -1488,7 +1488,10 @@ final class UnifyWorkspace: ObservableObject {
     /// or the result of a workflow's Unify steps. It is one undoable step named `label`, and is recorded as one.
     func replay(_ recorded: UnifyCommit, label: String = "Open Reel Settings", preservingPool: Bool = false) {
         // A file can be in the Reel more than once, so repeats stay.
-        let recorded = UnifyCommit(files: recorded.files.map(\.mediaFile), options: recorded.options)
+        var options = recorded.options
+        // Settings follow each shot when a virtual copy becomes its original.
+        options.shotIDs = recorded.shotIDs
+        let recorded = UnifyCommit(files: recorded.files.map(\.mediaFile), options: options)
         let previous = commit
         guard history.record(from: previous, to: recorded, label: label) else { return }
         if !preservingPool, recorded.files != previous.files {

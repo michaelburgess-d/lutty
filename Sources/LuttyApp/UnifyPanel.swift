@@ -341,8 +341,7 @@ struct UnifyPanel: View {
     private func selectedShotDetailsCard(_ shot: UnifyWorkspace.InspectedShotDetails) -> some View {
         let title = workspace.mediaTitle(shot.url)
         let timing: String = if shot.kind == .clip, let start = shot.sourceStart {
-            let end = start + (shot.sourceDuration ?? shot.duration)
-            "\(UnifyFormat.seconds(shot.duration)) · \(LuttyTimeFormat.tenths(start, rounding: .down))–\(LuttyTimeFormat.tenths(end, rounding: .down))"
+            "\(UnifyFormat.seconds(shot.duration)) · \(LuttyTimeFormat.tenths(start, rounding: .down))–\(LuttyTimeFormat.tenths(start + (shot.sourceDuration ?? shot.duration), rounding: .down))"
         } else {
             UnifyFormat.seconds(shot.duration)
         }
