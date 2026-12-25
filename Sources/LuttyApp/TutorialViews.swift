@@ -681,12 +681,12 @@ struct TutorialPanel: View {
 
     @ViewBuilder
     private func feedback(_ completion: GuidedTutorials.Completion) -> some View {
-        Label("Well done. You finished \(completion.guide.title).", systemImage: "checkmark.circle.fill")
+        Label(completion.headline, systemImage: completion.symbol)
             .font(LuttyTheme.sectionFont)
             .foregroundStyle(LuttyTheme.accent)
             .fixedSize(horizontal: false, vertical: true)
             .accessibilityAddTraits(.isHeader)
-        Text(completion.guide.recap)
+        Text(completion.summary)
             .fixedSize(horizontal: false, vertical: true)
         if !completion.skippedStepTitles.isEmpty {
             Text("Skipped: \(completion.skippedStepTitles.joined(separator: ", "))")
@@ -1086,7 +1086,7 @@ struct TutorialCoach: View {
     private func inPlaceCompletionCard(_ completion: GuidedTutorials.Completion) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 6) {
-                Label("Well done. You finished \(completion.guide.title).", systemImage: "checkmark.circle.fill")
+                Label(completion.headline, systemImage: completion.symbol)
                     .font(LuttyTheme.sectionFont)
                     .foregroundStyle(LuttyTheme.accent)
                     .fixedSize(horizontal: false, vertical: true)
@@ -1097,7 +1097,7 @@ struct TutorialCoach: View {
                 }
             }
 
-            Text(completion.guide.recap)
+            Text(completion.summary)
                 .font(LuttyTheme.bodyFont)
                 .foregroundStyle(LuttyTheme.secondary)
                 .fixedSize(horizontal: false, vertical: true)

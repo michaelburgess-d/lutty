@@ -2,24 +2,25 @@ import Foundation
 
 public enum TutorialGroup: String, CaseIterable, Identifiable, Codable, Sendable {
     case startHere = "start-here"
+    /// From arriving with a file to sending it: what most people come for, so it leads By Job.
+    case wholeJobs = "whole-jobs"
     case photos = "photos"
     case video = "video"
     case fixPart = "fix-part"
     case manyFiles = "many-files"
     case automate = "automate"
-    case recordAndStream = "record-stream"
 
     public var id: Self { self }
 
     public var title: String {
         switch self {
         case .startHere: "Start Here"
+        case .wholeJobs: "Whole Jobs"
         case .photos: "Photos"
         case .video: "Video"
         case .fixPart: "Fix Part of a Picture"
         case .manyFiles: "Many Files"
         case .automate: "Automate"
-        case .recordAndStream: "Record & Stream"
         }
     }
 
@@ -56,8 +57,8 @@ public enum TutorialGroup: String, CaseIterable, Identifiable, Codable, Sendable
             return .manyFiles
         case "automation", "workflows", "workflow":
             return .automate
-        case "record-stream", "record-and-stream", "record", "stream", "teach", "live", "zoom", "teams":
-            return .recordAndStream
+        case "jobs", "job", "whole-job", "send", "share", "stream", "teach", "live", "zoom", "teams":
+            return .wholeJobs
         default:
             return nil
         }
@@ -564,10 +565,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         // PICTURE tutorials (round 2)
         case .adjustPhoto, .customStyle, .straightenLens: .photos
         // Whole-job scenario tutorials
-        case .trimAndSend: .video
-        case .snapAndSend: .photos
-        case .teachLive: .recordAndStream
-        case .flyPickShare, .shareToPost: .video
+        case .trimAndSend, .snapAndSend, .teachLive, .flyPickShare, .shareToPost: .wholeJobs
         }
     }
 
@@ -1122,7 +1120,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
 
     private static let teachLiveSteps: [TutorialStep] = [
         .init(.init(.tab, "record"), "Open Stream", "This is your own setup — what you choose here is kept. Click Stream in the rail (or press ⌘5). This guide never goes on air or starts a recording on its own, and needs no camera or microphone."),
-        .init(.init(.streamConnectApp), on: "record", "Choose your meeting app", "Under Connect to…, choose Zoom, Microsoft Teams, Google Meet or Slack huddles (or re-choose your current one / click Skip Step to keep it). In Zoom, leave \"Optimize for video clip\" off when sharing code or a screen — turn it on only for a full-screen video clip."),
+        .init(.init(.streamConnectApp), on: "record", "Choose your meeting app", "This is your own setup, and what you choose is kept. This guide never goes on air or records. Under Connect to…, choose Zoom, Microsoft Teams, Google Meet or Slack huddles (or re-choose your current one / click Skip Step to keep it). In Zoom, leave \"Optimize for video clip\" off when sharing code or a screen — turn it on only for a full-screen video clip."),
         .init(.init(.streamDisplayPreset), on: "record", "Check Output Display", "Under Output Display, choose Full HD (1920×1080) or HD (1280×720) — or re-choose your current preset / click Skip Step to keep it. Full HD keeps 14-point code readable in Screen layout (use about 18-point beside a camera). Automatic (Virtual Display) falls back to a second monitor or Output Window."),
         .init(.init(.streamSafeArea), on: "record", "Check the Safe Area guide", "Click Safe Area in the top strip (or toggle Show safe-area guide) to preview 5% and 10% margins so faces and code stay clear of meeting buttons — or click Skip Step if you already like how it’s set. Preview-only; never sent on air."),
         .init(.init(.streamLayout), on: "record", "Check your layouts", "Press 1–9 (or open Layout in the top strip) to try Presenter (1), Side by Side (3) and Screen (4) — or re-choose your current layout / click Skip Step to keep it. While live in another app, live keys ⌃⌥1–9 switch layouts without leaving your editor."),

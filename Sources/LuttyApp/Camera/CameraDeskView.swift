@@ -146,8 +146,12 @@ private struct ConnectPanel: View {
         guard desk.workspace.tutorials.run == nil else { return [] }
         return [.init("Guide: \(TutorialGuide.flyPickShare.title)", {
             let workspace = desk.workspace
-            desk.leave()
-            Task { await workspace.beginIsolatedTutorial(.flyPickShare) }
+            Task {
+                // Leaves the Camera page only once there is a practice project, so Cancel stays here.
+                guard await workspace.prepareTutorialProjectIfNeeded(for: .flyPickShare) else { return }
+                desk.leave()
+                workspace.beginTutorial(.flyPickShare)
+            }
         })]
     }
 
