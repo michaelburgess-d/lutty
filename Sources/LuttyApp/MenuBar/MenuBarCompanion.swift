@@ -560,6 +560,11 @@ final class MenuBarCompanion: NSObject, ObservableObject, NSMenuDelegate, NSPopo
         reportLiveProblem(title: UnexpectedOffAir.title, message: reason.message)
     }
 
+    func streamScreenFeedStopped(_ notice: ScreenFeedNotice) {
+        refreshFromRecord()
+        reportLiveProblem(title: ScreenFeedNotice.title, message: notice.message)
+    }
+
     /// An open popover and the Record tab already show the problem. Otherwise it goes where the person is: the popover
     /// while they are in Lutty, a notification while they aren't. When notifications are off, the popover opens instead.
     private func reportLiveProblem(title: String, message: String, inPopover: Bool = false) {

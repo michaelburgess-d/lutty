@@ -17,7 +17,12 @@ import LuttyComposite
 /// `@MainActor` while providing reactive UI state for `StreamStage` and `StreamPanel`.
 @MainActor
 final class StreamWorkspace: ObservableObject {
-    weak var record: RecordWorkspace?
+    weak var record: RecordWorkspace? {
+        didSet {
+            oldValue?.screenPreview.onFeedEvent = nil
+            bindScreenPreviewEvents()
+        }
+    }
 
     let compositor = LiveCompositor()
     let outputWindowController = StreamOutputWindowController()
@@ -84,6 +89,8 @@ final class StreamWorkspace: ObservableObject {
     @Published private(set) var errorMessage: String?
     /// The broadcast ended without the person asking, until it is closed or they are on air again.
     @Published private(set) var offAirNotice: UnexpectedOffAir?
+    /// The screen feed stopped while on air and its automatic restart failed, until fixed or dismissed.
+    @Published private(set) var screenFeedNotice: ScreenFeedNotice?
     @Published private(set) var onAirElapsedSeconds: Int = 0
     @Published private(set) var activeContentIndex: Int?
     @Published private(set) var isContentPlaying: Bool = false
@@ -99,6 +106,9 @@ final class StreamWorkspace: ObservableObject {
     /// Going on air was refused because nothing would show.
     private var wasRefused = false
     private var tapsAttached = false
+    private var screenFeedRecovery = ScreenFeedRecovery()
+    private var trackedScreenSelection: RecordScreenSelection?
+    private var trackedPickerFilterID: ObjectIdentifier?
     private var appliedCueProfile: RecordGlobalCueProfile?
     private var settingsCancellables: Set<AnyCancellable> = []
 
@@ -155,6 +165,7 @@ final class StreamWorkspace: ObservableObject {
             }
         }
         syncCompositorConfiguration()
+        bindScreenPreviewEvents()
     }
 
     deinit {
@@ -274,17 +285,26 @@ final class StreamWorkspace: ObservableObject {
 
     private func screenState(_ record: RecordWorkspace) -> StreamReadiness.SourceState {
         let name = record.screenDisplayLabel
+        let previewFailed: Bool = if case .failed = record.screenPreview.state {
+            record.phase == .idle || record.phase == .review
+        } else {
+            false
+        }
         switch record.screen {
         case .none:
             return record.missingScreen == nil
                 ? .notChosen : .missing(name: record.missingScreenName ?? "The screen you chose")
         case .picker:
             // The system picker gives access to what was picked, so it needs no other permission.
-            return record.pickerScreenFilter == nil ? .notChosen : .ready(name: name)
+            guard record.pickerScreenFilter != nil else { return .notChosen }
+            return (previewFailed || screenFeedNotice != nil) ? .missing(name: name) : .ready(name: name)
         case .display, .window, .application:
             guard record.permission(.screen) == .authorized else {
                 // macOS never says that screen recording was refused, so asking once is the best clue.
                 return record.screenPermissionRequested ? .notAllowed(name: name) : .notAsked(name: name)
+            }
+            if previewFailed || screenFeedNotice != nil {
+                return .missing(name: name)
             }
             if record.screenPreview.state != .running, let targets = record.screenTargets {
                 switch record.screen {
@@ -322,7 +342,13 @@ final class StreamWorkspace: ObservableObject {
         case .openCameraSettings: record.openPrivacySettings(.camera)
         case .openScreenSettings: record.openPrivacySettings(.screen)
         case .chooseCamera: record.revealSources()
-        case .chooseScreen: record.presentScreenPicker()
+        case .chooseScreen:
+            if record.permission(.screen) == .authorized {
+                record.refreshScreenTargets()
+                record.revealSources()
+            } else {
+                record.presentScreenPicker()
+            }
         case .chooseLayout: record.revealAndHighlightSection(record.section == .stream ? "record.stream" : "record.layout")
         case .chooseOutput:
             if record.section == .stream {
@@ -357,6 +383,111 @@ final class StreamWorkspace: ObservableObject {
         MenuBarCompanion.shared.refreshFromRecord()
     }
 
+    var isHoldingFailedScreenFeed: Bool {
+        screenFeedRecovery.failedReason != nil
+    }
+
+    func restartScreenFeed() {
+        guard let record else { return }
+        screenFeedNotice = nil
+        screenFeedRecovery.resetForSourceChange()
+        if !record.restartScreenPreviewForStream() {
+            perform(.chooseScreen)
+        }
+        MenuBarCompanion.shared.refreshFromRecord()
+    }
+
+    func dismissScreenFeedNotice() {
+        screenFeedNotice = nil
+        MenuBarCompanion.shared.refreshFromRecord()
+    }
+
+    private func bindScreenPreviewEvents() {
+        guard let record else { return }
+        trackedScreenSelection = record.screen
+        trackedPickerFilterID = record.pickerScreenFilter.map(ObjectIdentifier.init)
+        record.screenPreview.onFeedEvent = { [weak self] event in
+            self?.handleScreenFeedEvent(event)
+        }
+        if record.screenPreview.state.isActive {
+            screenFeedRecovery.startFeed(id: record.screenPreview.feedGeneration)
+            if record.screenPreview.state == .running {
+                screenFeedRecovery.feedRunning(id: record.screenPreview.feedGeneration, at: Self.uptimeSeconds())
+            }
+        }
+    }
+
+    private func handleScreenFeedEvent(_ event: RecordScreenPreview.FeedEvent) {
+        switch event {
+        case .started(let generation):
+            screenFeedRecovery.startFeed(id: generation)
+            if !screenFeedRecovery.retryUsed, screenFeedNotice != nil {
+                screenFeedNotice = nil
+                MenuBarCompanion.shared.refreshFromRecord()
+            }
+            objectWillChange.send()
+        case .running(let generation):
+            screenFeedRecovery.feedRunning(id: generation, at: Self.uptimeSeconds())
+            let hadNotice = screenFeedNotice != nil
+            if hadNotice { screenFeedNotice = nil }
+            syncCompositorConfiguration()
+            objectWillChange.send()
+            if isOnAir {
+                announcedReadinessLevel = readiness.level
+            }
+            if hadNotice {
+                MenuBarCompanion.shared.refreshFromRecord()
+            }
+        case .stopped:
+            screenFeedRecovery.deliberateStop()
+            if screenFeedNotice != nil {
+                screenFeedNotice = nil
+                MenuBarCompanion.shared.refreshFromRecord()
+            }
+            objectWillChange.send()
+        case .failed(let generation, let reason):
+            guard let record, record.phase == .idle || record.phase == .review else { return }
+            switch screenFeedRecovery.feedFailed(
+                id: generation,
+                reason: reason,
+                isOnAir: isOnAir,
+                at: Self.uptimeSeconds()
+            ) {
+            case .ignore:
+                if !isOnAir, generation == record.screenPreview.feedGeneration {
+                    compositor.clearScreenFrame()
+                    syncCompositorConfiguration()
+                    objectWillChange.send()
+                }
+            case .restartOnce:
+                if !record.restartScreenPreviewForStream() {
+                    screenFeedRecovery.markRestartCouldNotStart(reason: reason)
+                    reportScreenFeedFailure(reason: reason)
+                }
+            case .reportFailure(let failureReason):
+                reportScreenFeedFailure(reason: failureReason)
+            }
+        }
+    }
+
+    private func reportScreenFeedFailure(reason: String) {
+        compositor.clearScreenFrame()
+        let sourceName = record?.screenDisplayLabel ?? "Screen"
+        let notice = ScreenFeedNotice(sourceName: sourceName, reason: reason)
+        screenFeedNotice = notice
+        syncCompositorConfiguration()
+        announcedReadinessLevel = readiness.level
+        luttyAnnounce(
+            RecordNotice.spoken(.error, title: ScreenFeedNotice.title, message: notice.message),
+            urgent: true
+        )
+        MenuBarCompanion.shared.streamScreenFeedStopped(notice)
+    }
+
+    private static func uptimeSeconds() -> Double {
+        ProcessInfo.processInfo.systemUptime
+    }
+
     // MARK: - Display Discovery & Stage Visibility
 
     func refreshAvailableDisplays() {
@@ -375,6 +506,7 @@ final class StreamWorkspace: ObservableObject {
         streamStageVisible = visible
         if visible {
             refreshAvailableDisplays()
+            if record?.screenTargets == nil { record?.refreshScreenTargets() }
         }
         syncCompositorLifecycle()
         record?.refreshMonitors()
@@ -390,6 +522,17 @@ final class StreamWorkspace: ObservableObject {
         }
         if record?.cameraID == nil {
             compositor.clearCameraFrame()
+        }
+        let currentScreen = record?.screen
+        let currentFilterID = record?.pickerScreenFilter.map(ObjectIdentifier.init)
+        if currentScreen != trackedScreenSelection || currentFilterID != trackedPickerFilterID {
+            trackedScreenSelection = currentScreen
+            trackedPickerFilterID = currentFilterID
+            screenFeedRecovery.resetForSourceChange()
+            if screenFeedNotice != nil {
+                screenFeedNotice = nil
+                MenuBarCompanion.shared.refreshFromRecord()
+            }
         }
         if record?.screen == RecordScreenSelection.none || record == nil {
             compositor.clearScreenFrame()
@@ -487,6 +630,8 @@ final class StreamWorkspace: ObservableObject {
             )
             activeRoute = outcome.route
             fallbackNotice = outcome.fallbackNotice
+            screenFeedNotice = nil
+            screenFeedRecovery.resetRetryBudget()
             isOnAir = true
             onAirElapsedSeconds = 0
             lastCueFeedback = nil
@@ -570,6 +715,8 @@ final class StreamWorkspace: ObservableObject {
         let previousRoute = activeRoute
         isOnAir = false
         activeRoute = nil
+        screenFeedNotice = nil
+        screenFeedRecovery.resetRetryBudget()
         pendingOnAirResize = nil
         pendingOnAirFrameRate = nil
         startedRecordingWithStream = false
@@ -978,7 +1125,18 @@ final class StreamWorkspace: ObservableObject {
 
     func syncCompositorConfiguration() {
         let layout = record?.activeLayout ?? CompositeLayout.builtIn[0]
-        let hasScreen = record.map { $0.screen == .picker ? $0.pickerScreenFilter != nil : $0.screen != .none } ?? false
+        let screenFailed: Bool = if screenFeedNotice != nil {
+            true
+        } else if case .failed = record?.screenPreview.state {
+            true
+        } else {
+            false
+        }
+        let hasScreen = record.map {
+            let selected = $0.screen == .picker ? $0.pickerScreenFilter != nil : $0.screen != .none
+            let previewOwnsFeed = $0.phase == .idle || $0.phase == .review
+            return selected && !(previewOwnsFeed && screenFailed)
+        } ?? false
         let primaryContent: URL?
         let secondaryContent: URL?
         if activeContentIndex == 1 {

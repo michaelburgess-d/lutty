@@ -919,9 +919,12 @@ final class RecordWorkspace: ObservableObject {
         didSet {
             if layoutID != oldValue {
                 composite.syncLayoutFromCapture(layoutID)
-                if !loadingSetup, let builtIn = CompositeLayout.builtIn(id: layoutID) {
-                    hasUserChosenLayout = true
-                    applyTemplateLayoutSelection(builtIn, previousLayoutID: oldValue)
+                if !loadingSetup {
+                    isUsingStreamDefaultLayout = false
+                    if let builtIn = CompositeLayout.builtIn(id: layoutID) {
+                        hasUserChosenLayout = true
+                        applyTemplateLayoutSelection(builtIn, previousLayoutID: oldValue)
+                    }
                 }
             }
             setupChanged(layoutID != oldValue)
@@ -1044,6 +1047,9 @@ final class RecordWorkspace: ObservableObject {
     var onFailure: ((FailureText) -> Void)?
     var onSuccess: ((String) -> Void)?
     private var hasUserChosenLayout = false
+    /// True while a freshly created Stream project is using its default Screen layout,
+    /// so Capture's saved layout preference is left untouched.
+    private var isUsingStreamDefaultLayout = false
     private var sectionHighlightGeneration: UInt64 = 0
 
     // MARK: Layout Studio (Plan 89)
@@ -1643,11 +1649,30 @@ final class RecordWorkspace: ObservableObject {
 
     func selectSimpleLayout(_ id: String) {
         hasUserChosenLayout = true
+        isUsingStreamDefaultLayout = false
         if layoutID != id {
             layoutID = id
         } else if hasCustomizedActiveLayout, let builtIn = CompositeLayout.builtIn(id: id) {
             applyTemplateLayoutSelection(builtIn, previousLayoutID: id)
         }
+    }
+
+    /// Starts a new Live Stream project on the Screen layout so shared text stays legible,
+    /// without overwriting Capture's saved layout choice.
+    func beginNewStream() {
+        guard phase == .idle || phase == .review else { return }
+        let wasLoading = loadingSetup
+        loadingSetup = true
+        hasUserChosenLayout = true
+        isUsingStreamDefaultLayout = true
+        if let screenLayout = CompositeLayout.builtIn(id: "screen") {
+            layoutID = screenLayout.id
+            activeLayout = screenLayout
+            composite.syncLayoutFromCapture(screenLayout.id)
+        }
+        loadingSetup = wasLoading
+        stream.syncFromRecordState()
+        if phase == .idle { refreshPlan() }
     }
 
     /// On a fresh setup with no user override yet, matches layout to chosen sources (UX-111).
@@ -1659,7 +1684,7 @@ final class RecordWorkspace: ObservableObject {
         } else if cameraID == nil && hasSelectedScreen {
             target = "screen"
         } else if cameraID != nil && hasSelectedScreen {
-            target = "presenter"
+            target = section == .stream ? "screen" : "presenter"
         } else {
             return
         }
@@ -2861,7 +2886,12 @@ final class RecordWorkspace: ObservableObject {
             }
             prefs.camera = saved(.camera, cameraID, before: prefs.camera, in: cameras)
             prefs.microphone = saved(.microphone, microphoneID, before: prefs.microphone, in: microphones)
-            prefs.screen = missingScreen ?? screen.saved
+            prefs.screen = SavedScreenChoice.valueToSave(
+                selectionSaved: screen.saved,
+                isEphemeralPicker: screen == .picker,
+                missingScreen: missingScreen,
+                previousSaved: prefs.screen
+            )
         }
         prefs.systemAudio = systemAudio
         prefs.separateVoiceFile = separateVoiceFile
@@ -2872,7 +2902,9 @@ final class RecordWorkspace: ObservableObject {
         prefs.showsCursor = showsCursor
         prefs.recordPointerLog = recordPointerLog
         prefs.copyAttachments = copyAttachments
-        prefs.layoutID = layoutID
+        if !isUsingStreamDefaultLayout {
+            prefs.layoutID = layoutID
+        }
         // While a saved project owns the takes directory, keep the app-global preference untouched.
         prefs.sessionsFolder = (projectTakesDirectoryOverride != nil
             ? (globalSessionsFolderBeforeProject ?? sessionsFolder)
@@ -3786,6 +3818,7 @@ final class RecordWorkspace: ObservableObject {
 
         switch decision.screen {
         case .run:
+            if stream.isHoldingFailedScreenFeed { break }
             screenMonitorEpoch &+= 1
             screenStopTask?.cancel()
             screenStopTask = nil
@@ -3836,6 +3869,42 @@ final class RecordWorkspace: ObservableObject {
         if (decision.camera == .run || decision.screen == .run) && (stream.isOnAir || section == .stream) {
             stream.attachPreviewTaps()
         }
+    }
+
+    /// Restarts the live screen preview for Stream's single automatic retry or manual Restart Screen action.
+    /// Returns `false` when no screen feed can be started right now.
+    func restartScreenPreviewForStream() -> Bool {
+        guard phase == .idle || phase == .review else { return false }
+        let canRun: Bool = switch screen {
+        case .none: false
+        case .picker: pickerScreenFilter != nil
+        case .display, .window, .application: permission(.screen) == .authorized
+        }
+        guard canRun else { return false }
+        screenMonitorEpoch &+= 1
+        screenStopTask?.cancel()
+        screenStopTask = nil
+        pickerExclusionForPreview = (screen == .picker)
+        updatePickerWindowExclusion()
+        let useStreamTarget = stream.isOnAir || section == .stream
+        screenPreview.start(
+            selection: screen,
+            prebuiltFilter: screen == .picker ? pickerScreenFilter : nil,
+            showsCursor: showsCursor,
+            maxSize: useStreamTarget
+                ? stream.activeOutputDisplaySize.cgSize
+                : CGSize(
+                    width: RecordScreenPreviewSupport.maxPreviewWidth,
+                    height: RecordScreenPreviewSupport.maxPreviewHeight
+                ),
+            frameRate: useStreamTarget
+                ? Double(stream.frameRate.rawValue)
+                : RecordScreenPreviewSupport.defaultPreviewFrameRate
+        )
+        if stream.isOnAir || section == .stream {
+            stream.attachPreviewTaps()
+        }
+        return true
     }
 
     private var monitoredMicrophone: String?
@@ -5757,6 +5826,7 @@ extension RecordWorkspace {
             projectTakesDirectoryOverride = nil
             if sessionsFolder != resolvedExternal { sessionsFolder = resolvedExternal }
         }
+        isUsingStreamDefaultLayout = false
         if Self.layoutOptions.contains(where: { $0.id == state.layoutID })
             || userLayouts.contains(where: { $0.id == state.layoutID })
             || CompositeLayout.builtIn(id: state.layoutID) != nil {
@@ -5837,6 +5907,18 @@ extension RecordWorkspace {
         frozenCameraFrame = nil
         frozenScreenFrame = nil
         composite.resetForProjectSwitch()
+        if isUsingStreamDefaultLayout {
+            isUsingStreamDefaultLayout = false
+            let restored = LuttySettings.shared.record.layoutID
+                .flatMap { id in Self.layoutOptions.contains { $0.id == id } ? id : nil } ?? "presenter"
+            let wasLoading = loadingSetup
+            loadingSetup = true
+            layoutID = restored
+            if let builtIn = CompositeLayout.builtIn(id: restored) {
+                activeLayout = builtIn
+            }
+            loadingSetup = wasLoading
+        }
         let initialScene = CompositeScene(
             id: "scene-1",
             startSeconds: 0,

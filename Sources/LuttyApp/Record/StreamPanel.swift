@@ -179,11 +179,15 @@ struct StreamStage: View {
                 .frame(maxWidth: 360)
             HStack(spacing: LuttyTheme.rowSpacing) {
                 ForEach(Self.fixes(readiness), id: \.self) { fix in
-                    Button(fix.title) {
-                        workspace.showLayoutRegion(.inspector)
-                        stream.perform(fix)
+                    if fix == .chooseScreen, record.permission(.screen) == .authorized {
+                        RecordScreenFixMenu(record: record, title: fix.title, prominent: fix == readiness.fix)
+                    } else {
+                        Button(fix.title) {
+                            workspace.showLayoutRegion(.inspector)
+                            stream.perform(fix)
+                        }
+                        .buttonStyle(LuttyButtonStyle(prominent: fix == readiness.fix))
                     }
-                    .buttonStyle(LuttyButtonStyle(prominent: fix == readiness.fix))
                 }
             }
         }
@@ -399,6 +403,9 @@ struct StreamPanel: View {
         if let offAir = stream.offAirNotice {
             RecordNoticeBanner(notice: .offAir(offAir, stream: stream))
         }
+        if let screenFailure = stream.screenFeedNotice {
+            RecordNoticeBanner(notice: .screenFeedStopped(screenFailure, stream: stream))
+        }
         if stream.hasPendingDisplayChange {
             pendingDisplayChangeBanner
         }
@@ -453,9 +460,13 @@ struct StreamPanel: View {
                             .lineLimit(1)
                             .truncationMode(.middle)
                         if let fix = item.fix {
-                            Button(fix.title) { stream.perform(fix) }
-                                .buttonStyle(LuttyButtonStyle(compact: true))
-                                .fixedSize()
+                            if fix == .chooseScreen, record.permission(.screen) == .authorized {
+                                RecordScreenFixMenu(record: record, title: fix.title, compact: true)
+                            } else {
+                                Button(fix.title) { stream.perform(fix) }
+                                    .buttonStyle(LuttyButtonStyle(compact: true))
+                                    .fixedSize()
+                            }
                         }
                     }
                     .frame(minHeight: 28)
