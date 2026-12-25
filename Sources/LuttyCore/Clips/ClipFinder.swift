@@ -65,8 +65,9 @@ public enum ClipFinder {
     /// Finds audible stretches using `AudioEditing.waveform`, bridging brief pauses under 0.5 s.
     private static func silenceCandidates(in asset: AVAsset, duration: Double) async throws -> [Candidate] {
         try Task.checkCancellation()
-        let desiredBins = max(1, min(4_096, Int(ceil(duration / 0.05))))
-        guard let waveform = try await AudioEditing.waveform(for: asset, bins: desiredBins),
+        // Pauses are half a second, so a long recording needs as many steps for each second as a short one.
+        let limit = 1_000_000
+        guard let waveform = try await AudioEditing.waveform(for: asset, bins: Int(min(Double(limit), ceil(duration / 0.05))), limit: limit),
               !waveform.left.isEmpty else {
             return []
         }

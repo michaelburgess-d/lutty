@@ -47,11 +47,11 @@ public enum ScreenText {
     public static let modelID = "apple-vision-recognize-text"
     public static let schemaVersion = 1
     public static let defaultLongEdge = 1920
-    public static let lumaWidth = 64
-    public static let lumaHeight = 36
+    public static let lumaWidth = 160
+    public static let lumaHeight = 90
     public static let lumaMeanThreshold = 0.012
     public static let lumaChangedPixelThreshold = 16
-    public static let lumaChangedFractionThreshold = 0.01
+    public static let lumaChangedFractionThreshold = 0.002
 
     private static let recognitionRevision = VNRecognizeTextRequestRevision3
 

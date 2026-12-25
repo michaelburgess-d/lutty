@@ -327,6 +327,6 @@ extension ProjectPathRemap {
         if let state = project.recordState, let changed = try updated(state) { project.recordState = changed }
         if let state = project.batchState, let changed = try updated(state) { project.batchState = changed }
         if let state = project.collections, let changed = try updated(state) { project.collections = changed }
-        if let state = project.clipSequences, let changed = try updated(state) { project.clipSequences = changed }
+        if let state = project.clips, let changed = try updated(state) { project.clips = changed }
     }
 }
