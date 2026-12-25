@@ -187,6 +187,7 @@ extension Workspace {
 
     /// Current section scope for View menu and Command Palette Collapse All / Expand All actions (`UX-022`).
     var currentSectionScope: LuttySectionScope {
+        if collectionsActive { return .collections }
         if isReelExportActive { return .exportReel }
         if isCompositeExportActive { return .exportComposite }
         if isCompositeActive { return .composite }

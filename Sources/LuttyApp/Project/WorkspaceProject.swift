@@ -522,6 +522,9 @@ extension Workspace {
         if let composite = opened.compositeProject {
             sliceURLs += compositeSourceURLs(from: [composite])
         }
+        if let savedCollections = opened.collections {
+            sliceURLs += savedCollections.files
+        }
         if !sliceURLs.isEmpty {
             await loadLibrarySlice(forFiles: sliceURLs)
         }
@@ -557,6 +560,11 @@ extension Workspace {
         }
         if let batchState = opened.batchState {
             applyProjectBatchState(batchState, manifest: manifest, resolved: resolved)
+        }
+        let savedCollectionsOpen: Bool = if case .bool(let flag) = viewState.unknownFields["collectionsOpen"] { flag } else { false }
+        if opened.collections != nil || collectionsLoaded || savedCollectionsOpen {
+            let remappedCollections = opened.collections.map { (try? relinks.updated($0)) ?? $0 }
+            collections.loadFromProject(remappedCollections, viewState: viewState, projectKind: manifest.kind)
         }
         applyProjectViewState(viewState, kind: manifest.kind)
         automation.clampRunScope(for: activeTabPolicy)
@@ -1282,6 +1290,9 @@ extension Workspace {
             if newKind != .reel, unifyLoaded {
                 unify.pausePlayback()
             }
+            if collectionsLoaded, ![.mediaEdit, .reel].contains(newKind) {
+                collections.close()
+            }
             configureWorkspaceForKind(newKind)
             if newKind == .reel, unify.options == UnifyOptions() { unify.beginNewReel() }
             automation.clampRunScope(for: activeTabPolicy)
@@ -1636,6 +1647,7 @@ extension Workspace {
     }
 
     private func confirmCancellingExports(quitting: Bool) -> Bool {
+        let collectionsExporting = collectionsLoaded && collections.exporting
         guard hasPendingExports || RecordWorkspace.loaded?.composite.isExporting == true else { return true }
         let alert = NSAlert()
         alert.alertStyle = .warning
@@ -1646,6 +1658,7 @@ extension Workspace {
         let draft = loadedUnify?.hasActiveDraftWork == true
         let exporting = exportJobs.contains { [.waiting, .rendering].contains($0.status) }
             || loadedUnify?.hasActiveExportWork == true
+            || collectionsExporting
             || FinishScreen.loaded?.hasPendingReel == true
             || RecordWorkspace.loaded?.composite.isExporting == true
         if draft && !exporting {
@@ -1713,6 +1726,7 @@ extension Workspace {
     /// Cancels every export and waits until none is writing.
     func cancelExportsAndWait() async {
         await cancelAllExports()
+        if collectionsLoaded { await collections.cancelExportAndWait() }
         guard let composite = RecordWorkspace.loaded?.composite, composite.isExporting else { return }
         composite.cancelExport()
         // It clears itself once the writer has stopped.
@@ -1940,6 +1954,9 @@ extension Workspace {
             frameFinder.cancelAllTasksForTeardown()
             closeFrameFinder()
         }
+        if collectionsLoaded {
+            collections.resetForProjectSwitch()
+        }
         goToTimePresented = false
         shotVolumePopoverPresented = false
         ProjectSidecarWriter.shared.waitForPendingWrites()
@@ -2139,6 +2156,9 @@ extension Workspace {
         case .mediaEdit:
             sidecars.batch = currentProjectBatchState()
         }
+        if collectionsLoaded, let saved = collections.sidecarForSave {
+            sidecars.collections = saved
+        }
         if !projectSession.relinks.isEmpty {
             if sidecars.unify == nil, unifyLoaded, !unify.selection.isEmpty {
                 sidecars.unify = ProjectUnifyState(commit: unify.commit, canvasFollowsMedia: unify.canvasFollowsMedia)
@@ -2222,6 +2242,9 @@ extension Workspace {
         viewState.mediaSearch = mediaSearch.isEmpty ? nil : mediaSearch
         viewState.composeSection = composeSection == .composite ? "composite" : "unify"
         viewState.recordSection = loadedRecord?.section.rawValue
+        if collectionsLoaded {
+            collections.persistViewState(into: &viewState)
+        }
         manifest.viewState = viewState
         project.manifest = manifest
         projectSession.keepFolded(project)

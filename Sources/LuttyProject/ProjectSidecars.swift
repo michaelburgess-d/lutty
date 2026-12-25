@@ -1,4 +1,5 @@
 import Foundation
+import LuttyCollection
 import LuttyComposite
 
 /// Everything one project save writes, captured as values. A nil sidecar is left as it is on disk.
@@ -9,6 +10,7 @@ public struct ProjectSidecars: Sendable {
     public var composite: CompositeProject?
     public var record: ProjectRecordState?
     public var batch: ProjectBatchState?
+    public var collections: ProjectCollections?
 
     public init(manifest: ProjectManifest, exportConfiguration: ProjectExportConfiguration) {
         self.manifest = manifest
@@ -35,6 +37,7 @@ public struct ProjectSidecars: Sendable {
         if let composite { try ProjectPackageStore.saveCompositeProject(composite, in: packageURL) }
         if let record { try ProjectPackageStore.saveRecordState(record, in: packageURL) }
         if let batch { try ProjectPackageStore.saveBatchState(batch, in: packageURL) }
+        if let collections { try ProjectPackageStore.saveCollections(collections, in: packageURL) }
     }
 }
 
@@ -56,6 +59,7 @@ extension OpenedProjectPackage {
         next.compositeProject = live.composite ?? compositeProject
         next.recordState = live.record ?? recordState
         next.batchState = live.batch ?? batchState
+        next.collections = live.collections ?? collections
         next.manifest.removedMedia = live.manifest.removedMedia
         // Paths already pointing into the copy are left alone, so this is safe for parts that came from the copy.
         try pathRemap.apply(to: &next)
@@ -111,6 +115,7 @@ extension OpenedProjectPackage {
         if let state = live.unify, try pathRemap.updated(state) != nil { return true }
         if let composite = live.composite, try pathRemap.updated(composite) != nil { return true }
         if let state = live.record, try pathRemap.updated(state) != nil { return true }
+        if let state = live.collections, try pathRemap.updated(state) != nil { return true }
         return false
     }
 
@@ -121,6 +126,7 @@ extension OpenedProjectPackage {
         sidecars.composite = compositeProject
         sidecars.record = recordState
         sidecars.batch = batchState
+        sidecars.collections = collections
         return sidecars
     }
 }

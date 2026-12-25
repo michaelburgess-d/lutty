@@ -527,6 +527,11 @@ enum ProjectCommands {
 
             if !removedIDs.isEmpty {
                 let fromReel = command["from-reel"] != nil
+                if let problem = RemovedProjectMedia.problem(removing: removedPaths.map { URL(fileURLWithPath: $0) },
+                                                             collections: [.mediaEdit, .reel].contains(opened.manifest.kind)
+                                                                ? opened.collections?.files ?? [] : []) {
+                    throw CLIError.failed("E_MEDIA", problem)
+                }
                 if let problem = RemovedProjectMedia.problem(
                     removing: removedPaths.map { URL(fileURLWithPath: $0) },
                     reel: opened.manifest.kind == .reel && !fromReel ? opened.unifyState?.commit.files ?? [] : [],

@@ -28,7 +28,7 @@ import LuttyMLRuntime
 ///   `identity_hash` primary keys so versions remain cleanly isolated without overwriting each other.
 public struct SemanticIndexStore: Sendable {
     public static let featureID = "media.embedding"
-    public static let keySchemaVersion = 1
+    public static let keySchemaVersion = 2
     public static let defaultByteLimit: Int64 = 256 * 1024 * 1024
     public static let defaultBusyTimeoutMilliseconds: Int32 = 1000
     public static let databaseFileName = "index.sqlite"

@@ -146,6 +146,8 @@ struct WorkspaceInspectorHost<Inspector: View>: View {
     private var hasPinnedPrimaryActionHeader: Bool {
         guard workspace.hasActiveProject else { return false }
         switch page {
+        case .media:
+            return workspace.collectionsActive
         case .export, .batch, .automation, .unify:
             return true
         case .record:
@@ -158,6 +160,10 @@ struct WorkspaceInspectorHost<Inspector: View>: View {
     @ViewBuilder
     private var pinnedPrimaryActionHeader: some View {
         switch page {
+        case .media:
+            if workspace.collectionsActive {
+                CollectionsPrimaryActionHeader(collections: workspace.collections)
+            }
         case .export:
             if workspace.activeProject?.kind == .reel {
                 ReelExportPinnedHeader(workspace: workspace, unify: workspace.unify)

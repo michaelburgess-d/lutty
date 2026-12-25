@@ -46,6 +46,9 @@ struct PreviewTopStripBar<Leading: View, Trailing: View>: View {
                     ProjectReturnBreadcrumbPill(workspace: workspace)
                 }
                 FinishReturnButton(finish: workspace.finish)
+                if workspace.collectionsLoaded {
+                    CollectionReturnButton(workspace: workspace, collections: workspace.collections)
+                }
                 if showsProjectDivider {
                     PreviewTopStripDivider()
                 }

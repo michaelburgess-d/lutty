@@ -671,6 +671,7 @@ package extension ShortcutAction {
         case .quickExport: ["instant export", "repeat export", "last preset"]
         case .applyBatch: ["apply to selected", "batch apply", "run batch", "enhance batch"]
         case .exportBatch: ["export selection", "bulk render", "batch deliver"]
+        case .exportCollection: ["collection", "contact sheet", "save collection", "pictures"]
         case .grabFrame: ["still", "snapshot", "grab frame", "export frame"]
         case .copyFrame: ["clipboard frame", "copy still", "screenshot"]
         case .revealOutput: ["Finder", "output folder", "show export"]

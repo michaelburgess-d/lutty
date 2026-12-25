@@ -1,4 +1,5 @@
 import Foundation
+import LuttyCollection
 import LuttyComposite
 import LuttyCore
 import LuttyFoundation
@@ -16,6 +17,18 @@ struct ProjectWorkSafetyTests {
     private static func writeFile(_ url: URL, _ text: String = "media") throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data(text.utf8).write(to: url)
+    }
+
+    /// One collection of these films, each added as its own step to undo.
+    private static func collections(of films: [URL], contents: URL) throws -> ProjectCollections {
+        var collections = ProjectCollections()
+        let id = try collections.create("Autumn")
+        for film in films {
+            let source = CollectionSource(path: film.path, kind: .film, revision: try .of(contents))
+            let frame = CollectionPlacement(sourceID: source.id, frame: CollectionFrame(value: 0, timescale: 24))
+            try collections.edit(id, "Add") { _ = try $0.add([CollectionAddition(source: source, placement: frame)]) }
+        }
+        return collections
     }
 
     // MARK: - Missing and loading files
@@ -197,6 +210,8 @@ struct ProjectWorkSafetyTests {
                 == "b.mov is in the Reel. Take it out there first.")
         #expect(RemovedProjectMedia.problem(removing: files, composite: files)
                 == "2 of these files are in the Composite. Take them out there first.")
+        #expect(RemovedProjectMedia.problem(removing: files, collections: [files[0]])
+                == "a.mov is in a collection. Take it out there first.")
     }
 
     /// Reading the folder alone misses the edits of a file that isn't in it, so a scan asks for those by name.
@@ -216,12 +231,12 @@ struct ProjectWorkSafetyTests {
 
     // MARK: - Relinked files
 
-    /// A project names a file in four places that can't be written at once. Closed halfway, the edits used to end up
+    /// A project names a file in five places that can't be written at once. Closed halfway, the edits used to end up
     /// under a file the project didn't list, and relinking it again was refused because the new file "had edits".
     @Test func relinkingMovesEverythingOrNothingAndFinishesWhenItWasCutShort() async throws {
         try await TempDirectory.withTemporaryDirectory(prefix: "lutty-relink") { root in
             let old = ["a.mov", "b.mov"].map { root.appending(path: "Old/\($0)") }
-            let new = ["a.mov", "b.mov", "c.mov"].map { root.appending(path: "New/\($0)") }
+            let new = ["a.mov", "b.mov", "c.mov", "collected.mov"].map { root.appending(path: "New/\($0)") }
             for file in new { try Self.writeFile(file) }
             let package = root.appending(path: "Trip.luttyproj", directoryHint: .isDirectory)
             var refs = old.map { ProjectMediaRef(absolutePath: $0.path, roleHint: "camera", addedIndividually: true) }
@@ -233,6 +248,9 @@ struct ProjectWorkSafetyTests {
                 compositeProject: CompositeProject(
                     name: "Trip", sources: [CompositeSource(id: "camera", path: "a.mov", role: .camera)],
                     sourceSessionDirectory: root.appending(path: "Old").path))
+            let collected = try Self.collections(of: [old[0], new[3]], contents: new[0])
+            try ProjectPackageStore.saveCollections(collected, in: package)
+            opened.collections = collected
             try await opened.libraryStore.saveMutations(.edit("film", for: old[0]))
             try await opened.libraryStore.saveMutations(.edit("other", for: new[2]))
             func savedManifest() throws -> ProjectManifest {
@@ -245,7 +263,7 @@ struct ProjectWorkSafetyTests {
                 zip(old, targets).map { .init(missing: $0, replacement: new[$1]) }
             }
             // The second file can't be used, so the first stays missing too.
-            for refused in [moves(0, 2), moves(0, 0)] {
+            for refused in [moves(0, 2), moves(0, 0), moves(0, 3)] {
                 await #expect(throws: ProjectRelinkRefusal.self) { try await ProjectRelink.perform(refused, in: &opened) }
             }
             #expect(try savedManifest() == before)
@@ -256,6 +274,14 @@ struct ProjectWorkSafetyTests {
                 #expect(project.resolvedMedia.map { $0.resolvedURL?.libraryKey } == new.prefix(2).map(\.libraryKey))
                 #expect(project.unifyState?.commit.files.map(\.libraryKey) == new.prefix(2).map(\.libraryKey))
                 #expect(project.compositeProject?.sources.map(\.path) == [new[0].libraryKey])
+                var collections = try #require(project.collections)
+                #expect(collections.files.map(\.libraryKey) == [new[0].libraryKey, new[3].libraryKey])
+                // Undoing the relink gives back the collection as it was, and the steps from before it follow the file.
+                let undone = try ProjectPathRemap(files: [new[0].libraryKey: old[0].libraryKey]).updated(collections)
+                #expect(undone?.files.map(\.libraryKey) == [old[0].libraryKey, new[3].libraryKey])
+                #expect(collections.undo() == "Add" && collections.files.map(\.libraryKey) == [new[0].libraryKey])
+                #expect(collections.undo() == "Add" && collections.redo() == "Add")
+                #expect(collections.files.map(\.libraryKey) == [new[0].libraryKey])
                 let look = try await project.libraryStore.look(of: new[0])
                 let left = try await project.libraryStore.look(of: old[0])
                 #expect(look == "film" && left == nil)
@@ -287,6 +313,7 @@ struct ProjectWorkSafetyTests {
             let followed = try await ProjectPackageStore.open(at: chain)
             #expect(followed.unifyState?.commit.files.map(\.libraryKey) == [new[0].libraryKey, old[0].libraryKey])
             #expect(followed.compositeProject?.sources.map(\.path) == [new[0].libraryKey])
+            #expect(followed.collections?.files.map(\.libraryKey) == [new[0].libraryKey, new[3].libraryKey])
             await followed.libraryStore.close()
 
             // The whole of it at once gives the same project.
@@ -305,7 +332,8 @@ struct ProjectWorkSafetyTests {
 
     // MARK: - Moved projects
 
-    /// A saved project whose clip, soundtrack, take and composite source are all inside the package.
+    /// A saved project whose clip, soundtrack, take and composite source are all inside the package. Its collection also
+    /// uses a film beside the package, which nothing else names.
     private static func makePackagedProject(at package: URL) async throws {
         let clip = package.appending(path: "media/clip.mov")
         let song = package.appending(path: "media/song.m4a")
@@ -329,6 +357,9 @@ struct ProjectWorkSafetyTests {
             name: "Packed",
             sources: [CompositeSource(id: "camera", path: take.appending(path: "camera.mov").path, role: .camera)],
             sourceSessionDirectory: take.path), in: package)
+        let beside = package.deletingLastPathComponent().appending(path: "beside.mov")
+        try writeFile(beside)
+        try ProjectPackageStore.saveCollections(try collections(of: [clip, beside], contents: clip), in: package)
         try ProjectPackageStore.saveRecordState(ProjectRecordState(takes: [
             ProjectTakeRef(id: "1", name: "Take 1", absoluteDirectory: take.path),
         ]), in: package)
@@ -338,7 +369,9 @@ struct ProjectWorkSafetyTests {
     }
 
     /// Everything in the package that names a file names one inside it.
-    private static func expectPathsInside(_ package: URL, _ opened: OpenedProjectPackage) throws {
+    private static func expectPathsInside(
+        _ package: URL, _ opened: OpenedProjectPackage, copiedIn: Bool = false
+    ) throws {
         let prefix = package.libraryKey + "/"
         func inside(_ path: String?) -> Bool {
             path.map { LibraryPathKey.normalizedFilePath($0).hasPrefix(prefix) } ?? false
@@ -350,6 +383,9 @@ struct ProjectWorkSafetyTests {
         let composite = try #require(opened.compositeProject)
         #expect(composite.sources.count == 1 && composite.sources.allSatisfy { inside($0.path) })
         #expect(inside(composite.sourceSessionDirectory))
+        let collected = try #require(opened.collections).files
+        #expect(collected.map { inside($0.path) } == [true, copiedIn])
+        #expect(collected.allSatisfy { !copiedIn || FileManager.default.fileExists(atPath: $0.path) })
         let record = try #require(opened.recordState)
         #expect(record.takes.count == 1 && record.takes.allSatisfy { inside($0.absoluteDirectory) })
         guard case .customFolder(let folder) = opened.exportConfiguration.destination else {
@@ -392,7 +428,7 @@ struct ProjectWorkSafetyTests {
             let copiedClip = copyURL.appending(path: "media/clip.mov")
             var copy = try await ProjectPackageStore.saveAs(
                 from: package, sourceLibraryStore: source.libraryStore, to: copyURL, consolidateMedia: consolidates)
-            try Self.expectPathsInside(copyURL, copy)
+            try Self.expectPathsInside(copyURL, copy, copiedIn: consolidates)
 
             // Work done on the original meanwhile is addressed to the copy's own files.
             let movesFiles = try copy.movesFiles(of: source.sidecars)
@@ -400,7 +436,7 @@ struct ProjectWorkSafetyTests {
             let carried = try copy.carry(
                 source.sidecars, edits: .edit("later", for: package.appending(path: "media/clip.mov")))
             #expect(Array(carried.upsertEdits.keys) == [copiedClip.libraryKey])
-            try Self.expectPathsInside(copyURL, copy)
+            try Self.expectPathsInside(copyURL, copy, copiedIn: consolidates)
             await source.libraryStore.close()
 
             // The original goes to the Trash after a rename, so nothing may need it.

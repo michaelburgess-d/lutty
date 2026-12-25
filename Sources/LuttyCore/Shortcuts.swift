@@ -18,7 +18,7 @@ public enum ShortcutScope: String, Codable, CaseIterable, Hashable, Sendable {
     /// Stars and rejections, on Media and Batch.
     case marks
     // One mode.
-    case cull, crop, retouch, composite, timelineSelection, overlaySelection, momentSelection
+    case cull, collection, crop, retouch, composite, timelineSelection, overlaySelection, momentSelection
     /// Painting, in Retouch or with a style's brush.
     case brush
 
@@ -31,7 +31,7 @@ public enum ShortcutScope: String, Codable, CaseIterable, Hashable, Sendable {
         switch self {
         case .global, .browser, .asset, .grid, .playback, .timeline, .video: .app
         case .media, .picture, .styles, .audio, .text, .batch, .export, .generation, .record, .marks: .tab
-        case .cull, .crop, .retouch, .composite, .timelineSelection, .overlaySelection, .momentSelection, .brush: .mode
+        case .cull, .collection, .crop, .retouch, .composite, .timelineSelection, .overlaySelection, .momentSelection, .brush: .mode
         }
     }
 
@@ -44,7 +44,7 @@ public enum ShortcutScope: String, Codable, CaseIterable, Hashable, Sendable {
         case .asset, .timelineSelection, .momentSelection: editing
         case .video: editing.union(other)
         case .playback, .timeline: editing.union(other).union(["unify", "record"])
-        case .media, .cull: ["media"]
+        case .media, .cull, .collection: ["media"]
         case .marks: ["media", "batch"]
         case .picture: ["touchup", "picture"]
         case .styles: ["looks"]
@@ -64,6 +64,11 @@ public enum ShortcutScope: String, Codable, CaseIterable, Hashable, Sendable {
     /// Whether both can be active at once.
     public func canMeet(_ other: Self) -> Bool {
         if self == other { return true }
+        // Collections hides the library and player, so only global, browser and marks commands sit beside it.
+        if self == .collection || other == .collection {
+            let peer = self == .collection ? other : self
+            return [.global, .browser, .marks].contains(peer)
+        }
         // Retouch puts the cutting commands away, and the timeline has one selection at a time.
         if Set([self, other]) == [.retouch, .video] { return false }
         let selections: Set<Self> = [.timelineSelection, .overlaySelection, .momentSelection]
@@ -184,7 +189,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
     case rotateLeft, rotateRight, flipHorizontal, flipVertical, resetGeometry, autoFrame
     case resetPicture, toggleStyle, toggleBrush, undoStroke, moveStyleUp, moveStyleDown
     case addTitle, addText, addWatermark, deleteOverlay
-    case quickExport, applyBatch, exportBatch, grabFrame, copyFrame, revealOutput
+    case quickExport, applyBatch, exportBatch, exportCollection, grabFrame, copyFrame, revealOutput
     case undo, redo, showHistory, resetEdits
     case copyEdits, pasteEdits, pasteEditsSpecial, sameAsPrevious
 
@@ -315,7 +320,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
             .styles
         case .addTitle, .addText, .addWatermark, .deleteOverlay:
             .text
-        case .quickExport, .applyBatch, .exportBatch, .grabFrame, .copyFrame, .revealOutput,
+        case .quickExport, .applyBatch, .exportBatch, .exportCollection, .grabFrame, .copyFrame, .revealOutput,
              .setReelCover, .copyCaption, .shareLastExport:
             .delivery
         case .undo, .redo, .showHistory, .resetEdits, .copyEdits, .pasteEdits, .pasteEditsSpecial, .sameAsPrevious:
@@ -454,6 +459,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .quickExport: "Quick Export"
         case .applyBatch: "Apply to Batch"
         case .exportBatch: "Export Batch"
+        case .exportCollection: "Export Collection"
         case .grabFrame: "Save Frame to Exports"
         case .copyFrame: "Copy Frame"
         case .revealOutput: "Reveal Latest Export"
@@ -596,6 +602,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .addText, .addWatermark: .text
         case .deleteOverlay: .overlaySelection
         case .applyBatch, .exportBatch: .batch
+        case .exportCollection: .collection
         case .focusGenerationPrompt, .addGenerationReference, .reviewGeneration: .generation
         case .startRecording, .recordCaptureTab, .recordStreamTab, .toggleRecordMicrophoneMute: .record
         case .compositeLayout1, .compositeLayout2, .compositeLayout3, .compositeLayout4, .compositeLayout5,
@@ -739,7 +746,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .nudgeDown: [.init("down", .shift)]
         case .addTitle: [.init("t")]
         case .quickExport: [.init("e", .command), Self.mainButton]
-        case .applyBatch, .reviewGeneration, .startRecording: [Self.mainButton]
+        case .applyBatch, .exportCollection, .reviewGeneration, .startRecording: [Self.mainButton]
         case .grabFrame: [.init("s", [.command, .option])]
         case .copyFrame: [.init("c", [.command, .option, .shift])]
         case .undo: [.init("z", .command)]
