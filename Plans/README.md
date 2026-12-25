@@ -10,6 +10,8 @@
 
 Photos, Video, Reel, Record, Lessons and Collections are activities. Use contextual entry points and focused views. **Opening one video, trimming and sharing it must take no extra steps.** The same applies to a quick camera pick, recording a take and saving one frame.
 
+**Core scenarios:** [ten jobs from the owner's own work](scenarios/README.md) that Lutty must do extremely well, each with its own tutorial and help. They refine the core and exclude nothing. Films and books (Make Collection) are no longer a priority.
+
 **In progress:** four [parallel streams](parallel-streams.md), started 25 December 2026.
 
 ## What to build first
