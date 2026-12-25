@@ -276,11 +276,11 @@ struct NLEShotVolumeCanvas: View {
                         width: capsuleWidth,
                         height: capsuleHeight
                     )
-                    let capsulePath = Path(roundedRect: capsuleRect, cornerRadius: capsuleHeight * 0.5)
+                    let capsulePath = Capsule().path(in: capsuleRect)
                     if emphasise {
                         let casingRect = capsuleRect.insetBy(dx: -1, dy: -1)
                         context.fill(
-                            Path(roundedRect: casingRect, cornerRadius: casingRect.height * 0.5),
+                            Capsule().path(in: casingRect),
                             with: .color(LuttyTheme.canvas)
                         )
                     }
