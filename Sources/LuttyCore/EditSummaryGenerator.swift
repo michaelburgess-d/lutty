@@ -581,6 +581,10 @@ public enum EditSummaryGenerator {
         if p.saturation != 0 { parts.append("Saturation \(signedPercent(p.saturation))") }
         if p.vibrance != 0 { parts.append("Vibrance \(signedPercent(p.vibrance))") }
         if !p.rgb.isIdentity { parts.append("Colour Balance") }
+        if !p.colours.isEmpty {
+            parts.append(p.colours.count == 1 ? "Selective Colour" : "\(p.colours.count) Selective Colours")
+        }
+        if p.hasBrightnessCurve { parts.append("Brightness Curve") }
         if p.definition != 0 { parts.append("Definition \(unsignedPercent(p.definition))") }
         if p.noiseReduction != 0 { parts.append("Noise Reduction \(unsignedPercent(p.noiseReduction))") }
         if p.temporalNoiseReduction && p.noiseReduction != 0 { parts.append("Temporal Denoise") }

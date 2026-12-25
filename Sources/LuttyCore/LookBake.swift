@@ -238,6 +238,8 @@ public enum LookBake {
         result.warmth = picture.warmth
         result.tint = picture.tint
         result.rgb = picture.rgb
+        result.colours = picture.colours
+        result.curve = picture.curve
         if picture.noiseReduction > 0 { omitted.insert(.noiseReduction) }
         if picture.definition > 0 { omitted.insert(.definition) }
         if picture.sharpness > 0 { omitted.insert(.sharpness) }

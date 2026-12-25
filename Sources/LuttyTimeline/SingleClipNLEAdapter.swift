@@ -1108,8 +1108,15 @@ public enum SingleClipNLEAdapter {
             (picture.vignette, "vignette", "Vignette"),
         ]
         let active = checks.filter { $0.0 != 0 }
-        let dest = active.first?.1 ?? "exposure"
-        let detail = active.isEmpty ? "Picture adjustments" : active.map(\.2).joined(separator: ", ")
+        var labels = active.map(\.2)
+        if !picture.colours.isEmpty {
+            labels.append(picture.colours.count == 1 ? "Selective Colour" : "\(picture.colours.count) Selective Colours")
+        }
+        if picture.hasBrightnessCurve {
+            labels.append("Brightness Curve")
+        }
+        let dest = active.first?.1 ?? (!picture.colours.isEmpty ? "saturation" : "exposure")
+        let detail = labels.isEmpty ? "Picture adjustments" : labels.joined(separator: ", ")
         return (dest, detail)
     }
 

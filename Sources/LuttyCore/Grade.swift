@@ -794,6 +794,14 @@ public struct GradeEngine: Sendable {
                let placedPreview = StyleMaskCache.place(previewMatte, in: result.extent) {
                 result = SmartMaskOverlayRenderer.apply(.outline, mask: placedPreview, to: result)
             }
+            if let colourHighlight = maskOverlay.colourHighlight {
+                result = applyColourHighlightOverlay(
+                    colourHighlight, to: result, sourceImage: sourceImage, grade: grade,
+                    at: time, sourceTime: sourceTime, sourceScale: sourceScale,
+                    pictureOwner: pictureOwner, sourceIsHDR: sourceIsHDR,
+                    coverageMemo: coverageMemo, guideSource: stage.maskGuide
+                )
+            }
         }
         if let depthOverlay, depthOverlay.mode != .off, let resolvedDepthCI {
             result = DepthKernels.applyDepthOverlay(depthOverlay, depthImage: resolvedDepthCI, to: result)
