@@ -279,6 +279,32 @@ def clips(cli, root):
         "Edge line\n"
     )
     assert Path(gapped_clip["captionsFile"]).read_text(encoding="utf-8") == expected_gap_srt
+
+    # A clip starting inside a timeline gap keeps a timed title overlapping the partial gap (no NaN drop).
+    added_title = _pcall(
+        cli, project, "text", "add",
+        "--content", "GAP TITLE", "--start", "1.25", "--end", "2.25",
+        "--backing", "pill", "--backing-color", "#FFFFFF", "--backing-opacity", "1.0",
+    )
+    title_id = added_title["overlays"][-1]["id"]
+    call("set", film, 1, "--start", "1.25", "--end", "2.25", "--title", "PartialGap")
+    partial_gap_dir = root / "exports-partial-gap"
+    partial_gap_dir.mkdir()
+    partial_exported = call("export", film, partial_gap_dir, "--preset", "original", "--shape", "original", "--captions", "off")
+    assert partial_exported["count"] == 2 and partial_exported["failed"] == [], partial_exported
+    partial_clip = partial_exported["saved"][0]
+    assert abs(partial_clip["duration"] - 1.0) <= 0.1, partial_clip
+    frame_bytes = subprocess.run(
+        [
+            "ffmpeg", "-v", "error", "-ss", "0.10", "-i", partial_clip["file"],
+            "-vframes", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
+        ],
+        check=True,
+        capture_output=True,
+        timeout=30,
+    ).stdout
+    assert frame_bytes and max(frame_bytes) > 100, (len(frame_bytes), max(frame_bytes) if frame_bytes else 0)
+    _pcall(cli, project, "text", "remove", title_id)
     _pcall(cli, project, "timeline", "reset")
 
     # A sub-frame clip gets a row problem without blocking ready clips.
@@ -289,11 +315,15 @@ def clips(cli, root):
     assert len(tiny_rows) == 1 and "problem" in tiny_rows[0] and "frame" in tiny_rows[0]["problem"].lower(), tiny_rows
     assert len(other_rows) == 2 and all("problem" not in c for c in other_rows), other_rows
 
-    # A non-empty sequence blocks removing the film, whereas an empty sequence does not.
+    # A non-empty sequence blocks removing the film, whereas an empty sequence does not,
+    # and removing the film purges its empty sequence and undo/redo history.
     _pcall(cli, project, "project", "media", "remove", film, expected=("E_MEDIA", 1))
     while call("show", film)["count"] > 0:
         call("remove", film, 1)
     assert call("show", film)["count"] == 0
     _pcall(cli, project, "project", "media", "remove", film)
+    call("undo", expected=("E_NO_HISTORY", 1))
 
-    assert json.loads((project / "clips.json").read_text())["schemaVersion"] == 1
+    saved_clips = json.loads((project / "clips.json").read_text())
+    assert saved_clips["schemaVersion"] == 1
+    assert saved_clips["items"] == [] and saved_clips["undoSteps"] == [] and saved_clips["redoSteps"] == [], saved_clips
