@@ -33,9 +33,23 @@ protocol PresenceSource: Sendable {
 /// The main run loop must be running. ImageCaptureCore reports cameras there, and without it finds none, silently.
 /// An app has one, and so does a program whose `main` is async. One that ends in `dispatchMain()` does not.
 public final class CameraWatcher: CameraWatching, @unchecked Sendable {
+    private enum LinkKind: Hashable {
+        case remote, storage, streaming, transferOnly
+
+        init(_ link: CameraLink) {
+            self = switch link {
+            case .remote: .remote
+            case .storage: .storage
+            case .streaming: .streaming
+            case .transferOnly: .transferOnly
+            }
+        }
+    }
+
     private struct Entry: Hashable {
         var source: Int
-        var found: FoundCamera
+        var key: String
+        var kind: LinkKind
     }
 
     private struct State {
@@ -82,8 +96,8 @@ public final class CameraWatcher: CameraWatching, @unchecked Sendable {
             var ids: [Entry: UUID] = [:]
             let current = sources.indices.flatMap { index in
                 (state.lists[index] ?? []).map { found in
-                    // A changed link counts as a new connection, because what can be done with it changed.
-                    let entry = Entry(source: index, found: found), id = state.ids[entry] ?? UUID()
+                    // A changed link kind counts as a new connection, while adding or losing a second volume on one device keeps its ID.
+                    let entry = Entry(source: index, key: found.key, kind: LinkKind(found.link)), id = state.ids[entry] ?? UUID()
                     ids[entry] = id
                     return CameraPresence(id: id, name: found.name, link: found.link, capabilities: found.capabilities)
                 }

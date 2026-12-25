@@ -4,16 +4,20 @@ import Foundation
 import IOKit
 import os
 
-/// Finds Sony camera cards among mounted volumes: the camera in Mass Storage mode, or a card in a reader.
+/// Finds recognised camera and drone cards among mounted volumes: by cable in Mass Storage mode, or in a reader.
 ///
 /// Disk Arbitration describes a volume without touching it, so network, internal and backup disks are left out before
 /// any file access, and macOS never asks a person without a camera whether Lutty may read removable volumes. The one look at a candidate happens on its own queue, so a slow disk delays nothing else.
 final class CardVolumeSource: PresenceSource, @unchecked Sendable {
-    private struct Volume {
+    struct VolumeEntry: Sendable {
         /// Counts mounts, so a card that is taken out and put back is a new connection.
         var mount: Int
+        /// Volumes mounted on the same physical USB device share a group key so they appear as one list.
+        var groupKey: String
         var url: URL
         var name: String
+        var maker: CardMaker?
+        var locationID: Int?
         var isCard = false
     }
 
@@ -21,7 +25,7 @@ final class CardVolumeSource: PresenceSource, @unchecked Sendable {
     private let queue = DispatchQueue(label: "lutty.camera.volumes", qos: .utility)
     private var session: DASession?
     private var report: (@Sendable ([FoundCamera]) -> Void)?
-    private var volumes: [String: Volume] = [:]
+    private var volumes: [String: VolumeEntry] = [:]
     private var mounts = 0
 
     func start(_ report: @escaping @Sendable ([FoundCamera]) -> Void) {
@@ -55,17 +59,33 @@ final class CardVolumeSource: PresenceSource, @unchecked Sendable {
         guard let url = Self.candidate(description) else { return remove(disk) }
         guard volumes[key]?.url != url else { return }
         mounts += 1
-        let mount = mounts, device = Self.usbDevice(disk), camera = Self.camera(vendor: device.vendor, product: device.product)
-        volumes[key] = Volume(mount: mount, url: url, name: camera ?? "Camera card")
+        let mount = mounts, device = Self.usbDevice(disk)
+        let groupKey: String
+        if let identity = device.identity, let locationID = device.locationID {
+            groupKey = volumes.values.first { $0.locationID == locationID && $0.maker == identity.maker }?.groupKey
+                ?? "usb-\(locationID)-\(mount)"
+        } else {
+            groupKey = "vol-\(mount)"
+        }
+        volumes[key] = VolumeEntry(mount: mount, groupKey: groupKey, url: url,
+                                   name: device.identity?.name ?? "Camera card",
+                                   maker: device.identity?.maker, locationID: device.locationID)
         DispatchQueue.global(qos: .utility).async { [self] in
             // Right after mounting, or while Finder reads the card too, a look can fail for a moment.
-            guard (0..<3).contains(where: { attempt in
+            var recognised: CardMaker?
+            for attempt in 0..<3 {
                 if attempt > 0 { Thread.sleep(forTimeInterval: 0.3) }
-                return Self.looksLikeCard(url, isCamera: camera != nil)
-            }) else { return }
+                if let maker = CardMaker.recognise(url, usbMaker: device.identity?.maker) {
+                    recognised = maker
+                    break
+                }
+            }
+            guard let recognised else { return }
             queue.async { [self] in
                 guard volumes[key]?.mount == mount else { return }
                 volumes[key]?.isCard = true
+                volumes[key]?.maker = recognised
+                if device.identity == nil { volumes[key]?.name = recognised.readerName }
                 publish()
             }
         }
@@ -77,9 +97,23 @@ final class CardVolumeSource: PresenceSource, @unchecked Sendable {
     }
 
     private func publish() {
-        report?(volumes.values.filter(\.isCard).sorted { $0.mount < $1.mount }.map {
-            FoundCamera(key: "\($0.mount)", name: $0.name, link: .storage($0.url))
-        })
+        report?(Self.group(Array(volumes.values)))
+    }
+
+    /// Joins recognised volumes belonging to the same USB device into a single presence.
+    static func group(_ entries: [VolumeEntry]) -> [FoundCamera] {
+        let ready = entries.filter(\.isCard).sorted { $0.mount < $1.mount }
+        var order: [String] = []
+        var grouped: [String: [VolumeEntry]] = [:]
+        for entry in ready {
+            if grouped[entry.groupKey] == nil { order.append(entry.groupKey) }
+            grouped[entry.groupKey, default: []].append(entry)
+        }
+        return order.compactMap { key in
+            guard let list = grouped[key], let first = list.first else { return nil }
+            let maker = first.maker ?? .sony
+            return FoundCamera(key: key, name: first.name, link: .storage(list.map(\.url)), capabilities: maker.capabilities)
+        }
     }
 
     private static func key(_ disk: DADisk) -> String? { DADiskGetBSDName(disk).map { String(cString: $0) } }
@@ -96,10 +130,10 @@ final class CardVolumeSource: PresenceSource, @unchecked Sendable {
         return description[kDADiskDescriptionVolumePathKey as String] as? URL
     }
 
-    private static let sonyVendor = 0x054C
-
-    /// The USB device a disk belongs to: the camera itself, or a card reader.
-    private static func usbDevice(_ disk: DADisk) -> (vendor: Int?, product: String?) {
+    /// The USB device a disk belongs to: the camera or drone itself, or a card reader.
+    ///
+    /// Reads only numeric vendor, product and bus-location properties first; queries `USB Product Name` solely for Sony.
+    private static func usbDevice(_ disk: DADisk) -> (identity: CardMaker.USBIdentity?, locationID: Int?) {
         let media = DADiskCopyIOMedia(disk)
         guard media != 0 else { return (nil, nil) }
         defer { IOObjectRelease(media) }
@@ -107,35 +141,16 @@ final class CardVolumeSource: PresenceSource, @unchecked Sendable {
             IORegistryEntrySearchCFProperty(media, kIOServicePlane, name as CFString, nil,
                                             IOOptionBits(kIORegistryIterateRecursively | kIORegistryIterateParents))
         }
-        return (property("idVendor") as? Int, property("USB Product Name") as? String)
+        guard let vendor = property("idVendor") as? Int else { return (nil, nil) }
+        let productID = property("idProduct") as? Int
+        let locationID = property("locationID") as? Int
+        let sonyProductName = vendor == CardMaker.sonyVendor ? property("USB Product Name") as? String : nil
+        return (CardMaker.usbDevice(vendor: vendor, productID: productID, sonyProductName: sonyProductName), locationID)
     }
 
-    /// The name of the camera that holds the card, since cards are called "Untitled". Nil for a card reader, which
-    /// Sony makes too.
-    static func camera(vendor: Int?, product: String?) -> String? {
-        guard vendor == sonyVendor, let product, ["ILCE", "ILME", "ZV-", "DSC-"].contains(where: product.hasPrefix) else { return nil }
-        return FoundCamera.displayName(product)
-    }
-
-    /// Looks for folders only Sony cameras make. Cards of other makers are left alone, because Lutty does not know
-    /// their RAW files and would leave them behind without a word.
-    ///
-    /// A camera also mounts a small volume of its own, `PMHOME`, which has none of them. macOS may refuse before the
-    /// person allowed removable volumes. The camera itself still counts then, so the desk opens and can say what to allow.
+    /// Looks for folders of a recognised maker. Cards of unknown makers are left alone.
     static func looksLikeCard(_ volume: URL, isCamera: Bool = false) -> Bool {
-        for folder in ["PRIVATE/M4ROOT", "PRIVATE/SONY"] {
-            var info = stat()
-            guard stat(volume.appending(path: folder).path, &info) == 0 else {
-                if errno == EPERM || errno == EACCES { return isCamera }
-                continue
-            }
-            if info.st_mode & S_IFMT == S_IFDIR { return true }
-        }
-        do {
-            return try CardFolder.entries(volume.appending(path: "DCIM"), on: volume).contains {
-                $0.isFolder && $0.url.lastPathComponent.wholeMatch(of: /[0-9]{3}MSDCF/) != nil
-            }
-        } catch { return isCamera && error as? CameraError == .card(CardAccess.notAllowed) }
+        CardMaker.recognise(volume, usbMaker: isCamera ? .sony : nil) != nil
     }
 }
 

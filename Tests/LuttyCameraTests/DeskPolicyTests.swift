@@ -158,8 +158,8 @@ struct DeskPolicyTests {
         let nonShooting = SourceCapabilities(canShoot: false, hasCameraStars: false, hasCameraSettings: false, hasConnectionHelp: false,
                                              subject: "the drone", place: "on the drone", title: "Drone")
         let cardURL = URL(fileURLWithPath: "/Volumes/Card")
-        #expect(CameraPresence(name: "Sony A7C II", link: .storage(cardURL), capabilities: .sony).screen(shooting: true) == .needsRemote)
-        #expect(CameraPresence(name: "DJI Avata 2", link: .storage(cardURL), capabilities: nonShooting).screen(shooting: true) == .pick)
+        #expect(CameraPresence(name: "Sony A7C II", link: .storage([cardURL]), capabilities: .sony).screen(shooting: true) == .needsRemote)
+        #expect(CameraPresence(name: "DJI Avata 2", link: .storage([cardURL]), capabilities: nonShooting).screen(shooting: true) == .pick)
         #expect(SourceCapabilities.sony.sentenceSubject == "The camera" && SourceCapabilities.sony.waitingTarget == "the Camera")
         #expect(SourceCapabilities.iPhone.sentenceSubject == "The iPhone" && SourceCapabilities.iPhone.waitingTarget == "the iPhone")
         #expect(SourceCapabilities.photos.sentenceSubject == "Photos" && SourceCapabilities.photos.waitingTarget == "Photos")

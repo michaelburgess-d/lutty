@@ -43,7 +43,7 @@ extension CameraDeskServices {
                                 isListed: scene != .noList)
         let camera = SimulatedCamera()
         let link: CameraLink? = switch scene {
-        case .storage: .storage(URL(fileURLWithPath: "/Volumes/Untitled", isDirectory: true))
+        case .storage: .storage([URL(fileURLWithPath: "/Volumes/Untitled", isDirectory: true)])
         case .streaming: .streaming(deviceID: "simulated")
         case .mtp: .transferOnly
         case .none: nil

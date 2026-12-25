@@ -347,8 +347,8 @@ final class CameraDesk: ObservableObject {
     @Published private(set) var noticeRoll: DeskRoll?
     private func countNew(on presence: CameraPresence) {
         noticeRoll = nil
-        guard case .storage(let volume) = presence.link else { return }
-        let roll = services.cardRoll(volume), history = services.history, marks = services.marks
+        guard case .storage(let volumes) = presence.link else { return }
+        let roll = services.cardRoll(volumes), history = services.history, marks = services.marks
         Task { [weak self] in
             var counted = DeskRoll()
             counted.choose(await marks.all().mapValues { $0 })
@@ -571,9 +571,9 @@ final class CameraDesk: ObservableObject {
         screen = new?.screen(shooting: receiver.isOn ? false : nil) ?? (receiver.isOn ? .pick : .connect)
         switch new?.link {
         case .remote: openSession()
-        case .storage(let volume):
+        case .storage(let volumes):
             connection = .ready
-            sources.use(card: services.cardRoll(volume))
+            sources.use(card: services.cardRoll(volumes))
             read()
         default: connection = .none
         }

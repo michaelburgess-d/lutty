@@ -5,8 +5,8 @@ import LuttyFoundation
 public enum CameraLink: Hashable, Sendable {
     /// Remote Shoot: Lutty can control the camera and read its card.
     case remote
-    /// Mass Storage, or the card in a reader. The URL is the volume.
-    case storage(URL)
+    /// Mass Storage, or the card in a reader. One device may mount more than one volume (such as internal storage and a card).
+    case storage([URL])
     /// A webcam. The ID is the capture device's unique ID.
     case streaming(deviceID: String)
     /// MTP: connected, but Lutty can do nothing useful until another USB mode is chosen.
@@ -60,6 +60,11 @@ public struct SourceCapabilities: Hashable, Sendable {
     public static let iPhone = SourceCapabilities(
         canShoot: false, hasCameraStars: false, hasCameraSettings: false, hasConnectionHelp: false,
         subject: "the iPhone", place: "on the iPhone", title: "iPhone"
+    )
+
+    public static let dji = SourceCapabilities(
+        canShoot: false, hasCameraStars: false, hasCameraSettings: false, hasConnectionHelp: false,
+        subject: "the drone", place: "on the drone", title: "Drone"
     )
 }
 

@@ -39,9 +39,10 @@ extension CameraCommands {
         case .remote:
             row["mode"] = "remote"
             row["next"] = "Every camera command works."
-        case .storage(let volume):
+        case .storage(let volumes):
             row["mode"] = "storage"
-            row["volume"] = volume.path(percentEncoded: false)
+            if let first = volumes.first { row["volume"] = first.path(percentEncoded: false) }
+            if volumes.count > 1 { row["volumes"] = volumes.map { $0.path(percentEncoded: false) } }
             row["next"] = presence.capabilities.hasConnectionHelp
                 ? "camera latest reads this card. To control the camera, choose Remote Shoot (PC Remote) on it."
                 : "Open the Camera page in Lutty to browse and copy from this card."
@@ -139,10 +140,12 @@ extension CameraCommands {
                 found = try await choice.fetch(from: try await PhotosCommands.roll(from, kind: .photo),
                                                called: from.words, hasCameraStars: false)
             } catch { throw failure(error) }
-        } else if let volume = try await cardVolume(c) {
+        } else if let card = try await cardVolumes(c) {
             source = "card"
             notRestored = []
-            do { found = try await choice.fetch(from: VolumeRoll(volume: volume)) } catch { throw failure(error) }
+            do {
+                found = try await choice.fetch(from: VolumeRoll(volumes: card.volumes), hasCameraStars: card.hasCameraStars)
+            } catch { throw failure(error) }
         } else {
             source = "camera"
             (found, notRestored) = try await withSession(c) { session, _ in try await choice.fetch(from: RemoteRoll(session: session)) }
@@ -167,24 +170,24 @@ extension CameraCommands {
         return result
     }
 
-    /// The card to read, or nil for a camera in Remote Shoot mode.
-    private static func cardVolume(_ c: Invocation) async throws -> URL? {
+    /// The card volumes to read, or nil for a camera in Remote Shoot mode.
+    private static func cardVolumes(_ c: Invocation) async throws -> (volumes: [URL], hasCameraStars: Bool)? {
         if let path = c["card"] {
             let volume = url(path)
             var isFolder: ObjCBool = false
             guard FileManager.default.fileExists(atPath: volume.path, isDirectory: &isFolder), isFolder.boolValue else {
                 throw CLIError.failed("E_CARD", "\(path) is not a mounted card.")
             }
-            return volume
+            return ([volume], CardMaker.recognise(volume)?.capabilities.hasCameraStars ?? true)
         }
         let found = await CameraHardware.current.watcher.found(within: .seconds(try timeout(c)), grace: .milliseconds(200))
         guard let best = DeskArrivals.best(found) else { throw failure(CameraError.notFound) }
         switch best.link {
         case .remote: return nil
-        case .storage(let volume):
+        case .storage(let volumes):
             let cards = found.filter { if case .storage = $0.link { true } else { false } }
             guard cards.count == 1 else { throw CLIError.usage("Several cards are mounted. Choose one with --card VOLUME.") }
-            return volume
+            return (volumes, best.capabilities.hasCameraStars)
         case .streaming, .transferOnly: throw failure(CameraError.unsupported("The camera is in another USB mode. \(chooseRemote)"))
         }
     }

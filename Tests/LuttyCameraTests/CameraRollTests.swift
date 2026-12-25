@@ -49,11 +49,41 @@ struct CameraRollTests {
         #expect(!CardVolumeSource.looksLikeCard(card.root) && CardVolumeSource.looksLikeCard(card.root, isCamera: true))
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: card.root.path)
 
-        #expect(CardVolumeSource.camera(vendor: 0x054C, product: "ILCE-7CM2") == "Sony A7C II")
-        #expect(CardVolumeSource.camera(vendor: 0x054C, product: "ILCE-7M4") == "Sony ILCE-7M4")
-        #expect(CardVolumeSource.camera(vendor: 0x054C, product: "MRW-G2") == nil)
-        #expect(CardVolumeSource.camera(vendor: 0x05E3, product: "USB3.0 Card Reader") == nil)
-        #expect(CardVolumeSource.camera(vendor: nil, product: nil) == nil)
+        #expect(CardMaker.usbDevice(vendor: 0x054C, productID: nil, sonyProductName: "ILCE-7CM2") == .init(maker: .sony, name: "Sony A7C II"))
+        #expect(CardMaker.usbDevice(vendor: 0x054C, productID: nil, sonyProductName: "ILCE-7M4") == .init(maker: .sony, name: "Sony ILCE-7M4"))
+        #expect(CardMaker.usbDevice(vendor: 0x054C, productID: nil, sonyProductName: "MRW-G2") == nil)
+        #expect(CardMaker.usbDevice(vendor: 0x05E3, productID: 0x0749, sonyProductName: "USB3.0 Card Reader") == nil)
+        #expect(CardMaker.usbDevice(vendor: nil, productID: nil, sonyProductName: nil) == nil)
+        // DJI is identified only by vendor and product numbers; any product string is ignored so a serial number can never leak.
+        let fakeSerial = "INVENTEDSERIAL99"
+        let avata = CardMaker.usbDevice(vendor: 0x2CA3, productID: 0x0020, sonyProductName: fakeSerial)
+        #expect(avata == .init(maker: .dji, name: "DJI Avata 2") && !(avata?.name.contains(fakeSerial) ?? false))
+        let otherDJI = CardMaker.usbDevice(vendor: 0x2CA3, productID: 0x0099, sonyProductName: fakeSerial)
+        #expect(otherDJI == .init(maker: .dji, name: "DJI drone") && !(otherDJI?.name.contains(fakeSerial) ?? false))
+        #expect(CardMaker.usbDevice(vendor: 0x2CA3, productID: nil) == .init(maker: .dji, name: "DJI drone"))
+
+        // DJI folder recognition: DCIM/DJI_NNN only; bad digit counts and other makers stay refused.
+        let drone = FileManager.default.temporaryDirectory.appending(path: "lutty-dji-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: drone) }
+        for bad in ["DJI_01", "DJI_0001", "DJI_ABC", "100GOPRO"] {
+            try FileManager.default.createDirectory(at: drone.appending(path: "DCIM/\(bad)"), withIntermediateDirectories: true)
+        }
+        #expect(CardMaker.recognise(drone) == nil)
+        try FileManager.default.createDirectory(at: drone.appending(path: "DCIM/DJI_001"), withIntermediateDirectories: true)
+        #expect(CardMaker.recognise(drone) == .dji && CardMaker.dji.readerName == "DJI drone")
+
+        // Two volumes on one USB device join into one presence; an empty volume does not hide the other; losing one keeps the other.
+        let volA = URL(filePath: "/Volumes/Untitled/"), volB = URL(filePath: "/Volumes/Untitled 1/")
+        let joined = CardVolumeSource.group([
+            .init(mount: 1, groupKey: "usb-10-1", url: volA, name: "DJI Avata 2", maker: .dji, locationID: 10, isCard: true),
+            .init(mount: 2, groupKey: "usb-10-1", url: volB, name: "DJI Avata 2", maker: .dji, locationID: 10, isCard: true),
+        ])
+        #expect(joined == [FoundCamera(key: "usb-10-1", name: "DJI Avata 2", link: .storage([volA, volB]), capabilities: .dji)])
+        let oneEmpty = CardVolumeSource.group([
+            .init(mount: 1, groupKey: "usb-10-1", url: volA, name: "DJI Avata 2", maker: .dji, locationID: 10, isCard: false),
+            .init(mount: 2, groupKey: "usb-10-1", url: volB, name: "DJI Avata 2", maker: .dji, locationID: 10, isCard: true),
+        ])
+        #expect(oneEmpty == [FoundCamera(key: "usb-10-1", name: "DJI Avata 2", link: .storage([volB]), capabilities: .dji)])
     }
 
     @Test("A card lists every photo and clip newest first, with only what the files say, and keeps shots that share a name apart")
@@ -164,6 +194,40 @@ struct CameraRollTests {
         await #expect(throws: CameraError.card(CardAccess.removed)) { _ = try await all(VolumeRoll(volume: other.root)) }
         await #expect(throws: CameraError.self) { _ = try await roll.files(item, .quick, progress: progress) }
         await #expect(throws: CameraError.self) { _ = try await roll.preview(item, .screen) }
+
+        // Two DJI volumes: same filename on both stays separate, an empty volume never hides the other, and losing one keeps the other working.
+        let root2 = FileManager.default.temporaryDirectory.appending(path: "lutty-dji-pair-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root2) }
+        let internalVol = root2.appending(path: "internal", directoryHint: .isDirectory)
+        let sdVol = root2.appending(path: "sd", directoryHint: .isDirectory)
+        let emptyVol = root2.appending(path: "empty", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: internalVol.appending(path: "DCIM/DJI_001"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: sdVol.appending(path: "DCIM/DJI_001"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: emptyVol.appending(path: "DCIM/DJI_001"), withIntermediateDirectories: true)
+        let sameDate = try #require(CardFixture.date("2026:12:25 10:00:00"))
+        let internalClip = internalVol.appending(path: "DCIM/DJI_001/DJI_20261225100000_0001_D.MP4")
+        let sdClip = sdVol.appending(path: "DCIM/DJI_001/DJI_20261225100000_0001_D.MP4")
+        try Data(repeating: 0x11, count: 512).write(to: internalClip)
+        try Data(repeating: 0x22, count: 1024).write(to: sdClip)
+        try FileManager.default.setAttributes([.modificationDate: sameDate], ofItemAtPath: internalClip.path)
+        try FileManager.default.setAttributes([.modificationDate: sameDate], ofItemAtPath: sdClip.path)
+
+        let dualRoll = VolumeRoll(volumes: [internalVol, sdVol])
+        let dualItems = try await all(dualRoll)
+        #expect(dualItems.count == 2 && Set(dualItems.map(\.id)).count == 2 && Set(dualItems.map(\.bytes)) == [512, 1024])
+        let fromEmptyAndSD = try await all(VolumeRoll(volumes: [emptyVol, sdVol]))
+        #expect(fromEmptyAndSD.count == 1 && fromEmptyAndSD[0].bytes == 1024)
+        // If one volume disappears, the remaining one keeps listing and copying, with the same ID.
+        let sdItem = try #require(dualItems.first { $0.bytes == 1024 })
+        try FileManager.default.removeItem(at: internalVol)
+        let remaining = try await all(dualRoll)
+        #expect(remaining == [sdItem])
+        let copyDir = root2.appending(path: "out", directoryHint: .isDirectory)
+        let copiedSD = try await dualRoll.copy(sdItem, .all, into: copyDir, progress: progress)
+        #expect(copiedSD.count == 1 && (try Data(contentsOf: copiedSD[0])) == Data(repeating: 0x22, count: 1024))
+        // If both disappear, listing fails instead of claiming an empty card.
+        try FileManager.default.removeItem(at: sdVol)
+        await #expect(throws: CameraError.card(CardAccess.removed)) { _ = try await all(dualRoll) }
     }
 
     @Test("Files of a card are used in place, copies are checked and never overwrite, and the card stays as it was")

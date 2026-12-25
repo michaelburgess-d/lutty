@@ -40,15 +40,26 @@ public struct CameraHardware: Sendable {
             return
         }
         let parts = value.split(separator: ":", maxSplits: 1).map(String.init)
-        let folder = parts.count == 2 ? URL(filePath: parts[1], directoryHint: .isDirectory) : nil
+        let folders: [URL] = parts.count == 2
+            ? parts[1].split(separator: ":").map { URL(filePath: String($0), directoryHint: .isDirectory) }
+            : []
+        let folder = folders.first
         let link: CameraLink? = switch parts[0] {
         case "simulated": .remote
-        case "simulated-storage": folder.map(CameraLink.storage)
+        case "simulated-storage", "simulated-drone": folders.isEmpty ? nil : .storage(folders)
         case "simulated-streaming": .streaming(deviceID: "simulated")
         case "simulated-transfer": .transferOnly
         default: nil
         }
-        if case .storage(let url) = link { watcher = SimulatedWatcher(link, name: url.lastPathComponent) } else {
+        if case .storage(let urls) = link {
+            if parts[0] == "simulated-drone" {
+                watcher = SimulatedWatcher(link, name: "DJI Avata 2", capabilities: .dji)
+            } else if let maker = CardMaker.recognise(urls), maker == .dji {
+                watcher = SimulatedWatcher(link, name: maker.readerName, capabilities: maker.capabilities)
+            } else {
+                watcher = SimulatedWatcher(link, name: urls.first?.lastPathComponent ?? "Camera card")
+            }
+        } else {
             watcher = SimulatedWatcher(link)
         }
         cameraOnUSB = { value == "simulated-blocked" ? "Sony A7C II" : nil }
@@ -73,8 +84,11 @@ public struct CameraHardware: Sendable {
         while case let device = IOIteratorNext(devices), device != 0 {
             defer { IOObjectRelease(device) }
             func property(_ name: String) -> Any? { IORegistryEntryCreateCFProperty(device, name as CFString, nil, 0)?.takeRetainedValue() }
-            if let name = CardVolumeSource.camera(vendor: property("idVendor") as? Int, product: property("USB Product Name") as? String) {
-                return name
+            guard let vendor = property("idVendor") as? Int else { continue }
+            let productID = property("idProduct") as? Int
+            let sonyProductName = vendor == CardMaker.sonyVendor ? property("USB Product Name") as? String : nil
+            if let found = CardMaker.usbDevice(vendor: vendor, productID: productID, sonyProductName: sonyProductName) {
+                return found.name
             }
         }
         return nil
