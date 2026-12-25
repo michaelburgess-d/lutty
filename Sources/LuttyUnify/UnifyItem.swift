@@ -154,10 +154,13 @@ public struct UnifyItem: Codable, Equatable, Sendable {
     /// The base grade carries visible creative edits (look, style layers, picture adjustments or Auto).
     public var hasEdits: Bool
     public var activity: UnifyActivity?
+    /// Detected speech-active ranges on the clip's edited timeline (seconds), or nil when not measured.
+    public var speechRanges: [SpeechActivityRange]?
 
     public init(url: URL, kind: Kind, width: Int, height: Int, duration: Double? = nil, fps: Double? = nil,
                 hasAudio: Bool = false, meanLuma: Double = 0.45, brightness: UnifyBrightness? = nil,
-                captureDate: Date? = nil, hasEdits: Bool = false, activity: UnifyActivity? = nil) {
+                captureDate: Date? = nil, hasEdits: Bool = false, activity: UnifyActivity? = nil,
+                speechRanges: [SpeechActivityRange]? = nil) {
         self.url = url
         self.kind = kind
         self.width = width
@@ -170,6 +173,7 @@ public struct UnifyItem: Codable, Equatable, Sendable {
         self.captureDate = captureDate
         self.hasEdits = hasEdits
         self.activity = activity
+        self.speechRanges = speechRanges
     }
 
     /// First audible time on the edited timeline.
@@ -179,6 +183,7 @@ public struct UnifyItem: Codable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case url, kind, width, height, duration, fps, hasAudio, meanLuma, brightness, captureDate, hasEdits, activity
+        case speechRanges
         case soundStart, soundEnd
     }
 
@@ -196,6 +201,7 @@ public struct UnifyItem: Codable, Equatable, Sendable {
         captureDate = try container.decodeIfPresent(Date.self, forKey: .captureDate)
         hasEdits = try container.decodeIfPresent(Bool.self, forKey: .hasEdits) ?? false
         activity = try container.decodeIfPresent(UnifyActivity.self, forKey: .activity)
+        speechRanges = try container.decodeIfPresent([SpeechActivityRange].self, forKey: .speechRanges)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -212,6 +218,7 @@ public struct UnifyItem: Codable, Equatable, Sendable {
         try container.encodeIfPresent(captureDate, forKey: .captureDate)
         try container.encode(hasEdits, forKey: .hasEdits)
         try container.encodeIfPresent(activity, forKey: .activity)
+        try container.encodeIfPresent(speechRanges, forKey: .speechRanges)
         try container.encodeIfPresent(soundStart, forKey: .soundStart)
         try container.encodeIfPresent(soundEnd, forKey: .soundEnd)
     }

@@ -338,6 +338,15 @@ private struct UnifyPlanner {
                 }
                 segment.playsAudio = recipe.keepsClipAudio && item.hasAudio
                 if recipe.keepsClipAudio && !item.hasAudio { silentClips += 1 }
+                if segment.playsAudio, let itemSpeech = item.speechRanges {
+                    let windowStart = segment.sourceStart ?? 0
+                    let windowLength = min(duration, segment.sourceDuration ?? duration)
+                    segment.speechRanges = SpeechActivityRange.clipped(
+                        itemSpeech,
+                        to: windowStart..<(windowStart + windowLength),
+                        shiftBy: -windowStart
+                    )
+                }
                 var audio = AudioEdits()
                 audio.bassDB = recipe.bassDB
                 audio.trebleDB = recipe.trebleDB

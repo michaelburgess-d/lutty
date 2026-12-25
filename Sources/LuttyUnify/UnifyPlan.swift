@@ -103,6 +103,8 @@ public struct UnifyPlan: Codable, Equatable, Sendable {
         public var comparison: Comparison?
         /// Whole beats this segment's slot spans when Beat Sync is applied.
         public var beats: Int?
+        /// Detected speech-active ranges in segment-local seconds, or nil when speech was not measured.
+        public var speechRanges: [SpeechActivityRange]?
 
         /// Overlap with the previous segment.
         public var overlapIn: Double { index > 0 && transition.overlaps ? transitionSeconds : 0 }

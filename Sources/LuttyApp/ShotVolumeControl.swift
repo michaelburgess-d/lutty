@@ -44,6 +44,7 @@ struct ShotVolumeControl: View {
             if workspace.hasMultipleClipShots {
                 let applyAllReason = workspace.applyShotVolumeToAllDisabledReason(from: segment.id)
                 let resetAllReason = workspace.resetAllShotVolumesDisabledReason
+                let levelDialogueReason = workspace.levelDialogueDisabledReason
                 LuttyFlowLayout(spacing: 6, rowSpacing: 6) {
                     Button("Apply to All Shots") {
                         workspace.applyShotVolumeToAll(from: segment.id)
@@ -66,6 +67,29 @@ struct ShotVolumeControl: View {
                     )
                     .luttyDisabled(reason: resetAllReason, title: "Reset All Shot Volumes")
                     .accessibilityIdentifier("lutty.shot.volume.resetAll")
+
+                    if workspace.isLevellingDialogue {
+                        Button("Cancel Levelling") {
+                            workspace.cancelDialogueLevelling()
+                        }
+                        .buttonStyle(LuttyButtonStyle(compact: true))
+                        .optionTooltip(
+                            "Cancel Levelling",
+                            detail: "Stops measuring speech loudness. Shot volumes stay unchanged."
+                        )
+                        .accessibilityIdentifier("lutty.shot.volume.levelDialogue.cancel")
+                    } else {
+                        Button("Level Dialogue") {
+                            workspace.levelDialogue()
+                        }
+                        .buttonStyle(LuttyButtonStyle(compact: true))
+                        .optionTooltip(
+                            "Level Dialogue",
+                            detail: "Sets each speaking shot’s volume so speech stays at a similar level across shots."
+                        )
+                        .luttyDisabled(reason: levelDialogueReason, title: "Level Dialogue")
+                        .accessibilityIdentifier("lutty.shot.volume.levelDialogue")
+                    }
                 }
             }
         }

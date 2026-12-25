@@ -203,6 +203,8 @@ enum PaletteCommand: Sendable {
     case applyShotVolumeToAll
     /// Resets every shot's volume to 0 dB, including Silent shots.
     case resetAllShotVolumes
+    /// Levels speech loudness across shots by setting per-shot volumes.
+    case levelDialogue
     /// Runs a Media › Collections command.
     case collection(CollectionPaletteCommand)
     /// Opens the Activity delivery report for the most recent completed export.
@@ -659,7 +661,7 @@ extension Workspace {
         case .tab, .exportPreset, .userExportPreset, .textPreset, .unifyStyle, .media:
             return cropDraftNeedsConfirmation
         case .style, .recipe, .shellLayout, .externalViewerDisplay, .recordSteps, .selectPicks,
-             .applyShotVolumeToAll, .resetAllShotVolumes:
+             .applyShotVolumeToAll, .resetAllShotVolumes, .levelDialogue:
             return false
         }
     }
@@ -854,6 +856,8 @@ extension Workspace {
             applyShotVolumeToAll()
         case .resetAllShotVolumes:
             resetAllShotVolumes()
+        case .levelDialogue:
+            levelDialogue()
         case .collection(let command):
             switch command {
             case .openCollections:
@@ -1243,6 +1247,8 @@ extension Workspace {
             return applyShotVolumeToAllDisabledReason()
         case .resetAllShotVolumes:
             return resetAllShotVolumesDisabledReason
+        case .levelDialogue:
+            return levelDialogueDisabledReason
         case .collection(let command):
             if !hasActiveProject { return "Open or start a project first" }
             if !supportsCollections { return "Collections need a Photo & Video or Reel project" }
@@ -1546,6 +1552,16 @@ extension Workspace {
             disabledReason: paletteUnavailableReason(.resetAllShotVolumes)
         )
         entries.append((resetAllShotVolumesEntry, .resetAllShotVolumes))
+
+        let levelDialogueEntry = PaletteEntry(
+            id: "action.levelDialogue",
+            kind: .action,
+            title: "Level Dialogue",
+            keywords: ["level dialogue", "level speech", "dialogue", "speech", "shot volume", "loudness", "balance", "audio", "voice"],
+            suggestedAction: "Run",
+            disabledReason: paletteUnavailableReason(.levelDialogue)
+        )
+        entries.append((levelDialogueEntry, .levelDialogue))
 
         for command in CollectionPaletteCommand.allCases {
             let entry = PaletteEntry(

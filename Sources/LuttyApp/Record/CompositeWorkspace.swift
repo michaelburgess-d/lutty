@@ -245,6 +245,20 @@ final class CompositeWorkspace: ObservableObject {
     private var waveformLoadTask: Task<Void, Never>? {
         didSet { teardownBag.track("waveformLoad", task: waveformLoadTask) }
     }
+    private var speechActivityTask: Task<Void, Never>? {
+        didSet { teardownBag.track("speechActivity", task: speechActivityTask) }
+    }
+    private struct SpeechAnalysisKey: Equatable, Sendable {
+        let primaryVoiceID: String
+        let urlPath: String
+        let fingerprint: SourceFingerprint?
+        let trimStartSeconds: Double?
+        let trimEndSeconds: Double?
+        let durationSeconds: Double?
+        let timeMap: TimelineTimeMap?
+    }
+    private var primaryVoiceSpeechKey: SpeechAnalysisKey?
+    private var primaryVoiceSpeechRanges: [String: [SpeechActivityRange]] = [:]
     private var audioSyncTask: Task<Void, Never>? {
         didSet { teardownBag.track("audioSync", task: audioSyncTask) }
     }
@@ -351,6 +365,9 @@ final class CompositeWorkspace: ObservableObject {
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &playbackCancellables)
         playback.$loadError.removeDuplicates().dropFirst()
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &playbackCancellables)
+        playback.$isPreparingSound.removeDuplicates().dropFirst()
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &playbackCancellables)
         playback.$duration.removeDuplicates().dropFirst()
@@ -2737,11 +2754,53 @@ final class CompositeWorkspace: ObservableObject {
            let idx = planProject.scenes.firstIndex(where: { $0.id == titleTyping.sceneID }) {
             planProject.scenes[idx].titleCard?[titleTyping.field] = typedTitleWords
         }
+        let speechKey = desiredSpeechAnalysisKey(for: planProject, edits: edits)
+        if speechKey != primaryVoiceSpeechKey {
+            speechActivityTask?.cancel()
+            primaryVoiceSpeechKey = speechKey
+            primaryVoiceSpeechRanges = [:]
+            playback.isMeasuringSpeech = speechKey != nil
+            if let speechKey {
+                let projectSnapshot = planProject
+                let durationsSnapshot = sourceDurations
+                let editsSnapshot = edits
+                let baseSnapshot = baseDirectory
+                speechActivityTask = Task { [weak self] in
+                    let result: CompositeAnalysis.PrimaryVoiceSpeechResult
+                    do {
+                        result = try await CompositeAnalysis.measurePrimaryVoiceSpeech(
+                            for: projectSnapshot,
+                            sourceDurations: durationsSnapshot,
+                            sourceEdits: editsSnapshot,
+                            baseDirectory: baseSnapshot
+                        )
+                    } catch is CancellationError {
+                        return
+                    } catch {
+                        result = .failed
+                    }
+                    guard !Task.isCancelled, let self, self.primaryVoiceSpeechKey == speechKey else { return }
+                    self.playback.isMeasuringSpeech = false
+                    switch result {
+                    case .measured(let measured):
+                        guard !measured.isEmpty else { return }
+                        self.primaryVoiceSpeechRanges = measured
+                        self.replan(notifyPersistence: false)
+                    case .failed:
+                        // Clear the key and stale ranges so a later change tries again,
+                        // without calling replan() here (which would retry in a loop).
+                        self.primaryVoiceSpeechKey = nil
+                        self.primaryVoiceSpeechRanges = [:]
+                    }
+                }
+            }
+        }
         do {
             let compiled = try CompositePlanner.plan(
                 planProject,
                 sourceDurations: sourceDurations,
-                sourceEdits: edits
+                sourceEdits: edits,
+                speechRanges: primaryVoiceSpeechRanges
             )
             plan = compiled
             planError = nil
@@ -2768,6 +2827,29 @@ final class CompositeWorkspace: ObservableObject {
         if notifyPersistence {
             onProjectChanged?(project)
         }
+    }
+
+    private func desiredSpeechAnalysisKey(
+        for project: CompositeProject,
+        edits: [String: CompositeSourceEditOverrides]
+    ) -> SpeechAnalysisKey? {
+        guard CompositePlanner.hasDuckableMusic(in: project),
+              let primaryVoiceID = CompositePlanner.resolvePrimaryVoiceID(in: project),
+              let source = project.source(forID: primaryVoiceID),
+              !source.isStillImage else {
+            return nil
+        }
+        let url = resolvedURL(for: source)
+        let durationSeconds = sourceDurations[primaryVoiceID]?.seconds ?? source.durationSeconds
+        return SpeechAnalysisKey(
+            primaryVoiceID: primaryVoiceID,
+            urlPath: url.path,
+            fingerprint: SourceFingerprint(url),
+            trimStartSeconds: source.trimStartSeconds,
+            trimEndSeconds: source.trimEndSeconds,
+            durationSeconds: durationSeconds,
+            timeMap: edits[primaryVoiceID]?.timeMap
+        )
     }
 
     func probeAllSources() {

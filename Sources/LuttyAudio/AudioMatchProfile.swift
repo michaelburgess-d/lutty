@@ -143,6 +143,8 @@ public struct AudioMatchProfile: Codable, Equatable, Sendable {
     public let bandLevelsDB: AudioMatchBandValues?
     /// ITU-R BS.1770-4 Annex 2 4× interpolated true peak in dBTP, or `nil` for digital silence or invalid input.
     public let truePeakDBTP: Double?
+    /// Contiguous edited-time ranges (seconds) where voice-band syllable-rate speech activity was detected.
+    public let speechRanges: [SpeechActivityRange]
 
     /// Measured duration in seconds (`0` for empty or invalid input).
     public var durationSeconds: Double {
@@ -169,7 +171,8 @@ public struct AudioMatchProfile: Codable, Equatable, Sendable {
         speechFraction: 0,
         rumbleRatio: 0,
         bandLevelsDB: nil,
-        truePeakDBTP: nil
+        truePeakDBTP: nil,
+        speechRanges: []
     )
 
     public init(
@@ -183,7 +186,8 @@ public struct AudioMatchProfile: Codable, Equatable, Sendable {
         speechFraction: Double = 0,
         rumbleRatio: Double = 0,
         bandLevelsDB: AudioMatchBandValues? = nil,
-        truePeakDBTP: Double? = nil
+        truePeakDBTP: Double? = nil,
+        speechRanges: [SpeechActivityRange] = []
     ) {
         self.sampleRate = sampleRate.isFinite && sampleRate > 0 ? sampleRate : 0
         self.channelCount = max(0, channelCount)
@@ -196,6 +200,58 @@ public struct AudioMatchProfile: Codable, Equatable, Sendable {
         self.rumbleRatio = Self.clampUnit(rumbleRatio)
         self.bandLevelsDB = bandLevelsDB.flatMap { $0.isFinite ? $0 : nil }
         self.truePeakDBTP = Self.finiteOrNil(truePeakDBTP)
+        self.speechRanges = SpeechActivityRange.normalized(speechRanges)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case sampleRate
+        case channelCount
+        case frameCount
+        case clipClass
+        case integratedLUFS
+        case speechLUFS
+        case noiseFloorLUFS
+        case speechFraction
+        case rumbleRatio
+        case bandLevelsDB
+        case truePeakDBTP
+        case speechRanges
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            sampleRate: try container.decode(Double.self, forKey: .sampleRate),
+            channelCount: try container.decode(Int.self, forKey: .channelCount),
+            frameCount: try container.decode(Int.self, forKey: .frameCount),
+            clipClass: try container.decode(ClipClass.self, forKey: .clipClass),
+            integratedLUFS: try container.decodeIfPresent(Double.self, forKey: .integratedLUFS),
+            speechLUFS: try container.decodeIfPresent(Double.self, forKey: .speechLUFS),
+            noiseFloorLUFS: try container.decodeIfPresent(Double.self, forKey: .noiseFloorLUFS),
+            speechFraction: try container.decode(Double.self, forKey: .speechFraction),
+            rumbleRatio: try container.decode(Double.self, forKey: .rumbleRatio),
+            bandLevelsDB: try container.decodeIfPresent(AudioMatchBandValues.self, forKey: .bandLevelsDB),
+            truePeakDBTP: try container.decodeIfPresent(Double.self, forKey: .truePeakDBTP),
+            speechRanges: try container.decodeIfPresent([SpeechActivityRange].self, forKey: .speechRanges) ?? []
+        )
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(sampleRate, forKey: .sampleRate)
+        try container.encode(channelCount, forKey: .channelCount)
+        try container.encode(frameCount, forKey: .frameCount)
+        try container.encode(clipClass, forKey: .clipClass)
+        try container.encodeIfPresent(integratedLUFS, forKey: .integratedLUFS)
+        try container.encodeIfPresent(speechLUFS, forKey: .speechLUFS)
+        try container.encodeIfPresent(noiseFloorLUFS, forKey: .noiseFloorLUFS)
+        try container.encode(speechFraction, forKey: .speechFraction)
+        try container.encode(rumbleRatio, forKey: .rumbleRatio)
+        try container.encodeIfPresent(bandLevelsDB, forKey: .bandLevelsDB)
+        try container.encodeIfPresent(truePeakDBTP, forKey: .truePeakDBTP)
+        if !speechRanges.isEmpty {
+            try container.encode(speechRanges, forKey: .speechRanges)
+        }
     }
 
     /// Default ITU-R BS.1770-4 channel weights matching `AudioLoudnessMeter.defaultWeights(for:)`.
@@ -405,11 +461,15 @@ public struct AudioMatchProfile: Codable, Equatable, Sendable {
                 frameCount: frameCount
             )
 
+            let binSeconds = Double(microFrames * AudioMatchProfile.microFramesPerBin) / sampleRate
+            let durationSeconds = Double(frameCount) / sampleRate
             let speechAnalysis = AudioMatchProfile.analyzeSpeechActivity(
                 microTotalPower: microTotalPower,
                 microVoicePower: microVoicePower,
                 microKPower: microKPower,
-                envelopeRateHz: sampleRate / Double(microFrames)
+                envelopeRateHz: sampleRate / Double(microFrames),
+                binSeconds: binSeconds,
+                durationSeconds: durationSeconds
             )
 
             let clipClass: ClipClass = (speechAnalysis.fraction >= AudioMatchProfile.speechClassificationThreshold && speechAnalysis.lufs != nil)
@@ -438,7 +498,8 @@ public struct AudioMatchProfile: Codable, Equatable, Sendable {
                 speechFraction: speechAnalysis.fraction,
                 rumbleRatio: rumbleRatio,
                 bandLevelsDB: bandLevelsDB,
-                truePeakDBTP: truePeakDBTP
+                truePeakDBTP: truePeakDBTP,
+                speechRanges: speechAnalysis.ranges
             )
             finishedProfile = profile
             return profile
@@ -694,6 +755,7 @@ public struct AudioMatchProfile: Codable, Equatable, Sendable {
     private struct SpeechAnalysis {
         let fraction: Double
         let lufs: Double?
+        let ranges: [SpeechActivityRange]
     }
 
     private static func resolveWeights(_ provided: [Double]?, channelCount: Int) -> [Double] {
@@ -730,12 +792,14 @@ public struct AudioMatchProfile: Codable, Equatable, Sendable {
         microTotalPower: [Double],
         microVoicePower: [Double],
         microKPower: [Double],
-        envelopeRateHz: Double
+        envelopeRateHz: Double,
+        binSeconds: Double,
+        durationSeconds: Double
     ) -> SpeechAnalysis {
         let microCount = microVoicePower.count
         let binCount = microCount / Self.microFramesPerBin
         guard binCount > 0, microCount >= Self.minimumModulationMicroFrames else {
-            return SpeechAnalysis(fraction: 0, lufs: nil)
+            return SpeechAnalysis(fraction: 0, lufs: nil, ranges: [])
         }
 
         let windowLength = min(Self.modulationContextMicroFrames, microCount)
@@ -743,7 +807,7 @@ public struct AudioMatchProfile: Codable, Equatable, Sendable {
         let minBin = max(1, Int(ceil(Self.syllableMinHz / df)))
         let maxBin = min(windowLength / 2 - 1, Int(floor(Self.syllableMaxHz / df)))
         guard minBin <= maxBin else {
-            return SpeechAnalysis(fraction: 0, lufs: nil)
+            return SpeechAnalysis(fraction: 0, lufs: nil, ranges: [])
         }
 
         // Precompute cosine/sine basis tables for the 2–8 Hz syllable modulation DFT bins.
@@ -764,6 +828,7 @@ public struct AudioMatchProfile: Codable, Equatable, Sendable {
 
         var speechBinKEnergies: [Double] = []
         speechBinKEnergies.reserveCapacity(binCount)
+        var speechRanges: [SpeechActivityRange] = []
 
         for bin in 0..<binCount {
             let binStart = bin * Self.microFramesPerBin
@@ -826,12 +891,21 @@ public struct AudioMatchProfile: Codable, Equatable, Sendable {
             let modulationRMS = sqrt(parsevalScale * syllablePower)
             if modulationRMS >= Self.minimumSyllableModulationRMS {
                 speechBinKEnergies.append(binK)
+                let start = Double(bin) * binSeconds
+                let end = min(durationSeconds, Double(bin + 1) * binSeconds)
+                if end > start {
+                    if let last = speechRanges.last, start <= last.end + 1e-9 {
+                        speechRanges[speechRanges.count - 1] = SpeechActivityRange(start: last.start, end: end)
+                    } else {
+                        speechRanges.append(SpeechActivityRange(start: start, end: end))
+                    }
+                }
             }
         }
 
         let fraction = Double(speechBinKEnergies.count) / Double(binCount)
         let speechLUFS = gatedLoudness(speechBinKEnergies)
-        return SpeechAnalysis(fraction: fraction, lufs: speechLUFS)
+        return SpeechAnalysis(fraction: fraction, lufs: speechLUFS, ranges: speechRanges)
     }
 
     private static func gatedLoudness(_ energies: [Double]) -> Double? {

@@ -318,8 +318,12 @@ public enum CompositeRender {
             : try await CompositionSourceReaderPool.open(sources: descriptors, engine: engine)
         defer { pool?.close() }
 
-        // 2. Open `CompositionAudioMixer` when active audio voices exist.
-        let audioVoices: [CompositionAudioVoice] = plan.audioVoices.compactMap { planned in
+        // 2. Open `CompositionAudioMixer` when active audio voices exist. Speech is measured here, so every export
+        // sounds the same however its plan was made. The preview has usually cached it.
+        let speechRanges = try await CompositeAnalysis.measurePrimaryVoiceSpeechRanges(
+            for: plan.project, sourceDurations: plan.sourceDurations, sourceEdits: sourceEdits, baseDirectory: effectiveBase)
+        let plannedVoices = CompositePlanner.audioVoices(of: plan, sourceEdits: sourceEdits, speechRanges: speechRanges)
+        let audioVoices: [CompositionAudioVoice] = plannedVoices.compactMap { planned in
             guard let source = plan.project.source(forID: planned.sourceID) else { return nil }
             let url = source.resolvedURL(relativeTo: effectiveBase)
             return CompositionAudioVoice(

@@ -518,13 +518,20 @@ public enum UnifyNLEAdapter {
         let audio = input.options.audio
         let baseGain = audio.soundtrackVolume.isFinite ? min(1, max(0, audio.soundtrackVolume)) : 0.8
         let audibleSegments = input.plan.segments.filter(\.playsAudio)
-        let ducked = audio.duck && !audibleSegments.isEmpty
+        let speechEnvelope = UnifyPlan.speechDuckEnvelope(for: audibleSegments, ducks: audio.duck)
+        let ducked: Bool
+        if let speechEnvelope {
+            ducked = !speechEnvelope.isUnity
+        } else {
+            ducked = audio.duck && !audibleSegments.isEmpty
+        }
         let fadeOut = audio.fadeOutSeconds.isFinite ? min(totalDuration, max(0, audio.fadeOutSeconds)) : 0
 
         let envelope = Self.musicGainEnvelope(
             totalDuration: totalDuration,
             baseGain: baseGain,
-            audibleSegments: ducked ? audibleSegments : [],
+            audibleSegments: ducked && speechEnvelope == nil ? audibleSegments : [],
+            speechEnvelope: speechEnvelope,
             fadeOut: fadeOut
         )
 
@@ -583,16 +590,31 @@ public enum UnifyNLEAdapter {
         totalDuration: Double,
         baseGain: Double,
         audibleSegments: [UnifyPlan.Segment],
+        speechEnvelope: SpeechDuckingEnvelope?,
         fadeOut: Double
     ) -> [NLEAudioEnvelopePoint] {
         guard totalDuration > 0 else { return [] }
-        let duckedGain = baseGain * 0.35
-        let ramp = 0.25
         var keyTimes: Set<Double> = [0, totalDuration]
         let fadeStart = max(0, totalDuration - fadeOut)
         if fadeOut > 0.01 {
             keyTimes.insert(fadeStart)
         }
+        if let speechEnvelope {
+            for knot in speechEnvelope.knots {
+                keyTimes.insert(min(totalDuration, max(0, knot.timeSeconds)))
+            }
+            let sortedTimes = keyTimes.sorted()
+            return sortedTimes.map { t in
+                var gain = baseGain * speechEnvelope.gain(at: t)
+                if fadeOut > 0.01, t >= fadeStart {
+                    let progress = min(1, max(0, (t - fadeStart) / fadeOut))
+                    gain *= (1 - progress)
+                }
+                return NLEAudioEnvelopePoint(time: t, gainLinear: gain)
+            }
+        }
+        let duckedGain = baseGain * UnifyPlan.musicDuckGain
+        let ramp = 0.25
         for seg in audibleSegments {
             let s = min(totalDuration, max(0, seg.start))
             let e = min(totalDuration, max(s, seg.end))
