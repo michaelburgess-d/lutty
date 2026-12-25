@@ -3226,7 +3226,10 @@ final class Workspace: ObservableObject {
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, !self.hasActiveProject else { return }
-                self.projectSession.sharedItems = await SharedHistoryStore.shared.resolvedEntries()
+                async let entries = SharedHistoryStore.shared.resolvedEntries()
+                async let copiesBytes = SharedHistoryStore.shared.totalCopiesBytes()
+                self.projectSession.sharedItems = await entries
+                self.projectSession.sharedCopiesBytes = await copiesBytes
             }
         }
         teardownBag.storeNotificationObserver("sharedHistoryChange", token: sharedHistoryObserver)

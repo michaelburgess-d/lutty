@@ -25,6 +25,9 @@ public struct SharedItem: Codable, Equatable, Identifiable, Sendable {
     public var originalPath: String?
     public var originalBookmark: Data?
     public var originalFileSize: Int64?
+    public var originalModifiedSeconds: Int?
+    public var originalModifiedNanoseconds: Int?
+    public var originalInode: UInt64?
     public var captureDate: Date?
     public var destinationID: String?
     public var destinationName: String?
@@ -35,6 +38,8 @@ public struct SharedItem: Codable, Equatable, Identifiable, Sendable {
     public var keptCopyFileName: String?
     /// Recorded byte size of the kept copy when stored.
     public var keptCopySize: Int64?
+    /// True when the background drainer should still make or attach a kept copy for this entry.
+    public var pendingCopy: Bool
     public var edit: LibrarySnapshot.Edit
 
     public init(
@@ -44,6 +49,9 @@ public struct SharedItem: Codable, Equatable, Identifiable, Sendable {
         originalPath: String? = nil,
         originalBookmark: Data? = nil,
         originalFileSize: Int64? = nil,
+        originalModifiedSeconds: Int? = nil,
+        originalModifiedNanoseconds: Int? = nil,
+        originalInode: UInt64? = nil,
         captureDate: Date? = nil,
         destinationID: String? = nil,
         destinationName: String? = nil,
@@ -52,6 +60,7 @@ public struct SharedItem: Codable, Equatable, Identifiable, Sendable {
         projectPath: String? = nil,
         keptCopyFileName: String? = nil,
         keptCopySize: Int64? = nil,
+        pendingCopy: Bool = false,
         edit: LibrarySnapshot.Edit = LibrarySnapshot.Edit()
     ) {
         self.id = id
@@ -60,6 +69,9 @@ public struct SharedItem: Codable, Equatable, Identifiable, Sendable {
         self.originalPath = originalPath
         self.originalBookmark = originalBookmark
         self.originalFileSize = originalFileSize
+        self.originalModifiedSeconds = originalModifiedSeconds
+        self.originalModifiedNanoseconds = originalModifiedNanoseconds
+        self.originalInode = originalInode
         self.captureDate = captureDate
         self.destinationID = destinationID
         self.destinationName = destinationName
@@ -68,6 +80,7 @@ public struct SharedItem: Codable, Equatable, Identifiable, Sendable {
         self.projectPath = projectPath
         self.keptCopyFileName = keptCopyFileName
         self.keptCopySize = keptCopySize
+        self.pendingCopy = pendingCopy
         self.edit = edit.withoutBookmark()
     }
 
@@ -78,6 +91,9 @@ public struct SharedItem: Codable, Equatable, Identifiable, Sendable {
         case originalPath
         case originalBookmark
         case originalFileSize
+        case originalModifiedSeconds
+        case originalModifiedNanoseconds
+        case originalInode
         case captureDate
         case destinationID
         case destinationName
@@ -86,6 +102,7 @@ public struct SharedItem: Codable, Equatable, Identifiable, Sendable {
         case projectPath
         case keptCopyFileName
         case keptCopySize
+        case pendingCopy
         case edit
     }
 
@@ -97,6 +114,9 @@ public struct SharedItem: Codable, Equatable, Identifiable, Sendable {
         originalPath = try container.decodeIfPresent(String.self, forKey: .originalPath)
         originalBookmark = try container.decodeIfPresent(Data.self, forKey: .originalBookmark)
         originalFileSize = try container.decodeIfPresent(Int64.self, forKey: .originalFileSize)
+        originalModifiedSeconds = try container.decodeIfPresent(Int.self, forKey: .originalModifiedSeconds)
+        originalModifiedNanoseconds = try container.decodeIfPresent(Int.self, forKey: .originalModifiedNanoseconds)
+        originalInode = try container.decodeIfPresent(UInt64.self, forKey: .originalInode)
         captureDate = try container.decodeIfPresent(Date.self, forKey: .captureDate)
         destinationID = try container.decodeIfPresent(String.self, forKey: .destinationID)
         destinationName = try container.decodeIfPresent(String.self, forKey: .destinationName)
@@ -105,6 +125,7 @@ public struct SharedItem: Codable, Equatable, Identifiable, Sendable {
         projectPath = try container.decodeIfPresent(String.self, forKey: .projectPath)
         keptCopyFileName = try container.decodeIfPresent(String.self, forKey: .keptCopyFileName)
         keptCopySize = try container.decodeIfPresent(Int64.self, forKey: .keptCopySize)
+        pendingCopy = try container.decodeIfPresent(Bool.self, forKey: .pendingCopy) ?? false
         edit = (try container.decodeIfPresent(LibrarySnapshot.Edit.self, forKey: .edit) ?? LibrarySnapshot.Edit()).withoutBookmark()
     }
 
@@ -116,6 +137,9 @@ public struct SharedItem: Codable, Equatable, Identifiable, Sendable {
         try container.encodeIfPresent(originalPath, forKey: .originalPath)
         try container.encodeIfPresent(originalBookmark, forKey: .originalBookmark)
         try container.encodeIfPresent(originalFileSize, forKey: .originalFileSize)
+        try container.encodeIfPresent(originalModifiedSeconds, forKey: .originalModifiedSeconds)
+        try container.encodeIfPresent(originalModifiedNanoseconds, forKey: .originalModifiedNanoseconds)
+        try container.encodeIfPresent(originalInode, forKey: .originalInode)
         try container.encodeIfPresent(captureDate, forKey: .captureDate)
         try container.encodeIfPresent(destinationID, forKey: .destinationID)
         try container.encodeIfPresent(destinationName, forKey: .destinationName)
@@ -126,6 +150,9 @@ public struct SharedItem: Codable, Equatable, Identifiable, Sendable {
         try container.encodeIfPresent(projectPath, forKey: .projectPath)
         try container.encodeIfPresent(keptCopyFileName, forKey: .keptCopyFileName)
         try container.encodeIfPresent(keptCopySize, forKey: .keptCopySize)
+        if pendingCopy {
+            try container.encode(true, forKey: .pendingCopy)
+        }
         try container.encode(edit.withoutBookmark(), forKey: .edit)
     }
 
@@ -247,8 +274,28 @@ public actor SharedHistoryStore {
         file.deletingLastPathComponent().appending(path: "Originals", directoryHint: .isDirectory)
     }
 
+    /// Accepts only generated copy filenames: `<UUID>` or `<UUID>.<alphanumeric>`.
+    public static func isValidGeneratedCopyName(_ fileName: String) -> Bool {
+        guard !fileName.isEmpty, !fileName.contains("/") else { return false }
+        let parts = fileName.split(separator: ".", omittingEmptySubsequences: false)
+        switch parts.count {
+        case 1:
+            let stem = String(parts[0])
+            return stem.count == 36 && UUID(uuidString: stem) != nil
+        case 2:
+            let stem = String(parts[0])
+            let ext = parts[1]
+            return stem.count == 36
+                && UUID(uuidString: stem) != nil
+                && !ext.isEmpty
+                && ext.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber) }
+        default:
+            return false
+        }
+    }
+
     public nonisolated func keptCopyURL(for fileName: String) -> URL? {
-        guard !fileName.isEmpty, fileName != ".", fileName != "..", !fileName.contains("/") else {
+        guard Self.isValidGeneratedCopyName(fileName) else {
             return nil
         }
         return originalsDirectory.appending(path: fileName)
@@ -268,17 +315,80 @@ public actor SharedHistoryStore {
         return resolvedFile.hasPrefix(resolvedDir + "/")
     }
 
+    /// Total bytes across all valid generated-name copies in `Originals/` on disk (including any
+    /// unreferenced copies preserved after a damaged `shared.json` was set aside). Returns `0` if
+    /// `Originals/` does not exist or is a symlink.
+    public func totalCopiesBytes() -> Int64 {
+        Self.totalCopiesBytes(in: originalsDirectory, parentDirectory: directory)
+    }
+
+    public static func totalCopiesBytes(in originalsDirectory: URL, parentDirectory: URL? = nil) -> Int64 {
+        let parent = parentDirectory ?? originalsDirectory.deletingLastPathComponent()
+        guard (try? validateNotSymlink(at: parent, expectDirectory: true)) != nil,
+              (try? validateNotSymlink(at: originalsDirectory, expectDirectory: true)) != nil,
+              let files = try? FileManager.default.contentsOfDirectory(
+                  at: originalsDirectory,
+                  includingPropertiesForKeys: nil
+              ) else {
+            return 0
+        }
+        var total: Int64 = 0
+        for url in files {
+            let name = url.lastPathComponent
+            guard isValidGeneratedCopyName(name),
+                  let size = existingRegularFileSizeNonSymlink(at: url),
+                  size > 0 else { continue }
+            total += size
+        }
+        return total
+    }
+
     /// Total bytes across unique kept copies referenced by `entries` (shared copies are counted once).
     public static func totalCopiesBytes(in entries: [ResolvedSharedItem]) -> Int64 {
         var seen: Set<String> = []
         var total: Int64 = 0
         for entry in entries {
             guard let name = entry.item.keptCopyFileName,
+                  isValidGeneratedCopyName(name),
                   let bytes = entry.keptCopyBytes,
                   seen.insert(name).inserted else { continue }
             total += bytes
         }
         return total
+    }
+
+    public func hasPendingCopies() -> Bool {
+        load().contains(where: \.pendingCopy)
+    }
+
+    package enum CopyCleanupState: Sendable {
+        case healthy(referencedCopies: Set<String>)
+        case preserveUnreferenced
+    }
+
+    /// Reads the list under its lock to decide whether unreferenced files in `Originals/` may be pruned.
+    /// If `shared.json` is unreadable/newer-version or a damaged file has been set aside, preserves
+    /// unreferenced copies because they may be the only originals left.
+    package func readCopyCleanupState() -> CopyCleanupState {
+        if hasDamagedFileAside() {
+            return .preserveUnreferenced
+        }
+        switch readOutcomeWithOptionalLock() {
+        case .loaded(let items):
+            return .healthy(referencedCopies: Set(items.compactMap(\.keptCopyFileName)))
+        case .missing:
+            return .healthy(referencedCopies: [])
+        case .corrupt, .unsupportedNewerVersion, .invalidFile:
+            return .preserveUnreferenced
+        }
+    }
+
+    private nonisolated func hasDamagedFileAside() -> Bool {
+        let stemPrefix = "\(file.deletingPathExtension().lastPathComponent).unreadable-"
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else {
+            return false
+        }
+        return names.contains { $0.hasPrefix(stemPrefix) && $0.hasSuffix(".json") }
     }
 
     private nonisolated var directory: URL { file.deletingLastPathComponent() }
@@ -395,9 +505,17 @@ public actor SharedHistoryStore {
                        && abs(storedItem.date.timeIntervalSince(existing.date)) <= Self.dedupWindowSeconds
                }) {
                 var merged = updated.remove(at: matchIndex)
+                let previousIdentity = (
+                    merged.originalFileSize,
+                    merged.originalModifiedSeconds,
+                    merged.originalModifiedNanoseconds
+                )
                 merged.date = storedItem.date
                 if let bookmark = storedItem.originalBookmark { merged.originalBookmark = bookmark }
                 if let size = storedItem.originalFileSize { merged.originalFileSize = size }
+                if let mtimeSec = storedItem.originalModifiedSeconds { merged.originalModifiedSeconds = mtimeSec }
+                if let mtimeNsec = storedItem.originalModifiedNanoseconds { merged.originalModifiedNanoseconds = mtimeNsec }
+                if let inode = storedItem.originalInode { merged.originalInode = inode }
                 if let captureDate = storedItem.captureDate { merged.captureDate = captureDate }
                 if let name = storedItem.destinationName { merged.destinationName = name }
                 if !storedItem.outputPaths.isEmpty {
@@ -416,6 +534,22 @@ public actor SharedHistoryStore {
                 if let copyName = storedItem.keptCopyFileName {
                     merged.keptCopyFileName = copyName
                     merged.keptCopySize = storedItem.keptCopySize
+                    merged.pendingCopy = storedItem.pendingCopy
+                } else if storedItem.pendingCopy {
+                    let identityChanged = previousIdentity.0 != merged.originalFileSize
+                        || previousIdentity.1 != merged.originalModifiedSeconds
+                        || previousIdentity.2 != merged.originalModifiedNanoseconds
+                    let hasValidCopy: Bool = {
+                        guard let name = merged.keptCopyFileName,
+                              (try? Self.validateNotSymlink(at: originalsDirectory, expectDirectory: true)) != nil,
+                              let copyURL = keptCopyURL(for: name),
+                              let copyBytes = Self.existingRegularFileSizeNonSymlink(at: copyURL),
+                              copyBytes > 0 else { return false }
+                        return true
+                    }()
+                    if identityChanged || !hasValidCopy {
+                        merged.pendingCopy = true
+                    }
                 }
                 updated.insert(merged, at: 0)
                 chosenItem = merged
@@ -429,16 +563,16 @@ public actor SharedHistoryStore {
         return chosenItem
     }
 
-    /// Updates a stored entry's original path, bookmark, file size and capture date (e.g. after bookmark
-    /// resolution or Relink).
+    /// Updates a stored entry's original path, bookmark, file identity and capture date (e.g. after bookmark
+    /// resolution, restore from kept copy, or Relink). Preserves an existing `captureDate` when the new one is nil.
     @discardableResult
     public func updateOriginal(id: UUID, url: URL) async throws -> SharedItem? {
         let standardized = url.standardizedFileURL
         let canonicalPath = LibraryPathKey.normalizedFilePath(standardized.path)
         let bookmark = Self.createBookmark(for: standardized)
+        let statInfo = Self.regularFileStat(at: standardized)
         let metadata = try? await MediaMetadataReader.read(standardized, timeout: .seconds(2))
-        let fileSize = metadata?.fileSize
-            ?? (try? standardized.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init)
+        let fileSize = statInfo?.size ?? metadata?.fileSize
         let captureDate = metadata?.captureDate ?? metadata?.fileCreationDate
         var updatedItem: SharedItem?
         _ = try performLockedMutation { current in
@@ -447,7 +581,12 @@ public actor SharedHistoryStore {
                 next[index].originalPath = canonicalPath
                 if let bookmark { next[index].originalBookmark = bookmark }
                 if let fileSize { next[index].originalFileSize = fileSize }
-                next[index].captureDate = captureDate
+                if let statInfo {
+                    next[index].originalModifiedSeconds = statInfo.mtimeSeconds
+                    next[index].originalModifiedNanoseconds = statInfo.mtimeNanoseconds
+                    next[index].originalInode = statInfo.inode
+                }
+                if let captureDate { next[index].captureDate = captureDate }
                 updatedItem = next[index]
             }
             return (next, [], nil)
@@ -479,61 +618,181 @@ public actor SharedHistoryStore {
         }
     }
 
-    /// Attaches a kept copy filename and size to an existing entry under the store lock.
-    /// Verifies the copy file is still present on disk so a concurrent deletion cannot attach a missing file.
-    /// If the entry was already removed and no other entry uses `fileName`, deletes the file under the lock.
+    /// Renames `stagedTempURL` to `finalFileName` inside `Originals/` and attaches it to `entryID`,
+    /// all under the store lock. Attaches only if the entry still exists and is still `pendingCopy`,
+    /// and refuses if `Originals/` is a symlink or `finalFileName` is not a generated name.
     @discardableResult
-    public func attachKeptCopy(entryID: UUID, fileName: String, size: Int64) throws -> Bool {
-        var attached = false
-        _ = try performLockedMutation { current in
-            var next = current
-            guard let copyURL = keptCopyURL(for: fileName) else {
-                return (next, [], nil)
-            }
-            if let index = next.firstIndex(where: { $0.id == entryID }) {
-                if let actualSize = Self.existingRegularFileSizeNonSymlink(at: copyURL),
-                   actualSize > 0, actualSize == size {
-                    next[index].keptCopyFileName = fileName
-                    next[index].keptCopySize = actualSize
-                    attached = true
-                }
-            } else if !next.contains(where: { $0.keptCopyFileName == fileName }) {
-                removeKeptCopiesBestEffort(for: [fileName])
-            }
-            return (next, [], nil)
+    public func attachStagedKeptCopy(
+        entryID: UUID,
+        stagedTempURL: URL,
+        finalFileName: String,
+        size: Int64
+    ) throws -> Bool {
+        guard size > 0, Self.isValidGeneratedCopyName(finalFileName),
+              let finalURL = keptCopyURL(for: finalFileName) else {
+            return false
         }
-        return attached
+        guard stagedTempURL.deletingLastPathComponent().standardizedFileURL == originalsDirectory.standardizedFileURL else {
+            return false
+        }
+        try Self.validateNotSymlink(at: directory, expectDirectory: true)
+        try Self.validateNotSymlink(at: file, expectDirectory: false)
+        try Self.validateNotSymlink(at: originalsDirectory, expectDirectory: true)
+
+        let lockResult: Result<Bool, Error>
+        do {
+            lockResult = try POSIXFileLock.withExclusiveLock(at: lockFile, timeout: .seconds(5)) {
+                Result {
+                    try Self.validateNotSymlink(at: originalsDirectory, expectDirectory: true)
+                    guard case .loaded(let current) = Self.readOutcome(from: file) else {
+                        return false
+                    }
+                    var next = current
+                    guard let index = next.firstIndex(where: { $0.id == entryID }),
+                          next[index].pendingCopy else {
+                        return false
+                    }
+                    guard let stagedSize = Self.existingRegularFileSizeNonSymlink(at: stagedTempURL),
+                          stagedSize > 0, stagedSize == size else {
+                        return false
+                    }
+                    try Self.validateNotSymlink(at: finalURL, expectDirectory: false)
+                    let renameRC = stagedTempURL.withUnsafeFileSystemRepresentation { src in
+                        finalURL.withUnsafeFileSystemRepresentation { dst -> Int32 in
+                            guard let src, let dst else { errno = EINVAL; return -1 }
+                            return Darwin.rename(src, dst)
+                        }
+                    }
+                    guard renameRC == 0 else {
+                        return false
+                    }
+                    next[index].keptCopyFileName = finalFileName
+                    next[index].keptCopySize = stagedSize
+                    next[index].pendingCopy = false
+                    do {
+                        try writeDocument(sent: next)
+                    } catch {
+                        finalURL.withUnsafeFileSystemRepresentation { path in
+                            if let path { _ = Darwin.unlink(path) }
+                        }
+                        throw error
+                    }
+                    let previousCopies = Set(current.compactMap(\.keptCopyFileName))
+                    let liveCopies = Set(next.compactMap(\.keptCopyFileName))
+                    removeKeptCopiesBestEffort(for: previousCopies.subtracting(liveCopies))
+                    return true
+                }
+            }
+        } catch let error as POSIXError {
+            throw LuttyError.message("Could not lock shared list: \(error.localizedDescription)")
+        }
+        return try lockResult.get()
     }
 
-    /// Removes the kept copy from the entry matching `id` while keeping the entry itself.
+    /// Attaches an existing kept copy in `Originals/` to `entryID` under the store lock.
+    /// Attaches only if the entry still exists, is still `pendingCopy`, `Originals/` is not a symlink,
+    /// `fileName` is a generated name, and the file still exists on disk with matching `size`.
+    @discardableResult
+    public func attachExistingKeptCopy(entryID: UUID, fileName: String, size: Int64) throws -> Bool {
+        guard size > 0, Self.isValidGeneratedCopyName(fileName),
+              let copyURL = keptCopyURL(for: fileName) else {
+            return false
+        }
+        try Self.validateNotSymlink(at: directory, expectDirectory: true)
+        try Self.validateNotSymlink(at: file, expectDirectory: false)
+        try Self.validateNotSymlink(at: originalsDirectory, expectDirectory: true)
+
+        let lockResult: Result<Bool, Error>
+        do {
+            lockResult = try POSIXFileLock.withExclusiveLock(at: lockFile, timeout: .seconds(5)) {
+                Result {
+                    try Self.validateNotSymlink(at: originalsDirectory, expectDirectory: true)
+                    guard case .loaded(let current) = Self.readOutcome(from: file) else {
+                        return false
+                    }
+                    var next = current
+                    guard let index = next.firstIndex(where: { $0.id == entryID }),
+                          next[index].pendingCopy else {
+                        return false
+                    }
+                    guard let actualSize = Self.existingRegularFileSizeNonSymlink(at: copyURL),
+                          actualSize > 0, actualSize == size else {
+                        return false
+                    }
+                    next[index].keptCopyFileName = fileName
+                    next[index].keptCopySize = actualSize
+                    next[index].pendingCopy = false
+                    try writeDocument(sent: next)
+                    let previousCopies = Set(current.compactMap(\.keptCopyFileName))
+                    let liveCopies = Set(next.compactMap(\.keptCopyFileName))
+                    removeKeptCopiesBestEffort(for: previousCopies.subtracting(liveCopies))
+                    return true
+                }
+            }
+        } catch let error as POSIXError {
+            throw LuttyError.message("Could not lock shared list: \(error.localizedDescription)")
+        }
+        return try lockResult.get()
+    }
+
+    /// Clears `pendingCopy` on `entryID` under the store lock (e.g. when copying failed permanently).
+    public func clearPendingCopy(entryID: UUID) throws {
+        try Self.validateNotSymlink(at: directory, expectDirectory: true)
+        try Self.validateNotSymlink(at: file, expectDirectory: false)
+
+        let lockResult: Result<Void, Error>
+        do {
+            lockResult = try POSIXFileLock.withExclusiveLock(at: lockFile, timeout: .seconds(5)) {
+                Result {
+                    guard case .loaded(let current) = Self.readOutcome(from: file) else { return }
+                    var next = current
+                    guard let index = next.firstIndex(where: { $0.id == entryID }),
+                          next[index].pendingCopy else { return }
+                    next[index].pendingCopy = false
+                    try writeDocument(sent: next)
+                }
+            }
+        } catch let error as POSIXError {
+            throw LuttyError.message("Could not lock shared list: \(error.localizedDescription)")
+        }
+        try lockResult.get()
+    }
+
+    /// Removes the kept copy (and clears any pending copy) from the entry matching `id` while keeping the entry.
     /// Deletes the underlying file in `Originals/` under the lock if no other entry uses it.
     @discardableResult
     public func removeCopy(id: UUID) throws -> Bool {
         var hadCopy = false
         _ = try performLockedMutation { current in
             var next = current
-            if let index = next.firstIndex(where: { $0.id == id }),
-               next[index].keptCopyFileName != nil {
-                next[index].keptCopyFileName = nil
-                next[index].keptCopySize = nil
-                hadCopy = true
+            if let index = next.firstIndex(where: { $0.id == id }) {
+                if next[index].keptCopyFileName != nil {
+                    next[index].keptCopyFileName = nil
+                    next[index].keptCopySize = nil
+                    hadCopy = true
+                }
+                next[index].pendingCopy = false
             }
             return (next, [], nil)
         }
         return hadCopy
     }
 
-    /// Removes all kept copies across every entry while keeping the entries themselves.
+    /// Removes all kept copies (and clears any pending copies) across every entry while keeping the entries,
+    /// and deletes all generated-name files in `Originals/` (including any preserved after a damaged list).
     /// Returns the number of entries that had a copy reference cleared.
     @discardableResult
     public func removeAllCopies() throws -> Int {
         var clearedCount = 0
         _ = try performLockedMutation(clearAllCopies: true) { current in
             var next = current
-            for index in next.indices where next[index].keptCopyFileName != nil {
-                next[index].keptCopyFileName = nil
-                next[index].keptCopySize = nil
-                clearedCount += 1
+            for index in next.indices {
+                if next[index].keptCopyFileName != nil {
+                    next[index].keptCopyFileName = nil
+                    next[index].keptCopySize = nil
+                    clearedCount += 1
+                }
+                next[index].pendingCopy = false
             }
             return (next, [], nil)
         }
@@ -564,13 +823,17 @@ public actor SharedHistoryStore {
         let canonicalProject = projectPath.map { LibraryPathKey.normalizedFolderPath($0) }
 
         let bookmark = createBookmark(for: standardizedSource)
+        let statInfo = regularFileStat(at: standardizedSource)
         let metadata = try? await MediaMetadataReader.read(standardizedSource, timeout: .seconds(2))
-        let fileSize = metadata?.fileSize
-            ?? (try? standardizedSource.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init)
+        let fileSize = statInfo?.size ?? metadata?.fileSize
         let captureDate = metadata?.captureDate ?? metadata?.fileCreationDate
 
         let thumbnailSource = standardizedOutputs.first(where: { isExistingRegularFile(at: $0) }) ?? standardizedSource
         let thumbnailJPEG = await makeThumbnailJPEG(from: thumbnailSource, maxLongEdge: thumbnailMaxLongEdge)
+
+        let needsCopy = (statInfo?.size ?? 0) > 0
+            && !SharedOriginalCopies.isManagedBySavedProject(source: standardizedSource)
+            && !store.isInsideOriginalsDirectory(standardizedSource)
 
         let item = SharedItem(
             date: date,
@@ -578,12 +841,16 @@ public actor SharedHistoryStore {
             originalPath: canonicalSource,
             originalBookmark: bookmark,
             originalFileSize: fileSize,
+            originalModifiedSeconds: statInfo?.mtimeSeconds,
+            originalModifiedNanoseconds: statInfo?.mtimeNanoseconds,
+            originalInode: statInfo?.inode,
             captureDate: captureDate,
             destinationID: destinationID,
             destinationName: destinationName,
             outputPaths: canonicalOutputs,
             projectID: projectID,
             projectPath: canonicalProject,
+            pendingCopy: needsCopy,
             edit: edit.withoutBookmark()
         )
         do {
@@ -707,7 +974,7 @@ public actor SharedHistoryStore {
             guard !isURL(standardized, insideDirectory: resolvedOriginalsDir) else { return false }
             let key = LibraryPathKey.normalizedFilePath(standardized.path)
             guard !outputKeys.contains(key) else { return false }
-            return matchesRecordedSize(standardized, expected: item.originalFileSize)
+            return matchesRecordedSizeAndMtime(standardized, item: item)
         }
 
         var resolvedOriginal: URL?
@@ -759,7 +1026,7 @@ public actor SharedHistoryStore {
             guard !isURL(standardized, insideDirectory: resolvedOriginalsDir) else { return false }
             let key = LibraryPathKey.normalizedFilePath(standardized.path)
             guard !outputKeys.contains(key) else { return false }
-            guard matchesRecordedSize(standardized, expected: item.originalFileSize) else { return false }
+            guard matchesRecordedSizeAndMtime(standardized, item: item) else { return false }
             if let expectedDate = item.captureDate {
                 let metadata = try? await MediaMetadataReader.read(standardized, timeout: .seconds(2))
                 if let actualDate = metadata?.captureDate ?? metadata?.fileCreationDate {
@@ -800,12 +1067,33 @@ public actor SharedHistoryStore {
         )
     }
 
-    private static func matchesRecordedSize(_ url: URL, expected: Int64?) -> Bool {
-        guard let expected else { return true }
-        guard let actual = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) else {
+    /// Matches size and modification time (not inode, so a remounted camera card still matches).
+    private static func matchesRecordedSizeAndMtime(_ url: URL, item: SharedItem) -> Bool {
+        let needsSize = item.originalFileSize != nil
+        let needsMtime = item.originalModifiedSeconds != nil
+        guard needsSize || needsMtime else { return true }
+        guard let stat = regularFileStat(at: url) else { return false }
+        if let expectedSize = item.originalFileSize, stat.size != expectedSize {
             return false
         }
-        return actual == expected
+        if let expectedSec = item.originalModifiedSeconds {
+            guard stat.mtimeSeconds == expectedSec else { return false }
+            if let expectedNsec = item.originalModifiedNanoseconds, stat.mtimeNanoseconds != expectedNsec {
+                return false
+            }
+        }
+        return true
+    }
+
+    package static func regularFileStat(at url: URL) -> FileStatIdentity? {
+        let resolved = url.resolvingSymlinksInPath().standardizedFileURL
+        var info = Darwin.stat()
+        let rc = resolved.withUnsafeFileSystemRepresentation { path -> Int32 in
+            guard let path else { return -1 }
+            return Darwin.stat(path, &info)
+        }
+        guard rc == 0, (info.st_mode & S_IFMT) == S_IFREG else { return nil }
+        return FileStatIdentity(stat: info)
     }
 
     private static func makeResolvedItem(
@@ -836,7 +1124,9 @@ public actor SharedHistoryStore {
         var keptCopyURL: URL?
         var keptCopyBytes: Int64?
         if let fileName = item.keptCopyFileName,
-           !fileName.isEmpty, fileName != ".", fileName != "..", !fileName.contains("/") {
+           isValidGeneratedCopyName(fileName),
+           (try? validateNotSymlink(at: originalsDirectory.deletingLastPathComponent(), expectDirectory: true)) != nil,
+           (try? validateNotSymlink(at: originalsDirectory, expectDirectory: true)) != nil {
             let candidate = originalsDirectory.appending(path: fileName)
             if let size = existingRegularFileSizeNonSymlink(at: candidate), size > 0 {
                 keptCopyURL = candidate
@@ -977,8 +1267,14 @@ public actor SharedHistoryStore {
 
     private func removeKeptCopiesBestEffort(for fileNames: Set<String>) {
         guard !fileNames.isEmpty else { return }
+        guard (try? Self.validateNotSymlink(at: directory, expectDirectory: true)) != nil,
+              (try? Self.validateNotSymlink(at: originalsDirectory, expectDirectory: true)) != nil else {
+            return
+        }
         for fileName in fileNames {
-            guard let url = keptCopyURL(for: fileName) else { continue }
+            guard Self.isValidGeneratedCopyName(fileName),
+                  let url = keptCopyURL(for: fileName),
+                  Self.existingRegularFileSizeNonSymlink(at: url) != nil else { continue }
             url.withUnsafeFileSystemRepresentation { path in
                 if let path { _ = Darwin.unlink(path) }
             }
@@ -986,37 +1282,24 @@ public actor SharedHistoryStore {
     }
 
     private func removeAllKeptCopiesBestEffort() {
+        guard (try? Self.validateNotSymlink(at: directory, expectDirectory: true)) != nil,
+              (try? Self.validateNotSymlink(at: originalsDirectory, expectDirectory: true)) != nil else {
+            return
+        }
         let dir = originalsDirectory
         guard let files = try? FileManager.default.contentsOfDirectory(
             at: dir,
             includingPropertiesForKeys: nil
         ) else { return }
-        let copyWorkerActive = isCopyLockHeld()
         for url in files {
             let name = url.lastPathComponent
-            // Keep the copy serialisation lock file intact, and never unlink an active worker's temp file.
-            guard name != ".copy.lock" else { continue }
-            if copyWorkerActive, name.hasPrefix(".shared-copy-") && name.hasSuffix(".tmp") {
-                continue
-            }
+            // Only delete valid generated-name regular files; never follow symlinks or touch locks/temps.
+            guard Self.isValidGeneratedCopyName(name),
+                  Self.existingRegularFileSizeNonSymlink(at: url) != nil else { continue }
             url.withUnsafeFileSystemRepresentation { path in
                 if let path { _ = Darwin.unlink(path) }
             }
         }
-    }
-
-    private func isCopyLockHeld() -> Bool {
-        let copyLock = originalsDirectory.appending(path: ".copy.lock")
-        let fd = copyLock.withUnsafeFileSystemRepresentation { path -> Int32 in
-            guard let path else { return -1 }
-            return Darwin.open(path, O_RDWR | O_NOFOLLOW | O_CLOEXEC)
-        }
-        guard fd >= 0 else { return false }
-        defer { _ = Darwin.close(fd) }
-        if Darwin.flock(fd, LOCK_EX | LOCK_NB) == 0 {
-            return false
-        }
-        return errno == EWOULDBLOCK
     }
 
     // MARK: - Hardened Atomic I/O
@@ -1218,7 +1501,7 @@ public actor SharedHistoryStore {
         throw LuttyError.message("The shared list exceeds the size limit.")
     }
 
-    private static func validateNotSymlink(at url: URL, expectDirectory: Bool) throws {
+    package static func validateNotSymlink(at url: URL, expectDirectory: Bool) throws {
         var st = Darwin.stat()
         let rc = url.withUnsafeFileSystemRepresentation { path -> Int32 in
             guard let path else { errno = EINVAL; return -1 }

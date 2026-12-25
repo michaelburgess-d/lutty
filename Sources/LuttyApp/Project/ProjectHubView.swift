@@ -133,6 +133,7 @@ struct ProjectHubView: View {
         ProjectHubSharedSection(
             workspace: workspace,
             items: session.sharedItems,
+            copyBytes: session.sharedCopiesBytes,
             isBusy: session.isTransitioning,
             showsAll: $state.showsAllShared)
     }
@@ -709,6 +710,7 @@ private struct ProjectHubContinueSection: View {
 private struct ProjectHubSharedSection: View {
     @ObservedObject var workspace: Workspace
     let items: [ResolvedSharedItem]
+    let copyBytes: Int64
     let isBusy: Bool
     @Binding var showsAll: Bool
 
@@ -717,22 +719,22 @@ private struct ProjectHubSharedSection: View {
 
     var body: some View {
         let visible = showsAll ? items : Array(items.prefix(Self.collapsedCount))
-        let copyBytes = SharedHistoryStore.totalCopiesBytes(in: items)
+        let totalCopyBytes = max(copyBytes, SharedHistoryStore.totalCopiesBytes(in: items))
         VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
             HStack(spacing: LuttyTheme.rowSpacing) {
                 Text("Shared")
                     .font(LuttyTheme.sectionFont)
                     .foregroundStyle(LuttyTheme.primary)
                     .accessibilityAddTraits(.isHeader)
-                if copyBytes > 0 {
-                    Text("Copies use up to \(ByteCountFormatter.string(fromByteCount: copyBytes, countStyle: .file))")
+                if totalCopyBytes > 0 {
+                    Text("Copies use up to \(ByteCountFormatter.string(fromByteCount: totalCopyBytes, countStyle: .file))")
                         .font(LuttyTheme.captionFont)
                         .foregroundStyle(LuttyTheme.secondary)
                         .lineLimit(1)
                         .accessibilityIdentifier("lutty.project.hub.sharedCopiesSize")
                 }
                 Spacer(minLength: 8)
-                if copyBytes > 0 {
+                if totalCopyBytes > 0 {
                     Button("Remove All Copies…") {
                         workspace.confirmRemoveAllSharedCopies()
                     }
@@ -755,7 +757,7 @@ private struct ProjectHubSharedSection: View {
                     .accessibilityIdentifier("lutty.project.hub.clearShared")
                     .optionTooltip(
                         "Clear List",
-                        detail: copyBytes > 0
+                        detail: totalCopyBytes > 0
                             ? "Empties this list and deletes kept copies after asking. Your originals and exported files stay where they are."
                             : "Empties this list after asking. Your originals and exported files stay where they are."
                     )
@@ -854,9 +856,7 @@ private struct SharedItemTile: View {
                 "Shared for \($0) \(relativeDate). Click to reopen with the edit it was shared with."
             } ?? "Shared \(relativeDate). Click to reopen with the edit it was shared with."
         } else {
-            destination.map {
-                "Shared for \($0) \(relativeDate). Original gone; click to reopen from its kept copy."
-            } ?? "Shared \(relativeDate). Original gone; click to reopen from its kept copy."
+            "The original is gone. Click to reopen from its kept copy."
         }
 
         VStack(alignment: .leading, spacing: 0) {

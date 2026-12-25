@@ -459,10 +459,11 @@ struct ProjectSafetyTests {
             }
             #expect(try Data(contentsOf: sharedFile) == futureSharedPayload)
 
-            // Kept copies of originals: deduplication by size then bytes, same-size different bytes,
-            // reference counting across remove / removeCopy / 200-cap / removeAllCopies, saved vs
-            // scratch project packages, failed copy leaving entry & no leftovers, leftover temp cleanup,
-            // and non-overwriting restore that stays intact after removing the Shared entry.
+            // Kept copies of originals: pendingCopy queue + single drainer, deduplication by size then bytes,
+            // same-size different bytes, reference counting across remove / removeCopy / cap eviction (including
+            // shared copy surviving eviction) / removeAllCopies, symlinked Originals/ refusal, source-changed
+            // refusal, Remove Copy while pending refusing late attach, damaged-store preservation, saved vs
+            // scratch project packages, and non-overwriting restore (including across gaps).
             let copiesStateDir = dir.appending(path: "shared-copies-state", directoryHint: .isDirectory)
             let copiesFile = copiesStateDir.appending(path: "shared.json")
             let copiesStore = SharedHistoryStore(file: copiesFile)
@@ -472,6 +473,17 @@ struct ProjectSafetyTests {
                     .filter { $0 != ".copy.lock" }
                     .sorted()
             }
+
+            func fileIdentity(_ url: URL) throws -> FileStatIdentity {
+                try #require(FileStatIdentity.stat(at: url.resolvingSymlinksInPath().standardizedFileURL))
+            }
+
+            #expect(SharedHistoryStore.isValidGeneratedCopyName("\(UUID().uuidString)"))
+            #expect(SharedHistoryStore.isValidGeneratedCopyName("\(UUID().uuidString).jpg"))
+            #expect(!SharedHistoryStore.isValidGeneratedCopyName("not-a-uuid.jpg"))
+            #expect(!SharedHistoryStore.isValidGeneratedCopyName("../escape.jpg"))
+            #expect(!SharedHistoryStore.isValidGeneratedCopyName("\(UUID().uuidString).tar.gz"))
+            #expect(copiesStore.keptCopyURL(for: "arbitrary-name.jpg") == nil)
 
             let copySourceA = dir.appending(path: "IMG_1001.jpg")
             let copySourceATwin = dir.appending(path: "subfolder/IMG_1001_copy.jpg")
@@ -486,61 +498,65 @@ struct ProjectSafetyTests {
             try bytesA.write(to: copySourceA, options: .atomic)
             try bytesA.write(to: copySourceATwin, options: .atomic)
             try bytesSameSize.write(to: copySourceSameSize, options: .atomic)
+            let statA = try fileIdentity(copySourceA)
+            let statATwin = try fileIdentity(copySourceATwin)
+            let statSameSize = try fileIdentity(copySourceSameSize)
 
             // 1. Sharing the same file twice makes one kept copy and counts its space once.
             let share1 = try await copiesStore.record(SharedItem(
                 date: baseTime,
                 isVideo: false,
                 originalPath: copySourceA.path,
-                originalFileSize: Int64(bytesA.count),
+                originalFileSize: statA.size,
+                originalModifiedSeconds: statA.mtimeSeconds,
+                originalModifiedNanoseconds: statA.mtimeNanoseconds,
+                originalInode: statA.inode,
                 captureDate: baseTime.addingTimeInterval(-600),
                 destinationID: "whatsapp",
                 destinationName: "WhatsApp",
+                pendingCopy: true,
                 edit: richEdit
             ))
             let share2 = try await copiesStore.record(SharedItem(
                 date: baseTime.addingTimeInterval(10),
                 isVideo: false,
                 originalPath: copySourceA.path,
-                originalFileSize: Int64(bytesA.count),
+                originalFileSize: statA.size,
+                originalModifiedSeconds: statA.mtimeSeconds,
+                originalModifiedNanoseconds: statA.mtimeNanoseconds,
+                originalInode: statA.inode,
                 captureDate: baseTime.addingTimeInterval(-600),
                 destinationID: "instagram-feed",
                 destinationName: "Instagram Feed",
+                pendingCopy: true,
                 edit: richEdit
             ))
-            let outcome1 = await SharedOriginalCopies.keepCopy(
-                for: share1.id, source: copySourceA, projectPath: nil, in: copiesStore
-            )
-            let copyNameA: String
-            switch outcome1 {
-            case .cloned(let name, let size), .copied(let name, let size):
-                #expect(size == Int64(bytesA.count))
-                copyNameA = name
-            default:
-                Issue.record("Expected cloned or copied outcome for first share, got \(outcome1)")
-                return
-            }
-            let outcome2 = await SharedOriginalCopies.keepCopy(
-                for: share2.id, source: copySourceA, projectPath: nil, in: copiesStore
-            )
-            #expect(outcome2 == .reusedExisting(fileName: copyNameA, size: Int64(bytesA.count)))
+            await SharedOriginalCopies.drainPending(in: copiesStore)
+            let drained1 = try #require(await copiesStore.item(id: share1.id))
+            let drained2 = try #require(await copiesStore.item(id: share2.id))
+            let copyNameA = try #require(drained1.keptCopyFileName)
+            #expect(drained1.pendingCopy == false && drained2.pendingCopy == false)
+            #expect(drained2.keptCopyFileName == copyNameA)
+            #expect(drained1.keptCopySize == Int64(bytesA.count))
             #expect(nonLockFiles(in: copiesStore.originalsDirectory) == [copyNameA])
-            let resolvedPair = await copiesStore.resolvedEntries()
-            #expect(SharedHistoryStore.totalCopiesBytes(in: resolvedPair) == Int64(bytesA.count))
+            #expect(await copiesStore.totalCopiesBytes() == Int64(bytesA.count))
 
             // 2. Identical bytes at another path make no second copy.
             let shareTwin = try await copiesStore.record(SharedItem(
                 date: baseTime.addingTimeInterval(20),
                 isVideo: false,
                 originalPath: copySourceATwin.path,
-                originalFileSize: Int64(bytesA.count),
+                originalFileSize: statATwin.size,
+                originalModifiedSeconds: statATwin.mtimeSeconds,
+                originalModifiedNanoseconds: statATwin.mtimeNanoseconds,
+                originalInode: statATwin.inode,
                 destinationID: "whatsapp",
-                destinationName: "WhatsApp"
+                destinationName: "WhatsApp",
+                pendingCopy: true
             ))
-            let outcomeTwin = await SharedOriginalCopies.keepCopy(
-                for: shareTwin.id, source: copySourceATwin, projectPath: nil, in: copiesStore
-            )
-            #expect(outcomeTwin == .reusedExisting(fileName: copyNameA, size: Int64(bytesA.count)))
+            await SharedOriginalCopies.drainPending(in: copiesStore)
+            let drainedTwin = try #require(await copiesStore.item(id: shareTwin.id))
+            #expect(drainedTwin.keptCopyFileName == copyNameA && drainedTwin.pendingCopy == false)
             #expect(nonLockFiles(in: copiesStore.originalsDirectory) == [copyNameA])
 
             // 3. A different file of the exact same size makes a second copy.
@@ -548,28 +564,20 @@ struct ProjectSafetyTests {
                 date: baseTime.addingTimeInterval(30),
                 isVideo: false,
                 originalPath: copySourceSameSize.path,
-                originalFileSize: Int64(bytesSameSize.count),
+                originalFileSize: statSameSize.size,
+                originalModifiedSeconds: statSameSize.mtimeSeconds,
+                originalModifiedNanoseconds: statSameSize.mtimeNanoseconds,
+                originalInode: statSameSize.inode,
                 destinationID: "whatsapp",
-                destinationName: "WhatsApp"
+                destinationName: "WhatsApp",
+                pendingCopy: true
             ))
-            let outcomeSameSize = await SharedOriginalCopies.keepCopy(
-                for: shareSameSize.id, source: copySourceSameSize, projectPath: nil, in: copiesStore
-            )
-            let copyNameB: String
-            switch outcomeSameSize {
-            case .cloned(let name, let size), .copied(let name, let size):
-                #expect(size == Int64(bytesSameSize.count))
-                #expect(name != copyNameA)
-                copyNameB = name
-            default:
-                Issue.record("Expected a new copy for a same-size different file, got \(outcomeSameSize)")
-                return
-            }
+            await SharedOriginalCopies.drainPending(in: copiesStore)
+            let drainedSameSize = try #require(await copiesStore.item(id: shareSameSize.id))
+            let copyNameB = try #require(drainedSameSize.keptCopyFileName)
+            #expect(copyNameB != copyNameA)
             #expect(Set(nonLockFiles(in: copiesStore.originalsDirectory)) == Set([copyNameA, copyNameB]))
-            #expect(
-                SharedHistoryStore.totalCopiesBytes(in: await copiesStore.resolvedEntries())
-                    == Int64(bytesA.count + bytesSameSize.count)
-            )
+            #expect(await copiesStore.totalCopiesBytes() == Int64(bytesA.count + bytesSameSize.count))
 
             // 4. Removing one of multiple entries sharing a copy keeps the file; removing the last deletes it.
             let copyAURL = try #require(copiesStore.keptCopyURL(for: copyNameA))
@@ -580,9 +588,23 @@ struct ProjectSafetyTests {
             #expect(await copiesStore.item(id: share2.id)?.keptCopyFileName == nil)
             #expect(FileManager.default.fileExists(atPath: copyAURL.path))
 
+            // 4b. resolveForOpen ignores a remounted-card inode change when size + mtime match,
+            // but falls through to the kept copy when size or mtime changed.
+            var remountedInodeItem = drained1
+            remountedInodeItem.captureDate = nil
+            remountedInodeItem.originalInode = statA.inode &+ 999
+            let resolvedRemounted = await copiesStore.resolveForOpen(remountedInodeItem)
+            #expect(resolvedRemounted.resolvedOriginalURL?.standardizedFileURL == copySourceA.standardizedFileURL)
+            var changedMtimeItem = drained1
+            changedMtimeItem.captureDate = nil
+            changedMtimeItem.originalModifiedSeconds = statA.mtimeSeconds - 500
+            let resolvedChangedMtime = await copiesStore.resolveForOpen(changedMtimeItem)
+            #expect(resolvedChangedMtime.resolvedOriginalURL == nil)
+            #expect(resolvedChangedMtime.keptCopyURL?.standardizedFileURL == copyAURL.standardizedFileURL)
+
             // 5. Restoring from a kept copy puts the file outside Originals/, never overwrites a
-            // different file with the same name, reuses an identical already-restored file, and
-            // survives removing the Shared entry (which deletes Originals/<copy>).
+            // different file with the same name, reuses an identical already-restored file even
+            // across a gap, and survives removing the Shared entry (which deletes Originals/<copy>).
             try FileManager.default.removeItem(at: copySourceA)
             let itemForRestore = try #require(await copiesStore.item(id: share1.id))
             let resolvedMissingA = await copiesStore.resolveForOpen(itemForRestore)
@@ -590,14 +612,12 @@ struct ProjectSafetyTests {
             #expect(resolvedMissingA.keptCopyURL?.standardizedFileURL == copyAURL.standardizedFileURL)
             #expect(resolvedMissingA.canOpen)
 
-            // LUTTY_STATE_DIR isolates restored files away from ~/Pictures/Lutty.
             let isolatedRestoreBase = SharedOriginalCopies.defaultRestoreBaseDirectory(
                 environment: ["LUTTY_STATE_DIR": copiesStateDir.path]
             )
             #expect(isolatedRestoreBase.isDefaultPicturesFolder == false)
             #expect(isolatedRestoreBase.url.standardizedFileURL.path == copiesStateDir.appending(path: "Restored").standardizedFileURL.path)
 
-            // Put a different file at the target name first so restore must number instead of overwriting.
             let restoreBase = dir.appending(path: "restored-pictures", directoryHint: .isDirectory)
             let dayFolder = restoreBase.appending(
                 path: String((itemForRestore.captureDate ?? itemForRestore.date)
@@ -619,61 +639,101 @@ struct ProjectSafetyTests {
             #expect(try Data(contentsOf: restored1.url) == bytesA)
             #expect(!copiesStore.isInsideOriginalsDirectory(restored1.url))
 
-            // Restoring again reuses the identical file already put back.
-            let restored2 = try SharedOriginalCopies.restoreFromKeptCopy(
+            // Remove the #1 file to create a gap; restoring again must still find and reuse "IMG_1001 (2).jpg".
+            try FileManager.default.removeItem(at: existingOther)
+            let restoredAcrossGap = try SharedOriginalCopies.restoreFromKeptCopy(
                 item: itemForRestore,
                 copyURL: copyAURL,
                 baseDirectoryOverride: restoreBase
             )
-            #expect(restored2.url.standardizedFileURL == restored1.url.standardizedFileURL)
+            #expect(restoredAcrossGap.url.standardizedFileURL == restored1.url.standardizedFileURL)
 
             // Removing the last Shared entry deletes the kept copy in Originals/ while the restored file stays.
             _ = try await copiesStore.remove(id: share1.id)
             #expect(!FileManager.default.fileExists(atPath: copyAURL.path))
             #expect(FileManager.default.fileExists(atPath: restored1.url.path))
             #expect(try Data(contentsOf: restored1.url) == bytesA)
-            // Removing copy B via removeAllCopies keeps shareSameSize on the list and deletes copy B.
             #expect(try await copiesStore.removeAllCopies() == 1)
             #expect(await copiesStore.item(id: shareSameSize.id)?.keptCopyFileName == nil)
             #expect(!FileManager.default.fileExists(atPath: copyBURL.path))
             #expect(nonLockFiles(in: copiesStore.originalsDirectory).isEmpty)
 
-            // 6. Failed copy (low free space for real copy, or missing source) leaves the entry intact,
-            // leaves no temp/orphan files behind, and cleans up leftover temp files from interrupted runs.
+            // 6. Failed copy (low free space for real copy, missing source, or source changed after record)
+            // clears pendingCopy, leaves the entry intact with no copy, leaves no leftovers, and cleans stale temps.
             let leftoverTemp = copiesStore.originalsDirectory.appending(path: ".shared-copy-interrupted.tmp")
             try Data("half-written".utf8).write(to: leftoverTemp, options: .atomic)
             let lowSpaceEntry = try await copiesStore.record(SharedItem(
                 date: baseTime.addingTimeInterval(40),
                 isVideo: false,
                 originalPath: copySourceSameSize.path,
-                originalFileSize: Int64(bytesSameSize.count),
+                originalFileSize: statSameSize.size,
+                originalModifiedSeconds: statSameSize.mtimeSeconds,
+                originalModifiedNanoseconds: statSameSize.mtimeNanoseconds,
+                originalInode: statSameSize.inode,
                 destinationID: "whatsapp",
-                destinationName: "WhatsApp"
+                destinationName: "WhatsApp",
+                pendingCopy: true
             ))
-            let lowSpaceOutcome = await SharedOriginalCopies.keepCopy(
-                for: lowSpaceEntry.id,
-                source: copySourceSameSize,
-                projectPath: nil,
+            await SharedOriginalCopies.drainPending(
                 in: copiesStore,
-                allowRealCopy: true,
                 allowClone: false,
                 freeSpaceProvider: { _ in 5_000_000_000 }
             )
-            #expect(lowSpaceOutcome == .failed)
-            #expect(await copiesStore.item(id: lowSpaceEntry.id) != nil)
-            #expect(await copiesStore.item(id: lowSpaceEntry.id)?.keptCopyFileName == nil)
+            let afterLowSpace = try #require(await copiesStore.item(id: lowSpaceEntry.id))
+            #expect(afterLowSpace.keptCopyFileName == nil && afterLowSpace.pendingCopy == false)
             #expect(!FileManager.default.fileExists(atPath: leftoverTemp.path))
             #expect(nonLockFiles(in: copiesStore.originalsDirectory).isEmpty)
 
-            let missingSource = dir.appending(path: "does-not-exist.jpg")
-            let missingOutcome = await SharedOriginalCopies.keepCopy(
-                for: lowSpaceEntry.id, source: missingSource, projectPath: nil, in: copiesStore
-            )
-            #expect(missingOutcome == .failed)
-            #expect(await copiesStore.item(id: lowSpaceEntry.id) != nil)
+            // A source changed after the share was recorded is NOT copied and has pendingCopy cleared.
+            let mutableSource = dir.appending(path: "changed-after-share.jpg")
+            try Data("version-one-bytes".utf8).write(to: mutableSource, options: .atomic)
+            let beforeChangeStat = try fileIdentity(mutableSource)
+            let changedEntry = try await copiesStore.record(SharedItem(
+                date: baseTime.addingTimeInterval(45),
+                isVideo: false,
+                originalPath: mutableSource.path,
+                originalFileSize: beforeChangeStat.size,
+                originalModifiedSeconds: beforeChangeStat.mtimeSeconds,
+                originalModifiedNanoseconds: beforeChangeStat.mtimeNanoseconds,
+                originalInode: beforeChangeStat.inode,
+                destinationID: "whatsapp",
+                destinationName: "WhatsApp",
+                pendingCopy: true
+            ))
+            // Replace atomically with different bytes (new inode and/or mtime, same byte length).
+            try Data("version-two-bytes".utf8).write(to: mutableSource, options: .atomic)
+            await SharedOriginalCopies.drainPending(in: copiesStore)
+            let afterChangedSource = try #require(await copiesStore.item(id: changedEntry.id))
+            #expect(afterChangedSource.keptCopyFileName == nil && afterChangedSource.pendingCopy == false)
             #expect(nonLockFiles(in: copiesStore.originalsDirectory).isEmpty)
 
-            // 7. Saved project package media is skipped; unsaved scratch project media IS copied.
+            // 7. Remove Copy while a copy is pending: pendingCopy is cleared and a later attach is refused.
+            let pendingEntry = try await copiesStore.record(SharedItem(
+                date: baseTime.addingTimeInterval(48),
+                isVideo: false,
+                originalPath: copySourceSameSize.path,
+                originalFileSize: statSameSize.size,
+                destinationID: "whatsapp",
+                destinationName: "WhatsApp",
+                pendingCopy: true
+            ))
+            let stagedTemp = copiesStore.originalsDirectory.appending(path: ".shared-copy-in-flight.tmp")
+            try bytesSameSize.write(to: stagedTemp, options: .atomic)
+            _ = try await copiesStore.removeCopy(id: pendingEntry.id)
+            #expect(await copiesStore.item(id: pendingEntry.id)?.pendingCopy == false)
+            let lateFinalName = "\(UUID().uuidString).jpg"
+            let lateAttached = try await copiesStore.attachStagedKeptCopy(
+                entryID: pendingEntry.id,
+                stagedTempURL: stagedTemp,
+                finalFileName: lateFinalName,
+                size: Int64(bytesSameSize.count)
+            )
+            #expect(lateAttached == false)
+            #expect(await copiesStore.item(id: pendingEntry.id)?.keptCopyFileName == nil)
+            #expect(!FileManager.default.fileExists(atPath: try #require(copiesStore.keptCopyURL(for: lateFinalName)).path))
+            try? FileManager.default.removeItem(at: stagedTemp)
+
+            // 8. Saved project package media is skipped; unsaved scratch project media IS copied.
             let testScratchRoot = dir.appending(path: "TestScratch", directoryHint: .isDirectory)
             let savedPkgMedia = dir.appending(path: "SavedShoot.\(ProjectPackageLayout.fileExtension)/\(ProjectPackageLayout.mediaDirectoryName)/shot.jpg")
             let scratchPkgMedia = testScratchRoot.appending(path: "\(UUID().uuidString).\(ProjectPackageLayout.fileExtension)/\(ProjectPackageLayout.mediaDirectoryName)/shot.jpg")
@@ -681,61 +741,161 @@ struct ProjectSafetyTests {
             try FileManager.default.createDirectory(at: scratchPkgMedia.deletingLastPathComponent(), withIntermediateDirectories: true)
             try Data("saved-project-managed-bytes".utf8).write(to: savedPkgMedia, options: .atomic)
             try Data("scratch-project-ephemeral-bytes".utf8).write(to: scratchPkgMedia, options: .atomic)
+            let savedStat = try fileIdentity(savedPkgMedia)
+            let scratchStat = try fileIdentity(scratchPkgMedia)
 
-            #expect(SharedOriginalCopies.isManagedBySavedProject(source: savedPkgMedia, projectPath: nil, scratchRoot: testScratchRoot))
-            #expect(!SharedOriginalCopies.isManagedBySavedProject(source: scratchPkgMedia, projectPath: nil, scratchRoot: testScratchRoot))
+            #expect(SharedOriginalCopies.isManagedBySavedProject(source: savedPkgMedia, scratchRoot: testScratchRoot))
+            #expect(!SharedOriginalCopies.isManagedBySavedProject(source: scratchPkgMedia, scratchRoot: testScratchRoot))
 
             let savedEntry = try await copiesStore.record(SharedItem(
                 date: baseTime.addingTimeInterval(50),
                 isVideo: false,
                 originalPath: savedPkgMedia.path,
+                originalFileSize: savedStat.size,
+                originalModifiedSeconds: savedStat.mtimeSeconds,
+                originalModifiedNanoseconds: savedStat.mtimeNanoseconds,
+                originalInode: savedStat.inode,
                 destinationID: "whatsapp",
-                destinationName: "WhatsApp"
+                destinationName: "WhatsApp",
+                pendingCopy: true
             ))
-            let skippedOutcome = await SharedOriginalCopies.keepCopy(
-                for: savedEntry.id, source: savedPkgMedia, projectPath: nil, in: copiesStore, scratchRoot: testScratchRoot
-            )
-            #expect(skippedOutcome == .skippedManagedByProject)
-            #expect(await copiesStore.item(id: savedEntry.id)?.keptCopyFileName == nil)
-
             let scratchEntry = try await copiesStore.record(SharedItem(
                 date: baseTime.addingTimeInterval(60),
                 isVideo: false,
                 originalPath: scratchPkgMedia.path,
+                originalFileSize: scratchStat.size,
+                originalModifiedSeconds: scratchStat.mtimeSeconds,
+                originalModifiedNanoseconds: scratchStat.mtimeNanoseconds,
+                originalInode: scratchStat.inode,
                 destinationID: "whatsapp",
-                destinationName: "WhatsApp"
+                destinationName: "WhatsApp",
+                pendingCopy: true
             ))
-            let scratchOutcome = await SharedOriginalCopies.keepCopy(
-                for: scratchEntry.id, source: scratchPkgMedia, projectPath: nil, in: copiesStore, scratchRoot: testScratchRoot
-            )
-            switch scratchOutcome {
-            case .cloned, .copied:
-                #expect(await copiesStore.item(id: scratchEntry.id)?.keptCopyFileName != nil)
-            default:
-                Issue.record("Expected unsaved scratch project file to get a kept copy, got \(scratchOutcome)")
-            }
+            await SharedOriginalCopies.drainPending(in: copiesStore, scratchRoot: testScratchRoot)
+            #expect(await copiesStore.item(id: savedEntry.id)?.keptCopyFileName == nil)
+            #expect(await copiesStore.item(id: savedEntry.id)?.pendingCopy == false)
+            #expect(await copiesStore.item(id: scratchEntry.id)?.keptCopyFileName != nil)
 
-            // 8. Cap eviction deletes unreferenced copies while keeping copies still used by newer entries.
+            // 9. Cap eviction deletes unreferenced copies AND keeps a copy shared between an evicted
+            // entry and a surviving entry.
             let tinyCapStore = SharedHistoryStore(
                 file: dir.appending(path: "tiny-cap/shared.json"),
                 limit: 2
             )
-            let capFile1 = dir.appending(path: "cap-1.jpg")
-            let capFile2 = dir.appending(path: "cap-2.jpg")
-            let capFile3 = dir.appending(path: "cap-3.jpg")
-            try Data("cap-file-one-bytes".utf8).write(to: capFile1, options: .atomic)
-            try Data("cap-file-two-bytes-longer".utf8).write(to: capFile2, options: .atomic)
-            try Data("cap-file-three-bytes-even-longer".utf8).write(to: capFile3, options: .atomic)
-            let capEntry1 = try await tinyCapStore.record(SharedItem(date: baseTime, isVideo: false, originalPath: capFile1.path))
-            let capEntry2 = try await tinyCapStore.record(SharedItem(date: baseTime.addingTimeInterval(120), isVideo: false, originalPath: capFile2.path))
-            _ = await SharedOriginalCopies.keepCopy(for: capEntry1.id, source: capFile1, projectPath: nil, in: tinyCapStore)
-            _ = await SharedOriginalCopies.keepCopy(for: capEntry2.id, source: capFile2, projectPath: nil, in: tinyCapStore)
-            let evictedCopyName = try #require(await tinyCapStore.item(id: capEntry1.id)?.keptCopyFileName)
-            let survivingCopyName = try #require(await tinyCapStore.item(id: capEntry2.id)?.keptCopyFileName)
-            let capEntry3 = try await tinyCapStore.record(SharedItem(date: baseTime.addingTimeInterval(240), isVideo: false, originalPath: capFile3.path))
-            _ = await SharedOriginalCopies.keepCopy(for: capEntry3.id, source: capFile3, projectPath: nil, in: tinyCapStore)
-            #expect(!FileManager.default.fileExists(atPath: try #require(tinyCapStore.keptCopyURL(for: evictedCopyName)).path))
-            #expect(FileManager.default.fileExists(atPath: try #require(tinyCapStore.keptCopyURL(for: survivingCopyName)).path))
+            let capSharedFile = dir.appending(path: "cap-shared.jpg")
+            let capOtherFile = dir.appending(path: "cap-other.jpg")
+            let capThirdFile = dir.appending(path: "cap-third.jpg")
+            try Data("cap-shared-bytes".utf8).write(to: capSharedFile, options: .atomic)
+            try Data("cap-other-bytes-longer".utf8).write(to: capOtherFile, options: .atomic)
+            try Data("cap-third-bytes-even-longer".utf8).write(to: capThirdFile, options: .atomic)
+            let capSharedStat = try fileIdentity(capSharedFile)
+            let capOtherStat = try fileIdentity(capOtherFile)
+            let capThirdStat = try fileIdentity(capThirdFile)
+
+            let evictedShared = try await tinyCapStore.record(SharedItem(
+                date: baseTime,
+                isVideo: false,
+                originalPath: capSharedFile.path,
+                originalFileSize: capSharedStat.size,
+                originalModifiedSeconds: capSharedStat.mtimeSeconds,
+                originalModifiedNanoseconds: capSharedStat.mtimeNanoseconds,
+                originalInode: capSharedStat.inode,
+                destinationID: "whatsapp",
+                pendingCopy: true
+            ))
+            let survivingShared = try await tinyCapStore.record(SharedItem(
+                date: baseTime.addingTimeInterval(120),
+                isVideo: false,
+                originalPath: capSharedFile.path,
+                originalFileSize: capSharedStat.size,
+                originalModifiedSeconds: capSharedStat.mtimeSeconds,
+                originalModifiedNanoseconds: capSharedStat.mtimeNanoseconds,
+                originalInode: capSharedStat.inode,
+                destinationID: "instagram-feed",
+                pendingCopy: true
+            ))
+            await SharedOriginalCopies.drainPending(in: tinyCapStore)
+            let sharedCapCopyName = try #require(await tinyCapStore.item(id: evictedShared.id)?.keptCopyFileName)
+            #expect(await tinyCapStore.item(id: survivingShared.id)?.keptCopyFileName == sharedCapCopyName)
+
+            // Adding a 3rd entry evicts `evictedShared`, while `survivingShared` keeps `sharedCapCopyName` alive.
+            _ = try await tinyCapStore.record(SharedItem(
+                date: baseTime.addingTimeInterval(240),
+                isVideo: false,
+                originalPath: capOtherFile.path,
+                originalFileSize: capOtherStat.size,
+                originalModifiedSeconds: capOtherStat.mtimeSeconds,
+                originalModifiedNanoseconds: capOtherStat.mtimeNanoseconds,
+                originalInode: capOtherStat.inode,
+                pendingCopy: true
+            ))
+            await SharedOriginalCopies.drainPending(in: tinyCapStore)
+            #expect(await tinyCapStore.item(id: evictedShared.id) == nil)
+            #expect(await tinyCapStore.item(id: survivingShared.id) != nil)
+            #expect(FileManager.default.fileExists(atPath: try #require(tinyCapStore.keptCopyURL(for: sharedCapCopyName)).path))
+
+            // Adding a 4th entry evicts `survivingShared` too, so `sharedCapCopyName` is now deleted.
+            _ = try await tinyCapStore.record(SharedItem(
+                date: baseTime.addingTimeInterval(360),
+                isVideo: false,
+                originalPath: capThirdFile.path,
+                originalFileSize: capThirdStat.size,
+                originalModifiedSeconds: capThirdStat.mtimeSeconds,
+                originalModifiedNanoseconds: capThirdStat.mtimeNanoseconds,
+                originalInode: capThirdStat.inode,
+                pendingCopy: true
+            ))
+            #expect(!FileManager.default.fileExists(atPath: try #require(tinyCapStore.keptCopyURL(for: sharedCapCopyName)).path))
+
+            // 10. Symlinked Originals/ is refused for reads, writes and deletes, and the target's files survive.
+            let symlinkStateDir = dir.appending(path: "symlink-originals-state", directoryHint: .isDirectory)
+            let symlinkTargetDir = dir.appending(path: "symlink-originals-target", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: symlinkStateDir, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: symlinkTargetDir, withIntermediateDirectories: true)
+            let targetPrecious = symlinkTargetDir.appending(path: "precious.jpg")
+            let targetUUIDFile = symlinkTargetDir.appending(path: "\(UUID().uuidString).jpg")
+            try Data("precious-user-file".utf8).write(to: targetPrecious, options: .atomic)
+            try Data("uuid-named-user-file".utf8).write(to: targetUUIDFile, options: .atomic)
+            let symlinkStore = SharedHistoryStore(file: symlinkStateDir.appending(path: "shared.json"))
+            try FileManager.default.createSymbolicLink(at: symlinkStore.originalsDirectory, withDestinationURL: symlinkTargetDir)
+
+            let symlinkEntry = try await symlinkStore.record(SharedItem(
+                date: baseTime,
+                isVideo: false,
+                originalPath: capOtherFile.path,
+                originalFileSize: capOtherStat.size,
+                originalModifiedSeconds: capOtherStat.mtimeSeconds,
+                originalModifiedNanoseconds: capOtherStat.mtimeNanoseconds,
+                originalInode: capOtherStat.inode,
+                keptCopyFileName: targetUUIDFile.lastPathComponent,
+                keptCopySize: 20,
+                pendingCopy: true
+            ))
+            await SharedOriginalCopies.drainPending(in: symlinkStore)
+            #expect(await symlinkStore.totalCopiesBytes() == 0)
+            #expect(symlinkStore.resolve(symlinkEntry).keptCopyURL == nil)
+            _ = try await symlinkStore.removeAllCopies()
+            try await symlinkStore.clear()
+            #expect(FileManager.default.fileExists(atPath: targetPrecious.path))
+            #expect(FileManager.default.fileExists(atPath: targetUUIDFile.path))
+
+            // 11. Damaged shared.json set aside: cleanup preserves unreferenced copies, totalCopiesBytes counts
+            // them, and removeAllCopies deletes them.
+            let damagedStateDir = dir.appending(path: "damaged-copies-state", directoryHint: .isDirectory)
+            let damagedStore = SharedHistoryStore(file: damagedStateDir.appending(path: "shared.json"))
+            try FileManager.default.createDirectory(at: damagedStore.originalsDirectory, withIntermediateDirectories: true)
+            let survivingCopyFile = damagedStore.originalsDirectory.appending(path: "\(UUID().uuidString).jpg")
+            let survivingCopyBytes = Data("only-remaining-original".utf8)
+            try survivingCopyBytes.write(to: survivingCopyFile, options: .atomic)
+            try Data("{ damaged".utf8).write(to: damagedStore.file, options: .atomic)
+            // Trigger damaged-file recovery by recording a fresh entry, then run cleanup.
+            _ = try await damagedStore.record(SharedItem(date: baseTime, isVideo: false, originalPath: capOtherFile.path))
+            await SharedOriginalCopies.drainPending(in: damagedStore)
+            #expect(FileManager.default.fileExists(atPath: survivingCopyFile.path))
+            #expect(await damagedStore.totalCopiesBytes() == Int64(survivingCopyBytes.count))
+            _ = try await damagedStore.removeAllCopies()
+            #expect(!FileManager.default.fileExists(atPath: survivingCopyFile.path))
+            #expect(await damagedStore.totalCopiesBytes() == 0)
         }
     }
 

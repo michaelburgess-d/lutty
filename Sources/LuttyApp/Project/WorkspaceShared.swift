@@ -47,14 +47,11 @@ extension Workspace {
             await MainActor.run {
                 NotificationCenter.default.post(name: .luttySharedHistoryDidChange, object: nil)
             }
-            await SharedOriginalCopyQueue.shared.enqueue(
-                store: .shared,
-                entryID: saved.id,
-                source: source,
-                projectPath: projectPath
-            ) {
-                Task { @MainActor in
-                    NotificationCenter.default.post(name: .luttySharedHistoryDidChange, object: nil)
+            if saved.pendingCopy {
+                await SharedOriginalCopyDrainer.shared.kick(store: .shared) {
+                    Task { @MainActor in
+                        NotificationCenter.default.post(name: .luttySharedHistoryDidChange, object: nil)
+                    }
                 }
             }
         }
@@ -88,7 +85,6 @@ extension Workspace {
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
-                await SharedOriginalCopyQueue.shared.cancel(entryID: id)
                 _ = try await SharedHistoryStore.shared.remove(id: id)
                 succeeded(doing: Self.removingSharedItem)
                 projectSession.clearError(doing: Self.removingSharedItem)
@@ -127,7 +123,6 @@ extension Workspace {
                 guard alert.runModal() == .alertFirstButtonReturn else { return }
             }
             do {
-                await SharedOriginalCopyQueue.shared.cancel(entryID: item.id)
                 _ = try await SharedHistoryStore.shared.removeCopy(id: item.id)
                 succeeded(doing: Self.removingSharedCopy)
                 projectSession.clearError(doing: Self.removingSharedCopy)
@@ -138,32 +133,43 @@ extension Workspace {
         }
     }
 
-    /// Asks before removing all kept copies across the Shared list while keeping the entries.
+    /// Resolves entries fresh off the main actor, then asks before removing all kept copies across the
+    /// Shared list while keeping the entries.
     func confirmRemoveAllSharedCopies() {
-        let items = projectSession.sharedItems
-        let copyBytes = SharedHistoryStore.totalCopiesBytes(in: items)
-        guard copyBytes > 0 else { return }
-        let formattedSize = ByteCountFormatter.string(fromByteCount: copyBytes, countStyle: .file)
-        let missingOriginalsCount = items.filter { $0.hasKeptCopy && !$0.isOriginalAvailable }.count
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "Remove all kept copies?"
-        if missingOriginalsCount == 1 {
-            alert.informativeText = "This frees up to \(formattedSize) and keeps your Shared list. 1 item has no original left and won’t open again without its copy."
-        } else if missingOriginalsCount > 1 {
-            alert.informativeText = "This frees up to \(formattedSize) and keeps your Shared list. \(missingOriginalsCount) items have no original left and won’t open again without their copies."
-        } else {
-            alert.informativeText = "This frees up to \(formattedSize) and keeps your Shared list. Your originals stay where they are."
-        }
-        alert.addButton(withTitle: "Remove All Copies")
-        let cancelButton = alert.addButton(withTitle: "Cancel")
-        cancelButton.keyEquivalent = "\u{1b}"
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-
         Task { @MainActor [weak self] in
             guard let self else { return }
+            let snapshot = await Task.detached(priority: .userInitiated) { () async -> (items: [ResolvedSharedItem], totalBytes: Int64) in
+                let rawItems = await SharedHistoryStore.shared.load()
+                var resolved: [ResolvedSharedItem] = []
+                resolved.reserveCapacity(rawItems.count)
+                for item in rawItems {
+                    resolved.append(await SharedHistoryStore.shared.resolveForOpen(item))
+                }
+                let totalBytes = await SharedHistoryStore.shared.totalCopiesBytes()
+                return (resolved, totalBytes)
+            }.value
+            guard snapshot.totalBytes > 0 else {
+                await refreshProjectHubState()
+                return
+            }
+            let formattedSize = ByteCountFormatter.string(fromByteCount: snapshot.totalBytes, countStyle: .file)
+            let missingOriginalsCount = snapshot.items.filter { $0.hasKeptCopy && !$0.isOriginalAvailable }.count
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "Remove all kept copies?"
+            if missingOriginalsCount == 1 {
+                alert.informativeText = "This frees up to \(formattedSize) and keeps your Shared list. 1 item has no original left and won’t open again without its copy."
+            } else if missingOriginalsCount > 1 {
+                alert.informativeText = "This frees up to \(formattedSize) and keeps your Shared list. \(missingOriginalsCount) items have no original left and won’t open again without their copies."
+            } else {
+                alert.informativeText = "This frees up to \(formattedSize) and keeps your Shared list. Your originals stay where they are."
+            }
+            alert.addButton(withTitle: "Remove All Copies")
+            let cancelButton = alert.addButton(withTitle: "Cancel")
+            cancelButton.keyEquivalent = "\u{1b}"
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+
             do {
-                await SharedOriginalCopyQueue.shared.cancelAll()
                 _ = try await SharedHistoryStore.shared.removeAllCopies()
                 succeeded(doing: Self.removingAllSharedCopies)
                 projectSession.clearError(doing: Self.removingAllSharedCopies)
@@ -178,7 +184,8 @@ extension Workspace {
     func confirmClearSharedHistory() {
         let count = projectSession.sharedItems.count
         guard count > 0 else { return }
-        let hasCopies = SharedHistoryStore.totalCopiesBytes(in: projectSession.sharedItems) > 0
+        let hasCopies = projectSession.sharedCopiesBytes > 0
+            || SharedHistoryStore.totalCopiesBytes(in: projectSession.sharedItems) > 0
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = "Clear the Shared list?"
@@ -199,7 +206,6 @@ extension Workspace {
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
-                await SharedOriginalCopyQueue.shared.cancelAll()
                 try await SharedHistoryStore.shared.clear()
                 succeeded(doing: Self.clearingSharedItems)
                 projectSession.clearError(doing: Self.clearingSharedItems)

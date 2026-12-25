@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import LuttyCore
 import LuttyProject
@@ -5,6 +6,8 @@ import LuttyProject
 /// Implements the `shared` CLI commands (`shared list`, `shared show`, `shared open`, `shared remove`)
 /// and records completed CLI exports and camera deliveries into the shared app-global history store.
 enum SharedCommands {
+    static let copyWorkerFlag = "--shared-copy-worker"
+    static let copyWorkerArguments = [copyWorkerFlag]
     static func run(_ command: Invocation, project: String?) async throws -> Any {
         switch command.command.id {
         case "shared list":
@@ -24,22 +27,23 @@ enum SharedCommands {
 
     private static func list() async -> [String: Any] {
         let entries = await SharedHistoryStore.shared.resolvedEntries()
+        let totalCopyBytes = await SharedHistoryStore.shared.totalCopiesBytes()
         return [
             "count": entries.count,
-            "totalCopyBytes": SharedHistoryStore.totalCopiesBytes(in: entries),
+            "totalCopyBytes": totalCopyBytes,
             "items": entries.map(summaryJSON),
         ]
     }
 
     private static func show(_ command: Invocation) async throws -> [String: Any] {
         let id = try parseID(command.arguments[0])
-        let entries = await SharedHistoryStore.shared.resolvedEntries()
-        guard let item = entries.first(where: { $0.id == id })?.item else {
+        guard let item = await SharedHistoryStore.shared.item(id: id) else {
             throw CLIError.failed("E_NOT_FOUND", "No shared item matches '\(command.arguments[0])'.")
         }
         let resolved = await SharedHistoryStore.shared.resolveForOpen(item)
+        let totalCopyBytes = await SharedHistoryStore.shared.totalCopiesBytes()
         var result = summaryJSON(resolved)
-        result["totalCopyBytes"] = SharedHistoryStore.totalCopiesBytes(in: entries)
+        result["totalCopyBytes"] = totalCopyBytes
         result["edit"] = try json(item.edit.withoutBookmark())
         return result
     }
@@ -148,9 +152,10 @@ enum SharedCommands {
             } catch {
                 throw CLIError.failed("E_OPERATION", error.localizedDescription)
             }
+            let remainingBytes = await SharedHistoryStore.shared.totalCopiesBytes()
             return [
                 "removedCopies": cleared,
-                "totalCopyBytes": Int64(0),
+                "totalCopyBytes": remainingBytes,
             ]
         }
         guard let rawID = command.arguments.first else {
@@ -167,7 +172,7 @@ enum SharedCommands {
             } catch {
                 throw CLIError.failed("E_OPERATION", error.localizedDescription)
             }
-            let remainingBytes = SharedHistoryStore.totalCopiesBytes(in: await SharedHistoryStore.shared.resolvedEntries())
+            let remainingBytes = await SharedHistoryStore.shared.totalCopiesBytes()
             return [
                 "id": id.uuidString,
                 "removed": false,
@@ -206,7 +211,7 @@ enum SharedCommands {
             projectID: job.projectID,
             projectPath: job.projectPath
         )
-        await ensureKeptCopy(for: saved, source: sourceURL, projectPath: job.projectPath)
+        await kickCopyWorker(for: saved)
     }
 
     /// Records a completed `project export` Photo & Video output into `SharedHistoryStore`. Never throws.
@@ -231,7 +236,7 @@ enum SharedCommands {
             projectID: projectID,
             projectPath: projectPath
         )
-        await ensureKeptCopy(for: saved, source: source, projectPath: projectPath)
+        await kickCopyWorker(for: saved)
     }
 
     /// Records a completed `camera latest` photo into `SharedHistoryStore`. Never throws or fails the command.
@@ -252,66 +257,63 @@ enum SharedCommands {
             projectID: nil,
             projectPath: nil
         )
-        await ensureKeptCopy(for: saved, source: source, projectPath: nil)
+        await kickCopyWorker(for: saved)
     }
 
-    /// Runs the detached `--shared-copy-worker` process for cross-volume real copies so the parent CLI
-    /// command can return immediately while the copy finishes safely under `Originals/.copy.lock`.
-    static func runCopyWorker(entryID: String, sourcePath: String, projectPath: String?) async {
-        guard let uuid = UUID(uuidString: entryID) else { return }
-        let sourceURL = URL(fileURLWithPath: sourcePath).standardizedFileURL
+    /// Runs the detached `--shared-copy-worker` process in its own session, reading pending copies from
+    /// `shared.json` without taking any file paths in `argv`.
+    static func runCopyWorker() async {
+        _ = Darwin.signal(SIGHUP, SIG_IGN)
+        _ = Darwin.setpriority(PRIO_PROCESS, 0, 10)
         await Task.detached(priority: .background) {
-            _ = await SharedOriginalCopies.keepCopy(
-                for: uuid,
-                source: sourceURL,
-                projectPath: projectPath,
-                in: .shared,
-                allowRealCopy: true
-            )
+            await SharedOriginalCopies.drainPending(in: .shared)
         }.value
     }
 
-    /// Waits inline for an APFS clone or reuse of an existing copy; if a cross-volume real copy is
-    /// needed, launches a detached `--shared-copy-worker` (falling back inline only if spawning fails).
-    private static func ensureKeptCopy(for saved: SharedItem?, source: URL, projectPath: String?) async {
-        guard let saved else { return }
-        let outcome = await SharedOriginalCopies.keepCopy(
-            for: saved.id,
-            source: source,
-            projectPath: projectPath,
-            in: .shared,
-            allowRealCopy: false
-        )
-        guard outcome == .needsRealCopy else { return }
-        if !spawnDetachedCopyWorker(entryID: saved.id, source: source, projectPath: projectPath) {
-            _ = await SharedOriginalCopies.keepCopy(
-                for: saved.id,
-                source: source,
-                projectPath: projectPath,
-                in: .shared,
-                allowRealCopy: true
-            )
+    /// Launches a detached `--shared-copy-worker` in its own session (no paths in `argv`) so copying
+    /// never delays or compares large files in the foreground; falls back inline only if spawning fails.
+    private static func kickCopyWorker(for saved: SharedItem?) async {
+        guard let saved, saved.pendingCopy else { return }
+        if !spawnDetachedCopyWorker() {
+            await SharedOriginalCopies.drainPending(in: .shared)
         }
     }
 
-    private static func spawnDetachedCopyWorker(entryID: UUID, source: URL, projectPath: String?) -> Bool {
-        let worker = Process()
-        worker.executableURL = Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL
-        var arguments = ["--shared-copy-worker", entryID.uuidString, source.standardizedFileURL.path]
-        if let projectPath, !projectPath.isEmpty {
-            arguments.append(projectPath)
-        }
-        worker.arguments = arguments
-        worker.standardInput = FileHandle.nullDevice
-        worker.standardOutput = FileHandle.nullDevice
-        worker.standardError = FileHandle.nullDevice
-        worker.qualityOfService = .background
-        do {
-            try worker.run()
-            return true
-        } catch {
+    private static func spawnDetachedCopyWorker() -> Bool {
+        let executableURL = Bundle.main.executableURL
+            ?? URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL
+        let executablePath = executableURL.path
+
+        var actions: posix_spawn_file_actions_t? = nil
+        guard Darwin.posix_spawn_file_actions_init(&actions) == 0 else { return false }
+        defer { _ = Darwin.posix_spawn_file_actions_destroy(&actions) }
+        guard Darwin.posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0) == 0,
+              Darwin.posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0) == 0,
+              Darwin.posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0) == 0 else {
             return false
         }
+
+        var attr: posix_spawnattr_t? = nil
+        guard Darwin.posix_spawnattr_init(&attr) == 0 else { return false }
+        defer { _ = Darwin.posix_spawnattr_destroy(&attr) }
+        let spawnFlags = Int16(POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT)
+        guard Darwin.posix_spawnattr_setflags(&attr, spawnFlags) == 0 else { return false }
+
+        let argvStrings = [executablePath] + copyWorkerArguments
+        var argv: [UnsafeMutablePointer<CChar>?] = argvStrings.map { strdup($0) }
+        argv.append(nil)
+        defer { for ptr in argv { free(ptr) } }
+
+        let envStrings = ProcessInfo.processInfo.environment.map { "\($0.key)=\($0.value)" }
+        var envp: [UnsafeMutablePointer<CChar>?] = envStrings.map { strdup($0) }
+        envp.append(nil)
+        defer { for ptr in envp { free(ptr) } }
+
+        var pid: pid_t = 0
+        let rc = executablePath.withCString { execPath in
+            Darwin.posix_spawn(&pid, execPath, &actions, &attr, argv, envp)
+        }
+        return rc == 0
     }
 
     // MARK: - Helpers

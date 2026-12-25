@@ -4,92 +4,36 @@ import LuttyCore
 import LuttyFoundation
 import LuttySettings
 
-/// Serial low-priority background queue that copies shared originals into `Originals/` one at a time
-/// so copying never delays or fails an export.
-public actor SharedOriginalCopyQueue {
-    public static let shared = SharedOriginalCopyQueue()
+/// Single low-priority background drainer in the app that processes `pendingCopy` entries
+/// in `shared.json` one at a time until none remain.
+public actor SharedOriginalCopyDrainer {
+    public static let shared = SharedOriginalCopyDrainer()
 
-    private struct Job: Sendable {
-        let store: SharedHistoryStore
-        let entryID: UUID
-        let source: URL
-        let projectPath: String?
-        let isEphemeralSource: Bool
-        let onComplete: (@Sendable () -> Void)?
-    }
-
-    private var pending: [Job] = []
     private var worker: Task<Void, Never>?
-    private var activeEntryID: UUID?
-    private var activeJobTask: Task<SharedOriginalCopies.CopyOutcome, Never>?
+    private var onChange: (@Sendable () -> Void)?
 
     public init() {}
 
-    public func enqueue(
+    public func kick(
         store: SharedHistoryStore = .shared,
-        entryID: UUID,
-        source: URL,
-        projectPath: String?,
-        onComplete: (@Sendable () -> Void)? = nil
+        onEntryUpdated: (@Sendable () -> Void)? = nil
     ) {
-        let standardized = source.standardizedFileURL
-        let ephemeral = SharedOriginalCopies.isEphemeralSource(standardized)
-        let job = Job(
-            store: store,
-            entryID: entryID,
-            source: standardized,
-            projectPath: projectPath,
-            isEphemeralSource: ephemeral,
-            onComplete: onComplete
-        )
-        if ephemeral, let insertIndex = pending.firstIndex(where: { !$0.isEphemeralSource }) {
-            pending.insert(job, at: insertIndex)
-        } else {
-            pending.append(job)
+        if let onEntryUpdated {
+            onChange = onEntryUpdated
         }
         guard worker == nil else { return }
         worker = Task.detached(priority: .background) { [weak self] in
-            await self?.drain()
+            await self?.run(store: store)
         }
     }
 
-    public func cancel(entryID: UUID) {
-        pending.removeAll { $0.entryID == entryID }
-        if activeEntryID == entryID {
-            activeJobTask?.cancel()
-        }
-    }
-
-    public func cancelAll() {
-        pending.removeAll()
-        activeJobTask?.cancel()
-    }
-
-    private func drain() async {
-        while !pending.isEmpty {
-            let job = pending.removeFirst()
-            activeEntryID = job.entryID
-            let task = Task.detached(priority: .background) {
-                await SharedOriginalCopies.keepCopy(
-                    for: job.entryID,
-                    source: job.source,
-                    projectPath: job.projectPath,
-                    in: job.store,
-                    allowRealCopy: true
-                )
-            }
-            activeJobTask = task
-            let outcome = await task.value
-            activeJobTask = nil
-            activeEntryID = nil
-            switch outcome {
-            case .reusedExisting, .cloned, .copied:
-                job.onComplete?()
-            case .skippedManagedByProject, .needsRealCopy, .failed:
-                break
-            }
-        }
+    private func run(store: SharedHistoryStore) async {
+        let notify = onChange
+        await SharedOriginalCopies.drainPending(in: store, onEntryUpdated: notify)
         worker = nil
+        if await store.hasPendingCopies() {
+            kick(store: store, onEntryUpdated: notify)
+        }
     }
 }
 
@@ -100,28 +44,19 @@ public enum SharedOriginalCopies: Sendable {
     /// Leave at least 10 GB free when making a real (non-cloned) copy.
     public static let minimumRemainingFreeBytes: Int64 = 10_000_000_000
     private static let tempPrefix = ".shared-copy-"
+    private static let restoreTempPrefix = ".lutty-restore-"
     private static let tempSuffix = ".tmp"
+    private static let staleRestoreTempAge: TimeInterval = 3600
     private static let copyChunkBytes = 256 * 1024
-
-    public enum CopyOutcome: Sendable, Equatable {
-        case skippedManagedByProject
-        case reusedExisting(fileName: String, size: Int64)
-        case cloned(fileName: String, size: Int64)
-        case copied(fileName: String, size: Int64)
-        case needsRealCopy
-        case failed
-    }
 
     /// True when `source` lives inside a saved `.luttyproj` package (such as `media/` or `takes/`).
     /// Files inside an unsaved scratch project (`ScratchProjectManager.defaultScratchRoot`) return `false`
     /// because discarding that project deletes them.
     public static func isManagedBySavedProject(
         source: URL,
-        projectPath: String?,
         scratchRoot: URL = ScratchProjectManager.defaultScratchRoot
     ) -> Bool {
         let resolvedSource = source.resolvingSymlinksInPath().standardizedFileURL
-        let normalizedSource = LibraryPathKey.normalizedFilePath(resolvedSource.path)
         let normalizedScratch = LibraryPathKey.normalizedFolderPath(
             scratchRoot.resolvingSymlinksInPath().standardizedFileURL.path
         )
@@ -131,7 +66,6 @@ public enum SharedOriginalCopies: Sendable {
                 || normalizedPackagePath.hasPrefix(normalizedScratch + "/")
         }
 
-        // Check whether the file itself lives inside any `.luttyproj` package outside Scratch.
         var cursor = resolvedSource.deletingLastPathComponent()
         while cursor.path != "/" && !cursor.path.isEmpty {
             if cursor.pathExtension.caseInsensitiveCompare(ProjectPackageLayout.fileExtension) == .orderedSame {
@@ -141,17 +75,6 @@ public enum SharedOriginalCopies: Sendable {
             let parent = cursor.deletingLastPathComponent()
             if parent.path == cursor.path { break }
             cursor = parent
-        }
-
-        // Also check the recorded project path if provided and saved outside Scratch.
-        if let projectPath, !projectPath.isEmpty {
-            let resolvedProject = URL(fileURLWithPath: projectPath).resolvingSymlinksInPath().standardizedFileURL
-            if resolvedProject.pathExtension.caseInsensitiveCompare(ProjectPackageLayout.fileExtension) == .orderedSame {
-                let normalizedProject = LibraryPathKey.normalizedFolderPath(resolvedProject.path)
-                if !isUnderScratch(normalizedProject), normalizedSource.hasPrefix(normalizedProject + "/") {
-                    return true
-                }
-            }
         }
         return false
     }
@@ -179,158 +102,243 @@ public enum SharedOriginalCopies: Sendable {
         return false
     }
 
-    /// Ensures `entryID` has a kept copy in `store.originalsDirectory`, deduplicating by size first
-    /// and byte contents only when sizes match. Uses `clonefile` first and falls back to a verified
-    /// real copy (respecting `minimumFreeBytes`) when `allowRealCopy` is true.
-    @discardableResult
-    public static func keepCopy(
-        for entryID: UUID,
-        source: URL,
-        projectPath: String?,
-        in store: SharedHistoryStore,
-        allowRealCopy: Bool = true,
+    /// Drains every `pendingCopy` entry in `store` one at a time under `Originals/.copy.lock`.
+    /// A second concurrent drainer that cannot acquire `.copy.lock` immediately exits at once.
+    /// After releasing the lock, re-checks `shared.json` so an entry recorded right as the drainer
+    /// finished is never stranded.
+    public static func drainPending(
+        in store: SharedHistoryStore = .shared,
         allowClone: Bool = true,
         scratchRoot: URL = ScratchProjectManager.defaultScratchRoot,
         minimumFreeBytes: Int64 = minimumRemainingFreeBytes,
-        freeSpaceProvider: @Sendable (URL) -> Int64? = { VolumeSpace.availableBytes(for: $0) }
-    ) async -> CopyOutcome {
-        if isManagedBySavedProject(source: source, projectPath: projectPath, scratchRoot: scratchRoot) {
-            return .skippedManagedByProject
-        }
-        if store.isInsideOriginalsDirectory(source) {
-            return .failed
-        }
+        freeSpaceProvider: @Sendable (URL) -> Int64? = { VolumeSpace.availableBytes(for: $0) },
+        onEntryUpdated: (@Sendable () -> Void)? = nil
+    ) async {
+        while true {
+            guard prepareOriginalsDirectory(in: store) else { return }
+            guard let lockFD = tryAcquireCopyLockNonBlocking(in: store.originalsDirectory) else {
+                return
+            }
 
-        let originalsDir = store.originalsDirectory
-        do {
-            try FileManager.default.createDirectory(
-                at: originalsDir,
-                withIntermediateDirectories: true,
-                attributes: [.posixPermissions: 0o700]
+            let madeProgress: Bool
+            do {
+                defer { _ = Darwin.close(lockFD) }
+                madeProgress = await drainWhileLocked(
+                    in: store,
+                    allowClone: allowClone,
+                    scratchRoot: scratchRoot,
+                    minimumFreeBytes: minimumFreeBytes,
+                    freeSpaceProvider: freeSpaceProvider,
+                    onEntryUpdated: onEntryUpdated
+                )
+            }
+
+            // Re-check after releasing `.copy.lock` so a newly added entry is never stranded.
+            guard await store.hasPendingCopies() else { return }
+            if !madeProgress { return }
+        }
+    }
+
+    private static func drainWhileLocked(
+        in store: SharedHistoryStore,
+        allowClone: Bool,
+        scratchRoot: URL,
+        minimumFreeBytes: Int64,
+        freeSpaceProvider: @Sendable (URL) -> Int64?,
+        onEntryUpdated: (@Sendable () -> Void)?
+    ) async -> Bool {
+        await cleanupOriginals(in: store)
+
+        var madeProgress = false
+        var attemptedInPass: Set<UUID> = []
+
+        while true {
+            let entries = await store.load()
+            let pending = entries.filter { $0.pendingCopy && !attemptedInPass.contains($0.id) }
+            guard !pending.isEmpty else { break }
+
+            // Prioritise ephemeral Camera Desk sources in Caches/temp before slower card copies.
+            let nextEntry = pending.first(where: { item in
+                guard let path = item.originalPath, !path.isEmpty else { return false }
+                return isEphemeralSource(URL(fileURLWithPath: path))
+            }) ?? pending[0]
+            attemptedInPass.insert(nextEntry.id)
+
+            let updated = await processPendingEntry(
+                nextEntry,
+                allEntries: entries,
+                in: store,
+                allowClone: allowClone,
+                scratchRoot: scratchRoot,
+                minimumFreeBytes: minimumFreeBytes,
+                freeSpaceProvider: freeSpaceProvider
             )
-        } catch {
-            return .failed
-        }
-
-        // When only a fast inline clone is allowed (CLI foreground), hand cross-volume sources off to the
-        // detached worker immediately without waiting on `.copy.lock` or reading from a slow card.
-        if !allowRealCopy {
-            let preflightSource = source.resolvingSymlinksInPath().standardizedFileURL
-            guard !VolumeSpace.isUnmountedVolumePath(preflightSource),
-                  let preflightSize = regularFileSize(at: preflightSource),
-                  preflightSize > 0 else {
-                return .failed
-            }
-            if !allowClone || !sameDevice(preflightSource, originalsDir) {
-                return .needsRealCopy
+            if updated {
+                madeProgress = true
+                onEntryUpdated?()
+            } else {
+                let stillPending = (await store.item(id: nextEntry.id))?.pendingCopy == true
+                if !stillPending {
+                    madeProgress = true
+                }
             }
         }
 
-        let copyLock = originalsDir.appending(path: ".copy.lock")
-        let lockTimeout: Duration = allowRealCopy ? .seconds(30) : .milliseconds(250)
-        do {
-            return try await POSIXFileLock.withExclusiveLockAsync(at: copyLock, timeout: lockTimeout) { () async throws -> CopyOutcome in
-                cleanupLeftoverTempFiles(in: originalsDir)
-                if Task.isCancelled { return .failed }
+        return madeProgress
+    }
 
-                let resolvedSource = source.resolvingSymlinksInPath().standardizedFileURL
-                guard !VolumeSpace.isUnmountedVolumePath(resolvedSource),
-                      let sourceSize = regularFileSize(at: resolvedSource),
-                      sourceSize > 0 else {
-                    return .failed
-                }
+    private static func processPendingEntry(
+        _ entry: SharedItem,
+        allEntries: [SharedItem],
+        in store: SharedHistoryStore,
+        allowClone: Bool,
+        scratchRoot: URL,
+        minimumFreeBytes: Int64,
+        freeSpaceProvider: @Sendable (URL) -> Int64?
+    ) async -> Bool {
+        guard let rawPath = entry.originalPath, !rawPath.isEmpty else {
+            try? await store.clearPendingCopy(entryID: entry.id)
+            return false
+        }
+        let sourceURL = URL(fileURLWithPath: rawPath).standardizedFileURL
+        if isManagedBySavedProject(source: sourceURL, scratchRoot: scratchRoot)
+            || store.isInsideOriginalsDirectory(sourceURL) {
+            try? await store.clearPendingCopy(entryID: entry.id)
+            return false
+        }
 
-                // 1. Deduplicate against existing kept copies: check size first, read bytes only when sizes match.
-                let existingEntries = await store.load()
-                guard existingEntries.contains(where: { $0.id == entryID }) else {
-                    return .failed
-                }
+        let resolvedSource = sourceURL.resolvingSymlinksInPath().standardizedFileURL
+        guard !VolumeSpace.isUnmountedVolumePath(resolvedSource) else {
+            try? await store.clearPendingCopy(entryID: entry.id)
+            return false
+        }
 
-                var checkedCopyNames: Set<String> = []
-                for existing in existingEntries {
-                    if Task.isCancelled { return .failed }
-                    guard let fileName = existing.keptCopyFileName,
-                          checkedCopyNames.insert(fileName).inserted,
-                          let existingURL = store.keptCopyURL(for: fileName),
-                          let existingSize = regularFileSize(at: existingURL),
-                          existingSize == sourceSize else {
-                        continue
-                    }
-                    if filesHaveIdenticalContents(existingURL, resolvedSource) {
-                        if Task.isCancelled { return .failed }
-                        let attached = (try? await store.attachKeptCopy(
-                            entryID: entryID,
-                            fileName: fileName,
-                            size: sourceSize
-                        )) ?? false
-                        if attached {
-                            return .reusedExisting(fileName: fileName, size: sourceSize)
-                        }
-                        // If the entry itself was removed, stop; if only the reused copy vanished, keep checking.
-                        guard await store.item(id: entryID) != nil else { return .failed }
-                        continue
-                    }
-                }
+        // Open the source once and verify size, modification time and inode against what was recorded.
+        let srcFD = resolvedSource.withUnsafeFileSystemRepresentation { path -> Int32 in
+            guard let path else { errno = EINVAL; return -1 }
+            return Darwin.open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        }
+        guard srcFD >= 0 else {
+            try? await store.clearPendingCopy(entryID: entry.id)
+            return false
+        }
+        defer { _ = Darwin.close(srcFD) }
 
-                // 2. Stage copy to a temporary name in Originals/, clone first, then real copy fallback.
-                let tempURL = originalsDir.appending(path: "\(tempPrefix)\(UUID().uuidString)\(tempSuffix)")
-                let finalName = makeCopyFileName(from: resolvedSource)
-                let finalURL = originalsDir.appending(path: finalName)
-                var renamed = false
-                defer {
-                    if !renamed {
-                        unlinkNoThrow(tempURL)
-                    }
-                }
+        var beforeStat = Darwin.stat()
+        guard Darwin.fstat(srcFD, &beforeStat) == 0,
+              (beforeStat.st_mode & S_IFMT) == S_IFREG,
+              beforeStat.st_size > 0,
+              statMatchesRecordedCopyIdentity(beforeStat, item: entry) else {
+            try? await store.clearPendingCopy(entryID: entry.id)
+            return false
+        }
+        let sourceSize = Int64(beforeStat.st_size)
 
-                if Task.isCancelled { return .failed }
-                let wasCloned = allowClone && tryCloneFile(from: resolvedSource, to: tempURL, expectedSize: sourceSize)
-                if !wasCloned {
-                    guard allowRealCopy else {
-                        return .needsRealCopy
-                    }
-                    guard let freeBytes = freeSpaceProvider(originalsDir),
-                          freeBytes >= minimumFreeBytes,
-                          freeBytes - minimumFreeBytes >= sourceSize else {
-                        return .failed
-                    }
-                    guard copyFileVerified(from: resolvedSource, to: tempURL, expectedSize: sourceSize) else {
-                        return .failed
-                    }
+        // 1. Deduplicate against existing kept copies: check size first, compare bytes against `srcFD` on match.
+        var checkedCopyNames: Set<String> = []
+        for existing in allEntries {
+            guard let fileName = existing.keptCopyFileName,
+                  SharedHistoryStore.isValidGeneratedCopyName(fileName),
+                  checkedCopyNames.insert(fileName).inserted,
+                  let existingURL = store.keptCopyURL(for: fileName),
+                  let existingSize = regularFileSize(at: existingURL),
+                  existingSize == sourceSize else {
+                continue
+            }
+            if filesHaveIdenticalContents(existingURL, openDescriptor: srcFD, expectedSize: sourceSize) {
+                guard descriptorStillMatches(srcFD, expected: beforeStat) else {
+                    try? await store.clearPendingCopy(entryID: entry.id)
+                    return false
                 }
-
-                if Task.isCancelled { return .failed }
-                let rc = tempURL.withUnsafeFileSystemRepresentation { src in
-                    finalURL.withUnsafeFileSystemRepresentation { dst -> Int32 in
-                        guard let src, let dst else { errno = EINVAL; return -1 }
-                        return Darwin.rename(src, dst)
-                    }
-                }
-                guard rc == 0 else { return .failed }
-                renamed = true
-
-                if Task.isCancelled {
-                    unlinkNoThrow(finalURL)
-                    return .failed
-                }
-                let attached = (try? await store.attachKeptCopy(
-                    entryID: entryID,
-                    fileName: finalName,
+                let attached = (try? await store.attachExistingKeptCopy(
+                    entryID: entry.id,
+                    fileName: fileName,
                     size: sourceSize
                 )) ?? false
-                guard attached else {
-                    // Entry disappeared or attaching failed; remove the freshly created copy so no orphan stays behind.
-                    unlinkNoThrow(finalURL)
-                    return .failed
+                if attached {
+                    return true
                 }
-                return wasCloned
-                    ? .cloned(fileName: finalName, size: sourceSize)
-                    : .copied(fileName: finalName, size: sourceSize)
+                guard (await store.item(id: entry.id))?.pendingCopy == true else {
+                    return false
+                }
             }
-        } catch let error as POSIXError where !allowRealCopy && error.code == .EWOULDBLOCK {
-            return .needsRealCopy
-        } catch {
-            return .failed
+        }
+
+        // 2. Stage copy to a temporary name in Originals/ from `srcFD`: fclonefileat first, then verified real copy.
+        let originalsDir = store.originalsDirectory
+        guard (try? SharedHistoryStore.validateNotSymlink(at: originalsDir, expectDirectory: true)) != nil else {
+            return false
+        }
+        let tempURL = originalsDir.appending(path: "\(tempPrefix)\(UUID().uuidString)\(tempSuffix)")
+        let finalName = makeCopyFileName(from: resolvedSource)
+        var attached = false
+        defer {
+            if !attached {
+                unlinkNoThrow(tempURL)
+            }
+        }
+
+        let wasCloned = allowClone && tryCloneDescriptor(srcFD, to: tempURL, expectedSize: sourceSize, mode: 0o600)
+        if wasCloned {
+            guard descriptorStillMatches(srcFD, expected: beforeStat) else {
+                try? await store.clearPendingCopy(entryID: entry.id)
+                return false
+            }
+        } else {
+            guard let freeBytes = freeSpaceProvider(originalsDir),
+                  freeBytes >= minimumFreeBytes,
+                  freeBytes - minimumFreeBytes >= sourceSize else {
+                try? await store.clearPendingCopy(entryID: entry.id)
+                return false
+            }
+            guard copyDescriptorVerified(from: srcFD, to: tempURL, expectedSize: sourceSize, mode: 0o600),
+                  descriptorStillMatches(srcFD, expected: beforeStat) else {
+                try? await store.clearPendingCopy(entryID: entry.id)
+                return false
+            }
+        }
+
+        // 3. Rename temp -> final and persist under `.shared.json.lock`.
+        attached = (try? await store.attachStagedKeptCopy(
+            entryID: entry.id,
+            stagedTempURL: tempURL,
+            finalFileName: finalName,
+            size: sourceSize
+        )) ?? false
+        return attached
+    }
+
+    /// Cleans up stale `.shared-copy-*.tmp` files under `.copy.lock`, and deletes unreferenced
+    /// generated-name copies only when `shared.json` is healthy and no damaged list was set aside.
+    public static func cleanupOriginals(in store: SharedHistoryStore) async {
+        let originalsDir = store.originalsDirectory
+        guard (try? SharedHistoryStore.validateNotSymlink(
+            at: originalsDir.deletingLastPathComponent(),
+            expectDirectory: true
+        )) != nil,
+              (try? SharedHistoryStore.validateNotSymlink(at: originalsDir, expectDirectory: true)) != nil,
+              let contents = try? FileManager.default.contentsOfDirectory(
+                  at: originalsDir,
+                  includingPropertiesForKeys: nil
+              ) else {
+            return
+        }
+
+        let cleanupState = await store.readCopyCleanupState()
+        for url in contents {
+            let name = url.lastPathComponent
+            if name.hasPrefix(tempPrefix) && name.hasSuffix(tempSuffix) {
+                if regularFileSize(at: url) != nil {
+                    unlinkNoThrow(url)
+                }
+                continue
+            }
+            if case .healthy(let referenced) = cleanupState,
+               SharedHistoryStore.isValidGeneratedCopyName(name),
+               !referenced.contains(name),
+               regularFileSize(at: url) != nil {
+                unlinkNoThrow(url)
+            }
         }
     }
 
@@ -369,17 +377,31 @@ public enum SharedOriginalCopies: Sendable {
 
     /// Puts a kept copy back into the camera import folder (`<base>/<YYYY-MM-DD>/<originalName>`) as a clone
     /// (falling back to a verified copy across disks), never replacing an existing different file and reusing
-    /// an identical file already put back there.
+    /// an identical file already put back there. Opens the copy once up front so concurrent deletion cannot break it.
     public static func restoreFromKeptCopy(
         item: SharedItem,
         copyURL: URL,
         baseDirectoryOverride: URL? = nil,
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) throws -> (url: URL, isDefaultPicturesFolder: Bool) {
-        let resolvedCopy = copyURL.resolvingSymlinksInPath().standardizedFileURL
-        guard let copySize = regularFileSize(at: resolvedCopy), copySize > 0 else {
+        try SharedHistoryStore.validateNotSymlink(at: copyURL.deletingLastPathComponent(), expectDirectory: true)
+
+        let copyFD = copyURL.withUnsafeFileSystemRepresentation { path -> Int32 in
+            guard let path else { errno = EINVAL; return -1 }
+            return Darwin.open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        }
+        guard copyFD >= 0 else {
             throw LuttyError.message("The kept copy could not be read.")
         }
+        defer { _ = Darwin.close(copyFD) }
+
+        var copyStat = Darwin.stat()
+        guard Darwin.fstat(copyFD, &copyStat) == 0,
+              (copyStat.st_mode & S_IFMT) == S_IFREG,
+              copyStat.st_size > 0 else {
+            throw LuttyError.message("The kept copy could not be read.")
+        }
+        let copySize = Int64(copyStat.st_size)
 
         let baseInfo: (url: URL, isDefaultPicturesFolder: Bool)
         if let baseDirectoryOverride {
@@ -387,54 +409,167 @@ public enum SharedOriginalCopies: Sendable {
         } else {
             baseInfo = defaultRestoreBaseDirectory(environment: environment)
         }
+        let displayFolderName = baseInfo.isDefaultPicturesFolder
+            ? "Pictures ▸ Lutty"
+            : baseInfo.url.lastPathComponent
 
         let day = dayFolderName(for: item.captureDate ?? item.date)
         let targetFolder = baseInfo.url.appending(path: day, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: targetFolder, withIntermediateDirectories: true)
 
-        let desiredName = restoredFileName(for: item, copyURL: resolvedCopy)
+        cleanupStaleRestoreTempFiles(in: targetFolder)
 
-        // Reuse an identical file already restored under this name (or numbered variant).
-        for index in 1...9_999 {
-            let candidateName = numberedName(for: desiredName, index: index)
-            let candidateURL = targetFolder.appending(path: candidateName).standardizedFileURL
-            guard let stat = FileStatIdentity.stat(at: candidateURL) else { break }
-            guard (stat.mode & S_IFMT) == S_IFREG else { continue }
-            if stat.size == copySize, filesHaveIdenticalContents(candidateURL, resolvedCopy) {
+        let desiredName = restoredFileName(for: item, copyURL: copyURL)
+
+        // Reuse an identical file already restored under this name or any numbered variant (including across gaps).
+        for candidateURL in existingVariantURLs(for: desiredName, in: targetFolder) {
+            guard let stat = FileStatIdentity.stat(at: candidateURL),
+                  (stat.mode & S_IFMT) == S_IFREG,
+                  stat.size == copySize else {
+                continue
+            }
+            if filesHaveIdenticalContents(candidateURL, openDescriptor: copyFD, expectedSize: copySize) {
                 return (candidateURL, baseInfo.isDefaultPicturesFolder)
             }
         }
 
-        let tempURL = targetFolder.appending(path: ".lutty-restore-\(UUID().uuidString)\(tempSuffix)")
+        let tempURL = targetFolder.appending(path: "\(restoreTempPrefix)\(UUID().uuidString)\(tempSuffix)")
         var published = false
         defer {
             if !published { unlinkNoThrow(tempURL) }
         }
 
-        if !tryCloneFile(from: resolvedCopy, to: tempURL, expectedSize: copySize, mode: 0o644) {
-            guard copyFileVerified(from: resolvedCopy, to: tempURL, expectedSize: copySize, mode: 0o644) else {
-                throw LuttyError.message("Could not restore the kept copy.")
+        if !tryCloneDescriptor(copyFD, to: tempURL, expectedSize: copySize, mode: 0o644) {
+            guard copyDescriptorVerified(from: copyFD, to: tempURL, expectedSize: copySize, mode: 0o644) else {
+                throw LuttyError.message("Could not restore the kept copy into \(displayFolderName).")
             }
         }
 
-        let destination = try publishNonOverwriting(tempURL, as: desiredName, in: targetFolder)
+        let destination = try publishNonOverwriting(
+            tempURL,
+            sourceFD: copyFD,
+            expectedSize: copySize,
+            as: desiredName,
+            in: targetFolder,
+            displayFolderName: displayFolderName
+        )
         published = true
         return (destination.standardizedFileURL, baseInfo.isDefaultPicturesFolder)
     }
 
     // MARK: - Low-Level Helpers
 
-    public static func cleanupLeftoverTempFiles(in originalsDir: URL) {
+    private static func prepareOriginalsDirectory(in store: SharedHistoryStore) -> Bool {
+        let originalsDir = store.originalsDirectory
+        let parentDir = originalsDir.deletingLastPathComponent()
+        do {
+            try SharedHistoryStore.validateNotSymlink(at: parentDir, expectDirectory: true)
+            try SharedHistoryStore.validateNotSymlink(at: originalsDir, expectDirectory: true)
+            try FileManager.default.createDirectory(
+                at: originalsDir,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+            try SharedHistoryStore.validateNotSymlink(at: originalsDir, expectDirectory: true)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private static func tryAcquireCopyLockNonBlocking(in originalsDir: URL) -> Int32? {
+        guard (try? SharedHistoryStore.validateNotSymlink(at: originalsDir, expectDirectory: true)) != nil else {
+            return nil
+        }
+        let lockURL = originalsDir.appending(path: ".copy.lock")
+        let fd = lockURL.withUnsafeFileSystemRepresentation { path -> Int32 in
+            guard let path else { errno = EINVAL; return -1 }
+            return Darwin.open(path, O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        }
+        guard fd >= 0 else { return nil }
+        var info = Darwin.stat()
+        guard Darwin.fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else {
+            _ = Darwin.close(fd)
+            return nil
+        }
+        while Darwin.flock(fd, LOCK_EX | LOCK_NB) != 0 {
+            if errno == EINTR { continue }
+            _ = Darwin.close(fd)
+            return nil
+        }
+        return fd
+    }
+
+    private static func statMatchesRecordedCopyIdentity(_ stat: Darwin.stat, item: SharedItem) -> Bool {
+        if let expectedSize = item.originalFileSize, Int64(stat.st_size) != expectedSize {
+            return false
+        }
+        if let expectedSec = item.originalModifiedSeconds {
+            guard Int(stat.st_mtimespec.tv_sec) == expectedSec else { return false }
+            if let expectedNsec = item.originalModifiedNanoseconds,
+               Int(stat.st_mtimespec.tv_nsec) != expectedNsec {
+                return false
+            }
+        }
+        if let expectedInode = item.originalInode, UInt64(stat.st_ino) != expectedInode {
+            return false
+        }
+        return true
+    }
+
+    private static func descriptorStillMatches(_ fd: Int32, expected: Darwin.stat) -> Bool {
+        var after = Darwin.stat()
+        guard Darwin.fstat(fd, &after) == 0 else { return false }
+        return after.st_dev == expected.st_dev
+            && after.st_ino == expected.st_ino
+            && after.st_size == expected.st_size
+            && after.st_mtimespec.tv_sec == expected.st_mtimespec.tv_sec
+            && after.st_mtimespec.tv_nsec == expected.st_mtimespec.tv_nsec
+    }
+
+    private static func cleanupStaleRestoreTempFiles(in folder: URL) {
         guard let contents = try? FileManager.default.contentsOfDirectory(
-            at: originalsDir,
-            includingPropertiesForKeys: nil
+            at: folder,
+            includingPropertiesForKeys: [.contentModificationDateKey]
         ) else { return }
         for url in contents {
             let name = url.lastPathComponent
-            if name.hasPrefix(tempPrefix) && name.hasSuffix(tempSuffix) {
+            guard name.hasPrefix(restoreTempPrefix) && name.hasSuffix(tempSuffix) else { continue }
+            let modified = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+            if let modified, modified.timeIntervalSinceNow < -staleRestoreTempAge {
                 unlinkNoThrow(url)
             }
         }
+    }
+
+    private static func existingVariantURLs(for desiredName: String, in folder: URL) -> [URL] {
+        guard let contents = try? FileManager.default.contentsOfDirectory(
+            at: folder,
+            includingPropertiesForKeys: nil
+        ) else { return [] }
+        let ns = desiredName as NSString
+        let stem = ns.deletingPathExtension
+        let ext = ns.pathExtension
+        let suffix = ext.isEmpty ? "" : ".\(ext)"
+        let prefix = "\(stem) ("
+
+        var indexed: [(index: Int, url: URL)] = []
+        for url in contents {
+            let name = url.lastPathComponent
+            if name == desiredName {
+                indexed.append((1, url.standardizedFileURL))
+                continue
+            }
+            guard name.hasPrefix(prefix), name.hasSuffix(suffix) else { continue }
+            let afterPrefix = name.dropFirst(prefix.count)
+            let beforeSuffix = afterPrefix.dropLast(suffix.count)
+            guard beforeSuffix.hasSuffix(")"),
+                  let parsed = Int(beforeSuffix.dropLast()),
+                  parsed >= 2 else { continue }
+            indexed.append((parsed, url.standardizedFileURL))
+        }
+        indexed.sort { $0.index < $1.index }
+        return indexed.map(\.url)
     }
 
     private static func makeCopyFileName(from source: URL) -> String {
@@ -467,54 +602,67 @@ public enum SharedOriginalCopies: Sendable {
         return ext.isEmpty ? "\(stem) (\(index))" : "\(stem) (\(index)).\(ext)"
     }
 
-    private static func publishNonOverwriting(_ tempURL: URL, as name: String, in folder: URL) throws -> URL {
+    private static func publishNonOverwriting(
+        _ tempURL: URL,
+        sourceFD: Int32,
+        expectedSize: Int64,
+        as name: String,
+        in folder: URL,
+        displayFolderName: String
+    ) throws -> URL {
         for index in 1...9_999 {
             let candidateName = numberedName(for: name, index: index)
             let target = folder.appending(path: candidateName)
-            let exclusiveRC = tempURL.withUnsafeFileSystemRepresentation { src in
-                target.withUnsafeFileSystemRepresentation { dst -> Int32 in
-                    guard let src, let dst else { errno = EINVAL; return -1 }
-                    return Darwin.renamex_np(src, dst, UInt32(RENAME_EXCL))
+            let exclusiveResult: (rc: Int32, err: Int32) = tempURL.withUnsafeFileSystemRepresentation { src -> (rc: Int32, err: Int32) in
+                target.withUnsafeFileSystemRepresentation { dst -> (rc: Int32, err: Int32) in
+                    guard let src, let dst else { return (-1, EINVAL) }
+                    let rc = Darwin.renamex_np(src, dst, UInt32(RENAME_EXCL))
+                    return (rc, rc == 0 ? 0 : errno)
                 }
             }
-            if exclusiveRC == 0 { return target }
-            if errno == EEXIST { continue }
-            guard errno == ENOTSUP || errno == EINVAL else {
-                throw LuttyError.message("Could not restore the kept copy into \(folder.lastPathComponent).")
+            if exclusiveResult.rc == 0 { return target }
+            if exclusiveResult.err == EEXIST { continue }
+            guard exclusiveResult.err == ENOTSUP || exclusiveResult.err == EINVAL else {
+                throw LuttyError.message("Could not restore the kept copy into \(displayFolderName).")
             }
-            let reserved = target.withUnsafeFileSystemRepresentation { path -> Int32 in
-                guard let path else { errno = EINVAL; return -1 }
-                return Darwin.open(path, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0o644)
+
+            // Filesystem lacks RENAME_EXCL: reserve with O_EXCL and write directly into that descriptor,
+            // never renaming over an existing file.
+            let openResult: (fd: Int32, err: Int32) = target.withUnsafeFileSystemRepresentation { path -> (fd: Int32, err: Int32) in
+                guard let path else { return (-1, EINVAL) }
+                let fd = Darwin.open(path, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, 0o644)
+                return (fd, fd >= 0 ? 0 : errno)
             }
-            if reserved < 0, errno == EEXIST { continue }
-            guard reserved >= 0 else {
-                throw LuttyError.message("Could not restore the kept copy into \(folder.lastPathComponent).")
+            if openResult.fd < 0, openResult.err == EEXIST { continue }
+            guard openResult.fd >= 0 else {
+                throw LuttyError.message("Could not restore the kept copy into \(displayFolderName).")
             }
-            _ = Darwin.close(reserved)
-            let renameRC = tempURL.withUnsafeFileSystemRepresentation { src in
-                target.withUnsafeFileSystemRepresentation { dst -> Int32 in
-                    guard let src, let dst else { errno = EINVAL; return -1 }
-                    return Darwin.rename(src, dst)
-                }
+            let wrote = copyFromDescriptor(
+                sourceFD,
+                toOpenDescriptor: openResult.fd,
+                destinationURL: target,
+                expectedSize: expectedSize,
+                mode: 0o644
+            )
+            if wrote {
+                unlinkNoThrow(tempURL)
+                return target
             }
-            if renameRC == 0 { return target }
             unlinkNoThrow(target)
-            throw LuttyError.message("Could not restore the kept copy into \(folder.lastPathComponent).")
+            throw LuttyError.message("Could not restore the kept copy into \(displayFolderName).")
         }
-        throw LuttyError.message("Too many files share that name in \(folder.lastPathComponent).")
+        throw LuttyError.message("Too many files share that name in \(displayFolderName).")
     }
 
-    private static func tryCloneFile(
-        from source: URL,
+    private static func tryCloneDescriptor(
+        _ sourceFD: Int32,
         to destination: URL,
         expectedSize: Int64,
         mode: mode_t = 0o600
     ) -> Bool {
-        let rc = source.withUnsafeFileSystemRepresentation { src in
-            destination.withUnsafeFileSystemRepresentation { dst -> Int32 in
-                guard let src, let dst else { errno = EINVAL; return -1 }
-                return Darwin.clonefile(src, dst, 0)
-            }
+        let rc = destination.withUnsafeFileSystemRepresentation { dst -> Int32 in
+            guard let dst else { errno = EINVAL; return -1 }
+            return Darwin.fclonefileat(sourceFD, AT_FDCWD, dst, 0)
         }
         guard rc == 0 else { return false }
         let chmodRC = destination.withUnsafeFileSystemRepresentation { dst -> Int32 in
@@ -528,40 +676,45 @@ public enum SharedOriginalCopies: Sendable {
         return true
     }
 
-    private static func copyFileVerified(
-        from source: URL,
+    private static func copyDescriptorVerified(
+        from sourceFD: Int32,
         to destination: URL,
         expectedSize: Int64,
         mode: mode_t = 0o600
     ) -> Bool {
-        let srcFD = source.withUnsafeFileSystemRepresentation { path -> Int32 in
-            guard let path else { errno = EINVAL; return -1 }
-            return Darwin.open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
-        }
-        guard srcFD >= 0 else { return false }
-        defer { _ = Darwin.close(srcFD) }
-
-        var srcInfo = Darwin.stat()
-        guard Darwin.fstat(srcFD, &srcInfo) == 0,
-              (srcInfo.st_mode & S_IFMT) == S_IFREG else {
-            return false
-        }
-
         let dstFD = destination.withUnsafeFileSystemRepresentation { path -> Int32 in
             guard let path else { errno = EINVAL; return -1 }
             return Darwin.open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode)
         }
         guard dstFD >= 0 else { return false }
+        return copyFromDescriptor(
+            sourceFD,
+            toOpenDescriptor: dstFD,
+            destinationURL: destination,
+            expectedSize: expectedSize,
+            mode: mode
+        )
+    }
 
+    /// Rewinds `sourceFD`, copies all bytes into `dstFD`, verifies size, sets mode, flushes and closes `dstFD`.
+    /// Always closes `dstFD` before returning.
+    private static func copyFromDescriptor(
+        _ sourceFD: Int32,
+        toOpenDescriptor dstFD: Int32,
+        destinationURL: URL,
+        expectedSize: Int64,
+        mode: mode_t
+    ) -> Bool {
         var closedDst = false
         defer { if !closedDst { _ = Darwin.close(dstFD) } }
+
+        guard Darwin.lseek(sourceFD, 0, SEEK_SET) == 0 else { return false }
 
         var buffer = [UInt8](repeating: 0, count: copyChunkBytes)
         var totalWritten: Int64 = 0
 
         while true {
-            if Task.isCancelled { return false }
-            let readCount = Darwin.read(srcFD, &buffer, buffer.count)
+            let readCount = Darwin.read(sourceFD, &buffer, buffer.count)
             if readCount == 0 { break }
             if readCount < 0 {
                 if errno == EINTR { continue }
@@ -591,23 +744,20 @@ public enum SharedOriginalCopies: Sendable {
         let closeRC = Darwin.close(dstFD)
         closedDst = true
         guard closeRC == 0 else { return false }
-        return regularFileSize(at: destination) == expectedSize
+        return regularFileSize(at: destinationURL) == expectedSize
     }
 
-    public static func filesHaveIdenticalContents(_ a: URL, _ b: URL) -> Bool {
-        let fdA = a.withUnsafeFileSystemRepresentation { path -> Int32 in
+    private static func filesHaveIdenticalContents(
+        _ existingURL: URL,
+        openDescriptor fdB: Int32,
+        expectedSize: Int64
+    ) -> Bool {
+        let fdA = existingURL.withUnsafeFileSystemRepresentation { path -> Int32 in
             guard let path else { errno = EINVAL; return -1 }
-            return Darwin.open(path, O_RDONLY | O_CLOEXEC)
+            return Darwin.open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
         }
         guard fdA >= 0 else { return false }
         defer { _ = Darwin.close(fdA) }
-
-        let fdB = b.withUnsafeFileSystemRepresentation { path -> Int32 in
-            guard let path else { errno = EINVAL; return -1 }
-            return Darwin.open(path, O_RDONLY | O_CLOEXEC)
-        }
-        guard fdB >= 0 else { return false }
-        defer { _ = Darwin.close(fdB) }
 
         var statA = Darwin.stat()
         var statB = Darwin.stat()
@@ -615,12 +765,14 @@ public enum SharedOriginalCopies: Sendable {
               Darwin.fstat(fdB, &statB) == 0,
               (statA.st_mode & S_IFMT) == S_IFREG,
               (statB.st_mode & S_IFMT) == S_IFREG,
-              statA.st_size == statB.st_size else {
+              Int64(statA.st_size) == expectedSize,
+              Int64(statB.st_size) == expectedSize else {
             return false
         }
         if statA.st_dev == statB.st_dev && statA.st_ino == statB.st_ino {
             return true
         }
+        guard Darwin.lseek(fdB, 0, SEEK_SET) == 0 else { return false }
 
         let chunk = 64 * 1024
         var bufA = [UInt8](repeating: 0, count: chunk)
@@ -644,7 +796,6 @@ public enum SharedOriginalCopies: Sendable {
         }
 
         while true {
-            if Task.isCancelled { return false }
             let nA = readFull(fdA, into: &bufA, maxCount: chunk)
             let nB = readFull(fdB, into: &bufB, maxCount: chunk)
             if nA < 0 || nB < 0 || nA != nB { return false }
@@ -657,20 +808,6 @@ public enum SharedOriginalCopies: Sendable {
             }
             if !equal { return false }
         }
-    }
-
-    private static func sameDevice(_ a: URL, _ b: URL) -> Bool {
-        var statA = Darwin.stat()
-        var statB = Darwin.stat()
-        let rcA = a.withUnsafeFileSystemRepresentation { path -> Int32 in
-            guard let path else { return -1 }
-            return Darwin.stat(path, &statA)
-        }
-        let rcB = b.withUnsafeFileSystemRepresentation { path -> Int32 in
-            guard let path else { return -1 }
-            return Darwin.stat(path, &statB)
-        }
-        return rcA == 0 && rcB == 0 && statA.st_dev == statB.st_dev
     }
 
     private static func regularFileSize(at url: URL) -> Int64? {
