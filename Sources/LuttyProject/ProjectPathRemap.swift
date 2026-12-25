@@ -245,6 +245,7 @@ extension ProjectPathRemap {
         if case .some(.some(let order)) = batch.profileGridOrder, let moved = try updated(order) {
             next.profileGridOrder = .some(.some(moved))
         }
+        next.cameraClocks = batch.cameraClocks
         return next
     }
 

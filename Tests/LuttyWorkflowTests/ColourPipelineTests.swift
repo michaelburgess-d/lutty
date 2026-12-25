@@ -165,6 +165,11 @@ private let colourGrid: [SIMD3<Float>] = {
     )
     let biasMask = engine.readRow(engine.render(biasSource, with: biasGrade, maskOverlay: biasHighlight))
     #expect(biasMask[0].x > 0.9 && biasMask[1].x < 0.05, "highlight mask with Personal Auto: \(biasMask)")
+    // Show Area paints the changed colour red and leaves the rest alone.
+    let shownArea = StyleMaskOverlay(layerID: biasChange.id, colourHighlight: ColourHighlightOverlay(change: biasChange))
+    let painted = engine.readRow(engine.render(biasSource, with: biasGrade, maskOverlay: shownArea))
+    #expect(painted[0].x > afterBiasChange[0].x + 0.05, "changed colour: \(painted[0]) from \(afterBiasChange[0])")
+    #expect(largestDifference([painted[1]], [afterBiasChange[1]]) < 0.02, "unchanged colour: \(painted[1])")
     var localHighlightGrade = Grade()
     localHighlightGrade.autoMode = .off
     var localHighlightAdj = PictureAdjustments()
