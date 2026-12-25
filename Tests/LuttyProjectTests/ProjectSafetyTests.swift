@@ -316,6 +316,8 @@ struct ProjectSafetyTests {
             // This clip has no capture date of its own, so the store compares when its file was made.
             let originalDate = try #require(
                 try originalFile.resourceValues(forKeys: [.creationDateKey]).creationDate)
+            let originalNumber = try #require(
+                try FileManager.default.attributesOfItem(atPath: originalFile.path)[.systemFileNumber] as? UInt64)
 
             let recorded = try await sharedStore.record(
                 SharedItem(
@@ -324,6 +326,7 @@ struct ProjectSafetyTests {
                     originalPath: originalFile.path,
                     originalBookmark: SharedHistoryStore.createBookmark(for: originalFile),
                     originalFileSize: 4,
+                    originalFileNumber: originalNumber,
                     captureDate: originalDate,
                     destinationID: "whatsapp",
                     destinationName: "WhatsApp",
@@ -368,12 +371,12 @@ struct ProjectSafetyTests {
             #expect(resolvedForOpenAfterMove.resolvedOriginalURL?.standardizedFileURL == movedOriginal.standardizedFileURL)
 
             // A different file (different size) placed at the old path is never opened. macOS then follows the bookmark to
-            // that file too, so the moved original counts as missing and can be relinked.
+            // that file too, so the moved original is found by its number on the disk.
             try Data("different-file-placed-at-old-path".utf8).write(to: originalFile, options: .atomic)
             let resolvedWithImpostor = sharedStore.resolve(updatedWithinMinute)
-            #expect(resolvedWithImpostor.resolvedOriginalURL == nil)
+            #expect(resolvedWithImpostor.resolvedOriginalURL?.resolvingSymlinksInPath() == movedOriginal.resolvingSymlinksInPath())
             let resolvedForOpenWithImpostor = await sharedStore.resolveForOpen(updatedWithinMinute)
-            #expect(resolvedForOpenWithImpostor.resolvedOriginalURL == nil)
+            #expect(resolvedForOpenWithImpostor.resolvedOriginalURL?.resolvingSymlinksInPath() == movedOriginal.resolvingSymlinksInPath())
 
             // Once the moved original is gone too, neither the impostor nor any finished copy is opened.
             try FileManager.default.removeItem(at: movedOriginal)
@@ -1184,6 +1187,18 @@ struct ProjectSafetyTests {
             try FileManager.default.removeItem(at: photo)
             #expect(await pairStore.lastOriginals(removing: one.id).isEmpty)
             #expect(await pairStore.lastOriginals().count == 1)
+
+            // A camera file still in the cache will be deleted without asking, so its copy is already the last original.
+            let cache = URL.cachesDirectory.appending(path: "lutty-tests-\(UUID().uuidString)", directoryHint: .isDirectory)
+            defer { try? FileManager.default.removeItem(at: cache) }
+            let shot = cache.appending(path: "shot.jpg")
+            try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
+            try Self.write(Data("shot".utf8), to: shot)
+            let cacheStore = SharedHistoryStore(file: dir.appending(path: "cache/shared.json"))
+            let cached = try await Self.share(shot, in: cacheStore)
+            #expect(await cacheStore.resolveForOpen(cached).isOriginalAvailable)
+            await SharedOriginalCopies.drainPending(in: cacheStore)
+            #expect(await cacheStore.lastOriginals(removing: cached.id).map(\.id) == [cached.id])
 
             // Clear List and Remove All Copies also delete copies that no entry uses.
             #expect(await pairStore.hasUnlistedCopies() == false)

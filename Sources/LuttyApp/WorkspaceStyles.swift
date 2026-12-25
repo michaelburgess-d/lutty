@@ -186,6 +186,17 @@ extension Workspace {
         if isVideo, let pixels = lastPixels {
             let image = videoGeometry.map { $0.present(pixels, using: previewEngine, input: grade.input) }
                 ?? previewEngine.videoFrame(pixels, orientation: orientation, input: grade.input)
+            if let replacement = grade.activePictureReplacement(at: playhead) {
+                // A replaced screen is ordinary video, and the tiles never show what it hides.
+                return StyleThumbnailRenderer.Photo(
+                    revision: frameRevision,
+                    image: PictureReplacementRenderer.frame(for: replacement, at: playhead, targetExtent: image.extent,
+                                                            engine: previewEngine, session: previewPictureReplacements),
+                    input: .display,
+                    rendering: grade.rendering,
+                    technicalLook: nil
+                )
+            }
             return StyleThumbnailRenderer.Photo(
                 revision: frameRevision,
                 image: image,
@@ -678,8 +689,11 @@ extension Workspace {
                 self.report(error, doing: "adjust the picture automatically", unaffected: "The picture is unchanged.")
             case .success(let (estimate, autoBias)):
                 self.succeeded(doing: "adjust the picture automatically")
-                guard self.grade.picture == settings.picture else {
-                    self.status = "Kept your newer Adjustments edit."
+                // Also what the measurement and the remembered tweaks were chosen for.
+                guard self.grade.picture == settings.picture, self.grade.autoMode == settings.autoMode,
+                      self.grade.autoBias == settings.autoBias, self.grade.input == settings.input,
+                      self.grade.rendering == settings.rendering else {
+                    self.status = "Kept your newer edit. Run \(label) again to use it."
                     return
                 }
                 self.styleAutoReport = StyleAutoReport(asset: asset, estimate: estimate, controls: controls)

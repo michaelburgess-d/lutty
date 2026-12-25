@@ -96,7 +96,7 @@ struct UnifyPrimaryActionHeader: View {
 
     /// Reports an export started from Export Reel… to the guided tutorial. Only the export the tutorial waits for
     /// can finish it; a refused export shows its reason in the tutorial's callout.
-    private static func report(_ export: UnifyWorkspace.Export, to tutorials: GuidedTutorials) {
+    static func report(_ export: UnifyWorkspace.Export, to tutorials: GuidedTutorials) {
         let waitingForThis = tutorials.run?.pendingReel == export.destination
         switch export.state {
         case .preparing, .rendering:
@@ -336,6 +336,7 @@ struct UnifyPanel: View {
             .buttonStyle(LuttyLinkButtonStyle())
             .optionTooltip("Choose Format", detail: "Opens Export, where you set framing, frame rate, codec and the folder.")
             .accessibilityIdentifier("lutty.unify.chooseFormat")
+        TutorialStartLink(guide: .oneVideoManyClips, workspace: workspace)
     }
 
     private func selectedShotDetailsCard(_ shot: UnifyWorkspace.InspectedShotDetails) -> some View {
@@ -619,9 +620,15 @@ struct UnifyPanel: View {
     @ViewBuilder
     private var transitions: some View {
         let style = unify.options.style
-        LuttyPicker("Transition", selection: Binding(get: { recipe.transition }, set: { unify.options.transition = $0 }),
-                    choices: UnifyTransition.allCases.map { .init($0, $0.title) })
+        LuttyPicker("Transition", selection: Binding<UnifyTransition>(
+            get: { recipe.transition },
+            set: {
+                unify.options.transition = $0
+                workspace.tutorials.perform(.reelTransition)
+            }
+        ), choices: UnifyTransition.allCases.map { .init($0, $0.title) })
             .optionTooltip("Transition", detail: "How each shot hands over to the next. Dissolves and slides overlap neighbouring shots; cuts switch cleanly.")
+            .tutorialTarget(.reelTransition)
         if recipe.transition != .cut {
             LuttySlider(
                 title: "Transition length",
@@ -629,7 +636,10 @@ struct UnifyPanel: View {
                 fallback: style.recipe.transitionSeconds,
                 in: 0.05...3,
                 step: 0.05,
-                readout: UnifyFormat.seconds(recipe.transitionSeconds)
+                readout: UnifyFormat.seconds(recipe.transitionSeconds),
+                onEditingChanged: { editing in
+                    if !editing { workspace.tutorials.perform(.reelTransition) }
+                }
             )
             .optionTooltip("Transition Length", detail: "Duration of each transition between shots (0.05–3 s). Clamped automatically on short shots.")
         }
@@ -728,19 +738,35 @@ struct UnifyPanel: View {
         let style = unify.options.style
 
         LuttyGroupLabel("Sound in Your Videos")
-        LuttyPicker("Original sound", selection: $unify.options.audio.clipAudio, choices: [
+        LuttyPicker("Original sound", selection: Binding<UnifyOptions.Audio.ClipAudio>(
+            get: { unify.options.audio.clipAudio },
+            set: {
+                unify.options.audio.clipAudio = $0
+                workspace.tutorials.perform(.reelAudio)
+            }
+        ), choices: [
             .init(.style, "Template default (\(style.recipe.keepsClipAudio ? "keep" : "mute"))"),
             .init(.keep, "Keep"), .init(.mute, "Mute"),
         ])
             .optionTooltip("Original Sound", detail: "Keep or mute the sound recorded in your videos, or do what the template does.")
-        Toggle("Normalise loudness", isOn: $unify.options.audio.normalize)
+            .tutorialTarget(.reelAudio)
+        Toggle("Normalise loudness", isOn: Binding<Bool>(
+            get: { unify.options.audio.normalize },
+            set: {
+                unify.options.audio.normalize = $0
+                workspace.tutorials.perform(.reelAudio)
+            }
+        ))
             .optionTooltip("Normalise Loudness", detail: "Even out volume differences between video files so quiet and loud shots play at a consistent level.")
         LuttySlider(
             title: "Noise reduction",
             value: $unify.options.audio.noiseReduction,
             fallback: style.recipe.noiseReduction,
             in: 0...1,
-            readout: recipe.noiseReduction.formatted(.percent.precision(.fractionLength(0)))
+            readout: recipe.noiseReduction.formatted(.percent.precision(.fractionLength(0))),
+            onEditingChanged: { editing in
+                if !editing { workspace.tutorials.perform(.reelAudio) }
+            }
         )
         .optionTooltip("Noise Reduction", detail: "Reduce steady background noise in video file audio from 0% (off) to 100% (strong).")
 
@@ -876,6 +902,7 @@ struct UnifyPanel: View {
         guard panel.runModal() == .OK, let url = panel.url else { return }
         // Choosing the same file again reads it again, as after replacing it on disk.
         if unify.options.audio.soundtrack == url { unify.retrySoundtrack() } else { unify.options.audio.soundtrack = url }
+        workspace.tutorials.perform(.reelAudio)
     }
 }
 

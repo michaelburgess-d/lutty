@@ -7071,6 +7071,72 @@
       "reason": "App-only temporary preview toggle that is never saved or exported; CLI inspects draft changes via composite draft --changes-only."
     },
     {
+      "kind": "workspaceMethod",
+      "id": "CompositeWorkspace.refreshSavedLessonThemes",
+      "where": "Sources/LuttyApp/Record/CompositeLessonThemesWorkspace.swift",
+      "cli": [
+        "composite theme list",
+        "composite theme show"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "CompositeWorkspace.saveCurrentLessonTheme",
+      "where": "Sources/LuttyApp/Record/CompositeLessonThemesWorkspace.swift",
+      "cli": [
+        "composite theme save"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "CompositeWorkspace.renameLessonTheme",
+      "where": "Sources/LuttyApp/Record/CompositeLessonThemesWorkspace.swift",
+      "cli": [
+        "composite theme rename"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "CompositeWorkspace.removeLessonTheme",
+      "where": "Sources/LuttyApp/Record/CompositeLessonThemesWorkspace.swift",
+      "cli": [
+        "composite theme remove"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "CompositeWorkspace.applyLessonTheme",
+      "where": "Sources/LuttyApp/Record/CompositeLessonThemesWorkspace.swift",
+      "cli": [
+        "composite theme apply"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
       "kind": "uiAction",
       "id": "stream.on-air",
       "where": "Sources/LuttyCLI/UIActions.swift",

@@ -2135,6 +2135,7 @@ private enum MediaSelectorHelpers {
         switch (tutorials.expected, role) {
         case (.select(let count)?, .choose): .select(count)
         case (.reelAdd(let count)?, .storyboardMembership): .reelAdd(count)
+        case (.reelSwap?, .storyboardMembership): .reelSwap
         case (.copyForWhatsApp?, .choose): .copyForWhatsApp
         default: nil
         }

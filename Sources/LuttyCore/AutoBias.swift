@@ -104,7 +104,7 @@ public struct AutoBias: Codable, Equatable, Sendable {
 
     /// Where a saved Personal Auto offset belongs for an Auto Adjust or Enhance run.
     public struct Placement: Equatable, Sendable {
-        /// Offset to apply into the Picture sliders (always `nil` when Normalise Source is on).
+        /// Offset to apply into the Picture sliders.
         public let sliderBias: AutoBias?
         /// The `grade.autoBias` value the edit should carry.
         public let itemBias: AutoBias?
@@ -116,9 +116,10 @@ public struct AutoBias: Codable, Equatable, Sendable {
     }
 
     /// Decides where a saved Personal Auto offset lives so it is never counted twice.
-    /// - Normalise Source on (`autoMode` resolves to anything but `.off`): the offset lives in `grade.autoBias` only
-    ///   (`sliderBias == nil`). If the file has no `autoBias` yet, `itemBias` takes the saved offset for `controls`.
-    ///   If it already has one, `itemBias` keeps its offsets and only gains saved ones for `controls` it lacks.
+    /// - Normalise Source on (`autoMode` resolves to anything but `.off`): `itemBias` takes the saved offset for
+    ///   `controls`, or keeps the offsets the file has and only gains saved ones it lacks. The same offset goes into
+    ///   the sliders, so the tweaks stay when Normalise Source is turned off. `applying(to:)` takes the sliders' share
+    ///   off first, so they count once.
     /// - Normalise Source off: the offset goes into the sliders (`sliderBias`), and `grade.autoBias` is left alone.
     public static func placement(
         saved: AutoBias?,
@@ -132,7 +133,8 @@ public struct AutoBias: Codable, Equatable, Sendable {
             return Placement(sliderBias: saved?.filtered(to: controls), itemBias: grade.autoBias)
         }
         let added = saved?.filtered(to: controls)
-        return Placement(sliderBias: nil, itemBias: grade.autoBias?.addingMissing(from: added) ?? added)
+        let itemBias = grade.autoBias?.addingMissing(from: added) ?? added
+        return Placement(sliderBias: itemBias?.filtered(to: controls), itemBias: itemBias)
     }
 
     /// This offset plus `other`'s offsets for controls it doesn't have.
@@ -201,7 +203,7 @@ public struct AutoBias: Codable, Equatable, Sendable {
     }
 }
 
-/// What remembered tweaks added to the Picture sliders when Auto Adjust or Enhance ran with Normalise Source off.
+/// What remembered tweaks added to the Picture sliders when Auto Adjust or Enhance ran.
 /// It is part of `PictureAdjustments`, so Undo, paste, recipes, snapshots and saved projects carry it with the sliders.
 /// A control counts as active only while its slider still holds `withBias`.
 public struct AutoBiasSliderRecord: Codable, Equatable, Sendable {

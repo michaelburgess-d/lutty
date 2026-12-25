@@ -7,6 +7,9 @@ public struct LastExportPresets: Codable, Equatable, Sendable {
 
     public var photo: String?
     public var video: String?
+    /// When each export was asked for, so one that finishes late doesn't replace a newer choice.
+    var photoRequestedAt: TimeInterval?
+    var videoRequestedAt: TimeInterval?
 
     public init(photo: String? = nil, video: String? = nil) {
         self.photo = photo
@@ -35,16 +38,20 @@ public struct LastExportPresets: Codable, Equatable, Sendable {
         return saved
     }
 
-    /// Records a finished export. A failure to write is not worth failing the export for, so it is ignored.
+    /// Records a finished export, unless a newer one has already been recorded. A failure to write is not worth
+    /// failing the export for, so it is ignored.
     public static func record(
-        _ presetID: String, kind: ExportMediaKind, in directory: URL = SettingsStore.shared.directory
+        _ presetID: String, kind: ExportMediaKind, requestedAt: TimeInterval?,
+        in directory: URL = SettingsStore.shared.directory
     ) {
         let id = ExportPresetCatalog.canonicalID(for: presetID, isVideo: kind == .video)
         guard id.hasPrefix(UserExportPreset.idPrefix)
                 || ExportPresetCatalog.presets(for: kind).contains(where: { $0.id == id }) else { return }
         var saved = load(from: directory)
-        guard saved[kind] != id else { return }
+        let time = kind == .photo ? \Self.photoRequestedAt : \Self.videoRequestedAt
+        guard !QuickExportConfiguration.isOutdated(requestedAt, by: saved[keyPath: time]) else { return }
         saved[kind] = id
+        saved[keyPath: time] = requestedAt
         guard let data = try? JSONEncoder().encode(saved) else { return }
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try? data.write(to: directory.appending(path: fileName), options: .atomic)

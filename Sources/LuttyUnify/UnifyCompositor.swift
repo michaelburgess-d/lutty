@@ -49,6 +49,7 @@ package struct UnifyPosterRenderer: Sendable {
             normalized.index = 0
             normalized.start = 0
             normalized.item = nil
+            normalized.shotID = nil
             normalized.backdropItem = nil
             normalized.audio = nil
             var key = (try? encoder.encode(normalized)) ?? Data()
@@ -321,7 +322,7 @@ final class UnifyCompositor {
         guard let index = segment.item else { return (Grade(), nil) }
         let source = sources[index]
         var after = try await engine.preparedGrade(for: source.url, with: source.grade.unify(segment))
-        after.pictureReplacementSession = pictureReplacementSessions[index]
+        if let session = pictureReplacementSessions[index] { after.pictureReplacementSession = session }
         let before = segment.comparison == nil ? nil
             : try await engine.preparedGrade(for: source.url, with: source.grade.unifyBefore)
         return (after, before)

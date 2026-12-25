@@ -374,6 +374,7 @@ struct UnifyBrowser: View {
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: 440)
+                TutorialStartLink(guide: .oneVideoManyClips, workspace: workspace)
             } else {
                 Image(systemName: "film.stack")
                     .font(.largeTitle)
@@ -592,15 +593,30 @@ private struct UnifyTutorialSamples: View {
                 unify.onDraftPlay = { [weak ref = tutorialsRef] in
                     ref?.perform(.reelDraft)
                 }
+                unify.onReorder = { [weak ref = tutorialsRef] in
+                    ref?.perform(.reelReorder)
+                }
+                unify.onTransitionChanged = { [weak ref = tutorialsRef] in
+                    ref?.perform(.reelTransition)
+                }
+                unify.onAudioChanged = { [weak ref = tutorialsRef] in
+                    ref?.perform(.reelAudio)
+                }
             }
             .onDisappear {
                 unify.onDraftPlay = nil
+                unify.onReorder = nil
+                unify.onTransitionChanged = nil
+                unify.onAudioChanged = nil
             }
             .onChange(of: tutorials.expected, initial: true) { _, target in reveal(target) }
     }
 
     private func reveal(_ target: TutorialTarget?) {
-        guard case .reelAdd = target else { return }
+        switch target {
+        case .reelAdd, .reelSwap: break
+        default: return
+        }
         let visible = Set(workspace.unifyVisibleMedia)
         guard tutorials.currentSamples.contains(where: { !visible.contains($0) }) else { return }
         workspace.showExamples = true

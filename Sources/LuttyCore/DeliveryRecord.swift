@@ -20,7 +20,9 @@ public struct DeliveryRecord: Codable, Equatable, Sendable {
         try Task.checkCancellation()
         if report.outcome == .failed {
             let fault = report.findings.first { $0.severity == .failure }
-            throw DeliveryFault(title: fault?.title ?? "The exported file has a fault", action: fault?.action ?? "Export it again.")
+            // The file isn't kept, so there is nothing to play or inspect.
+            let action = fault.map(\.action).flatMap { $0.hasPrefix("Play") || $0.hasPrefix("Inspect") ? nil : $0 }
+            throw DeliveryFault(title: fault?.title ?? "The exported file has a fault", action: action ?? "Export it again.")
         }
         return DeliveryRecord(expectation: expectation, report: report)
     }

@@ -258,6 +258,7 @@ struct InteractionReducerTests {
             screens.append(context)
         }
         screen("media") { $0.cullMode = true; $0.escapeStep = .leaveCull }
+        screen("media") { $0.clipsMode = true; $0.fixedPlaces = [.clipSequence, .clip]; $0.escapeStep = .leaveClipSequence }
         screen("picture") { $0.cropEditing = true }
         screen("touchup") {
             $0.retouchEditing = true
@@ -289,6 +290,11 @@ struct InteractionReducerTests {
                 case .fixed(.escape): #expect(context.escapeStep?.title == key.title, "\(label)")
                 case .fixed(let fixed): #expect(FixedKey.matching(key.chord, in: context.fixedPlaces) == fixed, "\(label)")
                 case nil: Issue.record("\(label): \(key.title) runs nothing")
+                }
+            }
+            if context.clipsMode {
+                for fixed in [FixedKey.clipNavigate, .clipReorder, .clipRemove] {
+                    #expect(keys.filter { $0.command == .fixed(fixed) }.map(\.chord) == fixed.chords, "\(label): \(fixed.title)")
                 }
             }
             // Nothing that works is missing.

@@ -140,6 +140,7 @@ struct StreamReadinessTests {
         var layoutShowsCamera = true
         var layoutShowsScreen = true
         var hasOwnPicture = false
+        var missingPicture: String?
         var outputProblem: String?
         let level: StreamReadiness.Level
         var fix: StreamReadiness.Fix?
@@ -168,6 +169,11 @@ struct StreamReadinessTests {
               message: "People will see the background only."),
         .init(testDescription: "title card on purpose", layoutShowsCamera: false, layoutShowsScreen: false,
               hasOwnPicture: true, level: .ready),
+        .init(testDescription: "the only picture is missing", layoutShowsCamera: false, layoutShowsScreen: false,
+              missingPicture: "Logo.png", level: .blocked, fix: .chooseLayout, message: "People would see a black picture."),
+        .init(testDescription: "a picture over the camera is missing", camera: .ready(name: "FaceTime HD"),
+              layoutShowsScreen: false, missingPicture: "Logo.png", level: .partial, fix: .chooseLayout,
+              message: "Logo.png is missing, so people won’t see it."),
         .init(testDescription: "content fills the screen's place", camera: .ready(name: "FaceTime HD"),
               hasContent: true, level: .ready),
         .init(testDescription: "output can't open", camera: .ready(name: "FaceTime HD"),
@@ -178,7 +184,7 @@ struct StreamReadinessTests {
         let readiness = StreamReadiness.evaluate(.init(
             camera: row.camera, screen: row.screen, hasContent: row.hasContent,
             layoutShowsCamera: row.layoutShowsCamera, layoutShowsScreenOrContent: row.layoutShowsScreen,
-            hasOwnPicture: row.hasOwnPicture, outputProblem: row.outputProblem))
+            hasOwnPicture: row.hasOwnPicture, missingPicture: row.missingPicture, outputProblem: row.outputProblem))
         #expect(readiness.level == row.level)
         #expect(readiness.canGoOnAir == (row.level != .blocked))
         #expect(readiness.fix == row.fix)

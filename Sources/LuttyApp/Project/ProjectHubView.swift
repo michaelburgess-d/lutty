@@ -1016,7 +1016,7 @@ private struct SharedItemTile: View {
         } else if resolved.isOriginalUnmountedVolume {
             "The original’s drive or card isn’t connected. Click to reopen from its kept copy."
         } else {
-            "The original is gone. Click to reopen from its kept copy."
+            "Click to reopen from the copy Lutty kept."
         }
 
         VStack(alignment: .leading, spacing: 0) {

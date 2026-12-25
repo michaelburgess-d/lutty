@@ -114,6 +114,9 @@ extension Workspace {
         clearSelectionOnSelectStep: Bool
     ) -> [URL] {
         ensureBundledExampleSamplesLoaded()
+        if collectionsLoaded { collections.close() }
+        if clipsLoaded { clips.close() }
+        setCullMode(false)
         let names = Set(guide.steps.filter { $0.action.kind != .example }.flatMap(\.samples))
         let samples = examples.filter { names.contains($0.deletingPathExtension().lastPathComponent) }
         let kinds = Set(guide.steps.map(\.action.kind))
@@ -124,18 +127,36 @@ extension Workspace {
         // the ruler are in the lanes, so collapsed lanes expand. One layout change.
         let inspectorSteps = guide.steps.contains(where: { $0.target?.area == .inspector })
         changeLayout { layout in
-            if kinds.contains(.select) || kinds.contains(.reelAdd) || kinds.contains(.copyForWhatsApp) {
+            if kinds.contains(.select) || kinds.contains(.reelAdd) || kinds.contains(.reelSwap) || kinds.contains(.copyForWhatsApp) {
                 layout.setShown(true, .selector)
             }
             if inspectorSteps { layout.setShown(true, .inspector) }
             if kinds.contains(.split) || kinds.contains(.speed) || kinds.contains(.freeze)
-                || kinds.contains(.trimStart) || kinds.contains(.trimEnd) || kinds.contains(.reelCover) { layout.setShown(true, .lanes) }
+                || kinds.contains(.trimStart) || kinds.contains(.trimEnd) || kinds.contains(.reelCover)
+                || kinds.contains(.reelReorder) { layout.setShown(true, .lanes) }
         }
         if !kinds.contains(.exportScope) && !kinds.contains(.select) && !kinds.contains(.batchExport) {
             exportScope = .current
         }
         if kinds.contains(.batchPreset) || kinds.contains(.batchExport) || kinds.contains(.preset) {
             batchExportMode = .files
+        }
+        if kinds.contains(.exportCarousel) {
+            exportScope = .selected
+            batchExportMode = .files
+            carouselDeliveryModeOverride = nil
+            batchTargetScope = .selected
+            batchMatchSubMode = .colour
+            if isPracticeProject {
+                if stashedTutorialCarouselExport == nil {
+                    stashedTutorialCarouselExport = (batchCarouselOptions, exportLocation)
+                }
+                batchCarouselOptions = CarouselBatchOptions()
+                exportLocation = false
+            }
+        }
+        if kinds.contains(.reelReorder), unifyLoaded, isPracticeProject || unify.selection.isEmpty {
+            unify.options.order = .given
         }
         return samples
     }

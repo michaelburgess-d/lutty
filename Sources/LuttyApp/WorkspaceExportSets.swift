@@ -297,7 +297,8 @@ extension Workspace {
                 stillSettings: firstMember.stillSettings,
                 videoSettings: firstMember.videoSettings,
                 exportSetName: set.name,
-                exportSetMembers: snapshottedMembers
+                exportSetMembers: snapshottedMembers,
+                requestedAt: Date().timeIntervalSinceReferenceDate
             )
         }
 
@@ -416,7 +417,13 @@ extension Workspace {
             }
             let doneJobs = groupJobs.filter { $0.status == .done }
             let failedJobs = groupJobs.filter { $0.status == .failed }
-            let effectiveFailureDetail = failureDetail ?? failedJobs.compactMap(\.error).first
+            let namedFailure = failedJobs.first(where: { $0.error != nil }).flatMap { job in
+                job.error.map { error in
+                    let name = job.destination.lastPathComponent
+                    return error.contains(name) ? error : "\(name): \(error)"
+                }
+            }
+            let effectiveFailureDetail = namedFailure ?? failureDetail
             let effectiveRemaining = remaining ?? failedJobs.compactMap(\.remaining).first
             for failedJob in failedJobs {
                 if let leftURL = failedJob.remaining {

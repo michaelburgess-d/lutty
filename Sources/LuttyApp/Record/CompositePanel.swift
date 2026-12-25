@@ -163,6 +163,9 @@ struct CompositePanel: View {
                          disabled: composite.isPlaying || !composite.hasCustomizedActiveLayout) {
                 composite.resetStudioLayoutToTemplate()
             }
+            .sheet(item: $composite.lessonThemeSheet) { sheet in
+                CompositeLessonThemeSheetHost(composite: composite, sheet: sheet)
+            }
         }
         if composite.hasContent || composite.isEditingRegions || composite.isDetectingRegions {
             LuttyDisclosure("Regions", id: "record.composite.regions", systemImage: "viewfinder.rectangular",
@@ -277,8 +280,84 @@ struct CompositePanel: View {
                 }
                 .accessibilityIdentifier("lutty.composite.scene.savedLayouts")
             }
+            lessonThemeControls
             LuttyRowNote("Pick a layout, or press its number, to switch at the playhead.")
         }
+    }
+
+    @ViewBuilder
+    private var lessonThemeControls: some View {
+        let savedThemes = composite.savedLessonThemes
+
+        if let loadError = composite.lessonThemesLoadError {
+            LuttyBanner(
+                severity: .warning,
+                title: "Saved themes can’t be read",
+                message: FailureText.plain(loadError),
+                dismissal: .whileTrue("Clears when the saved themes file can be read.")
+            )
+            .accessibilityIdentifier("lutty.composite.scene.lessonThemeError")
+        }
+
+        LuttyFormRow("Lesson theme", field: true) {
+            LuttyTitleMenu(
+                "Apply Theme",
+                systemImage: "paintpalette",
+                fillsWidth: true,
+                detail: "Apply a saved lesson theme, or save this lesson’s look for future lessons without keeping recordings or words.",
+                accessibilityLabel: "Lesson theme"
+            ) {
+                if !savedThemes.isEmpty {
+                    Section("Apply Theme") {
+                        ForEach(savedThemes) { saved in
+                            Button {
+                                composite.requestApplyLessonTheme(saved)
+                            } label: {
+                                Text("\(saved.name) — \(saved.theme.summary)")
+                            }
+                        }
+                    }
+                    Divider()
+                }
+
+                Button("Save as Theme…", systemImage: "square.and.arrow.down") {
+                    composite.promptSaveLessonTheme()
+                }
+                .disabled(composite.lessonThemesLoadError != nil)
+
+                if savedThemes.count == 1, let only = savedThemes.first {
+                    Button("Rename…", systemImage: "pencil") {
+                        composite.promptRenameLessonTheme(only)
+                    }
+                    .disabled(composite.lessonThemesLoadError != nil)
+
+                    Button("Remove…", systemImage: "trash", role: .destructive) {
+                        composite.promptRemoveLessonTheme(only)
+                    }
+                    .disabled(composite.lessonThemesLoadError != nil)
+                } else if savedThemes.count > 1 {
+                    Menu("Rename…") {
+                        ForEach(savedThemes) { saved in
+                            Button(saved.name) {
+                                composite.promptRenameLessonTheme(saved)
+                            }
+                        }
+                    }
+                    .disabled(composite.lessonThemesLoadError != nil)
+
+                    Menu("Remove…") {
+                        ForEach(savedThemes) { saved in
+                            Button(saved.name, role: .destructive) {
+                                composite.promptRemoveLessonTheme(saved)
+                            }
+                        }
+                    }
+                    .disabled(composite.lessonThemesLoadError != nil)
+                }
+            }
+            .accessibilityIdentifier("lutty.composite.scene.lessonTheme")
+        }
+        .onAppear { composite.refreshSavedLessonThemes() }
     }
 
     private func layoutTile(_ layout: CompositeLayout) -> some View {

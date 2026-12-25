@@ -138,8 +138,10 @@ def _check_titles_and_cards(cli, root):
         "language": "en-GB",
         "tokens": [
             {"text": "Okay", "startSeconds": 0.2, "endSeconds": 0.5, "confidence": 0.96},
-            {"text": "light", "startSeconds": 0.6, "endSeconds": 0.9, "confidence": 0.96},
-            {"text": "matters.", "startSeconds": 1.0, "endSeconds": 1.4, "confidence": 0.96},
+            {"text": "plan", "startSeconds": 0.6, "endSeconds": 0.9, "confidence": 0.96},
+            {"text": "B.", "startSeconds": 1.0, "endSeconds": 1.1, "confidence": 0.96},
+            {"text": "Move", "startSeconds": 1.2, "endSeconds": 1.4, "confidence": 0.96},
+            {"text": "it", "startSeconds": 1.4, "endSeconds": 1.5, "confidence": 0.96},
             {"text": "Closer.", "startSeconds": 3.0, "endSeconds": 3.4, "confidence": 0.96},
         ],
     }))
@@ -147,12 +149,12 @@ def _check_titles_and_cards(cli, root):
     _pcall(cli, project, "transcript", "analyze", "--file", film, "--language", "en-GB", env_overrides=spoken)
     renamed = call("titles", film, env_overrides=spoken)
     assert renamed["source"] == "transcript", renamed
-    assert titles_now() == ["Light matters", "Soft light", ""], renamed
+    assert titles_now() == ["Plan B", "Soft light", ""], renamed
 
     # With neither, it says so and changes nothing.
     subtitles.rename(folder / "elsewhere.srt")
     call("titles", film, expected=("E_NO_SPEECH", 1))
-    assert titles_now() == ["Light matters", "Soft light", ""]
+    assert titles_now() == ["Plan B", "Soft light", ""]
 
     # The title card is off until asked for, is saved in the project, and can be undone.
     assert call("options", film)["titleCard"] is False
@@ -498,3 +500,112 @@ def clips(cli, root):
     assert saved_clips["items"] == [] and saved_clips["undoSteps"] == [] and saved_clips["redoSteps"] == [], saved_clips
 
     _check_titles_and_cards(cli, root)
+
+
+@scenario(name="clip-replacements", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("project", "export"))
+def clip_replacements(cli, root):
+    """A clip cut from a film with Replace Screen and Replace Voice matches the full film's export, frame by frame."""
+    rate, fps, size = 48_000, 24, (128, 72)
+    film, screen, voice = root / "Film.mov", root / "Screen.mov", root / "Voice.wav"
+    project = root / "Film.luttyproj"
+
+    # Every picture has its bar in a different place to its neighbours, and both sounds rise steadily in pitch, so a
+    # wrong moment shows as well as a wrong source. The film is red and low. The replacements are blue and high.
+    def picture(channel, seconds):
+        bar = "if(eq(floor(X/8),mod(N,16)),40,235)"
+        values = ":".join(f"{name}='{bar if name == channel else 20}'" for name in "rgb")
+        return f"color=c=black:s={size[0]}x{size[1]}:r={fps}:d={seconds},format=gbrp,geq={values}"
+
+    def tone(base, seconds):
+        return f"aevalsrc=0.25*sin(2*PI*({base}*t+20*t*t)):s={rate}:d={seconds}"
+
+    def make(*args):
+        subprocess.run(["ffmpeg", "-v", "error", "-y", *map(str, args)], check=True, timeout=60)
+
+    encoded = ("-c:v", "libx264", "-crf", "8", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-shortest")
+    make("-f", "lavfi", "-i", picture("r", 8), "-f", "lavfi", "-i", tone(300, 8), *encoded, film)
+    make("-f", "lavfi", "-i", picture("b", 1.5), *encoded[:6], screen)
+    make("-f", "lavfi", "-i", tone(2000, 1.25), "-c:a", "pcm_s16le", voice)
+
+    # Half a second is cut out first, so times in the edited film and in the original differ.
+    cli.call("project", "init", project, "--kind", "edit", without_workspace=True)
+    _pcall(cli, project, "project", "media", "add", film)
+    _pcall(cli, project, "media", "select", film)
+    _pcall(cli, project, "timeline", "split", "0.5")
+    _pcall(cli, project, "timeline", "split", "1.0")
+    removed = next(s for s in _pcall(cli, project, "timeline", "list")["segments"] if abs(s["sourceStart"] - 0.5) < 0.01)
+    _pcall(cli, project, "timeline", "delete", removed["id"])
+    cut = 0.5
+    _pcall(cli, project, "picture", "replace", "set", "--file", film, "--start", "2", "--end", "4",
+           "--source", screen, "--source-start", "0.5")
+    _pcall(cli, project, "audio", "replace", "set", "--file", film, "--start", "2.5", "--end", "4.5",
+           "--source", voice, "--source-start", "0.25")
+
+    # Start and end in the edited film. The screen is replaced from 2 to 4 s, and the voice from 2.5 to 4.5 s. Both
+    # files are shorter than that: the last picture is held from 3 s, and there is silence from 3.5 s.
+    clips = {
+        "Starts inside": (2.75, 5.5), "Ends inside": (1.0, 3.5), "Whole passage": (1.5, 5.0),
+        "Within the passage": (2.75, 3.75), "Starts after the files end": (3.75, 5.25), "After": (5.0, 7.0), "Before": (0.75, 1.75),
+    }
+    for title, (start, end) in clips.items():
+        _pcall(cli, project, "clips", "add", film, "--start", start + cut, "--end", end + cut, "--title", title)
+
+    full_dir = root / "full"
+    full_dir.mkdir()
+    full = _pcall(cli, project, "export", "run", full_dir, "--preset", "original")
+    assert full["failures"] == 0 and len(full["jobs"]) == 1, full
+    exported = _pcall(cli, project, "clips", "export", film, root / "clips", "--preset", "original", "--name", "{title}")
+    assert exported["count"] == len(clips) and exported["failed"] == [], exported
+
+    def frames(path):
+        raw = subprocess.run(
+            ["ffmpeg", "-v", "error", "-i", str(path), "-map", "0:v:0", "-fps_mode", "passthrough",
+             "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], check=True, capture_output=True, timeout=60).stdout
+        length = size[0] * size[1] * 3
+        # One row across the middle is enough, because every row is the same.
+        middle = (size[1] // 2) * size[0] * 3
+        return [raw[at + middle:at + middle + size[0] * 3] for at in range(0, len(raw), length)]
+
+    def sound(path):
+        raw = subprocess.run(
+            ["ffmpeg", "-v", "error", "-i", str(path), "-map", "0:a:0", "-ac", "1", "-ar", str(rate), "-f", "f32le", "-"],
+            check=True, capture_output=True, timeout=60).stdout
+        return array("f", raw)
+
+    def level(samples):
+        return math.sqrt(sum(x * x for x in samples) / len(samples))
+
+    def pitch(samples):
+        return sum(1 for a, b in zip(samples, samples[1:]) if (a < 0) != (b < 0)) * rate / (2 * len(samples))
+
+    def passage(samples, start, end):
+        return samples[round(start * rate):round(end * rate)]
+
+    full_file = Path(full["jobs"][0]["output"])
+    full_frames, full_sound = frames(full_file), sound(full_file)
+
+    # The full film itself has the replacements where they were put.
+    for seconds, channel in ((1.0, 0), (1.9, 0), (2.1, 2), (3.9, 2), (4.1, 0), (6.0, 0)):
+        row = full_frames[round(seconds * fps)]
+        assert sum(row[channel::3]) > 3 * sum(row[2 - channel::3]), (seconds, channel)
+    for seconds, replaced in ((2.0, False), (2.6, True), (3.3, True), (4.6, False)):
+        assert (pitch(passage(full_sound, seconds, seconds + 0.1)) > 1500) == replaced, (seconds, replaced)
+
+    assert level(passage(full_sound, 3.6, 4.4)) < 0.005
+
+    for row in exported["saved"]:
+        start, end = clips[row["title"]]
+        clip_frames, clip_sound = frames(row["file"]), sound(row["file"])
+        first = round(start * fps)
+        assert len(clip_frames) == round((end - start) * fps), (row["title"], len(clip_frames))
+        for index, frame in enumerate(clip_frames):
+            other = full_frames[first + index]
+            difference = sum(abs(a - b) for a, b in zip(frame, other)) / len(frame)
+            assert difference < 5, (row["title"], "picture", start + index / fps, difference)
+        # In steps of 50 ms, leaving out the first and last, where the encoder starts and stops.
+        for step in range(1, round((end - start) * 20) - 1):
+            at = step * 0.05
+            mine = passage(clip_sound, at, at + 0.05)
+            theirs = passage(full_sound, start + at, start + at + 0.05)
+            error = level([a - b for a, b in zip(mine, theirs)]) / max(level(theirs), 0.01)
+            assert len(mine) == len(theirs) and error < 0.1, (row["title"], "sound", start + at, error, level(mine), level(theirs))

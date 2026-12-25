@@ -304,6 +304,18 @@ public struct TutorialAction: Hashable, Sendable {
         case reelCover = "reel-cover"
         /// Copied the tutorial source's caption (Copy Caption under Post Notes).
         case copyCaption = "copy-caption"
+        /// Switched Export's deliverable to Carousel (`⌃2` or clicking Carousel).
+        case exportCarousel = "export-carousel"
+        /// Reordered slides in Export › Carousel or Profile Grid.
+        case reorderCarousel = "reorder-carousel"
+        /// Reordered shots in a Reel (dragging on the timeline, or Earlier / Later).
+        case reelReorder = "reel-reorder"
+        /// Swapped a clip in a Reel (removed one and added another).
+        case reelSwap = "reel-swap"
+        /// Changed a Reel's transition or transition length.
+        case reelTransition = "reel-transition"
+        /// Changed a Reel's sound (Original sound, Normalise loudness, Noise reduction, mute, or Soundtrack).
+        case reelAudio = "reel-audio"
     }
 
     public let kind: Kind
@@ -371,6 +383,8 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
     case teachLive = "teach-live"
     case flyPickShare = "fly-pick-share"
     case shareToPost = "share-to-post"
+    case dayOutToPost = "day-out-to-post"
+    case oneVideoManyClips = "one-video-many-clips"
 
     public var id: Self { self }
 
@@ -453,6 +467,8 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .teachLive: "Teach on Zoom or Teams"
         case .flyPickShare: "Fly, Pick, Share"
         case .shareToPost: "Turn a Share into a Post"
+        case .dayOutToPost: "From a Day Out to a Post"
+        case .oneVideoManyClips: "One Video from Many Clips"
         }
     }
 
@@ -498,6 +514,8 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .teachLive: "antenna.radiowaves.left.and.right"
         case .flyPickShare: "airplane"
         case .shareToPost: "rectangle.portrait"
+        case .dayOutToPost: "rectangle.stack"
+        case .oneVideoManyClips: "film"
         }
     }
 
@@ -542,6 +560,8 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .teachLive: "Set up your own class, check layouts and learn the live keys"
         case .flyPickShare: "Trim a drone flight, colour it and copy it for WhatsApp"
         case .shareToPost: "Give a clip you sent a new shape, cover and caption"
+        case .dayOutToPost: "Pick the best shots, match their look, order slides and export a carousel"
+        case .oneVideoManyClips: "Trim clips, build a Reel, swap a shot, set transitions and sound, and export"
         }
     }
 
@@ -565,7 +585,8 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         // PICTURE tutorials (round 2)
         case .adjustPhoto, .customStyle, .straightenLens: .photos
         // Whole-job scenario tutorials
-        case .trimAndSend, .snapAndSend, .teachLive, .flyPickShare, .shareToPost: .wholeJobs
+        case .trimAndSend, .snapAndSend, .teachLive, .flyPickShare, .shareToPost,
+             .dayOutToPost, .oneVideoManyClips: .wholeJobs
         }
     }
 
@@ -577,6 +598,8 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .teachLive: "teach-live"
         case .flyPickShare: "fly-pick-share"
         case .shareToPost: "share-to-post"
+        case .dayOutToPost: "day-out-to-post"
+        case .oneVideoManyClips: "one-video-many-clips"
         default: nil
         }
     }
@@ -638,7 +661,9 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .snapAndSend: .teachLive
         case .teachLive: .flyPickShare
         case .flyPickShare: .shareToPost
-        case .shareToPost: nil
+        case .shareToPost: .dayOutToPost
+        case .dayOutToPost: .oneVideoManyClips
+        case .oneVideoManyClips: nil
         }
     }
 
@@ -654,10 +679,10 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .shotMatch: "You matched a clip’s exposure and colour to a photo, compared them side by side, and eased the match with Strength. The Match Layer stays editable: Recompute, Remove or Undo it at any time, or right-click files in the Media Tray to match many at once."
         case .stabilise: "You analysed a handheld clip on-device, smoothed camera shake without black borders, and exported a steady copy. Next, try Tripod mode to lock a static shot, or trim shaky intros on the timeline to lower the zoom immediately."
         case .speed: "You split a clip into shots, slowed a shot to half speed with pitch preserved, inserted a freeze frame, and exported the retimed video. Next, expand Speed Ramp in the Speed popover or conform 120 fps clips 1:1."
-        case .smartMasks: "You loaded the Sony RAW sample, added a style layer, isolated the subject on-device, inspected the matte with Mask Overlay, duplicated the layer with an inverted mask for the background, and exported your photo. Next, try Person or Brush masks or refine Feather and Expand."
+        case .smartMasks: "You loaded the Sony RAW sample, added a style layer, isolated the subject on-device, inspected the matte with Mask Overlay, duplicated the layer with an inverted mask for the background, and exported your photo. Next, try People or Brush masks or refine Feather and Expand."
         case .depth: "You loaded the Sony RAW sample, picked focus on the flower with on-device depth estimation, softened the background, added haze, and exported your photo. Next, try another aperture shape or press D to preview the depth map."
-        case .objectTracking: "You loaded the Sony RAW sample, added a style layer, ran Find Objects on-device, bound the layer to the flower, tried the Sticky Object brush, duplicated the layer with an inverted mask for the background, and exported your photo. On video clips with a moving subject, turn on Follow Motion to follow the bound object until the next cut and use Correct Here… if the track drifts or reappears after an occlusion."
-        case .frameFX: "You opened a video sample, added on-device motion blur, previewed a 2-second loop, chose YouTube 4K with Enhance Resolution, and exported an upscaled copy. Next, try Temporal Noise Reduction under Motion & Noise, or Optical Flow for smoother frame rates."
+        case .objectTracking: "You loaded the Sony RAW sample, added a mask, found the objects in it on this Mac, masked the flower, masked everything else with Mask Opposite, and exported your photo. On video clips with a moving subject, turn on Follow Motion to follow the bound object until the next cut and choose Correct Track Here from the mask’s menu if the track drifts or reappears after an occlusion."
+        case .frameFX: "You opened a video sample, added on-device motion blur, previewed a 2-second loop, chose YouTube 4K with Enhance Resolution, and exported an upscaled copy. Next, set Noise Mode to Temporal under Motion & Noise, or Optical Flow for smoother frame rates."
         // MEDIA, PROJECTS & EXPORT tutorials
         case .projects: "You went to the Project Hub, started a Photo & Video project, added the Sony RAW sample, styled it, saved the project, closed it, and reopened it from the Project Hub with your edits intact. Next, try Consolidate Media into Project… to keep copies of your media inside the project, or Project Settings… to rename it or show more tabs."
         case .copyEdits: "You styled one clip, copied its edits, selected two more clips and pasted the style onto both in one undoable step. Next, try Paste Edits Special… to choose which groups to paste, or Adjustments › More › Apply Edits to… to send edits to every shown or picked file."
@@ -684,6 +709,8 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .teachLive: "Your Stream setup is ready and kept. When you are ready to rehearse or teach, choose your camera and screen under Sources, press Go On Air, share \"Lutty Stream\" in Zoom or Teams, and leave Zoom’s \"Optimize for video clip\" off. Open Full Help for live keys and the 15-minute rehearsal."
         case .flyPickShare: "You trimmed a clip to its best part, coloured it and copied a WhatsApp-sized MP4 with ⇧⌘E. Press ⌘V in the chat to send it. With a real drone, press ⇧⌘K, choose a flight and press ↩ to open it in Lutty. Open Full Help for drone settings, cards and what to check."
         case .shareToPost: "You gave a clip a 9:16 crop, chose its cover, copied its caption and exported a Reel, all from the original file. For your iPhone, use Share… for AirDrop, or Save to Photos in Activity. Open Full Help for keeping the WhatsApp version as it was, feed posts and Stories."
+        case .dayOutToPost: "You reviewed a set in Cull, gave it Warm, matched the other shots in Batch, ordered the slides and exported a 4:5 carousel folder with location left out. For a faster route on your own shoot, click Style N Photos in Cull to open Style & Send (M matches light, ⌥← and ⌥→ reorder, 1, 2 and 3 turn Files, Carousel and Reel on or off). Copy files from Finder and press ⌘V in WhatsApp, or use Save to Photos. Open Full Help for Sony, iPhone and Reel options."
+        case .oneVideoManyClips: "You trimmed a clip with Q and W, built a Reel from three clips, chose Highlights, reordered the shots, swapped one clip, set its transition and sound, previewed it and exported one MP4. Copy the finished file from Finder and press ⌘V in WhatsApp, or save it to Photos. For faster highlights on a long clip, try Moments (M, then Keep Only Moments) before adding it. Open Full Help for music, Beat Sync and vertical Reels."
         }
     }
 
@@ -728,6 +755,8 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .teachLive: Self.teachLiveSteps
         case .flyPickShare: Self.flyPickShareSteps
         case .shareToPost: Self.shareToPostSteps
+        case .dayOutToPost: Self.dayOutToPostSteps
+        case .oneVideoManyClips: Self.oneVideoManyClipsSteps
         }
     }
 
@@ -740,8 +769,8 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         .init(.init(.tab, "looks"), "Open Styles", "Click Styles to browse the styles."),
         .init(.init(.style, StockLook.warm.rawValue), on: "looks", "Apply Warm", "Click Warm once to give the clip warmer colours."),
         .init(.init(.tab, "picture"), "Open Frame", "Click Styles in the rail, then Frame, to open Edit Crop and aspect presets."),
-        .init(.init(.crop, FrameCrop.square.rawValue), on: "picture", "Choose a square crop", "Click Square to set a 1:1 frame."),
-        .init(.init(.applyCrop), on: "picture", "Apply the crop", "Click Edit Crop (or press C) to move the crop, then Apply Crop to keep it."),
+        .init(.init(.crop, FrameCrop.square.rawValue), on: "picture", "Choose a square crop", "Click 1:1 for a square frame."),
+        .init(.init(.applyCrop), on: "picture", "Apply the crop", "Click Edit Crop (1:1) or press C to move the crop, then Apply Crop to keep it."),
         .init(.init(.tab, "export"), "Open Export", "Click Export in the sidebar to choose how to save your copy."),
         .init(.init(.preset, "whatsapp-480p"), on: "export", "Choose a compact preset", "Click WhatsApp 480p to prepare a smaller, shareable video."),
         .init(.init(.exportScope), on: "export", "Export only the sample", "Open Files at the top of Export and choose Current file."),
@@ -754,8 +783,8 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         .init(.init(.tab, "looks"), "Open Styles", "Click Styles to browse the styles."),
         .init(.init(.style, StockLook.richContrast.rawValue), on: "looks", "Apply Rich Contrast", "Click Rich Contrast once. The preview updates as the style is applied."),
         .init(.init(.tab, "picture"), "Open Frame", "Click Styles in the rail, then Frame, to open Edit Crop and aspect presets."),
-        .init(.init(.crop, FrameCrop.square.rawValue), on: "picture", "Choose a square crop", "Click Square to set a 1:1 frame."),
-        .init(.init(.applyCrop), on: "picture", "Apply the crop", "Click Edit Crop (or press C) to move the crop, then Apply Crop to keep it."),
+        .init(.init(.crop, FrameCrop.square.rawValue), on: "picture", "Choose a square crop", "Click 1:1 for a square frame."),
+        .init(.init(.applyCrop), on: "picture", "Apply the crop", "Click Edit Crop (1:1) or press C to move the crop, then Apply Crop to keep it."),
         .init(.init(.tab, "export"), "Open Export", "Click Export in the sidebar to choose how to save your copy."),
         .init(.init(.preset, "instagram-feed"), on: "export", "Choose a photo preset", "Click Feed 4:5 for a shareable JPEG."),
         .init(.init(.exportScope), on: "export", "Export only the sample", "Open Files at the top of Export and choose Current file."),
@@ -766,10 +795,10 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         .init(.init(.tab, "batch"), "Open Batch", "Click the Batch icon to work on several files at once."),
         .init(.init(.select, "2"), on: "batch", samples: ["Lavender-Rec709", "Pacific-Arena-Cove-Stereo"], "Select two samples", "One of the two highlighted samples is on screen. Command-click the other one, in the grid or the Media Tray, and both are selected. You can also click the check badge on each. A plain click only shows a file in the preview."),
         .init(.init(.applyKind, "Enhance"), on: "batch", "Choose Enhance", "Under Apply, click Enhance. It analyses and corrects each selected file on its own."),
-        .init(.init(.apply), on: "batch", "Apply to the selection", "Click Enhance 2 selected files and wait while each sample is analysed. Both are enhanced, and one Undo restores them."),
-        .init(.init(.tab, "export"), on: "batch", "Open Export", "Click Export Selected at the bottom of Batch. Export opens with your selected files."),
+        .init(.init(.apply), on: "batch", "Apply to the selection", "Click Enhance 2 files and wait while each sample is analysed. Both are enhanced, and one Undo restores them."),
+        .init(.init(.tab, "export"), on: "batch", "Open Export", "Click Export Selected (2) at the bottom of Batch. Export opens with your selected files."),
         .init(.init(.preset, "whatsapp-480p"), on: "export", "Choose a compact preset", "Under Preset, click WhatsApp 480p for compact, shareable copies."),
-        .init(.init(.export), on: "export", "Export the selection", "Files shows Selected files (2). Click Export to render both samples with their new edits. This writes separate files.")
+        .init(.init(.export), on: "export", "Export the selection", "Files shows Selected files (2). Click Export 2 Files to render both samples with their new edits. This writes separate files.")
     ]
 
     private static let workflowSteps: [TutorialStep] = [
@@ -783,7 +812,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         .init(.init(.tab, "automation"), "Open Workflows", "Click Workflows in the Batch | Workflows switcher to see the recorded step. If the switcher isn’t shown, click Batch in the rail first."),
         .init(.init(.saveWorkflow), on: "automation", "Save the workflow", "Under Save, click Save to keep the workflow in your library."),
         .init(.init(.select, "2"), on: "automation", samples: ["Lavender-Stereo-Demo", "Pacific-Arena-Cove-Stereo"], "Select two more clips", "In the Media Tray, command-click the highlighted Lavender · Stereo and Pacific Ocean · Stereo. The clip on screen is selected with them. A plain click only shows a file."),
-        .init(.init(.runWorkflow), on: "automation", "Apply to the selection", "Choose Selected files in Run Scope and click Apply. Both new clips get the Warm style, and one Undo restores them.")
+        .init(.init(.runWorkflow), on: "automation", "Apply to the selection", "Choose Selected files (3) in Run Scope and click Apply. Both new clips get the Warm style, and one Undo restores them.")
     ]
 
     private static let unifySteps: [TutorialStep] = [
@@ -798,7 +827,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         .init(.init(.tab, "media"), "Open Media", "Click the Media icon to view your shoot folder."),
         .init(.init(.cull, "enter"), on: "media", samples: ["Lavender-Rec709", "Lavender-SLog3-Cine-Derived", "Sony-RX100V-Flower"], "Enter Cull mode", "Click Cull in the Media header or press ⌥C. Lutty checks the photos, groups bursts and shows the ones to review."),
         .init(.init(.mark, MediaMark.pick.rawValue), on: "media", "Give five stars", "Press P to give a photo you like five stars, or X to reject it. Cull moves on to the next one by itself."),
-        .init(.init(.cull, "select-picks"), on: "media", "Style your photos", "In the inspector, click Style 1 Photo. It counts your five-star photos and opens them ready for a look.")
+        .init(.init(.cull, "select-picks"), on: "media", "Style your photos", "In the inspector, click Style 1 Photo, or Style 1 File if you picked a clip. It counts your five-star files and opens them ready for a look.")
     ]
 
     private static let shotMatchSteps: [TutorialStep] = [
@@ -807,7 +836,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         .init(.init(.tab, "looks"), "Open Styles", "Click Styles to see Match to… beside Auto Adjust."),
         .init(.init(.openMatchPicker), on: "looks", "Open Match to…", "Under Adjustments, click Match to… (or press ⌥R) to choose a reference frame."),
         .init(.init(.selectMatchReference), on: "looks", samples: ["Sony-RX100V-Flower"], "Choose the reference", "Under From Library, click Sony RX100 V · RAW. The clip is matched to it and the viewer shows them side by side."),
-        .init(.init(.adjustMatchStrength), on: "looks", "Ease the match", "In the Shot Match card under Adjustments, drag Strength to blend the correction. Undo restores the previous value.")
+        .init(.init(.adjustMatchStrength), on: "looks", "Ease the match", "In the Match card under Adjustments, drag Strength to blend the correction. Undo restores the previous value.")
     ]
 
     private static let stabiliseSteps: [TutorialStep] = [
@@ -838,7 +867,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         .init(.init(.example, TutorialExampleKind.photo.rawValue), on: "media", samples: ["Sony-RX100V-Flower"], "Load the RAW sample", "Click the highlighted photo to open it in the viewer."),
         .init(.init(.tab, "looks"), "Open Styles", "Click Styles to work with masks."),
         .init(.init(.addStyleLayer), on: "looks", "Add a Subject mask", "Under Local Masks, click Add Mask and choose Subject. Lutty finds the flower on this Mac."),
-        .init(.init(.maskSubject), on: "looks", "Choose Subject", "If the mask isn’t set to Subject yet, open Selection & Motion and choose Subject."),
+        .init(.init(.maskSubject), on: "looks", "Choose Subject", "Wait a moment while Lutty finds the subject. If you added a different mask, click Add Mask and choose Subject."),
         .init(.init(.maskOverlay), on: "looks", "Show the mask", "Under Selection & Motion, click Edges… and choose a Mask Overlay (or press O) to see what the mask covers."),
         .init(.init(.duplicateInvertedMask), on: "looks", "Mask the background too", "Under Selection & Motion, click Mask Opposite. It adds a second mask for everything except the flower."),
         .init(.init(.tab, "export"), "Open Export", "Click Export in the sidebar to choose how to save your copy."),
@@ -865,9 +894,8 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         .init(.init(.example, TutorialExampleKind.photo.rawValue), on: "media", samples: ["Sony-RX100V-Flower"], "Load the RAW sample", "Click the highlighted photo to open it in the viewer."),
         .init(.init(.tab, "looks"), "Open Styles", "Click Styles to work with masks."),
         .init(.init(.addStyleLayer), on: "looks", "Add an object mask", "Under Local Masks, click Add Mask and choose Object…"),
-        .init(.init(.maskObjects), on: "looks", "Find Objects", "Lutty looks for objects in the picture on this Mac. If none show, click Detect Objects in Frame under Selection & Motion."),
+        .init(.init(.maskObjects), on: "looks", "Find Objects", "Press ⌥⇧O. Lutty looks for objects in the picture on this Mac. To look again, click Re-scan Frame under Selection & Motion."),
         .init(.init(.maskObjectSelect), on: "looks", "Choose the flower", "Click the flower’s box on the picture, or its name under Selection & Motion."),
-        .init(.init(.maskSticky), on: "looks", "Snap the mask to its edges", "Under Selection & Motion, click Add, turn on Snap to Edges, and paint across the flower. Or click Skip Step to keep the mask as it is."),
         .init(.init(.duplicateInvertedMask), on: "looks", "Mask everything else", "Under Selection & Motion, click Mask Opposite. It adds a second mask for everything except the flower."),
         .init(.init(.tab, "export"), "Open Export", "Click Export in the sidebar to choose how to save your copy."),
         .init(.init(.preset, "instagram-feed"), on: "export", "Choose a photo preset", "Click Feed 4:5 for a shareable JPEG."),
@@ -973,7 +1001,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         .init(.init(.tab, "media"), "Open Media", "Click the Media icon to copy and paste edits."),
         .init(.init(.copyEdits), on: "media", "Copy the edits", "Under Selection, click Copy Edits (or press ⇧⌘C) to copy this clip’s edits."),
         .init(.init(.select, "3"), on: "media", samples: ["Lavender-Rec709", "Lavender-Stereo-Demo", "Pacific-Arena-Cove-Stereo"], "Select the clips", "In the Media Tray, command-click the highlighted Lavender · Stereo and Pacific Ocean · Stereo. Lavender · Rec.709 is on screen, so it is selected with them. A plain click only shows a file."),
-        .init(.init(.pasteEdits), on: "media", "Paste onto the others", "Under Selection, click Paste Edits (or press ⇧⌘V). Warm is pasted onto both other clips in one step, and one Undo restores them.")
+        .init(.init(.pasteEdits), on: "media", "Paste onto the others", "Under Selection, click Paste Edits from Lavender · Rec.709 onto 2 Files (or press ⇧⌘V). Warm is pasted onto both other clips in one step, and one Undo restores them.")
     ]
 
     private static let findSimilarSteps: [TutorialStep] = [
@@ -1005,7 +1033,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
 
     private static let frameFXSteps: [TutorialStep] = [
         .init(.init(.tab, "media"), "Open Media", "Click the Media icon to find a sample video clip."),
-        .init(.init(.example, TutorialExampleKind.video.rawValue), on: "media", samples: ["Lavender-Rec709"], "Load the video sample", "Click Lavender-Rec709 to open it in the viewer."),
+        .init(.init(.example, TutorialExampleKind.video.rawValue), on: "media", samples: ["Lavender-Rec709"], "Load the video sample", "Click Lavender · Rec.709 to open it in the viewer."),
         .init(.init(.tab, "video-effects"), "Open Effects", "Click Video in the rail, then Effects, to open Motion & Noise."),
         .init(.init(.motionBlur), on: "video-effects", "Add Motion Blur", "Under Motion & Noise, drag Motion Blur upward (around 50% approximates a 180° shutter). Runs on-device."),
         .init(.init(.previewFrameFX), on: "video-effects", "Preview 2 seconds", "Click Preview 2 s to render and loop a 2-second motion preview around the playhead."),
@@ -1144,13 +1172,45 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         .init(.init(.example, TutorialExampleKind.video.rawValue), on: "media", samples: ["Lavender-Rec709"], "Open the clip", "Click the highlighted Lavender clip under Examples. It stands in for the clip you sent."),
         .init(.init(.tab, "picture"), "Open Frame", "Click Styles in the rail, then Frame in the Look | TouchUp | Frame title (or press ⌘2, then ⌃3)."),
         .init(.init(.crop, FrameCrop.vertical.rawValue), on: "picture", "Choose 9:16", "Click 9:16 under Aspect Ratio, the shape of a Reel. It applies in one click and changes neither the trim nor the look."),
-        .init(.init(.applyCrop), on: "picture", "Check the crop", "Click Edit Crop (or press C) and drag the crop over what matters. Then press ↩ or click Apply Crop."),
+        .init(.init(.applyCrop), on: "picture", "Check the crop", "Click Edit Crop (9:16) or press C, and drag the crop over what matters. Then press ↩ or click Apply Crop."),
         .init(.init(.tab, "export"), "Open Export", "Click Export in the rail (or press ⌘9)."),
         .init(.init(.preset, "instagram-reel"), on: "export", "Choose Reel", "Click Reel under Social & Messaging, for a 1080 × 1920 MP4."),
         .init(.init(.reelCover), on: "export", "Choose the cover", "Click the timeline ruler at a good frame. Then click Use This Frame under Size, Format & Framing › Reel Cover."),
         .init(.init(.copyCaption), on: "export", "Write the caption", "Under Post Notes, type a caption, then click Copy Caption. It is ready to paste here, or on your iPhone with Universal Clipboard."),
         .init(.init(.export), on: "export", "Export the Reel", "Click Export (or press ⌘↩). Lutty makes the Reel from the original file, never from the WhatsApp copy, and saves the cover beside it."),
         .init(.init(.revealExport), on: "export", "Show in Finder", "Click Show in Finder on the finished export card. The Reel is selected, with its cover beside it, ready to post.")
+    ]
+
+    private static let dayOutToPostSteps: [TutorialStep] = [
+        .init(.init(.tab, "media"), "Open Media (no camera needed)", "Click Media (or press ⌘1) to practise on bundled samples. With a Sony camera, card or iPhone, press ⇧⌘K for Camera instead."),
+        .init(.init(.cull, "enter"), on: "media", samples: ["Sony-RX100V-Flower", "Lavender-Rec709", "Pacific-Arena-Cove-Stereo"], "Enter Cull", "Press ⌥C (or click Cull in the Media title). Lutty groups bursts and flags blurred shots so you can pick the best quickly."),
+        .init(.init(.mark, MediaMark.pick.rawValue), on: "media", "Give five stars", "Press P (or 5) to keep a shot you like, or X to reject it. Cull moves straight to the next one."),
+        .init(.init(.tab, "looks"), "Open Styles", "Press ⌘2 (or click Styles) to set the look on one shot first."),
+        .init(.init(.style, StockLook.warm.rawValue), on: "looks", "Apply Warm", "Click Warm once. Next you will match the rest of the set to this shot."),
+        .init(.init(.tab, "batch"), "Open Batch", "Press ⌘7 (or click Batch) to bring the other shots in line with it."),
+        .init(.init(.select, "3"), on: "batch", samples: ["Sony-RX100V-Flower", "Lavender-Rec709", "Pacific-Arena-Cove-Stereo"], "Select the set", "Press ⌥⌘A to select every shown sample, or Command-click the three highlighted ones in the Media Tray."),
+        .init(.init(.applyKind, "Match"), on: "batch", "Choose Match", "Under Apply, click Match. It compares each selected shot against the one on screen."),
+        .init(.init(.apply), on: "batch", "Match the other shots", "Press ⌘↩ or click Match 2 Files. Their light and colour line up with your chosen shot; one Undo restores them."),
+        .init(.init(.tab, "export"), "Open Export", "Press ⌘9 (or click Export) to turn the set into a carousel."),
+        .init(.init(.exportCarousel), on: "export", "Switch to Carousel", "Press ⌃2 (or click Carousel in the Export title). Carousel sets every slide to one frame size and numbers them in order."),
+        .init(.init(.reorderCarousel), on: "export", "Order the slides", "Drag a slide in the strip to change the order, or click one and press ⌥← or ⌥→. Slide 01 is your cover."),
+        .init(.init(.export), on: "export", "Export the carousel", "Press ⌘↩ or click Export Carousel (3 Slides). Lutty saves numbered 4:5 slides in one folder, with location left out.")
+    ]
+
+    private static let oneVideoManyClipsSteps: [TutorialStep] = [
+        .init(.init(.tab, "media"), "Open Media", "Click Media (or press ⌘1) to trim a clip before putting your Reel together."),
+        .init(.init(.example, TutorialExampleKind.video.rawValue), on: "media", samples: ["Pacific-Arena-Cove-Stereo"], "Open a clip", "Click the highlighted Pacific Ocean clip under Examples. Any trim you make here carries straight into the Reel."),
+        .init(.init(.trimStart), on: "media", "Trim to where it gets good", "Click the timeline ruler where the best part starts and press Q — or drag the shot’s left edge right."),
+        .init(.init(.trimEnd), on: "media", "Trim the end", "Click where that part ends and press W — or drag the shot’s right edge left."),
+        .init(.init(.tab, "unify"), "Open Reel", "Press ⌘6 (or click Reel in the rail) to put several clips into one video."),
+        .init(.init(.reelAdd, "3"), on: "unify", samples: ["Pacific-Arena-Cove-Stereo", "Lavender-Rec709", "Lavender-Stereo-Demo"], "Add your clips", "Click the three highlighted clips in the Media Tray. Each click adds a clip to the end of the Reel; clicking again removes it."),
+        .init(.init(.reelStyle, "highlights"), on: "unify", "Choose a template", "Under Template, click Highlights for brisk pacing and punchy colour. Use Pacing below whenever you want longer or shorter shots."),
+        .init(.init(.reelReorder), on: "unify", "Put the shots in order", "Drag any shot left or right on the Reel timeline — or select a shot and click Earlier or Later above it."),
+        .init(.init(.reelSwap), on: "unify", samples: ["Lavender-SLog3-Cine-Derived"], "Swap one clip", "Select a shot on the timeline and press ⌫ (or click Remove) — the original file stays untouched. Then click the highlighted clip in the Media Tray to add it in its place."),
+        .init(.init(.reelTransition), on: "unify", "Set the transition", "Under Transitions and Motion, choose a Transition (such as Dissolve or Cut) or drag Transition length."),
+        .init(.init(.reelAudio), on: "unify", "Check the sound", "Under Audio, set Original sound (Keep or Mute), turn on Normalise loudness, adjust Noise reduction or choose a Soundtrack."),
+        .init(.init(.reelDraft), on: "unify", "Play the preview", "Press Space (or click Play) to watch and hear the Reel from start to finish before exporting."),
+        .init(.init(.reelExport), on: "unify", "Export the Reel", "Click Export Reel (or press ⌘E) to render your MP4. The tutorial finishes when the file is ready.")
     ]
 
     /// Counts a matching event once and leaves unrelated events untouched. Count-valued steps (`select`, `reel-add`)
@@ -1373,7 +1433,8 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
             // Whole-job scenario tutorials
             case .trimStart, .trimEnd, .revealExport,
                  .streamConnectApp, .streamDisplayPreset, .streamSafeArea, .streamLayout, .streamFocus, .streamRecordToo,
-                 .copyForWhatsApp, .reelCover, .copyCaption:
+                 .copyForWhatsApp, .reelCover, .copyCaption,
+                 .exportCarousel, .reorderCarousel, .reelReorder, .reelSwap, .reelTransition, .reelAudio:
                 if let stray = value {
                     problems.append(.init(guide: guideID, step: stepNumber, message: "Action '\(step.action.kind.rawValue)' must not carry a value ('\(stray)')."))
                 }

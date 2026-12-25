@@ -1924,6 +1924,416 @@ def composite_cli(cli, root):
     ):
         cli.call("composite", "annotation", *bad, without_workspace=True, expected=("E_USAGE", 2))
 
+    # 13. Reusable lesson themes (Plan 157): save from lesson 1 with custom layout, unnamed logo carrying
+    # PNG text metadata, header-before-lower-third ordering, bad {date:...} words, title-card style and
+    # background; delete originals; apply to lesson 2 (with a hand-changed scene on an existing custom
+    # layout, an existing still background with stale crop/profile/times, unmatched layout, and extra
+    # lesson parts); verify metadata stripping, neutral image naming, name-only text matching without
+    # overwriting tokens, preserved hand-changed scene and notice, workflow replay + missing-asset/font
+    # failure, undo/redo, and identical frames before and after theme remove.
+    themes_file = root / "lesson-themes-scenario" / "LessonThemes.json"
+    themes_env = {"LUTTY_LESSON_THEMES_PATH": str(themes_file)}
+
+    lesson1_cam = root / "lesson1-camera-secret.mp4"
+    lesson1_screen = root / "lesson1-screen-secret.mp4"
+    lesson1_bg = root / "lesson1-bg-secret.png"
+    lesson1_logo = root / "secret-lesson1-logo.png"
+    make_video(lesson1_cam, "0xAA3333", duration=0.8, with_audio=False)
+    make_video(lesson1_screen, "0x3355AA", duration=0.8, with_audio=False)
+    write_solid_png(lesson1_bg, 64, 36, (18, 32, 48))
+    write_solid_rgba_png(lesson1_logo, 24, 24, (255, 220, 40, 255))
+    # Embed PNG tEXt metadata into the source logo so we can prove saving strips it.
+    raw_logo = lesson1_logo.read_bytes()
+    assert raw_logo.endswith(b"\x00\x00\x00\x00IEND\xaeB`\x82")
+    text_payload = b"Author\x00Dr. Alice Secret GPS 51.5074"
+    text_chunk = (
+        struct.pack(">I", len(text_payload))
+        + b"tEXt"
+        + text_payload
+        + struct.pack(">I", zlib.crc32(b"tEXt" + text_payload) & 0xFFFFFFFF)
+    )
+    lesson1_logo.write_bytes(raw_logo[:-12] + text_chunk + raw_logo[-12:])
+    assert b"Dr. Alice Secret GPS" in lesson1_logo.read_bytes()
+
+    lesson1_path = root / "lesson1.composite.json"
+    cli.call(
+        "composite", "new", lesson1_path,
+        "--camera", lesson1_cam,
+        "--screen", lesson1_screen,
+        "--background", lesson1_bg,
+        "--layout", "presenter",
+        "--width", "64", "--height", "36", "--fps", "24",
+        "--name", "Secret Lesson One",
+        without_workspace=True, env_overrides=themes_env,
+    )
+    cli.call(
+        "composite", "scene", lesson1_path,
+        "--action", "title-card",
+        "--time", "0", "--duration", "0.3",
+        "--title", "Secret Lesson One Title",
+        "--speaker", "Dr. Alice Secret",
+        "--background-hex", "#1E293B",
+        "--background-bottom-hex", "#0F172A",
+        without_workspace=True, env_overrides=themes_env,
+    )
+    # Give lesson 1 a custom layout and explicit title-card font/colour.
+    lesson1_doc = json.loads(lesson1_path.read_text())
+    lesson1_doc["scenes"][0]["titleCard"]["fontName"] = "Helvetica Neue"
+    lesson1_doc["scenes"][0]["titleCard"]["textColorHex"] = "#FACC15"
+    lesson1_doc["customLayouts"].append({
+        "id": "course-split",
+        "name": "Course Split",
+        "number": 0,
+        "slots": [
+            {"id": "focus", "role": "focus", "frame": {"x": 0.04, "y": 0.08, "width": 0.62, "height": 0.84},
+             "shape": {"kind": "rounded", "cornerFraction": 0.05}, "fit": "fit", "hasShadow": False,
+             "zOrder": 1, "isMirrored": False},
+            {"id": "camera", "role": "camera", "frame": {"x": 0.70, "y": 0.16, "width": 0.26, "height": 0.68},
+             "shape": {"kind": "rounded", "cornerFraction": 0.08}, "fit": "fill", "hasShadow": False,
+             "zOrder": 2, "isMirrored": False},
+        ],
+    })
+    lesson1_path.write_text(json.dumps(lesson1_doc, indent=2))
+
+    # Add logo WITHOUT --name (so default name is the file stem), add Header BEFORE Lower Third
+    # (so Header gets text-1 and Lower Third gets text-2), and add a {date:...} with quoted words.
+    cli.call(
+        "composite", "layout", "part", "add", lesson1_path,
+        "--layout", "presenter", "--kind", "image",
+        "--path", lesson1_logo, "--rect", "0.68,0.06,0.26,0.26",
+        without_workspace=True, env_overrides=themes_env,
+    )
+    cli.call(
+        "composite", "layout", "part", "add", lesson1_path,
+        "--layout", "presenter", "--kind", "text", "--name", "Header",
+        "--text", "{title}", "--font", "Helvetica Neue",
+        "--text-color", "#FFFFFF", "--rect", "0.06,0.06,0.40,0.12",
+        without_workspace=True, env_overrides=themes_env,
+    )
+    cli.call(
+        "composite", "layout", "part", "add", lesson1_path,
+        "--layout", "presenter", "--kind", "text", "--name", "Lower Third",
+        "--text", "Dr. Alice Secret", "--font", "Helvetica Neue",
+        "--text-color", "#FACC15", "--bg-color", "#111318CC",
+        "--rect", "0.06,0.78,0.44,0.14",
+        without_workspace=True, env_overrides=themes_env,
+    )
+    cli.call(
+        "composite", "layout", "part", "add", lesson1_path,
+        "--layout", "presenter", "--kind", "text", "--name", "Date Stamp",
+        "--text", "{date:'Dr. Alice Secret' yyyy}", "--font", "Helvetica Neue",
+        "--text-color", "#FFFFFF", "--rect", "0.52,0.78,0.40,0.12",
+        without_workspace=True, env_overrides=themes_env,
+    )
+    cli.call(
+        "composite", "layout", "slot", "set", lesson1_path, "camera",
+        "--layout", "side-by-side", "--shape", "circle",
+        without_workspace=True, env_overrides=themes_env,
+    )
+
+    saved_theme = cli.call(
+        "composite", "theme", "save", "Course Look", "--from", lesson1_path,
+        without_workspace=True, env_overrides=themes_env,
+    )
+    assert saved_theme["name"] == "Course Look" and saved_theme["hasTitleCardStyle"] is True, saved_theme
+    assert saved_theme["hasBackgroundImage"] is True, saved_theme
+    assert {"course-split", "presenter", "side-by-side"} <= set(saved_theme["layoutIDs"]), saved_theme
+
+    # Duplicate save is refused without --replace.
+    cli.call(
+        "composite", "theme", "save", "Course Look", "--from", lesson1_path,
+        without_workspace=True, expected=("E_EXISTS", 1), env_overrides=themes_env,
+    )
+    listed_themes = cli.call("composite", "theme", "list", without_workspace=True, env_overrides=themes_env)
+    assert listed_themes["count"] == 1 and listed_themes["themes"][0]["name"] == "Course Look", listed_themes
+    shown_theme = cli.call("composite", "theme", "show", "Course Look", without_workspace=True, env_overrides=themes_env)
+    assert shown_theme["name"] == "Course Look" and shown_theme["layoutCount"] >= 3, shown_theme
+
+    # Theme file must contain none of lesson 1's source paths, filename stems, or typed words; token stays.
+    raw_theme_store = themes_file.read_text(encoding="utf-8")
+    for forbidden in (
+        "Secret Lesson One",
+        "Dr. Alice Secret",
+        "lesson1-camera-secret",
+        "lesson1-screen-secret",
+        "lesson1-bg-secret",
+        "secret-lesson1-logo",
+        str(lesson1_cam),
+        str(lesson1_logo),
+    ):
+        assert forbidden not in raw_theme_store, f"Unexpected lesson 1 leak in theme store: {forbidden}"
+    saved_presenter = next(l for l in shown_theme["theme"]["layouts"] if l["id"] == "presenter")
+    saved_parts_by_name = {p["name"]: p for p in saved_presenter["customParts"]}
+    assert "Image" in saved_parts_by_name, saved_parts_by_name
+    assert saved_parts_by_name["Header"]["content"]["text"]["text"] == "{title}", saved_parts_by_name
+    assert saved_parts_by_name["Lower Third"]["content"]["text"]["text"] == "", saved_parts_by_name
+    assert saved_parts_by_name["Date Stamp"]["content"]["text"]["text"] == "", saved_parts_by_name
+
+    # Stored logo PNG must have its tEXt / EXIF / XMP metadata stripped.
+    stored_logo_rel = saved_parts_by_name["Image"]["content"]["path"]
+    assert stored_logo_rel.startswith("LessonThemeAssets/") and stored_logo_rel.endswith(".png"), stored_logo_rel
+    stored_logo_path = themes_file.parent / stored_logo_rel
+    stored_logo_bytes = stored_logo_path.read_bytes()
+    assert stored_logo_bytes.startswith(b"\x89PNG\r\n\x1a\n")
+    for forbidden_meta in (b"tEXt", b"iTXt", b"zTXt", b"eXIf", b"Dr. Alice Secret", b"51.5074"):
+        assert forbidden_meta not in stored_logo_bytes, f"Metadata leaked into theme PNG: {forbidden_meta!r}"
+
+    # Delete original logo and background files before applying to lesson 2.
+    lesson1_logo.unlink()
+    lesson1_bg.unlink()
+    assert not lesson1_logo.exists() and not lesson1_bg.exists()
+
+    # Lesson 2: different length (2.0 s), existing still background with stale crop/profile/label/times,
+    # its own presenter Lower Third (added FIRST so its ID collides with theme Header's ID!), its own
+    # Header words, extra Lesson Note + lesson badge image, an unmatched "screen" scene, and a hand-edited
+    # scene on "side-by-side" which lesson 2 ALREADY has in customLayouts.
+    lesson2_cam = root / "lesson2-camera.mp4"
+    lesson2_screen = root / "lesson2-screen.mp4"
+    lesson2_old_bg = root / "lesson2-old-bg.png"
+    lesson2_badge = root / "lesson2-badge.png"
+    make_video(lesson2_cam, "0x227755", duration=2.0, with_audio=False)
+    make_video(lesson2_screen, "0x444488", duration=2.0, with_audio=False)
+    write_solid_png(lesson2_old_bg, 64, 36, (90, 20, 20))
+    write_solid_rgba_png(lesson2_badge, 16, 16, (40, 200, 120, 255))
+
+    lesson2_path = root / "lesson2.composite.json"
+    cli.call(
+        "composite", "new", lesson2_path,
+        "--camera", lesson2_cam,
+        "--screen", lesson2_screen,
+        "--background", lesson2_old_bg,
+        "--layout", "screen",
+        "--width", "64", "--height", "36", "--fps", "24",
+        "--name", "Lesson Two",
+        without_workspace=True, env_overrides=themes_env,
+    )
+    # Give lesson 2's existing still background stale crop, profile, label, and times to verify reset.
+    lesson2_doc = json.loads(lesson2_path.read_text())
+    bg_src = next(s for s in lesson2_doc["sources"] if s["role"] == "background")
+    bg_src["label"] = "Stale Lesson Background"
+    bg_src["offsetSeconds"] = 0.25
+    bg_src["trimStartSeconds"] = 0.1
+    bg_src["inputProfile"] = "display"
+    bg_src["region"] = {"rect": {"x": 0.1, "y": 0.1, "width": 0.5, "height": 0.5}}
+    lesson2_path.write_text(json.dumps(lesson2_doc, indent=2))
+
+    # Add Lower Third FIRST (gets text-1, colliding with theme Header's text-1), Header SECOND, plus
+    # lesson-owned text and image parts on presenter, and put side-by-side in customLayouts first.
+    cli.call(
+        "composite", "layout", "part", "add", lesson2_path,
+        "--layout", "presenter", "--kind", "text", "--name", "Lower Third",
+        "--text", "Prof. Bob Caption", "--font", "Helvetica Neue",
+        "--text-color", "#FFFFFF", "--rect", "0.06,0.78,0.44,0.14",
+        without_workspace=True, env_overrides=themes_env,
+    )
+    cli.call(
+        "composite", "layout", "part", "add", lesson2_path,
+        "--layout", "presenter", "--kind", "text", "--name", "Header",
+        "--text", "Old Header Words", "--font", "Helvetica Neue",
+        "--text-color", "#FFFFFF", "--rect", "0.06,0.06,0.40,0.12",
+        without_workspace=True, env_overrides=themes_env,
+    )
+    cli.call(
+        "composite", "layout", "part", "add", lesson2_path,
+        "--layout", "presenter", "--kind", "text", "--name", "Lesson Note",
+        "--text", "Keep This Note", "--font", "Helvetica Neue",
+        "--text-color", "#FFFFFF", "--rect", "0.06,0.42,0.36,0.10",
+        without_workspace=True, env_overrides=themes_env,
+    )
+    cli.call(
+        "composite", "layout", "part", "add", lesson2_path,
+        "--layout", "presenter", "--kind", "image", "--name", "Lesson Badge",
+        "--path", lesson2_badge, "--rect", "0.06,0.22,0.14,0.14",
+        without_workspace=True, env_overrides=themes_env,
+    )
+    cli.call(
+        "composite", "layout", "slot", "set", lesson2_path, "camera",
+        "--layout", "side-by-side", "--shape", "rounded",
+        without_workspace=True, env_overrides=themes_env,
+    )
+
+    cli.call(
+        "composite", "scene", lesson2_path,
+        "--action", "title-card",
+        "--id", "scene-card", "--time", "0", "--duration", "0.5",
+        "--title", "Lesson Two Real Title", "--speaker", "Prof. Bob Real",
+        "--background-hex", "#111318",
+        without_workspace=True, env_overrides=themes_env,
+    )
+    cli.call(
+        "composite", "scene", lesson2_path,
+        "--action", "cut", "--id", "scene-presenter", "--time", "0.8", "--layout", "presenter",
+        without_workspace=True, env_overrides=themes_env,
+    )
+    cli.call(
+        "composite", "scene", lesson2_path,
+        "--action", "cut", "--id", "scene-hand", "--time", "1.6", "--layout", "side-by-side",
+        without_workspace=True, env_overrides=themes_env,
+    )
+    # Hand-edit scene-hand on "side-by-side" (already in lesson2.customLayouts -> written to both places).
+    cli.call(
+        "composite", "layout", "slot", "set", lesson2_path, "camera",
+        "--scene", "scene-hand", "--rect", "0.10,0.10,0.30,0.30",
+        without_workspace=True, env_overrides=themes_env,
+    )
+
+    before_lesson2 = json.loads(lesson2_path.read_text())
+    before_scene_timing = [
+        (s["id"], s["startSeconds"], s.get("durationSeconds"), s["layoutID"],
+         s.get("focusSourceID"), s.get("secondarySourceID"), s.get("cameraSourceID"))
+        for s in before_lesson2["scenes"]
+    ]
+    before_theme_png = root / "lesson2-before-theme.png"
+    cli.call("composite", "frame", before_theme_png, lesson2_path, "--time", "1.0", without_workspace=True)
+
+    # Apply theme with workspace undo tracking and --emit-workflow.
+    theme_cli = CLI(cli.binary, root / "lesson-themes-workspace.json")
+    theme_cli.call("workspace", "init", env_overrides=themes_env)
+    theme_wf = root / "lesson-theme-workflow.json"
+    applied_theme = theme_cli.call(
+        "composite", "theme", "apply", "Course Look", lesson2_path,
+        "--emit-workflow", theme_wf,
+        env_overrides=themes_env,
+    )
+    assert applied_theme["changed"] is True and applied_theme["historyRecorded"] is True, applied_theme
+    assert {"course-split", "presenter", "side-by-side"} <= set(applied_theme["updatedLayouts"]), applied_theme
+    assert applied_theme["updatedTitleCards"] == 1 and applied_theme["updatedBackground"] is True, applied_theme
+    assert applied_theme["preservedCustomScenes"] == ["scene-hand"], applied_theme
+    assert applied_theme["keptCustomSceneCount"] == 1, applied_theme
+    assert "1 scene kept its own layout" in applied_theme["note"], applied_theme
+    assert any(sid != "scene-hand" for sid in applied_theme["keptUnmatchedScenes"]), applied_theme
+
+    # Saved workflow must keep store-relative asset paths (no user/temp directory prefix).
+    raw_theme_wf = theme_wf.read_text(encoding="utf-8")
+    assert "LessonThemeAssets/" in raw_theme_wf, raw_theme_wf
+    assert str(themes_file.parent) not in raw_theme_wf, raw_theme_wf
+
+    after_lesson2 = json.loads(lesson2_path.read_text())
+    after_scene_timing = [
+        (s["id"], s["startSeconds"], s.get("durationSeconds"), s["layoutID"],
+         s.get("focusSourceID"), s.get("secondarySourceID"), s.get("cameraSourceID"))
+        for s in after_lesson2["scenes"]
+    ]
+    assert after_scene_timing == before_scene_timing, (before_scene_timing, after_scene_timing)
+
+    # Title-card words stayed, style updated.
+    card_after = next(s for s in after_lesson2["scenes"] if s["id"] == "scene-card")["titleCard"]
+    assert card_after["title"] == "Lesson Two Real Title" and card_after["speaker"] == "Prof. Bob Real", card_after
+    assert card_after["background"] == {"kind": "gradient", "topHex": "#1E293B", "bottomHex": "#0F172A"}, card_after
+    assert card_after["textColorHex"] == "#FACC15", card_after
+
+    # Existing still background had its stale crop, profile, label, and times reset.
+    bg_after = next(s for s in after_lesson2["sources"] if s["role"] == "background")
+    assert bg_after["label"] == "Theme Background" and bg_after["offsetSeconds"] == 0, bg_after
+    assert bg_after.get("region") is None and bg_after.get("inputProfile") is None, bg_after
+    assert bg_after.get("trimStartSeconds") is None and Path(bg_after["path"]).is_file(), bg_after
+
+    # Presenter matched text by name only (never overwriting {title}), kept Lower Third words with theme
+    # colour, added theme's neutral-named Image, and carried over Lesson Note and Lesson Badge.
+    presenter_after = next(l for l in after_lesson2["customLayouts"] if l["id"] == "presenter")
+    parts_after = {p["name"]: p for p in presenter_after["customParts"]}
+    assert "Image" in parts_after and Path(parts_after["Image"]["content"]["path"]).is_file(), parts_after
+    assert parts_after["Header"]["content"]["text"]["text"] == "{title}", parts_after
+    assert parts_after["Lower Third"]["content"]["text"]["text"] == "Prof. Bob Caption", parts_after
+    assert parts_after["Lower Third"]["content"]["text"]["textColorHex"] == "#FACC15", parts_after
+    assert parts_after["Lesson Note"]["content"]["text"]["text"] == "Keep This Note", parts_after
+    assert "Lesson Badge" in parts_after, parts_after
+
+    # Hand-edited scene on an already-custom layout kept its manual camera frame.
+    hand_scene_after = next(s for s in after_lesson2["scenes"] if s["id"] == "scene-hand")
+    hand_cam_slot = next(sl for sl in hand_scene_after["customLayout"]["slots"] if sl["id"] == "camera")
+    assert abs(hand_cam_slot["frame"]["x"] - 0.10) < 1e-6 and abs(hand_cam_slot["frame"]["width"] - 0.30) < 1e-6, hand_cam_slot
+
+    # Rendered frame changed using the copied theme-store logo after original logo was deleted.
+    after_theme_png = root / "lesson2-after-theme.png"
+    cli.call("composite", "frame", after_theme_png, lesson2_path, "--time", "1.0", without_workspace=True)
+    assert after_theme_png.read_bytes() != before_theme_png.read_bytes()
+
+    # Emitted workflow validates as version 20 with 1 composite step.
+    theme_wf_val = cli.call("automation", "validate", theme_wf, without_workspace=True)
+    assert theme_wf_val["version"] == 20 and len(theme_wf_val["compositeSteps"]) == 1, theme_wf_val
+
+    # Undo restores lesson 2 in one step; replaying the workflow produces the exact same frame as apply.
+    theme_cli.call("history", "undo", env_overrides=themes_env)
+    assert json.loads(lesson2_path.read_text()) == before_lesson2
+    undone_theme_png = root / "lesson2-undone-theme.png"
+    cli.call("composite", "frame", undone_theme_png, lesson2_path, "--time", "1.0", without_workspace=True)
+    assert undone_theme_png.read_bytes() == before_theme_png.read_bytes()
+
+    replayed_theme_png = root / "lesson2-replayed-theme.png"
+    cli.call(
+        "composite", "frame", replayed_theme_png, lesson2_path,
+        "--time", "1.0", "--workflow", theme_wf,
+        without_workspace=True, env_overrides=themes_env,
+    )
+    assert replayed_theme_png.read_bytes() == after_theme_png.read_bytes()
+
+    theme_cli.call("history", "redo", env_overrides=themes_env)
+    assert json.loads(lesson2_path.read_text()) == after_lesson2
+
+    # Missing font is refused with a clear message naming it, unless --font supplies a replacement.
+    theme_store_doc = json.loads(themes_file.read_text(encoding="utf-8"))
+    missing_theme_entry = json.loads(json.dumps(theme_store_doc["themes"][0]))
+    missing_theme_entry["name"] = "MissingFontTheme"
+    missing_theme_entry["theme"]["titleCardStyle"]["fontName"] = "NoSuchLuttyFont999"
+    for layout in missing_theme_entry["theme"]["layouts"]:
+        for part in layout.get("customParts") or []:
+            if part["content"]["kind"] == "text":
+                part["content"]["text"]["fontName"] = "NoSuchLuttyFont999"
+    theme_store_doc["themes"].append(missing_theme_entry)
+    themes_file.write_text(json.dumps(theme_store_doc), encoding="utf-8")
+
+    missing_font_err = cli.call(
+        "composite", "theme", "apply", "MissingFontTheme", lesson2_path,
+        without_workspace=True, expected=("E_COMPOSITE", 1), env_overrides=themes_env,
+    )
+    assert "NoSuchLuttyFont999" in missing_font_err, missing_font_err
+
+    replaced_font = cli.call(
+        "composite", "theme", "apply", "MissingFontTheme", lesson2_path, "--font", "Menlo",
+        without_workspace=True, env_overrides=themes_env,
+    )
+    assert replaced_font["replacedFonts"] == {"NoSuchLuttyFont999": "Menlo"}, replaced_font
+    lesson2_menlo = json.loads(lesson2_path.read_text())
+    menlo_card = next(s for s in lesson2_menlo["scenes"] if s["id"] == "scene-card")["titleCard"]
+    assert menlo_card["title"] == "Lesson Two Real Title" and menlo_card["fontName"] == "Menlo", menlo_card
+
+    # Renaming and removing saved themes leaves existing lessons rendering pixel-identically.
+    before_remove_png = root / "lesson2-before-theme-remove.png"
+    cli.call("composite", "frame", before_remove_png, lesson2_path, "--time", "1.0", without_workspace=True)
+    renamed_theme = cli.call(
+        "composite", "theme", "rename", "Course Look", "Course Look v2",
+        without_workspace=True, env_overrides=themes_env,
+    )
+    assert renamed_theme["name"] == "Course Look v2" and renamed_theme["previousName"] == "Course Look", renamed_theme
+    cli.call("composite", "theme", "remove", "Course Look v2", without_workspace=True, env_overrides=themes_env)
+    cli.call("composite", "theme", "remove", "MissingFontTheme", without_workspace=True, env_overrides=themes_env)
+    assert cli.call("composite", "theme", "list", without_workspace=True, env_overrides=themes_env)["count"] == 0
+
+    after_remove_png = root / "lesson2-after-theme-remove.png"
+    cli.call("composite", "frame", after_remove_png, lesson2_path, "--time", "1.0", without_workspace=True)
+    assert after_remove_png.read_bytes() == before_remove_png.read_bytes()
+
+    # Replaying a workflow fails with an error naming the missing font or missing stored image.
+    missing_font_wf = root / "lesson-theme-missing-font-workflow.json"
+    missing_font_wf_doc = json.loads(theme_wf.read_text(encoding="utf-8"))
+    missing_font_wf_doc["composite"][0]["change"]["theme"]["titleCardStyle"]["fontName"] = "NoSuchWorkflowFont999"
+    missing_font_wf.write_text(json.dumps(missing_font_wf_doc), encoding="utf-8")
+    wf_font_err = cli.call(
+        "composite", "frame", root / "wf-missing-font.png", lesson2_path,
+        "--time", "1.0", "--workflow", missing_font_wf,
+        without_workspace=True, expected=("E_AUTOMATION", 1), env_overrides=themes_env,
+    )
+    assert "NoSuchWorkflowFont999" in wf_font_err, wf_font_err
+
+    stored_logo_path.unlink()
+    wf_img_err = cli.call(
+        "composite", "frame", root / "wf-missing-img.png", lesson2_path,
+        "--time", "1.0", "--workflow", theme_wf,
+        without_workspace=True, expected=("E_AUTOMATION", 1), env_overrides=themes_env,
+    )
+    assert stored_logo_path.name in wf_img_err, wf_img_err
+
 
 @scenario(name="composite_regions_cli", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("composite",))
 def composite_regions_cli(cli, root):

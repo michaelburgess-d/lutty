@@ -483,6 +483,8 @@ package final class LiveCompositor: @unchecked Sendable {
         let sources: SourceFrames
         let registeredFontCount: Int
         var surfaces: [StreamIOSurfaceBox] = []
+        /// Whether a picture or font wasn't there when it was composed.
+        var isIncomplete = false
 
         func isSame(as other: KeptFrame) -> Bool {
             sources.isSame(as: other.sources) && registeredFontCount == other.registeredFontCount
@@ -501,6 +503,22 @@ package final class LiveCompositor: @unchecked Sendable {
         var preloadedBorderImages: [String: CIImage] = [:]
         var preloadedPartImages: [String: CIImage] = [:]
         var keptFrame: KeptFrame?
+        /// When to look again for a picture or font that wasn't there. `nil` when everything loaded.
+        var retryTime: CFTimeInterval?
+
+        /// A missing file may come back, so it is looked for once a second, not on every frame.
+        func retryMissingAssets() {
+            guard let retryTime, CACurrentMediaTime() >= retryTime else { return }
+            self.retryTime = nil
+            keptFrame = nil
+            let hasReturned = cachedAssetsKey.contains { key in
+                let path = String(key.drop(while: { $0 != ":" }).dropFirst())
+                let isMissing = key.hasPrefix("border:") ? preloadedBorderImages[path] == nil
+                    : key.hasPrefix("part:") && preloadedPartImages[path] == nil
+                return isMissing && FileManager.default.fileExists(atPath: RecordLayoutAssetStore.resolveAssetURL(path).path)
+            }
+            if hasReturned { cachedAssetsKey = [] }
+        }
 
         init() {
             if let device = MTLCreateSystemDefaultDevice(),
@@ -570,7 +588,7 @@ package final class LiveCompositor: @unchecked Sendable {
             return keys
         }
 
-        /// False while a still, border, part image or font hasn't loaded. Composing tries those again every frame.
+        /// False while a still, border, part image or font hasn't loaded. Composing tries those again.
         func hasLoadedEverything(for configuration: RenderConfiguration) -> Bool {
             for url in [configuration.backgroundURL, configuration.contentURL, configuration.secondaryContentURL] {
                 guard let url = url?.standardizedFileURL, MediaFormats.isStill(url) else { continue }
@@ -1040,8 +1058,11 @@ package final class LiveCompositor: @unchecked Sendable {
             sources: sources,
             registeredFontCount: RecordLayoutAssetStore.registeredFontCount
         )
+        renderState.retryMissingAssets()
+        var needsPair = false
         if let kept = renderState.keptFrame, kept.isSame(as: frame) {
             frame.surfaces = kept.surfaces
+            frame.isIncomplete = kept.isIncomplete
             if frame.surfaces.count == 2 {
                 // Outputs still get a frame every tick. Taking turns gives layers a surface they aren't showing, as
                 // composing again would.
@@ -1050,6 +1071,8 @@ package final class LiveCompositor: @unchecked Sendable {
                 deliveryHub.publishComposedFrame(frame.surfaces[1])
                 return
             }
+            // A missing file may have come back since the first surface, and two that differ would flicker.
+            needsPair = kept.isIncomplete
         } else {
             // It holds a screen capture surface, and capture has only three to fill.
             renderState.keptFrame = nil
@@ -1093,8 +1116,23 @@ package final class LiveCompositor: @unchecked Sendable {
 
         guard isRunning else { return }
         let surfaceBox = StreamIOSurfaceBox(surface: surface, backingBuffer: pixelBuffer)
+        if needsPair {
+            frame.surfaces = []
+            var second: CVPixelBuffer?
+            if CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &second) == kCVReturnSuccess,
+               let second, let secondSurface = CVPixelBufferGetIOSurface(second)?.takeUnretainedValue() {
+                renderState.ciContext.render(composed, to: second, bounds: canvas, colorSpace: GradeEngine.sRGB)
+                frame.surfaces.append(StreamIOSurfaceBox(surface: secondSurface, backingBuffer: second))
+            }
+        }
         frame.surfaces.append(surfaceBox)
-        renderState.keptFrame = renderState.hasLoadedEverything(for: config) ? frame : nil
+        frame.isIncomplete = !renderState.hasLoadedEverything(for: config)
+        if !frame.isIncomplete {
+            renderState.retryTime = nil
+        } else if renderState.retryTime == nil {
+            renderState.retryTime = CACurrentMediaTime() + 1
+        }
+        renderState.keptFrame = frame
         deliveryHub.publishComposedFrame(surfaceBox)
     }
 

@@ -1659,7 +1659,8 @@ final class CameraDesk: ObservableObject {
         var text: String, folder: URL?
         switch destination {
         case .whatsApp, .whatsAppHD, .instagramPost, .instagramStory:
-            guard DeskClipboard.copy(files, to: services.pasteboard) else {
+            let contents = await Task.detached(priority: .userInitiated) { DeskClipboard.read(files) }.value
+            guard let contents, DeskClipboard.write(contents, to: services.pasteboard) else {
                 fail(destination, FailureText(doing: doing, reason: "macOS did not take the picture onto the clipboard. Try again."))
                 return
             }

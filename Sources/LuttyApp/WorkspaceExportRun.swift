@@ -467,19 +467,26 @@ extension Workspace {
         } : nil
         switch result.report.outcome {
         case .done where !result.outputs.isEmpty:
-            if ExportSuccessCenter.shared.pasteboard.changeCount == startedChangeCount {
-                ExportSuccessCenter.shared.show(result, seeReport: seeReport)
-                _ = ExportSuccessCenter.shared.copyOutputs(result.outputs)
-                let headline = ExportSuccessCenter.shared.copyFeedback?.text ?? ""
-                let notice = ([headline] + result.report.warnings).filter { !$0.isEmpty }.joined(separator: " ")
-                lastCommandNotice = notice
-                status = notice
-            } else {
+            func keepWhatWasCopied() {
                 let readyDetail = result.outputs.count == 1
                     ? "File is ready. Kept what you copied — click Copy to copy it."
                     : "\(result.outputs.count) files are ready. Kept what you copied — click Copy to copy them."
                 ExportSuccessCenter.shared.show(result, detailOverride: readyDetail, seeReport: seeReport)
                 let notice = ([readyDetail] + result.report.warnings).joined(separator: " ")
+                lastCommandNotice = notice
+                status = notice
+            }
+            guard ExportSuccessCenter.shared.pasteboard.changeCount == startedChangeCount else {
+                keepWhatWasCopied()
+                return
+            }
+            ExportSuccessCenter.shared.show(result, seeReport: seeReport)
+            Task { @MainActor in
+                guard let copied = await ExportSuccessCenter.shared.copyOutputs(result.outputs) else {
+                    keepWhatWasCopied()
+                    return
+                }
+                let notice = ([copied.message] + result.report.warnings).filter { !$0.isEmpty }.joined(separator: " ")
                 lastCommandNotice = notice
                 status = notice
             }

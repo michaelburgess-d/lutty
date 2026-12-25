@@ -60,6 +60,7 @@ extension FrameFinder {
         try append(grade.shotGrades)
         try append(grade.textOverlays)
         if !grade.textOverlays.isEmpty { try append(grade.textTokenContext) }
+        if !grade.pictureReplacements.isEmpty { try append(grade.pictureReplacements) }
         return hash.finalize().map { String(format: "%02x", $0) }.joined()
     }
 

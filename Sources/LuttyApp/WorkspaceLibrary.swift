@@ -122,7 +122,8 @@ extension Workspace {
         for url in activeCompositeSourceURLs() + (unifyLoaded ? unify.selection : []) + (collectionsLoaded ? collections.usedFiles : []) + (clipsLoaded ? clips.usedFiles : []) {
             extraPathsSet.insert(LibraryPathKey.normalizedFilePath(url.path))
         }
-        for url in sampleMissingFiles + projectSession.unresolvedMedia.missingURLs + looseFiles {
+        for url in sampleMissingFiles + projectSession.unresolvedMedia.missingURLs + projectSession.filesUsedOnOpening
+            + looseFiles {
             extraPathsSet.insert(LibraryPathKey.normalizedFilePath(url.path))
         }
         for entry in editHistory.entries {

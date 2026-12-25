@@ -8,7 +8,7 @@ All are described in [what to fix first](../Plans/scenarios/investigation.md), w
 
 - **Cutting one file of a take** still puts camera and screen out of step, now with a warning. Use Remove Passage, which cuts every file of the take.
 - **Stalled exports that still wait:** `--export-cover`, or a network disk that hangs while the finished file is moved. A stuck analysis can hold up later analysis in the same worker.
-- **Drone clips:** Originals dragged out of Media still hold the location and serial number.
+- **Drone clips:** Originals dragged out of Media still hold the location and serial number. Lutty now says so when you drag one out or show it in Finder.
 
 ## Hiding learners in a class recording · 25 December 2026
 
@@ -25,7 +25,7 @@ All are described in [what to fix first](../Plans/scenarios/investigation.md), w
 - **A replaced screen** can't be used with Hide Others, because nobody has looked for people in it. Lutty refuses the export and says what to do.
 - **The sound isn't changed,** so learners can still be heard. The recording itself isn't changed either.
 - **A screen of only code** may not be recognised. Add it with Add Section or `--add-section`. Films and moving teachers give more questions, and the teacher's picture can be cropped loosely.
-- **Not seen in the open app yet:** the Check Privacy list with Show Screen and Me.
+- **Not seen in the open app yet:** the Privacy Check list with Show Screen and Me.
 
 ## Lutty Snap for iPhone (Plan 190) · 25 December 2026
 
@@ -39,7 +39,7 @@ All are described in [what to fix first](../Plans/scenarios/investigation.md), w
 
 - **Photos and iPhone sources:** check on a real iPhone and Photos library. The list is in [Plan 191](../Plans/191-iphone-to-mac-NEXT.md).
 - **HDR** of edited and slow-motion clips from Photos is unproven, and a ProRAW photo without a JPEG or HEIC can be imported but not opened.
-- **Copy for WhatsApp** hasn't been pasted into WhatsApp itself. A large JPEG is read on the main thread, which can make Lutty pause.
+- **Copy for WhatsApp** hasn't been pasted into WhatsApp itself.
 - **`export run --copy`** leaves out Reel covers, and `export quick` after a run with mixed settings remembers only the first file's.
 
 ## Style & Send: files, carousel and Reel (Plan 149) · 25 December 2026
@@ -52,25 +52,30 @@ All are described in [what to fix first](../Plans/scenarios/investigation.md), w
 
 None of this has been seen in the open app.
 
-- **Reels:** on a slow beat the end of a clip can freeze for about 0.2 s. The playhead can jump after two shots of one recording change places. Steady, constant sound is scored on picture alone. Edit for Me encodes grades on the main thread, which may stall with many files.
+- **Reels:** a clip with no spare footage ends off the beat. Steady, constant sound is scored on picture alone. Edit for Me encodes grades on the main thread, which may stall with many files.
 - **Suggest Ten** hasn't been tried on a real shoot of about 200 photos.
 - **Check Exposure** can count vivid colours in a RAW as lost.
-- **Shared list:** a moved original isn't found when another file has its old place. The edit recorded for a high-frame-rate clip leaves out its speed change.
+- **Shared list:** when another file has its old place, a moved original is found only if it was shared after 25 December 2026 and is still on the same disk.
 - **Clip Sequences** exports aren't added to the Shared list, so their film gets no kept copy.
 - **No kept copy** is made when the card is already gone as the share is recorded, or for an original that was relinked without one. A file changed before its first copy loses the earlier version.
 - **Undo after reopening a relinked item** leaves the list on the new place. A Relink choice isn't remembered if the project's drive is away.
+- **A photo shared from the system's temporary folder** counts as the original while it exists.
 - **`shared.json`** is limited to 8 MB.
 - **Kept copies haven't been tested** with real cards, exFAT, FAT file times after a time-zone change, or a damaged list replaced during clean-up.
 
 ## Linked looks, colour changes and Remembered Tweaks (Plans 153, 151 and 92) · 25 December 2026
 
 - **Not seen in the app yet:** the link menus, picking a colour, Show Area, the curve, and the tweak chips, suggestion and settings.
-- **Remembered Tweaks:** its last rework was tested but not reviewed. Turning Normalise Source off after Auto stops the tweaks applying.
+- **Remembered Tweaks**, found by reading the code and not reproduced:
+  - Tweaks saved with "Use on this file now" still stop when Normalise Source is turned off.
+  - Automation replays Auto Adjust and Enhance without them.
+  - If the saved tweaks file is damaged, Auto Adjust and Enhance run without them and don't say so.
+  - `lutty-cli --project` can't run `auto bias save-from`, and undoing `picture reset` there doesn't restore what it measures from.
+  - After Update Remembered Tweaks, an Enhance chip can show as edited by hand.
 
 ## Collections (Plan 179) · 25 December 2026
 
 - **Needs a person:** dragging, right-click menus, VoiceOver and Full Keyboard Access.
-- **The status bar says "1 selected"** when several pictures are selected with ⇧→.
 - **Automation doesn't record collection changes.** Undo and the command line cover them. Whether it should is the owner's decision.
 - **Proof preview and search have not been opened in the app.**
 - **Picture search in a collection is untested on real footage,** because no search model is installed here. It also loads the whole saved picture index into memory.
@@ -87,10 +92,6 @@ None of this has been seen in the open app.
 - **Not tried on real hardware:** losing a camera or screen on air, changing displays, sleep and wake. By hand: attach slides in a new Live Stream project and press ⌘W, which should ask to save; on air, unplug the camera and plug it in; on air, sleep and wake the Mac.
 - **Callouts** don't show in Composite thumbnails, which also show the original while comparing. One exactly at the trim start stays put when the trim is turned off. Selecting a scene doesn't clear a selected callout.
 - **Remove Passage** can't cut a part that crosses a gap or freeze frame made in Video. It hasn't been looked at in the open app, and where the Level Dialogue button appears has no automated test.
-- **All Sources** with Screen set to None records the main display.
-- **Attached slides** aren't cleared when switching projects.
-- **A missing overlay picture** still counts as ready in Stream, and makes it redraw every frame.
-- **`lutty-cli --workflow --workspace`** doesn't pass Video edits to the draft step. Fixed with the take cutting still to come.
 
 ## Level Dialogue, ducking and Composite sound (Plans 21 and 141) · 25 December 2026
 
@@ -118,11 +119,9 @@ None of this has been seen in the open app.
 - **Relinking many files at once** reads every edit once per file, so it is slow in a large project.
 - **Collections** can't show a virtual copy's edits. They refuse it and say so.
 - **Takes recorded as separate files:** ordinary timeline cuts still put one file out of step with the others. Transcript cuts refuse, unless the file was copied out of its take's folder.
-- **Two exports at once** can leave the older one's preset as the one Quick Export repeats.
 - **Undoing Unlink Look** links the files again even if their looks have since been changed separately.
 - **Export reports** are lost when Lutty closes. Reel and Composite exports have no Show Last Export Report, their banner doesn't mention warnings (Activity does), and a Composite exported to the same file again shows no message.
-- **The "To check" badge** disappears on the Project Hub. In full-screen preview, See Report opens only after leaving it.
-- **A file that failed its check and wasn't saved:** the message can still say to play it, and a batch in Activity doesn't name the file.
+- **See Report** opens only after leaving full-screen preview.
 - **`lutty-cli --project X export inspect JOB`** can't find the job; give it the file. Reel, Composite and cover exports leave the check out of their JSON.
 - **Slow or sleeping disks** can pause the Export tab, which looks for its files while drawing.
 - **A queued export of a virtual copy with `{name}` text** uses the new name if the copy is renamed before it renders.
@@ -136,22 +135,18 @@ None of this has been seen in the open app.
 ## Replacing a passage and Drafts (Plan 167) · 25 December 2026
 
 - **Replace Screen:** a replacement video moved in Finder isn't followed; use Relink. A replaced range left over a gap has no special handling.
+- **Deleting a shot without closing the gap** under a Replace Voice range makes the export refuse, with a message. Restoring a snapshot from before a voice file was relinked can ask for the file again.
 - **Replace Voice:** Captions over a replaced passage are refused: export the video, then transcribe that file. Reel and Composite exports refuse these clips: export the clip first.
 - **Replace Voice recording** was tested with a generated source, not a real microphone.
 - **Replace Screen, Replace Voice and Drafts** haven't been tried in the running app, including recording.
 
 ## Clip Sequences, DJI drones and guides · 25 December 2026
 
-- **A clip or trim that starts after a short replacement file has run out** is refused, though the full film exports. It affects Replace Screen and Replace Voice. Collections is fixing it.
-- **The title card preview** shows black instead of a replaced screen. The exported clip is right. Collections is fixing it.
-- **Avata 2:** not checked with a real drone, by cable (internal storage and microSD) or card reader. The location notice doesn't appear for its clips, whose position is in the `djmd` track.
-- **Trim & Send and similar guides** probably get stuck if Media was left in Cull. Collections' next set has the fix.
+- **Avata 2:** not checked with a real drone, by cable (internal storage and microSD) or card reader.
 - **Dragging clips out** needs a manual check.
 - **A Sony left on USB with its card in a reader** can make a card command wait up to 12 seconds. `--card` avoids it.
 - **Clip edges:** transitions near a clip's edge get shorter. Clips in differing audio formats may differ slightly in loudness.
 - **Title cards** may overlap the film's own opening text. Their preview shows stabilisation only if the film is already analysed.
-- **Suggest Titles** can end a sentence early at an abbreviation such as "Plan B."
-- **Clip keys** aren't in the `?` guide.
 
 ## Shortcut guide (Plan 189) · 23 December 2026
 

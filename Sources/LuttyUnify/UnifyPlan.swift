@@ -76,6 +76,8 @@ public struct UnifyPlan: Codable, Equatable, Sendable {
         /// Index into the analyzed items; nil for cards.
         public var item: Int?
         public var source: String?
+        /// Tells shots of one file apart when they change places; nil for cards.
+        public var shotID: String?
         public var start: Double
         public var duration: Double
         public var end: Double { start + duration }
@@ -118,6 +120,7 @@ public struct UnifyPlan: Codable, Equatable, Sendable {
             kind: Kind,
             item: Int? = nil,
             source: String? = nil,
+            shotID: String? = nil,
             start: Double,
             duration: Double,
             transition: UnifyTransition,
@@ -146,6 +149,7 @@ public struct UnifyPlan: Codable, Equatable, Sendable {
             self.kind = kind
             self.item = item
             self.source = source
+            self.shotID = shotID
             self.start = start
             self.duration = duration
             self.transition = transition
@@ -172,7 +176,7 @@ public struct UnifyPlan: Codable, Equatable, Sendable {
         }
 
         private enum CodingKeys: String, CodingKey {
-            case index, kind, item, source, start, duration, transition, transitionSeconds
+            case index, kind, item, source, shotID, start, duration, transition, transitionSeconds
             case fadeIn, fadeOut, sourceStart, sourceDuration, motion, grading, look, lookTitle
             case brightness, caption, card, backdropItem, playsAudio, audio, comparison, beats
             case speechRanges, reason, kept
@@ -185,6 +189,7 @@ public struct UnifyPlan: Codable, Equatable, Sendable {
                 kind: try values.decode(Kind.self, forKey: .kind),
                 item: try values.decodeIfPresent(Int.self, forKey: .item),
                 source: try values.decodeIfPresent(String.self, forKey: .source),
+                shotID: try values.decodeIfPresent(String.self, forKey: .shotID),
                 start: try values.decode(Double.self, forKey: .start),
                 duration: try values.decode(Double.self, forKey: .duration),
                 transition: try values.decode(UnifyTransition.self, forKey: .transition),
@@ -217,6 +222,7 @@ public struct UnifyPlan: Codable, Equatable, Sendable {
             try container.encode(kind, forKey: .kind)
             try container.encodeIfPresent(item, forKey: .item)
             try container.encodeIfPresent(source, forKey: .source)
+            try container.encodeIfPresent(shotID, forKey: .shotID)
             try container.encode(start, forKey: .start)
             try container.encode(duration, forKey: .duration)
             try container.encode(transition, forKey: .transition)

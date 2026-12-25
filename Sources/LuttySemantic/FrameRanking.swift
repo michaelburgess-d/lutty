@@ -196,6 +196,11 @@ package extension FrameRanking {
         }
 
         let engine = GradeEngine()
+        var drawn = grade
+        if options.edited {
+            drawn.pictureReplacementSession = try await PictureReplacementRenderer.openForExport(of: grade, clipURL: source)
+        }
+        let drawnGrade = drawn
         var analyzed: [(sample: FrameRankSample, clipEmbedding: [Float]?)] = []
         analyzed.reserveCapacity(min(maxBudget, coarseSnapped.count + plan.fineBudget))
 
@@ -219,7 +224,7 @@ package extension FrameRanking {
                         if let cached, !needsImage, localQuery == nil {
                             return RankCandidate(time: t, cached: cached, decoded: nil)
                         }
-                        let decoded = try await FrameRankAnalysis.decodeFrame(at: t, timeline: timeline, grade: grade)
+                        let decoded = try await FrameRankAnalysis.decodeFrame(at: t, timeline: timeline, grade: drawnGrade, map: map)
                         return RankCandidate(time: t, cached: cached, decoded: .success(decoded))
                     } catch {
                         try Task.checkCancellation()
@@ -233,7 +238,7 @@ package extension FrameRanking {
                         return candidate.cached.map { MeasuredCandidate.Frame(sample: $0, image: nil) }
                     }
                     return try FrameRankAnalysis.measureFrame(
-                        decoded, grade: grade, edited: options.edited, engine: engine, keepsImage: needsImage,
+                        decoded, grade: drawnGrade, edited: options.edited, engine: engine, keepsImage: needsImage,
                         localQuery: localQuery, existingCached: candidate.cached
                     ).map { MeasuredCandidate.Frame(sample: $0.sample, image: $0.cgImageForCLIP) }
                 }
@@ -255,8 +260,8 @@ package extension FrameRanking {
                 if cachedHit?.time != candidate.cached?.time {
                     // An earlier frame of this run was stored close enough to stand in for this one.
                     result = try await FrameRankAnalysis.analyzeFrame(
-                        at: t, timeline: timeline, grade: grade, edited: options.edited, engine: engine,
-                        semanticModel: frameCLIPModel, localQuery: localQuery, existingCached: cachedHit
+                        at: t, timeline: timeline, grade: drawnGrade, edited: options.edited, engine: engine,
+                        semanticModel: frameCLIPModel, localQuery: localQuery, existingCached: cachedHit, map: map
                     )
                 } else if let measured {
                     var clipEmbedding: [Float]?

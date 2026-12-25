@@ -226,6 +226,8 @@ class CLI:
             LUTTY_EXPORT_PRESETS_PATH=str(base / "ExportPresets.json"),
             LUTTY_PAGE_STYLES_DIR=str(base / "page-styles"),
             LUTTY_PAGE_STYLES_PATH=str(base / "CollectionPageStyles.json"),
+            LUTTY_LESSON_THEMES_DIR=str(base / "lesson-themes"),
+            LUTTY_LESSON_THEMES_PATH=str(base / "LessonThemes.json"),
             LUTTY_CUSTOM_STYLES_DIR=str(base / "custom-styles"),
             LUTTY_RECIPES_DIR=str(base / "recipes"),
             LUTTY_SEMANTIC_INDEX_DIR=str(base / "semantic-index"),

@@ -556,7 +556,15 @@ public enum MediaPlaces {
 
     /// Plain-English notice shown when original files holding a location leave Lutty (dragged out of Media
     /// to another app, or revealed in Finder). Never includes coordinates or place names.
-    public static func originalLocationNotice(located: Int, total: Int) -> String? {
+    /// `drone` counts the DJI clips, whose data track Lutty doesn't read, so it says only what they can hold.
+    public static func originalLocationNotice(located: Int, total: Int, drone: Int = 0) -> String? {
+        if drone > 0, total > 0 {
+            let count = min(drone, total)
+            let tail = "To share a clip, send an exported copy: it leaves out the serial number, and the location unless you choose to include it."
+            if total == 1 { return "This original can hold where it was flown and the drone’s serial number. \(tail)" }
+            let some = count == total ? "These \(total)" : "\(count) of these \(total)"
+            return "\(some) originals can hold where they were flown and the drone’s serial number. \(tail)"
+        }
         guard located > 0, total > 0 else { return nil }
         let count = min(located, total)
         let tail = "Exported copies leave it out unless you choose to include it."

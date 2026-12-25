@@ -590,9 +590,15 @@ extension Workspace {
         }
         let reelSettings = activeProject?.exportConfiguration.reel ?? ReelExportSettings()
         let folder = projectExportDestinationURL()
+        var observer: UnifyWorkspace.ExportObserver?
+        if tutorials.expected == .reelExport {
+            observer = { [weak tutorials = self.tutorials] export in
+                if let tutorials { UnifyPrimaryActionHeader.report(export, to: tutorials) }
+            }
+        }
         if reelSettings.askDestinationEachTime {
             try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            unify.chooseExportDestination(defaultFolder: folder)
+            unify.chooseExportDestination(defaultFolder: folder, observer: observer)
             return
         }
         do {
@@ -607,7 +613,7 @@ extension Workspace {
         let activeUnifyTargets = unify.exports.filter { $0.state.isActive }.map(\.destination)
         var names = ExportNames(reserving: reservedExportDestinations + activeUnifyTargets)
         let destination = names.allocate(folder.appending(path: filename))
-        unify.export(to: destination)
+        unify.export(to: destination, observer: observer)
         status = "Exporting reel to \(destination.lastPathComponent)…"
     }
 
@@ -1059,7 +1065,8 @@ extension Workspace {
             workflow.lastExport = QuickExportConfiguration(preset: effectivePresetID, aspect: aspect.rawValue,
                 location: location, settings: firstJob.settings, destination: overrideDirectory,
                 stillSettings: exportSettings(video: false, includeCarouselSplit: false),
-                videoSettings: exportSettings(video: true, includeCarouselSplit: false))
+                videoSettings: exportSettings(video: true, includeCarouselSplit: false),
+                requestedAt: Date().timeIntervalSinceReferenceDate)
         }
         if let tutorialSource, let job = pending.first(where: { $0.source == tutorialSource }) {
             tutorials.exportQueued(job)
@@ -1312,6 +1319,8 @@ extension Workspace {
                 var warnings: [String] = []
                 var coverOutput: URL?
                 var deliveries: [DeliveredFile] = []
+                // The Shared list keeps the edit the file was made with, slowed down or not.
+                var renderedGrade = grade
                 let outcome = await ExportJobOutcome.run(destination: job.destination, scratch: storage.scratchParent) {
                     if !job.carouselSplitOutputs.isEmpty {
                         let result = try await ProductionExport.runCarouselSplitVerified(
@@ -1348,6 +1357,7 @@ extension Workspace {
                                 }
                             }
                         }
+                        renderedGrade = exportGrade
                         let result = try await ProductionExport.runVerified(
                             source: job.source, grade: exportGrade, destination: job.destination, preset: job.preset.rawValue,
                             aspect: job.aspect.rawValue, includeLocation: job.location, settings: job.settings,
@@ -1398,7 +1408,7 @@ extension Workspace {
                 let publishedCover = outcome.state == .done ? coverOutput : nil
                 let publishedDeliveries = outcome.state == .done ? deliveries : []
                 await self?.finishExport(job.id, outcome, warnings: published, coverOutput: publishedCover,
-                                         deliveries: publishedDeliveries)
+                                         deliveries: publishedDeliveries, grade: renderedGrade)
             }
         }
         exporting = !exportTasks.isEmpty
@@ -1495,6 +1505,7 @@ extension Workspace {
     func retryExport(_ id: UUID) {
         guard let index = exportJobs.firstIndex(where: { $0.id == id }),
               [.failed, .cancelled].contains(exportJobs[index].status), exportJobs[index].grade != nil else { return }
+        exportJobs[index].requestedAt = Date().timeIntervalSinceReferenceDate
         var names = ExportNames(reserving: reservedExportDestinations)
         if !exportJobs[index].carouselSplitOutputs.isEmpty {
             let previousFolder = exportJobs[index].groupDirectory ?? exportJobs[index].destination.deletingLastPathComponent()
@@ -1577,7 +1588,8 @@ extension Workspace {
         _ outcome: ExportJobOutcome,
         warnings reported: [String] = [],
         coverOutput: URL? = nil,
-        deliveries reportedDeliveries: [DeliveredFile] = []
+        deliveries reportedDeliveries: [DeliveredFile] = [],
+        grade exportedGrade: Grade
     ) {
         exportTasks[id] = nil
         exportJobProgress[id] = nil
@@ -1621,9 +1633,10 @@ extension Workspace {
                    completedJob.carouselSplitOutputs.isEmpty, !isCaptureSession {
                     LastExportPresets.record(
                         completedJob.effectivePresetID,
-                        kind: GradeEngine.isVideo(completedJob.source) ? .video : .photo)
+                        kind: GradeEngine.isVideo(completedJob.source) ? .video : .photo,
+                        requestedAt: completedJob.requestedAt)
                 }
-                if !isCaptureSession, let exportedGrade = completedJob.grade {
+                if !isCaptureSession {
                     let outputs = completedJob.carouselSplitOutputs.isEmpty
                         ? [completedJob.destination]
                         : completedJob.carouselSplitOutputs

@@ -243,7 +243,8 @@ package enum FrameRankAnalysis {
         engine: GradeEngine,
         semanticModel: SemanticModel?,
         localQuery: FrameVisualQuery? = nil,
-        existingCached: FrameRankSample? = nil
+        existingCached: FrameRankSample? = nil,
+        map: TimelineTimeMap? = nil
     ) async throws -> (sample: FrameRankSample, clipEmbedding: [Float]?)? {
         try Task.checkCancellation()
 
@@ -252,7 +253,7 @@ package enum FrameRankAnalysis {
             return (existingCached, nil)
         }
 
-        let decoded = try await decodeFrame(at: seconds, timeline: timeline, grade: grade)
+        let decoded = try await decodeFrame(at: seconds, timeline: timeline, grade: grade, map: map)
         guard let rendered = try measureFrame(
             decoded, grade: grade, edited: edited, engine: engine, keepsImage: semanticModel != nil,
             localQuery: localQuery, existingCached: existingCached
@@ -270,18 +271,21 @@ package enum FrameRankAnalysis {
         let pts: CMTime
         let frame: VideoPreviewFrame
         let isHDRToneMapped: Bool
+        /// Where the frame is in the edited clip, which is the time replaced screens and other timed edits use.
+        let editedSeconds: Double
     }
 
     /// The decoding half of `analyzeFrame`. `timeline` reads fastest when times ascend.
     package static func decodeFrame(
-        at seconds: Double, timeline: VideoFrameTimeline, grade: Grade
+        at seconds: Double, timeline: VideoFrameTimeline, grade: Grade, map: TimelineTimeMap? = nil
     ) async throws -> DecodedFrame {
         let pts = try await timeline.steppedTimestamp(from: seconds, by: 0)
         let decoded = try await timeline.batchFrame(at: pts, input: grade.input, longEdge: analysisLongEdge)
         try Task.checkCancellation()
         let hdr = await timeline.hasHDRTransfer
         let isHDRToneMapped = grade.input.hdrTransferOverride != nil || (grade.input == .display && hdr)
-        return DecodedFrame(pts: pts, frame: decoded, isHDRToneMapped: isHDRToneMapped)
+        return DecodedFrame(pts: pts, frame: decoded, isHDRToneMapped: isHDRToneMapped,
+                            editedSeconds: map?.editedTimes(forSourceTime: pts).first?.seconds ?? decoded.time)
     }
 
     /// The per-frame half of `analyzeFrame`, except the OpenCLIP embedding of the image it returns when `keepsImage`.
@@ -305,12 +309,13 @@ package enum FrameRankAnalysis {
                 outputCI = engine.render(
                     decoded.image,
                     with: grade,
-                    at: actualSeconds,
+                    at: source.editedSeconds,
                     includeText: false,
                     sourceTime: pts,
                     sourceIsHDR: isHDRToneMapped,
                     skipSpatialNoiseReduction: true
                 )
+                try grade.pictureReplacementSession?.checkFailure()
             } else if grade.input.isLog {
                 var logGrade = Grade()
                 logGrade.input = grade.input

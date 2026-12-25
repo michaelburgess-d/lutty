@@ -733,6 +733,7 @@ private struct PreviewTrayHost: View {
 
     var body: some View {
         let hasActiveJobs = jobs.activeCount > 0 || jobs.pausedCount > 0 || jobs.failedCount > 0 || jobs.readyDownloadCount > 0
+            || jobs.toCheckCount > 0
         let enhanceNotice = EnhancePresentation.confirmation(in: workspace.lastCommandNotice)
         let notice = enhanceNotice ?? notices.result
         var model = self.model
@@ -919,6 +920,7 @@ private struct HubFooterHost: View {
 
     var body: some View {
         let hasActiveJobs = jobs.activeCount > 0 || jobs.pausedCount > 0 || jobs.failedCount > 0 || jobs.readyDownloadCount > 0
+            || jobs.toCheckCount > 0
         let version = AppVersion.current
         HStack(alignment: .center, spacing: 0) {
             InfoTrayHost(

@@ -166,7 +166,8 @@ public enum ClipTitles {
                 current = []
             }
             current.append(word)
-            if endsSentence(word.text, before: index + 1 < words.count ? words[index + 1].text : nil) {
+            if endsSentence(word.text, after: current.dropLast().last?.text,
+                            before: index + 1 < words.count ? words[index + 1].text : nil) {
                 result.append(current)
                 current = []
             }
@@ -191,9 +192,15 @@ public enum ClipTitles {
         numberAbbreviations.contains(word.lowercased()) && next?.first?.isNumber == true
     }
 
-    private static func endsSentence(_ word: String, before next: String?) -> Bool {
+    /// Words named by a letter, so "Plan B." ends a sentence and "Mary B. Jones" doesn't.
+    private static let letteredWords: Set<String> = [
+        "plan", "option", "part", "section", "type", "group", "grade", "vitamin", "camera", "version", "answer", "side", "point",
+    ]
+
+    private static func endsSentence(_ word: String, after previous: String?, before next: String?) -> Bool {
         let bare = word.trimmingCharacters(in: CharacterSet(charactersIn: "\"'”’»)]"))
         guard let last = bare.last, "?!.。！？".contains(last) else { return false }
+        if bare.count == 2, last == ".", let previous, letteredWords.contains(previous.lowercased()) { return true }
         // Three dots are a pause, not an end.
         return !bare.hasSuffix("...") && !abbreviations.contains(bare.lowercased())
             && !isInitials(bare) && !isNumberAbbreviation(bare, before: next)

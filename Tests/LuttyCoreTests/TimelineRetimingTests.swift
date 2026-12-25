@@ -167,6 +167,66 @@ struct TimelineRetimingTests {
         expectTimes(trimmed.pictureReplacements[0].start, trimmed.pictureReplacements[0].end, (0.0, 3.0), "trimmed screen")
         #expect(near(trimmed.pictureReplacements[0].sourceStart, 1.2))
 
+        // One that loses its middle becomes two, so what follows the cut keeps the part of the take it had.
+        var spanning = try threeShots()
+        spanning.audio.voiceReplacements = [VoiceReplacement(start: 1.0, end: 5.0, sourcePath: "/takes/long.wav", sourceStart: 0.2)]
+        spanning.pictureReplacements = [PictureReplacement(start: 1.0, end: 5.0, sourcePath: "/takes/long.mov", sourceStart: 0.2)]
+        var cut = spanning
+        let cutMiddle = cut.deleteTimelineSegment(id: try shot(1, in: cut), sourceDuration: 6)
+        #expect(cutMiddle)
+        try #require(cut.audio.voiceReplacements.count == 2 && cut.pictureReplacements.count == 2)
+        #expect(cut.pictureReplacements[0].id == spanning.pictureReplacements[0].id)
+        #expect(cut.pictureReplacements[0].id != cut.pictureReplacements[1].id)
+        expectTimes(cut.audio.voiceReplacements[0].start, cut.audio.voiceReplacements[0].end, (1, 2), "voice before the cut")
+        expectTimes(cut.audio.voiceReplacements[1].start, cut.audio.voiceReplacements[1].end, (2, 3), "voice after the cut")
+        #expect(near(cut.audio.voiceReplacements[1].sourceStart, 3.2))
+        expectTimes(cut.pictureReplacements[0].start, cut.pictureReplacements[0].end, (1, 2), "screen before the cut")
+        expectTimes(cut.pictureReplacements[1].start, cut.pictureReplacements[1].end, (2, 3), "screen after the cut")
+        #expect(near(cut.pictureReplacements[1].sourceStart, 3.2))
+
+        // A new freeze stays covered by the screen, and is left silent by the voice. What follows it stays in step.
+        var held = spanning
+        let inserted = held.timeline.insertFreezeFrame(at: CMTime(value: 3, timescale: 1), duration: CMTime(value: 1, timescale: 1),
+                                                       sourceDuration: source)
+        #expect(inserted != nil)
+        held.keepTimedItemsInStep(from: spanning.timeline, sourceDuration: source)
+        try #require(held.audio.voiceReplacements.count == 2 && held.pictureReplacements.count == 2)
+        expectTimes(held.audio.voiceReplacements[0].start, held.audio.voiceReplacements[0].end, (1, 3), "voice before the freeze")
+        expectTimes(held.audio.voiceReplacements[1].start, held.audio.voiceReplacements[1].end, (4, 6), "voice after the freeze")
+        expectTimes(held.pictureReplacements[0].start, held.pictureReplacements[0].end, (1, 4), "screen over the freeze")
+        expectTimes(held.pictureReplacements[1].start, held.pictureReplacements[1].end, (4, 6), "screen after the freeze")
+        #expect(near(held.audio.voiceReplacements[1].sourceStart, 2.2) && near(held.pictureReplacements[1].sourceStart, 2.2))
+
+        // A freeze on the first replaced frame holds the replacement, and what follows still starts where it did.
+        var heldFirst = spanning
+        let insertedFirst = heldFirst.timeline.insertFreezeFrame(at: CMTime(value: 1, timescale: 1), duration: CMTime(value: 1, timescale: 1),
+                                                                 sourceDuration: source)
+        #expect(insertedFirst != nil)
+        heldFirst.keepTimedItemsInStep(from: spanning.timeline, sourceDuration: source)
+        #expect(heldFirst.pictureReplacements.map(\.start) == [1, 2] && heldFirst.pictureReplacements.map(\.end) == [2, 6])
+        #expect(heldFirst.pictureReplacements.map(\.sourceStart) == [0.2, 0.2])
+        #expect(heldFirst.audio.voiceReplacements.map(\.start) == [2] && heldFirst.audio.voiceReplacements.map(\.sourceStart) == [0.2])
+
+        // After a shot that now plays faster, the take is where it was.
+        var faster = spanning
+        let double = try #require(RationalRate(numerator: 2, denominator: 1))
+        let didSpeedUp = faster.timeline.setSpeed(segmentID: try shot(0, in: faster), rate: double,
+                                                  sourceDuration: source)
+        #expect(didSpeedUp)
+        faster.keepTimedItemsInStep(from: spanning.timeline, sourceDuration: source)
+        #expect(faster.pictureReplacements.map(\.start) == [0.5, 1] && faster.pictureReplacements.map(\.end) == [1, 4])
+        #expect(near(faster.pictureReplacements.last?.sourceStart, 1.2))
+
+        // A frame or two left beside a cut stays covered, though it is too short for a replacement of its own.
+        for (start, end) in [(1.96, 5.0), (1.0, 4.04)] {
+            var sliver = try threeShots()
+            sliver.pictureReplacements = [PictureReplacement(start: start, end: end, sourcePath: "/takes/long.mov", sourceStart: 0.2)]
+            let cutSliver = sliver.deleteTimelineSegment(id: try shot(1, in: sliver), sourceDuration: 6)
+            #expect(cutSliver)
+            expectTimes(sliver.pictureReplacements.first?.start, sliver.pictureReplacements.last?.end, (start, end - 2), "sliver")
+            #expect(sliver.pictureReplacements.count == 1 && sliver.pictureReplacements.allSatisfy(\.isValid))
+        }
+
         // Overlapping picture replacements let the newer one win; fit reports length, black-bar, and stabilisation notices.
         var overlap = Grade()
         overlap.setPictureReplacement(PictureReplacement(start: 1.0, end: 2.0, sourcePath: "/takes/old.mov"))

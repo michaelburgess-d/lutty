@@ -84,10 +84,8 @@ final class OriginalLocationNoticeCenter: ObservableObject {
         drag.notified = true
         activeDrag = drag
 
-        let located = drag.urls.count(where: { url in
-            drag.knownMetadata(url).flatMap(MediaPlaces.Coordinate.init) != nil
-        })
-        if let text = MediaPlaces.originalLocationNotice(located: located, total: drag.urls.count) {
+        let known = drag.urls.compactMap(drag.knownMetadata)
+        if let text = Self.message(for: known, total: drag.urls.count) {
             show(text)
         }
     }
@@ -111,27 +109,25 @@ final class OriginalLocationNoticeCenter: ObservableObject {
         lookupTask?.cancel()
         lookupTask = nil
 
-        var knownLocated = 0
+        var known: [MediaMetadata] = []
         var unknown: [URL] = []
         for url in unique {
             if let metadata = knownMetadata(url) {
-                if MediaPlaces.Coordinate(metadata) != nil {
-                    knownLocated += 1
-                }
+                known.append(metadata)
             } else if !MediaFormats.isMatroska(url), MediaFormats.isVideo(url) || MediaFormats.isStill(url) {
                 unknown.append(url)
             }
         }
 
         if unknown.isEmpty {
-            if let text = MediaPlaces.originalLocationNotice(located: knownLocated, total: unique.count) {
+            if let text = Self.message(for: known, total: unique.count) {
                 show(text)
             }
             return
         }
 
         let totalCount = unique.count
-        let initialLocated = knownLocated
+        let alreadyKnown = known
         let batch = Array(unknown.prefix(64))
         lookupTask = Task { @MainActor [weak self] in
             let read = Task.detached(priority: .utility) { () -> (results: [URL: MediaMetadata], prints: [URL: UnifyFileFingerprint]) in
@@ -153,11 +149,18 @@ final class OriginalLocationNoticeCenter: ObservableObject {
             guard !Task.isCancelled, let self else { return }
             self.lookupTask = nil
             adoptMetadata(loaded.results, loaded.prints)
-            let extraLocated = loaded.results.values.count(where: { MediaPlaces.Coordinate($0) != nil })
-            if let text = MediaPlaces.originalLocationNotice(located: initialLocated + extraLocated, total: totalCount) {
+            if let text = Self.message(for: alreadyKnown + loaded.results.values, total: totalCount) {
                 self.show(text)
             }
         }
+    }
+
+    private static func message(for known: [MediaMetadata], total: Int) -> String? {
+        MediaPlaces.originalLocationNotice(
+            located: known.count { MediaPlaces.Coordinate($0) != nil },
+            total: total,
+            drone: known.count { $0.hasDroneData == true }
+        )
     }
 
     func show(_ message: String) {

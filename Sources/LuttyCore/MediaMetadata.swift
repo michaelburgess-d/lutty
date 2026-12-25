@@ -54,6 +54,8 @@ public struct MediaMetadata: Codable, Sendable, Equatable {
     public internal(set) var pictureProfile: String?
     /// Electronic image stabilisation already applied by the camera or drone (`EIS:RS` / `EIS:HS`).
     public internal(set) var cameraStabilisation: CameraStabilisation?
+    /// True for a DJI clip whose data track can hold where it was flown, and holds the drone's serial number.
+    public internal(set) var hasDroneData: Bool?
     public internal(set) var fileSize: Int64?
 
     /// A subsecond clip is flagged for review without changing its mark.
@@ -281,7 +283,7 @@ public enum MediaMetadataReader {
     private static func catalogKeys(for files: [URL]) -> CatalogKeys {
         let os = ProcessInfo.processInfo.operatingSystemVersion
         // Bump the reader revision when derivation or payload semantics change.
-        let version = "macOS-\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)-rev4"
+        let version = "macOS-\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)-rev5"
         var keys: CatalogKeys = [:]
         keys.reserveCapacity(files.count)
         for start in stride(from: 0, to: files.count, by: 256) {
@@ -428,6 +430,7 @@ public enum MediaMetadataReader {
         }
         if !Task.isCancelled {
             result.cameraStabilisation = await CameraStabilisation.read(original)
+            if MP4Location.hasDroneTrack(file) { result.hasDroneData = true }
         }
         // AVFoundation names no camera for a Sony clip.
         guard result.make == nil, !Task.isCancelled, let sony = try? await SonyClipInfo.read(file) else { return result }

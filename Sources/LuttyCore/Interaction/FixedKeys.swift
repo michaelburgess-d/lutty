@@ -16,6 +16,7 @@ public enum FixedKey: String, CaseIterable, Codable, Hashable, Sendable {
     case regionNudge, regionNudgeTen, regionDelete
     case collectionNavigate, collectionExtendSelection, collectionReorder, collectionToggleLarge, collectionRemove, collectionRate
     case collectionPreviousFrame, collectionNextFrame
+    case clipNavigate, clipReorder, clipRemove
     /// Whatever `EscapeStep` comes next.
     case escape
 
@@ -23,6 +24,7 @@ public enum FixedKey: String, CaseIterable, Codable, Hashable, Sendable {
     public enum Place: String, CaseIterable, Codable, Hashable, Sendable {
         case hub
         case collection
+        case clipSequence, clip
         case retouch, retouchSelection, retouchSpot, retouchPan
         case brushPan
         case workflowWire, workflowStep
@@ -40,6 +42,7 @@ public enum FixedKey: String, CaseIterable, Codable, Hashable, Sendable {
             switch self {
             case .hub: "Project Hub"
             case .collection: "Collections"
+            case .clipSequence, .clip: "Clip Sequence"
             case .retouch, .retouchSelection, .retouchSpot, .retouchPan: "Retouch"
             case .brushPan: "Brush"
             case .workflowWire, .workflowStep: "Workflow"
@@ -74,6 +77,8 @@ public enum FixedKey: String, CaseIterable, Codable, Hashable, Sendable {
         case .regionNudge, .regionNudgeTen, .regionDelete: .region
         case .collectionNavigate, .collectionExtendSelection, .collectionReorder, .collectionToggleLarge,
              .collectionRemove, .collectionRate, .collectionPreviousFrame, .collectionNextFrame: .collection
+        case .clipNavigate: .clipSequence
+        case .clipReorder, .clipRemove: .clip
         case .escape: .escape
         }
     }
@@ -119,6 +124,9 @@ public enum FixedKey: String, CaseIterable, Codable, Hashable, Sendable {
         case .collectionRate: "Rate 1 to 4 Stars"
         case .collectionPreviousFrame: "Previous Frame"
         case .collectionNextFrame: "Next Frame"
+        case .clipNavigate: "Previous or Next Clip"
+        case .clipReorder: "Move Selected Clip"
+        case .clipRemove: "Remove Selected Clip"
         case .escape: "Step Back"
         }
     }
@@ -137,7 +145,7 @@ public enum FixedKey: String, CaseIterable, Codable, Hashable, Sendable {
         case .hubStart, .retouchDone, .momentKeep: [.init("return")]
         case .retouchCompare: [.init("\\")]
         case .retouchOpacity: Self.digits("1234567890")
-        case .retouchDelete, .workflowDisconnect, .workflowDelete, .reelRemove, .layoutDelete, .annotationDelete, .regionDelete, .collectionRemove: Self.deleteKeys
+        case .retouchDelete, .workflowDisconnect, .workflowDelete, .reelRemove, .layoutDelete, .annotationDelete, .regionDelete, .collectionRemove, .clipRemove: Self.deleteKeys
         case .retouchNudge, .layoutNudge, .annotationNudge, .regionNudge, .collectionNavigate: Self.arrows()
         case .retouchNudgeTen, .layoutNudgeTen, .annotationNudgeTen, .regionNudgeTen, .collectionExtendSelection: Self.arrows(.shift)
         case .collectionReorder: Self.arrows(.option)
@@ -145,6 +153,8 @@ public enum FixedKey: String, CaseIterable, Codable, Hashable, Sendable {
         case .collectionRate: Self.digits("1234")
         case .collectionPreviousFrame: [.init(",")]
         case .collectionNextFrame: [.init(".")]
+        case .clipNavigate: [.init("up"), .init("down")]
+        case .clipReorder: [.init("up", .option), .init("down", .option)]
         case .retouchPan, .brushPan: [.init("space")]
         case .workflowSkip: [.init("s")]
         case .workflowDuplicate, .layoutDuplicate: [.init("d", .command)]
@@ -168,7 +178,7 @@ public enum FixedKey: String, CaseIterable, Codable, Hashable, Sendable {
         case .hubPreviousKind, .hubNextKind, .retouchNudge, .retouchNudgeTen, .layoutNextPart, .layoutPreviousPart,
              .layoutNudge, .layoutNudgeTen, .annotationNudge, .annotationNudgeTen, .regionNudge, .regionNudgeTen,
              .collectionNavigate, .collectionExtendSelection, .collectionReorder,
-             .collectionPreviousFrame, .collectionNextFrame: true
+             .collectionPreviousFrame, .collectionNextFrame, .clipNavigate, .clipReorder: true
         default: false
         }
     }
@@ -191,7 +201,7 @@ public enum EscapeStep: String, CaseIterable, Codable, Hashable, Sendable {
     case cancelObjectBrush, stopBrushing, stopPickingObject
     case clearMaskPreview, clearStylePreview, clearTextPreview, clearSimilar
     case leaveMaskDetails, leaveCompareWithBest, leaveCull
-    case closeCollectionLarge, clearCollectionSearch, leaveCollections
+    case closeCollectionLarge, clearCollectionSearch, leaveCollections, leaveClipSequence
 
     public var title: String {
         switch self {
@@ -236,6 +246,7 @@ public enum EscapeStep: String, CaseIterable, Codable, Hashable, Sendable {
         case .closeCollectionLarge: "Back to the Grid"
         case .clearCollectionSearch: "Clear Collection Search"
         case .leaveCollections: "Leave Collections"
+        case .leaveClipSequence: "Leave Clip Sequence"
         }
     }
 }
