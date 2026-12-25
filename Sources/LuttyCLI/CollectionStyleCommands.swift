@@ -8,8 +8,8 @@ import LuttySemantic
 /// (`collection style list|save|show|apply|rename|remove`).
 enum CollectionStyleCommands {
     static let commands: [Command] = [
-        Command("collection page NAME [--page a4|a5|letter|square] [--orientation landscape|portrait] [--margin MM] [--captions on|off] [--credits on|off]",
-                1...1, values: ["page", "orientation", "margin", "captions", "credits"]),
+        Command("collection page NAME [--page a4|a5|letter|square] [--orientation landscape|portrait] [--layout single|pair|contact-sheet] [--columns 2-6] [--fit whole|fill] [--margin MM] [--captions on|off] [--credits on|off]",
+                1...1, values: ["page", "orientation", "layout", "columns", "fit", "margin", "captions", "credits"]),
         Command("collection style list", nameWords: 3),
         Command("collection style save STYLE --from COLLECTION [--replace]",
                 1...1, values: ["from"], flags: ["replace"], nameWords: 3),
@@ -54,6 +54,50 @@ enum CollectionStyleCommands {
 
     // MARK: - Project commands
 
+    static func parseLayoutOptions(
+        _ c: Invocation
+    ) throws -> (layoutKind: CollectionPageLayout.Kind?, columns: Int?, fills: Bool?) {
+        let layoutKind = try c["layout"].map { raw -> CollectionPageLayout.Kind in
+            let chosen = try c.choice(raw, from: CollectionPageLayout.Kind.allCases.map(\.rawValue), label: "layout")
+            return CollectionPageLayout.Kind(rawValue: chosen) ?? .single
+        }
+        let columns = try c["columns"].map {
+            try c.integer($0, in: CollectionPageLayout.contactSheetColumns, label: "columns")
+        }
+        if columns != nil, let layoutKind, layoutKind != .contactSheet {
+            throw CLIError.usage("--columns only applies when --layout is contact-sheet.")
+        }
+        let fills = try c["fit"].map {
+            try c.choice($0, from: ["whole", "fill"], label: "fit") == "fill"
+        }
+        return (layoutKind, columns, fills)
+    }
+
+    static func resolveLayout(
+        current: CollectionPageLayout,
+        layoutKind: CollectionPageLayout.Kind?,
+        columns: Int?
+    ) throws -> CollectionPageLayout {
+        if let layoutKind {
+            switch layoutKind {
+            case .single:
+                return .single
+            case .pair:
+                return .pair
+            case .contactSheet:
+                let count = columns ?? current.columns ?? CollectionPageLayout.defaultContactSheetColumns
+                return try CollectionPageLayout.contactSheet(columns: count).validated()
+            }
+        }
+        if let columns {
+            guard case .contactSheet = current else {
+                throw CLIError.usage("--columns only applies to a contact sheet. Pass --layout contact-sheet.")
+            }
+            return try CollectionPageLayout.contactSheet(columns: columns).validated()
+        }
+        return current
+    }
+
     static func page(_ c: Invocation, _ project: String) async throws -> [String: Any] {
         let pageChoice = try c["page"].map { raw -> CollectionPageSize in
             let chosen = try c.choice(raw, from: CollectionPageSize.allCases.map(\.rawValue), label: "page")
@@ -62,13 +106,16 @@ enum CollectionStyleCommands {
         let isPortrait = try c["orientation"].map {
             try c.choice($0, from: ["landscape", "portrait"], label: "orientation") == "portrait"
         }
+        let layoutOptions = try parseLayoutOptions(c)
         let margin = try c["margin"].map {
             try c.number($0, in: CollectionPageStyle.margins, label: "margin")
         }
         let captioned = try CollectionCommands.toggle(c, "captions")
         let credited = try CollectionCommands.toggle(c, "credits")
 
-        let hasEdits = pageChoice != nil || isPortrait != nil || margin != nil || captioned != nil || credited != nil
+        let hasEdits = pageChoice != nil || isPortrait != nil || layoutOptions.layoutKind != nil
+            || layoutOptions.columns != nil || layoutOptions.fills != nil
+            || margin != nil || captioned != nil || credited != nil
         if !hasEdits {
             let collections = try await CollectionCommands.read(project, c).collections
             let collection = try CollectionCommands.find(c.arguments[0], in: collections)
@@ -85,6 +132,12 @@ enum CollectionStyleCommands {
             var updated = collection.pageStyle ?? CollectionPageStyle()
             if let pageChoice { updated.page = pageChoice }
             if let isPortrait { updated.isPortrait = isPortrait }
+            updated.layout = try resolveLayout(
+                current: updated.layout,
+                layoutKind: layoutOptions.layoutKind,
+                columns: layoutOptions.columns
+            )
+            if let fills = layoutOptions.fills { updated.fills = fills }
             if let margin { updated.margin = margin }
             if let captioned { updated.captioned = captioned }
             if let credited { updated.credited = credited }
@@ -185,15 +238,22 @@ enum CollectionStyleCommands {
         var typography: [String: Any] = ["scale": style.creditTypography.scale]
         typography["creditFont"] = style.creditTypography.creditFont ?? NSNull()
         typography["subtitleFont"] = style.creditTypography.subtitleFont ?? NSNull()
-        return [
+        var payload: [String: Any] = [
             "page": style.page.rawValue,
             "orientation": style.isPortrait ? "portrait" : "landscape",
+            "layout": style.layout.kind.rawValue,
+            "fit": style.fills ? "fill" : "whole",
+            "fills": style.fills,
             "margin": style.margin,
             "captions": style.captioned,
             "credits": style.credited,
             "creditTypography": typography,
             "summary": style.summary,
         ]
+        if case .contactSheet(let columns) = style.layout {
+            payload["columns"] = columns
+        }
+        return payload
     }
 
     static func savedStylePayload(_ saved: SavedCollectionPageStyle) -> [String: Any] {

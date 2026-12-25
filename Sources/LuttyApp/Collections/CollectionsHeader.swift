@@ -2,6 +2,7 @@ import AppKit
 import LuttyCollection
 import LuttyCore
 import LuttyDesignSystem
+import LuttySemantic
 import SwiftUI
 
 /// Pinned above the Collections inspector scroll container by `WorkspaceInspectorHost`:
@@ -121,10 +122,12 @@ struct CollectionsPrimaryActionHeader: View {
                 collections.goToMediaToAdd()
             }
         }
-        if let page = collections.blockedProofPage {
-            return .init(message: "Page \(page.item.pageNumber) can’t be made: \(page.reason)") {
+        if let blocked = collections.blockedProofPage {
+            return .init(message: "Page \(blocked.page.pageNumber) can’t be made: \(blocked.reason)") {
                 collections.setViewMode(.proof)
-                collections.selectProofPage(placementID: page.item.id)
+                if let firstID = blocked.page.slots.first?.placement.id {
+                    collections.selectProofPage(placementID: firstID)
+                }
             }
         }
         return .init(message: "Fix the pictures marked in the grid to export") {
@@ -148,10 +151,7 @@ struct CollectionsPrimaryActionHeader: View {
             let omittedNote = completion.omittedCount > 0
                 ? " · \(completion.omittedCount) skipped"
                 : ""
-            let low = completion.lowResolutionPages
-            let lowNote = low.isEmpty ? "" : low.count == 1
-                ? " Page \(low[0]) may look soft in print."
-                : " \(low.count) pages may look soft in print: \(low.prefix(8).map(String.init).joined(separator: ", "))\(low.count > 8 ? "…" : "")."
+            let lowNote = lowResolutionNote(for: completion)
             LuttyBanner(
                 title: completion.proof == nil ? "Exported \(completion.pictureCount) \(noun)" : "Saved a \(completion.pictureCount)-page proof",
                 message: "In “\(completion.directory.lastPathComponent)”\(omittedNote).\(lowNote)",
@@ -161,5 +161,29 @@ struct CollectionsPrimaryActionHeader: View {
                 dismissal: .dismiss { collections.clearLastExportCompletion() }
             )
         }
+    }
+
+    private func lowResolutionNote(for completion: CollectionsController.ExportCompletion) -> String {
+        let pages = completion.lowResolutionPages
+        guard !pages.isEmpty else { return "" }
+        let details = completion.lowResolutionPictures
+        let grouped = Dictionary(grouping: details, by: \.page)
+        let showPictures = details.count > pages.count
+            || details.contains { $0.picture != $0.page }
+        if !showPictures {
+            return pages.count == 1
+                ? " Page \(pages[0]) may look soft in print."
+                : " \(pages.count) pages may look soft in print: \(pages.prefix(8).map(String.init).joined(separator: ", "))\(pages.count > 8 ? "…" : "")."
+        }
+        let entries = pages.prefix(6).map { pageNum -> String in
+            let pics = (grouped[pageNum] ?? []).map(\.picture)
+            if pics.count == 1 {
+                return "page \(pageNum) (picture \(pics[0]))"
+            }
+            let picList = pics.prefix(4).map(String.init).joined(separator: ", ") + (pics.count > 4 ? "…" : "")
+            return "page \(pageNum) (pictures \(picList))"
+        }
+        let suffix = pages.count > 6 ? "…" : ""
+        return " Low resolution: \(entries.joined(separator: ", "))\(suffix)."
     }
 }
