@@ -35,7 +35,8 @@ struct StreamStage: View {
     // MARK: - Top Strip
 
     private var currentLayoutTitle: String {
-        if let option = RecordWorkspace.layoutOptions.first(where: { $0.id == record.layoutID }) {
+        if !record.hasCustomizedActiveLayout,
+           let option = RecordWorkspace.layoutOptions.first(where: { $0.id == record.layoutID }) {
             return "Layout: \(option.name)"
         }
         return "Layout: \(record.layoutName)"
@@ -68,7 +69,7 @@ struct StreamStage: View {
                         stream.selectLayout(id: option.id)
                     } label: {
                         let title = "\(option.name) (\(option.number))"
-                        if record.layoutID == option.id {
+                        if record.layoutID == option.id, !record.hasCustomizedActiveLayout {
                             Label(title, systemImage: "checkmark")
                         } else {
                             Text(title)
@@ -179,11 +180,15 @@ struct StreamStage: View {
                 .frame(maxWidth: 360)
             HStack(spacing: LuttyTheme.rowSpacing) {
                 ForEach(Self.fixes(readiness), id: \.self) { fix in
-                    Button(fix.title) {
-                        workspace.showLayoutRegion(.inspector)
-                        stream.perform(fix)
+                    if fix == .chooseScreen, record.permission(.screen) == .authorized {
+                        RecordScreenFixMenu(record: record, title: fix.title, prominent: fix == readiness.fix)
+                    } else {
+                        Button(fix.title) {
+                            workspace.showLayoutRegion(.inspector)
+                            stream.perform(fix)
+                        }
+                        .buttonStyle(LuttyButtonStyle(prominent: fix == readiness.fix))
                     }
-                    .buttonStyle(LuttyButtonStyle(prominent: fix == readiness.fix))
                 }
             }
         }
@@ -399,6 +404,12 @@ struct StreamPanel: View {
         if let offAir = stream.offAirNotice {
             RecordNoticeBanner(notice: .offAir(offAir, stream: stream))
         }
+        if let screenFailure = stream.screenFeedNotice {
+            RecordNoticeBanner(notice: .screenFeedStopped(screenFailure, stream: stream))
+        }
+        if let cameraFailure = stream.cameraFeedNotice {
+            RecordNoticeBanner(notice: .cameraFeedStopped(cameraFailure, stream: stream))
+        }
         if stream.hasPendingDisplayChange {
             pendingDisplayChangeBanner
         }
@@ -429,43 +440,80 @@ struct StreamPanel: View {
             symbol: "checkmark.circle", actions: actions, dismiss: { record.recordAnotherTake() }))
     }
 
-    /// What the current layout needs and whether it's there. Hidden once everything is.
+    /// What the current layout needs and whether it's there, plus whole-display privacy advice.
     @ViewBuilder private func readinessDetails(_ readiness: StreamReadiness) -> some View {
-        if readiness.level != .ready {
+        let showAdvice = stream.showsWholeDisplayAdvice
+        if readiness.level != .ready || showAdvice {
             VStack(alignment: .leading, spacing: 4) {
-                if readiness.level == .partial || stream.isOnAir, let message = readiness.message {
-                    LuttyBanner(severity: .warning, message: message,
-                                dismissal: .whileTrue("Clears when everything is ready."))
-                }
-                ForEach(readiness.items) { item in
-                    HStack(spacing: 8) {
-                        Image(systemName: item.isReady ? "checkmark.circle.fill" : "exclamationmark.circle")
-                            .font(LuttyTheme.captionFont)
-                            .foregroundStyle(item.isReady ? LuttyTheme.success : LuttyTheme.warning)
-                            .accessibilityHidden(true)
-                        Text(item.title)
-                            .font(LuttyTheme.secondaryFont)
-                            .foregroundStyle(LuttyTheme.secondary)
-                        Spacer(minLength: 6)
-                        Text(item.value)
-                            .font(LuttyTheme.secondaryFont)
-                            .foregroundStyle(LuttyTheme.primary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        if let fix = item.fix {
-                            Button(fix.title) { stream.perform(fix) }
-                                .buttonStyle(LuttyButtonStyle(compact: true))
-                                .fixedSize()
-                        }
+                if readiness.level != .ready {
+                    if readiness.level == .partial || stream.isOnAir, let message = readiness.message {
+                        LuttyBanner(severity: .warning, message: message,
+                                    dismissal: .whileTrue("Clears when everything is ready."))
                     }
-                    .frame(minHeight: 28)
-                    .accessibilityElement(children: .contain)
-                    .accessibilityLabel("\(item.title), \(item.isReady ? "ready" : "not ready")")
+                    ForEach(readiness.items) { item in
+                        HStack(spacing: 8) {
+                            Image(systemName: item.isReady ? "checkmark.circle.fill" : "exclamationmark.circle")
+                                .font(LuttyTheme.captionFont)
+                                .foregroundStyle(item.isReady ? LuttyTheme.success : LuttyTheme.warning)
+                                .accessibilityHidden(true)
+                            Text(item.title)
+                                .font(LuttyTheme.secondaryFont)
+                                .foregroundStyle(LuttyTheme.secondary)
+                            Spacer(minLength: 6)
+                            Text(item.value)
+                                .font(LuttyTheme.secondaryFont)
+                                .foregroundStyle(LuttyTheme.primary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            if let fix = item.fix {
+                                if fix == .chooseScreen, record.permission(.screen) == .authorized {
+                                    RecordScreenFixMenu(record: record, title: fix.title, compact: true)
+                                } else {
+                                    Button(fix.title) { stream.perform(fix) }
+                                        .buttonStyle(LuttyButtonStyle(compact: true))
+                                        .fixedSize()
+                                }
+                            }
+                        }
+                        .frame(minHeight: 28)
+                        .accessibilityElement(children: .contain)
+                        .accessibilityLabel("\(item.title), \(item.isReady ? "ready" : "not ready")")
+                    }
+                }
+                if showAdvice {
+                    wholeDisplayAdviceBanner
                 }
             }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("lutty.stream.readiness")
         }
+    }
+
+    private var wholeDisplayAdviceBanner: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            LuttyBanner(
+                severity: .info,
+                message: WholeDisplayAdvice.message,
+                systemImage: "bell.badge",
+                dismissal: .dismiss { stream.dismissWholeDisplayAdvice() },
+                announces: false
+            )
+            HStack(spacing: LuttyTheme.rowSpacing) {
+                if record.permission(.screen) == .authorized {
+                    RecordScreenFixMenu(record: record, title: WholeDisplayAdvice.actionTitle, compact: true)
+                } else {
+                    Button(WholeDisplayAdvice.actionTitle) {
+                        record.presentScreenPicker()
+                    }
+                    .buttonStyle(LuttyButtonStyle(compact: true))
+                    .luttyDisabled(reason: record.screenSetupLockedReason)
+                    .fixedSize()
+                }
+                Spacer(minLength: 0)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("lutty.stream.readiness.wholeDisplayAdvice")
     }
 
     private var pendingDisplayChangeBanner: some View {

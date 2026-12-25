@@ -1383,8 +1383,7 @@ def transcript_editing(cli, root):
 
     # Cut 0.5 to 0.875 s: most of "um" goes, and most of "the" stays.
     cli.call("timeline", "split", "0.5")
-    cli.call("timeline", "split", "0.875")
-    cut_out = cli.call("timeline", "inspect")["segments"][1]
+    cut_out = cli.call("timeline", "split", "0.875")["segments"][1]
     assert cut_out["sourceStart"] == 0.5 and cut_out["sourceEnd"] == 0.875, cut_out
     cli.call("timeline", "delete", cut_out["id"])
     before_export = digest(cli.workspace)

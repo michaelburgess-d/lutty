@@ -1,4 +1,5 @@
 import AudioToolbox
+import CoreAudio
 import Foundation
 
 /// Apple's AUSoundIsolation effect (macOS 13+) in its standard Voice mode, rendered synchronously

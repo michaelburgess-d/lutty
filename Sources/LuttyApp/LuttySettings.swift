@@ -1,4 +1,5 @@
 import AppKit
+import LuttyComposite
 import LuttyCore
 import os
 import SwiftUI
@@ -42,6 +43,8 @@ struct RecordPreferences: Codable, Equatable {
     var streamPointerGuard: Bool?
     var streamRecordToo: Bool?
     var streamConnectApp: String?
+    /// The layout people last saw on air, which a new stream project starts with.
+    var teachingLayout: CompositeLayout?
 }
 
 @MainActor

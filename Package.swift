@@ -5,10 +5,12 @@ import PackageDescription
 
 let package = Package(
     name: "Lutty",
-    platforms: [.macOS(.v14)],
+    platforms: [.macOS(.v14), .iOS("26.0")],
     products: [
         .executable(name: "Lutty", targets: ["LuttyApp"]),
         .executable(name: "lutty-cli", targets: ["LuttyCLI"]),
+        // For Lutty Snap (iPhone/LuttySnap).
+        .library(name: "LuttyCore", targets: ["LuttyCore"]),
     ],
     targets: [
         .target(
@@ -60,7 +62,8 @@ let package = Package(
                     "-Xcc", "-DCI_SILENCE_GL_DEPRECATION",
                     "-Xcc", "-DACCELERATE_NEW_LAPACK",
                 ]),
-                .unsafeFlags(["-no-whole-module-optimization", "-incremental"], .when(configuration: .release)),
+                // Xcode builds this target for the iPhone, and its whole-module build fails with these.
+                .unsafeFlags(["-no-whole-module-optimization", "-incremental"], .when(platforms: [.macOS], configuration: .release)),
             ]
         ),
         // Layer 2 — Independent compile-time feature and subsystem modules sitting on top of LuttyCore.

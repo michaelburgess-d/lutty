@@ -1,7 +1,40 @@
 import AppKit
 import Foundation
+import LuttyCamera
 import LuttyCore
 import SwiftUI
+
+/// Shared output-file copy check and plain-language messages used by the export banner, Style & Send,
+/// and Copy for WhatsApp.
+enum ExportClipboard {
+    struct Outcome: Equatable {
+        let succeeded: Bool
+        let message: String
+    }
+
+    static func copy(_ files: [URL], to pasteboard: NSPasteboard) -> Outcome {
+        guard !files.isEmpty else {
+            return Outcome(succeeded: false, message: "Nothing to copy.")
+        }
+        let missing = files.filter { url in
+            var isDirectory: ObjCBool = false
+            return !FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) || isDirectory.boolValue
+        }
+        guard missing.isEmpty else {
+            let message = missing.count == 1
+                ? "\(missing[0].lastPathComponent) was moved or deleted."
+                : "Some exported files were moved or deleted."
+            return Outcome(succeeded: false, message: message)
+        }
+        guard DeskClipboard.copy(files, to: pasteboard) else {
+            return Outcome(succeeded: false, message: "Could not copy to the clipboard. Try again.")
+        }
+        let message = files.count == 1
+            ? "Copied. Press ⌘V in the chat."
+            : "Copied \(files.count) files. Press ⌘V in the chat."
+        return Outcome(succeeded: true, message: message)
+    }
+}
 
 /// Describes a settled export shown in the floating `ExportSuccessBanner` HUD.
 struct ExportSuccessNotice: Identifiable {
@@ -20,6 +53,8 @@ struct ExportSuccessNotice: Identifiable {
     var retry: (() -> Void)?
     /// Actionable delivery findings to check, if any.
     var findingsCount: Int = 0
+    /// Post-export warnings reported for the finished files (such as exceeding WhatsApp’s size limit).
+    var warnings: [String] = []
     /// Delivery check coverage when there are no actionable findings.
     var checkState: CheckState = .checked
     /// Opens the delivery report in Activity when there are findings or the check could not finish.
@@ -48,14 +83,29 @@ struct ExportSuccessNotice: Identifiable {
 final class ExportSuccessCenter: ObservableObject {
     static let shared = ExportSuccessCenter()
 
+    struct CopyFeedback: Equatable {
+        let noticeID: UUID
+        let text: String
+        let succeeded: Bool
+    }
+
     @Published private(set) var current: ExportSuccessNotice?
+    @Published private(set) var copyFeedback: CopyFeedback?
+    /// Pasteboard used by `copyOutputs(_:to:)`. Tests may override with a named pasteboard.
+    var pasteboard: NSPasteboard = .general
     /// How long the export-complete toast stays visible before fading out. Read at `show` time.
     var lifetime: Duration = .seconds(8)
 
     private var expiry: Task<Void, Never>?
 
     /// One press of Export, however many files it made.
-    func show(_ result: ExportRunResult, retry: (() -> Void)? = nil, seeReport: (() -> Void)? = nil) {
+    func show(
+        _ result: ExportRunResult,
+        titleOverride: String? = nil,
+        detailOverride: String? = nil,
+        retry: (() -> Void)? = nil,
+        seeReport: (() -> Void)? = nil
+    ) {
         let checkNote: String? = if result.report.done > 0 && result.findingsCount == 0 {
             switch result.checkState {
             case .checked: nil
@@ -65,18 +115,19 @@ final class ExportSuccessCenter: ObservableObject {
         } else {
             nil
         }
-        let detail = [result.report.detail, checkNote]
+        let detail = [detailOverride ?? result.report.detail, checkNote]
             .compactMap { $0 }
             .filter { !$0.isEmpty }
             .joined(separator: " ")
         present(ExportSuccessNotice(
-            title: result.report.title,
+            title: titleOverride ?? result.report.title,
             detail: detail,
             outputs: result.outputs,
             outcome: result.report.outcome,
             retry: retry,
             findingsCount: result.findingsCount,
             checkState: result.checkState,
+            warnings: result.report.warnings,
             seeReport: seeReport
         ))
     }
@@ -116,10 +167,14 @@ final class ExportSuccessCenter: ObservableObject {
     }
 
     private func present(_ notice: ExportSuccessNotice) {
+        copyFeedback = nil
         current = notice
         expire(notice.id)
-        luttyAnnounce(notice.detail.isEmpty ? notice.title : "\(notice.title). \(notice.detail)",
-                      urgent: notice.outcome == .failed || notice.outcome == .partly)
+        var announcement = [notice.title, notice.detail].filter { !$0.isEmpty }.joined(separator: ". ")
+        if !notice.warnings.isEmpty {
+            announcement = ([announcement] + notice.warnings).filter { !$0.isEmpty }.joined(separator: " ")
+        }
+        luttyAnnounce(announcement, urgent: notice.outcome == .failed || notice.outcome == .partly)
     }
 
     private func expire(_ id: UUID) {
@@ -148,7 +203,24 @@ final class ExportSuccessCenter: ObservableObject {
     func dismiss() {
         expiry?.cancel()
         expiry = nil
+        copyFeedback = nil
         current = nil
+    }
+
+    @discardableResult
+    func copyOutputs(_ outputs: [URL], to board: NSPasteboard? = nil) -> Bool {
+        guard !outputs.isEmpty else { return false }
+        let outcome = ExportClipboard.copy(outputs, to: board ?? pasteboard)
+        setCopyFeedback(outcome.message, succeeded: outcome.succeeded)
+        return outcome.succeeded
+    }
+
+    private func setCopyFeedback(_ text: String, succeeded: Bool) {
+        if let id = current?.id {
+            copyFeedback = CopyFeedback(noticeID: id, text: text, succeeded: succeeded)
+            if expiry != nil { expire(id) }
+        }
+        luttyAnnounce(text)
     }
 
     func revealOutputs(_ outputs: [URL]) {
@@ -219,8 +291,8 @@ struct ExportSuccessBanner: View {
 
     private func bannerCard(for notice: ExportSuccessNotice) -> some View {
         let shape = RoundedRectangle(cornerRadius: LuttyTheme.panelCornerRadius)
-        let hasFindings = notice.outcome == .done && notice.findingsCount > 0
-        let isUnverified = notice.outcome == .done && notice.findingsCount == 0 && notice.checkState != .checked
+        let hasFindings = notice.outcome == .done && (notice.findingsCount > 0 || !notice.warnings.isEmpty)
+        let isUnverified = notice.outcome == .done && !hasFindings && notice.checkState != .checked
         let iconName: String = if hasFindings {
             "exclamationmark.triangle.fill"
         } else if isUnverified {
@@ -242,16 +314,24 @@ struct ExportSuccessBanner: View {
                 .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 2) {
+                let feedback = center.copyFeedback?.noticeID == notice.id ? center.copyFeedback : nil
+                let detailText = feedback?.text ?? notice.detail
                 Text(notice.title)
                     .font(LuttyTheme.bodyFont.weight(.semibold))
                     .foregroundStyle(LuttyTheme.primary)
                     .lineLimit(2)
                     .truncationMode(.middle)
                     .fixedSize(horizontal: false, vertical: true)
-                if !notice.detail.isEmpty {
-                    Text(notice.detail)
+                if !detailText.isEmpty {
+                    Text(detailText)
                         .font(LuttyTheme.secondaryFont)
-                        .foregroundStyle(LuttyTheme.secondary)
+                        .foregroundStyle(feedback?.succeeded == false ? LuttyTheme.warning : LuttyTheme.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                ForEach(notice.warnings, id: \.self) { warning in
+                    Text(warning)
+                        .font(LuttyTheme.secondaryFont)
+                        .foregroundStyle(LuttyTheme.warning)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -276,6 +356,29 @@ struct ExportSuccessBanner: View {
                 .buttonStyle(LuttyButtonStyle(compact: true))
                 .accessibilityHint("Exports only the files that didn't finish.")
                 .accessibilityIdentifier("lutty.exportSuccess.retry")
+            }
+
+            if !notice.outputs.isEmpty {
+                let copied = center.copyFeedback?.noticeID == notice.id && center.copyFeedback?.succeeded == true
+                Button {
+                    center.copyOutputs(notice.outputs)
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                            .font(LuttyTheme.captionFont.weight(.medium))
+                            .accessibilityHidden(true)
+                        Text(copied ? "Copied" : "Copy")
+                            .font(LuttyTheme.secondaryFont.weight(.medium))
+                            .lineLimit(1)
+                    }
+                }
+                .buttonStyle(LuttyButtonStyle(compact: true))
+                .optionTooltip("Copy", detail: notice.outputs.count == 1
+                    ? "Copies the exported file to paste into a chat or app."
+                    : "Copies all \(notice.outputs.count) exported files to paste into a chat or app.")
+                .accessibilityLabel(copied ? "Copied" : "Copy")
+                .accessibilityHint("Copies the exported files to the clipboard.")
+                .accessibilityIdentifier("lutty.exportSuccess.copy")
             }
 
             if notice.outputs.count == 1, let only = notice.outputs.first {
@@ -317,7 +420,7 @@ struct ExportSuccessBanner: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .frame(maxWidth: 600, alignment: .leading)
+        .frame(maxWidth: 680, alignment: .leading)
         .background {
             shape
                 .fill(LuttyTheme.popoverSurface)

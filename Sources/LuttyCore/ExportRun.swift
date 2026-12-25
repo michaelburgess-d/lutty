@@ -26,12 +26,20 @@ public struct ExportRunReport: Equatable, Sendable {
     public let folder: String?
     /// Actionable findings reported by delivery checks across the finished files.
     public let findingsCount: Int
+    /// Post-export warnings reported for the finished files (such as exceeding WhatsApp’s size limit).
+    public let warnings: [String]
 
-    public init(outputs: [URL], done: Int, failures: [Failure], cancelled: Int, findingsCount: Int = 0) {
+    public init(outputs: [URL], done: Int, failures: [Failure], cancelled: Int, findingsCount: Int = 0, warnings: [String] = []) {
         self.done = done
         self.failures = failures
         self.cancelled = cancelled
         self.findingsCount = max(0, findingsCount)
+        var seen: Set<String> = []
+        self.warnings = warnings.compactMap { raw in
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, seen.insert(trimmed).inserted else { return nil }
+            return trimmed
+        }
         onlyFile = done == 1 && failures.isEmpty && cancelled == 0 ? outputs.first?.lastPathComponent : nil
         let folders = Set(outputs.map { $0.deletingLastPathComponent().standardizedFileURL })
         folder = folders.count == 1 ? folders.first.map(\.lastPathComponent).flatMap { $0.isEmpty || $0 == "/" ? nil : $0 } : nil
@@ -78,7 +86,11 @@ public struct ExportRunReport: Equatable, Sendable {
 
     /// Both together, for the status line and VoiceOver.
     public var sentence: String {
-        detail.isEmpty ? title : "\(title). \(detail)"
+        var parts = [detail.isEmpty ? title : "\(title). \(detail)"]
+        if done > 0, !warnings.isEmpty {
+            parts.append(contentsOf: warnings)
+        }
+        return parts.joined(separator: " ")
     }
 
     /// The caption to copy: only when every file shares it, so the clipboard never holds one file's words for another.
