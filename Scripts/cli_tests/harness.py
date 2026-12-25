@@ -238,7 +238,7 @@ class CLI:
             environment.update(env_overrides)
         return environment
 
-    def call(self, *args, expected=None, without_workspace=False, stdin=None, env_overrides=None):
+    def call(self, *args, expected=None, without_workspace=False, stdin=None, env_overrides=None, return_envelope=False):
         prefix = [self.binary, "--json"]
         if not without_workspace:
             prefix += ["--workspace", self.workspace]
@@ -260,11 +260,11 @@ class CLI:
             code, status = expected
             assert process.returncode == status and not envelope["ok"], (args, process.returncode, envelope)
             assert envelope["error"]["code"] == code, envelope
-            return envelope["error"]["message"]
+            return envelope if return_envelope else envelope["error"]["message"]
         if process.returncode == 3 and envelope.get("error", {}).get("code") == "E_NOT_IMPLEMENTED":
             raise Pending(envelope["error"]["message"])
         assert process.returncode == 0 and envelope["ok"], (args, envelope, process.stderr)
-        return envelope["result"]
+        return envelope if return_envelope else envelope["result"]
 
 
 def build_cli() -> Path:

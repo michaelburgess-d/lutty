@@ -214,6 +214,27 @@ enum ProjectWorkspaceBridge {
 
     /// Set once a command has read a project that is open in Lutty, whose latest edits may not be saved yet.
     @MainActor static var readLastSaved = false
+    /// Set when an edit was saved in a project but updating `cli-history.json` failed.
+    @MainActor static var historyWriteWarning: String?
+
+    static let maximumHistoryBytes = 4 * 1024 * 1024
+
+    private struct StoredProjectHistory: Codable {
+        static let currentSchemaVersion = 1
+
+        let schemaVersion: Int
+        let projectID: UUID
+        let packagePath: String
+        let projectKind: ProjectKind
+        let history: WorkspaceHistory
+    }
+
+    private enum LoadedProjectHistory {
+        case absent
+        case loaded(WorkspaceHistory, rawData: Data)
+        case newerVersion
+        case dropped
+    }
 
     /// Opens a project that something else has the lock of. All of it is read again if any of it was saved meanwhile, so
     /// that the edits and the other files belong together.
@@ -247,6 +268,14 @@ enum ProjectWorkspaceBridge {
     static func hydrateWorkspaceState(
         from opened: OpenedProjectPackage
     ) async throws -> (state: WorkspaceState, snapshot: LibrarySnapshot) {
+        let hydrated = try await hydrateWorkspaceState(from: opened, includeHistory: false)
+        return (hydrated.state, hydrated.snapshot)
+    }
+
+    private static func hydrateWorkspaceState(
+        from opened: OpenedProjectPackage,
+        includeHistory: Bool
+    ) async throws -> (state: WorkspaceState, snapshot: LibrarySnapshot, loadedHistory: LoadedProjectHistory) {
         let snapshot: LibrarySnapshot
         do {
             snapshot = try await opened.libraryStore.loadSnapshot()
@@ -456,17 +485,29 @@ enum ProjectWorkspaceBridge {
             }
         }
 
-        return (state, snapshot)
+        let loadedHistory: LoadedProjectHistory
+        if includeHistory {
+            loadedHistory = loadProjectHistory(from: opened, listedFiles: Set(state.files))
+            if case .loaded(let history, _) = loadedHistory {
+                state.history = history
+            }
+        } else {
+            loadedHistory = .absent
+        }
+
+        return (state, snapshot, loadedHistory)
     }
 
     // MARK: - Persistence (WorkspaceState -> OpenedProjectPackage)
 
+    @discardableResult
     static func persistWorkspaceState(
         _ updated: WorkspaceState,
         previous: WorkspaceState,
         previousSnapshot: LibrarySnapshot,
         into opened: inout OpenedProjectPackage
-    ) async throws {
+    ) async throws -> Bool {
+        var didWrite = false
         // 1. Diff and persist edits.sqlite mutations atomically.
         var batch = LibraryMutationBatch()
 
@@ -486,6 +527,11 @@ enum ProjectWorkspaceBridge {
         // So does a virtual copy, which is saved only as an edit.
         let copies = updated.virtualCopies ?? [:]
         for file in copies.keys where decisions[file] == nil { decisions[file] = updated.decision(file) }
+        // A row with fields written by a newer Lutty stays even when known edits return to default.
+        let listedFiles = Set(updated.files)
+        for (key, edit) in previousEdits where !edit.unknownFields.isEmpty && decisions[key] == nil && listedFiles.contains(key) {
+            decisions[key] = updated.decision(key)
+        }
         // Compare converted edits rather than decisions, so that a row in an older form is still rewritten.
         let converted = concurrentMap(Array(decisions), width: 4, minimumCount: 256) { entry in
             let key = LibraryPathKey.normalizedFilePath(entry.key)
@@ -636,6 +682,7 @@ enum ProjectWorkspaceBridge {
 
         if !batch.isEmpty {
             try await opened.libraryStore.saveMutations(batch)
+            didWrite = true
         }
 
         // 2. Reconcile manifest mediaItems, linkedFolder, and viewState -> project.json.
@@ -708,6 +755,7 @@ enum ProjectWorkspaceBridge {
             try ProjectPackageStore.saveManifest(nextManifest, in: opened.packageURL)
             // The command is about to close the package, so `resolvedMedia` keeps describing it as it was opened.
             opened.manifest = nextManifest
+            didWrite = true
         }
 
         // 3. Persist batch.json (selection IDs).
@@ -720,30 +768,21 @@ enum ProjectWorkspaceBridge {
             nextBatch.selectedMediaIDs = nextSelectedIDs
             try ProjectPackageStore.saveBatchState(nextBatch, in: opened.packageURL)
             opened.batchState = nextBatch
+            didWrite = true
         }
 
         // 4. Persist composite.json when updated.
         if updated.compositeProject != opened.compositeProject, let composite = updated.compositeProject {
             try ProjectPackageStore.saveCompositeProject(composite, in: opened.packageURL)
             opened.compositeProject = composite
+            didWrite = true
         }
 
         // 5. Persist export.json when lastExport changed.
         if updated.lastExport != previous.lastExport, let lastExport = updated.lastExport {
-            var nextExport = opened.exportConfiguration
-            nextExport.mediaEdit.activePresetID = lastExport.preset
-            if let def = ExportPresetCatalog.definition(for: lastExport.preset) {
-                if def.supportedKinds.contains(.photo) {
-                    nextExport.mediaEdit.photoPresetID = lastExport.preset
-                }
-                if def.supportedKinds.contains(.video) {
-                    nextExport.mediaEdit.videoPresetID = lastExport.preset
-                }
-            }
-            if nextExport != opened.exportConfiguration {
-                try ProjectPackageStore.saveExportConfiguration(nextExport, in: opened.packageURL)
-                opened.exportConfiguration = nextExport
-            }
+            let previousExport = opened.exportConfiguration
+            try saveLastExport(lastExport, into: &opened)
+            if opened.exportConfiguration != previousExport { didWrite = true }
         }
 
         // 6. Persist record.json when stream or record attachments changed.
@@ -787,6 +826,115 @@ enum ProjectWorkspaceBridge {
             }
             try ProjectPackageStore.saveRecordState(nextRecord, in: opened.packageURL)
             opened.recordState = nextRecord
+            didWrite = true
+        }
+        return didWrite
+    }
+
+    // MARK: - Persisted CLI History Journal
+
+    private static func historyFileURL(in packageURL: URL) -> URL {
+        packageURL.standardizedFileURL.appending(path: ProjectPackageLayout.cliHistoryFileName)
+    }
+
+    static func removeProjectHistoryIfPresent(in packageURL: URL) {
+        try? ProjectPackageStore.removeRegularFileNoFollowIfPresent(at: historyFileURL(in: packageURL))
+    }
+
+    private static func loadProjectHistory(
+        from opened: OpenedProjectPackage,
+        listedFiles: Set<String>
+    ) -> LoadedProjectHistory {
+        let fileURL = historyFileURL(in: opened.packageURL)
+        let data: Data
+        do {
+            guard let read = try ProjectPackageStore.readRegularFileNoFollowIfPresent(
+                at: fileURL,
+                fileName: ProjectPackageLayout.cliHistoryFileName,
+                maxBytes: maximumHistoryBytes
+            ) else {
+                return .absent
+            }
+            data = read
+        } catch {
+            return .dropped
+        }
+        struct VersionProbe: Decodable { let schemaVersion: Int }
+        if let probe = try? JSONDecoder().decode(VersionProbe.self, from: data),
+           probe.schemaVersion > StoredProjectHistory.currentSchemaVersion {
+            return .newerVersion
+        }
+        guard opened.pathRemap.isEmpty else {
+            return .dropped
+        }
+        let expectedPath = LibraryPathKey.normalizedFolderPath(opened.packageURL.standardizedFileURL.path)
+        guard let stored = try? JSONDecoder().decode(StoredProjectHistory.self, from: data),
+              stored.schemaVersion == StoredProjectHistory.currentSchemaVersion,
+              stored.projectID == opened.manifest.id,
+              stored.packagePath == expectedPath,
+              stored.projectKind == opened.manifest.kind,
+              stored.history.isValidForProject(listedFiles: listedFiles) else {
+            return .dropped
+        }
+        return .loaded(stored.history, rawData: data)
+    }
+
+    private static func encodeProjectHistoryFitting(
+        _ history: WorkspaceHistory,
+        for opened: OpenedProjectPackage
+    ) throws -> Data? {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let packagePath = LibraryPathKey.normalizedFolderPath(opened.packageURL.standardizedFileURL.path)
+        var candidate = history
+        while !candidate.isEmpty {
+            var data = try encoder.encode(StoredProjectHistory(
+                schemaVersion: StoredProjectHistory.currentSchemaVersion,
+                projectID: opened.manifest.id,
+                packagePath: packagePath,
+                projectKind: opened.manifest.kind,
+                history: candidate
+            ))
+            data.append(0x0A)
+            if data.count <= maximumHistoryBytes {
+                return data
+            }
+            guard candidate.dropOldest() else { return nil }
+        }
+        return nil
+    }
+
+    /// Saves or removes `cli-history.json` under the caller's exclusive lock.
+    /// If writing fails, removes any stale journal and records a warning without losing the edit.
+    private static func persistProjectHistory(
+        updated: WorkspaceState,
+        previous: WorkspaceState,
+        loaded: LoadedProjectHistory,
+        forceDrop: Bool,
+        in opened: OpenedProjectPackage
+    ) async {
+        let fileURL = historyFileURL(in: opened.packageURL)
+        let prepared = forceDrop ? nil : updated.history?.preparedForProject(listedFiles: Set(updated.files))
+        do {
+            if let prepared, let encoded = try encodeProjectHistoryFitting(prepared, for: opened) {
+                if case .loaded(_, let rawData) = loaded, rawData == encoded {
+                    return
+                }
+                try ProjectPackageStore.writePrivateAtomicData(encoded, to: fileURL, in: opened.packageURL.standardizedFileURL)
+            } else {
+                switch loaded {
+                case .absent:
+                    return
+                case .newerVersion where prepared == nil && !forceDrop && Set(updated.files) == Set(previous.files):
+                    return
+                case .loaded, .dropped, .newerVersion:
+                    try ProjectPackageStore.removeRegularFileNoFollowIfPresent(at: fileURL)
+                }
+            }
+        } catch {
+            try? ProjectPackageStore.removeRegularFileNoFollowIfPresent(at: fileURL)
+            let message = "The edit was saved, but CLI undo history could not be written: \(error.localizedDescription)"
+            await MainActor.run { historyWriteWarning = message }
         }
     }
 
@@ -904,9 +1052,10 @@ enum ProjectWorkspaceBridge {
 
         let isReadOnly = isReadOnlyForProject(command)
         if isReadOnly {
+            let needsHistory = id == "history list" || id == "workspace status"
             return try await withLockedProject(at: projectPath, exclusive: false, lastSavedIfOpen: true) { opened in
                 try validateCommandKind(id, for: opened.manifest)
-                let (state, _) = try await hydrateWorkspaceState(from: opened)
+                let (state, _, _) = try await hydrateWorkspaceState(from: opened, includeHistory: needsHistory)
                 return try await WorkspaceOperation(
                     command: command,
                     state: state,
@@ -940,7 +1089,7 @@ enum ProjectWorkspaceBridge {
         var pendingAnalysis: (state: WorkspaceState, candidates: [String])?
         let result: Any = try await withLockedProject(at: projectPath, exclusive: true) { opened in
             try validateCommandKind(id, for: opened.manifest)
-            let (state, snapshot) = try await hydrateWorkspaceState(from: opened)
+            let (state, snapshot, loadedHistory) = try await hydrateWorkspaceState(from: opened, includeHistory: true)
             let operation = WorkspaceOperation(
                 command: command,
                 state: state,
@@ -950,9 +1099,6 @@ enum ProjectWorkspaceBridge {
             )
             let (output, update) = try await operation.run()
             if var update {
-                if !id.hasPrefix("history "), command["dry-run"] == nil {
-                    try WorkspaceHistory.recording(command: command, output: output, before: state, after: &update)
-                }
                 var before = (state: state, snapshot: snapshot)
                 let moves = relinkedFiles(id, output: output)
                 if !moves.isEmpty {
@@ -969,9 +1115,25 @@ enum ProjectWorkspaceBridge {
                     update.decisions = before.state.decisions
                     update.editSnapshots = before.state.editSnapshots
                     update.virtualCopies = before.state.virtualCopies
+                    update.history = nil
+                } else if !id.hasPrefix("history "), command["dry-run"] == nil {
+                    // `edits.sqlite` does not store `autoBiasBaseline`, so keep recorded Auto deltas aligned with what reloads.
+                    for key in update.decisions.keys {
+                        update.decisions[key]?.autoBiasBaseline = nil
+                    }
+                    try WorkspaceHistory.recording(command: command, output: output, before: state, after: &update)
                 }
-                try await persistWorkspaceState(
+                let didPersist = try await persistWorkspaceState(
                     update, previous: before.state, previousSnapshot: before.snapshot, into: &opened)
+                if command["dry-run"] == nil, didPersist || !moves.isEmpty {
+                    await persistProjectHistory(
+                        updated: update,
+                        previous: state,
+                        loaded: loadedHistory,
+                        forceDrop: !moves.isEmpty,
+                        in: opened
+                    )
+                }
                 if ["media open", "media add", "media drop"].contains(id) {
                     let candidates = WorkspaceOperation.folderAnalysisCandidates(
                         command: command,
@@ -1071,17 +1233,47 @@ enum ProjectWorkspaceBridge {
 
         return try await withLockedProject(at: projectPath, exclusive: true) { opened in
             try validateCommandKind(commandID, for: opened.manifest)
-            let (before, snapshot) = try await hydrateWorkspaceState(from: opened)
+            let (before, snapshot, loadedHistory) = try await hydrateWorkspaceState(from: opened, includeHistory: true)
             try WorkspaceLock(tempWorkspace.path).save(before)
             let result = try await body(tempWorkspace.path)
             let after = try WorkspaceLock.loadSnapshot(at: tempWorkspace)
-            try await persistWorkspaceState(after, previous: before, previousSnapshot: snapshot, into: &opened)
+            let didPersist = try await persistWorkspaceState(after, previous: before, previousSnapshot: snapshot, into: &opened)
+            if didPersist {
+                await persistProjectHistory(
+                    updated: after,
+                    previous: before,
+                    loaded: loadedHistory,
+                    forceDrop: false,
+                    in: opened
+                )
+            }
             return result
         }
     }
 
+    private static func saveLastExport(
+        _ lastExport: QuickExportConfiguration,
+        into opened: inout OpenedProjectPackage
+    ) throws {
+        var nextExport = opened.exportConfiguration
+        nextExport.mediaEdit.activePresetID = lastExport.preset
+        if let def = ExportPresetCatalog.definition(for: lastExport.preset) {
+            if def.supportedKinds.contains(.photo) {
+                nextExport.mediaEdit.photoPresetID = lastExport.preset
+            }
+            if def.supportedKinds.contains(.video) {
+                nextExport.mediaEdit.videoPresetID = lastExport.preset
+            }
+        }
+        if nextExport != opened.exportConfiguration {
+            try ProjectPackageStore.saveExportConfiguration(nextExport, in: opened.packageURL)
+            opened.exportConfiguration = nextExport
+        }
+    }
+
     /// Runs synchronous `export run|quick|split|carousel|batch` and `automation run` against a project
-    /// by staging jobs in an ephemeral temp workspace, waiting for `ExportQueue`, and persisting updates.
+    /// by staging jobs in an ephemeral temp workspace, waiting for `ExportQueue`, and persisting only
+    /// the updated export configuration when files were written.
     private static func runSynchronousExportUnderProject(
         _ command: Invocation,
         projectPath: String,
@@ -1094,9 +1286,9 @@ enum ProjectWorkspaceBridge {
         defer { try? FileManager.default.removeItem(at: tempDir) }
         let tempWorkspace = tempDir.appending(path: "workspace.json")
 
-        let (before, snapshot) = try await withLockedProject(at: projectPath, exclusive: false) { opened -> (WorkspaceState, LibrarySnapshot) in
+        let before = try await withLockedProject(at: projectPath, exclusive: false) { opened -> WorkspaceState in
             try validateCommandKind(id, for: opened.manifest)
-            return try await hydrateWorkspaceState(from: opened)
+            return try await hydrateWorkspaceState(from: opened).state
         }
 
         let operation = WorkspaceOperation(
@@ -1108,37 +1300,27 @@ enum ProjectWorkspaceBridge {
         let stateToQueue = update ?? before
         try WorkspaceLock(tempWorkspace.path).save(stateToQueue)
 
-        var finalResult = output
         if let response = output as? [String: Any],
            let ids = (response["jobs"] as? [[String: Any]])?.compactMap({ $0["id"] as? String }),
            !ids.isEmpty {
             try ExportQueue.kick(tempWorkspace.path)
-            let jobs = try await ExportQueue.wait(tempWorkspace.path, ids: ids, seconds: nil)
-            var complete = response
-            complete["jobs"] = try json(jobs)
-            complete["failures"] = jobs.filter { $0.status == "failed" }.count
-            if var group = complete["group"] as? [String: Any] {
-                group["completed"] = jobs.filter { $0.status == "done" }.count
-                group["failed"] = jobs.filter { $0.status == "failed" }.count
-                group["cancelled"] = jobs.filter { $0.status == "cancelled" }.count
-                complete["group"] = group
-            }
-            try await LuttyCLI.finalizeExportHandoff(
+            return try await LuttyCLI.completeQueuedExport(
                 command: command,
                 id: id,
                 workspacePath: tempWorkspace.path,
-                jobs: jobs,
-                complete: &complete
-            )
-            finalResult = complete
-        }
-
-        if let after = try? WorkspaceLock.loadSnapshot(at: tempWorkspace), update != nil {
-            try await withLockedProject(at: projectPath, exclusive: true) { opened in
-                try await persistWorkspaceState(after, previous: before, previousSnapshot: snapshot, into: &opened)
+                response: response,
+                jobIDs: ids
+            ) { writtenOutputs, latestState in
+                guard !writtenOutputs.isEmpty,
+                      let lastExport = latestState?.lastExport,
+                      lastExport != before.lastExport else { return }
+                try await withLockedProject(at: projectPath, exclusive: true) { opened in
+                    try saveLastExport(lastExport, into: &opened)
+                }
             }
         }
-        return finalResult
+
+        return output
     }
 
     // MARK: - Model Conversions (LibrarySnapshot <-> WorkspaceState)

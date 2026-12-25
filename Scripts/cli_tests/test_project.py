@@ -13,7 +13,7 @@ from .fixtures import decode_rgba_pixels, image_size, tiny_png
 from .harness import cli_path, scenario
 
 
-def _pcall(cli, project_path, *args, expected=None, env_overrides=None):
+def _pcall(cli, project_path, *args, expected=None, env_overrides=None, return_envelope=False):
     return cli.call(
         "--project",
         project_path,
@@ -21,6 +21,7 @@ def _pcall(cli, project_path, *args, expected=None, env_overrides=None):
         expected=expected,
         without_workspace=True,
         env_overrides=env_overrides,
+        return_envelope=return_envelope,
     )
 
 
@@ -172,9 +173,81 @@ def project_lifecycle(cli, root):
     assert abs(pic_first["picture"]["exposure"] - 0.4) < 1e-6, pic_first
     assert abs(pic_second["picture"].get("exposure", 0.0)) < 1e-6, pic_second
 
-    # Relink photo_b -> photo_c and verify media status updates
+    # 4b. CLI history persists across commands in a project package and refuses stale steps
+    history_file = second_proj / "cli-history.json"
+    assert history_file.is_file(), "expected persisted CLI history journal in package"
+    listed_initial = _pcall(cli, second_proj, "history", "list")
+    assert len(listed_initial["undo"]) == 1 and listed_initial["redo"] == [], listed_initial
+
+    # Dry-run never mutates edits or the persisted journal
+    history_before_dry = history_file.read_bytes()
+    _pcall(cli, second_proj, "picture", "set", '{"exposure":0.8}', "--dry-run")
+    assert history_file.read_bytes() == history_before_dry
+    assert abs(_pcall(cli, second_proj, "picture", "show", "--file", photo_a)["picture"].get("exposure", 0.0)) < 1e-6
+
+    # Edit, undo in a second command, and redo in a third, checking saved value after each
+    _pcall(cli, second_proj, "picture", "set", '{"exposure":0.4}')
+    assert abs(_pcall(cli, second_proj, "picture", "show", "--file", photo_a)["picture"]["exposure"] - 0.4) < 1e-6
+    listed_after_edit = _pcall(cli, second_proj, "history", "list")
+    assert len(listed_after_edit["undo"]) == 2 and listed_after_edit["undo"][0]["command"] == "picture set", listed_after_edit
+
+    undone_step = _pcall(cli, second_proj, "history", "undo")
+    assert undone_step["action"] == "undo" and undone_step["edits"][0]["command"] == "picture set", undone_step
+    assert abs(_pcall(cli, second_proj, "picture", "show", "--file", photo_a)["picture"].get("exposure", 0.0)) < 1e-6
+    listed_after_undo = _pcall(cli, second_proj, "history", "list")
+    assert len(listed_after_undo["undo"]) == 1 and len(listed_after_undo["redo"]) == 1, listed_after_undo
+
+    redone_step = _pcall(cli, second_proj, "history", "redo")
+    assert redone_step["action"] == "redo" and redone_step["edits"][0]["command"] == "picture set", redone_step
+    assert abs(_pcall(cli, second_proj, "picture", "show", "--file", photo_a)["picture"]["exposure"] - 0.4) < 1e-6
+
+    # Package validation still passes with cli-history.json present
+    validated_with_history = cli.call("project", "validate", second_proj, without_workspace=True)
+    assert validated_with_history["isValid"] is True and validated_with_history["issues"] == [], validated_with_history
+
+    # Changing the saved edit outside the CLI (e.g., via Lutty.app) causes history undo to refuse without overwriting
+    conn = sqlite3.connect(second_proj / "edits.sqlite")
+    try:
+        rows = conn.execute("SELECT file_path, edit_json FROM media_edits").fetchall()
+        assert len(rows) == 1, rows
+        edit_path, raw_edit = rows[0]
+        edit_obj = json.loads(raw_edit)
+        edit_obj["picture"]["exposure"] = 0.9
+        conn.execute(
+            "UPDATE media_edits SET edit_json = ? WHERE file_path = ?",
+            (json.dumps(edit_obj), edit_path),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    assert abs(_pcall(cli, second_proj, "picture", "show", "--file", photo_a)["picture"]["exposure"] - 0.9) < 1e-6
+    refusal = _pcall(cli, second_proj, "history", "undo", expected=("E_HISTORY", 1))
+    assert "changed after this edit" in refusal.lower(), refusal
+    assert abs(_pcall(cli, second_proj, "picture", "show", "--file", photo_a)["picture"]["exposure"] - 0.9) < 1e-6
+
+    # Newer-version journal (real saved file with only schemaVersion bumped) is untouched by read-only / no-op commands
+    newer_obj = json.loads(history_file.read_text())
+    newer_obj["schemaVersion"] = 99
+    newer_bytes = (json.dumps(newer_obj) + "\n").encode()
+    history_file.write_bytes(newer_bytes)
+    assert _pcall(cli, second_proj, "history", "list") == {"undo": [], "redo": []}
+    assert history_file.read_bytes() == newer_bytes
+    nothing = _pcall(cli, second_proj, "history", "undo", expected=("E_HISTORY", 1))
+    assert "nothing to undo" in nothing.lower(), nothing
+    assert history_file.read_bytes() == newer_bytes
+    _pcall(cli, second_proj, "picture", "set", '{"exposure":0.2}')
+    assert abs(_pcall(cli, second_proj, "picture", "show", "--file", photo_a)["picture"]["exposure"] - 0.2) < 1e-6
+    assert len(_pcall(cli, second_proj, "history", "list")["undo"]) == 1
+    _pcall(cli, second_proj, "history", "undo")
+    assert abs(_pcall(cli, second_proj, "picture", "show", "--file", photo_a)["picture"]["exposure"] - 0.9) < 1e-6
+
+    # Relink photo_b -> photo_c drops saved CLI history and updates media status
+    assert (edit_proj / "cli-history.json").is_file()
     relinked = _pcall(cli, edit_proj, "project", "media", "relink", photo_b, photo_c)
     assert Path(relinked["new"]).resolve() == photo_c.resolve(), relinked
+    assert not (edit_proj / "cli-history.json").exists()
+    assert _pcall(cli, edit_proj, "history", "list") == {"undo": [], "redo": []}
+    assert "nothing to undo" in _pcall(cli, edit_proj, "history", "undo", expected=("E_HISTORY", 1)).lower()
     status_after_relink = _pcall(cli, edit_proj, "project", "media", "status")
     resolved_paths = {Path(item["resolvedPath"]).resolve() for item in status_after_relink["items"]}
     assert resolved_paths == {photo_a.resolve(), photo_c.resolve()}, status_after_relink
@@ -185,11 +258,28 @@ def project_lifecycle(cli, root):
     readded = _pcall(cli, edit_proj, "project", "media", "add", photo_c)
     assert readded["mediaCount"] == 2 and len(readded["added"]) == 1, readded
 
-    # 5. project save-as & project spawn --kind reel
+    # Linked look edits spread across linked files and undo whole across every linked file
+    linked = _pcall(cli, edit_proj, "look", "link", photo_a, photo_c)
+    assert linked.get("id"), linked
+    _pcall(cli, edit_proj, "media", "select", photo_a)
+    _pcall(cli, edit_proj, "look", "select", "cool", "--strength", "0.6")
+    for linked_photo in (photo_a, photo_c):
+        graded = _pcall(cli, edit_proj, "grade", "show", "--file", linked_photo)
+        assert graded["look"] == "cool" and abs(graded["strength"] - 0.6) < 1e-6, graded
+    _pcall(cli, edit_proj, "history", "undo")
+    for linked_photo in (photo_a, photo_c):
+        restored = _pcall(cli, edit_proj, "grade", "show", "--file", linked_photo)
+        assert restored["look"] == "warm" and abs(restored["strength"] - 0.75) < 1e-6, restored
+
+    # 5. project save-as (leaves CLI history behind) & project spawn --kind reel
+    assert (edit_proj / "cli-history.json").is_file()
     cloned_proj = root / "Editorial Cloned.luttyproj"
     saved_as = _pcall(cli, edit_proj, "project", "save-as", cloned_proj, "--name", "Cloned Copy")
     assert saved_as["name"] == "Cloned Copy" and saved_as["id"] != info["id"], saved_as
     assert _pcall(cli, cloned_proj, "grade", "show", "--file", photo_a)["look"] == "warm"
+    assert not (cloned_proj / "cli-history.json").exists()
+    assert _pcall(cli, cloned_proj, "history", "list") == {"undo": [], "redo": []}
+    assert "nothing to undo" in _pcall(cli, cloned_proj, "history", "undo", expected=("E_HISTORY", 1)).lower()
 
     spawned_reel = root / "Picked Reel.luttyproj"
     spawned = _pcall(
@@ -323,6 +413,24 @@ def project_lifecycle(cli, root):
     assert delivery(second_proj)["stripGPS"] is True
     cli.call("settings", "reset", "--all", without_workspace=True)
 
+    # A failed --project export returns exit 1 with empty outputs and leaves export.json unchanged.
+    export_json_before = (second_proj / "export.json").read_bytes()
+    locked_proj_out = root / "project-locked-out"
+    locked_proj_out.mkdir()
+    os.chmod(locked_proj_out, 0o500)
+    try:
+        failed_proj_env = _pcall(
+            cli, second_proj, "export", "run", locked_proj_out, "--preset", "instagram-feed",
+            expected=("E_EXPORT", 1), return_envelope=True,
+        )
+    finally:
+        os.chmod(locked_proj_out, 0o755)
+    failed_proj_res = failed_proj_env["result"]
+    assert "1 export failed" in failed_proj_env["error"]["message"], failed_proj_env
+    assert failed_proj_res["failures"] == 1 and failed_proj_res["outputs"] == [], failed_proj_res
+    assert failed_proj_res["jobs"][0]["status"] == "failed", failed_proj_res
+    assert (second_proj / "export.json").read_bytes() == export_json_before
+
 
 @scenario(name="project_folders_and_removed_media", tier="full", needs_samples=False, needs_ffmpeg=False, tags=("project", "media"))
 def project_folders_and_removed_media(cli, root):
@@ -406,6 +514,8 @@ def project_relink_folder(cli, root):
     tiny_png(replaced, rgb=(60, 140, 190))
     project = root / "Trip.luttyproj"
     cli.call("project", "init", project, "--kind", "edit", "--folder", original, without_workspace=True)
+    _pcall(cli, project, "picture", "set", '{"exposure":0.3}', "--file", kept)
+    assert (project / "cli-history.json").is_file()
 
     moved = root / "drive"
     (moved / "sorted").mkdir(parents=True)
@@ -447,6 +557,10 @@ def project_relink_folder(cli, root):
     applied = _pcall(cli, project, "media", "missing", "relink-folder", moved)
     assert applied["relinked"] == expected_match and applied["unclear"] == expected_unclear, applied
     assert _pcall(cli, project, "media", "missing", "list")["count"] == 1
+    assert not (project / "cli-history.json").exists()
+    assert _pcall(cli, project, "history", "list") == {"undo": [], "redo": []}
+    assert "nothing to undo" in _pcall(cli, project, "history", "undo", expected=("E_HISTORY", 1)).lower()
+    assert abs(_pcall(cli, project, "picture", "show", "--file", found)["picture"]["exposure"] - 0.3) < 1e-6
 
     # A Reel follows each way of relinking a file.
     reel, names = root / "Reel.luttyproj", ["a.png", "b.png", "c.png"]

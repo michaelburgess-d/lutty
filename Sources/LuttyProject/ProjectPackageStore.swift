@@ -22,6 +22,7 @@ public enum ProjectPackageLayout: Sendable {
     public static let recordStateFileName = "record.json"
     public static let batchStateFileName = "batch.json"
     public static let collectionsFileName = "collections.json"
+    public static let cliHistoryFileName = "cli-history.json"
     public static let thumbnailFileName = "thumbnail.jpg"
     public static let lockFileName = ".project.lock"
     public static let mediaDirectoryName = "media"
@@ -1812,7 +1813,7 @@ public enum ProjectPackageStore: Sendable {
         }
     }
 
-    private static func readRegularFileNoFollowIfPresent(
+    package static func readRegularFileNoFollowIfPresent(
         at url: URL,
         fileName: String,
         maxBytes: Int = maximumJSONBytes
@@ -1866,7 +1867,7 @@ public enum ProjectPackageStore: Sendable {
         throw ProjectError.corruptFile(name: fileName, detail: "File exceeds the 32 MiB limit.")
     }
 
-    private static func writePrivateAtomicData(_ data: Data, to destination: URL, in directory: URL) throws {
+    package static func writePrivateAtomicData(_ data: Data, to destination: URL, in directory: URL) throws {
         try validatePackageDirectory(at: directory, mustExist: true)
         try validateNotSymlinkIfPresent(at: destination, expectDirectory: false)
 
@@ -1940,9 +1941,22 @@ public enum ProjectPackageStore: Sendable {
         published = true
     }
 
+    package static func removeRegularFileNoFollowIfPresent(at url: URL) throws {
+        try validateNotSymlinkIfPresent(at: url, expectDirectory: false)
+        let rc = url.withUnsafeFileSystemRepresentation { path -> Int32 in
+            guard let path else { errno = EINVAL; return -1 }
+            return Darwin.unlink(path)
+        }
+        if rc != 0, errno != ENOENT {
+            let reason = String(cString: strerror(errno))
+            throw ProjectError.ioFailed("Could not remove '\(url.lastPathComponent)': \(reason).")
+        }
+    }
+
     private static func copyPackageContents(from sourceDir: URL, to destDir: URL, isRoot: Bool) throws {
         let excludedRootNames: Set<String> = [
             ProjectPackageLayout.lockFileName,
+            ProjectPackageLayout.cliHistoryFileName,
             // Copied by its own store, so a save can't land halfway through.
             ProjectPackageLayout.editsDatabaseFileName,
             "\(ProjectPackageLayout.editsDatabaseFileName)-wal",
