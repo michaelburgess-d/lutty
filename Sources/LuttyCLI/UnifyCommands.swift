@@ -149,6 +149,7 @@ enum UnifyCommands {
             if id == "unify plan" || editForMe {
                 var readableFiles: [String] = []
                 var readableIndices: [Int] = []
+                var seenIssuePaths: Set<String> = []
                 var firstError: Error?
                 for (index, file) in files.enumerated() {
                     try Task.checkCancellation()
@@ -160,10 +161,13 @@ enum UnifyCommands {
                         // Edit for Me leaves out files it can't read, but never a kept shot.
                         if editForMe, options.shotSettings(at: index, for: URL(fileURLWithPath: file))?.kept == true { throw error }
                         if firstError == nil { firstError = error }
-                        preflightIssues.append(UnifyPlan.ItemIssue(
-                            file: URL(fileURLWithPath: file).lastPathComponent,
-                            readError: error.localizedDescription
-                        ))
+                        let normalizedPath = URL(fileURLWithPath: file).standardizedFileURL.path
+                        if seenIssuePaths.insert(normalizedPath).inserted {
+                            preflightIssues.append(UnifyPlan.ItemIssue(
+                                file: URL(fileURLWithPath: file).lastPathComponent,
+                                readError: error.localizedDescription
+                            ))
+                        }
                     }
                 }
                 if readableFiles.isEmpty {
@@ -451,7 +455,9 @@ enum UnifyCommands {
         do {
             let pool = try await Unify.editForMePool(input.sources, reelCount: input.sources.count, options: input.options,
                                                      evidence: input.evidence)
-            let measured = try await Unify.prepareCollectingIssues(pool.sources, options: input.options, progress: progress)
+            var measureOptions = input.options
+            measureOptions.shotIDs = nil
+            let measured = try await Unify.prepareCollectingIssues(pool.sources, options: measureOptions, progress: progress)
             let result = try await Unify.editForMe(pool, items: measured.items, options: input.options,
                                                    soundtrack: measured.soundtrack)
             var options = result.commit.options

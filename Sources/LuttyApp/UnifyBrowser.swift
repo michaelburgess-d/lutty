@@ -17,7 +17,10 @@ extension Workspace {
     /// a folder opened earlier. They still play in the reel.
     var unifySelectionOutsideLibrary: [URL] {
         let library = Set(media + (showExamples ? examples : []))
-        return unify.selection.filter { !library.contains($0) }
+        var seen: Set<String> = []
+        return unify.selection.filter { url in
+            !library.contains(url) && seen.insert(url.standardizedFileURL.path).inserted
+        }
     }
 }
 
@@ -266,7 +269,11 @@ struct UnifyBrowser: View {
         var parts: [String] = []
         if stills > 0 { parts.append(UnifyFormat.count(stills, "photo")) }
         if videos > 0 { parts.append(UnifyFormat.count(videos, "video")) }
-        var base = parts.joined(separator: " and ") + " in the reel"
+        let shotCount = unify.selection.count
+        let fileCount = stills + videos
+        var base = shotCount > fileCount
+            ? "\(UnifyFormat.count(shotCount, "shot")) from \(parts.joined(separator: " and "))"
+            : parts.joined(separator: " and ") + " in the reel"
         if let plan = unify.plan {
             var meta = [UnifyFormat.duration(plan.duration), "\(plan.width)×\(plan.height)", "\(plan.fps) fps"]
             if let tempo = plan.tempo, plan.beatSynced {
@@ -810,7 +817,10 @@ private struct UnifyStatusStrip: View {
     @ObservedObject var unify: UnifyWorkspace
 
     private var failedURLs: [URL] {
-        unify.selection.filter { unify.issues[$0] != nil }
+        var seen: Set<String> = []
+        return unify.selection.filter { url in
+            unify.issues[url] != nil && seen.insert(url.standardizedFileURL.path).inserted
+        }
     }
 
     /// The planning error, unless the row for unreadable files already says it.

@@ -53,6 +53,8 @@ public struct UnifyEditEvidence: Equatable, Sendable {
 /// The files worth reading, and what is known about each.
 public struct UnifyEditPool: Sendable {
     public let sources: [UnifySource]
+    /// Per-slot shot identifier parallel to `sources` (nil for extra pool files outside the current Reel).
+    package let shotIDs: [String?]
     fileprivate let known: [String: Known]
 
     fileprivate struct Known: Sendable {
@@ -62,8 +64,9 @@ public struct UnifyEditPool: Sendable {
         var moments: ClipMoments
     }
 
-    fileprivate init(sources: [UnifySource], known: [String: Known]) {
+    fileprivate init(sources: [UnifySource], shotIDs: [String?], known: [String: Known]) {
         self.sources = sources
+        self.shotIDs = shotIDs
         self.known = known
     }
 }
@@ -71,6 +74,9 @@ public struct UnifyEditPool: Sendable {
 /// One file Edit for Me may use. Times are seconds on the clip's edited timeline, which is what the reel plays.
 public struct UnifyEditCandidate: Equatable, Sendable {
     public var item: UnifyItem
+    /// Stable shot ID from the Reel slot this candidate came from, when any. Travels with the candidate through
+    /// filtering and shuffling so kept shots never match by raw position.
+    public var shotID: String? = nil
     public var mark: MediaMark
     public var stars: Int
     public var cull: CullAnalysis?
@@ -109,49 +115,76 @@ public struct UnifyEditForMeResult: Equatable, Sendable {
 // MARK: - Gathering
 
 public extension Unify {
+    /// True when two time ranges share any positive interior span (beyond floating-point rounding).
+    static func rangesOverlap(_ a: ClosedRange<Double>, _ b: ClosedRange<Double>) -> Bool {
+        min(a.upperBound, b.upperBound) > max(a.lowerBound, b.lowerBound) + 1e-6
+    }
+
+    /// True when `item` has a known Moment inside `trim` (at least 0.4 s) that does not overlap any range in `usedRanges`.
+    static func hasUnusedKnownMoment(in item: UnifyItem, trim: UnifyOptions.Trim,
+                                     avoiding usedRanges: [ClosedRange<Double>]) -> Bool {
+        guard item.kind == .clip, let trimmed = try? UnifyPlanner.trimmedRange(item, trim: trim) else { return false }
+        return item.knownMoments.contains { moment in
+            guard moment.range.overlaps(trimmed) else { return false }
+            let fitted = moment.range.clamped(to: trimmed)
+            guard fitted.upperBound - fitted.lowerBound >= 0.4 else { return false }
+            return !usedRanges.contains { rangesOverlap(fitted, $0) }
+        }
+    }
+
     /// Looks up the stars and Cull results of `files` and leaves out rejects and pictures known to be blurry.
     /// The first `reelCount` files are the reel's own, in its order.
     static func editForMePool(_ files: [UnifySource], reelCount: Int, options: UnifyOptions,
                               evidence: [String: UnifyEditEvidence]) async throws -> UnifyEditPool {
-        let reelURLs = Array(files.prefix(min(reelCount, files.count))).map(\.url)
-        func isKept(_ url: URL) -> Bool { options.hasKeptShot(for: url, in: reelURLs) }
+        let clampedReelCount = min(max(0, reelCount), files.count)
+        let reelURLs = Array(files.prefix(clampedReelCount)).map(\.url)
+        let reelIDs = options.resolvedShotIDs(for: reelURLs)
+        var paired: [(source: UnifySource, shotID: String?)] = files.enumerated().map { index, source in
+            (source: source, shotID: index < clampedReelCount ? reelIDs[index] : nil)
+        }
+        func isKept(_ entry: (source: UnifySource, shotID: String?)) -> Bool {
+            guard let id = entry.shotID else { return false }
+            return options.shots[id]?.kept == true
+        }
         func evidenceFor(_ url: URL) -> UnifyEditEvidence {
             evidence[url.standardizedFileURL.path] ?? UnifyEditEvidence()
         }
-        var ordered = files
-        if options.order == .shuffle, reelCount <= files.count {
-            // Kept shots stay in the order the timeline shows.
-            let dates = [Date?](repeating: nil, count: reelCount)
+        if options.order == .shuffle, clampedReelCount <= files.count {
+            // Kept shots stay in the order the timeline shows, with their shot IDs moving alongside them.
+            let dates = [Date?](repeating: nil, count: clampedReelCount)
             let played = UnifyPlanner.playOrder(dates: dates, order: .shuffle, seed: options.seed)
-            ordered = played.map { files[$0] } + Array(files.dropFirst(reelCount))
+            paired = played.map { paired[$0] } + Array(paired.dropFirst(clampedReelCount))
         }
-        let sources = ordered.filter { isKept($0.url) || evidenceFor($0.url).mark != .reject }
+        let nonRejected = paired.filter { isKept($0) || evidenceFor($0.source.url).mark != .reject }
 
-        let unrated = sources.map(\.url).filter { url in
+        let unrated = nonRejected.map(\.source.url).filter { url in
             let evidence = evidenceFor(url)
             return evidence.mark == .unmarked && evidence.stars == nil
         }
         let facts = CameraFactsReader.read(unrated)
         try Task.checkCancellation()
-        let inputs = Dictionary(sources.map { ($0.url, $0.grade.input) }) { first, _ in first }
-        let culls = (try? await CullAnalyzer().cachedAnalyses(for: sources.map(\.url)) { inputs[$0] }) ?? [:]
+        let inputs = Dictionary(nonRejected.map { ($0.source.url, $0.source.grade.input) }) { first, _ in first }
+        let culls = (try? await CullAnalyzer().cachedAnalyses(for: nonRejected.map(\.source.url)) { inputs[$0] }) ?? [:]
         try Task.checkCancellation()
 
         var known: [String: UnifyEditPool.Known] = [:]
-        var usable: [UnifySource] = []
-        for source in sources {
+        var usableSources: [UnifySource] = []
+        var usableShotIDs: [String?] = []
+        for entry in nonRejected {
+            let source = entry.source
             let evidence = evidenceFor(source.url)
             let camera = facts[source.url]?.stars ?? 0
             let mark = evidence.mark == .unmarked && camera >= 5 ? MediaMark.pick : evidence.mark
             var cull = culls[source.url]
             if cull?.analysisFailed == true { cull = nil }
-            guard isKept(source.url) || UnifyFirstCut.isUsable(mark: mark, cull: cull) else { continue }
+            guard isKept(entry) || UnifyFirstCut.isUsable(mark: mark, cull: cull) else { continue }
             known[source.url.standardizedFileURL.path] = UnifyEditPool.Known(
                 mark: mark, stars: evidence.stars ?? mark.stars(camera: camera), cull: cull, moments: evidence.moments)
-            usable.append(source)
+            usableSources.append(source)
+            usableShotIDs.append(entry.shotID)
         }
-        guard !usable.isEmpty else { throw UnifyFirstCut.nothingUsable }
-        return UnifyEditPool(sources: usable, known: known)
+        guard !usableSources.isEmpty else { throw UnifyFirstCut.nothingUsable }
+        return UnifyEditPool(sources: usableSources, shotIDs: usableShotIDs, known: known)
     }
 
     /// Makes the cut from the files of `pool` that could be measured. Others are left out, unless the shot is kept.
@@ -174,18 +207,18 @@ public extension Unify {
         progress: (@Sendable (UnifyEditProgress) async -> Void)? = nil
     ) async throws -> [UnifyEditCandidate] {
         let measured = Dictionary(items.map { ($0.url.standardizedFileURL.path, $0) }) { first, _ in first }
-        let poolURLs = pool.sources.map(\.url)
-        var entries: [(source: UnifySource, item: UnifyItem, known: UnifyEditPool.Known, path: String)] = []
-        for source in pool.sources {
+        var entries: [(source: UnifySource, shotID: String?, item: UnifyItem, known: UnifyEditPool.Known, path: String)] = []
+        for (index, source) in pool.sources.enumerated() {
             try Task.checkCancellation()
+            let shotID = pool.shotIDs.indices.contains(index) ? pool.shotIDs[index] : nil
             let path = source.url.standardizedFileURL.path
             guard let item = measured[path], let known = pool.known[path] else {
-                if options.hasKeptShot(for: source.url, in: poolURLs) {
+                if let shotID, options.shots[shotID]?.kept == true {
                     throw LuttyError.message("The kept shot \(source.url.lastPathComponent) can’t be read. Stop keeping it, or relink the file.")
                 }
                 continue
             }
-            entries.append((source: source, item: item, known: known, path: path))
+            entries.append((source: source, shotID: shotID, item: item, known: known, path: path))
         }
 
         var analyzedMoments: [String: MomentAnalyzer.Result] = [:]
@@ -197,8 +230,10 @@ public extension Unify {
                     && !entry.known.moments.moments.contains(where: { $0.state == .kept })
             }
             if !clipEntries.isEmpty {
-                var needsAnalysis: [(source: UnifySource, item: UnifyItem, known: UnifyEditPool.Known, path: String)] = []
-                let lookups = clipEntries.map { (url: $0.source.url, inputProfile: $0.source.grade.input) }
+                var needsAnalysis: [(source: UnifySource, shotID: String?, item: UnifyItem, known: UnifyEditPool.Known, path: String)] = []
+                let lookups: [(url: URL, inputProfile: InputProfile?)] = clipEntries.map {
+                    (url: $0.source.url, inputProfile: $0.source.grade.input)
+                }
                 try MomentAnalyzer.visitCachedSignals(for: lookups) { index, signals in
                     if signals == nil { needsAnalysis.append(clipEntries[index]) }
                 }
@@ -236,7 +271,8 @@ public extension Unify {
         var candidates: [UnifyEditCandidate] = []
         for entry in entries {
             try Task.checkCancellation()
-            if let existing = resolvedCandidatesByPath[entry.path] {
+            if var existing = resolvedCandidatesByPath[entry.path] {
+                existing.shotID = entry.shotID
                 candidates.append(existing)
                 continue
             }
@@ -247,6 +283,7 @@ public extension Unify {
                                             precomputed: analyzedMoments[entry.path])
             }
             resolvedCandidatesByPath[entry.path] = candidate
+            candidate.shotID = entry.shotID
             candidates.append(candidate)
         }
         return candidates
@@ -297,12 +334,13 @@ public extension Unify {
         guard nextFiles.count == shotSegments.count else { return UnifyCommit(files: files, options: options) }
         var nextOptions = options
         nextOptions.order = .given
-        // Preserve every other shot's current planned range and duration so no other shot moves or changes length.
+        // Preserve every other shot's current planned range and duration so no other shot moves or changes length
+        // (including under Beat Sync, without marking them as kept by the person).
         for (index, segment) in shotSegments.enumerated() where index != shotIndex {
             let id = nextIDs[index]
             var settings = nextOptions.shotSettings(forID: id) ?? UnifyShotSettings()
-            if settings.duration == nil { settings.duration = segment.duration }
-            if segment.kind == .clip, settings.sourceStart == nil { settings.sourceStart = segment.sourceStart }
+            settings.duration = segment.duration
+            if segment.kind == .clip { settings.sourceStart = segment.sourceStart }
             if settings.reason == nil { settings.reason = segment.reason }
             nextOptions.setShotSettings(settings, forID: id)
         }
@@ -388,37 +426,50 @@ public extension Unify {
                 let dur = seg.sourceDuration ?? seg.duration
                 if dur > 0 { usedRanges.append(start...(start + dur)) }
             }
-            let target = options.recipe.targetSeconds ?? UnifyOptions.shortReelSeconds
             let nextMoment = item.knownMoments.first { moment in
                 guard moment.range.overlaps(trimmed) else { return false }
                 let fitted = moment.range.clamped(to: trimmed)
                 guard fitted.upperBound - fitted.lowerBound >= 0.4 else { return false }
-                return !usedRanges.contains { used in
-                    let overlap = min(fitted.upperBound, used.upperBound) - max(fitted.lowerBound, used.lowerBound)
-                    let shortest = min(fitted.upperBound - fitted.lowerBound, used.upperBound - used.lowerBound)
-                    return shortest > 0 && overlap > shortest * 0.25
-                }
+                return !usedRanges.contains { rangesOverlap(fitted, $0) }
             }
             if let moment = nextMoment {
                 let fitted = moment.range.clamped(to: trimmed)
                 let momentLen = fitted.upperBound - fitted.lowerBound
                 duplicateSettings.sourceStart = fitted.lowerBound
-                duplicateSettings.duration = momentLen > target ? target : momentLen
+                if let target = options.recipe.targetSeconds, momentLen > target {
+                    duplicateSettings.duration = target
+                } else {
+                    duplicateSettings.duration = momentLen
+                }
                 duplicateSettings.reason = moment.isSaved ? "Saved Moment" : "Best part"
             } else {
-                let thisStart = segment.sourceStart ?? 0
+                let desired = max(0.4, segment.duration)
+                let thisStart = segment.sourceStart ?? trimmed.lowerBound
                 let thisDur = segment.sourceDuration ?? segment.duration
                 let thisEnd = thisStart + thisDur
-                let remaining = max(0, fullDuration - thisEnd)
-                if remaining >= 0.4 {
-                    duplicateSettings.sourceStart = thisEnd
-                    duplicateSettings.duration = min(remaining, max(0.4, segment.duration))
-                } else if thisStart >= 0.4 {
-                    duplicateSettings.sourceStart = 0
-                    duplicateSettings.duration = min(thisStart, max(0.4, segment.duration))
+                let sortedUsed = usedRanges
+                    .filter { $0.upperBound > trimmed.lowerBound && $0.lowerBound < trimmed.upperBound }
+                    .map { max(trimmed.lowerBound, $0.lowerBound)...min(trimmed.upperBound, $0.upperBound) }
+                    .sorted { $0.lowerBound < $1.lowerBound }
+                var freeSpans: [ClosedRange<Double>] = []
+                var cursor = trimmed.lowerBound
+                for used in sortedUsed {
+                    if used.lowerBound > cursor + 1e-6 {
+                        freeSpans.append(cursor...used.lowerBound)
+                    }
+                    cursor = max(cursor, used.upperBound)
+                }
+                if trimmed.upperBound > cursor + 1e-6 {
+                    freeSpans.append(cursor...trimmed.upperBound)
+                }
+                let usableSpans = freeSpans.filter { $0.upperBound - $0.lowerBound >= 0.4 - 1e-6 }
+                if let span = usableSpans.first(where: { $0.lowerBound >= thisEnd - 1e-6 }) ?? usableSpans.first {
+                    duplicateSettings.sourceStart = span.lowerBound
+                    duplicateSettings.duration = min(span.upperBound - span.lowerBound, desired)
                 } else {
-                    duplicateSettings.sourceStart = thisStart
-                    duplicateSettings.duration = segment.duration
+                    let clampedStart = min(max(trimmed.lowerBound, thisStart), max(trimmed.lowerBound, trimmed.upperBound - 0.1))
+                    duplicateSettings.sourceStart = clampedStart
+                    duplicateSettings.duration = min(segment.duration, max(0.1, trimmed.upperBound - clampedStart))
                 }
             }
         }
@@ -633,9 +684,17 @@ private struct UnifyFirstCut {
         var seen: Set<String> = []
         let files = candidates.filter { seen.insert($0.path).inserted }
 
-        // Resolve kept shots — supporting multiple kept shots from the same recording via `options.shotIDs`.
+        // Resolve kept shots — matching by per-candidate `shotID` when supplied so filtered or shuffled slots
+        // never align by raw position, falling back to `options.shotIDs` / file path for direct callers.
         var kept: [Shot] = []
-        if let explicitIDs = options.shotIDs, !explicitIDs.isEmpty {
+        if candidates.contains(where: { $0.shotID != nil }) {
+            for candidate in candidates {
+                guard let id = candidate.shotID, let saved = options.shots[id], saved.kept else { continue }
+                if let shot = keptShot(candidate, shotID: id, saved: saved) {
+                    kept.append(shot)
+                }
+            }
+        } else if let explicitIDs = options.shotIDs, !explicitIDs.isEmpty {
             let reelCount = min(explicitIDs.count, candidates.count)
             for index in 0..<reelCount {
                 let id = explicitIDs[index]
@@ -690,7 +749,7 @@ private struct UnifyFirstCut {
                     var useIndex = existingCount
                     for moment in moments {
                         let overlapsPicked = pickedRanges.contains { existing in
-                            moment.range.overlaps(existing)
+                            Unify.rangesOverlap(moment.range, existing)
                         }
                         if overlapsPicked { continue }
                         var shot = shotForMoment(moment, of: candidate)
@@ -744,10 +803,13 @@ private struct UnifyFirstCut {
             shotIDs.append(id)
         }
         let hasRepeats = Set(shots.map(\.candidate.path)).count < shots.count
+        let allowsBeatSync = recipe.beatSync && soundtrack.flatMap(BeatGrid.init) != nil
         next.shotIDs = hasRepeats ? shotIDs : nil
         for ((shot, id), length) in zip(zip(shots, shotIDs), fitted) {
             let key = hasRepeats ? id : shot.candidate.path
-            next.shots[key] = shot.isKept ? (shot.keptSettings ?? options.shots[id]) : settings(for: shot, length: length)
+            next.shots[key] = shot.isKept
+                ? (shot.keptSettings ?? options.shots[id])
+                : settings(for: shot, length: length, allowBeatSync: allowsBeatSync)
         }
         let items = shots.map(\.candidate.item)
         let plan = try Unify.plan(items: items, options: next, soundtrack: soundtrack, itemIssues: itemIssues)
@@ -826,9 +888,9 @@ private struct UnifyFirstCut {
                 usedRanges.append(start...(start + max(0, len)))
             }
             let moments = allMoments(of: current.candidate, in: trimmed)
-            for moment in moments where !usedRanges.contains(where: { Self.rangesSignificantlyOverlap(moment.range, $0) }) {
+            for moment in moments where !usedRanges.contains(where: { Unify.rangesOverlap(moment.range, $0) }) {
                 let shot = shotForMoment(moment, of: current.candidate)
-                let chosen = settings(for: shot, length: shot.natural)
+                let chosen = settings(for: shot, length: shot.natural, allowBeatSync: false)
                 let alt = UnifyShotAlternative(
                     file: currentPath,
                     start: chosen.sourceStart,
@@ -843,7 +905,7 @@ private struct UnifyFirstCut {
         for candidate in pool where candidate.path != currentPath && !otherPaths.contains(candidate.path) {
             guard let shot = newShot(candidate) else { continue }
             if otherShots.contains(where: { isCopy(shot, of: $0) }) { continue }
-            let chosen = settings(for: shot, length: shot.natural)
+            let chosen = settings(for: shot, length: shot.natural, allowBeatSync: false)
             let alt = UnifyShotAlternative(
                 file: candidate.path,
                 start: candidate.item.kind == .clip ? chosen.sourceStart : nil,
@@ -861,13 +923,6 @@ private struct UnifyFirstCut {
             return (lhs.alternative.start ?? 0) < (rhs.alternative.start ?? 0)
         }
         return rankedChoices.map(\.alternative)
-    }
-
-    private static func rangesSignificantlyOverlap(_ a: ClosedRange<Double>, _ b: ClosedRange<Double>) -> Bool {
-        let overlap = min(a.upperBound, b.upperBound) - max(a.lowerBound, b.lowerBound)
-        let shortest = min(length(a), length(b))
-        guard shortest > 0 else { return false }
-        return overlap > shortest * 0.25
     }
 
     // MARK: Shots
@@ -1045,7 +1100,10 @@ private struct UnifyFirstCut {
 
         var distinct: [MomentOption] = []
         for option in saved + suggested {
-            if !distinct.contains(where: { Self.rangesSignificantlyOverlap($0.range, option.range) }) {
+            if !distinct.contains(where: {
+                abs($0.range.lowerBound - option.range.lowerBound) < 0.25
+                    && abs($0.range.upperBound - option.range.upperBound) < 0.25
+            }) {
                 distinct.append(option)
             }
         }
@@ -1322,9 +1380,11 @@ private struct UnifyFirstCut {
     // MARK: Reasons
 
     /// Where a shot starts, how long it lasts, and only those reasons that are true of the part it shows.
-    private func settings(for shot: Shot, length: Double) -> UnifyShotSettings {
+    private func settings(for shot: Shot, length: Double, allowBeatSync: Bool) -> UnifyShotSettings {
         let candidate = shot.candidate
-        var settings = UnifyShotSettings(duration: length)
+        // Leave non-Moment lengths unfixed when Beat Sync is active so the planner can snap them onto beats while
+        // keeping whole Moments locked at their full length.
+        var settings = UnifyShotSettings(duration: (allowBeatSync && !shot.isWholeMoment) ? nil : length)
         var facts: [String] = []
         if let part = shot.part {
             let shown = bestWindow(of: length, in: part, of: candidate)

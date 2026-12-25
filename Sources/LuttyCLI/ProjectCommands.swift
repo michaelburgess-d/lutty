@@ -456,14 +456,14 @@ enum ProjectCommands {
                 if opened.manifest.kind == .reel {
                     let addedPictures = addedURLs.filter { pictures.contains($0.path) }
                     var unify = opened.unifyState ?? ProjectUnifyState()
-                    let files = unify.commit.files + addedPictures
-                    var options = unify.commit.options
+                    let appended = unify.commit.appending(addedPictures)
+                    var options = appended.options
                     // The first media sets the shape of a new Reel, as it does in the app, unless someone picked one.
                     if !addedPictures.isEmpty, opened.unifyState == nil || unify.canvasFollowsMedia {
-                        options.canvas = await newReelState(files.map { UnifySource(url: $0) }).commit.options.canvas
+                        options.canvas = await newReelState(appended.files.map { UnifySource(url: $0) }).commit.options.canvas
                         unify.canvasFollowsMedia = false
                     }
-                    unify.commit = UnifyCommit(files: files, options: options)
+                    unify.commit = UnifyCommit(files: appended.files, options: options)
                     try ProjectPackageStore.saveUnifyState(unify, in: opened.packageURL)
                     opened.unifyState = unify
                 }
@@ -560,11 +560,11 @@ enum ProjectCommands {
 
                 if var unify = opened.unifyState {
                     let removedSet = Set(removedPaths)
-                    let filtered = unify.commit.files.filter {
-                        !removedSet.contains(LibraryPathKey.normalizedFilePath($0.path))
+                    let updated = unify.commit.filteringShots { _, url in
+                        !removedSet.contains(LibraryPathKey.normalizedFilePath(url.path))
                     }
-                    if filtered != unify.commit.files {
-                        unify.commit = UnifyCommit(files: filtered, options: unify.commit.options)
+                    if updated != unify.commit {
+                        unify.commit = updated
                         try ProjectPackageStore.saveUnifyState(unify, in: opened.packageURL)
                         opened.unifyState = unify
                     }

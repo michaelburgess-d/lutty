@@ -711,8 +711,8 @@ struct UnifyNLETimelineView: View {
             onDeleteItem: { [weak unify] id in
                 Task { @MainActor in
                     guard let unify, let segIndex = UnifyNLEAdapter.segmentIndex(fromItemID: id) else { return }
-                    if let url = unify.sourceURL(forSegmentIndex: segIndex) {
-                        unify.remove(url)
+                    if unify.selectionIndex(forSegmentIndex: segIndex) != nil {
+                        unify.removeShot(atSegmentIndex: segIndex)
                     } else if let plan = unify.plan, plan.segments.indices.contains(segIndex) {
                         switch plan.segments[segIndex].kind {
                         case .title: unify.options.title = nil
@@ -1191,7 +1191,10 @@ struct UnifyNLETimelineView: View {
                 to: menu,
                 title: "Duplicate Shot",
                 symbol: "plus.square.on.square",
-                toolTip: "Add this recording again right after this shot, starting with its next best Moment or the part after it."
+                enabled: !unify.isUpdating,
+                toolTip: unify.isUpdating
+                    ? "Wait for the reel to finish updating."
+                    : "Add this recording again right after this shot, starting with its next best Moment or the part after it."
             ) {
                 unify.duplicateShot(atSegmentIndex: segIndex)
             }

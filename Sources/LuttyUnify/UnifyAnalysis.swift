@@ -89,6 +89,7 @@ public extension Unify {
         var items: [UnifyItem] = []
         var healthyIndices: [Int] = []
         var itemIssues = initialIssues
+        var seenFailedPaths: Set<String> = []
         async let pendingSoundtrack = analyzeSoundtrack(ifSet: soundtrackURL)
         try await analyzeInOrder(sources, engine: engine, measuresSpeech: shouldMeasureSpeech) { index, result in
             let source = sources[index]
@@ -100,10 +101,12 @@ public extension Unify {
                 throw error
             } catch {
                 try Task.checkCancellation()
-                itemIssues.append(UnifyPlan.ItemIssue(
-                    file: source.url.lastPathComponent,
-                    readError: FailureText.loggedReason(for: error, doing: "use a file in a reel")
-                ))
+                if seenFailedPaths.insert(source.url.standardizedFileURL.path).inserted {
+                    itemIssues.append(UnifyPlan.ItemIssue(
+                        file: source.url.lastPathComponent,
+                        readError: FailureText.loggedReason(for: error, doing: "use a file in a reel")
+                    ))
+                }
             }
             try Task.checkCancellation()
             await progress?(Double(index + 1) / Double(max(1, sources.count)) * share)

@@ -175,6 +175,7 @@ extension FinishScreen {
             if isReelWaiting, let grades = sent?.grades { return files.map { grades[$0.standardizedFileURL.path] ?? (Grade(), Data()) } }
             return workspace.unifyGrades(for: files)
         }
+        reel.clipMoments = { [weak self] url in self?.workspace.clipMoments(for: url) ?? ClipMoments() }
         reel.showsExportResult = { [weak self] in self?.isOpen == true }
         reel.onFailure = { [weak workspace] in workspace?.report($0, isRecorded: true) }
         reel.onSuccess = { [weak workspace] in workspace?.succeeded(doing: $0) }

@@ -29,16 +29,13 @@ public struct UnifyCommit: Codable, Equatable, Sendable {
         if hasRepeats {
             let ids: [String]
             if let existing = options.shotIDs, existing.count == normalized.count,
-               Set(existing).count == existing.count, existing.allSatisfy({ !$0.isEmpty }) {
-                ids = existing.map { $0.hasPrefix("/") ? URL(fileURLWithPath: $0).standardizedFileURL.path : $0 }
+               existing.allSatisfy({ !$0.isEmpty }) {
+                let standardized = existing.map(UnifyOptions.standardizedShotID)
+                ids = Set(standardized).count == standardized.count
+                    ? standardized
+                    : UnifyOptions.defaultShotIDs(for: normalized)
             } else {
-                var used: Set<String> = []
-                ids = normalized.map { url in
-                    if used.insert(url.path).inserted { return url.path }
-                    let synthetic = UnifyOptions.nextShotID(existing: used)
-                    used.insert(synthetic)
-                    return synthetic
-                }
+                ids = UnifyOptions.defaultShotIDs(for: normalized)
             }
             let liveIDs = Set(ids)
             options.shotIDs = ids
@@ -49,8 +46,8 @@ public struct UnifyCommit: Codable, Equatable, Sendable {
             if let existing = options.shotIDs, existing.count == normalized.count {
                 var migrated: [String: UnifyShotSettings] = [:]
                 for (url, id) in zip(normalized, existing) {
-                    let key = id.hasPrefix("/") ? URL(fileURLWithPath: id).standardizedFileURL.path : id
-                    if let settings = options.shots[key] ?? options.shots[url.path], !settings.isEmpty {
+                    let key = UnifyOptions.standardizedShotID(id)
+                    if let settings = options.shots[key], !settings.isEmpty {
                         migrated[url.path] = settings
                     }
                 }
@@ -62,6 +59,65 @@ public struct UnifyCommit: Codable, Equatable, Sendable {
             options.shotIDs = nil
         }
         self.options = options
+    }
+
+    /// The shot identifier for each slot in `files`, in order.
+    public var shotIDs: [String] { options.resolvedShotIDs(for: files) }
+
+    /// Appends `added` files, giving each new slot its own identifier alongside existing shots.
+    public func appending(_ added: [URL]) -> UnifyCommit {
+        guard !added.isEmpty else { return self }
+        let normalized = added.map { URL(fileURLWithPath: $0.standardizedFileURL.path) }
+        var ids = shotIDs
+        var used = Set(ids)
+        for url in normalized {
+            let id = used.insert(url.path).inserted ? url.path : UnifyOptions.nextShotID(existing: used)
+            used.insert(id)
+            ids.append(id)
+        }
+        var nextOptions = options
+        nextOptions.shotIDs = ids
+        return UnifyCommit(files: files + normalized, options: nextOptions)
+    }
+
+    /// Keeps only slots where `shouldKeep(index, url)` is true, carrying each surviving slot's identifier with it.
+    public func filteringShots(_ shouldKeep: (Int, URL) -> Bool) -> UnifyCommit {
+        let ids = shotIDs
+        var keptFiles: [URL] = []
+        var keptIDs: [String] = []
+        for (index, url) in files.enumerated() where shouldKeep(index, url) {
+            keptFiles.append(url)
+            keptIDs.append(ids[index])
+        }
+        var nextOptions = options
+        nextOptions.shotIDs = keptIDs
+        return UnifyCommit(files: keptFiles, options: nextOptions)
+    }
+
+    /// Removes the single shot at `index`, leaving any other shots of the same recording intact.
+    public func removingShot(at index: Int) -> UnifyCommit {
+        guard files.indices.contains(index) else { return self }
+        return filteringShots { slot, _ in slot != index }
+    }
+
+    /// Removes every shot whose standardized path is in `paths`.
+    public func removing(paths: Set<String>) -> UnifyCommit {
+        guard !paths.isEmpty else { return self }
+        return filteringShots { _, url in !paths.contains(url.standardizedFileURL.path) }
+    }
+
+    /// Moves the shot at `from` to `to`, keeping its identifier and settings attached to it.
+    public func movingShot(from: Int, to: Int) -> UnifyCommit {
+        guard files.indices.contains(from), files.indices.contains(to), from != to else { return self }
+        var nextFiles = files
+        var nextIDs = shotIDs
+        let movedFile = nextFiles.remove(at: from)
+        let movedID = nextIDs.remove(at: from)
+        nextFiles.insert(movedFile, at: to)
+        nextIDs.insert(movedID, at: to)
+        var nextOptions = options
+        nextOptions.shotIDs = nextIDs
+        return UnifyCommit(files: nextFiles, options: nextOptions)
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -95,6 +151,11 @@ public struct UnifyCommit: Codable, Equatable, Sendable {
             return "Change Unify Media"
         }
         let old = previous.options
+        if options.shotIDs != old.shotIDs,
+           let nowIDs = options.shotIDs, let oldIDs = old.shotIDs,
+           nowIDs.count == oldIDs.count, Set(nowIDs) == Set(oldIDs) {
+            return "Reorder Unify Media"
+        }
         if options.style != old.style { return "Choose \(options.style.title)" }
         if options.title != old.title || options.endCard != old.endCard { return "Edit Unify Cards" }
         if options.audio != old.audio { return "Adjust Unify Audio" }

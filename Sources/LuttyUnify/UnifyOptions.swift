@@ -296,14 +296,13 @@ public struct UnifyOptions: Codable, Equatable, Sendable {
         return "\(syntheticShotIDPrefix)\(number)"
     }
 
-    /// Stable per-shot IDs parallel to `files`: uses `shotIDs` when valid for `files`, otherwise the first
-    /// occurrence of each file uses its standardized path and repeats get deterministic synthetic IDs.
-    public func resolvedShotIDs(for files: [URL]) -> [String] {
-        if let shotIDs, shotIDs.count == files.count,
-           Set(shotIDs).count == shotIDs.count,
-           shotIDs.allSatisfy({ !$0.isEmpty }) {
-            return shotIDs
-        }
+    package static func standardizedShotID(_ id: String) -> String {
+        id.hasPrefix("/") ? URL(fileURLWithPath: id).standardizedFileURL.path : id
+    }
+
+    /// Deterministic fallback shot IDs parallel to `files`: first occurrence uses its standardized path,
+    /// repeats get `shot:2`, `shot:3`, ...
+    package static func defaultShotIDs(for files: [URL]) -> [String] {
         var used: Set<String> = []
         return files.map { url in
             let path = url.standardizedFileURL.path
@@ -312,6 +311,18 @@ public struct UnifyOptions: Codable, Equatable, Sendable {
             used.insert(id)
             return id
         }
+    }
+
+    /// Stable per-shot IDs parallel to `files`: uses `shotIDs` when valid for `files`, otherwise the first
+    /// occurrence of each file uses its standardized path and repeats get deterministic synthetic IDs.
+    public func resolvedShotIDs(for files: [URL]) -> [String] {
+        if let shotIDs, shotIDs.count == files.count, shotIDs.allSatisfy({ !$0.isEmpty }) {
+            let standardized = shotIDs.map(Self.standardizedShotID)
+            if Set(standardized).count == standardized.count {
+                return standardized
+            }
+        }
+        return Self.defaultShotIDs(for: files)
     }
 
     public func shotID(at index: Int, for url: URL) -> String {
@@ -621,7 +632,8 @@ public struct UnifyOptions: Codable, Equatable, Sendable {
             }
         }
         if let shotIDs {
-            try check(!shotIDs.isEmpty && shotIDs.allSatisfy { !$0.isEmpty } && Set(shotIDs).count == shotIDs.count,
+            let standardized = shotIDs.map(Self.standardizedShotID)
+            try check(!shotIDs.isEmpty && shotIDs.allSatisfy { !$0.isEmpty } && Set(standardized).count == standardized.count,
                       "Shot identifiers must be distinct and non-empty.")
         }
     }

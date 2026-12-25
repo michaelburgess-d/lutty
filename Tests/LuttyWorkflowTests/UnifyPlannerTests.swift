@@ -345,10 +345,133 @@ private func activity(duration: Double, loud: ClosedRange<Double>) -> UnifyActiv
     #expect(near(reopenedPlan.segments[0].sourceStart ?? -1, 14, 1e-6) && near(reopenedPlan.segments[1].sourceStart ?? -1, 2, 1e-6))
 
     var history = UnifyHistory()
-    #expect(history.record(from: duplicated, to: movedCommit, label: "Reorder Reel Media"))
+    let reorderLabel = history.record(from: duplicated, to: movedCommit, at: 1.0)
+    #expect(reorderLabel == "Reorder Unify Media")
+    let reorderBackLabel = history.record(from: movedCommit, to: duplicated, at: 1.1)
+    #expect(reorderBackLabel == "Reorder Unify Media")
+    #expect(history.undoLabels == ["Reorder Unify Media", "Reorder Unify Media"])
+    let undoneBack = try #require(history.undo(from: duplicated)?.state)
+    #expect(undoneBack == movedCommit)
     let undone = try #require(history.undo(from: movedCommit)?.state)
     let undonePlan = try Unify.plan(items: [dupClip, dupClip], options: undone.options)
     #expect(near(undonePlan.segments[0].sourceStart ?? -1, 2, 1e-6) && near(undonePlan.segments[1].sourceStart ?? -1, 14, 1e-6))
+
+    // Removing shot 0 of [A, A] when shot 1 has no settings must not pass shot 0's settings onto shot 1.
+    var removeFirstOpts = UnifyOptions(style: .slideshow)
+    removeFirstOpts.shotIDs = [dupClip.url.path, "shot:2"]
+    removeFirstOpts.setShotSettings(UnifyShotSettings(kept: true, sourceStart: 2, duration: 5), forID: dupClip.url.path)
+    let pairCommit = UnifyCommit(files: [dupClip.url, dupClip.url], options: removeFirstOpts)
+    let afterRemoveFirst = pairCommit.removingShot(at: 0)
+    #expect(afterRemoveFirst.files == [dupClip.url])
+    #expect(afterRemoveFirst.options.shotIDs == nil)
+    #expect(afterRemoveFirst.options.shots.isEmpty)
+
+    // Beat Sync must not cut into a whole Moment (Edit for Me or Highlights) or resize other shots after Swap Shot,
+    // and must not mark those shots as kept by the person.
+    var beatMomentOpts = UnifyOptions(style: .highlights)
+    beatMomentOpts.transition = .cut
+    beatMomentOpts.beatSync = true
+    beatMomentOpts.targetSeconds = 15
+    var wholeBeatClip = UnifyEditCandidate(item: clip("beat-moment", duration: 20), stars: 5)
+    wholeBeatClip.suggestedMoments = [2...9.3] // 7.3 s, not on the 0.5 s beat grid
+    wholeBeatClip.suggestedMomentScores = [0.9]
+    let beatPhoto = UnifyEditCandidate(item: photo("beat-photo"), stars: 4)
+    let beatMomentCut = try Unify.editForMe([beatPhoto, wholeBeatClip], options: beatMomentOpts, soundtrack: track)
+    let momentSeg = try #require(beatMomentCut.plan.segments.first(where: { $0.source == wholeBeatClip.item.url.path }))
+    #expect(beatMomentCut.plan.beatSynced && !momentSeg.kept)
+    #expect(near(momentSeg.sourceStart ?? -1, 2, 1e-6) && near(momentSeg.duration, 7.3, 1e-6))
+
+    let knownBeatClip = UnifyItem(
+        url: URL(fileURLWithPath: "/media/known-beat-moment.mov"),
+        kind: .clip, width: 1920, height: 1080, duration: 20, fps: 30,
+        knownMoments: [UnifyKnownMoment(start: 3, end: 10.3, isSaved: false, score: 0.9)]
+    )
+    var highlightsBeatOpts = UnifyOptions(style: .highlights)
+    highlightsBeatOpts.transition = .cut
+    highlightsBeatOpts.beatSync = true
+    let highlightsBeatPlan = try Unify.plan(items: [knownBeatClip], options: highlightsBeatOpts, soundtrack: track)
+    #expect(highlightsBeatPlan.beatSynced && !highlightsBeatPlan.segments[0].kept)
+    #expect(near(highlightsBeatPlan.segments[0].sourceStart ?? -1, 3, 1e-6))
+    #expect(near(highlightsBeatPlan.segments[0].duration, 7.3, 1e-6))
+
+    var swapBeatOpts = UnifyOptions(style: .slideshow)
+    swapBeatOpts.transition = .cut
+    swapBeatOpts.beatSync = true
+    swapBeatOpts.photoSeconds = 2.0
+    let beatPair = [photo("sb-a"), photo("sb-b")]
+    let beatPairPlan = try Unify.plan(items: beatPair, options: swapBeatOpts, soundtrack: track)
+    let otherBeforeSwap = beatPairPlan.segments[1].duration
+    let offBeatSwap = UnifyShotAlternative(file: photo("sb-c").url.path, duration: 2.3)
+    let swappedBeatCommit = Unify.applySwap(at: 0, to: offBeatSwap, in: beatPair.map(\.url),
+                                            options: swapBeatOpts, plan: beatPairPlan)
+    let swappedBeatPlan = try Unify.plan(items: [photo("sb-c"), beatPair[1]], options: swappedBeatCommit.options,
+                                         soundtrack: track)
+    #expect(swappedBeatPlan.segments[0].kept && near(swappedBeatPlan.segments[0].duration, 2.3, 1e-6))
+    #expect(!swappedBeatPlan.segments[1].kept && near(swappedBeatPlan.segments[1].duration, otherBeforeSwap, 1e-6))
+
+    // Any real overlap (0...10 vs 8...16) is refused by Swap Shot, Duplicate Shot, and Edit for Me.
+    let overlapItem = UnifyItem(
+        url: URL(fileURLWithPath: "/media/overlap.mov"),
+        kind: .clip, width: 1920, height: 1080, duration: 25, fps: 30,
+        knownMoments: [
+            UnifyKnownMoment(start: 0, end: 10, isSaved: false, score: 0.9),
+            UnifyKnownMoment(start: 8, end: 16, isSaved: false, score: 0.8),
+        ]
+    )
+    var overlapCand = UnifyEditCandidate(item: overlapItem, stars: 5)
+    overlapCand.suggestedMoments = [0...10, 8...16]
+    overlapCand.suggestedMomentScores = [0.9, 0.8]
+    var overlapOpts = UnifyOptions(style: .slideshow)
+    overlapOpts.transition = .cut
+    overlapOpts.targetSeconds = 20
+    let overlapCut = try Unify.editForMe([overlapCand], options: overlapOpts)
+    #expect(overlapCut.items.count == 1)
+    #expect(overlapCut.alternatives[0].isEmpty)
+    #expect(!Unify.hasUnusedKnownMoment(in: overlapItem, trim: overlapOpts.trim, avoiding: [0...10]))
+    let overlapDup = Unify.duplicateShot(at: 0, in: overlapCut.commit.files, items: [overlapItem],
+                                         options: overlapCut.commit.options, plan: overlapCut.plan)
+    let overlapDupPlan = try Unify.plan(items: [overlapItem, overlapItem], options: overlapDup.options)
+    #expect((overlapDupPlan.segments[1].sourceStart ?? -1) >= 10 - 1e-6)
+
+    // Duplicate Shot does not cap Moments at 30 s when the style has no target length.
+    let longMomentItem = UnifyItem(
+        url: URL(fileURLWithPath: "/media/long-moments.mov"),
+        kind: .clip, width: 1920, height: 1080, duration: 90, fps: 30,
+        knownMoments: [
+            UnifyKnownMoment(start: 0, end: 5, isSaved: false, score: 0.9),
+            UnifyKnownMoment(start: 10, end: 45, isSaved: false, score: 0.8),
+        ]
+    )
+    var noTargetOpts = UnifyOptions(style: .slideshow)
+    noTargetOpts.transition = .cut
+    noTargetOpts.setShotSettings(UnifyShotSettings(sourceStart: 0, duration: 5), for: longMomentItem.url)
+    let longBasePlan = try Unify.plan(items: [longMomentItem], options: noTargetOpts)
+    let longDup = Unify.duplicateShot(at: 0, in: [longMomentItem.url], items: [longMomentItem],
+                                      options: noTargetOpts, plan: longBasePlan)
+    let longDupPlan = try Unify.plan(items: [longMomentItem, longMomentItem], options: longDup.options)
+    #expect(near(longDupPlan.segments[1].sourceStart ?? -1, 10, 1e-6) && near(longDupPlan.segments[1].duration, 35, 1e-6))
+
+    // Short Highlights reel preserves a 10 s whole Moment when it fits, and drops weaker Moments before cutting one.
+    let shortMomentClip = UnifyItem(
+        url: URL(fileURLWithPath: "/media/short-hl.mov"),
+        kind: .clip, width: 1920, height: 1080, duration: 20, fps: 30,
+        knownMoments: [UnifyKnownMoment(start: 2, end: 12, isSaved: true, score: 1.0)]
+    )
+    let hlShort = UnifyOptions.shortReel(.highlights, canvas: .portrait1080)
+    let hlSingle = try Unify.plan(items: [shortMomentClip], options: hlShort.keptShort(for: [shortMomentClip]))
+    #expect(near(hlSingle.segments[0].sourceStart ?? -1, 2, 1e-6) && near(hlSingle.segments[0].duration, 10, 1e-6))
+
+    let overMoments = [
+        UnifyItem(url: URL(fileURLWithPath: "/media/hl1.mov"), kind: .clip, width: 1920, height: 1080, duration: 20, fps: 30,
+                  knownMoments: [UnifyKnownMoment(start: 1, end: 13, isSaved: false, score: 0.9)]),
+        UnifyItem(url: URL(fileURLWithPath: "/media/hl2.mov"), kind: .clip, width: 1920, height: 1080, duration: 20, fps: 30,
+                  knownMoments: [UnifyKnownMoment(start: 2, end: 14, isSaved: false, score: 0.8)]),
+        UnifyItem(url: URL(fileURLWithPath: "/media/hl3.mov"), kind: .clip, width: 1920, height: 1080, duration: 20, fps: 30,
+                  knownMoments: [UnifyKnownMoment(start: 3, end: 15, isSaved: false, score: 0.4)]),
+    ]
+    let hlOverflow = try Unify.plan(items: overMoments, options: hlShort.keptShort(for: overMoments))
+    #expect(hlOverflow.segments.count == 2 && hlOverflow.duration <= UnifyOptions.shortReelSeconds + 0.5)
+    #expect(hlOverflow.segments.allSatisfy { near($0.duration, 12, 1e-6) })
 
     // An old saved Reel without `shotIDs` decodes and encodes unchanged (no `shotIDs` key written).
     let legacyCommit = UnifyCommit(files: [dupClip.url], options: dupBaseOpts)
@@ -646,4 +769,46 @@ private func activity(duration: Double, loud: ClosedRange<Double>) -> UnifyActiv
     await #expect(throws: LuttyError.self) {
         _ = try await Unify.prepareCollectingIssues([UnifySource(url: badURL)], options: UnifyOptions())
     }
+
+    // Edit for Me keeps shot IDs aligned with their files when an unreadable file is dropped or the Reel is shuffled.
+    let extraURL = dir.appending(path: "extra.png")
+    let otherURL = dir.appending(path: "other.png")
+    try ImageTestFixture.writeSolidPNG(to: extraURL)
+    try ImageTestFixture.writeSolidPNG(to: otherURL)
+
+    var dropOpts = UnifyOptions(style: .slideshow)
+    dropOpts.transition = .cut
+    dropOpts.targetSeconds = 12
+    dropOpts.shotIDs = [goodURL.standardizedFileURL.path, badURL.standardizedFileURL.path, "shot:2"]
+    dropOpts.setShotSettings(UnifyShotSettings(kept: true, duration: 4.5), forID: "shot:2")
+    let dropSources = [goodURL, badURL, goodURL, extraURL].map { UnifySource(url: $0) }
+    let dropPool = try await Unify.editForMePool(dropSources, reelCount: 3, options: dropOpts, evidence: [:])
+    var dropMeasureOpts = dropOpts
+    dropMeasureOpts.shotIDs = nil
+    let dropMeasured = try await Unify.prepareCollectingIssues(dropPool.sources, options: dropMeasureOpts)
+    let dropCut = try await Unify.editForMe(dropPool, items: dropMeasured.items, options: dropOpts, soundtrack: nil)
+    let keptAfterDrop = dropCut.plan.segments.filter(\.kept)
+    #expect(keptAfterDrop.count == 1)
+    #expect(keptAfterDrop[0].source == goodURL.standardizedFileURL.path && near(keptAfterDrop[0].duration, 4.5, 1e-6))
+
+    var shuffleSeed: UInt64 = 1
+    while UnifyPlanner.playOrder(dates: [nil, nil, nil], order: .shuffle, seed: shuffleSeed)[0] != 1 {
+        shuffleSeed += 1
+    }
+    var shuffleOpts = UnifyOptions(style: .slideshow)
+    shuffleOpts.transition = .cut
+    shuffleOpts.targetSeconds = 12
+    shuffleOpts.order = .shuffle
+    shuffleOpts.seed = shuffleSeed
+    shuffleOpts.shotIDs = [goodURL.standardizedFileURL.path, otherURL.standardizedFileURL.path, "shot:2"]
+    shuffleOpts.setShotSettings(UnifyShotSettings(kept: true, duration: 4.2), forID: goodURL.standardizedFileURL.path)
+    let shuffleSources = [goodURL, otherURL, goodURL].map { UnifySource(url: $0) }
+    let shufflePool = try await Unify.editForMePool(shuffleSources, reelCount: 3, options: shuffleOpts, evidence: [:])
+    var shuffleMeasureOpts = shuffleOpts
+    shuffleMeasureOpts.shotIDs = nil
+    let shuffleMeasured = try await Unify.prepareCollectingIssues(shufflePool.sources, options: shuffleMeasureOpts)
+    let shuffleCut = try await Unify.editForMe(shufflePool, items: shuffleMeasured.items, options: shuffleOpts, soundtrack: nil)
+    let keptAfterShuffle = shuffleCut.plan.segments.filter(\.kept)
+    #expect(keptAfterShuffle.count == 1)
+    #expect(keptAfterShuffle[0].source == goodURL.standardizedFileURL.path && near(keptAfterShuffle[0].duration, 4.2, 1e-6))
 }

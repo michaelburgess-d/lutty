@@ -327,6 +327,36 @@ def saved_grades(cli, root):
                         "--options-file", recipe_dir / "options.json", without_workspace=True)
     assert replayed["inputs"] == [str(clip), str(clip)] and replayed["plan"] == twice_plan["plan"], replayed
 
+    # `project media add` and `project media remove --from-reel` preserve `shotIDs` and per-shot settings on a Reel
+    # that uses the same recording more than once.
+    reel_proj = root / "RepeatedShots.luttyproj"
+    cli.call("project", "init", reel_proj, "--kind", "reel", without_workspace=True)
+    cli.call("--project", reel_proj, "project", "media", "add", clip, bright, without_workspace=True)
+    unify_path = reel_proj / "unify.json"
+    state = loads(unify_path.read_text())
+    clip_path, bright_path = state["commit"]["files"]
+    state["commit"]["files"] = [clip_path, bright_path, clip_path]
+    state["commit"]["options"]["transition"] = "cut"
+    state["commit"]["options"]["shotIDs"] = ["shot:2", bright_path, clip_path]
+    state["commit"]["options"]["shots"] = {
+        "shot:2": {"kept": True, "sourceStart": 1.0, "duration": 0.9},
+        clip_path: {"sourceStart": 0.0, "duration": 0.8},
+    }
+    unify_path.write_text(dumps(state))
+    cli.call("--project", reel_proj, "project", "media", "add", dark, without_workspace=True)
+    after_add = loads(unify_path.read_text())["commit"]
+    dark_path = after_add["files"][3]
+    assert after_add["files"] == [clip_path, bright_path, clip_path, dark_path], after_add
+    assert after_add["options"]["shotIDs"] == ["shot:2", bright_path, clip_path, dark_path], after_add
+    assert after_add["options"]["shots"]["shot:2"]["sourceStart"] == 1.0, after_add
+    assert after_add["options"]["shots"][clip_path]["sourceStart"] == 0.0, after_add
+    cli.call("--project", reel_proj, "project", "media", "remove", bright, "--from-reel", without_workspace=True)
+    after_remove = loads(unify_path.read_text())["commit"]
+    assert after_remove["files"] == [clip_path, clip_path, dark_path], after_remove
+    assert after_remove["options"]["shotIDs"] == ["shot:2", clip_path, dark_path], after_remove
+    assert after_remove["options"]["shots"]["shot:2"]["sourceStart"] == 1.0, after_remove
+    assert after_remove["options"]["shots"][clip_path]["sourceStart"] == 0.0, after_remove
+
 
 @scenario(name="unify-frame", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("unify",), legacy_suite="extension")
 def frame(cli, root):
