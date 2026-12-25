@@ -339,6 +339,18 @@ struct ProjectWorkSafetyTests {
             let again = try await ProjectPackageStore.open(at: package)
             try await expectRelinked(again)
             await again.libraryStore.close()
+
+            // Relinking in memory also updates paths referenced inside other files' edits and snapshots.
+            var slice = LibraryFolderSlice()
+            var refEdit = LibrarySnapshot.Edit(look: old[0].path)
+            refEdit.snapshots = [EditSnapshot(name: "Saved", edit: LibrarySnapshot.Edit(look: old[0].path))]
+            let otherKey = LibraryPathKey.normalizedFilePath(new[2].path)
+            slice.edits[otherKey] = refEdit
+            var pending = LibraryMutationBatch()
+            try #require(LibraryRelink(from: old[0], to: new[0])).apply(to: &slice, pending: &pending, bookmark: nil)
+            #expect(slice.edits[otherKey]?.look == new[0].libraryKey)
+            #expect(slice.edits[otherKey]?.snapshots?.first?.edit.look == new[0].libraryKey)
+            #expect(pending.upsertEdits[otherKey]?.look == new[0].libraryKey)
         }
     }
 

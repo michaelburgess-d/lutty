@@ -247,14 +247,19 @@ extension Workspace {
         } else if selection?.mediaFile == missing {
             select(nil)
         }
-        for copy in virtualCopies(of: missing) {
+        let copies = virtualCopies(of: missing)
+        var movedOldByNew: [String: String] = [relink.to: relink.from]
+        for copy in copies {
+            let oldKey = LibraryPathKey.normalizedFilePath(copy.path)
             let moved = URL(fileURLWithPath: relink.pathRemap.newPath(for: copy.path) ?? copy.path)
-            libraryBookmarkTasks.removeValue(forKey: LibraryPathKey.normalizedFilePath(copy.path))?.task.cancel()
+            let newKey = LibraryPathKey.normalizedFilePath(moved.path)
+            movedOldByNew[newKey] = oldKey
+            libraryBookmarkTasks.removeValue(forKey: oldKey)?.task.cancel()
             editHistory.relink(from: copy, to: moved)
             decisions[moved] = decisions.removeValue(forKey: copy)
             let copyMark = workflow.mark(for: copy)
-            if copyMark != .unmarked { librarySlice.marks[LibraryPathKey.normalizedFilePath(copy.path)] = copyMark }
-            loadedLibraryFiles.insert(LibraryPathKey.normalizedFilePath(moved.path))
+            if copyMark != .unmarked { librarySlice.marks[oldKey] = copyMark }
+            loadedLibraryFiles.insert(newKey)
         }
         editHistory.relink(from: missing, to: replacement)
         if let decision = decisions.removeValue(forKey: missing) {
@@ -263,15 +268,36 @@ extension Workspace {
         let movesEnhance = librarySlice.enhanceByFile[relink.from] != nil
         let movesNotes = librarySlice.postNotes[relink.from] != nil
         let movesFacts = librarySlice.cameraFacts[relink.from] != nil
-        let movesSnapshots = !(librarySlice.edits[relink.from]?.snapshots ?? []).isEmpty
+        var movesSnapshots = !(librarySlice.edits[relink.from]?.snapshots ?? []).isEmpty
             || !(librarySlice.edits[relink.to]?.snapshots ?? []).isEmpty
-            || virtualCopies(of: missing).contains { copy in
+            || copies.contains { copy in
                 !(librarySlice.edits[LibraryPathKey.normalizedFilePath(copy.path)]?.snapshots ?? []).isEmpty
             }
         let mark = workflow.mark(for: missing)
         if mark != .unmarked { librarySlice.marks[relink.from] = mark }
+        let editsBefore = librarySlice.edits
         relink.apply(to: &librarySlice, pending: &pendingLibraryMutations, bookmark: bookmark,
                      dropsOldBookmark: dropsOldBookmark)
+        let rewritten = librarySlice.edits.filter { path, edit in
+            if let oldKey = movedOldByNew[path] {
+                return editsBefore[oldKey].flatMap { try? relink.pathRemap.updated($0) } != nil
+            }
+            return editsBefore[path] != edit
+        }
+        if !rewritten.isEmpty {
+            for url in Array(decisions.keys) {
+                let key = LibraryPathKey.normalizedFilePath(url.path)
+                if let edit = rewritten[key] {
+                    decisions[url] = savedGrade(edit, for: url)
+                }
+            }
+            if let selection, let edit = rewritten[LibraryPathKey.normalizedFilePath(selection.path)] {
+                grade = savedGrade(edit, for: selection)
+            }
+            if rewritten.contains(where: { editsBefore[movedOldByNew[$0.key] ?? $0.key]?.snapshots != $0.value.snapshots }) {
+                movesSnapshots = true
+            }
+        }
         loadedLibraryFiles.insert(relink.to)
         if movesEnhance { enhancePreferenceRevision += 1 }
         if movesNotes { postNotesRevision += 1 }
