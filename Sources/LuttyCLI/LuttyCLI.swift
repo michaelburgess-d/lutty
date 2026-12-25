@@ -15,8 +15,13 @@ struct LuttyCLI {
     ]
 
     static func main() async {
+        let initialArgs = CommandLine.arguments.dropFirst()
+        if initialArgs.count == 1, initialArgs.first == SharedCommands.copyWorkerFlag {
+            await SharedCommands.runCopyWorker()
+            return
+        }
         LuttyBuiltInPlugins.registerAll()
-        var args = CommandLine.arguments.dropFirst()
+        var args = initialArgs
         var forceJSON = false
         var workspace: String?
         var project: String?

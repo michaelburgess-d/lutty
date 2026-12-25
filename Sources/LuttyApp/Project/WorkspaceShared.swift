@@ -12,6 +12,8 @@ import UniformTypeIdentifiers
 extension Workspace {
     private static let openingSharedItem = "open the shared item"
     private static let removingSharedItem = "remove the shared item"
+    private static let removingSharedCopy = "remove the kept copy"
+    private static let removingAllSharedCopies = "remove all kept copies"
     private static let clearingSharedItems = "clear the Shared list"
 
     private struct ManifestIDHeader: Decodable {
@@ -41,9 +43,16 @@ extension Workspace {
                 projectID: projectID,
                 projectPath: projectPath
             )
-            guard saved != nil else { return }
+            guard let saved else { return }
             await MainActor.run {
                 NotificationCenter.default.post(name: .luttySharedHistoryDidChange, object: nil)
+            }
+            if saved.pendingCopy {
+                await SharedOriginalCopyDrainer.shared.kick(store: .shared) {
+                    Task { @MainActor in
+                        NotificationCenter.default.post(name: .luttySharedHistoryDidChange, object: nil)
+                    }
+                }
             }
         }
     }
@@ -71,10 +80,23 @@ extension Workspace {
         }
     }
 
-    /// Removes a single entry from the Shared list and refreshes the Hub.
+    /// Removes a single entry from the Shared list and refreshes the Hub. Asks first only when that deletes the last
+    /// original.
     func removeSharedItem(_ id: UUID) {
         Task { @MainActor [weak self] in
             guard let self else { return }
+            let last = await Task.detached(priority: .userInitiated) {
+                await SharedHistoryStore.shared.lastOriginals(removing: id).first
+            }.value
+            if let last {
+                let name = last.item.displayName
+                guard confirmSharedRemoval(
+                    "Remove ‘\(name)’ from Shared and delete its kept copy?",
+                    detail: "The original \(Self.originalProblem(last)). Without this copy, the "
+                        + (last.item.isVideo ? "clip" : "photo") + " may be lost.",
+                    button: "Remove and Delete Copy"
+                ) else { return }
+            }
             do {
                 _ = try await SharedHistoryStore.shared.remove(id: id)
                 succeeded(doing: Self.removingSharedItem)
@@ -86,23 +108,125 @@ extension Workspace {
         }
     }
 
-    /// Asks for confirmation before clearing the Shared list. Originals and finished files stay on disk.
-    func confirmClearSharedHistory() {
-        let count = projectSession.sharedItems.count
-        guard count > 0 else { return }
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "Clear the Shared list?"
-        alert.informativeText = count == 1
-            ? "This removes 1 item from Shared. Your original file, project and exported file stay where they are."
-            : "This removes all \(count) items from Shared. Your originals, projects and exported files stay where they are."
-        alert.addButton(withTitle: "Clear List")
-        let cancelButton = alert.addButton(withTitle: "Cancel")
-        cancelButton.keyEquivalent = "\u{1b}"
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-
+    /// Removes the kept copy for a single Shared item while keeping the entry on the list.
+    /// Asks first only when the original is gone and this copy is the only one left.
+    func confirmRemoveSharedCopy(_ resolved: ResolvedSharedItem) {
+        let itemID = resolved.item.id
         Task { @MainActor [weak self] in
             guard let self else { return }
+            let fresh = await Task.detached(priority: .userInitiated) { () async -> ResolvedSharedItem? in
+                guard let current = await SharedHistoryStore.shared.item(id: itemID) else { return nil }
+                return await SharedHistoryStore.shared.resolveForOpen(current)
+            }.value
+            guard let fresh, fresh.hasKeptCopy else {
+                await refreshProjectHubState()
+                return
+            }
+            let item = fresh.item
+            if !fresh.isOriginalAvailable {
+                let kind = item.isVideo ? "clip" : "photo"
+                guard confirmSharedRemoval(
+                    "Remove the kept copy of ‘\(item.displayName)’?",
+                    detail: fresh.isOriginalUnmountedVolume
+                        ? "The original isn’t connected. Without this copy, the \(kind) only opens while its drive or card is connected."
+                        : "The original \(Self.originalProblem(fresh)). Without this copy, the \(kind) can’t be opened again.",
+                    button: "Remove Copy"
+                ) else { return }
+            }
+            do {
+                _ = try await SharedHistoryStore.shared.removeCopy(id: item.id)
+                succeeded(doing: Self.removingSharedCopy)
+                projectSession.clearError(doing: Self.removingSharedCopy)
+                await refreshProjectHubState()
+            } catch {
+                presentSharedError(error, doing: Self.removingSharedCopy)
+            }
+        }
+    }
+
+    /// Resolves entries fresh off the main actor, then asks before removing all kept copies across the
+    /// Shared list while keeping the entries.
+    func confirmRemoveAllSharedCopies() {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let snapshot = await Task.detached(priority: .userInitiated) {
+                () async -> (items: [ResolvedSharedItem], totalBytes: Int64, hasUnlisted: Bool) in
+                let rawItems = await SharedHistoryStore.shared.load()
+                var resolved: [ResolvedSharedItem] = []
+                resolved.reserveCapacity(rawItems.count)
+                for item in rawItems {
+                    resolved.append(await SharedHistoryStore.shared.resolveForOpen(item))
+                }
+                let totalBytes = await SharedHistoryStore.shared.totalCopiesBytes()
+                return (resolved, totalBytes, await SharedHistoryStore.shared.hasUnlistedCopies())
+            }.value
+            guard snapshot.totalBytes > 0 else {
+                await refreshProjectHubState()
+                return
+            }
+            let formattedSize = ByteCountFormatter.string(fromByteCount: snapshot.totalBytes, countStyle: .file)
+            let missing = snapshot.items.filter { $0.hasKeptCopy && !$0.isOriginalAvailable }
+            let away = missing.filter(\.isOriginalUnmountedVolume).count
+            let gone = missing.count - away
+            var detail = ["This frees up to \(formattedSize) and keeps your Shared list."]
+            if gone > 0 {
+                detail.append(gone == 1
+                    ? "1 item has no original left and won’t open again without its copy."
+                    : "\(gone) items have no original left and won’t open again without their copies.")
+            }
+            if away > 0 {
+                detail.append(away == 1
+                    ? "The original of 1 item isn’t connected. Without its copy, it only opens while that drive or card is connected."
+                    : "The originals of \(away) items aren’t connected. Without their copies, they only open while those drives or cards are connected.")
+            }
+            if snapshot.hasUnlisted { detail.append(Self.unlistedCopiesWarning) }
+            if detail.count == 1 { detail.append("Your originals stay where they are.") }
+            guard confirmSharedRemoval(
+                "Remove all kept copies?", detail: detail.joined(separator: " "), button: "Remove All Copies"
+            ) else { return }
+
+            do {
+                _ = try await SharedHistoryStore.shared.removeAllCopies()
+                succeeded(doing: Self.removingAllSharedCopies)
+                projectSession.clearError(doing: Self.removingAllSharedCopies)
+                await refreshProjectHubState()
+            } catch {
+                presentSharedError(error, doing: Self.removingAllSharedCopies)
+            }
+        }
+    }
+
+    /// Asks for confirmation before clearing the Shared list. Kept copies are deleted too, and the question says how many of
+    /// them are the last original. Originals and finished files stay on disk.
+    func confirmClearSharedHistory() {
+        guard !projectSession.sharedItems.isEmpty else { return }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let snapshot = await Task.detached(priority: .userInitiated) {
+                () async -> (count: Int, copyBytes: Int64, lastOriginals: Int, hasUnlisted: Bool) in
+                let store = SharedHistoryStore.shared
+                return (await store.load().count, await store.totalCopiesBytes(),
+                        await store.lastOriginals().count, await store.hasUnlistedCopies())
+            }.value
+            let count = snapshot.count
+            guard count > 0 else {
+                await refreshProjectHubState()
+                return
+            }
+            var detail = [count == 1 ? "This removes 1 item from Shared" : "This removes all \(count) items from Shared"]
+            if snapshot.copyBytes > 0 { detail[0] += count == 1 ? " and deletes its kept copy" : " and deletes their kept copies" }
+            detail[0] += "."
+            if snapshot.lastOriginals > 0 {
+                detail.append(snapshot.lastOriginals == 1
+                    ? "1 of the copies may be the only original left, because the original is gone or isn’t connected."
+                    : "\(snapshot.lastOriginals) of the copies may be the only originals left, because the originals are gone or aren’t connected.")
+            }
+            if snapshot.hasUnlisted { detail.append(Self.unlistedCopiesWarning) }
+            let kept = snapshot.lastOriginals > 0 || snapshot.hasUnlisted ? "Projects" : "Your originals, projects"
+            detail.append("\(kept) and exported files stay where they are.")
+            guard confirmSharedRemoval(
+                "Clear the Shared list?", detail: detail.joined(separator: " "), button: "Clear List"
+            ) else { return }
             do {
                 try await SharedHistoryStore.shared.clear()
                 succeeded(doing: Self.clearingSharedItems)
@@ -118,10 +242,12 @@ extension Workspace {
     private struct SharedItemInProject {
         var item: SharedItem
         var originalURL: URL
-        /// Where the original was when it was shared, if it is somewhere else now.
+        /// Where the original was when it was shared, if it is somewhere else now (moved, restored from copy, or relinked).
         var oldURL: URL?
-        /// The Shared list doesn't have `originalURL` yet: it was moved, or the person has just chosen it.
+        /// The Shared list doesn't have `originalURL` yet: it was moved, restored from its kept copy, or chosen via Relink.
         var isNewOriginal: Bool
+        /// Says that the original was put back from its kept copy, why, and where it is.
+        var restoredNotice: String?
         /// The project this belongs in. Nothing more is done once another one is open.
         var mountID: UUID
     }
@@ -130,11 +256,12 @@ extension Workspace {
     /// The file and its edit go back into that project afterwards, because nothing can be relinked during a transition.
     ///
     /// - Checks size first and then capture date when both are known; if the file at the old path isn't the
-    ///   original, tries the bookmark, then reports missing and offers Relink (never accepting a finished copy).
+    ///   original, tries the bookmark, then the kept copy (putting it back into Pictures ▸ Lutty), then reports
+    ///   missing and offers Relink (never accepting a finished copy or a kept copy in Originals/).
     /// - If its project still exists with the same ID, opens that project, waits for folder-backed media to
     ///   finish loading, selects the file (or shows the JPEG beside its RAW if the edit was made on the JPEG),
-    ///   and puts the shared edit back as one undo step if it changed. A moved original is relinked first, as its
-    ///   own undo step. If that is refused, says why and changes nothing.
+    ///   and puts the shared edit back as one undo step if it changed. A moved or restored original is relinked
+    ///   first, as its own undo step. If that is refused, says why and changes nothing.
     /// - Read-only projects are never mutated: selects the file and says the shared edit can't be put back.
     /// - Otherwise makes a new project like a dropped photo with the file and its shared edit.
     func openSharedItem(_ resolved: ResolvedSharedItem) async {
@@ -149,10 +276,13 @@ extension Workspace {
     /// Opens the project `resolved` was shared from. Returns nil when there is nothing left to do: a new project was made
     /// for the file, the person cancelled, or a problem was shown.
     private func openProjectOfSharedItem(_ resolved: ResolvedSharedItem) async -> SharedItemInProject? {
-        let item = resolved.item
-        let fresh = await Task.detached(priority: .userInitiated) {
-            await SharedHistoryStore.shared.resolveForOpen(item)
+        let itemID = resolved.item.id
+        let fallbackItem = resolved.item
+        let fresh = await Task.detached(priority: .userInitiated) { () async -> ResolvedSharedItem in
+            let current = await SharedHistoryStore.shared.item(id: itemID) ?? fallbackItem
+            return await SharedHistoryStore.shared.resolveForOpen(current)
         }.value
+        let item = fresh.item
 
         guard fresh.hasOriginalOnThisMac else {
             presentSharedMessage(
@@ -163,8 +293,24 @@ extension Workspace {
         }
 
         let originalURL: URL
+        var restoredNotice: String?
         if let found = fresh.resolvedOriginalURL {
             originalURL = found
+        } else if let copyURL = fresh.keptCopyURL {
+            do {
+                let restored = try await Task.detached(priority: .userInitiated) {
+                    try SharedOriginalCopies.restoreFromKeptCopy(item: item, copyURL: copyURL)
+                }.value
+                originalURL = restored.url
+                let folder = restored.isDefaultPicturesFolder
+                    ? "Pictures ▸ Lutty"
+                    : restored.url.deletingLastPathComponent().deletingLastPathComponent().lastPathComponent
+                restoredNotice = "The original \(Self.originalProblem(fresh)), so Lutty put its copy, "
+                    + "‘\(restored.url.lastPathComponent)’, in \(folder)."
+            } catch {
+                presentSharedError(error, doing: Self.openingSharedItem)
+                return nil
+            }
         } else {
             guard let chosen = promptRelinkSharedOriginal(item: item, isUnmountedVolume: fresh.isOriginalUnmountedVolume) else {
                 return nil
@@ -190,12 +336,19 @@ extension Workspace {
             isOpen = item.projectID == nil || activeProject?.id == item.projectID
         }
         guard isOpen else {
-            if isNewOriginal { rememberSharedOriginal(originalURL, of: item) }
-            await openSharedItemInNewProject(originalURL: originalURL, edit: item.edit)
+            // Its own project may be back later, and needs the old place to relink the file.
+            if isNewOriginal, !fresh.projectMayListOldPlace { rememberSharedOriginal(originalURL, of: item) }
+            await openSharedItemInNewProject(originalURL: originalURL, edit: item.edit, notice: restoredNotice)
             return nil
         }
-        return SharedItemInProject(item: item, originalURL: originalURL, oldURL: oldURL,
-                                   isNewOriginal: isNewOriginal, mountID: projectSession.mountID)
+        return SharedItemInProject(
+            item: item,
+            originalURL: originalURL,
+            oldURL: oldURL,
+            isNewOriginal: isNewOriginal,
+            restoredNotice: restoredNotice,
+            mountID: projectSession.mountID
+        )
     }
 
     /// Selects the file of a shared item in its open project and puts its edit back. Stops without a word when another
@@ -211,7 +364,7 @@ extension Workspace {
         guard isStillOpen() else { return }
 
         if activeProject?.isReadOnly == true {
-            handleReadOnlySharedOpen(originalURL: originalURL, edit: edit)
+            handleReadOnlySharedOpen(originalURL: originalURL, edit: edit, notice: opened.restoredNotice)
             return
         }
 
@@ -222,7 +375,7 @@ extension Workspace {
             // would list it twice. With no refusal, `relinkFiles` has reported the failure.
             guard !isMissing(oldURL) else {
                 if let reason = result.refusals.first {
-                    presentSharedMessage(reason, doing: Self.openingSharedItem)
+                    presentSharedMessage(Self.sentence(reason, then: opened.restoredNotice), doing: Self.openingSharedItem)
                 }
                 return
             }
@@ -239,7 +392,8 @@ extension Workspace {
         }
         guard media.contains(originalURL) else {
             presentSharedMessage(
-                "Lutty couldn’t open ‘\(originalURL.lastPathComponent)’ in this project.",
+                Self.sentence("Lutty couldn’t open ‘\(originalURL.lastPathComponent)’ in this project.",
+                              then: opened.restoredNotice),
                 doing: Self.openingSharedItem
             )
             return
@@ -247,9 +401,13 @@ extension Workspace {
 
         let outcome = restoreSharedEdit(edit.withoutBookmark(), onto: originalURL, recordUndo: true)
         if outcome.changed {
-            let notice = "This is the edit you shared. Undo brings back the later one."
+            let editNotice = "This is the edit you shared. Undo brings back the later one."
+            let notice = opened.restoredNotice.map { "\($0) \(editNotice)" } ?? editNotice
             status = notice
             lastCommandNotice = notice
+        } else if let restoredNotice = opened.restoredNotice {
+            status = restoredNotice
+            lastCommandNotice = restoredNotice
         }
         succeeded(doing: Self.openingSharedItem)
         projectSession.clearError(doing: Self.openingSharedItem)
@@ -264,7 +422,11 @@ extension Workspace {
     }
 
     /// Runs inside the transition, so nobody can edit the file before its shared edit is there: this isn't undoable.
-    private func openSharedItemInNewProject(originalURL: URL, edit: LibrarySnapshot.Edit) async {
+    private func openSharedItemInNewProject(
+        originalURL: URL,
+        edit: LibrarySnapshot.Edit,
+        notice: String? = nil
+    ) async {
         guard await createProject(kind: .mediaEdit, mediaURLs: [originalURL]) != nil else {
             return
         }
@@ -274,13 +436,17 @@ extension Workspace {
         }
         guard media.contains(originalURL) else {
             presentSharedMessage(
-                "Lutty couldn’t open ‘\(originalURL.lastPathComponent)’.",
+                Self.sentence("Lutty couldn’t open ‘\(originalURL.lastPathComponent)’.", then: notice),
                 doing: Self.openingSharedItem
             )
             return
         }
 
         _ = restoreSharedEdit(edit.withoutBookmark(), onto: originalURL, recordUndo: false)
+        if let notice {
+            status = notice
+            lastCommandNotice = notice
+        }
         succeeded(doing: Self.openingSharedItem)
         projectSession.clearError(doing: Self.openingSharedItem)
     }
@@ -315,10 +481,15 @@ extension Workspace {
         )
     }
 
-    private func handleReadOnlySharedOpen(originalURL: URL, edit: LibrarySnapshot.Edit) {
+    private func handleReadOnlySharedOpen(
+        originalURL: URL,
+        edit: LibrarySnapshot.Edit,
+        notice: String? = nil
+    ) {
         guard media.contains(originalURL) else {
             presentSharedMessage(
-                "This project is read-only, so ‘\(originalURL.lastPathComponent)’ couldn’t be added to it.",
+                Self.sentence("This project is read-only, so ‘\(originalURL.lastPathComponent)’ couldn’t be added to it.",
+                              then: notice),
                 doing: Self.openingSharedItem
             )
             return
@@ -330,15 +501,43 @@ extension Workspace {
         next.timeline.rippleDelete = before.timeline.rippleDelete
         next.lookLink = LinkedLooks.linkAfterRestoring(next, over: before)
         if EditHistoryChange(media: originalURL, before: before, after: next).inferredScope != nil {
-            let message = "This project is read-only, so the shared edit can’t be put back."
-            status = message
-            lastCommandNotice = message
+            let readOnlyMessage = "This project is read-only, so the shared edit can’t be put back."
+            let combined = notice.map { "\($0) \(readOnlyMessage)" } ?? readOnlyMessage
+            status = combined
+            lastCommandNotice = combined
+        } else if let notice {
+            status = notice
+            lastCommandNotice = notice
         }
         succeeded(doing: Self.openingSharedItem)
         projectSession.clearError(doing: Self.openingSharedItem)
     }
 
     // MARK: - Helpers
+
+    private static let unlistedCopiesWarning =
+        "It also deletes copies that are no longer in the list, which may be the only originals left."
+
+    /// Why the original of `resolved` can’t be used, to follow “The original”.
+    private static func originalProblem(_ resolved: ResolvedSharedItem) -> String {
+        if resolved.isOriginalUnmountedVolume { return "isn’t connected" }
+        guard let path = resolved.item.originalPath, FileManager.default.fileExists(atPath: path) else { return "is gone" }
+        return "has changed"
+    }
+
+    private static func sentence(_ text: String, then notice: String?) -> String {
+        notice.map { "\(text) \($0)" } ?? text
+    }
+
+    private func confirmSharedRemoval(_ question: String, detail: String, button: String) -> Bool {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = question
+        alert.informativeText = detail
+        alert.addButton(withTitle: button)
+        alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+        return alert.runModal() == .alertFirstButtonReturn
+    }
 
     private static func projectPackageMatchesID(at packageURL: URL, expectedID: UUID?) async -> Bool {
         guard let expectedID else { return true }
@@ -378,6 +577,13 @@ extension Workspace {
         if SharedHistoryStore.isFinishedCopy(replacement, of: item) {
             presentSharedMessage(
                 "That’s the finished copy, not the original. Choose the original photo or clip instead.",
+                doing: Self.openingSharedItem
+            )
+            return nil
+        }
+        if SharedHistoryStore.shared.isInsideOriginalsDirectory(replacement) {
+            presentSharedMessage(
+                "That’s a kept copy in Lutty’s Shared folder. Choose the original photo or clip instead.",
                 doing: Self.openingSharedItem
             )
             return nil
