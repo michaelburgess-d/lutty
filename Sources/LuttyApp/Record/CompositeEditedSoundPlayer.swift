@@ -29,6 +29,9 @@ final class CompositeEditedSoundPlayer {
         var request: Request
         var loading: Task<Void, Never>?
         var isPreparing = true
+        /// Whether this is the sound to hear, even when its shots are all Silent and there is nothing to play.
+        var isReady = false
+        var failure: String?
         var sound: CompositeEditedSound?
         var player: AVPlayer?
         /// Counts seeks, so only the newest one ends the wait.
@@ -42,6 +45,8 @@ final class CompositeEditedSoundPlayer {
 
         init(_ request: Request) { self.request = request }
 
+        deinit { loading?.cancel() }
+
         func tearDown() {
             loading?.cancel()
             loading = nil
@@ -54,14 +59,14 @@ final class CompositeEditedSoundPlayer {
 
     /// Called when a source's sound is ready.
     var onReady: (() -> Void)?
-    /// Called with the words to show when a source's sound can't be made.
-    var onFailure: ((String) -> Void)?
+    /// Called when `failure` may have changed.
+    var onFailureChange: (() -> Void)?
     /// Called when `isPreparing` may have changed.
     var onPreparingChange: (() -> Void)?
     /// Whether a source still plays its original sound because its edited sound isn't ready.
     var isPreparing: Bool { voices.values.contains(where: \.isPreparing) }
-    /// The last failure among the sources playing now.
-    private(set) var failure: String?
+    /// The words to show when the sound of a source playing now can't be made.
+    var failure: String? { voices.sorted { $0.key < $1.key }.lazy.compactMap(\.value.failure).first }
     private var voices: [String: Voice] = [:]
 
     func update(voices planned: [CompositePlannedAudioVoice], urls: [String: URL]) {
@@ -82,7 +87,6 @@ final class CompositeEditedSoundPlayer {
             voice.tearDown()
             voices[id] = nil
         }
-        if voices.isEmpty { failure = nil }
         for (id, request) in requests where voices[id] == nil {
             let voice = Voice(request)
             voices[id] = voice
@@ -96,7 +100,12 @@ final class CompositeEditedSoundPlayer {
                 do {
                     let sound = try await CompositeEditedSound.load(
                         url: request.url, timeMap: request.timeMap, audioEdits: request.audioEdits)
-                    guard !Task.isCancelled, let self, let voice, let sound else { return }
+                    guard !Task.isCancelled, let self, let voice else { return }
+                    voice.isReady = true
+                    guard let sound else {
+                        self.onReady?()
+                        return
+                    }
                     let item = AVPlayerItem(asset: sound.composition)
                     item.audioTimePitchAlgorithm = .spectral
                     item.audioMix = sound.mix
@@ -107,22 +116,22 @@ final class CompositeEditedSoundPlayer {
                     voice.player = player
                     self.onReady?()
                 } catch {
-                    guard !Task.isCancelled, let self else { return }
-                    self.report(error, for: request.url)
+                    guard !Task.isCancelled, let self, let voice else { return }
+                    self.report(error, for: voice)
                 }
             }
         }
         onPreparingChange?()
+        onFailureChange?()
     }
 
-    private func report(_ error: Error, for url: URL) {
-        let text = FailureText(doing: "play the edited sound of \(url.lastPathComponent)", error: error).text
-        failure = text
-        onFailure?(text)
+    private func report(_ error: Error, for voice: Voice) {
+        voice.failure = FailureText(doing: "play the edited sound of \(voice.request.url.lastPathComponent)", error: error).text
+        onFailureChange?()
     }
 
     /// Whether this source is heard here, so its picture player must be silent.
-    func carries(_ sourceID: String) -> Bool { voices[sourceID]?.player != nil }
+    func carries(_ sourceID: String) -> Bool { voices[sourceID]?.isReady == true }
 
     func play(_ planned: [CompositePlannedAudioVoice], at masterSeconds: Double, rate: Double, forceSeek: Bool) {
         guard !voices.isEmpty else { return }
@@ -133,7 +142,7 @@ final class CompositeEditedSoundPlayer {
                 if player.rate != 0 { player.pause() }
                 continue
             }
-            if failure == nil, let issue = sound.session.issue { report(LuttyError.message(issue), for: voice.request.url) }
+            if voice.failure == nil, let issue = sound.session.issue { report(LuttyError.message(issue), for: voice) }
             // A level over 100% is in the sound already.
             player.volume = plan.previewVolume(atMasterTime: masterSeconds, baseGain: min(1, plan.baseGain))
             let playerRate = Float(rate.isFinite && rate > 0 ? rate : 1)
@@ -165,8 +174,8 @@ final class CompositeEditedSoundPlayer {
     func tearDown() {
         for voice in voices.values { voice.tearDown() }
         voices = [:]
-        failure = nil
         onPreparingChange?()
+        onFailureChange?()
     }
 }
 
