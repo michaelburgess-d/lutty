@@ -436,6 +436,14 @@ def nle_timeline(cli, root):
     cli.call("history", "undo", "--scope", "timeline")
     assert [seg["gainDB"] for seg in cli.call("timeline", "list")["segments"]] == [0, 0, 0, 0, 0]
 
+    # Letting a shot's sound run over a cut never changes what its neighbour is levelled to.
+    expected_gains = [shot["suggestedGainDB"] for shot in dry_shots]
+    for split in ("-0.6", "0.6"):
+        for cut in ("0", "2"):
+            cli.call("timeline", "audio-split", "set", cut, split)
+        overlapped = cli.call("timeline", "level-dialogue", "--dry-run")["shots"]
+        assert [shot["suggestedGainDB"] for shot in overlapped] == expected_gains, (split, overlapped, expected_gains)
+
 
 @scenario(name="speed_ramps_conform", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("timeline",))
 def speed_ramps_conform(cli, root):
