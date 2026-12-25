@@ -440,6 +440,19 @@ struct LuttyCLI {
                 var complete = response
                 complete["jobs"] = try json(jobs)
                 complete["failures"] = jobs.filter { $0.status == "failed" }.count
+                var jobWarnings = (complete["warnings"] as? [String]) ?? []
+                var seenWarnings = Set(jobWarnings)
+                for job in jobs {
+                    guard let raw = job.metadata?["warnings"], !raw.isEmpty else { continue }
+                    for line in raw.split(separator: "\n", omittingEmptySubsequences: true).map(String.init) {
+                        if seenWarnings.insert(line).inserted {
+                            jobWarnings.append(line)
+                        }
+                    }
+                }
+                if !jobWarnings.isEmpty {
+                    complete["warnings"] = jobWarnings
+                }
                 if var group = complete["group"] as? [String: Any] {
                     group["completed"] = jobs.filter { $0.status == "done" }.count
                     group["failed"] = jobs.filter { $0.status == "failed" }.count

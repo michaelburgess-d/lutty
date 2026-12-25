@@ -189,7 +189,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
     case rotateLeft, rotateRight, flipHorizontal, flipVertical, resetGeometry, autoFrame
     case resetPicture, toggleStyle, toggleBrush, undoStroke, moveStyleUp, moveStyleDown
     case addTitle, addText, addWatermark, deleteOverlay
-    case quickExport, applyBatch, exportBatch, exportCollection, grabFrame, copyFrame, revealOutput
+    case quickExport, copyForWhatsApp, applyBatch, exportBatch, exportCollection, grabFrame, copyFrame, revealOutput
     case undo, redo, showHistory, resetEdits
     case copyEdits, pasteEdits, pasteEditsSpecial, sameAsPrevious
 
@@ -320,7 +320,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
             .styles
         case .addTitle, .addText, .addWatermark, .deleteOverlay:
             .text
-        case .quickExport, .applyBatch, .exportBatch, .exportCollection, .grabFrame, .copyFrame, .revealOutput,
+        case .quickExport, .copyForWhatsApp, .applyBatch, .exportBatch, .exportCollection, .grabFrame, .copyFrame, .revealOutput,
              .setReelCover, .copyCaption, .shareLastExport:
             .delivery
         case .undo, .redo, .showHistory, .resetEdits, .copyEdits, .pasteEdits, .pasteEditsSpecial, .sameAsPrevious:
@@ -457,6 +457,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .addWatermark: "Add Watermark"
         case .deleteOverlay: "Delete Selected Text"
         case .quickExport: "Quick Export"
+        case .copyForWhatsApp: "Copy for WhatsApp"
         case .applyBatch: "Apply to Batch"
         case .exportBatch: "Export Batch"
         case .exportCollection: "Export Collection"
@@ -569,7 +570,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .selectVisible, .clearSelection: .browser
         case .toggleGroupStacks: .grid
         case .zoomFit, .zoomActual, .toggleZoom, .compareCreative,
-             .compareNormalized, .quickExport, .copyEdits, .pasteEdits, .pasteEditsSpecial, .sameAsPrevious, .enhance,
+             .compareNormalized, .quickExport, .copyForWhatsApp, .copyEdits, .pasteEdits, .pasteEditsSpecial, .sameAsPrevious, .enhance,
              .matchToReference, .toggleMatchReference, .quickLookOriginal, .copyCaption:
             .asset
         case .playPause, .stop, .previousFrame, .nextFrame, .slower, .faster, .shuttleReverse, .shuttleForward,
@@ -746,6 +747,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .nudgeDown: [.init("down", .shift)]
         case .addTitle: [.init("t")]
         case .quickExport: [.init("e", .command), Self.mainButton]
+        case .copyForWhatsApp: [.init("e", [.command, .shift])]
         case .applyBatch, .exportCollection, .reviewGeneration, .startRecording: [Self.mainButton]
         case .grabFrame: [.init("s", [.command, .option])]
         case .copyFrame: [.init("c", [.command, .option, .shift])]

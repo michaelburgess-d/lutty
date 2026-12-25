@@ -1207,6 +1207,50 @@ def instagram_workflow(cli, root):
                          "--scope", "filtered", "--settings", json.dumps({"autoFit8MB": "on"}))
     assert len(mixed_fit["details"]) == 2
 
+    # WhatsApp video preset caps at 30 fps and `export run --preset whatsapp --copy` copies a clip onto a named pasteboard.
+    wa_meta = cli.call("export", "preset", "whatsapp", without_workspace=True)
+    assert wa_meta["fps"] == [24, 25, 30], wa_meta
+    from urllib.parse import unquote, urlparse
+
+    wa_pb = f"lutty-cli-wa-copy-{uuid4().hex}"
+    read_wa_pb_js = (
+        "ObjC.import('AppKit');"
+        f"const pb = $.NSPasteboard.pasteboardWithName($({json.dumps(wa_pb)}));"
+        "const items = pb.pasteboardItems;"
+        "const out = [];"
+        "if (items && !items.isNil()) {"
+        "  for (let i = 0; i < items.count; i++) {"
+        "    const url = items.objectAtIndex(i).stringForType($.NSPasteboardTypeFileURL);"
+        "    out.push((url && !url.isNil()) ? ObjC.unwrap(url) : null);"
+        "  }"
+        "}"
+        "JSON.stringify(out);"
+    )
+    clear_wa_pb_js = (
+        "ObjC.import('AppKit');"
+        f"const pb = $.NSPasteboard.pasteboardWithName($({json.dumps(wa_pb)}));"
+        "pb.clearContents;"
+        "pb.releaseGlobally;"
+    )
+    try:
+        cli.call("media", "select", clip)
+        wa_copy = cli.call(
+            "export", "run", root / "out-wa-copy",
+            "--preset", "whatsapp",
+            "--copy",
+            env_overrides={"LUTTY_PASTEBOARD": wa_pb},
+        )
+        assert wa_copy["failures"] == 0 and wa_copy["copied"] is True, wa_copy
+        wa_out = wa_copy["jobs"][0]["output"]
+        assert wa_copy["copiedFiles"] == [wa_out], wa_copy
+        assert probe(Path(wa_out))["codec_name"] == "h264"
+        wa_pb_urls = json.loads(subprocess.check_output(["osascript", "-l", "JavaScript", "-e", read_wa_pb_js], text=True))
+        assert len(wa_pb_urls) == 1 and wa_pb_urls[0] is not None, wa_pb_urls
+        assert Path(unquote(urlparse(wa_pb_urls[0]).path)).resolve() == Path(wa_out).resolve(), wa_pb_urls
+        assert Path(unquote(urlparse(wa_pb_urls[0]).path)).resolve() != clip.resolve(), wa_pb_urls
+    finally:
+        subprocess.run(["osascript", "-l", "JavaScript", "-e", clear_wa_pb_js], capture_output=True)
+
     # 5. Safe-zone guides: view safe-zone, view layout, text list safeZoneOverlaps, ui action, Reset UI
     cli.call("view", "safe-zone", "instagram-reel", "--grid-crop", "on")
     layout = cli.call("view", "layout")

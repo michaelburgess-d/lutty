@@ -370,6 +370,7 @@ public enum ExportPresetCatalog {
             container: "jpg / mp4",
             dimensions: .init(longEdge: 1600, label: "1600 px photo · 1280 px video"),
             aspect: "original",
+            fps: [24, 25, 30],
             audioKbps: 96
         ),
         ExportPresetDefinition(

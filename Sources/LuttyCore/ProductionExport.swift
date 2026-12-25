@@ -1359,6 +1359,15 @@ public enum ProductionExport {
             }
         }
         let encoded = try folder.verifiedFile(staging)
+        if configuration.outputsVideo,
+           let sizeWarning = ExportSummary.oversizedVideoWarning(
+               presetID: configuration.id,
+               bytes: encoded.size,
+               targetBytes: configuration.delivery.targetBytes,
+               isEstimate: false
+           ) {
+            warnings.append(sizeWarning)
+        }
         try Task.checkCancellation()
         let delivery = try await DeliveryRecord.beforeDelivery(
             of: staging, expecting: expected ?? DeliveryExpectation(kind: configuration.outputsVideo ? .video : .still))
@@ -2035,7 +2044,7 @@ extension ProductionExport {
                     videoCodec = "h264"
                     videoBitrate = compact ? 1_000_000 : 2_500_000
                     audioBitrate = compact ? 64_000 : 96_000
-                    if compact { acceptedRates = [.ntsc23_976, .rate24, .rate25, .ntsc29_97, .rate30] }
+                    acceptedRates = [.ntsc23_976, .rate24, .rate25, .ntsc29_97, .rate30]
                 } else if !compact {
                     maxLongEdge = 1600
                     jpegQuality = 0.82
@@ -2705,7 +2714,7 @@ extension ProductionExport {
                 bitrate = Self.originalVideoBitrate(width: width, height: height, framesPerSecond: outputFPS ?? 30)
             }
             if delivery.targetBytes == nil, ["whatsapp", "whatsapp-480p"].contains(id), let outputDuration, let average = bitrate {
-                let limit: Double = 16_000_000
+                let limit = Double(ExportSummary.whatsAppVideoLimitBytes)
                 let audioBitsPerSecond = Double(aac ?? 0) * Double(hasAudio ? audioTrackCount : 0)
                 var estimate = outputDuration * (Double(average) + audioBitsPerSecond) / 8
                 if estimate > limit {
@@ -2714,7 +2723,6 @@ extension ProductionExport {
                     estimate = outputDuration * (Double(fallback) + audioBitsPerSecond) / 8
                     warnings.append("WhatsApp video bitrate reduced to \(Double(fallback) / 1_000_000) Mbps to target 16 MB.")
                 }
-                if estimate > limit { warnings.append("Estimated WhatsApp video size still exceeds 16 MB.") }
                 if estimate < Double(Int64.max) { estimatedBytes = Int64(estimate.rounded(.up)) }
             }
             let pixelBudget = isVideo ? 67_108_864 : 120_000_000
@@ -2762,6 +2770,15 @@ extension ProductionExport {
                 estimatedStillBytes: estimatedStillForPreflight,
                 targetBytes: delivery.targetBytes
             )
+            if isVideo,
+               let sizeWarning = ExportSummary.oversizedVideoWarning(
+                   presetID: id,
+                   bytes: estimatedBytes,
+                   targetBytes: delivery.targetBytes,
+                   isEstimate: true
+               ) {
+                preflight.append(PreflightNotice(code: "whatsapp-size-limit", severity: .warning, message: sizeWarning))
+            }
             if let carouselSplit {
                 if !carouselSplit.warnings.isEmpty {
                     preflight.removeAll { $0.code == "source-upscale" }

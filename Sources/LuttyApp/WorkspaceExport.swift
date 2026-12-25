@@ -1504,6 +1504,9 @@ extension Workspace {
         exportJobs[index].error = nil
         exportJobs[index].remaining = nil
         exportJobs[index].deliveries = []
+        if exportJobs[index].copyToClipboardAtChangeCount != nil {
+            exportJobs[index].copyToClipboardAtChangeCount = ExportSuccessCenter.shared.pasteboard.changeCount
+        }
         if exportJobs[index].isCombinedGroup, let groupID = exportJobs[index].groupID {
             ensureExportGroupBackgroundJob(groupID)
             syncExportGroupBackgroundJob(groupID, allowFractionDecrease: true)

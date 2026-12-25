@@ -595,7 +595,7 @@ public struct ShortcutContext: Equatable, Sendable {
             hasLastShareableExport
         case .deleteSection:
             timelineInView ? nil : false
-        case .focusSearch, .freezeFrame, .openSegmentSpeed, .resetSegmentSpeed, .detectShots, .addMoment, .quickExport, .applyBatch, .exportCollection,
+        case .focusSearch, .freezeFrame, .openSegmentSpeed, .resetSegmentSpeed, .detectShots, .addMoment, .quickExport, .copyForWhatsApp, .applyBatch, .exportCollection,
              .toggleStyle, .toggleBrush, .undoStroke, .moveStyleUp, .moveStyleDown,
              .toggleMaskOverlay, .invertMask,
              .findObjects, .toggleStickyBrush, .correctObjectTrack,

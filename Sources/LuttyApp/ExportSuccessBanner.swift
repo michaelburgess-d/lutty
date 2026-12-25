@@ -15,6 +15,8 @@ struct ExportSuccessNotice: Identifiable {
     var retry: (() -> Void)?
     /// Actionable delivery findings to check, if any.
     var findingsCount: Int = 0
+    /// Post-export warnings reported for the finished files (such as exceeding WhatsApp’s size limit).
+    var warnings: [String] = []
     /// Opens the delivery report in Activity when there are findings.
     var seeReport: (() -> Void)? = nil
 }
@@ -40,14 +42,21 @@ final class ExportSuccessCenter: ObservableObject {
     private var expiry: Task<Void, Never>?
 
     /// One press of Export, however many files it made.
-    func show(_ result: ExportRunResult, retry: (() -> Void)? = nil, seeReport: (() -> Void)? = nil) {
+    func show(
+        _ result: ExportRunResult,
+        titleOverride: String? = nil,
+        detailOverride: String? = nil,
+        retry: (() -> Void)? = nil,
+        seeReport: (() -> Void)? = nil
+    ) {
         present(ExportSuccessNotice(
-            title: result.report.title,
-            detail: result.report.detail,
+            title: titleOverride ?? result.report.title,
+            detail: detailOverride ?? result.report.detail,
             outputs: result.outputs,
             outcome: result.report.outcome,
             retry: retry,
             findingsCount: result.findingsCount,
+            warnings: result.report.warnings,
             seeReport: seeReport
         ))
     }
@@ -85,8 +94,11 @@ final class ExportSuccessCenter: ObservableObject {
         copyFeedback = nil
         current = notice
         expire(notice.id)
-        luttyAnnounce(notice.detail.isEmpty ? notice.title : "\(notice.title). \(notice.detail)",
-                      urgent: notice.outcome == .failed || notice.outcome == .partly)
+        var announcement = [notice.title, notice.detail].filter { !$0.isEmpty }.joined(separator: ". ")
+        if !notice.warnings.isEmpty {
+            announcement = ([announcement] + notice.warnings).filter { !$0.isEmpty }.joined(separator: " ")
+        }
+        luttyAnnounce(announcement, urgent: notice.outcome == .failed || notice.outcome == .partly)
     }
 
     private func expire(_ id: UUID) {
@@ -217,7 +229,7 @@ struct ExportSuccessBanner: View {
 
     private func bannerCard(for notice: ExportSuccessNotice) -> some View {
         let shape = RoundedRectangle(cornerRadius: LuttyTheme.panelCornerRadius)
-        let hasFindings = notice.outcome == .done && notice.findingsCount > 0
+        let hasFindings = notice.outcome == .done && (notice.findingsCount > 0 || !notice.warnings.isEmpty)
         let iconName = hasFindings ? "exclamationmark.triangle.fill" : ExportRunStyle.icon(notice.outcome)
         let accentTint = hasFindings ? LuttyTheme.warning : ExportRunStyle.tint(notice.outcome)
         return HStack(spacing: 10) {
@@ -239,6 +251,12 @@ struct ExportSuccessBanner: View {
                     Text(detailText)
                         .font(LuttyTheme.secondaryFont)
                         .foregroundStyle(feedback?.succeeded == false ? LuttyTheme.warning : LuttyTheme.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                ForEach(notice.warnings, id: \.self) { warning in
+                    Text(warning)
+                        .font(LuttyTheme.secondaryFont)
+                        .foregroundStyle(LuttyTheme.warning)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }

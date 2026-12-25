@@ -357,10 +357,11 @@ extension FinishScreen {
         if sent.makes == [.files] {
             let report = ExportRunReport(outputs: outcome.files, done: done.count,
                                          failures: failed.map { .init(file: $0.destination.lastPathComponent, reason: $0.error ?? "It failed.") },
-                                         cancelled: sent.files.count - done.count - failed.count)
+                                         cancelled: sent.files.count - done.count - failed.count,
+                                         warnings: done.flatMap(\.warnings))
             outcome.kind = report.outcome
             outcome.title = report.title
-            outcome.detail = report.detail
+            outcome.detail = ([report.detail] + report.warnings).filter { !$0.isEmpty }.joined(separator: " ")
             return outcome
         }
         var missing: [String] = []

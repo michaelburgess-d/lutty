@@ -44,6 +44,45 @@ public enum ExportSummary {
         return "up to about \(bytes(Int64(total)))"
     }
 
+    /// WhatsApp's video file-size limit in decimal bytes, matching `ProductionExport`.
+    public static let whatsAppVideoLimitBytes: Int64 = 16_000_000
+
+    public static func isWhatsAppPreset(_ presetID: String) -> Bool {
+        presetID == "whatsapp" || presetID == "whatsapp-480p"
+    }
+
+    /// The file-size limit that applies to a video export for `presetID`, if any: an explicit `targetBytes`
+    /// when set, or WhatsApp's 16 MB limit for WhatsApp presets.
+    public static func videoSizeLimitBytes(presetID: String, targetBytes: Int64? = nil) -> Int64? {
+        if let targetBytes, targetBytes > 0 { return targetBytes }
+        return isWhatsAppPreset(presetID) ? whatsAppVideoLimitBytes : nil
+    }
+
+    /// One short sentence when a WhatsApp video is expected to exceed, or did exceed, its size limit.
+    /// Returns `nil` when `bytes <= limit` or no limit applies.
+    public static func oversizedVideoWarning(
+        presetID: String,
+        bytes count: Int64?,
+        targetBytes: Int64? = nil,
+        isEstimate: Bool
+    ) -> String? {
+        guard isWhatsAppPreset(presetID),
+              let count, count > 0,
+              let limit = videoSizeLimitBytes(presetID: presetID, targetBytes: targetBytes),
+              count > limit else {
+            return nil
+        }
+        let sizeText = bytes(count)
+        let limitText = bytes(limit)
+        let shownSize = sizeText == limitText
+            ? "just over \(limitText)"
+            : (isEstimate ? "about \(sizeText)" : sizeText)
+        if isEstimate {
+            return "Expected to be \(shownSize) (over WhatsApp’s \(limitText) limit). Trim the clip to make it smaller."
+        }
+        return "Exported file is \(shownSize) (over WhatsApp’s \(limitText) limit). Trim the clip to make it smaller."
+    }
+
     private static func bytes(_ count: Int64) -> String {
         count.formatted(.byteCount(style: .file, allowedUnits: [.kb, .mb, .gb]).locale(Locale(identifier: "en_GB")))
     }

@@ -206,6 +206,9 @@ struct AppExportJob: Identifiable {
     var notes = PostNotes()
     /// What has to be read from the file before it can start. Nil once that is known.
     var missingFacts: ExportFacts? = nil
+    /// Non-nil for Copy for WhatsApp: records the pasteboard change count when started so the finished files copy
+    /// automatically unless the person copied something else meanwhile.
+    var copyToClipboardAtChangeCount: Int? = nil
 
     /// The preset the person chose. Rendering uses `preset`, whose `settings` are already complete.
     var effectivePresetID: String { userPresetID ?? preset.rawValue }

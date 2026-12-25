@@ -112,6 +112,18 @@ import Testing
 
     #expect(ExportSummary.framingNote(picture: 2, output: 0.8, crops: true, fill: .color, aroundPeople: true)?
         .contains("around people") == true)
+
+    // A photo without people crops around centre/saliency and never claims "around people".
+    let emptySubjects = CropSubjects(FrameCues.none, geometry: PictureGeometry(), size: CGSize(width: 200, height: 100))
+    let noPeoplePlan = try await ProductionExport.plan(source: source, grade: grade, destination: jpeg,
+                                                       preset: "instagram-feed", aspect: "set", cropSubjects: emptySubjects)
+    #expect(!noPeoplePlan.croppedAroundPeople)
+    #expect(!noPeoplePlan.padsPicture)
+    #expect(noPeoplePlan.crop == CGRect(x: 60, y: 0, width: 80, height: 100))
+    let noPeopleNote = try #require(ExportSummary.framingNote(
+        picture: 2, output: 0.8, crops: true, fill: .color, aroundPeople: noPeoplePlan.croppedAroundPeople
+    ))
+    #expect(!noPeopleNote.contains("around people") && noPeopleNote.contains("Crops the edges"))
 }
 
 @Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func productionMovieExportKeepsAudioAndWholeTimeline() async throws {
