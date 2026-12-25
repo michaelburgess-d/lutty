@@ -1146,6 +1146,9 @@ extension Workspace {
         switchingMedia = true
         defer { switchingMedia = false }
         cancelCrop()
+        if compareMode == "originalEdit", url.map({ !VirtualCopyKey.isCopy($0.path) }) ?? true {
+            compareMode = nil
+        }
         cancelStylePreview()
         selectedStyleLayer = nil
         keepOnlyTimelineSelection(nil)

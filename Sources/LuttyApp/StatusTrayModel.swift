@@ -750,14 +750,24 @@ extension Workspace {
             )
         }
         if let compareMode {
-            let label = compareMode == "creative" ? "Before Styles" : "Original"
+            let label = switch compareMode {
+            case "creative": "Before Styles"
+            case "originalEdit": "Original’s Edit"
+            default: "Original"
+            }
+            let detail = switch compareMode {
+            case "creative":
+                "Comparing before creative styles. Release Compare to return to the edited view."
+            case "originalEdit":
+                "Comparing with the original file’s current edit. Release Compare to return to this copy."
+            default:
+                "Comparing to the original picture. Release Compare to return to the edited view."
+            }
             return InfoMode(
                 name: "Comparing",
                 detail: label,
                 kind: .tool,
-                tooltipDetail: compareMode == "creative"
-                    ? "Comparing before creative styles. Release Compare to return to the edited view."
-                    : "Comparing to the original picture. Release Compare to return to the edited view."
+                tooltipDetail: detail
             )
         }
         if isComparingMatchReference && viewerReferenceCompareAllowed {

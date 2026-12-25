@@ -958,7 +958,11 @@ final class MultiPreviewModel: ObservableObject {
             ? workspace.activeSectionCompare : nil
         var effectiveGrade = grade
         if let activeCompare {
-            applyingGlobalCompare(mode: activeCompare, to: &effectiveGrade)
+            if activeCompare == "originalEdit", let originalGrade = workspace.originalEditCompareGrade() {
+                effectiveGrade = originalGrade
+            } else {
+                applyingGlobalCompare(mode: activeCompare, to: &effectiveGrade)
+            }
         } else if let activeSectionCompare {
             applyingSectionCompare(activeSectionCompare, to: &effectiveGrade)
         }
@@ -1001,7 +1005,7 @@ final class MultiPreviewModel: ObservableObject {
                             profileGridAspect: gridAspect, profileGridOffset: 0)
         }
         var key: MultiPreviewFrameKey?
-        if request.highQuality {
+        if request.highQuality, activeCompare != "originalEdit" {
             var stamp = fingerprint
             stamp += Data(viewing.rawValue.utf8)
             if let activeCompare {
@@ -1322,11 +1326,15 @@ final class MultiPreviewModel: ObservableObject {
         guard let grade = cell.grade, let item = cell.player?.currentItem else { return }
         var rawAudio = grade.audio
         if cell.url == workspace.selection {
-            applyingAudioCompare(
-                compareMode: workspace.compareMode,
-                sectionCompare: workspace.activeSectionCompare,
-                to: &rawAudio
-            )
+            if workspace.compareMode == "originalEdit", let originalGrade = workspace.originalEditCompareGrade() {
+                rawAudio = originalGrade.audio
+            } else {
+                applyingAudioCompare(
+                    compareMode: workspace.compareMode,
+                    sectionCompare: workspace.activeSectionCompare,
+                    to: &rawAudio
+                )
+            }
         }
         let edits = rawAudio.resolvingLoudnessTarget(
             ProductionExport.defaultLoudnessTarget(forPreset: workspace.activeExportPresetID))

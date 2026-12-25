@@ -997,7 +997,15 @@ final class Renderer: NSObject, MTKViewDelegate {
             grade.cropRectangle = showsText && CropGeometry.isValid(textFrame) ? textFrame : nil
         }
         if let compareMode = workspace.compareMode {
-            applyingGlobalCompare(mode: compareMode, to: &grade)
+            if compareMode == "originalEdit", let originalGrade = workspace.originalEditCompareGrade() {
+                grade = originalGrade
+                if !workspace.isVideo {
+                    grade.input = workspace.stillInput
+                    grade.technicalLook = nil
+                }
+            } else {
+                applyingGlobalCompare(mode: compareMode, to: &grade)
+            }
         } else if let sectionCompare {
             applyingSectionCompare(sectionCompare, to: &grade)
             if !workspace.isVideo, workspace.stillInput == .cameraRaw, sectionCompare == .inputProfile {
@@ -1115,6 +1123,8 @@ final class Renderer: NSObject, MTKViewDelegate {
             ? activeDepthOverlay : nil
         let interactiveDepth = exportPlan == nil && interactiveDepthNow
         let showFullCanvas = !cleanExternalOutput && workspace.cropEditing
+        let activePictureOwner = workspace.compareMode == "originalEdit"
+            ? resolvedPictureOwner(for: grade) : pictureOwner
         let key = RenderKey(frame: workspace.frameRevision, size: bounds.size, zoom: zoom, pan: pan,
                             profile: grade.input, rendering: grade.rendering, usesLanczos: usesLanczos,
                             autoMode: grade.autoMode,
@@ -1133,9 +1143,9 @@ final class Renderer: NSObject, MTKViewDelegate {
                             exportFill: exportPlan?.fill, exportMatteWidth: exportPlan?.matteWidth,
                             exportMatteColor: exportPlan?.matteColor, exportFillColor: exportPlan?.fillColor,
                             picture: grade.picture,
-                            pictureOwner: pictureOwner,
-                            shotPictureDelta: grade.shotGrades.pictureDelta(for: pictureOwner),
-                            shotMatch: grade.effectiveShotMatch(for: pictureOwner),
+                            pictureOwner: activePictureOwner,
+                            shotPictureDelta: grade.shotGrades.pictureDelta(for: activePictureOwner),
+                            shotMatch: grade.effectiveShotMatch(for: activePictureOwner),
                             retouch: grade.retouch,
                             retouchOperations: grade.retouchOperations,
                             activeRetouchOperation: activeRetouchOperation,

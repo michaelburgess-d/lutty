@@ -189,11 +189,15 @@ extension Workspace {
         let carrier = retimedCarrier
         let source = carrier?.playbackSource ?? AudioEditing.PlaybackSource(item.asset)
         var audioEdits = grade.audio
-        applyingAudioCompare(
-            compareMode: compareMode,
-            sectionCompare: activeSectionCompare,
-            to: &audioEdits
-        )
+        if compareMode == "originalEdit", let originalGrade = originalEditCompareGrade() {
+            audioEdits = originalGrade.audio
+        } else {
+            applyingAudioCompare(
+                compareMode: compareMode,
+                sectionCompare: activeSectionCompare,
+                to: &audioEdits
+            )
+        }
         let edits = audioEdits.resolvingLoudnessTarget(previewLoudnessTarget)
         let resolvedTransitions = playbackTransitions
         let levels = playbackLevels
