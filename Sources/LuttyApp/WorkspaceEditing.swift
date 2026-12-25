@@ -470,8 +470,8 @@ extension Workspace {
         let relinked = Set(application.relinks.flatMap { [$0.from, $0.to] })
         let mixed = application.membership.contains { relinked.contains($0.media.mediaFile) }
             ? "A file was relinked and added or removed in these steps. Take them one at a time." : nil
-        if let problem = mixed ?? historyMembershipProblem(application.membership)
-            ?? historyRenameProblem(application.renames, membership: application.membership)
+        if let problem = mixed ?? historyMembershipProblem(application.membership, renames: application.renames)
+            ?? historyRenameProblem(application.renames)
             ?? historyRelinkProblem(application.relinks, direction) {
             status = problem
             luttyAnnounce(problem)
@@ -502,9 +502,9 @@ extension Workspace {
         defer { applyingEditHistory = false }
         let styles = currentStyles
         // Returning copies need their edit row back before grades, marks or snapshots from the same jump write over it.
-        for change in application.membership where change.isAdded && !media.contains(change.media)
+        for change in application.membership where (change.isAdded || change.keepsSavedCopy) && !media.contains(change.media)
             && VirtualCopyKey.isCopy(change.media.path) {
-            if (try? change.media.mediaFile.resourceValues(forKeys: [.contentModificationDateKey])) != nil {
+            if !change.isAdded || (try? change.media.mediaFile.resourceValues(forKeys: [.contentModificationDateKey])) != nil {
                 saveReturnedVirtualCopy(change.media)
             }
         }

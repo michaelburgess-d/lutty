@@ -198,28 +198,13 @@ extension Workspace {
     }
 
     /// Why Undo or Redo can't rename these copies now, or nil.
-    func historyRenameProblem(_ renames: [URL: String], membership: [EditHistoryMembershipChange]) -> String? {
+    func historyRenameProblem(_ renames: [URL: String]) -> String? {
         guard !renames.isEmpty else { return nil }
         if activeProject?.kind != .mediaEdit {
             return "Virtual copies only work in a photo and video project. Change the project type back first."
         }
         guard saveEnabled, activeProject?.isReadOnly != true else {
             return "Copies can’t be renamed because this project isn’t being saved."
-        }
-        let removed = Set(membership.filter { !$0.isAdded }.map(\.media))
-        let added = Set(membership.filter(\.isAdded).map(\.media))
-        for (copy, name) in renames where !removed.contains(copy) {
-            let peers = Set(virtualCopies(of: copy.mediaFile))
-                .union(added.filter { VirtualCopyKey.isCopy($0.path) && $0.mediaFile == copy.mediaFile })
-                .subtracting(removed)
-            for peer in peers where peer != copy {
-                let peerName = renames[peer]
-                    ?? projectSession.deletedVirtualCopies[peer]?.edit.virtualCopy?.name
-                    ?? virtualCopyName(of: peer)
-                if peerName?.localizedCaseInsensitiveCompare(name) == .orderedSame {
-                    return "This file already has another copy called “\(name)”."
-                }
-            }
         }
         return nil
     }
@@ -249,9 +234,6 @@ extension Workspace {
     @discardableResult
     func createVirtualCopy(of file: URL, named name: String? = nil, from snapshot: EditSnapshot? = nil) -> String? {
         if let problem = virtualCopyProblem(file) { return problem }
-        LuttyOpenEdits.finish()
-        finishPendingRetouchCommits()
-        if cropEditing { finishCrop() }
         let source = file.mediaFile
         let taken = virtualCopyNames(of: file)
         let copy: VirtualCopy
@@ -259,6 +241,15 @@ extension Workspace {
             copy = try VirtualCopy(name: name ?? VirtualCopy.freeName(taken: taken), taken: taken)
         } catch {
             return FailureText.plainReason(for: error)
+        }
+        LuttyOpenEdits.finish()
+        finishPendingRetouchCommits()
+        if cropEditing {
+            if snapshot != nil {
+                cancelCrop()
+            } else {
+                finishCrop()
+            }
         }
         let sourceKey = LibraryPathKey.normalizedFilePath(source.path)
         let key = VirtualCopyKey.path(copying: sourceKey, id: UUID())
@@ -345,15 +336,29 @@ extension Workspace {
         return true
     }
 
-    /// Why a deleted copy can't come back beside a newer one that has taken its name, or nil.
-    func returningCopyNameProblem(_ changes: [EditHistoryMembershipChange]) -> String? {
-        let leaving = Set(changes.filter { !$0.isAdded }.map(\.media))
-        for copy in changes where copy.isAdded {
-            guard let name = projectSession.deletedVirtualCopies[copy.media]?.edit.virtualCopy?.name else { continue }
-            let taken = virtualCopies(of: copy.media.mediaFile).contains { other in
-                other != copy.media && !leaving.contains(other)
-                    && librarySlice.edits[LibraryPathKey.normalizedFilePath(other.path)]?.virtualCopy?.name
-                        .localizedCaseInsensitiveCompare(name) == .orderedSame
+    /// Why a deleted copy can't come back, or a copy can't be renamed, beside another with the same name, or nil.
+    func returningCopyNameProblem(
+        _ changes: [EditHistoryMembershipChange], renames: [URL: String] = [:]
+    ) -> String? {
+        let deleted = Set(changes.filter { !$0.isAdded && !$0.keepsSavedCopy }.map(\.media))
+        let returning = Set(changes.filter {
+            ($0.isAdded || $0.keepsSavedCopy) && VirtualCopyKey.isCopy($0.media.path)
+        }.map(\.media))
+        let affected = returning.union(renames.keys).subtracting(deleted)
+        guard !affected.isEmpty else { return nil }
+        func resultingName(of copy: URL) -> String? {
+            renames[copy]
+                ?? projectSession.deletedVirtualCopies[copy]?.edit.virtualCopy?.name
+                ?? virtualCopyName(of: copy)
+        }
+        for copy in affected {
+            guard let name = resultingName(of: copy) else { continue }
+            let peers = Set(virtualCopies(of: copy.mediaFile))
+                .union(returning.filter { $0.mediaFile == copy.mediaFile })
+                .subtracting(deleted)
+            let taken = peers.contains { other in
+                other != copy
+                    && resultingName(of: other)?.localizedCaseInsensitiveCompare(name) == .orderedSame
             }
             if taken { return "This file has another copy called “\(name)” now. Delete that one first, then try again." }
         }

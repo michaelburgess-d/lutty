@@ -401,11 +401,14 @@ public struct EditHistoryMembershipChange: Equatable, Sendable {
     public let isAdded: Bool
     /// Where the file was, or went, in the list of files.
     public let position: Int
+    /// True when a copy left along with its original file, so its saved edit stays rather than being deleted.
+    public let keepsSavedCopy: Bool
 
-    public init(media: URL, isAdded: Bool, position: Int) {
+    public init(media: URL, isAdded: Bool, position: Int, keepsSavedCopy: Bool = false) {
         self.media = media
         self.isAdded = isAdded
         self.position = position
+        self.keepsSavedCopy = keepsSavedCopy
     }
 }
 
@@ -768,6 +771,11 @@ public struct EditHistory: Sendable {
         for index in selected {
             if scope != nil, blocker(for: index, direction: direction) != nil { return nil }
             if let change = transactions[index].order { order = direction == .undo ? change.before : change.after }
+            let removedOriginals = Set(transactions[index].patches.compactMap { patch -> URL? in
+                guard let change = patch.membership, !VirtualCopyKey.isCopy(change.media.path),
+                      !(change.isAdded == (direction == .redo)) else { return nil }
+                return change.media
+            })
             for patch in transactions[index].patches {
                 if !patch.deltas.isEmpty {
                     guard var grade = grades[patch.media] ?? current(patch.media),
@@ -807,8 +815,12 @@ public struct EditHistory: Sendable {
                 // Opening a folder also changes which files are in the project, so what is there now isn't checked:
                 // the step only says where each file ends up.
                 if let change = patch.membership {
+                    let isAdded = change.isAdded == (direction == .redo)
+                    let keepsSavedCopy = !isAdded && VirtualCopyKey.isCopy(change.media.path)
+                        && removedOriginals.contains(change.media.mediaFile)
                     membership[patch.media] = EditHistoryMembershipChange(
-                        media: change.media, isAdded: change.isAdded == (direction == .redo), position: change.position)
+                        media: change.media, isAdded: isAdded, position: change.position,
+                        keepsSavedCopy: keepsSavedCopy)
                 }
             }
         }
