@@ -257,6 +257,13 @@ struct ProjectWorkSafetyTests {
                 recordState: recordState)
             try await opened.libraryStore.saveMutations(.edit("film", for: old[0]))
             try await opened.libraryStore.saveMutations(.edit("other", for: new[2]))
+            let copyOnlyTarget = root.appending(path: "New/d.mov")
+            try Self.writeFile(copyOnlyTarget)
+            var copyOnlyEdit = LibrarySnapshot.Edit(look: "alt")
+            copyOnlyEdit.virtualCopy = try VirtualCopy(name: "Alt", taken: [])
+            var copyOnlyBatch = LibraryMutationBatch()
+            copyOnlyBatch.setEdit(copyOnlyEdit, forFilePath: VirtualCopyKey.path(copying: copyOnlyTarget.libraryKey, id: UUID()))
+            try await opened.libraryStore.saveMutations(copyOnlyBatch)
             let recordConflict = ProjectRecordState(attachments: [
                 "background": ProjectMediaRef(absolutePath: new[0].path),
             ])
@@ -272,7 +279,9 @@ struct ProjectWorkSafetyTests {
                 zip(old, targets).map { .init(missing: $0, replacement: new[$1]) }
             }
             // The second file can't be used, so the first stays missing too.
-            for refused in [moves(0, 2), moves(0, 0)] {
+            let copySource = URL(fileURLWithPath: VirtualCopyKey.path(copying: old[0].path, id: UUID()))
+            #expect(ProjectRelink.problem(with: [.init(missing: copySource, replacement: new[1])]) != nil)
+            for refused in [moves(0, 2), moves(0, 0), [.init(missing: old[0], replacement: copyOnlyTarget)]] {
                 await #expect(throws: ProjectRelinkRefusal.self) { try await ProjectRelink.perform(refused, in: &opened) }
             }
             #expect(try savedManifest() == before)

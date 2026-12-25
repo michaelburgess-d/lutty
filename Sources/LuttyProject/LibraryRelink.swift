@@ -40,7 +40,10 @@ public struct LibraryRelink: Equatable, Sendable {
             || (saved?.hasMark == true && !pending.deleteMarks.contains(to))
         let hasPostNotes = pending.upsertPostNotes[to] != nil || slice.postNotes[to] != nil
             || (saved?.hasPostNotes == true && !pending.deletePostNotes.contains(to))
-        if hasEdit || hasMoments || hasEnhance || hasMark || hasPostNotes { return true }
+        let hasCopy = pending.upsertEdits.keys.contains { VirtualCopyKey.parts(of: $0)?.source == to }
+            || slice.edits.keys.contains { VirtualCopyKey.parts(of: $0)?.source == to && !pending.deleteEdits.contains($0) }
+            || saved?.hasVirtualCopies == true
+        if hasEdit || hasMoments || hasEnhance || hasMark || hasPostNotes || hasCopy { return true }
 
         guard !pending.deleteInheritedDefaults.contains(to),
               let own = pending.upsertInheritedDefaults[to] ?? slice.inheritedDefaults[to] ?? saved?.inheritedDefaults

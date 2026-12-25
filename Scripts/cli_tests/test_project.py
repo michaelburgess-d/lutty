@@ -9,7 +9,7 @@ from pathlib import Path
 import shutil
 import sqlite3
 
-from .fixtures import tiny_png
+from .fixtures import decode_rgba_pixels, image_size, tiny_png
 from .harness import cli_path, scenario
 
 
@@ -485,9 +485,17 @@ def project_relink_folder(cli, root):
     assert [item["id"] for item in status["items"]] == ids and status["missingCount"] == 0, status
 
 
-@scenario(name="virtual_copies", tier="full", needs_samples=False, needs_ffmpeg=False, tags=("project", "edit"))
+@scenario(name="virtual_copies", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("project", "edit"))
 def virtual_copies(cli, root):
     """A copy has its own edit and exports it under its own name, follows a relinked file, and never touches the original."""
+    def mean_luma(path):
+        size = image_size(path)
+        raw = decode_rgba_pixels(path, size["width"], size["height"])
+        total = 0.0
+        for index in range(0, len(raw), 4):
+            total += 0.2126 * raw[index] + 0.7152 * raw[index + 1] + 0.0722 * raw[index + 2]
+        return total / (size["width"] * size["height"])
+
     folder = root / "shoot"
     folder.mkdir()
     photo = folder / "IMG_0001.png"
@@ -501,6 +509,8 @@ def virtual_copies(cli, root):
     call("picture", "set", '{"exposure":0.5}', "--file", photo)
     copy = call("media", "copy", "create", "--name", "Dark", "--file", photo)["copies"][0]["file"]
     call("media", "copy", "create", "--name", "dark", "--file", photo, expected=("E_INVALID", 1))
+    call("media", "copy", "create", "--name", "a" * 61, "--file", photo, expected=("E_INVALID", 1))
+    call("media", "copy", "create", "--name", "Bad\x07Name", "--file", photo, expected=("E_INVALID", 1))
     assert exposure(copy) == 0.5
     call("picture", "set", '{"exposure":-2}', "--file", copy)
     assert (exposure(photo), exposure(copy)) == (0.5, -2)
@@ -508,28 +518,45 @@ def virtual_copies(cli, root):
     # The project's list of files names only real ones.
     assert "lutty-vc" not in (project / "project.json").read_text()
 
-    # Each version exports its own picture under its own name.
+    # Each version exports its own picture under its own name, with the darker picture named "IMG_0001 - Dark".
     call("media", "select", photo, copy)
     out = root / "out"
     call("export", "batch", out, "--scope", "selection")
-    made = {path.name: path.read_bytes() for path in out.iterdir() if path.is_file()}
-    dark = [data for name, data in made.items() if name.startswith("IMG_0001 - Dark")]
-    assert len(made) == 2 and len(dark) == 1 and len(set(made.values())) == 2, sorted(made)
+    batch_files = [path for path in out.iterdir() if path.is_file()]
+    batch_dark = [path for path in batch_files if path.name.startswith("IMG_0001 - Dark")]
+    batch_orig = [path for path in batch_files if path not in batch_dark]
+    assert len(batch_files) == 2 and len(batch_dark) == 1 and len(batch_orig) == 1, sorted(p.name for p in batch_files)
+    assert mean_luma(batch_dark[0]) < mean_luma(batch_orig[0]) - 30, (mean_luma(batch_dark[0]), mean_luma(batch_orig[0]))
 
     # The copy is still the current file for the next command, so an edit can't land on the original by mistake.
     assert call("picture", "show")["picture"]["exposure"] == -2
-    exported = call("project", "export", "--destination", root / "all")
-    assert any(path.name.startswith("IMG_0001 - Dark") for path in (root / "all").iterdir()), exported
+    all_dir = root / "all"
+    exported = call("project", "export", "--destination", all_dir)
+    proj_files = [path for path in all_dir.iterdir() if path.is_file()]
+    proj_dark = [path for path in proj_files if path.name.startswith("IMG_0001 - Dark")]
+    proj_orig = [path for path in proj_files if path not in proj_dark]
+    assert len(proj_files) == 2 and len(proj_dark) == 1 and len(proj_orig) == 1, exported
+    assert mean_luma(proj_dark[0]) < mean_luma(proj_orig[0]) - 30, (mean_luma(proj_dark[0]), mean_luma(proj_orig[0]))
 
     # A reset leaves the copy in place, and a file that is missing takes its copy along when it is found.
     call("media", "mark", "reject", "--scope", "current")
     call("edit", "reset", "--file", copy)
     assert [c["name"] for c in copies()] == ["Dark"] and exposure(copy) == 0
     call("picture", "set", '{"exposure":-1}', "--file", copy)
+
+    # Relinking a copy itself, or relinking onto a file that only has virtual copies, is refused.
+    other = root / "IMG_0002.png"
+    tiny_png(other, rgb=(90, 120, 150))
+    call("project", "media", "add", other)
+    call("media", "copy", "create", "--name", "Alt", "--file", other)
+    call("project", "media", "remove", other)
     moved = folder / "copied.png"
     shutil.copyfile(photo, moved)
     photo.unlink()
     assert [item["path"] for item in call("media", "missing", "list")["missing"]] == [str(photo)]
+    call("project", "media", "relink", copy, moved, expected=("E_MEDIA", 1))
+    call("project", "media", "relink", photo, other, expected=("E_MEDIA", 1))
+    call("media", "missing", "relink", photo, other, expected=("E_MEDIA", 1))
     call("media", "missing", "relink", photo, moved)
     photo = moved
     [found] = copies()
@@ -537,8 +564,38 @@ def virtual_copies(cli, root):
     marks = {item["name"]: item["mark"] for item in call("media", "list")["items"]}
     assert marks["copied.png · Dark"] == "reject" and marks["copied.png"] == "unmarked", marks
 
+    # Two outputs of one project export run never share a name, even with --overwrite.
+    collision = root / "copied - Dark.png"
+    tiny_png(collision, rgb=(220, 220, 220))
+    call("project", "media", "add", collision)
+    over = root / "overwrite"
+    over_result = call("project", "export", "--destination", over, "--overwrite")
+    over_paths = [entry["output"] for entry in over_result["outputs"]]
+    assert over_result["outputCount"] == 3 and len(set(over_paths)) == 3, over_result
+    assert all(Path(path).is_file() for path in over_paths), over_paths
+    call("project", "media", "remove", collision)
+
     call("media", "copy", "delete", "--name", "Dark", "--file", photo)
     assert copies() == [] and photo.exists() and exposure(photo) == 0.5
+    assert [item["name"] for item in call("media", "list")["items"]] == ["copied.png"]
+
+    # CLI history undo of a relink rewrites virtual copy paths in history, so undoing the copy's edit still works.
+    alt_moved = root / "alt-moved.png"
+    shutil.copyfile(photo, alt_moved)
+    cli.call("workspace", "init")
+    cli.call("media", "add", photo)
+    ws = json.loads(cli.workspace.read_text())
+    ws_photo = ws["state"]["files"][0]
+    ws_copy = ws_photo[:-4] + "::lutty-vc=11111111-2222-3333-4444-555555555555.png"
+    ws["state"]["files"].append(ws_copy)
+    ws["state"]["virtualCopies"] = {ws_copy: {"name": "Dark", "createdAt": 0}}
+    cli.workspace.write_text(json.dumps(ws))
+    cli.call("picture", "set", '{"exposure":-1}', "--file", ws_copy)
+    cli.call("workspace", "relink", ws_copy, alt_moved, expected=("E_MEDIA", 1))
+    cli.call("workspace", "relink", ws_photo, alt_moved)
+    cli.call("history", "undo")
+    cli.call("history", "undo")
+    assert cli.call("picture", "show", "--file", ws_copy)["picture"]["exposure"] == 0
 
 
 @scenario(name="edit_snapshots", tier="full", needs_samples=False, needs_ffmpeg=False, tags=("project", "edit"))

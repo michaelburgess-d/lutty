@@ -1,5 +1,6 @@
 import Foundation
 import LuttyCore
+import LuttyFoundation
 
 enum AdditionalCommands {
     struct Defaults: Codable {
@@ -88,12 +89,14 @@ enum AdditionalCommands {
         let index = MissingMediaResolver.SampleIndex(samplesDirectory: defaultSamplesDirectory())
         let entries: [[String: Any]] = missingPaths(in: state).map { path in
             let url = URL(fileURLWithPath: path)
+            let copies = state.virtualCopyPaths(of: path)
             var item: [String: Any] = [
                 "path": path,
                 "name": url.lastPathComponent,
-                "hasEdits": state.decisions[path] != nil || !state.snapshots(for: path).isEmpty,
-                "hasMoments": !state.moments(for: path).moments.isEmpty,
-                "hasMark": state.mark(for: path) != .unmarked,
+                "hasEdits": state.decisions[path] != nil || !state.snapshots(for: path).isEmpty || !copies.isEmpty,
+                "hasMoments": !state.moments(for: path).moments.isEmpty
+                    || copies.contains { !state.moments(for: $0).moments.isEmpty },
+                "hasMark": state.mark(for: path) != .unmarked || copies.contains { state.mark(for: $0) != .unmarked },
             ]
             if let suggested = MissingMediaResolver.resolveRelocatedSample(missingPath: path, in: index) {
                 item["suggestedSample"] = suggested.path
@@ -292,6 +295,9 @@ enum AdditionalCommands {
     }
 
     private static func relinkAsset(from old: String, to rawNew: String, in state: inout WorkspaceState) throws -> (Any, WorkspaceState?) {
+        if VirtualCopyKey.isCopy(old) {
+            throw CLIError.failed("E_MEDIA", "A virtual copy can’t be relinked on its own. Relink its file instead.")
+        }
         let new = WorkspaceState.mediaPath(rawNew)
         let url = URL(fileURLWithPath: new)
         guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
@@ -310,7 +316,8 @@ enum AdditionalCommands {
         if let notes = state.postNotes { taken.formUnion(notes.keys) }
         if let snapshots = state.editSnapshots { taken.formUnion(snapshots.keys) }
         if let historyPaths = state.history?.referencedPaths { taken.formUnion(historyPaths) }
-        guard CanonicalPath.match(new, in: taken) == nil else {
+        guard CanonicalPath.match(new, in: taken) == nil, !state.hasReference(to: new),
+              state.history?.references(new) != true else {
             throw CLIError.failed("E_MEDIA", "The replacement already has a workspace reference.")
         }
         moveAsset(from: old, to: new, in: &state)

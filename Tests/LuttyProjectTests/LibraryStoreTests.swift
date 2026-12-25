@@ -477,6 +477,50 @@ struct LibraryStoreTests {
             #expect(relink.updated(profileGridOrder: ["/Grid": [newA, newCopy, oldB], "/Other": [oldB]])
                     == ["/Grid": [relink.to, foundCopy, oldB], "/Other": [oldB]])
 
+            // A file that only has a virtual copy still counts as having work of its own.
+            let copyOnly = dir.appending(path: "Found/copyOnly.jpg")
+            let copyOnlyChild = VirtualCopyKey.path(copying: copyOnly.path, id: UUID())
+            var copyOnlyEdit = LibrarySnapshot.Edit(look: StockLook.warm.rawValue)
+            copyOnlyEdit.virtualCopy = try VirtualCopy(name: "Alt", taken: [])
+            var copyOnlyBatch = LibraryMutationBatch()
+            copyOnlyBatch.setEdit(copyOnlyEdit, forFilePath: copyOnlyChild)
+            try await store.saveMutations(copyOnlyBatch)
+            let copyOnlyPresence = try await store.hasRecords(for: copyOnly.path)
+            #expect(copyOnlyPresence.hasVirtualCopies && copyOnlyPresence.hasAnyDecision && !copyOnlyPresence.hasEdit)
+            let ontoCopyOnly = try #require(LibraryRelink(from: URL(fileURLWithPath: oldB), to: copyOnly))
+            #expect(ontoCopyOnly.replacementHasOwnWork(in: LibraryFolderSlice(), pending: LibraryMutationBatch(),
+                                                       saved: copyOnlyPresence, movingDefaults: nil))
+            let copyOnlySlice = try await store.loadFiles([copyOnly.path])
+            #expect(ontoCopyOnly.replacementHasOwnWork(in: copyOnlySlice, pending: LibraryMutationBatch(),
+                                                       saved: nil, movingDefaults: nil))
+
+            // Missing-candidate tracking merges copy work onto its real file even when the real file has a default edit.
+            let sampleLike = dir.appending(path: "Found/sampleLike.jpg")
+            let sampleCopy = VirtualCopyKey.path(copying: sampleLike.path, id: UUID())
+            var sampleCopyEdit = LibrarySnapshot.Edit()
+            sampleCopyEdit.virtualCopy = try VirtualCopy(name: "SampleCopy", taken: [])
+            var sampleBatch = LibraryMutationBatch()
+            sampleBatch.setEdit(LibrarySnapshot.Edit(), forFilePath: sampleLike.path)
+            sampleBatch.setEdit(sampleCopyEdit, forFilePath: sampleCopy)
+            sampleBatch.setMark(.pick, forFilePath: sampleCopy)
+            sampleBatch.setPostNotes(PostNotes(caption: "Copy note"), forFilePath: sampleCopy)
+            try await store.saveMutations(sampleBatch)
+            let missingCandidates = try await store.loadAllMissingCandidates()
+            #expect(missingCandidates.allSatisfy { !VirtualCopyKey.isCopy($0.filePath) })
+            let mergedCandidate = try #require(missingCandidates.first {
+                $0.filePath == LibraryPathKey.normalizedFilePath(sampleLike.path)
+            })
+            #expect(mergedCandidate.edit?.virtualCopy?.name == "SampleCopy")
+            #expect(mergedCandidate.mark == .pick && mergedCandidate.postNotes == PostNotes(caption: "Copy note"))
+
+            // Copy names reject control characters and names over 60 characters, and lookup normalises /private.
+            #expect(throws: LuttyError.self) { _ = try VirtualCopy(name: String(repeating: "a", count: 61), taken: []) }
+            #expect(throws: LuttyError.self) { _ = try VirtualCopy(name: "Bad\0Name", taken: []) }
+            #expect(throws: LuttyError.self) { _ = try VirtualCopy(name: "Bad\u{0007}Name", taken: []) }
+            let privateTestCopy = VirtualCopyKey.path(copying: "/var/tmp/photo.jpg", id: copyID)
+            VirtualCopyNames.set("Dark", for: privateTestCopy)
+            #expect(URL(fileURLWithPath: "/private" + privateTestCopy).itemName == "photo.jpg · Dark")
+
             // The folder opened last comes first, once, and the list outlives the project that was open.
             for name in ["a", "b", "c", "a"] {
                 try await store.recordRecentFolder(URL(fileURLWithPath: "/recent/\(name)", isDirectory: true), limit: 2)

@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import ImageIO
 import LuttyCore
+import LuttyFoundation
 import UniformTypeIdentifiers
 import LuttyUnify
 import LuttyComposite
@@ -488,6 +489,9 @@ extension Workspace {
             projectSession.unresolvedMedia.finishLoading(present: media)
             missingFiles = missingIncludingUnresolved(missingFiles)
             restoreProjectSelection(viewState: viewState, manifest: manifest, resolved: resolved)
+            if let batchState = opened.batchState {
+                restoreProjectBatchSelection(batchState, manifest: manifest, resolved: resolved)
+            }
         }
         if let linkedFolder = opened.resolvedLinkedFolder {
             openFolder(linkedFolder, opensProject: true) { [weak self] in
@@ -642,7 +646,7 @@ extension Workspace {
         }
     }
 
-    private func applyProjectBatchState(
+    private func restoreProjectBatchSelection(
         _ state: ProjectBatchState,
         manifest: ProjectManifest,
         resolved: [ResolvedMediaRef]
@@ -659,6 +663,14 @@ extension Workspace {
             if let id = VirtualCopyKey.parts(of: copy.path)?.id { urlByID[id] = copy }
         }
         batchSelection = Set(state.selectedMediaIDs.compactMap { urlByID[$0] })
+    }
+
+    private func applyProjectBatchState(
+        _ state: ProjectBatchState,
+        manifest: ProjectManifest,
+        resolved: [ResolvedMediaRef]
+    ) {
+        restoreProjectBatchSelection(state, manifest: manifest, resolved: resolved)
         batchApplyKind = batchApplyKind(fromProjectValue: state.applyKind)
         workflow.selectedBatchRecipeID = state.selectedRecipeID
         automation.batchWorkflowID = state.selectedWorkflowID
@@ -1277,6 +1289,11 @@ extension Workspace {
             updated.manifest = sidecars.manifest
             projectSession.activeProject = updated
             projectSession.markUserMutation()
+            if newKind == .mediaEdit {
+                showHiddenVirtualCopies()
+            } else {
+                hideVirtualCopies()
+            }
             if newKind != .stream {
                 loadedRecord?.stream.goOffAirSynchronously()
             }
@@ -1423,7 +1440,7 @@ extension Workspace {
         guard !projectSession.isTransitioning, let project = projectSession.activeProject else { return }
         let selectedURLs: [URL]
         if let urls {
-            selectedURLs = urls
+            selectedURLs = VirtualCopyKey.mediaFiles(of: urls)
         } else if !batchSelection.isEmpty {
             selectedURLs = filesForNewProject(batchSelection, kind: kind)
         } else if let selection {
@@ -1486,8 +1503,9 @@ extension Workspace {
 
     /// An Edit project takes both files of a picture, and the others one file for each picture.
     private func filesForNewProject(_ chosen: Set<URL>, kind: ProjectKind) -> [URL] {
-        let files = kind == .mediaEdit ? picturePairs.covering(chosen) : chosen
-        return media.filter(files.contains)
+        let real = Set(chosen.map(\.mediaFile))
+        let files = kind == .mediaEdit ? picturePairs.covering(real) : real
+        return media.filter { !VirtualCopyKey.isCopy($0.path) && files.contains($0) }
     }
 
     /// Creates a new project of `kind` from the current Batch selection (or current file), copying

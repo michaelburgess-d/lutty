@@ -150,7 +150,7 @@ private extension FrameSearch {
         do {
             values = try resolved.resourceValues(forKeys: [.isRegularFileKey, .isReadableKey, .fileSizeKey])
         } catch {
-            throw LuttyError.message("The selected \(kind) file could not be opened: \(url.lastPathComponent).")
+            throw LuttyError.message("The selected \(kind) file could not be opened: \(url.itemName).")
         }
         guard values.isRegularFile == true, values.isReadable == true else {
             throw LuttyError.message("The selected \(kind) must be a readable local file.")

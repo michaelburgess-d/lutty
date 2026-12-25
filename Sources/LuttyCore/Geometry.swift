@@ -1099,7 +1099,7 @@ public enum PictureMetadata {
               let data = try? await FFmpegCall.run(tools.ffprobe, arguments: [
                   "-v", "error", "-select_streams", "v:0",
                   "-show_entries", "stream=sample_aspect_ratio",
-                  "-of", "default=noprint_wrappers=1:nokey=1", url.path,
+                  "-of", "default=noprint_wrappers=1:nokey=1", url.mediaFile.path,
               ], title: "inspect sample aspect ratio") else { return nil }
         let output = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         guard let ratio = FrameCrop.parseRatio(output),

@@ -331,7 +331,7 @@ public struct WorkflowMediaContext: Sendable {
     /// Returns nil when the file could not be read.
     private static func readHeaderInfo(for url: URL) async -> HeaderInfo? {
         guard url.isFileURL else { return nil }
-        let resolved = url.resolvingSymlinksInPath()
+        let resolved = url.mediaFile.resolvingSymlinksInPath()
         guard let values = try? resolved.resourceValues(forKeys: [.isRegularFileKey]),
               values.isRegularFile == true else {
             return nil

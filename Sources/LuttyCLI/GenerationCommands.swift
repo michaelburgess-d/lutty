@@ -1,5 +1,6 @@
 import Foundation
 import LuttyCore
+import LuttyFoundation
 import LuttyGeneration
 
 enum GenerationCommands {
@@ -172,7 +173,7 @@ enum GenerationCommands {
         }
         let path = WorkspaceState.path(command.arguments[0])
         let file = URL(fileURLWithPath: path)
-        guard (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else {
+        guard (try? file.mediaFile.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else {
             throw CLIError.usage("Choose an existing local media file.")
         }
         if target != "frame", command["time"] != nil || command["input"] != nil {

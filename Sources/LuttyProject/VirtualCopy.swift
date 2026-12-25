@@ -25,8 +25,13 @@ public struct VirtualCopy: Codable, Equatable, Sendable {
 
     private static func validated(_ name: String, taken: [String]) throws -> String {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty, name.count <= 100 else {
-            throw LuttyError.message("Give the copy a name of up to 100 characters.")
+        guard !name.isEmpty, name.count <= 60 else {
+            throw LuttyError.message("Give the copy a name of up to 60 characters.")
+        }
+        guard !name.unicodeScalars.contains(where: {
+            $0.value <= 0x1F || $0.value == 0x7F || CharacterSet.controlCharacters.contains($0)
+        }) else {
+            throw LuttyError.message("A copy’s name can’t contain control characters.")
         }
         // The name is part of an exported file's name.
         guard !name.contains(where: { $0 == "/" || $0 == ":" || $0.isNewline }) else {

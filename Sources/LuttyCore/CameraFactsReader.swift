@@ -93,7 +93,7 @@ private final class HeaderFile {
     private let head: Data
 
     init?(_ url: URL) {
-        descriptor = open(url.path, O_RDONLY | O_CLOEXEC | O_NONBLOCK)
+        descriptor = open(url.mediaFile.path, O_RDONLY | O_CLOEXEC | O_NONBLOCK)
         guard descriptor >= 0 else { return nil }
         var info = stat()
         guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG,

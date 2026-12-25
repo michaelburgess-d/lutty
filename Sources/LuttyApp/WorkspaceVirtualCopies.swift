@@ -60,6 +60,7 @@ extension Workspace {
 
     /// Each file followed by its copies.
     func withVirtualCopies(_ files: [URL]) -> [URL] {
+        guard activeProject?.kind == .mediaEdit else { return files }
         let copies = virtualCopies()
         guard !copies.isEmpty else { return files }
         return files.flatMap { file in
@@ -67,6 +68,31 @@ extension Workspace {
             for copy in own { mediaDates[copy] = mediaDates[file] }
             return [file] + own
         }
+    }
+
+    /// Hides copies from the tray when a project stops being Photo & Video, keeping their saved edits untouched.
+    func hideVirtualCopies() {
+        guard media.contains(where: { VirtualCopyKey.isCopy($0.path) }) else { return }
+        let original = selection.map(\.mediaFile)
+        if let selection, VirtualCopyKey.isCopy(selection.path) {
+            updateSavedDecision()
+            select(nil)
+        }
+        batchSelection = batchSelection.filter { !VirtualCopyKey.isCopy($0.path) }
+        media.removeAll { VirtualCopyKey.isCopy($0.path) }
+        if selection == nil, let original, media.contains(original) {
+            select(original)
+        } else if selection == nil {
+            select(pictures.first)
+        }
+    }
+
+    /// Shows saved copies in the tray again when a project becomes Photo & Video.
+    func showHiddenVirtualCopies() {
+        guard activeProject?.kind == .mediaEdit else { return }
+        let originals = media.filter { !VirtualCopyKey.isCopy($0.path) }
+        let expanded = withVirtualCopies(originals)
+        if expanded != media { media = expanded }
     }
 
     /// `files`, and the copies in the tray that show one of them: a copy can't stay without its file.
@@ -133,19 +159,32 @@ extension Workspace {
             // The edit being made on screen has to be in memory before its row goes.
             let grade = resolvedGrade(for: copy)
             let key = LibraryPathKey.normalizedFilePath(copy.path)
+            let mark = workflow.mark(for: copy)
             if let before = librarySlice.edits[key] {
                 var edit = libraryEdit(grade, bookmark: before.bookmark, unknownFields: before.unknownFields)
                 edit.snapshots = before.snapshots
                 edit.virtualCopy = before.virtualCopy
-                projectSession.deletedVirtualCopies[copy] = edit
+                projectSession.deletedVirtualCopies[copy] = DeletedVirtualCopy(
+                    edit: edit,
+                    mark: mark == .unmarked ? nil : mark,
+                    moments: librarySlice.momentsByFile[key],
+                    postNotes: librarySlice.postNotes[key],
+                    enhance: librarySlice.enhanceByFile[key],
+                    inheritedDefaults: librarySlice.inheritedDefaults[key],
+                    cameraFacts: librarySlice.cameraFacts[key]
+                )
             }
-            let mark = workflow.mark(for: copy)
-            if mark != .unmarked { projectSession.deletedVirtualCopyMarks[copy] = mark }
+            libraryBookmarkTasks.removeValue(forKey: key)?.task.cancel()
             decisions[copy] = nil
+            enhanceReceipts[copy] = nil
             librarySlice.edits[key] = nil
             librarySlice.marks[key] = nil
-            pendingLibraryMutations.removeEdit(forFilePath: key)
-            pendingLibraryMutations.setMark(.unmarked, forFilePath: key)
+            librarySlice.momentsByFile[key] = nil
+            if librarySlice.postNotes.removeValue(forKey: key) != nil { postNotesRevision += 1 }
+            if librarySlice.enhanceByFile.removeValue(forKey: key) != nil { enhancePreferenceRevision += 1 }
+            librarySlice.inheritedDefaults[key] = nil
+            librarySlice.cameraFacts[key] = nil
+            pendingLibraryMutations.removeAllRecords(forFilePath: key)
         }
         workflow.replaceMarks(librarySlice.marks.isEmpty ? nil : librarySlice.marks)
         scheduleLibraryWrite()
@@ -153,15 +192,38 @@ extension Workspace {
 
     /// Saves a deleted copy again once Undo has put it back.
     func saveReturnedVirtualCopy(_ copy: URL) {
-        guard saveEnabled, let edit = projectSession.deletedVirtualCopies.removeValue(forKey: copy) else { return }
+        guard saveEnabled, let saved = projectSession.deletedVirtualCopies.removeValue(forKey: copy) else { return }
         let key = LibraryPathKey.normalizedFilePath(copy.path)
-        librarySlice.edits[key] = edit
-        pendingLibraryMutations.setEdit(edit, forFilePath: key)
+        librarySlice.edits[key] = saved.edit
+        pendingLibraryMutations.setEdit(saved.edit, forFilePath: key)
+        if let name = saved.edit.virtualCopy?.name { VirtualCopyNames.set(name, for: key) }
         loadedLibraryFiles.insert(key)
-        if let mark = projectSession.deletedVirtualCopyMarks.removeValue(forKey: copy) {
+        if let mark = saved.mark {
             librarySlice.marks[key] = mark
             pendingLibraryMutations.setMark(mark, forFilePath: key)
             workflow.replaceMarks(librarySlice.marks)
+        }
+        if let moments = saved.moments {
+            librarySlice.momentsByFile[key] = moments
+            pendingLibraryMutations.setMoments(moments, forFilePath: key)
+        }
+        if let notes = saved.postNotes {
+            librarySlice.postNotes[key] = notes
+            pendingLibraryMutations.setPostNotes(notes, forFilePath: key)
+            postNotesRevision += 1
+        }
+        if let enhance = saved.enhance {
+            librarySlice.enhanceByFile[key] = enhance
+            pendingLibraryMutations.setEnhance(enhance, forFilePath: key)
+            enhancePreferenceRevision += 1
+        }
+        if let defaults = saved.inheritedDefaults {
+            librarySlice.inheritedDefaults[key] = defaults
+            pendingLibraryMutations.setInheritedDefaults(defaults, forFilePath: key)
+        }
+        if let facts = saved.cameraFacts {
+            librarySlice.cameraFacts[key] = facts
+            pendingLibraryMutations.setCameraFacts(facts, forFilePath: key)
         }
         scheduleLibraryWrite()
     }

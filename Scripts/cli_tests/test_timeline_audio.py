@@ -1159,14 +1159,19 @@ def transcript_editing(cli, root):
     cli.call("media", "add", clip)
     cli.call("media", "select", clip)
     lock_path = Path(str(cli.workspace) + ".lock")
+    initial_timeline = cli.call("timeline", "inspect")
+    initial_duration = initial_timeline["totalDuration"]
+    assert len(initial_timeline["segments"]) == 1, initial_timeline
 
-    # 1. Analyze caches on first run and hits cache on second, without touching the workspace.
+    # 1. Analyze caches on first run and hits cache on second, without touching the workspace or shared AnalysisCache.
     lock_path.unlink(missing_ok=True)
     baseline = digest(cli.workspace)
     first = cli.call("transcript", "analyze", "--language", "en-GB", env_overrides=env_overrides)
     assert not lock_path.exists()
     assert digest(cli.workspace) == baseline
     assert first["status"] == "ready" and first["tokenCount"] == 4 and first["cacheHit"] is False, first
+    shared_cache = cli.call("analysis", "status", "--feature", "speech.transcript", without_workspace=True)
+    assert shared_cache["stats"]["entries"] == 0, shared_cache
 
     second = cli.call("transcript", "analyze", "--language", "en-GB", env_overrides=env_overrides)
     assert second["cacheHit"] is True and second["analysisKey"] == first["analysisKey"], second
@@ -1182,14 +1187,19 @@ def transcript_editing(cli, root):
     filler_review = cli.call("transcript", "review", "fillers", env_overrides=env_overrides)
     assert filler_review["fillerSuggestionsAvailable"] is True
     assert len(filler_review["proposals"]) == 1, filler_review
-    filler_id = filler_review["proposals"][0]["id"]
-    assert filler_review["proposals"][0]["checked"] is False and filler_review["proposals"][0]["enabled"] is True
+    filler_prop = filler_review["proposals"][0]
+    filler_id = filler_prop["id"]
+    assert filler_prop["checked"] is False and filler_prop["enabled"] is True
+    assert filler_prop["frames"] == 9, filler_prop
     filler_review_path = root / "filler-review.json"
     filler_review_path.write_text(json.dumps(filler_review))
 
     applied_filler = cli.call("transcript", "apply", filler_review_path, "--ids", filler_id, env_overrides=env_overrides)
     assert applied_filler["historyLabel"] == "Remove Filler Words", applied_filler
-    assert applied_filler["editedDuration"] < applied_filler["sourceDuration"], applied_filler
+    assert abs((initial_duration - applied_filler["editedDuration"]) - filler_prop["durationSeconds"]) < 0.01, applied_filler
+    tl_after_filler = cli.call("timeline", "inspect")
+    assert len(tl_after_filler["segments"]) == 2
+    assert abs(tl_after_filler["totalDuration"] - applied_filler["editedDuration"]) < 0.01
 
     # Stale review must be rejected once the timeline has changed.
     cli.call("transcript", "apply", filler_review_path, "--ids", filler_id, expected=("E_OPERATION", 1), env_overrides=env_overrides)
@@ -1202,24 +1212,34 @@ def transcript_editing(cli, root):
     # 4. Review pauses detects the real 1.5 s silent gap between "left" and "early." and checks it by default.
     pause_review = cli.call("transcript", "review", "pauses", "--min-pause", "1.0", env_overrides=env_overrides)
     assert len(pause_review["proposals"]) == 1, pause_review
-    pause_id = pause_review["proposals"][0]["id"]
-    assert pause_review["proposals"][0]["checked"] is True and pause_review["proposals"][0]["enabled"] is True
+    pause_prop = pause_review["proposals"][0]
+    pause_id = pause_prop["id"]
+    assert pause_prop["checked"] is True and pause_prop["enabled"] is True
+    assert pause_prop["frames"] >= 30, pause_prop
     pause_review_path = root / "pause-review.json"
     pause_review_path.write_text(json.dumps(pause_review))
 
     applied_pause = cli.call("transcript", "apply", pause_review_path, "--ids", pause_id, env_overrides=env_overrides)
     assert applied_pause["historyLabel"] == "Remove Long Pauses", applied_pause
-    assert applied_pause["editedDuration"] < applied_filler["editedDuration"], applied_pause
+    assert abs((applied_filler["editedDuration"] - applied_pause["editedDuration"]) - pause_prop["durationSeconds"]) < 0.01, applied_pause
+    tl_after_pause = cli.call("timeline", "inspect")
+    assert len(tl_after_pause["segments"]) == 3
+    assert abs(tl_after_pause["totalDuration"] - applied_pause["editedDuration"]) < 0.01
 
-    # 5. Review and apply a spoken selection, then verify single-step undo restores each cut cleanly.
+    # 5. Review and apply a spoken selection, then verify single-step undo restores cuts and exact duration.
     sel_review = cli.call("transcript", "review", "selection", "--from", "t0001", "--through", "t0001", env_overrides=env_overrides)
     assert len(sel_review["proposals"]) == 1, sel_review
-    sel_id = sel_review["proposals"][0]["id"]
+    sel_prop = sel_review["proposals"][0]
+    sel_id = sel_prop["id"]
     sel_review_path = root / "selection-review.json"
     sel_review_path.write_text(json.dumps(sel_review))
 
     applied_sel = cli.call("transcript", "apply", sel_review_path, "--ids", sel_id, env_overrides=env_overrides)
     assert applied_sel["historyLabel"] == "Delete Spoken Selection", applied_sel
+    assert abs((applied_pause["editedDuration"] - applied_sel["editedDuration"]) - sel_prop["durationSeconds"]) < 0.01, applied_sel
+    after_sel_show = cli.call("transcript", "show", env_overrides=env_overrides)
+    after_sel_by_id = {tok["id"]: tok for tok in after_sel_show["tokens"]}
+    assert after_sel_by_id["t0001"]["visible"] is False and after_sel_by_id["t0001"]["editedRange"] is None
 
     hist = cli.call("history", "list")
     assert len(hist["undo"]) == 3, hist
@@ -1234,4 +1254,7 @@ def transcript_editing(cli, root):
     cli.call("history", "undo")
     restored = cli.call("transcript", "show", env_overrides=env_overrides)
     assert all(tok["visible"] is True for tok in restored["tokens"]), restored
+    restored_timeline = cli.call("timeline", "inspect")
+    assert len(restored_timeline["segments"]) == 1, restored_timeline
+    assert abs(restored_timeline["totalDuration"] - initial_duration) < 0.01, (restored_timeline, initial_duration)
     assert digest(clip) == original_digest
