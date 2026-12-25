@@ -15,13 +15,17 @@ struct JobsStatusItem: View {
     var openModels: (() -> Void)? = nil
     /// Preferred typed destination router (`UX-285`): opens exact owning tab, section, and optional file.
     var openSource: ((BackgroundJob.SourceDestination) -> Void)? = nil
+    /// Pauses any active main preview playback before the report's inline player starts.
+    var onPauseMainPlayback: (@MainActor () -> Void)? = nil
     @StateObject private var presentation = Presentation()
+    @FocusState private var focusedReportJobID: UUID?
 
     @MainActor private final class Presentation: ObservableObject {
         @Published var visible = false
         @Published var selectedFilter: ActivityFilter = .all
         @Published var recentExpandedOverrides: [ActivityFilter: Bool] = [:]
         @Published var expandedPausedReasons: Set<AnalysisScheduler.PauseReason> = []
+        @Published var openReportJobID: UUID? = nil
 
         func isRecentExpanded(for filter: ActivityFilter) -> Bool {
             recentExpandedOverrides[filter] ?? (filter == .exports || filter == .cloudAI)
@@ -150,10 +154,25 @@ struct JobsStatusItem: View {
         .onChange(of: presentation.visible) { _, visible in
             if visible {
                 jobs.acknowledgeFailures()
+                if let reportID = presentation.openReportJobID,
+                   !jobs.entries.contains(where: { $0.id == reportID && !$0.deliveries.isEmpty }) {
+                    presentation.openReportJobID = nil
+                }
+                jobs.visibleDeliveryReportJobID = presentation.openReportJobID
+                jobs.refreshDeliveryFileStates()
+            } else {
+                jobs.visibleDeliveryReportJobID = nil
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            if presentation.visible {
+                jobs.refreshDeliveryFileStates()
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: BackgroundJobs.showJobsRequestedNotification)) { note in
             OptionTooltips.dismissAll()
+            presentation.openReportJobID = nil
+            jobs.visibleDeliveryReportJobID = nil
             if let raw = note.userInfo?[BackgroundJobs.filterUserInfoKey] as? String,
                let requested = ActivityFilter(rawValue: raw) {
                 presentation.selectedFilter = requested
@@ -162,6 +181,37 @@ struct JobsStatusItem: View {
             }
             presentation.visible = true
             jobs.acknowledgeFailures()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: BackgroundJobs.showDeliveryReportRequestedNotification)) { note in
+            OptionTooltips.dismissAll()
+            guard let jobID = note.userInfo?[BackgroundJobs.reportJobIDUserInfoKey] as? UUID,
+                  jobs.entries.contains(where: { $0.id == jobID && !$0.deliveries.isEmpty }) else {
+                presentation.visible = true
+                jobs.acknowledgeFailures()
+                return
+            }
+            let startFullScan = (note.userInfo?[BackgroundJobs.reportStartScanUserInfoKey] as? Bool) ?? false
+            openReport(for: jobID, startFullScan: startFullScan)
+            presentation.visible = true
+            jobs.acknowledgeFailures()
+        }
+    }
+
+    private func openReport(for jobID: UUID, startFullScan: Bool) {
+        presentation.openReportJobID = jobID
+        jobs.visibleDeliveryReportJobID = jobID
+        jobs.markDeliveryFindingsOpened(for: jobID)
+        jobs.refreshDeliveryFileStates(for: jobID)
+        if startFullScan {
+            jobs.startFullDeliveryScan(for: jobID)
+        }
+    }
+
+    private func closeReport(returningFocusTo jobID: UUID) {
+        presentation.openReportJobID = nil
+        jobs.visibleDeliveryReportJobID = nil
+        Task { @MainActor in
+            focusedReportJobID = jobID
         }
     }
 
@@ -215,6 +265,8 @@ struct JobsStatusItem: View {
             let protected = job.state.isInFlight
                 || (job.attachment?.isReadyDownload == true)
                 || (job.attachment?.isUnresolvedCharge == true)
+                || job.hasUnopenedDeliveryFindings
+                || jobs.activeDeliveryScans[job.id] != nil
             return !protected && filter.matches(job)
         }
     }
@@ -233,7 +285,24 @@ struct JobsStatusItem: View {
         }
     }
 
+    @ViewBuilder
     private var tray: some View {
+        if let reportID = presentation.openReportJobID,
+           let reportJob = jobs.entries.first(where: { $0.id == reportID && !$0.deliveries.isEmpty }) {
+            DeliveryReportView(
+                entry: reportJob,
+                jobs: jobs,
+                isPopoverVisible: presentation.visible,
+                onBack: { closeReport(returningFocusTo: reportID) },
+                onShow: { routeToSource(reportJob.resolvedSourceDestination) },
+                onPauseMainPlayback: { onPauseMainPlayback?() }
+            )
+        } else {
+            activityListTray
+        }
+    }
+
+    private var activityListTray: some View {
         let selectedFilter = presentation.selectedFilter
         let filteredEntries = jobs.entries.filter { selectedFilter.matches($0) }
         let canClearFinished = hasClearableFinished(in: selectedFilter)
@@ -365,6 +434,7 @@ struct JobsStatusItem: View {
         job.state.isActive
             || (job.attachment?.isReadyDownload == true)
             || (job.attachment?.isUnresolvedCharge == true)
+            || job.hasUnopenedDeliveryFindings
     }
 
     private static func isRegularPaused(_ job: BackgroundJob) -> Bool {
@@ -380,7 +450,9 @@ struct JobsStatusItem: View {
         if !entries.isEmpty {
             let hasRunning = entries.contains { $0.state.isActive }
             let hasAttention = entries.contains {
-                ($0.attachment?.isReadyDownload == true) || ($0.attachment?.isUnresolvedCharge == true)
+                ($0.attachment?.isReadyDownload == true)
+                    || ($0.attachment?.isUnresolvedCharge == true)
+                    || $0.hasUnopenedDeliveryFindings
             }
             let heading = (hasRunning && hasAttention) ? "Active & Attention"
                 : (hasAttention ? "Attention" : "Active")
@@ -390,7 +462,9 @@ struct JobsStatusItem: View {
                     entry: entry,
                     jobs: jobs,
                     onShow: { routeToSource(entry.resolvedSourceDestination) },
-                    onDismissPopover: { presentation.visible = false }
+                    onDismissPopover: { presentation.visible = false },
+                    onOpenReport: { startScan in openReport(for: entry.id, startFullScan: startScan) },
+                    focusedReportJobID: $focusedReportJobID
                 )
             }
         }
@@ -432,7 +506,9 @@ struct JobsStatusItem: View {
                                     entry: entry,
                                     jobs: jobs,
                                     onShow: { routeToSource(entry.resolvedSourceDestination) },
-                                    onDismissPopover: { presentation.visible = false }
+                                    onDismissPopover: { presentation.visible = false },
+                                    onOpenReport: { startScan in openReport(for: entry.id, startFullScan: startScan) },
+                                    focusedReportJobID: $focusedReportJobID
                                 )
                             }
                         }
@@ -446,7 +522,9 @@ struct JobsStatusItem: View {
                     entry: entry,
                     jobs: jobs,
                     onShow: { routeToSource(entry.resolvedSourceDestination) },
-                    onDismissPopover: { presentation.visible = false }
+                    onDismissPopover: { presentation.visible = false },
+                    onOpenReport: { startScan in openReport(for: entry.id, startFullScan: startScan) },
+                    focusedReportJobID: $focusedReportJobID
                 )
             }
         }
@@ -499,7 +577,9 @@ struct JobsStatusItem: View {
                         entry: entry,
                         jobs: jobs,
                         onShow: { routeToSource(entry.resolvedSourceDestination) },
-                        onDismissPopover: { presentation.visible = false }
+                        onDismissPopover: { presentation.visible = false },
+                        onOpenReport: { startScan in openReport(for: entry.id, startFullScan: startScan) },
+                        focusedReportJobID: $focusedReportJobID
                     )
                 }
             }
@@ -550,10 +630,20 @@ private struct JobRow: View {
     @ObservedObject var jobs: BackgroundJobs
     let onShow: () -> Void
     let onDismissPopover: () -> Void
+    let onOpenReport: (_ startFullScan: Bool) -> Void
+    let focusedReportJobID: FocusState<UUID?>.Binding
     @StateObject private var showsTechnical = BoolBox(false)
 
     private var attachment: ActivityAttachment? { entry.attachment }
     private var actions: ActivityRowActions? { jobs.actions(for: entry.id) }
+    private var activeDeliveryScan: ActiveDeliveryScan? { jobs.activeDeliveryScans[entry.id] }
+    private var effectiveStatusLine: String { entry.deliveryStatusSummaryLine(activeScan: activeDeliveryScan) }
+    private var deliveryDisplayName: String {
+        if entry.deliveries.count == 1, let only = entry.deliveries.first {
+            return only.url.lastPathComponent
+        }
+        return entry.title
+    }
 
     private var isExportCategory: Bool {
         switch entry.kind {
@@ -654,8 +744,12 @@ private struct JobRow: View {
         if let onReveal = actions?.onReveal {
             return onReveal
         }
-        if let url = entry.outputURL, FileManager.default.fileExists(atPath: url.path) {
-            return { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+        if let url = entry.outputURL {
+            return {
+                if FileManager.default.fileExists(atPath: url.path) {
+                    NSWorkspace.shared.activateFileViewerSelecting([url])
+                }
+            }
         }
         return nil
     }
@@ -693,7 +787,7 @@ private struct JobRow: View {
                     }
                     .buttonStyle(.plain)
                     .optionTooltip(entry.title, detail: "Open \(entry.resolvedSourceDestination.displayName)")
-                    .accessibilityLabel("\(entry.title), \(entry.statusSummaryLine)")
+                    .accessibilityLabel("\(entry.title), \(effectiveStatusLine)")
                     .accessibilityHint("Open \(entry.resolvedSourceDestination.displayName)")
                 } else {
                     rowInfoContent
@@ -758,7 +852,7 @@ private struct JobRow: View {
                         .font(LuttyTheme.secondaryFont.weight(.medium))
                         .foregroundStyle(LuttyTheme.primary)
                         .lineLimit(1)
-                        .optionTooltip(entry.title, detail: entry.statusSummaryLine)
+                        .optionTooltip(entry.title, detail: effectiveStatusLine)
                     let meta = headerMetadataLine
                     if !meta.isEmpty {
                         Text("· \(meta)")
@@ -770,9 +864,9 @@ private struct JobRow: View {
                     rowInlinePills
                 }
 
-                Text(entry.statusSummaryLine)
-                    .font(LuttyTheme.captionFont)
-                    .foregroundStyle(entry.state == .failed ? LuttyTheme.error : LuttyTheme.secondary)
+                Text(effectiveStatusLine)
+                    .font(LuttyTheme.captionFont.monospacedDigit())
+                    .foregroundStyle((entry.state == .failed || entry.deliveryHasFault) ? LuttyTheme.error : LuttyTheme.secondary)
                     .lineLimit(2)
 
                 if entry.state == .running {
@@ -797,13 +891,40 @@ private struct JobRow: View {
 
     @ViewBuilder
     private var rowInlinePills: some View {
-        if isExportCategory, let warnings = attachment?.warningCount, warnings > 0 {
-            LuttyStatusPill(
-                warnings == 1 ? "1 warning" : "\(warnings) warnings",
-                icon: "exclamationmark.triangle",
-                tint: LuttyTheme.warning,
-                style: .badge
-            )
+        if isExportCategory {
+            if entry.state == .completed && !entry.deliveries.isEmpty {
+                if activeDeliveryScan == nil && !entry.allDeliveredFilesMissing && !entry.hasReplacedDeliveredFile {
+                    if entry.deliveryHasFault {
+                        LuttyStatusPill(
+                            "Faulty",
+                            icon: "xmark.octagon",
+                            tint: LuttyTheme.error,
+                            style: .badge
+                        )
+                    } else if entry.deliveryWarningCount > 0 {
+                        LuttyStatusPill(
+                            "\(entry.deliveryWarningCount) to check",
+                            icon: "exclamationmark.triangle",
+                            tint: LuttyTheme.warning,
+                            style: .badge
+                        )
+                    } else if let warnings = attachment?.warningCount, warnings > 0 {
+                        LuttyStatusPill(
+                            warnings == 1 ? "1 warning" : "\(warnings) warnings",
+                            icon: "exclamationmark.triangle",
+                            tint: LuttyTheme.warning,
+                            style: .badge
+                        )
+                    }
+                }
+            } else if let warnings = attachment?.warningCount, warnings > 0 {
+                LuttyStatusPill(
+                    warnings == 1 ? "1 warning" : "\(warnings) warnings",
+                    icon: "exclamationmark.triangle",
+                    tint: LuttyTheme.warning,
+                    style: .badge
+                )
+            }
         }
         if isCloudAICategory {
             if isReadyDownload {
@@ -854,8 +975,18 @@ private struct JobRow: View {
     private var exportFinishedActionBar: some View {
         HStack(spacing: 6) {
             if entry.state == .completed {
+                let revealMissingReason = entry.allDeliveredFilesMissing ? "The file has been moved or deleted." : nil
                 if let reveal = effectiveRevealAction {
-                    Button(action: reveal) {
+                    Button {
+                        if !entry.deliveries.isEmpty {
+                            let existing = entry.deliveries.map(\.url).filter { FileManager.default.fileExists(atPath: $0.path) }
+                            if existing.isEmpty {
+                                jobs.refreshDeliveryFileStates(for: entry.id)
+                                return
+                            }
+                        }
+                        reveal()
+                    } label: {
                         Label("Reveal", systemImage: "folder")
                             .font(LuttyTheme.captionFont.weight(.medium))
                             .lineLimit(1)
@@ -863,6 +994,7 @@ private struct JobRow: View {
                     .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
                     .optionTooltip("Reveal in Finder", detail: "Reveal \(entry.title) in Finder.")
                     .accessibilityLabel("Reveal in Finder")
+                    .luttyDisabled(reason: revealMissingReason, title: "Reveal in Finder")
                 }
                 if let share = actions?.onShare {
                     Button(action: share) {
@@ -872,6 +1004,31 @@ private struct JobRow: View {
                     }
                     .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
                     .optionTooltip("Share…", detail: "Share the exported file.")
+                }
+                if !entry.deliveries.isEmpty {
+                    let startsScan = entry.showsInspectAction(activeScan: activeDeliveryScan)
+                    Button {
+                        onOpenReport(startsScan)
+                    } label: {
+                        Text(startsScan ? "Inspect" : "See Report")
+                            .font(LuttyTheme.captionFont.weight(.medium))
+                            .lineLimit(1)
+                    }
+                    .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
+                    .focused(focusedReportJobID, equals: entry.id)
+                    .optionTooltip(
+                        startsScan ? "Inspect" : "See Report",
+                        detail: startsScan
+                            ? "Plays through the whole file to look for faults."
+                            : "Shows what was checked."
+                    )
+                    .accessibilityLabel(
+                        startsScan ? "Inspect \(deliveryDisplayName)" : "See report, \(deliveryDisplayName)"
+                    )
+                    .accessibilityValue(
+                        startsScan ? "" : entry.deliveryReportAccessibilityValue(activeScan: activeDeliveryScan)
+                    )
+                    .accessibilityIdentifier(startsScan ? "lutty.activity.inspect" : "lutty.activity.report.open")
                 }
             } else if attachment?.canRetry == true, let onRetry = actions?.onRetry {
                 Button(action: onRetry) {

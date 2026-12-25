@@ -1282,6 +1282,7 @@ extension Workspace {
                 // Set only when this attempt returned, so a failed or cancelled attempt has none to publish.
                 var warnings: [String] = []
                 var coverOutput: URL?
+                var deliveries: [DeliveredFile] = []
                 let outcome = await ExportJobOutcome.run(destination: job.destination, scratch: storage.scratchParent) {
                     if !job.carouselSplitOutputs.isEmpty {
                         let result = try await ProductionExport.runCarouselSplitVerified(
@@ -1292,6 +1293,7 @@ extension Workspace {
                             await self?.reportExportProgress(progress, id: job.id)
                         }
                         warnings = result.warnings
+                        deliveries = result.slides.map { DeliveredFile(url: $0.destination, record: $0.delivery) }
                     } else {
                         var exportGrade = grade
                         if let conformTarget = job.conformHighFPS,
@@ -1327,6 +1329,7 @@ extension Workspace {
                                 await self?.reportExportProgress(progress, id: job.id)
                             }
                         warnings = result.warnings
+                        deliveries = [DeliveredFile(url: job.destination, record: result.delivery)]
                         if job.exportCover && job.preset == .instagramReel && GradeEngine.isVideo(job.source) {
                             let coverDest: URL? = await MainActor.run { [weak self] in
                                 guard let self else { return nil }
@@ -1361,7 +1364,9 @@ extension Workspace {
                 profile?.record("export.end", trace: trace, since: trace, outcome: String(describing: outcome.state))
                 let published = outcome.state == .done ? warnings : []
                 let publishedCover = outcome.state == .done ? coverOutput : nil
-                await self?.finishExport(job.id, outcome, warnings: published, coverOutput: publishedCover)
+                let publishedDeliveries = outcome.state == .done ? deliveries : []
+                await self?.finishExport(job.id, outcome, warnings: published, coverOutput: publishedCover,
+                                         deliveries: publishedDeliveries)
             }
         }
         exporting = !exportTasks.isEmpty
@@ -1490,6 +1495,7 @@ extension Workspace {
         exportJobs[index].status = .waiting
         exportJobs[index].error = nil
         exportJobs[index].remaining = nil
+        exportJobs[index].deliveries = []
         if exportJobs[index].isCombinedGroup, let groupID = exportJobs[index].groupID {
             ensureExportGroupBackgroundJob(groupID)
             syncExportGroupBackgroundJob(groupID, allowFractionDecrease: true)
@@ -1522,13 +1528,20 @@ extension Workspace {
         pausedExportVolumes.remove(scratch)
     }
 
-    private func finishExport(_ id: UUID, _ outcome: ExportJobOutcome, warnings reported: [String] = [], coverOutput: URL? = nil) {
+    private func finishExport(
+        _ id: UUID,
+        _ outcome: ExportJobOutcome,
+        warnings reported: [String] = [],
+        coverOutput: URL? = nil,
+        deliveries reportedDeliveries: [DeliveredFile] = []
+    ) {
         exportTasks[id] = nil
         exportJobProgress[id] = nil
         let storage = activeExportStorage.removeValue(forKey: id)
         let retry = exportSpaceRetries.removeValue(forKey: id)
         // Warnings describe a published file, so only a success shows them.
         let warnings = outcome.state == .done ? reported : []
+        let deliveries = outcome.state == .done ? reportedDeliveries : []
         let result: AppExportJob.Status = switch outcome.state {
         case .done: .done
         case .failed: .failed
@@ -1541,6 +1554,7 @@ extension Workspace {
             exportJobs[index].error = outcome.detail
             exportJobs[index].remaining = outcome.remaining
             exportJobs[index].warnings = warnings
+            exportJobs[index].deliveries = deliveries
             exportJobs[index].coverOutput = result == .done ? coverOutput : nil
             if result == .done {
                 if !exportJobs[index].carouselSplitOutputs.isEmpty {
@@ -1592,7 +1606,9 @@ extension Workspace {
                     detail: warnings.isEmpty ? nil : warnings.joined(separator: " "),
                     outputURL: outputURL,
                     attachment: attachment,
-                    actions: actions
+                    actions: actions,
+                    deliveries: deliveries,
+                    exportWarnings: warnings
                 )
             case .failed:
                 jobs.finish(
@@ -1737,7 +1753,9 @@ extension Workspace {
         sidecarText: String? = nil,
         sidecarDestination: URL? = nil,
         copyCaption: Bool = true,
-        announceCompletion: Bool = true
+        announceCompletion: Bool = true,
+        findingsCount: Int = 0,
+        seeReportJobID: UUID? = nil
     ) -> URL? {
         if !outputs.isEmpty {
             lastCompletedExportOutputs = outputs
@@ -1756,13 +1774,26 @@ extension Workspace {
         }
         if announceCompletion && !outputs.isEmpty {
             let existingOutputs = outputs.filter { FileManager.default.fileExists(atPath: $0.path) }
+            let checkSuffix = findingsCount > 0 ? " · \(DeliveredFile.thingsToCheckPhrase(findingsCount))" : ""
             if outputs.count == 1, let first = outputs.first {
-                lastCommandNotice = "Exported \(first.lastPathComponent)"
+                lastCommandNotice = "Exported \(first.lastPathComponent)\(checkSuffix)"
             } else {
-                lastCommandNotice = "Exported \(outputs.count) files"
+                lastCommandNotice = "Exported \(outputs.count) files\(checkSuffix)"
             }
-            ExportSuccessCenter.shared.show(outputs: existingOutputs.isEmpty ? outputs : existingOutputs)
-            revealAfterExport(outputs)
+            let seeReport: (() -> Void)? = (findingsCount > 0 && seeReportJobID != nil) ? { [weak self] in
+                if let jobID = seeReportJobID {
+                    self?.jobs.requestShowDeliveryReport(for: jobID)
+                }
+            } : nil
+            ExportSuccessCenter.shared.show(
+                outputs: existingOutputs.isEmpty ? outputs : existingOutputs,
+                findingsCount: findingsCount,
+                seeReport: seeReport
+            )
+            // Finder stays back when there are findings so it doesn't cover the report notice.
+            if findingsCount == 0 {
+                revealAfterExport(outputs)
+            }
         }
         return writtenSidecar
     }
@@ -1776,7 +1807,7 @@ extension Workspace {
     }
 
     /// Unified post-export handoff triggered when a `.reel` (Unify) export completes.
-    func handleCompletedReelExport(output: URL) {
+    func handleCompletedReelExport(output: URL, findingsCount: Int = 0, jobID: UUID? = nil) {
         let reelSettings = activeProject?.exportConfiguration.reel ?? ReelExportSettings()
         let notes = PostNotes(caption: reelSettings.postCaption, altText: reelSettings.postAltText)
         let sidecarText = reelSettings.writeCaptionSidecar ? notes.sidecarText() : nil
@@ -1784,7 +1815,9 @@ extension Workspace {
             outputs: [output],
             captionText: reelSettings.postCaption,
             sidecarText: sidecarText,
-            sidecarDestination: output
+            sidecarDestination: output,
+            findingsCount: findingsCount,
+            seeReportJobID: jobID
         )
         if reelSettings.exportReelCover, unifyLoaded, let prepared = unify.prepared {
             exportUnifyReelCover(
@@ -1797,7 +1830,7 @@ extension Workspace {
     }
 
     /// Unified post-export handoff triggered when a `.composite` video export completes.
-    func handleCompletedCompositeExport(output: URL) {
+    func handleCompletedCompositeExport(output: URL, findingsCount: Int = 0, jobID: UUID? = nil) {
         let compSettings = activeProject?.exportConfiguration.composite ?? CompositeExportSettings()
         let text: String
         if let project = loadedRecord?.composite.project {
@@ -1809,7 +1842,9 @@ extension Workspace {
             outputs: [output],
             captionText: text,
             sidecarText: compSettings.writeCaptionSidecar ? text : nil,
-            sidecarDestination: output
+            sidecarDestination: output,
+            findingsCount: findingsCount,
+            seeReportJobID: jobID
         )
     }
 

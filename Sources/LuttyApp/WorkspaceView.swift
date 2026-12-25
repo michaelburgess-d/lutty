@@ -750,7 +750,8 @@ private struct PreviewTrayHost: View {
                     jobs: jobs,
                     compact: tier.compactJobsNote,
                     openModels: { workspace.perform(.openModels) },
-                    openSource: openJobSource
+                    openSource: openJobSource,
+                    onPauseMainPlayback: { workspace.pausePlaybackForDeliveryPlayer() }
                 )
                 .devLabel("JobsStatusItem")
             },
@@ -915,7 +916,8 @@ private struct HubFooterHost: View {
                         jobs: jobs,
                         compact: availableWidth < 680,
                         openModels: { workspace.perform(.openModels) },
-                        openSource: openJobSource
+                        openSource: openJobSource,
+                        onPauseMainPlayback: { workspace.pausePlaybackForDeliveryPlayer() }
                     )
                     .devLabel("JobsStatusItem")
                     .fixedSize(horizontal: true, vertical: false)

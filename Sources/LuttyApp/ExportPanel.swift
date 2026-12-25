@@ -185,6 +185,8 @@ struct AppExportJob: Identifiable {
     /// What the finished export reported, such as a measured AAC loudness miss. Only a done row has any; a failed
     /// or cancelled attempt never publishes them.
     var warnings: [String] = []
+    /// Quick delivery inspection results for finished outputs of this job.
+    var deliveries: [DeliveredFile] = []
     /// `files` is a plain export that makes more than one file.
     enum GroupKind { case files, carousel, exportSet }
     var groupID: UUID? = nil

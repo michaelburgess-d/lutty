@@ -183,6 +183,8 @@ final class CompositeWorkspace: ObservableObject {
     @Published private(set) var isExporting = false
     @Published private(set) var exportProgress: Double = 0
     @Published var lastExportURL: URL?
+    @Published var lastExportDelivery: DeliveredFile?
+    @Published var lastCompletedExportJobID: UUID?
     @Published var exportError: String?
     @Published private(set) var notice: String?
 
@@ -555,6 +557,8 @@ final class CompositeWorkspace: ObservableObject {
         endTitleTyping()
         pause()
         lastExportURL = nil
+        lastExportDelivery = nil
+        lastCompletedExportJobID = nil
         exportError = nil
         retryLastExport = nil
         notice = nil
@@ -579,6 +583,8 @@ final class CompositeWorkspace: ObservableObject {
     func dismissLastExportStatus() {
         if exportError != nil { onSuccess?("export the video") }
         lastExportURL = nil
+        lastExportDelivery = nil
+        lastCompletedExportJobID = nil
         exportError = nil
         retryLastExport = nil
     }
@@ -2573,7 +2579,10 @@ final class CompositeWorkspace: ObservableObject {
                         }
                     }
                 )
+                let delivered = DeliveredFile(url: outputURL, record: result.delivery)
                 self.exportProgress = 1.0
+                self.lastExportDelivery = delivered
+                self.lastCompletedExportJobID = jobID
                 self.lastExportURL = outputURL
                 self.onSuccess?("export the video")
                 self.notice = nil
@@ -2583,7 +2592,8 @@ final class CompositeWorkspace: ObservableObject {
                     detail: outputURL.lastPathComponent,
                     outputURL: outputURL,
                     attachment: attachment,
-                    actions: actions
+                    actions: actions,
+                    deliveries: [delivered]
                 )
             case .failure(let error):
                 if error is CancellationError {

@@ -14,6 +14,9 @@ struct ExportRunResult: Identifiable {
     let jobIDs: [UUID]
     let canRetry: Bool
     let projectID: UUID?
+    let findingsCount: Int
+    /// The Activity row representing this export run (the group ID for combined exports, or the single job ID).
+    let activityJobID: UUID?
 }
 
 /// Keeps the Mac awake while anything exports: photos, videos, Reels and Composites. The display may still sleep.
@@ -249,20 +252,25 @@ extension Workspace {
         guard jobs.allSatisfy({ $0.status != .waiting && $0.status != .rendering }) else { return }
         let done = jobs.filter { $0.status == .done }
         let outputs = done.flatMap { exportActivityShareableOutputs(for: $0) }
+        let findingsCount = done.flatMap(\.deliveries).reduce(0) { $0 + $1.findingAlertCount }
+        let activityJobID = job.isCombinedGroup ? job.groupID : job.id
         let report = ExportRunReport(
             outputs: outputs,
             done: job.carouselSplitOutputs.isEmpty ? done.count : outputs.count,
             failures: jobs.filter { $0.status == .failed }.map {
                 .init(file: $0.destination.lastPathComponent, reason: $0.error ?? "")
             },
-            cancelled: jobs.count { $0.status == .cancelled }
+            cancelled: jobs.count { $0.status == .cancelled },
+            findingsCount: findingsCount
         )
         let result = ExportRunResult(
             report: report,
             outputs: outputs,
             jobIDs: jobs.map(\.id),
             canRetry: jobs.contains { [.failed, .cancelled].contains($0.status) && $0.grade != nil },
-            projectID: activeProject?.id
+            projectID: activeProject?.id,
+            findingsCount: findingsCount,
+            activityJobID: activityJobID
         )
         lastExportRun = report.outcome == .cancelled ? nil : result
 
@@ -282,11 +290,18 @@ extension Workspace {
     private func announceExportRun(_ result: ExportRunResult) {
         guard result.report.outcome != .cancelled else { return }
         lastCommandNotice = result.report.sentence
-        ExportSuccessCenter.shared.show(result, retry: result.canRetry ? { [weak self] in
-            self?.retryExportRun(result)
-        } : nil)
-        // Finder comes forward only when everything worked; otherwise it would cover what went wrong.
-        guard result.report.outcome == .done else { return }
+        let seeReport: (() -> Void)? = (result.findingsCount > 0 && result.activityJobID != nil) ? { [weak self] in
+            if let jobID = result.activityJobID {
+                self?.jobs.requestShowDeliveryReport(for: jobID)
+            }
+        } : nil
+        ExportSuccessCenter.shared.show(
+            result,
+            retry: result.canRetry ? { [weak self] in self?.retryExportRun(result) } : nil,
+            seeReport: seeReport
+        )
+        // Finder comes forward only when everything worked with nothing to check; otherwise it would cover what needs checking.
+        guard result.report.outcome == .done, result.findingsCount == 0 else { return }
         revealAfterExport(result.outputs)
     }
 
@@ -350,11 +365,18 @@ struct ExportRunResultRow: View {
 
     var body: some View {
         let report = result.report
+        let hasFindings = result.findingsCount > 0
+        let iconName = (report.outcome == .done && hasFindings)
+            ? "exclamationmark.triangle.fill"
+            : ExportRunStyle.icon(report.outcome)
+        let iconTint = (report.outcome == .done && hasFindings)
+            ? LuttyTheme.warning
+            : ExportRunStyle.tint(report.outcome)
         let shareable = ShareButton.shareableOutputs(finished: true, outputs: result.outputs)
         VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Image(systemName: ExportRunStyle.icon(report.outcome))
-                    .foregroundStyle(ExportRunStyle.tint(report.outcome))
+                Image(systemName: iconName)
+                    .foregroundStyle(iconTint)
                     .accessibilityHidden(true)
                 Text(report.title)
                     .font(LuttyTheme.secondaryFont.weight(.semibold))
@@ -375,15 +397,28 @@ struct ExportRunResultRow: View {
             }
             LuttyFlowLayout(spacing: 6, rowSpacing: 6) {
                 if !result.outputs.isEmpty {
+                    let activityJob = result.activityJobID.flatMap { id in
+                        workspace.jobs.entries.first(where: { $0.id == id })
+                    }
+                    let missing = activityJob?.allDeliveredFilesMissing ?? shareable.isEmpty
                     LuttyIconButton(title: "Show in Finder", systemImage: "folder",
                                     detail: result.outputs.count == 1 ? "Selects the exported file."
                                         : "Selects all \(result.outputs.count) exported files.",
                                     showsTitle: true) {
                         ExportSuccessCenter.shared.revealOutputs(result.outputs)
                     }
+                    .luttyDisabled(reason: missing ? "The file has been moved or deleted." : nil, title: "Show in Finder")
                     .accessibilityIdentifier("lutty.export.result.showInFinder")
                 }
                 if !shareable.isEmpty { ShareButton(urls: shareable) }
+                if hasFindings, let jobID = result.activityJobID {
+                    LuttyIconButton(title: "See Report", systemImage: "doc.text.magnifyingglass",
+                                    detail: "Shows what was checked.",
+                                    showsTitle: true) {
+                        workspace.jobs.requestShowDeliveryReport(for: jobID)
+                    }
+                    .accessibilityIdentifier("lutty.export.result.seeReport")
+                }
                 if result.canRetry {
                     LuttyIconButton(title: "Retry", systemImage: "arrow.clockwise",
                                     detail: "Exports only the files that didn't finish, with the same edits and settings.",
