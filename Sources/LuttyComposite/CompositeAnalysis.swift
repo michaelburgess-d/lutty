@@ -31,6 +31,105 @@ public enum CompositeAnalysis {
         return true
     }
 
+    /// Outcome of measuring speech ranges for the primary voice, distinguishing a completed
+    /// measurement with no recognised speech from a read/analysis failure.
+    package enum PrimaryVoiceSpeechResult: Equatable, Sendable {
+        case measured([String: [SpeechActivityRange]])
+        case failed
+    }
+
+    /// Measures speech activity ranges (in edited seconds) for the primary voice of `project`
+    /// using Match Audio's speech classifier, cached through `AnalysisCache`.
+    ///
+    /// Returns `.measured([:])` when ducking is off, there is no music source, there is no primary
+    /// voice, or the voice measured with no recognised speech; returns `.failed` when the file is
+    /// missing or profiling fails.
+    package static func measurePrimaryVoiceSpeech(
+        for project: CompositeProject,
+        sourceDurations: [String: CMTime] = [:],
+        sourceEdits: [String: CompositeSourceEditOverrides] = [:],
+        baseDirectory: URL? = nil,
+        cache: AnalysisCache? = .shared
+    ) async throws -> PrimaryVoiceSpeechResult {
+        try Task.checkCancellation()
+        guard CompositePlanner.hasDuckableMusic(in: project),
+              let primaryVoiceID = CompositePlanner.resolvePrimaryVoiceID(in: project),
+              let source = project.source(forID: primaryVoiceID),
+              !source.isStillImage else {
+            return .measured([:])
+        }
+
+        let effectiveBase: URL?
+        if let baseDirectory {
+            effectiveBase = baseDirectory.standardizedFileURL
+        } else if let sessionDir = project.sourceSessionDirectory,
+                  !sessionDir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            effectiveBase = URL(fileURLWithPath: sessionDir, isDirectory: true).standardizedFileURL
+        } else {
+            effectiveBase = nil
+        }
+
+        let url = source.resolvedURL(relativeTo: effectiveBase)
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            return .failed
+        }
+
+        var duration = sourceDurations[primaryVoiceID]
+        if duration == nil, source.durationSeconds == nil,
+           sourceEdits[primaryVoiceID]?.timeMap == nil,
+           source.trimStartSeconds != nil || source.trimEndSeconds != nil {
+            let asset = try? await MediaFormats.prepareVideoAsset(url, preciseTiming: true)
+            if let probed = try? await asset?.load(.duration), probed.isNumeric, probed > .zero {
+                duration = probed
+            }
+        }
+
+        let timeMap = CompositePlanner.effectiveTimeMap(
+            for: source,
+            duration: duration,
+            sourceEdits: sourceEdits
+        )
+
+        do {
+            let result = try await AudioMatchProfiler.profile(
+                url: url,
+                timeMap: timeMap,
+                cache: cache
+            )
+            // The project says this is a voice. If none is recognised, the music goes down for all of it.
+            guard !result.profile.speechRanges.isEmpty else { return .measured([:]) }
+            return .measured([primaryVoiceID: result.profile.speechRanges])
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            return .failed
+        }
+    }
+
+    /// Measures speech activity ranges (in edited seconds) for the primary voice of `project`
+    /// using Match Audio's speech classifier, cached through `AnalysisCache`.
+    ///
+    /// Returns an empty dictionary when ducking is off, there is no music source, there is no primary
+    /// voice, or the voice cannot be measured (in which case `CompositePlanner.plan` keeps clip-span ducking).
+    package static func measurePrimaryVoiceSpeechRanges(
+        for project: CompositeProject,
+        sourceDurations: [String: CMTime] = [:],
+        sourceEdits: [String: CompositeSourceEditOverrides] = [:],
+        baseDirectory: URL? = nil,
+        cache: AnalysisCache? = .shared
+    ) async throws -> [String: [SpeechActivityRange]] {
+        switch try await measurePrimaryVoiceSpeech(
+            for: project,
+            sourceDurations: sourceDurations,
+            sourceEdits: sourceEdits,
+            baseDirectory: baseDirectory,
+            cache: cache
+        ) {
+        case .measured(let ranges): return ranges
+        case .failed: return [:]
+        }
+    }
+
     /// Samples evenly spaced frames across `recordingURL`, computes edge/flatness/highlight metrics
     /// and Vision face/landmark/text observations, scans audio silence bounds, and returns the
     /// analyzed `CompositeRegionDetectionResult`.

@@ -64,6 +64,7 @@ NEXT is the active backlog across these stages. Release scope is decided separat
 | [121 · Lessons to clips](121-lesson-to-clips-NEXT.md) | Publish chapters, individual explanations and vertical excerpts. |
 | [166 · Instant replay](166-instant-replay-NEXT.md) | Save a recent explanation while an explicit rolling capture is active. |
 | [187 · Goggles live view](187-goggles-live-view-NEXT.md) | Show the pilot's view from Goggles 3 beside a camera and voice. Experimental, with a hardware test first. |
+| [190 · Lutty Snap for iPhone photos and clips](190-lutty-snap-iphone-NEXT.md) | Style, trim and share what the iPhone just took, without a Mac. Starts with a test that Lutty's renderer runs on the phone. |
 
 ## Film and photographic collections
 

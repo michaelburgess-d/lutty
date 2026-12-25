@@ -442,7 +442,8 @@ public enum CompositePlanner {
     public static func plan(
         _ project: CompositeProject,
         sourceDurations: [String: CMTime] = [:],
-        sourceEdits: [String: CompositeSourceEditOverrides] = [:]
+        sourceEdits: [String: CompositeSourceEditOverrides] = [:],
+        speechRanges: [String: [SpeechActivityRange]] = [:]
     ) throws -> CompositePlan {
         try project.validate()
 
@@ -723,7 +724,8 @@ public enum CompositePlanner {
             for: project,
             clock: clock,
             totalDuration: totalDuration,
-            sourceEdits: sourceEdits
+            sourceEdits: sourceEdits,
+            speechRanges: speechRanges
         )
 
         return CompositePlan(
@@ -745,20 +747,44 @@ public enum CompositePlanner {
         for project: CompositeProject,
         clock: MultiSourceTimelineClock,
         totalDuration: CMTime,
-        sourceEdits: [String: CompositeSourceEditOverrides]
+        sourceEdits: [String: CompositeSourceEditOverrides],
+        speechRanges: [String: [SpeechActivityRange]]
     ) -> [CompositePlannedAudioVoice] {
         let primaryVoiceID = resolvePrimaryVoiceID(in: project)
 
-        // Compute active speech/voice spans on the master timeline for music ducking.
-        let voiceSpans: [(start: Double, end: Double)] = primaryVoiceID.flatMap { voiceID in
-            activeMasterAudioSpans(for: voiceID, in: project, clock: clock, totalDuration: totalDuration)
-        } ?? []
-
-        let duckEnvelope = buildDuckingEnvelope(
-            voiceSpans: voiceSpans,
-            duckDB: project.audio.musicDuckDB,
-            rampSeconds: defaultDuckRampSeconds
-        )
+        let duckEnvelope: CompositionGainEnvelope
+        let hasActiveDuck: Bool
+        if let primaryVoiceID, let editedSpeech = speechRanges[primaryVoiceID] {
+            let masterRanges = masterSpeechRanges(
+                from: editedSpeech,
+                for: primaryVoiceID,
+                clock: clock,
+                totalDuration: totalDuration
+            )
+            if !masterRanges.isEmpty, project.audio.musicDuckDB.isFinite, project.audio.musicDuckDB < 0 {
+                let speechEnvelope = SpeechDuckingEnvelope(
+                    speechRanges: masterRanges,
+                    duckDB: project.audio.musicDuckDB,
+                    parameters: .default
+                )
+                duckEnvelope = CompositionGainEnvelope(speechEnvelope)
+                hasActiveDuck = !speechEnvelope.isUnity
+            } else {
+                duckEnvelope = .unity
+                hasActiveDuck = false
+            }
+        } else {
+            // Speech ranges are not known yet or could not be measured: keep clip-span ducking.
+            let voiceSpans: [(start: Double, end: Double)] = primaryVoiceID.flatMap { voiceID in
+                activeMasterAudioSpans(for: voiceID, in: project, clock: clock, totalDuration: totalDuration)
+            } ?? []
+            duckEnvelope = buildDuckingEnvelope(
+                voiceSpans: voiceSpans,
+                duckDB: project.audio.musicDuckDB,
+                rampSeconds: defaultDuckRampSeconds
+            )
+            hasActiveDuck = !voiceSpans.isEmpty && project.audio.musicDuckDB < 0
+        }
 
         // Deduplicate audio voices by canonical parent file URL so sibling virtual regions sharing one recording
         // never play double audio even when `audioDuplicateOfSourceID` is omitted.
@@ -824,7 +850,7 @@ public enum CompositePlanner {
             let hasTrim = source.trimStartSeconds != nil || source.trimEndSeconds != nil
             let timeMap = sourceEdits[source.id]?.timeMap ?? (hasTrim ? timeline?.timeMap : nil)
 
-            let shouldDuck = isMusic && !voiceSpans.isEmpty && project.audio.musicDuckDB < 0
+            let shouldDuck = isMusic && hasActiveDuck
             let envelope = shouldDuck ? duckEnvelope : .unity
 
             voices.append(CompositePlannedAudioVoice(
@@ -845,7 +871,7 @@ public enum CompositePlanner {
         return voices
     }
 
-    private static func resolvePrimaryVoiceID(in project: CompositeProject) -> String? {
+    package static func resolvePrimaryVoiceID(in project: CompositeProject) -> String? {
         if let explicit = project.audio.primaryVoiceSourceID,
            let source = project.source(forID: explicit),
            !(project.audio.sourceMuted[explicit] ?? source.audioMuted) {
@@ -863,6 +889,85 @@ public enum CompositePlanner {
             return camera.id
         }
         return nonMutedAudioSources.first?.id
+    }
+
+    /// The voices of `plan` with the music following measured speech, as `plan(_:speechRanges:)` would have made them.
+    package static func audioVoices(
+        of plan: CompositePlan,
+        sourceEdits: [String: CompositeSourceEditOverrides],
+        speechRanges: [String: [SpeechActivityRange]]
+    ) -> [CompositePlannedAudioVoice] {
+        guard !speechRanges.isEmpty else { return plan.audioVoices }
+        return planAudioVoices(for: plan.project, clock: plan.clock, totalDuration: plan.duration,
+                               sourceEdits: sourceEdits, speechRanges: speechRanges)
+    }
+
+    package static func hasDuckableMusic(in project: CompositeProject) -> Bool {
+        guard project.audio.musicDuckDB.isFinite, project.audio.musicDuckDB < 0 else { return false }
+        return project.sources.contains { source in
+            guard source.role == .music, !source.isStillImage else { return false }
+            if let duplicateOf = source.audioDuplicateOfSourceID,
+               project.source(forID: duplicateOf) != nil {
+                return false
+            }
+            let isMuted = project.audio.sourceMuted[source.id] ?? source.audioMuted
+            guard !isMuted else { return false }
+            let gain = project.audio.sourceLevels[source.id] ?? source.audioGain
+            return gain.isFinite && gain > 0
+        }
+    }
+
+    package static func effectiveTimeMap(
+        for source: CompositeSource,
+        duration: CMTime?,
+        sourceEdits: [String: CompositeSourceEditOverrides]
+    ) -> TimelineTimeMap? {
+        if let customMap = sourceEdits[source.id]?.timeMap {
+            return customMap
+        }
+        guard source.trimStartSeconds != nil || source.trimEndSeconds != nil else {
+            return nil
+        }
+        let dur: CMTime
+        if let duration, TimelineTimeMath.isTimelineTime(duration), duration > .zero {
+            dur = duration
+        } else if let stored = source.durationSeconds, stored.isFinite, stored > 0 {
+            dur = TimelineEdits.roundedTime(stored)
+        } else {
+            return nil
+        }
+        let rawDurSeconds = dur.seconds
+        let trimStart = min(rawDurSeconds, max(0, source.trimStartSeconds ?? 0))
+        let trimEnd = min(rawDurSeconds, source.trimEndSeconds ?? rawDurSeconds)
+        guard trimEnd > trimStart + 1e-6 else { return nil }
+        let sStart = TimelineEdits.roundedTime(trimStart)
+        let sEnd = TimelineEdits.roundedTime(trimEnd)
+        let editedDur = TimelineTimeMath.offset(.zero, from: sStart, to: sEnd)
+        let segment = TimelineSegment(
+            id: deterministicSegmentUUID(forSourceID: source.id),
+            kind: .clip,
+            startTime: .zero,
+            endTime: editedDur,
+            sourceStartTime: sStart,
+            sourceEndTime: sEnd
+        )
+        return TimelineTimeMap(segments: [segment], sourceDuration: dur)
+    }
+
+    private static func masterSpeechRanges(
+        from editedRanges: [SpeechActivityRange],
+        for sourceID: String,
+        clock: MultiSourceTimelineClock,
+        totalDuration: CMTime
+    ) -> [SpeechActivityRange] {
+        let totalSec = max(0, totalDuration.seconds)
+        guard totalSec > 0 else { return [] }
+        guard let timeline = clock.source(for: SourceSlotID(sourceID)) else { return [] }
+        let offsetSec = timeline.masterOffset.seconds
+        let editedDur = max(0, timeline.timeMap.editedDuration.seconds)
+        guard editedDur > 0 else { return [] }
+        let shifted = SpeechActivityRange.clipped(editedRanges, to: 0..<editedDur, shiftBy: offsetSec)
+        return SpeechActivityRange.clipped(shifted, to: 0..<totalSec)
     }
 
     private static func activeMasterAudioSpans(

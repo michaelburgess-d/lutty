@@ -186,6 +186,14 @@ struct CompositeStage: View {
                             .frame(maxWidth: 460)
                             .padding(10)
                     }
+                } else if !isExportPreview, !composite.isEditingRegions, composite.playback.isPreparingSound {
+                    VStack {
+                        Spacer()
+                        LuttyBanner(message: "Preparing the sound. You’ll hear the original until it’s ready.",
+                                    dismissal: .whileTrue("Clears when the edited sound is ready."))
+                            .frame(maxWidth: 460)
+                            .padding(10)
+                    }
                 }
             }
         }

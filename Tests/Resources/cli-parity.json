@@ -3845,6 +3845,19 @@
     },
     {
       "kind": "workspaceMethod",
+      "id": "Workspace.levelDialogue",
+      "where": "Sources/LuttyApp/WorkspaceDialogueLevel.swift:90",
+      "cli": [
+        "timeline level-dialogue"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
       "id": "Workspace.insertFreezeFrame",
       "where": "Sources/LuttyApp/WorkspaceTimelineRetime.swift:136",
       "cli": [
@@ -4320,6 +4333,7 @@
         "timeline split",
         "timeline speed",
         "timeline volume",
+        "timeline level-dialogue",
         "timeline ramp",
         "timeline conform",
         "timeline freeze",
@@ -4965,6 +4979,7 @@
         "timeline split",
         "timeline speed",
         "timeline volume",
+        "timeline level-dialogue",
         "timeline ramp",
         "timeline conform",
         "timeline freeze",
@@ -8580,6 +8595,11 @@
     },
     {
       "id": "timeline volume",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "timeline level-dialogue",
       "inCapabilities": true,
       "inCLIdoc": true
     },

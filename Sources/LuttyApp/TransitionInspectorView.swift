@@ -80,7 +80,7 @@ private struct TransitionInspectorControls: View {
     @ObservedObject var workspace: Workspace
     let cutID: UUID?
 
-    private static let audioCrossfadeRange: ClosedRange<Double> = 0.0...2.5
+    private static let audioCrossfadeRange: ClosedRange<Double> = 0.0...TimelineTransition.maxEffectiveAudioCrossfade
 
     var body: some View {
         let joins = TimelineCutJoin.adjacentCutJoins(
@@ -349,6 +349,20 @@ private struct TransitionInspectorControls: View {
                 "Audio Crossfade",
                 detail: "Equal-power audio fade across the cut join. Defaults to matching the visual transition length."
             )
+
+            if let resolved,
+               effectiveAudioXfade > 0,
+               resolved.effectiveAudioCrossfade < effectiveAudioXfade - 0.01 {
+                LuttyRowNote(
+                    String(
+                        format: "Audio crossfade shortened to %.2f s due to available clip handles.",
+                        locale: Locale(identifier: "en_US_POSIX"),
+                        resolved.effectiveAudioCrossfade
+                    ),
+                    font: LuttyTheme.captionFont
+                )
+                .accessibilityIdentifier("lutty.video.transitions.audioCrossfadeWarning")
+            }
         }
     }
 
