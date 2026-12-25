@@ -551,7 +551,7 @@ extension Workspace {
                 recordWorkspace.composite.loadSavedProject(synced)
             }
             if let recordState = opened.recordState {
-                recordWorkspace.applyProjectRecordState(recordState)
+                recordWorkspace.applyProjectRecordState((try? relinks.updated(recordState)) ?? recordState)
             }
         } else if let recordWorkspace = loadedRecord,
                   recordWorkspace.composite.project.name != activeDisplayName {
@@ -2167,6 +2167,9 @@ extension Workspace {
             }
             if sidecars.composite == nil, let composite = loadedRecord?.composite.project, !composite.sources.isEmpty {
                 sidecars.composite = composite
+            }
+            if sidecars.record == nil, let recordWorkspace = loadedRecord, recordWorkspace.recordStateForRelinkCheck != nil {
+                sidecars.record = recordWorkspace.snapshotProjectRecordState()
             }
         }
         return sidecars

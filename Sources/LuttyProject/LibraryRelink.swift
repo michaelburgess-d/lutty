@@ -65,6 +65,13 @@ public struct LibraryRelink: Equatable, Sendable {
             move(copy, to: VirtualCopyKey.path(copying: to, id: parts.id), in: &slice, pending: &pending,
                  bookmark: bookmark, dropsOldBookmark: dropsOldBookmark)
         }
+        // Other files' edits and snapshots can also name the moved file (for example, as a Shot Match reference).
+        let remap = pathRemap
+        for (path, edit) in slice.edits {
+            guard let updated = try? remap.updated(edit) else { continue }
+            slice.edits[path] = updated
+            pending.setEdit(updated, forFilePath: path)
+        }
     }
 
     private func move(_ from: String, to: String, in slice: inout LibraryFolderSlice,

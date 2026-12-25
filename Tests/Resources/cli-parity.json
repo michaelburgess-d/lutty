@@ -8541,6 +8541,26 @@
       "inCLIdoc": true
     },
     {
+      "id": "transcript analyze",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "transcript show",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "transcript review",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "transcript apply",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
       "id": "audio show",
       "inCapabilities": true,
       "inCLIdoc": true

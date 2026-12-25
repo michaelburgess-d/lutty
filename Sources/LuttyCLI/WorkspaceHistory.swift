@@ -570,7 +570,7 @@ struct WorkspaceHistory: Codable {
             case "timeline split", "timeline speed", "timeline volume", "timeline ramp", "timeline conform", "timeline freeze",
                  "timeline trim", "timeline remove-cut", "timeline close-gap", "timeline delete", "timeline reset",
                  "timeline transition set", "timeline transition clear", "timeline audio-split set",
-                 "shots split", "media moments keep-only":
+                 "shots split", "media moments keep-only", "transcript apply":
                 self = .timeline
             case "shots grade set", "shots grade reset": self = .shotGrades
             case "grade match apply", "grade match set", "grade match remove": self = .shotMatch
@@ -1172,6 +1172,13 @@ struct WorkspaceHistory: Codable {
             || undone.contains { $0.files.contains(where: matches) }
     }
 
+    var referencedPaths: [String] {
+        var paths: [String] = []
+        for entry in applied { paths.append(contentsOf: entry.files) }
+        for entry in undone { paths.append(contentsOf: entry.files) }
+        return paths
+    }
+
     mutating func relink(from old: String, to new: String) {
         for index in applied.indices { applied[index].relink(from: old, to: new) }
         for index in undone.indices { undone[index].relink(from: old, to: new) }
@@ -1497,6 +1504,8 @@ struct WorkspaceHistory: Codable {
                     case "timeline delete": "Delete Shot"
                     case "timeline reset": "Reset All Cuts"
                     case "media moments keep-only": "Keep Only Moments"
+                    case "transcript apply":
+                        (output as? [String: Any])?["historyLabel"] as? String ?? "Clean Up Transcript"
                     default: id
                     }
                     history.append(Entry(sequence: history.sequence, command: id, scope: .timeline, label: label,
@@ -1525,7 +1534,13 @@ struct WorkspaceHistory: Codable {
                 let (nextSequence, overflow) = history.sequence.addingReportingOverflow(1)
                 guard !overflow else { throw CLIError.failed("E_HISTORY", "Workspace edit history is out of sequence numbers.") }
                 history.sequence = nextSequence
-                let fieldLabel = id == "timeline volume" ? Self.timelineVolumeLabel(for: command) : nil
+                let fieldLabel: String? = if id == "timeline volume" {
+                    Self.timelineVolumeLabel(for: command)
+                } else if id == "transcript apply" {
+                    (output as? [String: Any])?["historyLabel"] as? String ?? "Clean Up Transcript"
+                } else {
+                    nil
+                }
                 history.append(Entry(sequence: history.sequence, command: id, field: field, patches: patches, label: fieldLabel))
                 after.history = history
                 return

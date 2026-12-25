@@ -247,6 +247,7 @@ enum LuttySectionRegistry {
         .section("text.presets", .page(.text)),
         .section("text.layers", .page(.text)),
         .group("text.canvasScale", .page(.text)),
+        .section("text.transcript", .page(.text)),
     ]
 
     private static let export: [LuttySectionEntry] = [

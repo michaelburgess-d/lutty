@@ -221,7 +221,8 @@ extension Workspace {
         }
         return ProjectRelink.useProblem(
             replacement, reel: unifyLoaded ? unify.commit : nil, composite: loadedRecord?.composite.project,
-            compositeFolder: loadedRecord?.composite.baseDirectory)
+            compositeFolder: loadedRecord?.composite.baseDirectory,
+            record: loadedRecord?.recordStateForRelinkCheck)
     }
 
     /// Whether anything has been done to `file` in this session.
@@ -259,15 +260,18 @@ extension Workspace {
         } else if selection?.mediaFile == missing {
             select(nil)
         }
-        for copy in virtualCopies(of: missing) {
+        let copies = virtualCopies(of: missing)
+        var movedOldByNew: [String: String] = [relink.to: relink.from]
+        for copy in copies {
+            let oldKey = LibraryPathKey.normalizedFilePath(copy.path)
             let moved = URL(fileURLWithPath: relink.pathRemap.newPath(for: copy.path) ?? copy.path)
-            let copyKey = LibraryPathKey.normalizedFilePath(copy.path)
             let movedKey = LibraryPathKey.normalizedFilePath(moved.path)
-            libraryBookmarkTasks.removeValue(forKey: copyKey)?.task.cancel()
+            movedOldByNew[movedKey] = oldKey
+            libraryBookmarkTasks.removeValue(forKey: oldKey)?.task.cancel()
             decisions[moved] = decisions.removeValue(forKey: copy)
             let copyMark = workflow.mark(for: copy)
-            if copyMark != .unmarked { librarySlice.marks[copyKey] = copyMark }
-            if let name = librarySlice.edits[copyKey]?.virtualCopy?.name { VirtualCopyNames.set(name, for: movedKey) }
+            if copyMark != .unmarked { librarySlice.marks[oldKey] = copyMark }
+            if let name = librarySlice.edits[oldKey]?.virtualCopy?.name { VirtualCopyNames.set(name, for: movedKey) }
             loadedLibraryFiles.insert(movedKey)
         }
         for (copy, saved) in projectSession.deletedVirtualCopies where copy.mediaFile == missing {
@@ -288,13 +292,40 @@ extension Workspace {
         let movesEnhance = librarySlice.enhanceByFile[relink.from] != nil
         let movesNotes = librarySlice.postNotes[relink.from] != nil
         let movesFacts = librarySlice.cameraFacts[relink.from] != nil
+        var movesSnapshots = !(librarySlice.edits[relink.from]?.snapshots ?? []).isEmpty
+            || !(librarySlice.edits[relink.to]?.snapshots ?? []).isEmpty
+            || copies.contains { copy in
+                !(librarySlice.edits[LibraryPathKey.normalizedFilePath(copy.path)]?.snapshots ?? []).isEmpty
+            }
         let mark = workflow.mark(for: missing)
         if mark != .unmarked { librarySlice.marks[relink.from] = mark }
+        let editsBefore = librarySlice.edits
         relink.apply(to: &librarySlice, pending: &pendingLibraryMutations, bookmark: bookmark,
                      dropsOldBookmark: dropsOldBookmark)
+        let rewritten = librarySlice.edits.filter { path, edit in
+            if let oldKey = movedOldByNew[path] {
+                return editsBefore[oldKey].flatMap { try? relink.pathRemap.updated($0) } != nil
+            }
+            return editsBefore[path] != edit
+        }
+        if !rewritten.isEmpty {
+            for url in Array(decisions.keys) {
+                let key = LibraryPathKey.normalizedFilePath(url.path)
+                if let edit = rewritten[key] {
+                    decisions[url] = savedGrade(edit, for: url)
+                }
+            }
+            if let selection, let edit = rewritten[LibraryPathKey.normalizedFilePath(selection.path)] {
+                grade = savedGrade(edit, for: selection)
+            }
+            if rewritten.contains(where: { editsBefore[movedOldByNew[$0.key] ?? $0.key]?.snapshots != $0.value.snapshots }) {
+                movesSnapshots = true
+            }
+        }
         loadedLibraryFiles.insert(relink.to)
         if movesEnhance { enhancePreferenceRevision += 1 }
         if movesNotes { postNotesRevision += 1 }
+        if movesSnapshots { snapshotsRevision += 1 }
         if movesFacts { picturesChanged() }
         workflow.replaceMarks(librarySlice.marks.isEmpty ? nil : librarySlice.marks)
         if let orders = libraryGlobal.profileGridOrder, let moved = relink.updated(profileGridOrder: orders) {
@@ -308,11 +339,12 @@ extension Workspace {
         relinkCompositions(relink.pathRemap)
     }
 
-    /// Points the project's Reel and Composite at the new files, along with the steps to undo in them.
+    /// Points the project's Reel, Composite and Record attachments at the new files, along with the steps to undo in them.
     private func relinkCompositions(_ moves: ProjectPathRemap) {
         projectSession.relinks = projectSession.relinks.followed(by: moves)
         if unifyLoaded { unify.relink(moves) }
         loadedRecord?.composite.relink(moves)
+        loadedRecord?.relink(moves)
     }
 
     // MARK: Undo and Redo
