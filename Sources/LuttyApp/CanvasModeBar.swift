@@ -30,6 +30,7 @@ enum CanvasModeKind: String, CaseIterable, Sendable {
     case brush
     case maskSelect
     case depthMaskPick
+    case colourPick
     case crop
     case retouch
     case typing
@@ -49,9 +50,10 @@ enum CanvasModeKind: String, CaseIterable, Sendable {
         case .brush: 4
         case .maskSelect: 5
         case .depthMaskPick: 6
-        case .pickFocus: 7
-        case .layoutStudio: 8
-        case .compositeReturn: 9
+        case .colourPick: 7
+        case .pickFocus: 8
+        case .layoutStudio: 9
+        case .compositeReturn: 10
         }
     }
 }
@@ -508,6 +510,7 @@ extension Workspace {
             brushModeBarModel,
             maskSelectModeBarModel,
             depthMaskPickModeBarModel,
+            colourPickModeBarModel,
             pickFocusModeBarModel,
             compositeReturnModeBarModel,
             stageLabelModel,
@@ -710,6 +713,18 @@ extension Workspace {
                               hint: "Finish picking the depth mask range.") {
                 self.endPickingDepthMask()
             },
+            keyHint: "Esc"
+        )
+    }
+
+    private var colourPickModeBarModel: CanvasModeBarModel? {
+        guard colourPickOverlayActive else { return nil }
+        return CanvasModeBarModel(
+            kind: .colourPick,
+            title: "Pick Colour",
+            state: colourPick?.changeID == nil ? "click it, or drag across it" : "click again to change it",
+            systemImage: "eyedropper",
+            doneAction: .init("Done", systemImage: "checkmark", hint: "Finish picking the colour.") { self.endPickingColour() },
             keyHint: "Esc"
         )
     }

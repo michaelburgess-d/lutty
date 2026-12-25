@@ -913,6 +913,7 @@ extension Workspace {
         if isComparingMatchReference { endMatchReferenceComparison() }
         if styleBrush.enabled { styleBrush.enabled = false }
         _ = depthSession.endPickingDepthMask()
+        endPickingColour()
         depthSession.showDownloadPrompt = false
         depthSession.isPickingFocus = true
         viewerRedraw.send()
@@ -950,6 +951,7 @@ extension Workspace {
         if styleBrush.enabled { styleBrush.enabled = false }
         selectedStyleLayer = layerID
         _ = depthSession.endPickingFocus()
+        endPickingColour()
         depthSession.depthMaskPickLayerID = layerID
         viewerRedraw.send()
         if grade.depthMap == nil {

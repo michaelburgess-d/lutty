@@ -359,6 +359,8 @@ private struct Bitmap {
         grade.picture.contrast = 0.2
         grade.picture.warmth = 0.3
         grade.picture.vignette = 0.6
+        grade.picture.colours = [ColourChange(sample: ColourSample(hue: 8, saturation: 0.9, brightness: 0.9), hue: 0.5, brightness: -0.3)]
+        grade.picture.curve = BrightnessCurve(points: [.init(x: 0, y: 0.04), .init(x: 0.5, y: 0.6), .init(x: 1, y: 1)])
         grade.styleLayers = [StyleLayerDecision(styleKey: "mono", strength: 0.6)]
         var detailed = grade
         detailed.picture.definition = 0.5

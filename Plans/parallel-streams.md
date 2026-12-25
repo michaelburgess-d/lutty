@@ -11,6 +11,17 @@ Four T3 threads each take one part of the [roadmap](README.md) in their own work
 
 Not in this round: the 30-minute recording check and the camera, drone and phone checks need the owner. Drift correction waits for that recording. 
 
+**Scenario fixes come first** (25 December 2026). Numbers are from [what to fix first](scenarios/investigation.md):
+
+| Stream | Fixes, in order |
+|---|---|
+| **Shoot** | 2 Copy for WhatsApp → 10 order by time taken → 12 Shared list → 14 Reels from whole Moments → 11 WhatsApp video, after the owner has tested the limit |
+| **Recording** | 1 hide learners → 3 frozen screen → 4 remember the class setup → 5 no trouble in class → 6 cut a whole take → chapters for 15 |
+| **Collections** | 7 iPhone photos, [Zoom advice](scenarios/investigation.md) in the teaching guide, then tutorials |
+| **Protect** | 9 honest exports → 15 captions and Course Clip. 13 Drafts waits for the owner |
+
+Don't merge 146 until a Reel can hold several shots from one recording, because that changes how Reels are saved.
+
 **After the first list** (start these as soon as a delegate is free):
 
 - **Shoot:** [92](92-personal-auto-NEXT.md) what is left → [146](146-intelligent-reels-NEXT.md)

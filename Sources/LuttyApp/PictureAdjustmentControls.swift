@@ -40,6 +40,8 @@ struct PictureAdjustmentControls: View {
     /// PICTURE tutorials (round 2): marks the Light and Colour groups for the `adjust-light` and `adjust-colour`
     /// tutorial steps. Only Styles › Look's Whole Picture Adjustments sets it; the marker never changes per instance.
     var marksTutorialGroups = false
+    /// Where selective colours and the brightness curve can be changed: the open picture, or one of its local masks.
+    var colourTarget: (workspace: Workspace, layerID: UUID?)? = nil
     /// Latches widened slider scales for the duration of a drag gesture so crossing ±1 or ±4 EV never jumps the knob.
     /// Uses `@StateObject` rather than `@State`, since Command Line Tools builds omit Xcode's `SwiftUIMacros` plugin.
     @StateObject private var draggedScales = DraggedScaleState()
@@ -106,9 +108,12 @@ struct PictureAdjustmentControls: View {
                            palette: .blackPoint,
                            detail: "Deepens the darkest tones toward black, or lifts them for a faded look, leaving midtones and highlights alone.")
                 }
+                if colourTarget != nil {
+                    BrightnessCurveEditor(curve: $adjustments.curve, onEditingChanged: onEditingChanged)
+                }
             }
             .resetAction(title: "Reset Light",
-                         detail: "Resets Exposure, Brilliance, Contrast, Highlights, Shadows and Black Point to neutral. ⌘Z restores them.",
+                         detail: "Resets Exposure, Brilliance, Contrast, Highlights, Shadows, Black Point and the brightness curve to neutral. ⌘Z restores them.",
                          target: "neutral",
                          disabled: !adjustments.hasLightAdjustments) {
                 resetGroup(.light)
@@ -130,9 +135,13 @@ struct PictureAdjustmentControls: View {
                            palette: .tint, accent: LuttyTheme.success,
                            detail: "Shifts the colour balance toward green or magenta.")
                 }
+                if let colourTarget {
+                    ColourChangeControls(workspace: colourTarget.workspace, layerID: colourTarget.layerID,
+                                         colours: $adjustments.colours, onEditingChanged: onEditingChanged)
+                }
             }
             .resetAction(title: "Reset Colour",
-                         detail: "Resets Saturation, Vibrance, Warmth and Tint to neutral. ⌘Z restores them.",
+                         detail: "Resets Saturation, Vibrance, Warmth and Tint to neutral, and removes the picked colours. ⌘Z restores them.",
                          target: "neutral",
                          disabled: !adjustments.hasColorAdjustments) {
                 resetGroup(.color)
@@ -223,13 +232,13 @@ struct PictureAdjustmentControls: View {
         adjustedDetail([
             adjustments.exposure, adjustments.brilliance, adjustments.contrast,
             adjustments.highlights, adjustments.shadows, adjustments.blackPoint,
-        ])
+        ], others: adjustments.hasBrightnessCurve ? 1 : 0)
     }
 
     private var colorDetail: String? {
         adjustedDetail([
             adjustments.saturation, adjustments.vibrance, adjustments.warmth, adjustments.tint,
-        ])
+        ], others: adjustments.colours.filter { !$0.isIdentity }.count)
     }
 
     private var rgbDetail: String? {
@@ -247,8 +256,8 @@ struct PictureAdjustmentControls: View {
         return isShotDelta ? "Shot · \(base)" : base
     }
 
-    private func adjustedDetail(_ values: [Double]) -> String? {
-        let count = values.filter { $0 != 0 }.count
+    private func adjustedDetail(_ values: [Double], others: Int = 0) -> String? {
+        let count = values.filter { $0 != 0 }.count + others
         guard count > 0 else { return nil }
         let base = count == 1 ? "Adjusted" : "\(count) adjusted"
         return isShotDelta ? "Shot · \(base)" : base

@@ -17,14 +17,43 @@ public struct PictureAdjustments: Codable, Equatable, Sendable {
     public var sharpness = 0.0
     public var vignette = 0.0
     public var rgb = TonalRGBAdjustments()
+    /// Selective-colour adjustments anchored to frozen working-space samples (at most `ColourChange.maxCount`).
+    public var colours: [ColourChange] = []
+    /// Master brightness curve with 2 to 8 ordered points in `0...1`, nil when identity.
+    public var curve: BrightnessCurve? = nil
     /// Depth-driven optical effects (Lens Blur & Atmospheric Haze), nil when defaults/inactive.
     public var depth: DepthAdjustments? = nil
     /// Use temporal video denoising instead of spatial noise reduction (video only).
     public var temporalNoiseReduction = false
     /// Synthetic optical-flow motion blur strength in `0...1` (`0.5` ≈ 180° shutter; video only).
     public var motionBlur = 0.0
+    /// The part of the sliders that remembered tweaks added, so it is never counted twice and can be taken off again.
+    public var autoTweaks = AutoBiasSliderRecord()
 
     public init() {}
+
+    /// The sliders without anything remembered tweaks added, keeping changes made by hand since.
+    public var withoutAutoTweaks: PictureAdjustments {
+        var copy = self
+        for (control, entry) in autoTweaks.entries {
+            copy[keyPath: control.keyPath] = Self.clamp(self[keyPath: control.keyPath] - entry.amount, to: control.range)
+        }
+        copy.autoTweaks = AutoBiasSliderRecord()
+        return copy
+    }
+
+    /// Returns the sliders still where Auto left them to their values without remembered tweaks. A slider the person
+    /// moved since is left alone.
+    public func turningOffAutoTweaks() -> PictureAdjustments {
+        guard let active = autoTweaks.activeBias(in: self) else { return self }
+        var copy = self
+        for control in active.offsets.keys {
+            guard let entry = autoTweaks.entries[control] else { continue }
+            copy[keyPath: control.keyPath] = entry.withoutBias
+            copy.autoTweaks.entries[control] = nil
+        }
+        return copy
+    }
 
     public var effectiveDepth: DepthAdjustments {
         depth ?? DepthAdjustments()
@@ -34,6 +63,22 @@ public struct PictureAdjustments: Codable, Equatable, Sendable {
         depth.map { !$0.isIdentity } ?? false
     }
 
+    public var effectiveCurve: BrightnessCurve {
+        curve ?? .identity
+    }
+
+    public var hasBrightnessCurve: Bool {
+        curve.map { !$0.isIdentity } ?? false
+    }
+
+    public var hasSelectiveColours: Bool {
+        !colours.isEmpty
+    }
+
+    public var hasEffectiveSelectiveColours: Bool {
+        colours.contains { !$0.isIdentity }
+    }
+
     public var withoutDepth: PictureAdjustments {
         var copy = self
         copy.depth = nil
@@ -41,13 +86,15 @@ public struct PictureAdjustments: Codable, Equatable, Sendable {
     }
 
     public var isIdentity: Bool {
-        self.withoutDepth == PictureAdjustments() && !hasDepthEffects
+        var copy = self.withoutDepth
+        copy.curve = copy.curve?.normalized()
+        return copy == PictureAdjustments() && !hasDepthEffects
     }
 
     private enum CodingKeys: String, CodingKey {
         case exposure, contrast, brilliance, blackPoint, saturation, vibrance
         case highlights, shadows, warmth, tint, definition, noiseReduction, sharpness, vignette
-        case rgb, depth, temporalNoiseReduction, motionBlur
+        case rgb, colours, curve, depth, temporalNoiseReduction, motionBlur, autoTweaks
     }
 
     public init(from decoder: Decoder) throws {
@@ -67,9 +114,13 @@ public struct PictureAdjustments: Codable, Equatable, Sendable {
         sharpness = try values.decodeIfPresent(Double.self, forKey: .sharpness) ?? 0
         vignette = try values.decodeIfPresent(Double.self, forKey: .vignette) ?? 0
         rgb = try values.decodeIfPresent(TonalRGBAdjustments.self, forKey: .rgb) ?? TonalRGBAdjustments()
+        colours = Array((try values.decodeIfPresent([ColourChange].self, forKey: .colours) ?? []).prefix(ColourChange.maxCount))
+        curve = try values.decodeIfPresent(BrightnessCurve.self, forKey: .curve)?.normalized()
         depth = try values.decodeIfPresent(DepthAdjustments.self, forKey: .depth)?.normalized()
         temporalNoiseReduction = try values.decodeIfPresent(Bool.self, forKey: .temporalNoiseReduction) ?? false
         motionBlur = Self.clamp(try values.decodeIfPresent(Double.self, forKey: .motionBlur) ?? 0, to: 0...1)
+        // Damaged bookkeeping must not cost the person the edit itself.
+        autoTweaks = (try? values.decodeIfPresent(AutoBiasSliderRecord.self, forKey: .autoTweaks)) ?? AutoBiasSliderRecord()
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -91,11 +142,20 @@ public struct PictureAdjustments: Codable, Equatable, Sendable {
         if !rgb.isIdentity {
             try values.encode(rgb, forKey: .rgb)
         }
+        if !colours.isEmpty {
+            try values.encode(Array(colours.prefix(ColourChange.maxCount)), forKey: .colours)
+        }
+        if let curve = curve?.normalized() {
+            try values.encode(curve, forKey: .curve)
+        }
         if let depth = depth?.normalized() {
             try values.encode(depth, forKey: .depth)
         }
         if temporalNoiseReduction {
             try values.encode(temporalNoiseReduction, forKey: .temporalNoiseReduction)
+        }
+        if !autoTweaks.isEmpty {
+            try values.encode(autoTweaks, forKey: .autoTweaks)
         }
         let normalizedMotionBlur = Self.clamp(motionBlur, to: 0...1)
         if normalizedMotionBlur != 0 {
@@ -106,7 +166,12 @@ public struct PictureAdjustments: Codable, Equatable, Sendable {
     public var isValid: Bool {
         [exposure, contrast, brilliance, blackPoint, saturation, vibrance,
          highlights, shadows, warmth, tint, definition, noiseReduction, sharpness, vignette, motionBlur]
-            .allSatisfy(\.isFinite) && rgb.isValid && (depth?.isValid ?? true)
+            .allSatisfy(\.isFinite)
+            && rgb.isValid
+            && colours.count <= ColourChange.maxCount
+            && colours.allSatisfy(\.isValid)
+            && (curve?.isValid ?? true)
+            && (depth?.isValid ?? true)
     }
 
     public var hasValidBounds: Bool {
@@ -126,6 +191,9 @@ public struct PictureAdjustments: Codable, Equatable, Sendable {
             && vignette.isFinite && (0...1).contains(vignette)
             && motionBlur.isFinite && (0...1).contains(motionBlur)
             && rgb.isValid
+            && colours.count <= ColourChange.maxCount
+            && colours.allSatisfy(\.hasValidBounds)
+            && (curve?.hasValidBounds ?? true)
             && (depth?.hasValidBounds ?? true)
     }
 
@@ -133,11 +201,13 @@ public struct PictureAdjustments: Codable, Equatable, Sendable {
         var copy = self
         copy.vignette = 0
         copy.depth = nil
+        copy.curve = copy.curve?.normalized()
         return copy
     }
 
     public var hasLightAdjustments: Bool {
         exposure != 0 || brilliance != 0 || contrast != 0 || highlights != 0 || shadows != 0 || blackPoint != 0
+            || curve?.normalized() != nil
     }
 
     public mutating func resetLight() {
@@ -147,10 +217,12 @@ public struct PictureAdjustments: Codable, Equatable, Sendable {
         highlights = 0
         shadows = 0
         blackPoint = 0
+        curve = nil
+        autoTweaks.copy(StyleAutoControl.tone, from: AutoBiasSliderRecord())
     }
 
     public var hasColorAdjustments: Bool {
-        saturation != 0 || vibrance != 0 || warmth != 0 || tint != 0
+        saturation != 0 || vibrance != 0 || warmth != 0 || tint != 0 || !colours.isEmpty
     }
 
     public mutating func resetColor() {
@@ -158,6 +230,8 @@ public struct PictureAdjustments: Codable, Equatable, Sendable {
         vibrance = 0
         warmth = 0
         tint = 0
+        colours = []
+        autoTweaks.copy(StyleAutoControl.temperature.union([.vibrance]), from: AutoBiasSliderRecord())
     }
 
     public func hasDetailAdjustments(includeVignette: Bool = true) -> Bool {
@@ -174,6 +248,8 @@ public struct PictureAdjustments: Codable, Equatable, Sendable {
 
     public func normalized() -> PictureAdjustments {
         var copy = self
+        copy.colours = Array(colours.prefix(ColourChange.maxCount)).map { $0.normalized() }
+        copy.curve = curve?.normalized()
         copy.depth = depth?.normalized()
         copy.motionBlur = Self.clamp(motionBlur, to: 0...1)
         return copy
@@ -210,7 +286,26 @@ extension GradeEngine {
     public func adjustPicture(_ source: CIImage, with adjustments: PictureAdjustments,
                               includeVignette: Bool = true,
                               skipSpatialNoiseReduction: Bool = false) -> CIImage {
-        guard adjustments.withoutDepth != PictureAdjustments() else { return source }
+        var unusedEntry: CIImage?
+        return adjustPicture(
+            source,
+            with: adjustments,
+            includeVignette: includeVignette,
+            skipSpatialNoiseReduction: skipSpatialNoiseReduction,
+            captureSelectiveColourEntry: false,
+            selectiveColourEntry: &unusedEntry
+        )
+    }
+
+    func adjustPicture(_ source: CIImage, with adjustments: PictureAdjustments,
+                       includeVignette: Bool = true,
+                       skipSpatialNoiseReduction: Bool = false,
+                       captureSelectiveColourEntry: Bool,
+                       selectiveColourEntry: inout CIImage?) -> CIImage {
+        if adjustments.withoutDepth.isIdentity {
+            if captureSelectiveColourEntry { selectiveColourEntry = source }
+            return source
+        }
         let extent = source.extent
         var image = source
         if !skipSpatialNoiseReduction {
@@ -238,6 +333,15 @@ extension GradeEngine {
         }
         if !adjustments.rgb.isIdentity {
             image = applyTonalRGB(image, with: adjustments.rgb)
+        }
+        if captureSelectiveColourEntry {
+            selectiveColourEntry = image
+        }
+        if adjustments.hasEffectiveSelectiveColours {
+            image = applySelectiveColours(image, with: adjustments.colours)
+        }
+        if adjustments.hasBrightnessCurve {
+            image = applyBrightnessCurve(image, with: adjustments.curve)
         }
         let definition = PictureAdjustments.clamp(adjustments.definition, to: 0...1)
         if definition > 0, !extent.isInfinite, !extent.isEmpty, let kernel = Self.definitionKernel {

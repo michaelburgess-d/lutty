@@ -1,14 +1,24 @@
 # 151 · Pick a colour and change it
 
-**NEXT.** In Picture, choose **Pick colour**, sample the image or drag across a patch, then change Hue, Saturation or Brightness. Show the chosen swatch and a temporary highlight of affected pixels. Keep range width, feather and a simple tone curve under More. No graph editor or separate grading page.
+**NEXT.** Click a colour in the picture, then change its hue, saturation or brightness. Everything else stays as it was.
 
-## First delivery
+## 1. Pick a colour
 
-1. Sample a small neighbourhood of the image entering the adjustment, excluding text and guides. Reject empty samples and explain when a neutral has no stable hue. Freeze the sample so changing hue cannot move the selection. Let a new click refine or replace it.
-2. Weight nearby colours smoothly across hue wraparound. Protect greys and texture. Combine the range with a [local mask](144-masks-and-portraits-NEXT.md) to exclude similar colours elsewhere. A sampled jacket colour stays stable across frames. Tracking the jacket is a separate choice.
-3. Add a small master brightness curve with draggable points, reset and keyboard adjustment. Use a predictable smooth interpolation without ringing. Save ordered corrections, reference colour space, range and strength. Show before/after and preserve one-step undo for a drag.
-4. Expose the resolved parameters in the CLI, recipes and Automation. Batch reuses the chosen colour, never a source screen coordinate. Show items with no meaningful match in the proof. Share the same transform across stills, video and [linked looks](153-linked-looks-NEXT.md).
+- **Pick Colour** is in Adjustments › Colour, for the whole picture and for a local mask. A click takes the colour around it, and a drag takes the average of the patch. Another click picks it again, and Esc or Done finishes. A grey has no colour to pick, and Lutty says so.
+- The colour is taken as it is before it is changed, so changing its hue never moves what is selected. What is saved is the colour, not the place, so it works on another photo and on every frame of a clip.
+- Colours near it change with it, less and less with distance and across 0°. Greys and almost black tones are left alone. A local mask keeps the change to one place.
+- Each colour has a swatch. Hue, Saturation and Brightness are shown, with Range and Feather under More. **Show Area** marks what changes, and so does holding Range or Feather. A picture can have eight.
+
+## 2. Brightness curve
+
+- The curve is in Adjustments › Light. Click to add a point, up to eight, and drag it. Delete or a double-click removes it, the arrow keys move it, and Reset makes the line straight. It never swaps two tones.
+- A drag is one step that can be undone.
+
+## 3. Everywhere else
+
+- Preview and export draw the same pixels. Copy Edits, recipes and Automation carry the colours and the curve.
+- On the command line: `picture colour list`, `add`, `set` and `remove`, and `picture curve POINTS|reset`.
 
 ## Prove it
 
-Darken a blue sky while protecting blue clothing. Shift foliage without changing a neutral chart. Check a red across the hue boundary, saturated edges and a noisy moving subject for flicker. Compare saved frames with the full-quality viewer and CLI, including a masked adjustment and an identity curve. Measure clicks and time to the intended change against the existing brush workflow.
+Darken a blue sky beside blue clothing, with a mask. Shift foliage beside a grey chart. Pick a red near 0°, and look for flicker on a noisy moving subject. Compare a saved frame with the viewer and the command line.

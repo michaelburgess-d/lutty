@@ -367,20 +367,75 @@ struct EditRecipe {
         if let rawRGB = updates.removeValue(forKey: "rgb") {
             rgb = try updatingTonalRGB(rgb, with: rawRGB)
         }
+        var colours = settings.colours
+        if let rawColours = updates.removeValue(forKey: "colours") {
+            colours = try updatingSelectiveColours(with: rawColours)
+        }
+        var curve = settings.curve
+        if let rawCurve = updates.removeValue(forKey: "curve") {
+            curve = try updatingBrightnessCurve(with: rawCurve)
+        }
         var depth = settings.depth
         if let rawDepth = updates.removeValue(forKey: "depth") {
             depth = try updatingDepth(depth ?? DepthAdjustments(), with: rawDepth)
         }
         var base = settings
         base.rgb = TonalRGBAdjustments()
+        base.colours = []
+        base.curve = nil
         base.depth = nil
+        base.autoTweaks = AutoBiasSliderRecord()
         var result = try updating(base, with: updates, optional: ["temporalNoiseReduction", "motionBlur"])
         result.rgb = rgb
+        result.colours = colours
+        result.curve = curve
         result.depth = depth?.normalized()
+        result.autoTweaks = settings.autoTweaks
         guard result.hasValidBounds else {
-            throw CLIError.usage("Picture adjustments are out of range (exposure -4...4; tone/color/RGB -1...1; detail/vignette/depth 0...1; haze tint -1...1).")
+            throw CLIError.usage("Picture adjustments are out of range (exposure -4...4; tone/color/RGB/selective amounts -1...1; detail/vignette/depth 0...1; haze tint -1...1).")
         }
         return result
+    }
+
+    private static func updatingSelectiveColours(with object: Any) throws -> [ColourChange] {
+        if object is NSNull { return [] }
+        guard let list = object as? [[String: Any]] else {
+            throw CLIError.usage("Picture colours must be a JSON array or null.")
+        }
+        guard list.count <= ColourChange.maxCount else {
+            throw CLIError.usage("At most \(ColourChange.maxCount) selective colours are supported.")
+        }
+        do {
+            let encoded = try JSONSerialization.data(withJSONObject: list)
+            let decoded = try JSONDecoder().decode([ColourChange].self, from: encoded)
+            guard decoded.allSatisfy(\.hasValidBounds) else {
+                throw CLIError.usage("Selective colour values are out of range.")
+            }
+            return decoded.map { $0.normalized() }
+        } catch let error as CLIError {
+            throw error
+        } catch {
+            throw CLIError.usage("Invalid selective colours in picture settings.")
+        }
+    }
+
+    private static func updatingBrightnessCurve(with object: Any) throws -> BrightnessCurve? {
+        if object is NSNull { return nil }
+        guard object is [String: Any] else {
+            throw CLIError.usage("Picture curve must be a JSON object or null.")
+        }
+        do {
+            let encoded = try JSONSerialization.data(withJSONObject: object)
+            let decoded = try JSONDecoder().decode(BrightnessCurve.self, from: encoded)
+            guard decoded.hasValidBounds else {
+                throw CLIError.usage("Brightness curve needs 2 to 8 ordered points in 0...1.")
+            }
+            return decoded.normalized()
+        } catch let error as CLIError {
+            throw error
+        } catch {
+            throw CLIError.usage("Invalid brightness curve in picture settings.")
+        }
     }
 
     private static func updatingDepth(_ current: DepthAdjustments, with object: Any) throws -> DepthAdjustments? {
