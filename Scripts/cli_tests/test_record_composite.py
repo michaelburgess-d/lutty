@@ -20,7 +20,7 @@ from .fixtures import (
     write_solid_rgba_png,
     write_tone_wav,
 )
-from .harness import CLI, ROOT, cli_path, probe, scenario
+from .harness import CLI, ROOT, cli_path, digest, probe, scenario
 
 
 @scenario(name="record_cli", tier="full", needs_samples=False, needs_ffmpeg=False, tags=("record",))
@@ -1620,6 +1620,102 @@ def composite_cli(cli, root):
     voice_ids = [v["sourceID"] for v in handover_plan["audioVoices"]]
     assert voice_ids == ["voice"], handover_plan["audioVoices"]
 
+    # 9b. composite draft --session FOLDER: improved draft preserves originals, layout, cues, and lists changes
+    draft_take_dir = root / "Draft Take"
+    shutil.copytree(take_dir, draft_take_dir)
+    # Place the layout cue (0.60 s) and mark (0.80 s) inside the spoken span so both scenes survive leading trim.
+    draft_manifest = json.loads((draft_take_dir / "session.json").read_text())
+    draft_manifest["cues"] = [
+        {"kind": {"kind": "layout", "number": 3}, "clockNanoseconds": 1600000000},
+        {"kind": {"kind": "content-start", "index": 0}, "clockNanoseconds": 1700000000},
+        {"kind": {"kind": "mark"}, "clockNanoseconds": 1800000000},
+    ]
+    (draft_take_dir / "session.json").write_text(json.dumps(draft_manifest))
+    # Replace voice.wav with 0.45 s silence + 0.70 s of a quiet 440 Hz tone + 0.45 s silence (1.6 s total)
+    subprocess.run(
+        [
+            "ffmpeg", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono:d=0.45",
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=0.70",
+            "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono:d=0.45",
+            "-filter_complex", "[1:a]volume=-25dB[quiet];[0:a][quiet][2:a]concat=n=3:v=0:a=1[a]",
+            "-map", "[a]",
+            "-c:a", "pcm_s16le",
+            str(draft_take_dir / "voice.wav"),
+        ],
+        check=True,
+        timeout=30,
+    )
+    original_digests = {
+        name: digest(draft_take_dir / name)
+        for name in ("camera.mov", "screen.mov", "voice.wav", "session.json")
+    }
+
+    draft_proj = root / "draft.composite.json"
+    draft_preview = cli.call(
+        "composite", "draft", draft_proj,
+        "--session", draft_take_dir,
+        "--changes-only",
+        without_workspace=True,
+    )
+    assert draft_preview["written"] is False and not draft_proj.exists(), draft_preview
+    preview_kinds = {c["kind"] for c in draft_preview["changes"]}
+    assert {"speech-cleanup", "trim-leading-silence", "trim-trailing-silence"} <= preview_kinds, draft_preview
+
+    draft_wf = root / "draft.luttyworkflow"
+    draft_res = cli.call(
+        "composite", "draft", draft_proj,
+        "--session", draft_take_dir,
+        "--emit-workflow", draft_wf,
+        without_workspace=True,
+    )
+    assert draft_res["written"] is True and draft_proj.is_file() and draft_wf.is_file(), draft_res
+    for name, before_sha in original_digests.items():
+        assert digest(draft_take_dir / name) == before_sha, f"original take file modified: {name}"
+    d_sources = {s["id"]: s for s in draft_res["project"]["sources"]}
+    assert d_sources["voice"]["audioEdits"]["voiceMode"] == "isolate", d_sources["voice"]
+    assert d_sources["voice"]["audioEdits"]["normalizeLoudness"] is True, d_sources["voice"]
+    assert d_sources["voice"].get("trimStartSeconds", 0) > 0, d_sources["voice"]
+    assert d_sources["voice"].get("trimEndSeconds", 0) > d_sources["voice"]["trimStartSeconds"], d_sources["voice"]
+    assert [s["layoutID"] for s in draft_res["project"]["scenes"]] == ["presenter", "side-by-side"], draft_res["project"]["scenes"]
+    assert len(draft_res["project"]["marks"]) == 1, draft_res["project"]["marks"]
+
+    draft_wf_check = cli.call("automation", "validate", draft_wf, without_workspace=True)
+    assert len(draft_wf_check["compositeSteps"]) == 1, draft_wf_check
+
+    draft_plan = cli.call("composite", "plan", draft_proj, without_workspace=True)
+    assert [v["sourceID"] for v in draft_plan["audioVoices"]] == ["voice"], draft_plan["audioVoices"]
+    assert draft_plan["durationSeconds"] < handover_plan["durationSeconds"], (draft_plan, handover_plan)
+
+    # Replaying the recorded draft on the take as recorded gives the same edit.
+    undrafted = root / "undrafted.composite.json"
+    cli.call("composite", "new", undrafted, "--session", draft_take_dir, without_workspace=True)
+    replayed_plan = cli.call("composite", "plan", undrafted, "--workflow", draft_wf, without_workspace=True)
+    assert abs(replayed_plan["durationSeconds"] - draft_plan["durationSeconds"]) < 1e-6, (replayed_plan, draft_plan)
+    assert replayed_plan["scenes"] == draft_plan["scenes"], (replayed_plan, draft_plan)
+
+    # A change can also be turned off in a draft that was saved with it.
+    turned_off = cli.call(
+        "composite", "draft", draft_proj, "--disable", "trim-leading-silence,trim-trailing-silence", "--changes-only",
+        without_workspace=True,
+    )
+    assert "speech-cleanup" in {c["kind"] for c in turned_off["changes"]}, turned_off
+    assert all(s.get("trimStartSeconds") is None and s.get("trimEndSeconds") is None
+               for s in turned_off["project"]["sources"]), turned_off
+
+    draft_no_trim = root / "draft-no-trim.composite.json"
+    no_trim_res = cli.call(
+        "composite", "draft", draft_no_trim,
+        "--session", draft_take_dir,
+        "--disable", "trim-leading-silence,trim-trailing-silence",
+        without_workspace=True,
+    )
+    no_trim_kinds = {c["kind"] for c in no_trim_res["changes"]}
+    assert "speech-cleanup" in no_trim_kinds, no_trim_res
+    assert "trim-leading-silence" not in no_trim_kinds and "trim-trailing-silence" not in no_trim_kinds, no_trim_res
+    nt_sources = {s["id"]: s for s in no_trim_res["project"]["sources"]}
+    assert nt_sources["voice"].get("trimStartSeconds") is None and nt_sources["voice"].get("trimEndSeconds") is None, nt_sources["voice"]
+
     # 10. view page record --section composite|capture|stream
     view_comp = cli.call("view", "page", "record", "--section", "composite")
     assert view_comp["page"] == "record" and view_comp["recordSection"] == "composite", view_comp
@@ -1629,6 +1725,121 @@ def composite_cli(cli, root):
     assert view_stream["page"] == "record" and view_stream["recordSection"] == "stream", view_stream
     # --section rejected on non-record pages
     cli.call("view", "page", "media", "--section", "composite", expected=("E_USAGE", 2))
+
+    # 11. composite annotation add / list / edit / remove + automatic step numbering + workflow emit
+    ann_wf = root / "annotations-wf.json"
+    unmarked_path = root / "before-annotations.json"
+    shutil.copy(proj_path, unmarked_path)
+    hl_res = cli.call(
+        "composite", "annotation", "add", proj_path,
+        "--kind", "highlight",
+        "--id", "hl-1",
+        "--source", "screen",
+        "--start", "0.2",
+        "--duration", "0.6",
+        "--rect", "0.15,0.15,0.70,0.70",
+        "--text", "Focus here",
+        "--fade-in", "0.05",
+        "--fade-out", "0.05",
+        "--color", "#FFFF00",
+        "--fill-opacity", "0.9",
+        "--emit-workflow", ann_wf,
+        without_workspace=True,
+    )
+    for option in ("--fill-opacity", "--stroke-width"):
+        cli.call("composite", "annotation", "add", proj_path, "--kind", "step", "--source", "screen", "--start", "0.2",
+                 option, "0.2", without_workspace=True, expected=("E_USAGE", 2))
+    hl = hl_res["annotation"]
+    assert hl["id"] == "hl-1" and hl["kind"] == "highlight", hl
+    assert hl["anchor"] == {"kind": "source", "sourceID": "screen"}, hl
+    assert hl["text"] == "Focus here", hl
+    assert abs(hl["timing"]["startSeconds"] - 0.2) < 1e-6 and abs(hl["timing"]["endSeconds"] - 0.8) < 1e-6, hl
+    assert hl["style"]["colorHex"] == "#FFFF00" and hl["style"]["revision"] == 1, hl
+
+    arrow_res = cli.call(
+        "composite", "annotation", "add", proj_path,
+        "--kind", "arrow",
+        "--id", "arr-1",
+        "--anchor", "canvas",
+        "--start", "0.3",
+        "--end", "0.9",
+        "--from", "0.1,0.1",
+        "--to", "0.5,0.5",
+        "--text", "Click",
+        without_workspace=True,
+    )
+    assert arrow_res["annotation"]["anchor"] == {"kind": "canvas"}, arrow_res
+
+    cli.call(
+        "composite", "annotation", "add", proj_path,
+        "--kind", "step",
+        "--id", "step-late",
+        "--source", "screen",
+        "--start", "0.8",
+        "--duration", "0.4",
+        "--text", "Second",
+        without_workspace=True,
+    )
+    cli.call(
+        "composite", "annotation", "add", proj_path,
+        "--kind", "step",
+        "--id", "step-early",
+        "--source", "screen",
+        "--start", "0.2",
+        "--duration", "0.4",
+        "--text", "First",
+        without_workspace=True,
+    )
+
+    listed = cli.call("composite", "annotation", "list", proj_path, without_workspace=True)
+    assert listed["count"] == 4, listed
+    by_id = {item["id"]: item for item in listed["annotations"]}
+    assert by_id["step-early"]["stepNumber"] == 1 and by_id["step-late"]["stepNumber"] == 2, by_id
+
+    edited = cli.call(
+        "composite", "annotation", "edit", proj_path, "step-late",
+        "--start", "0.1",
+        "--text", "Now first",
+        "--color", "#52EB8C",
+        "--emit-workflow", ann_wf,
+        without_workspace=True,
+    )
+    assert edited["annotation"]["stepNumber"] == 1, edited
+    assert edited["annotation"]["text"] == "Now first", edited
+    assert edited["annotation"]["style"]["revision"] == 2, edited
+    edited_by_id = {item["id"]: item for item in edited["annotations"]}
+    assert edited_by_id["step-early"]["stepNumber"] == 2, edited_by_id
+
+    removed = cli.call(
+        "composite", "annotation", "remove", proj_path, "step-late",
+        "--emit-workflow", ann_wf,
+        without_workspace=True,
+    )
+    assert removed["removedID"] == "step-late", removed
+    rem_by_id = {item["id"]: item for item in removed["annotations"]}
+    assert "step-late" not in rem_by_id and rem_by_id["step-early"]["stepNumber"] == 1, rem_by_id
+
+    ann_wf_val = cli.call("automation", "validate", ann_wf, without_workspace=True)
+    assert ann_wf_val["version"] == 20 and len(ann_wf_val["compositeSteps"]) == 3, ann_wf_val
+
+    ann_frame_png = root / "annotated-frame.png"
+    ann_frame_res = cli.call("composite", "frame", ann_frame_png, proj_path, "--time", "0.5", without_workspace=True)
+    assert ann_frame_png.is_file() and ann_frame_res["width"] == 64 and ann_frame_res["height"] == 36, ann_frame_res
+
+    # The callouts are drawn, and replaying the workflow on the untouched project draws the same picture.
+    unmarked_png, replayed_png = root / "unmarked-frame.png", root / "replayed-frame.png"
+    cli.call("composite", "frame", unmarked_png, unmarked_path, "--time", "0.5", without_workspace=True)
+    cli.call("composite", "frame", replayed_png, unmarked_path, "--time", "0.5", "--workflow", ann_wf, without_workspace=True)
+    assert ann_frame_png.read_bytes() != unmarked_png.read_bytes()
+    assert ann_frame_png.read_bytes() == replayed_png.read_bytes()
+
+    for bad in (
+        ("add", proj_path, "--kind", "arrow", "--from", "0.5,0.5", "--to", "0.5,0.5"),
+        ("add", proj_path, "--kind", "arrow", "--rect", "0.1,0.1,0.5,0.5", "--from", "0.2,0.2"),
+        ("add", proj_path, "--kind", "highlight", "--start", "1", "--end", "1.01"),
+        ("edit", proj_path, "hl-1"),
+    ):
+        cli.call("composite", "annotation", *bad, without_workspace=True, expected=("E_USAGE", 2))
 
 
 @scenario(name="composite_regions_cli", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("composite",))
@@ -2083,7 +2294,7 @@ def stream_cli(cli, root):
         assert isinstance(guide["cameraTip"], str) and guide["cameraTip"].strip(), guide
         assert isinstance(guide["notes"], list) and guide["notes"], guide
         if app == "zoom":
-            assert any("Optimize for video clip" in step for step in guide["steps"]), guide
+            assert any('Leave "Optimize for video clip" off' in step for step in guide["steps"]), guide
         if app == "teams":
             assert any("Include sound" in step for step in guide["steps"]), guide
 

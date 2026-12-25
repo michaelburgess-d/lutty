@@ -1,6 +1,7 @@
 import Combine
 import Foundation
 import LuttyCore
+import LuttyRecord
 import os
 
 @MainActor
@@ -11,12 +12,18 @@ extension Workspace {
             || exportJobs.contains(where: { $0.status == .waiting || $0.status == .rendering })
     }
 
-    /// Combine publishers that fire whenever playback or export busy state may change.
+    /// Plain pause reason while Record is on air or recording, without lazily loading `RecordWorkspace`.
+    var liveActivityPauseReason: LiveActivityPause? {
+        LiveRecordLink.shared.pauseReason
+    }
+
+    /// Combine publishers that fire whenever playback, export, or live on-air/recording state may change.
     var backgroundAnalysisPauseTriggers: [AnyPublisher<Void, Never>] {
         [
             $playing.map { _ in () }.eraseToAnyPublisher(),
             $exporting.map { _ in () }.eraseToAnyPublisher(),
             $exportJobs.map { _ in () }.eraseToAnyPublisher(),
+            LiveRecordLink.shared.$pauseReason.removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
         ]
     }
 }
@@ -31,8 +38,27 @@ final class BackgroundAnalysisGate {
     struct PauseState: Equatable, Sendable {
         let reason: AnalysisScheduler.PauseReason?
         let exportBusy: Bool
+        let livePause: LiveActivityPause?
 
-        var isPaused: Bool { reason != nil || exportBusy }
+        init(
+            reason: AnalysisScheduler.PauseReason?,
+            exportBusy: Bool,
+            livePause: LiveActivityPause? = nil
+        ) {
+            self.reason = reason
+            self.exportBusy = exportBusy
+            self.livePause = livePause
+        }
+
+        var isPaused: Bool { reason != nil || exportBusy || livePause != nil }
+
+        /// Plain reason for status lines and job details while paused.
+        var statusLine: String? {
+            if let reason { return reason.statusLine }
+            if let livePause { return livePause.statusLine }
+            if exportBusy { return "Paused while exporting" }
+            return nil
+        }
     }
 
     private final class WaiterStore: @unchecked Sendable {
@@ -182,8 +208,12 @@ final class BackgroundAnalysisGate {
             return PauseState(reason: nil, exportBusy: false)
         }
         let exportBusy = workspace?.isExportBusy ?? false
+        let livePause = workspace?.liveActivityPauseReason
         if respectScheduler, let schedulerPauseReason {
-            return PauseState(reason: schedulerPauseReason, exportBusy: exportBusy)
+            return PauseState(reason: schedulerPauseReason, exportBusy: exportBusy, livePause: livePause)
+        }
+        if let livePause {
+            return PauseState(reason: nil, exportBusy: exportBusy, livePause: livePause)
         }
         if workspace?.playing == true {
             return PauseState(reason: .playbackActive, exportBusy: exportBusy)

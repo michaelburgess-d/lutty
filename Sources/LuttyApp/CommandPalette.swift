@@ -1065,7 +1065,7 @@ extension Workspace {
             return projectNavigationUnavailableReason(forTab: .cull)
         case .focusGenerationPrompt, .addGenerationReference, .reviewGeneration:
             return projectNavigationUnavailableReason(forTab: .generation)
-        case .quickExport:
+        case .quickExport, .copyForWhatsApp:
             return projectNavigationUnavailableReason(forTab: .export)
         case .applyBatch, .exportBatch:
             return projectNavigationUnavailableReason(forTab: .batch)

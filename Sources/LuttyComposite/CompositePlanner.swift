@@ -321,6 +321,8 @@ public struct CompositePlan: Equatable, Sendable {
     public let audioVoices: [CompositePlannedAudioVoice]
     public let ceilingDB: Double
     public let sourceDurations: [String: CMTime]
+    /// The project's callouts in time order, placed with each recording's cuts and speed changes.
+    public let annotations: [CompositePlacedAnnotation]
 
     public init(
         project: CompositeProject,
@@ -342,6 +344,7 @@ public struct CompositePlan: Equatable, Sendable {
         self.audioVoices = audioVoices
         self.ceilingDB = ceilingDB
         self.sourceDurations = sourceDurations
+        self.annotations = project.placedAnnotations(clock: clock)
     }
 
     /// Total number of output frames covering `[0, duration)` at `frameRate`.
@@ -688,7 +691,10 @@ public enum CompositePlanner {
                 }
 
                 let slotFocusRegion: CompositeRect?
-                if slot.role == .focus {
+                if let draft = project.appliedDraft, scene.focusRegion == draft.focusRegion {
+                    // The draft framed one recording. Another put in its place later shows whole.
+                    slotFocusRegion = slot.role == .focus && boundSourceID == draft.framedSourceID ? draft.focusRegion : nil
+                } else if slot.role == .focus {
                     slotFocusRegion = scene.focusRegion
                 } else if slot.role == .camera && !hasFocusSlot {
                     slotFocusRegion = scene.focusRegion

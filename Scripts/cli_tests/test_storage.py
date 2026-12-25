@@ -236,6 +236,7 @@ def queue_worker_killed(cli, root):
 
     # When only the first attempt stalls, the automatic retry clears partial scratch and finishes the export.
     retry_dir = root / "stall-retry"
+    retry_dir.mkdir()
     retry_exports = retry_dir / "exports"
     retry_queue = type(cli)(cli.binary, retry_dir / "workspace.json")
     retry_queue.call("workspace", "init")
@@ -254,6 +255,7 @@ def queue_worker_killed(cli, root):
 
     # A slow export that keeps reporting progress past the stall limit is left alone and succeeds.
     slow_dir = root / "stall-slow-progress"
+    slow_dir.mkdir()
     slow_exports = slow_dir / "exports"
     slow_queue = type(cli)(cli.binary, slow_dir / "workspace.json")
     slow_queue.call("workspace", "init")
@@ -272,6 +274,7 @@ def queue_worker_killed(cli, root):
 
     # A stage that emits no progress callbacks while growing a staged file past the stall limit succeeds.
     grow_dir = root / "stall-growing-file"
+    grow_dir.mkdir()
     grow_exports = grow_dir / "exports"
     grow_queue = type(cli)(cli.binary, grow_dir / "workspace.json")
     grow_queue.call("workspace", "init")

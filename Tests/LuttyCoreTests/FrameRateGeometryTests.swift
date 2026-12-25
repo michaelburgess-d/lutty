@@ -127,6 +127,68 @@ private func minBorderLuma(of image: CIImage, engine: GradeEngine) -> UInt8 {
         let p15_ig = try resolve(preset: "instagram-feed", fps: 15)
         #expect(p15_ig.frameRate == FrameRate(numerator: 15, denominator: 1))
         #expect(!p15_ig.regridsFrameRate)
+
+        // WhatsApp caps video at 30 fps by exact halving, leaving <=30 fps and conformed clips untouched.
+        let wa5994 = try resolve(preset: "whatsapp", fps: 60000.0 / 1001.0)
+        #expect(wa5994.frameRate == FrameRate(numerator: 30_000, denominator: 1001))
+        #expect(wa5994.regridsFrameRate)
+        #expect(wa5994.frameStep == CMTime(value: 1001, timescale: 30_000))
+
+        let wa60 = try resolve(preset: "whatsapp", fps: 60)
+        #expect(wa60.frameRate == .rate30 && wa60.regridsFrameRate)
+        let wa50 = try resolve(preset: "whatsapp", fps: 50)
+        #expect(wa50.frameRate == .rate25 && wa50.regridsFrameRate)
+        let wa120 = try resolve(preset: "whatsapp", fps: 120)
+        #expect(wa120.frameRate == .rate30 && wa120.regridsFrameRate)
+        let wa24 = try resolve(preset: "whatsapp", fps: 24)
+        #expect(wa24.frameRate == .rate24 && !wa24.regridsFrameRate)
+        let wa30 = try resolve(preset: "whatsapp", fps: 30)
+        #expect(wa30.frameRate == .rate30 && !wa30.regridsFrameRate)
+
+        var conformedGrade = Grade()
+        conformedGrade.timeline.conformedFrameRate = .rate24
+        let waConfig = try ProductionExport.Configuration(source: Self.videoURL, preset: "whatsapp", settings: [:])
+        let waConformed = try waConfig.resolve(
+            bounds: CGRect(x: 0, y: 0, width: 1920, height: 1080),
+            grade: conformedGrade, aspect: "keep", ext: "mp4", duration: 5, fps: 60
+        )
+        #expect(waConformed.frameRate == .rate24 && !waConformed.regridsFrameRate)
+
+        // User-picked frame rate stays when WhatsApp allows it, and is capped otherwise.
+        let waPicked24 = try ProductionExport.Configuration(
+            source: Self.videoURL, preset: "whatsapp", settings: ["targetFps": "24"]
+        ).resolve(bounds: CGRect(x: 0, y: 0, width: 1920, height: 1080),
+                  grade: Grade(), aspect: "keep", ext: "mp4", duration: 5, fps: 60000.0 / 1001.0)
+        #expect(waPicked24.frameRate == .rate24 && waPicked24.regridsFrameRate)
+
+        let waPicked60 = try ProductionExport.Configuration(
+            source: Self.videoURL, preset: "whatsapp", settings: ["targetFps": "60"]
+        ).resolve(bounds: CGRect(x: 0, y: 0, width: 1920, height: 1080),
+                  grade: Grade(), aspect: "keep", ext: "mp4", duration: 5, fps: 60000.0 / 1001.0)
+        #expect(waPicked60.frameRate == .ntsc29_97)
+
+        // Shared WhatsApp size warning rule: silent at/under 16 MB, warns just over 16 MB in plan, card preflight, and post-export.
+        #expect(ExportSummary.oversizedVideoWarning(presetID: "whatsapp", bytes: 15_999_999, isEstimate: true) == nil)
+        #expect(ExportSummary.oversizedVideoWarning(presetID: "whatsapp", bytes: 16_000_000, isEstimate: false) == nil)
+        let justOverEstimate = try #require(ExportSummary.oversizedVideoWarning(presetID: "whatsapp", bytes: 16_000_001, isEstimate: true))
+        #expect(justOverEstimate.contains("16 MB") && justOverEstimate.contains("Trim"))
+        let actualOver = try #require(ExportSummary.oversizedVideoWarning(presetID: "whatsapp", bytes: 18_500_000, isEstimate: false))
+        #expect(actualOver.contains("18.5 MB") && actualOver.contains("Trim"))
+        #expect(ExportSummary.oversizedVideoWarning(presetID: "youtube-1080p", bytes: 50_000_000, isEstimate: true) == nil)
+
+        // Fallback bitrate for whatsapp is 1.2 Mbps + 96 kbps audio = 162,000 B/s: 98 s fits (15.876 MB), 100 s exceeds 16 MB (16.2 MB).
+        let underLimitPlan = try waConfig.resolve(
+            bounds: CGRect(x: 0, y: 0, width: 1920, height: 1080),
+            grade: Grade(), aspect: "keep", ext: "mp4", duration: 98, fps: 30, audioTrackCount: 1
+        )
+        #expect(!underLimitPlan.preflight.contains { $0.code == "whatsapp-size-limit" })
+        let overLimitPlan = try waConfig.resolve(
+            bounds: CGRect(x: 0, y: 0, width: 1920, height: 1080),
+            grade: Grade(), aspect: "keep", ext: "mp4", duration: 100, fps: 30, audioTrackCount: 1
+        )
+        let limitNotice = try #require(overLimitPlan.preflight.first { $0.code == "whatsapp-size-limit" })
+        #expect(limitNotice.severity == .warning && limitNotice.message.contains("16.2 MB") && limitNotice.message.contains("Trim"))
+        #expect(overLimitPlan.warnings.contains(limitNotice.message))
     }
 
     @Test(.tags(.media), .mediaTest) func ntscVideoExportPreservesFrameCountAndRationalTimestamps() async throws {

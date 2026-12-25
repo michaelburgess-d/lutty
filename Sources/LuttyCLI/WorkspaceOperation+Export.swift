@@ -143,7 +143,11 @@ extension WorkspaceOperation {
             try applyCarouselSplitOptions(to: &settings)
             let formats = try ProductionExport.outputExtensions(source: file, preset: preset.id, settings: settings)
             guard let ext = formats.first else { throw CLIError.usage("Choose a preset that supports this media.") }
-            let aspect = try command.choice(command["aspect"] ?? preset.aspectMode ?? "keep", from: ["keep", "set"], label: "aspect")
+            let aspect = try command.choice(
+                command["aspect"] ?? Self.defaultAspect(for: preset, isVideo: GradeEngine.isVideo(file), settings: settings),
+                from: ["keep", "set"],
+                label: "aspect"
+            )
             let plan = try await ProductionExport.plan(source: file, grade: grade, destination: URL(fileURLWithPath: output).appendingPathExtension(ext),
                                                        preset: preset.id, aspect: aspect, settings: settings)
             if (preset.id == "poster-frame" || preset.basePreset == "poster-frame") && GradeEngine.isVideo(file) {
@@ -230,6 +234,15 @@ extension WorkspaceOperation {
         try Self.throwIfMissingModels(report)
     }
 
+    private static func defaultAspect(for preset: Preset, isVideo: Bool, settings: [String: String]) -> String {
+        if let mode = preset.aspectMode { return mode }
+        if !isVideo, !preset.isUserPreset, settings["fill"] == nil, settings["fillColor"] == nil,
+           ExportPresetCatalog.defaultsToFillFrameForPhoto(preset.id) {
+            return "set"
+        }
+        return "keep"
+    }
+
     private func exportSettings() throws -> [String: Any] {
         guard let value = try BatchInput.jsonOption(command, name: "settings") else { return [:] }
         guard let settings = (try? JSONSerialization.jsonObject(with: Data(value.utf8))) as? [String: Any] else {
@@ -240,7 +253,7 @@ extension WorkspaceOperation {
 
     func exportPreflight() async throws -> [String: Any] {
         let preset = try Preset.named(command["preset"])
-        let aspect = try command.choice(command["aspect"] ?? preset.aspectMode ?? "keep", from: ["keep", "set"], label: "aspect")
+        let explicitAspect = try command["aspect"].map { try command.choice($0, from: ["keep", "set"], label: "aspect") }
         let explicitLocation = try command["location"].map { try command.choice($0, from: ["include", "omit"], label: "location") }
         var location = explicitLocation ?? preset.location
         if preset.id == "prototype", command["dpi"] != nil || command["metadata"] != nil || command["strip-gps"] != nil {
@@ -317,12 +330,14 @@ extension WorkspaceOperation {
                     continue
                 }
                 do {
+                    let fileAspect = explicitAspect
+                        ?? Self.defaultAspect(for: preset, isVideo: GradeEngine.isVideo(input), settings: stringSettings)
                     let plan = try await ProductionExport.plan(
                         source: input,
                         grade: decision.grade(library: library),
                         destination: output,
                         preset: preset.id,
-                        aspect: aspect,
+                        aspect: fileAspect,
                         settings: stringSettings
                     )
                     warningCount += plan.preflight.filter { $0.severity == .warning }.count
@@ -386,6 +401,9 @@ extension WorkspaceOperation {
         if command["write-caption"] != nil && command["enqueue"] != nil {
             throw CLIError.usage("--write-caption cannot be combined with --enqueue.")
         }
+        if command["copy"] != nil && command["enqueue"] != nil {
+            throw CLIError.usage("--copy cannot be combined with --enqueue.")
+        }
         let requestedSet = command["set"]
         let requestedPresets = command.values("preset")
         if hasMixedBatchPresets {
@@ -440,6 +458,7 @@ extension WorkspaceOperation {
         let groupName: String?
         let preset: Preset
         let aspect: String
+        let singlePresetImplicitAspect: Bool
         let location: String
         let settings: [String: Any]
         let chosenDirectory: URL?
@@ -484,6 +503,7 @@ extension WorkspaceOperation {
                 groupName = savedExport.displayTitle
                 preset = members[0].preset
                 aspect = members[0].aspect
+                singlePresetImplicitAspect = false
                 location = members[0].location
                 settings = QuickExportValidation.jsonSettings(from: savedExport.settings)
                 stringSettings = savedExport.settings
@@ -497,6 +517,7 @@ extension WorkspaceOperation {
                     throw CLIError.failed("E_EXPORT", "The saved quick export aspect \(savedExport.aspect) is invalid.")
                 }
                 aspect = savedExport.aspect
+                singlePresetImplicitAspect = false
                 location = savedExport.location ? "include" : "omit"
                 settings = QuickExportValidation.jsonSettings(from: savedExport.settings)
                 stringSettings = savedExport.settings
@@ -584,6 +605,7 @@ extension WorkspaceOperation {
             groupName = exportSet.name
             preset = first.preset
             aspect = first.aspect
+            singlePresetImplicitAspect = false
             location = first.location
         } else if hasMixedBatchPresets {
             quickConfiguration = nil
@@ -601,7 +623,8 @@ extension WorkspaceOperation {
                 if resolved.id == "prototype", command["dpi"] != nil || command["metadata"] != nil || command["strip-gps"] != nil {
                     throw CLIError.usage("--dpi, --metadata, and --strip-gps require a production export preset.")
                 }
-                let memberAspect = explicitAspect ?? resolved.aspectMode ?? "keep"
+                let memberAspect = explicitAspect
+                    ?? Self.defaultAspect(for: resolved, isVideo: false, settings: baseSettings)
                 var memberLocation = explicitLocation ?? resolved.location
                 var memberSettings = baseSettings
                 try applyPhotoExportOptions(
@@ -663,6 +686,7 @@ extension WorkspaceOperation {
             groupName = nil
             preset = primary.preset
             aspect = primary.aspect
+            singlePresetImplicitAspect = false
             location = primary.location
             stringSettings = primary.settings
         } else if requestedPresets.count > 1 {
@@ -716,11 +740,14 @@ extension WorkspaceOperation {
             groupName = requestedPresets.joined(separator: " + ")
             preset = members[0].preset
             aspect = members[0].aspect
+            singlePresetImplicitAspect = false
             location = members[0].location
         } else {
             quickConfiguration = nil
             preset = try Preset.named(requestedPresets.first ?? (batch ? "custom" : nil))
-            aspect = try command.choice(command["aspect"] ?? preset.aspectMode ?? "keep", from: ["keep", "set"], label: "aspect")
+            let explicitAspect = try command["aspect"].map { try command.choice($0, from: ["keep", "set"], label: "aspect") }
+            singlePresetImplicitAspect = explicitAspect == nil && preset.aspectMode == nil && !preset.isUserPreset
+            aspect = explicitAspect ?? preset.aspectMode ?? "keep"
             let explicitLocation = try command["location"].map { try command.choice($0, from: ["include", "omit"], label: "location") }
             var resolvedLocation = explicitLocation ?? preset.location
             if preset.id == "prototype", command["dpi"] != nil || command["metadata"] != nil || command["strip-gps"] != nil {
@@ -1166,6 +1193,9 @@ extension WorkspaceOperation {
         for item in preparedItems {
             for outputSpec in item.outputs {
                 let outputDecision = outputSpec.decision ?? item.decision
+                let outputAspect = singlePresetImplicitAspect
+                    ? Self.defaultAspect(for: outputSpec.entry.preset, isVideo: GradeEngine.isVideo(item.input), settings: outputSpec.settings)
+                    : outputSpec.entry.aspect
                 if let planningError = outputSpec.planningError {
                     let fallbackExt = (GradeEngine.isVideo(item.input)
                         ? outputSpec.entry.preset.video.first
@@ -1179,7 +1209,7 @@ extension WorkspaceOperation {
                         error: planningError,
                         recipe: ExportRecipe(
                             preset: outputSpec.entry.preset.id,
-                            aspect: outputSpec.entry.aspect,
+                            aspect: outputAspect,
                             location: outputSpec.entry.location,
                             settings: outputSpec.settings,
                             decision: outputDecision,
@@ -1205,7 +1235,7 @@ extension WorkspaceOperation {
                         status: "waiting",
                         recipe: ExportRecipe(
                             preset: outputSpec.entry.preset.id,
-                            aspect: outputSpec.entry.aspect,
+                            aspect: outputAspect,
                             location: outputSpec.entry.location,
                             settings: outputSpec.settings,
                             decision: outputDecision,
@@ -1227,7 +1257,7 @@ extension WorkspaceOperation {
                         status: "waiting",
                         recipe: ExportRecipe(
                             preset: outputSpec.entry.preset.id,
-                            aspect: outputSpec.entry.aspect,
+                            aspect: outputAspect,
                             location: outputSpec.entry.location,
                             settings: outputSpec.settings,
                             decision: outputDecision,
@@ -1240,6 +1270,7 @@ extension WorkspaceOperation {
                 }
             }
         }
+        let effectiveAspect = (singlePresetImplicitAspect ? jobs.first?.recipe?.aspect : nil) ?? aspect
         let allOutputs: [String] = jobs.flatMap { job in
             job.carouselSplitOutputs ?? [job.output]
         }
@@ -1289,7 +1320,7 @@ extension WorkspaceOperation {
                 } catch { details.append(["output": job.output, "error": error.localizedDescription]) }
             }
             var result: [String: Any] = ["preset": try json(preset), "jobs": try json(jobs), "outputs": allOutputs,
-                                         "aspect": aspect, "location": location,
+                                         "aspect": effectiveAspect, "location": location,
                                          "settings": QuickExportValidation.jsonSettings(from: stringSettings),
                                          "skipped": skipped, "details": details]
             if let mixedPhotoMember { result["photoPreset"] = try json(mixedPhotoMember.preset) }
@@ -1352,7 +1383,7 @@ extension WorkspaceOperation {
             } else {
                 pendingLastExport = QuickExportConfiguration(
                     preset: preset.id,
-                    aspect: aspect,
+                    aspect: effectiveAspect,
                     location: location == "include",
                     settings: stringSettings,
                     destination: chosenDirectory
