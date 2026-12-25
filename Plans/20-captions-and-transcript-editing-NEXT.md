@@ -2,6 +2,8 @@
 
 Transcribe a video's dialogue on this Mac, turn it into editable captions, and deliver them in the picture, beside the video, or as a selectable subtitle track. The transcript also doubles as a cut editor. Select the words to remove, or review suggested filler and pause removals before applying a single ripple edit.
 
+**Transcript editing, first version built on 25 December 2026.** In a video's Text section, transcribe on this Mac, click words to move the playhead, select words to cut, or review suggested filler and pause cuts before applying them as one step to undo. `lutty-cli transcript analyze`, `show`, `review` and `apply` do the same. It uses Apple's on-device recognition only. Not built: correcting the words themselves, finding speakers, other recognition engines, and cuts that follow the picture as well as the sound.
+
 ## Experience
 
 The shared timeline shows one video strip with shot labels and speed inside each segment, suggestions at source-mapped ticks, and transition controls at committed joins. Captions and Transcript open from the trailing menu and display timed cues in Text. The optional Keyframe Lane sits between video and audio. Use the same edited playhead and lane geometry. Keep Split/Delete and the trailing menu visible, and move contextual actions into that menu when width is limited. Selection determines ownership of Delete. Text fields and transcript selection take precedence when focused.
