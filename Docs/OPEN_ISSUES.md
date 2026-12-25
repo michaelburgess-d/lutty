@@ -14,9 +14,11 @@ This file lists what is still open. Delivered work is in [CHANGELOG.md](CHANGELO
 
 ## Collections (Plan 179) · 25 December 2026
 
-- **Needs a person:** dragging, right-click menus, arrow keys, Space, ⇧→ and ⌥→, VoiceOver and Full Keyboard Access. The keys did nothing in a hidden test window, which never has keyboard focus.
+- **Needs a person:** dragging, right-click menus, VoiceOver and Full Keyboard Access.
+- **The status bar says "1 selected"** when several pictures are selected with ⇧→.
 - **Automation doesn't record collection changes.** Undo and the command line cover them. Whether it should is the owner's decision.
-- **Search in a collection is untested,** because no search model is installed here. It also loads the whole saved picture index into memory.
+- **Proof preview and search have not been opened in the app.**
+- **Picture search in a collection is untested on real footage,** because no search model is installed here. It also loads the whole saved picture index into memory.
 - **⌘Z on a relink** that changed a collection is proved by a test, not in the app.
 
 ## Shot volume (Plan 140) · 25 December 2026
