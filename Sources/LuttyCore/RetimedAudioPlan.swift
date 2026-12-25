@@ -58,8 +58,9 @@ package struct RetimedAudioPlan: Sendable {
             }
             let time = CMTime(value: editedFrame, timescale: sampleRate)
             let mapped = rate.sourceTime(at: time, editedStart: anchor.edited, sourceStart: anchor.source)
-            let frame = try RetimedAudioPlan.frame(RetimedAudioPlan.exact(mapped), at: sampleRate,
-                                                   rounding: .roundTowardNegativeInfinity)
+            // A time this fine can be rounded, by less than a sample.
+            guard TimelineTimeMath.isTimelineTime(mapped) else { throw RetimedAudioPlan.invalidTimeline }
+            let frame = try RetimedAudioPlan.frame(mapped, at: sampleRate, rounding: .roundTowardNegativeInfinity)
             return min(max(source.lowerBound, frame), source.upperBound)
         }
     }

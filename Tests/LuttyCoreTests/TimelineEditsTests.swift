@@ -636,6 +636,22 @@ struct TimelineEditsTests {
             #expect(saved == "WEBVTT\n\n\(firstCue)\n\(eightWords)\n\(eightWords)\n\n\(secondCue)\nword\n")
         }
 
+        // A last word waits for the words before it to finish.
+        let nearEnd = fileDoc((0..<15).map { tok("w\($0)", "word", 5 + Double($0) * 0.06, 5.06 + Double($0) * 0.06) }
+            + [tok("w15", "word", 5.9, 7.4), tok("bye", "Bye!", 7.6, 7.9)])
+        let goodbye = try TranscriptFile.vtt.text(title: "", document: nearEnd, segments: wholeClip)
+        #expect(goodbye == """
+        WEBVTT
+
+        00:00:05.000 --> 00:00:07.400
+        \(eightWords)
+        \(eightWords)
+
+        00:00:07.400 --> 00:00:08.000
+        Bye!
+
+        """)
+
         // Japanese has no spaces added. Its full stop, and the Arabic question mark, end a caption.
         for (texts, expected) in [
             (["今日は", "いい", "天気です。", "明日は", "雨"], ["今日はいい天気です。", "明日は雨"]),
