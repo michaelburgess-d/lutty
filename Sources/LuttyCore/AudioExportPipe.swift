@@ -444,31 +444,40 @@ enum AudioCodecCeiling {
     static func calibrate(_ plan: AudioTrackPlan, track: AVAssetTrack, asset: AVAsset, edits: AudioEdits,
                           gain: Double, timeRange: CMTimeRange?, boundaries: AudioEditing.BoundaryPlan,
                           in staging: ExportStaging, stallTimeout: Duration,
-                          tapes: AudioStageTapes? = nil) async throws
+                          tapes: AudioStageTapes? = nil,
+                          preserveLoudnessGain: Bool = false) async throws
         -> (plan: AudioTrackPlan, gain: Double, loudnessShortfallLU: Double?) {
         try await calibrate(plan, source: .track(asset: asset, track: track, timeRange: timeRange, boundaries: boundaries),
                             edits: edits, gain: gain, in: staging, stallTimeout: stallTimeout,
-                            tapes: tapes ?? AudioStageTapes())
+                            tapes: tapes ?? AudioStageTapes(),
+                            preserveLoudnessGain: preserveLoudnessGain)
     }
 
     static func calibrate(_ plan: AudioTrackPlan, retimed: RetimedAudioExportInput, edits: AudioEdits,
                           gain: Double, timeRange: CMTimeRange? = nil, in staging: ExportStaging,
-                          stallTimeout: Duration, tapes: AudioStageTapes? = nil) async throws
+                          stallTimeout: Duration, tapes: AudioStageTapes? = nil,
+                          preserveLoudnessGain: Bool = false) async throws
         -> (plan: AudioTrackPlan, gain: Double, loudnessShortfallLU: Double?) {
         try retimed.requireFullRange(timeRange)
         guard plan.processedDelivery != nil else {
             throw LuttyError.message("Retimed audio export requires a processed delivery.")
         }
         return try await calibrate(plan, source: .retimed(retimed), edits: edits, gain: gain, in: staging,
-                                   stallTimeout: stallTimeout, tapes: tapes ?? AudioStageTapes())
+                                   stallTimeout: stallTimeout, tapes: tapes ?? AudioStageTapes(),
+                                   preserveLoudnessGain: preserveLoudnessGain)
     }
 
     private static func calibrate(_ plan: AudioTrackPlan, source: Source, edits: AudioEdits, gain: Double,
-                                  in staging: ExportStaging, stallTimeout: Duration, tapes: AudioStageTapes) async throws
+                                  in staging: ExportStaging, stallTimeout: Duration, tapes: AudioStageTapes,
+                                  preserveLoudnessGain: Bool) async throws
         -> (plan: AudioTrackPlan, gain: Double, loudnessShortfallLU: Double?) {
         guard plan.verifiesAAC else { return (plan, gain, nil) }
-        let reference = try await loudnessReference(plan, source: source, edits: edits, gain: gain,
-                                                    stallTimeout: stallTimeout, tapes: tapes)
+        let reference: Double? = if preserveLoudnessGain {
+            nil
+        } else {
+            try await loudnessReference(plan, source: source, edits: edits, gain: gain,
+                                        stallTimeout: stallTimeout, tapes: tapes)
+        }
         var shortfall: Double?
         let chosen = try await selectCandidate(delivery: plan.delivery, gain: gain, referenceLUFS: reference,
                                                loudnessShortfall: { shortfall = $0 }) { candidate, _ in

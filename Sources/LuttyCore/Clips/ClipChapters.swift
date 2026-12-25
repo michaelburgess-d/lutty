@@ -53,7 +53,7 @@ public enum ClipChapters {
             throw LuttyError.message("Video duration is unavailable for \(film.lastPathComponent).")
         }
         let segments: [TimelineSegment]
-        if grade.timeline.hasRetimeEdits, let videoTrack = try await asset.loadTracks(withMediaType: .video).first {
+        if grade.timeline.changesPlayback, let videoTrack = try await asset.loadTracks(withMediaType: .video).first {
             segments = try await grade.timeline.snappedSegments(sourceDuration: sourceDuration, track: videoTrack)
         } else {
             segments = grade.timeline.segments(sourceDuration: sourceDuration)
@@ -73,7 +73,9 @@ public enum ClipChapters {
             conformedFrameRate: timeline.conformedFrameRate
         )
         let editedDuration = max(0, timeMap.editedDuration.seconds)
-        let included = sequence.clips.filter(\.isIncluded)
+        let included: [(number: Int, clip: SequenceClip)] = sequence.clips.enumerated().compactMap { offset, clip in
+            clip.isIncluded ? (offset + 1, clip) : nil
+        }
 
         struct PlacedClip {
             var editedStart: Double
@@ -87,8 +89,9 @@ public enum ClipChapters {
         var warnings: [String] = []
         placed.reserveCapacity(included.count)
 
-        for (order, clip) in included.enumerated() {
-            let title = singleLineTitle(sequence.displayTitle(clip))
+        for (order, entry) in included.enumerated() {
+            let clip = entry.clip
+            let title = singleLineTitle(sequence.displayTitle(clip, number: entry.number))
             guard clip.start.isFinite, clip.end.isFinite, clip.end > clip.start,
                   clip.start >= 0, clip.start < sourceDuration.seconds else {
                 warnings.append("“\(title)” is outside the film and was left out of the chapter list.")

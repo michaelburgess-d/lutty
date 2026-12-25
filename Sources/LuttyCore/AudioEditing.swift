@@ -146,8 +146,8 @@ public enum AudioEditing {
                 && deliveries.allSatisfy { formats[$0.key] == $0.value.key }
         }
 
-        fileprivate func gain(for trackID: CMPersistentTrackID, edits: AudioEdits,
-                              delivery: AudioDeliveryFormat) -> Double? {
+        func gain(for trackID: CMPersistentTrackID, edits: AudioEdits,
+                  delivery: AudioDeliveryFormat) -> Double? {
             guard source == edits.loudnessSource, formats[trackID] == delivery.key else { return nil }
             return gains[trackID]
         }

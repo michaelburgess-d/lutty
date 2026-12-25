@@ -166,33 +166,109 @@ public enum ClipFinder {
             case .drop:
                 padded.removeAll { ($0.end - $0.start) < minimumLength - 1e-6 }
             case .merge:
-                while padded.count > 1,
-                      let shortIndex = padded.indices
-                          .filter({ (padded[$0].end - padded[$0].start) < minimumLength - 1e-6 })
-                          .min(by: { (padded[$0].end - padded[$0].start) < (padded[$1].end - padded[$1].start) }) {
-                    let mergeLeft: Bool
-                    if shortIndex == 0 {
-                        mergeLeft = false
-                    } else if shortIndex == padded.count - 1 {
-                        mergeLeft = true
-                    } else {
-                        let leftGap = padded[shortIndex].start - padded[shortIndex - 1].end
-                        let rightGap = padded[shortIndex + 1].start - padded[shortIndex].end
-                        mergeLeft = leftGap <= rightGap
-                    }
-                    let targetIndex = mergeLeft ? shortIndex - 1 : shortIndex
-                    let first = padded[targetIndex]
-                    let second = padded[targetIndex + 1]
-                    padded[targetIndex] = Candidate(
-                        start: first.start,
-                        end: second.end,
-                        title: first.title.isEmpty ? second.title : first.title
-                    )
-                    padded.remove(at: targetIndex + 1)
-                }
+                padded = mergeShortCandidates(padded, minimumLength: minimumLength)
             }
         }
 
         return padded.map { SequenceClip(start: $0.start, end: $0.end, title: $0.title, isIncluded: true) }
+    }
+
+    /// Merges candidates shorter than `minimumLength` into their nearer neighbour in O(N log N) time.
+    private static func mergeShortCandidates(_ initial: [Candidate], minimumLength: Double) -> [Candidate] {
+        guard initial.count > 1 else { return initial }
+        struct HeapEntry {
+            var duration: Double
+            var index: Int
+            var version: Int
+        }
+        func comesBefore(_ lhs: HeapEntry, _ rhs: HeapEntry) -> Bool {
+            lhs.duration != rhs.duration ? lhs.duration < rhs.duration : lhs.index < rhs.index
+        }
+        var heap: [HeapEntry] = []
+        func push(_ entry: HeapEntry) {
+            heap.append(entry)
+            var child = heap.count - 1
+            while child > 0 {
+                let parent = (child - 1) / 2
+                guard comesBefore(heap[child], heap[parent]) else { break }
+                heap.swapAt(child, parent)
+                child = parent
+            }
+        }
+        func pop() -> HeapEntry? {
+            guard !heap.isEmpty else { return nil }
+            if heap.count == 1 { return heap.removeLast() }
+            let root = heap[0]
+            heap[0] = heap.removeLast()
+            var index = 0
+            while true {
+                let left = index * 2 + 1
+                let right = left + 1
+                var smallest = index
+                if left < heap.count, comesBefore(heap[left], heap[smallest]) { smallest = left }
+                if right < heap.count, comesBefore(heap[right], heap[smallest]) { smallest = right }
+                if smallest == index { break }
+                heap.swapAt(index, smallest)
+                index = smallest
+            }
+            return root
+        }
+
+        var items = initial
+        let count = items.count
+        var prev = Array(0..<count).map { $0 - 1 }
+        var next = Array(0..<count).map { $0 + 1 < count ? $0 + 1 : -1 }
+        var alive = Array(repeating: true, count: count)
+        var versions = Array(repeating: 0, count: count)
+        var aliveCount = count
+
+        for i in 0..<count {
+            let duration = items[i].end - items[i].start
+            if duration < minimumLength - 1e-6 {
+                push(HeapEntry(duration: duration, index: i, version: 0))
+            }
+        }
+
+        while aliveCount > 1, let top = pop() {
+            guard alive[top.index], versions[top.index] == top.version else { continue }
+            let left = prev[top.index]
+            let right = next[top.index]
+            let mergeLeft: Bool
+            if left == -1 {
+                mergeLeft = false
+            } else if right == -1 {
+                mergeLeft = true
+            } else {
+                let leftGap = items[top.index].start - items[left].end
+                let rightGap = items[right].start - items[top.index].end
+                mergeLeft = leftGap <= rightGap
+            }
+            let firstIndex = mergeLeft ? left : top.index
+            let secondIndex = mergeLeft ? top.index : right
+            let first = items[firstIndex]
+            let second = items[secondIndex]
+            items[firstIndex] = Candidate(
+                start: first.start,
+                end: second.end,
+                title: first.title.isEmpty ? second.title : first.title
+            )
+            alive[secondIndex] = false
+            aliveCount -= 1
+            let after = next[secondIndex]
+            next[firstIndex] = after
+            if after != -1 { prev[after] = firstIndex }
+            versions[firstIndex] += 1
+            let mergedDuration = items[firstIndex].end - items[firstIndex].start
+            if mergedDuration < minimumLength - 1e-6 {
+                push(HeapEntry(duration: mergedDuration, index: firstIndex, version: versions[firstIndex]))
+            }
+        }
+
+        var result: [Candidate] = []
+        result.reserveCapacity(aliveCount)
+        for i in 0..<count where alive[i] {
+            result.append(items[i])
+        }
+        return result
     }
 }

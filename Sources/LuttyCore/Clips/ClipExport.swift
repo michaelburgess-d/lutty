@@ -126,6 +126,12 @@ public enum ClipExport {
         case incompatible(reason: String)
     }
 
+    private struct PreparedBatch: Sendable {
+        var items: [PreparedClip]
+        var sourceBounds: CGRect?
+        var sourceFPS: Double?
+    }
+
     private struct PreparedClip: Sendable {
         var planned: PlannedClip
         var grade: Grade?
@@ -196,19 +202,21 @@ public enum ClipExport {
 
     public static func plan(_ sequence: ClipSequence, grade: Grade, to folder: URL,
                             options: ClipExportOptions) async throws -> [PlannedClip] {
-        try await prepare(sequence, grade: grade, to: folder, options: options).map(\.planned)
+        try await prepare(sequence, grade: grade, to: folder, options: options).items.map(\.planned)
     }
 
     /// One file that fails doesn't stop the rest. Cancelling keeps finished files and leaves no partial file.
     public static func run(_ sequence: ClipSequence, grade: Grade, to folder: URL, options: ClipExportOptions,
                            progress: (@Sendable (_ done: Int, _ total: Int, _ fraction: Double) async -> Void)? = nil) async throws -> ClipExportResult {
         try Task.checkCancellation()
-        let prepared = try await prepare(sequence, grade: grade, to: folder, options: options)
+        let batch = try await prepare(sequence, grade: grade, to: folder, options: options)
+        let prepared = batch.items
         let total = prepared.count
         guard total > 0 else { return ClipExportResult() }
 
         let targetFolder = folder.standardizedFileURL
-        if prepared.contains(where: { $0.planned.problem == nil }) {
+        let readyItems = prepared.filter { $0.planned.problem == nil && $0.grade != nil }
+        if !readyItems.isEmpty {
             var isDir: ObjCBool = false
             if FileManager.default.fileExists(atPath: targetFolder.path, isDirectory: &isDir) {
                 guard isDir.boolValue else {
@@ -220,6 +228,17 @@ public enum ClipExport {
         }
 
         let film = URL(fileURLWithPath: sequence.path)
+        let reference = try await computeFullFilmReference(
+            film: film,
+            fullGrade: grade,
+            options: options,
+            readyItems: readyItems,
+            sourceBounds: batch.sourceBounds,
+            sourceFPS: batch.sourceFPS,
+            total: total,
+            progress: progress
+        )
+
         var saved: [PlannedClip] = []
         var failed: [ClipExportResult.Failure] = []
         var done = 0
@@ -234,7 +253,7 @@ public enum ClipExport {
                 await progress?(done, total, Double(done) / Double(total))
                 continue
             }
-            guard let clipGrade = item.grade else {
+            guard var clipGrade = item.grade else {
                 failed.append(ClipExportResult.Failure(
                     id: item.planned.id, title: item.planned.title, shape: item.planned.shape,
                     reason: "This clip could not be prepared for export."
@@ -243,6 +262,20 @@ public enum ClipExport {
                 await progress?(done, total, Double(done) / Double(total))
                 continue
             }
+            var itemReference: ProductionExport.ClipExportReference?
+            if let shapeSolution = reference.stabilisationByShape[item.planned.shape] {
+                clipGrade.stabilisationSolution = shapeSolution
+                itemReference = ProductionExport.ClipExportReference(
+                    loudnessGains: reference.loudnessGains,
+                    preserveStabilisationSolution: true
+                )
+            } else if !reference.loudnessGains.isEmpty {
+                itemReference = ProductionExport.ClipExportReference(
+                    loudnessGains: reference.loudnessGains,
+                    preserveStabilisationSolution: false
+                )
+            }
+
             let finishedBefore = done
             let forwardProgress: (@Sendable (ProductionExport.Progress) async -> Void)? = progress.map { sink in
                 { @Sendable stage in
@@ -252,7 +285,7 @@ public enum ClipExport {
                 }
             }
             do {
-                try await ProductionExport.run(
+                _ = try await ProductionExport.runVerified(
                     source: film,
                     grade: clipGrade,
                     destination: item.planned.file,
@@ -260,6 +293,7 @@ public enum ClipExport {
                     aspect: item.aspect,
                     includeLocation: false,
                     settings: item.settings,
+                    clipReference: itemReference,
                     progress: forwardProgress
                 )
                 var completed = item.planned
@@ -293,10 +327,174 @@ public enum ClipExport {
         return ClipExportResult(saved: saved, failed: failed)
     }
 
+    // MARK: - Full-Film Reference (Loudness & Stabilisation)
+
+    private struct FullFilmReference: Sendable {
+        var loudnessGains: [Int: (key: AudioDeliveryFormat.Key, gain: Double)] = [:]
+        var stabilisationByShape: [ClipShape: StabilisationSolution] = [:]
+    }
+
+    private static func computeFullFilmReference(
+        film: URL,
+        fullGrade: Grade,
+        options: ClipExportOptions,
+        readyItems: [PreparedClip],
+        sourceBounds: CGRect?,
+        sourceFPS: Double?,
+        total: Int,
+        progress: (@Sendable (_ done: Int, _ total: Int, _ fraction: Double) async -> Void)?
+    ) async throws -> FullFilmReference {
+        guard let firstReady = readyItems.first else { return FullFilmReference() }
+        var reference = FullFilmReference()
+
+        // 1. Measure loudness once on the full edited film when Normalize Loudness is enabled.
+        let resolvedFullGrade = ProductionExport.resolvingLoudness(fullGrade, preset: options.preset)
+        if options.preset != "prototype",
+           resolvedFullGrade.audio.normalizeLoudness,
+           !resolvedFullGrade.audio.removed,
+           !resolvedFullGrade.audio.silencesTrack {
+            try Task.checkCancellation()
+            let fullRetimed = resolvedFullGrade.timeline.hasRetimeEdits
+            let fullVideo = try await ExportVideoSource(film, timeline: resolvedFullGrade.timeline, useNativeRetiming: fullRetimed)
+            if !fullVideo.audio.isEmpty {
+                let config = try ProductionExport.Configuration(source: film, preset: options.preset, settings: firstReady.settings)
+                let ext = try config.checkDestination(firstReady.planned.file)
+                let sourceIsHDR = ViewerSurface.isHighDynamicRange(sourceIsTaggedHDR: fullVideo.transfer.isHDR, input: resolvedFullGrade.input)
+                let fullPlan = try config.resolve(
+                    bounds: fullVideo.bounds,
+                    grade: resolvedFullGrade,
+                    aspect: firstReady.aspect,
+                    ext: ext,
+                    duration: fullVideo.duration.seconds,
+                    fps: fullVideo.fps,
+                    audioTrackCount: fullVideo.audio.count,
+                    planningBytes: config.delivery.targetBytes,
+                    sourceWarnings: fullVideo.warnings,
+                    frameDuration: fullVideo.frameDuration,
+                    contentComplexity: nil,
+                    sourceIsHDR: sourceIsHDR
+                )
+                if fullPlan.audioMode != .none {
+                    let allAudioTracks = try await fullVideo.asset.loadTracks(withMediaType: .audio)
+                    let ordinalByID = Dictionary(
+                        uniqueKeysWithValues: allAudioTracks.enumerated().map { ($0.element.trackID, $0.offset) }
+                    )
+                    let transitions = fullVideo.resolvedTransitions(for: resolvedFullGrade.timeline)
+                    if fullRetimed {
+                        let audioPlans = try await fullVideo.audioPlans(for: fullPlan, edits: resolvedFullGrade.audio)
+                        for audioTrack in fullVideo.audio {
+                            try Task.checkCancellation()
+                            guard let delivery = audioPlans[audioTrack.trackID]?.processedDelivery,
+                                  let ordinal = ordinalByID[audioTrack.trackID] else { continue }
+                            let trackRange = try await audioTrack.load(.timeRange)
+                            let input = try RetimedAudioExportInput(
+                                asset: fullVideo.original,
+                                track: audioTrack,
+                                segments: fullVideo.ownerSegments,
+                                trackRange: trackRange,
+                                sampleRate: delivery.sampleRate,
+                                transitions: transitions
+                            )
+                            guard input.plan.runs.contains(where: { $0.sourceFrames != nil }) else { continue }
+                            let gain = try await AudioEditing.gain(for: input, edits: resolvedFullGrade.audio, delivery: delivery)
+                            reference.loudnessGains[ordinal] = (key: delivery.key, gain: gain)
+                        }
+                    } else {
+                        let deliveries = try await fullVideo.audioDeliveries(for: fullPlan, edits: resolvedFullGrade.audio)
+                        if !deliveries.isEmpty {
+                            var calibration = AudioCalibrationCache()
+                            for track in fullVideo.audio {
+                                try Task.checkCancellation()
+                                _ = try await calibration.boundaries(for: track, transitions: transitions, levels: fullVideo.shotLevels)
+                            }
+                            if let analysis = try await AudioEditing.measureLoudness(
+                                for: fullVideo.asset,
+                                edits: resolvedFullGrade.audio,
+                                deliveries: deliveries,
+                                boundaryPlans: calibration.boundaryPlans,
+                                transitions: transitions,
+                                levels: fullVideo.shotLevels,
+                                tracks: fullVideo.audio,
+                                tapes: calibration.tapes
+                            ) {
+                                for (trackID, delivery) in deliveries {
+                                    if let ordinal = ordinalByID[trackID],
+                                       let gain = analysis.gain(for: trackID, edits: resolvedFullGrade.audio, delivery: delivery) {
+                                        reference.loudnessGains[ordinal] = (key: delivery.key, gain: gain)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Analyse stabilisation once on the full film and solve once per distinct exported shape.
+        if fullGrade.stabilisation.enabled {
+            try Task.checkCancellation()
+            let analyzer = StabilisationAnalyzer.override ?? .shared
+            await progress?(0, total, 0)
+            let analysis = try await analyzer.analyze(
+                source: film,
+                includeRollingShutter: fullGrade.stabilisation.rollingShutter != .off,
+                progress: { fraction in
+                    let clamped = min(1, max(0, fraction))
+                    let slice = min(0.15, clamped * 0.15 / Double(max(1, total)))
+                    await progress?(0, total, slice)
+                }
+            )
+            try Task.checkCancellation()
+            let fullTimeMap: TimelineTimeMap? = fullGrade.timeline.hasEdits
+                ? fullGrade.timeline.timeMap(sourceDuration: analysis.track.sourceDuration.cmTime)
+                : nil
+            let extent = sourceBounds ?? CGRect(origin: .zero, size: analysis.track.sourceDimensions)
+
+            var seenShapes: Set<ClipShape> = []
+            for item in readyItems where seenShapes.insert(item.planned.shape).inserted {
+                try Task.checkCancellation()
+                guard let repGrade = item.grade else { continue }
+                var shapeFullGrade = fullGrade
+                shapeFullGrade.crop = repGrade.crop
+                shapeFullGrade.customCropRatio = repGrade.customCropRatio
+                shapeFullGrade.cropRectangle = repGrade.cropRectangle
+
+                let config = try ProductionExport.Configuration(source: film, preset: options.preset, settings: item.settings)
+                let ext = try config.checkDestination(item.planned.file)
+                let shapePlan = try config.resolve(
+                    bounds: extent,
+                    grade: shapeFullGrade,
+                    aspect: item.aspect,
+                    ext: ext,
+                    duration: max(0.01, analysis.track.sourceDuration.seconds),
+                    fps: sourceFPS,
+                    audioTrackCount: 0,
+                    planningBytes: config.delivery.targetBytes,
+                    sourceWarnings: [],
+                    frameDuration: nil,
+                    contentComplexity: nil,
+                    sourceIsHDR: false
+                )
+                var solveGrade = shapeFullGrade
+                solveGrade.crop = .original
+                solveGrade.cropRectangle = shapePlan.normalizedCrop
+                reference.stabilisationByShape[item.planned.shape] = StabilisationSolver.solve(
+                    track: analysis.track,
+                    settings: solveGrade.stabilisation,
+                    grade: solveGrade,
+                    timeMap: fullTimeMap,
+                    sourceExtent: extent
+                )
+            }
+        }
+
+        return reference
+    }
+
     // MARK: - Planning & Grade Isolation
 
     private static func prepare(_ sequence: ClipSequence, grade: Grade, to folder: URL,
-                                options: ClipExportOptions) async throws -> [PreparedClip] {
+                                options: ClipExportOptions) async throws -> PreparedBatch {
         try Task.checkCancellation()
         let film = URL(fileURLWithPath: sequence.path)
         guard film.isFileURL, FileManager.default.fileExists(atPath: film.path) else {
@@ -314,12 +512,26 @@ public enum ClipExport {
         }
         let videoTrack = try await asset.loadTracks(withMediaType: .video).first
         let sourceBounds: CGRect?
+        let sourceFPS: Double?
+        let videoScale: CMTimeScale
+        let nominalFrameRate: Float
+        let videoTrackEdits: [CMTimeMapping]
         if let videoTrack {
-            let (naturalSize, preferredTransform) = try await videoTrack.load(.naturalSize, .preferredTransform)
+            let (naturalSize, preferredTransform, scale, nominalRate, trackSegments) = try await videoTrack.load(
+                .naturalSize, .preferredTransform, .naturalTimeScale, .nominalFrameRate, .segments
+            )
             let bounds = VideoFrameGeometry(naturalSize: naturalSize, orientation: preferredTransform).bounds
             sourceBounds = (bounds.width > 0 && bounds.height > 0) ? bounds : nil
+            sourceFPS = (nominalRate.isFinite && nominalRate > 0) ? Double(nominalRate) : nil
+            videoScale = scale
+            nominalFrameRate = nominalRate
+            videoTrackEdits = trackSegments.filter { !$0.isEmpty }.map(\.timeMapping)
         } else {
             sourceBounds = nil
+            sourceFPS = nil
+            videoScale = TimelineEdits.timeScale
+            nominalFrameRate = 30
+            videoTrackEdits = []
         }
 
         let sourceCues: [FrameCue]?
@@ -333,6 +545,7 @@ public enum ClipExport {
         let shapeRoutes = Dictionary(uniqueKeysWithValues: shapes.map { ($0, resolveShapeRoute($0, options: options)) })
         let oldTimeline = grade.timeline
         let oldSegments = oldTimeline.segments(sourceDuration: sourceDuration)
+        let oldDuration = oldSegments.last?.end ?? 0
         let sourceStem = film.deletingPathExtension().lastPathComponent
         let pattern = sequence.namePattern.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? ClipSequence.defaultNamePattern : sequence.namePattern
@@ -341,13 +554,16 @@ public enum ClipExport {
 
         var names = OutputNameAllocator()
         var prepared: [PreparedClip] = []
-        let included = sequence.clips.filter(\.isIncluded)
+        let included: [(number: Int, clip: SequenceClip)] = sequence.clips.enumerated().compactMap { offset, clip in
+            clip.isIncluded ? (offset + 1, clip) : nil
+        }
         prepared.reserveCapacity(included.count * shapes.count)
 
-        for (offset, clip) in included.enumerated() {
+        for (offset, entry) in included.enumerated() {
             try Task.checkCancellation()
+            let clip = entry.clip
             let index = offset + 1
-            let title = sequence.displayTitle(clip)
+            let title = sequence.displayTitle(clip, number: entry.number)
 
             var clipProblem: String?
             var baseClipGrade: Grade?
@@ -368,40 +584,68 @@ public enum ClipExport {
                     clipProblem = "This clip was cut out of the edited film."
                 } else {
                     var clipGrade = grade
-                    let changed = clipGrade.timeline.keepOnly(sourceRanges: [startTime..<endTime], sourceDuration: sourceDuration)
-                    if changed {
-                        TimelineEdits.syncShotGrades(&clipGrade.shotGrades, from: oldTimeline, to: clipGrade.timeline)
-                        clipGrade.keepTimedItemsInStep(from: oldTimeline, sourceDuration: sourceDuration)
-                        // Re-solve stabilisation against this clip's trimmed time map when exporting.
-                        clipGrade.stabilisationSolution = nil
-                    }
-
-                    let clipSegments: [TimelineSegment]
-                    if clipGrade.timeline.hasRetimeEdits, let videoTrack {
-                        clipSegments = try await clipGrade.timeline.snappedSegments(sourceDuration: sourceDuration, track: videoTrack)
-                    } else {
-                        clipSegments = clipGrade.timeline.segments(sourceDuration: sourceDuration)
-                    }
-                    let rawDuration = clipSegments.last?.end ?? 0
-                    exportedDuration = options.preset == "prototype" ? min(3.0, rawDuration) : rawDuration
-
-                    if clipSegments.contains(where: { $0.kind == .clip }), exportedDuration > 0 {
-                        baseClipGrade = clipGrade
-                        if let sourceCues {
-                            let clipTimeMap = TimelineTimeMap(
-                                segments: clipSegments,
-                                sourceDuration: sourceDuration,
-                                conformedFrameRate: clipGrade.timeline.conformedFrameRate
-                            )
-                            let cutCues = ClipCaptions.cut(cues: sourceCues, using: clipTimeMap, maxDuration: exportedDuration)
-                            if !cutCues.isEmpty {
-                                clipSRT = ClipCaptions.formatSRT(cutCues)
-                            } else {
-                                clipCaptionsNote = "No captions in this clip."
-                            }
+                    let changed = clipGrade.timeline.keepOnly(
+                        sourceRanges: [startTime..<endTime],
+                        sourceDuration: sourceDuration,
+                        preservingGaps: true
+                    )
+                    let alreadyMatchesClip = oldSegments.allSatisfy { segment in
+                        if segment.isFreeze {
+                            return segment.sourceStartTime >= startTime && segment.sourceStartTime <= endTime
                         }
+                        return segment.sourceStartTime >= startTime && segment.sourceEndTime <= endTime
+                    }
+                    if !changed && !alreadyMatchesClip {
+                        clipProblem = "This clip could not be cut cleanly from the edited timeline."
                     } else {
-                        clipProblem = "This clip was cut out of the edited film."
+                        if changed {
+                            TimelineEdits.syncShotGrades(&clipGrade.shotGrades, from: oldTimeline, to: clipGrade.timeline)
+                            clipGrade.keepTimedItemsInStep(from: oldTimeline, sourceDuration: sourceDuration)
+                            if let span = editedSpan(of: startTime..<endTime, in: oldSegments) {
+                                suppressClipEdgeAnimations(
+                                    &clipGrade,
+                                    original: grade,
+                                    clipStartInFilm: span.start,
+                                    clipEndInFilm: span.end,
+                                    filmDuration: oldDuration
+                                )
+                            }
+                            clipGrade.stabilisationSolution = nil
+                        }
+
+                        let clipSegments: [TimelineSegment]
+                        if let videoTrack {
+                            clipSegments = clipGrade.timeline.snappedSegments(
+                                sourceDuration: sourceDuration,
+                                track: videoTrack,
+                                videoScale: videoScale,
+                                nominalFrameRate: nominalFrameRate,
+                                edits: videoTrackEdits
+                            )
+                        } else {
+                            clipSegments = clipGrade.timeline.segments(sourceDuration: sourceDuration)
+                        }
+                        let rawDuration = clipSegments.last?.end ?? 0
+                        exportedDuration = options.preset == "prototype" ? min(3.0, rawDuration) : rawDuration
+
+                        if clipSegments.contains(where: { $0.kind == .clip }), exportedDuration > 0 {
+                            baseClipGrade = clipGrade
+                            if let sourceCues {
+                                let clipTimeMap = TimelineTimeMap(
+                                    segments: clipSegments,
+                                    sourceDuration: sourceDuration,
+                                    conformedFrameRate: clipGrade.timeline.conformedFrameRate
+                                )
+                                let cutCues = ClipCaptions.cut(cues: sourceCues, using: clipTimeMap, maxDuration: exportedDuration)
+                                if !cutCues.isEmpty {
+                                    clipSRT = ClipCaptions.formatSRT(cutCues)
+                                } else {
+                                    clipCaptionsNote = "No captions in this clip."
+                                }
+                            }
+                        } else {
+                            clipProblem = "This clip is shorter than one video frame."
+                        }
                     }
                 }
             }
@@ -478,7 +722,65 @@ public enum ClipExport {
             }
         }
 
-        return prepared
+        return PreparedBatch(items: prepared, sourceBounds: sourceBounds, sourceFPS: sourceFPS)
+    }
+
+    private static func editedSpan(of sourceRange: Range<CMTime>, in segments: [TimelineSegment]) -> (start: Double, end: Double)? {
+        var earliest: Double?
+        var latest: Double?
+        for segment in segments {
+            if segment.isFreeze {
+                guard segment.sourceStartTime >= sourceRange.lowerBound,
+                      segment.sourceStartTime <= sourceRange.upperBound else { continue }
+                earliest = earliest.map { min($0, segment.start) } ?? segment.start
+                latest = latest.map { max($0, segment.end) } ?? segment.end
+                continue
+            }
+            guard segment.sourceStartTime < sourceRange.upperBound,
+                  segment.sourceEndTime > sourceRange.lowerBound else { continue }
+            let overlapStart = max(segment.sourceStartTime, sourceRange.lowerBound)
+            let overlapEnd = min(segment.sourceEndTime, sourceRange.upperBound)
+            let editedStart = segment.editedTime(forSourceTime: overlapStart).seconds
+            let editedEnd = segment.editedTime(forSourceTime: overlapEnd).seconds
+            earliest = earliest.map { min($0, editedStart) } ?? editedStart
+            latest = latest.map { max($0, editedEnd) } ?? editedEnd
+        }
+        guard let earliest, let latest, latest > earliest else { return nil }
+        return (earliest, latest)
+    }
+
+    /// Prevents titles and effects that began before the clip (or extend past its end) from replaying
+    /// their entrance or exit at the clip's cut boundaries.
+    private static func suppressClipEdgeAnimations(
+        _ clipGrade: inout Grade,
+        original: Grade,
+        clipStartInFilm: Double,
+        clipEndInFilm: Double,
+        filmDuration: Double
+    ) {
+        let tolerance = 1e-4
+        let originalOverlays = Dictionary(uniqueKeysWithValues: original.textOverlays.map { ($0.id, $0) })
+        for index in clipGrade.textOverlays.indices {
+            guard let source = originalOverlays[clipGrade.textOverlays[index].id] else { continue }
+            let origStart = source.start ?? 0
+            let origEnd = source.end ?? filmDuration
+            if origStart < clipStartInFilm - tolerance {
+                clipGrade.textOverlays[index].enterAnimation = .none
+            }
+            if origEnd > clipEndInFilm + tolerance {
+                clipGrade.textOverlays[index].exitAnimation = .none
+            }
+        }
+        let originalFX = Dictionary(uniqueKeysWithValues: original.videoFX.map { ($0.id, $0) })
+        for index in clipGrade.videoFX.indices {
+            guard let source = originalFX[clipGrade.videoFX[index].id] else { continue }
+            if let origStart = source.startTime, origStart < clipStartInFilm - tolerance {
+                clipGrade.videoFX[index].fadeIn = 0
+            }
+            if let origEnd = source.endTime, origEnd > clipEndInFilm + tolerance {
+                clipGrade.videoFX[index].fadeOut = 0
+            }
+        }
     }
 
     private static func resolveShapeRoute(_ shape: ClipShape, options: ClipExportOptions) -> ShapeRoute {

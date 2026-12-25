@@ -23,7 +23,8 @@ public struct ProjectClipSequences: Codable, Equatable, Sendable {
     public var files: [URL] {
         var seen = Set<String>()
         return items.compactMap { item in
-            seen.insert(item.path).inserted ? URL(fileURLWithPath: item.path) : nil
+            guard !item.clips.isEmpty else { return nil }
+            return seen.insert(item.path).inserted ? URL(fileURLWithPath: item.path) : nil
         }
     }
 
@@ -34,6 +35,8 @@ public struct ProjectClipSequences: Codable, Equatable, Sendable {
 
     public var undoLabel: String? { undoSteps.last?.label }
     public var redoLabel: String? { redoSteps.last?.label }
+    public var undoPath: String? { undoSteps.last?.path }
+    public var redoPath: String? { redoSteps.last?.path }
 
     public mutating func set(_ sequence: ClipSequence, _ label: String) {
         var normalised = sequence
@@ -62,16 +65,24 @@ public struct ProjectClipSequences: Codable, Equatable, Sendable {
         commit("Remove Clip Sequence", path: key, to: nil)
     }
 
-    public mutating func undo() -> String? {
+    public mutating func undoStep() -> (label: String, path: String)? {
         guard let step = undoSteps.popLast() else { return nil }
         redoSteps.append(swap(step))
-        return step.label
+        return (step.label, step.path)
+    }
+
+    public mutating func redoStep() -> (label: String, path: String)? {
+        guard let step = redoSteps.popLast() else { return nil }
+        undoSteps.append(swap(step))
+        return (step.label, step.path)
+    }
+
+    public mutating func undo() -> String? {
+        undoStep()?.label
     }
 
     public mutating func redo() -> String? {
-        guard let step = redoSteps.popLast() else { return nil }
-        undoSteps.append(swap(step))
-        return step.label
+        redoStep()?.label
     }
 
     private mutating func commit(_ label: String, path: String, to sequence: ClipSequence?) {

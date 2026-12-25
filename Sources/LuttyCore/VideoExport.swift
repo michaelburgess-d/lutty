@@ -201,6 +201,7 @@ struct ExportVideoSource {
     func write(to destination: URL, in staging: ExportStaging, configuration: ProductionExport.Configuration, plan: ProductionExport.Plan,
                grade: Grade, engine: GradeEngine, loudness: AudioEditing.LoudnessAnalysis?, includeLocation: Bool,
                audioCalibration: inout AudioCalibrationCache, stallTimeout: Duration = .seconds(45),
+               precomputedLoudnessGains: [Int: (key: AudioDeliveryFormat.Key, gain: Double)]? = nil,
                progress: (@Sendable (ProductionExport.Progress) async -> Void)?) async throws -> (audioTracks: Int, warnings: [String]) {
         let end = exportEnd(configuration: configuration)
         let truncated = end < duration
@@ -279,6 +280,10 @@ struct ExportVideoSource {
         if configuration.id != "prototype", plan.audioMode != .none {
             let plans = try await audioPlans(for: plan, edits: grade.audio, truncated: truncated)
             let tapes = audioCalibration.tapes
+            let allAudioTracks = precomputedLoudnessGains != nil ? (try await asset.loadTracks(withMediaType: .audio)) : []
+            let audioOrdinalByTrackID = Dictionary(
+                uniqueKeysWithValues: allAudioTracks.enumerated().map { ($0.element.trackID, $0.offset) }
+            )
             for audioTrack in audio {
                 guard var trackPlan = plans[audioTrack.trackID] else { continue }
                 if truncated, !(try await Self.hasAudioMedia(in: outputRange, track: audioTrack)) { continue }
@@ -286,7 +291,9 @@ struct ExportVideoSource {
                 let route: AudioPipe.Setup
                 let retimedInput: RetimedAudioExportInput?
                 let boundaries: AudioEditing.BoundaryPlan
+                let trackOrdinal = audioOrdinalByTrackID[audioTrack.trackID]
                 var gain: Double
+                let usedPrecomputedGain: Bool
                 if let retimedSegments {
                     guard let delivery = trackPlan.processedDelivery else {
                         throw LuttyError.message("Retimed audio export requires a processed delivery.")
@@ -299,7 +306,14 @@ struct ExportVideoSource {
                     retimedInput = input
                     boundaries = .empty
                     route = try AudioPipe.setup(retimed: input, plan: trackPlan, writer: writer, timeRange: range)
-                    gain = try await AudioEditing.gain(for: input, edits: grade.audio, delivery: delivery, tapes: tapes)
+                    if let ordinal = trackOrdinal,
+                       let pre = precomputedLoudnessGains?[ordinal], pre.key == delivery.key {
+                        gain = pre.gain
+                        usedPrecomputedGain = true
+                    } else {
+                        gain = try await AudioEditing.gain(for: input, edits: grade.audio, delivery: delivery, tapes: tapes)
+                        usedPrecomputedGain = false
+                    }
                 } else {
                     retimedInput = nil
                     boundaries = if trackPlan.processedDelivery != nil {
@@ -311,11 +325,21 @@ struct ExportVideoSource {
                     if let range { audioReader.timeRange = range }
                     route = try AudioPipe.setup(track: audioTrack, plan: trackPlan, boundaries: boundaries,
                                                 reader: audioReader, writer: writer)
-                    gain = if let delivery = route.plan.processedDelivery {
-                        try await AudioEditing.gain(for: audioTrack, asset: asset, edits: grade.audio,
-                                                    analysis: loudness, delivery: delivery, boundaries: boundaries,
-                                                    tapes: tapes)
-                    } else { 1 }
+                    if let delivery = route.plan.processedDelivery {
+                        if let ordinal = trackOrdinal,
+                           let pre = precomputedLoudnessGains?[ordinal], pre.key == delivery.key {
+                            gain = pre.gain
+                            usedPrecomputedGain = true
+                        } else {
+                            gain = try await AudioEditing.gain(for: audioTrack, asset: asset, edits: grade.audio,
+                                                               analysis: loudness, delivery: delivery, boundaries: boundaries,
+                                                               tapes: tapes)
+                            usedPrecomputedGain = false
+                        }
+                    } else {
+                        gain = 1
+                        usedPrecomputedGain = false
+                    }
                 }
                 if route.plan.verifiesAAC {
                     let calibrated: AudioCalibrationCache.Result
@@ -323,7 +347,8 @@ struct ExportVideoSource {
                         // The legacy retry cache does not identify a snapped timeline.
                         let result = try await AudioCodecCeiling.calibrate(
                             trackPlan, retimed: retimedInput, edits: grade.audio, gain: gain,
-                            timeRange: range, in: staging, stallTimeout: stallTimeout, tapes: tapes)
+                            timeRange: range, in: staging, stallTimeout: stallTimeout, tapes: tapes,
+                            preserveLoudnessGain: usedPrecomputedGain)
                         calibrated = .init(plan: result.plan, gain: result.gain,
                                            loudnessShortfallLU: result.loudnessShortfallLU)
                     } else {
@@ -333,7 +358,7 @@ struct ExportVideoSource {
                             let result = try await AudioCodecCeiling.calibrate(
                                 trackPlan, track: audioTrack, asset: asset, edits: grade.audio, gain: gain,
                                 timeRange: range, boundaries: boundaries, in: staging, stallTimeout: stallTimeout,
-                                tapes: tapes)
+                                tapes: tapes, preserveLoudnessGain: usedPrecomputedGain)
                             return .init(plan: result.plan, gain: result.gain,
                                          loudnessShortfallLU: result.loudnessShortfallLU)
                         }

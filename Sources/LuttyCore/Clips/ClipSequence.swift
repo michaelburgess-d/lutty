@@ -167,11 +167,17 @@ public struct ClipSequence: Codable, Equatable, Sendable {
         try container.encode(clips, forKey: .clips)
     }
 
+    public func displayTitle(_ clip: SequenceClip, number: Int) -> String {
+        let trimmed = clip.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { return trimmed }
+        return "Clip \(max(1, number))"
+    }
+
     public func displayTitle(_ clip: SequenceClip) -> String {
         let trimmed = clip.title.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty { return trimmed }
         let number = clips.firstIndex(where: { $0.id == clip.id }).map { $0 + 1 } ?? 1
-        return "Clip \(number)"
+        return displayTitle(clip, number: number)
     }
 
     public mutating func add(_ clip: SequenceClip, duration: Double) throws {

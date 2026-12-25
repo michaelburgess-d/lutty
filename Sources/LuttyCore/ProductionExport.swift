@@ -938,10 +938,26 @@ public enum ProductionExport {
         package let delivery: DeliveryRecord
     }
 
+    /// Full-film loudness gains and stabilisation lock passed by `ClipExport` so short clips match the full film.
+    struct ClipExportReference: Sendable {
+        var loudnessGains: [Int: (key: AudioDeliveryFormat.Key, gain: Double)] = [:]
+        var preserveStabilisationSolution: Bool = false
+    }
+
     package static func runVerified(source: URL, grade: Grade, destination: URL, preset: String, aspect: String,
                                     includeLocation: Bool, settings: [String: String],
                                     onStaged: (@Sendable (URL) async -> Void)? = nil,
                                     progress: (@Sendable (Progress) async -> Void)? = nil) async throws -> Published {
+        try await runVerified(source: source, grade: grade, destination: destination, preset: preset, aspect: aspect,
+                              includeLocation: includeLocation, settings: settings, clipReference: nil,
+                              onStaged: onStaged, progress: progress)
+    }
+
+    static func runVerified(source: URL, grade: Grade, destination: URL, preset: String, aspect: String,
+                            includeLocation: Bool, settings: [String: String],
+                            clipReference: ClipExportReference?,
+                            onStaged: (@Sendable (URL) async -> Void)? = nil,
+                            progress: (@Sendable (Progress) async -> Void)? = nil) async throws -> Published {
         try checkSource(source)
         let configuration = try Configuration(source: source, preset: preset, settings: settings)
         guard configuration.carouselSlides == nil else {
@@ -965,8 +981,9 @@ public enum ProductionExport {
         let engine = GradeEngine(context: configuration.outputsVideo
             ? GradeEngine.overlappedContext() : SharedCIContexts.working)
         var workingGrade = grade
+        let preserveStabilisation = clipReference?.preserveStabilisationSolution == true && workingGrade.stabilisationSolution != nil
         var stabilisationTrack: StabilisationMotionTrack?
-        if configuration.isVideoSource, workingGrade.stabilisation.enabled {
+        if configuration.isVideoSource, workingGrade.stabilisation.enabled, !preserveStabilisation {
             let analyzer = StabilisationAnalyzer.override ?? .shared
             if workingGrade.stabilisationSolution == nil {
                 await progress?(.analysing(0))
@@ -1127,7 +1144,7 @@ public enum ProductionExport {
                                                      stabilisationTrack: stabilisationTrack,
                                                      onStabilisationSolved: { planSolution = $0 })
                 var exportGrade = grade
-                if exportGrade.stabilisation.enabled {
+                if exportGrade.stabilisation.enabled, !preserveStabilisation {
                     let gradeNormCrop = exportGrade.normalizedCrop(for: video.bounds.size)
                     let cropDiffers = !Self.normalizedCropMatches(plan.normalizedCrop, gradeNormCrop)
                     if cropDiffers || exportGrade.stabilisationSolution == nil {
@@ -1164,7 +1181,21 @@ public enum ProductionExport {
                     // Measure in each track's delivered rate, layout and ceiling; a low-rate AAC retry
                     // lowers the ceiling, which changes the normalisation gain.
                     let deliveries = try await video.audioDeliveries(for: plan, edits: exportGrade.audio)
-                    if loudness.map({ !$0.matches(video.asset, edits: exportGrade.audio, deliveries: deliveries) }) ?? true {
+                    let precomputedCoversAll: Bool
+                    if let precomputed = clipReference?.loudnessGains, !precomputed.isEmpty, !deliveries.isEmpty {
+                        let allAudioTracks = try await video.asset.loadTracks(withMediaType: .audio)
+                        let ordinalByID = Dictionary(
+                            uniqueKeysWithValues: allAudioTracks.enumerated().map { ($0.element.trackID, $0.offset) }
+                        )
+                        precomputedCoversAll = deliveries.allSatisfy { trackID, delivery in
+                            guard let ordinal = ordinalByID[trackID], let pre = precomputed[ordinal] else { return false }
+                            return pre.key == delivery.key
+                        }
+                    } else {
+                        precomputedCoversAll = false
+                    }
+                    if !precomputedCoversAll,
+                       loudness.map({ !$0.matches(video.asset, edits: exportGrade.audio, deliveries: deliveries) }) ?? true {
                         let transitions = video.resolvedTransitions(for: exportGrade.timeline)
                         for track in video.audio {
                             _ = try await audioCalibration.boundaries(for: track, transitions: transitions,
@@ -1181,7 +1212,9 @@ public enum ProductionExport {
                 let write = try await video.write(
                     to: encodeDestination, in: folder, configuration: configuration, plan: plan,
                     grade: exportGrade, engine: engine, loudness: loudness, includeLocation: effectiveVideoLocation,
-                    audioCalibration: &audioCalibration, progress: progress)
+                    audioCalibration: &audioCalibration,
+                    precomputedLoudnessGains: clipReference?.loudnessGains.isEmpty == false ? clipReference?.loudnessGains : nil,
+                    progress: progress)
                 warnings = smartMaskWarnings + write.warnings
                 expected = .plan(plan, isVideo: true, audioTracks: write.audioTracks, segments: video.ownerSegments,
                                  transitions: video.resolvedTransitions(for: exportGrade.timeline),
