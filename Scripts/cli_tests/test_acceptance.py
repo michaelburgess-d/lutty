@@ -1067,6 +1067,9 @@ def text_and_titles(cli, root):
 
 @scenario(name="batch-shared-recipe", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("batch",), legacy_suite="extension")
 def shared_batch_recipe(cli, root):
+    # Lutty's own state folder is in the root, and holds pictures for the Shared list.
+    root = root / "media"
+    root.mkdir()
     image = root / "red.png"
     clip = root / "blue.mp4"
     flat_fixture(image, "red")
