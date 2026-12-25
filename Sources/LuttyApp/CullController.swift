@@ -25,6 +25,12 @@ struct CullSummary: Equatable {
     var bestToMark = 0
     /// What Reject Blurred and Screenshots would change.
     var badToReject = 0
+    /// Five-star still photos (videos excluded), used by Suggest Ten Photos.
+    var pickedPhotos = 0
+    /// Total still photos in the library.
+    var photoCount = 0
+    /// Whether at least one unmarked photo is eligible for Suggest Ten Photos (no feature-print decoding).
+    var hasSuggestiblePhotos = false
     var bestCount = 0
     var issuesCount = 0
     var failedURLs: [URL] = []
@@ -266,9 +272,18 @@ final class CullController: ObservableObject {
         // One look at every picture answers all of these, because this runs after every mark.
         let sorted = sorted(urls), problems = problems
         var result = CullSummary(total: urls.count, bestCount: groups.count)
+        var settledPhotoBursts: Set<String> = []
         for picture in sorted.pictures {
+            let url = sorted.order[picture.id]
+            let isPhoto = MediaFormats.isStill(url)
+            if isPhoto { result.photoCount += 1 }
             switch picture.mark {
-            case .pick: result.picks += 1
+            case .pick:
+                result.picks += 1
+                if isPhoto {
+                    result.pickedPhotos += 1
+                    if let burst = picture.burst { settledPhotoBursts.insert(burst) }
+                }
             case .reject: result.rejects += 1
             case .unmarked: break
             }
@@ -277,6 +292,19 @@ final class CullController: ObservableObject {
         // The best of each open burst gets five stars, and nothing else changes.
         result.bestToMark = sorted.review.count { sorted.pictures[$0.id].burst != nil }
         result.badToReject = rejectFlaggedCount()
+        if result.pickedPhotos < CullActions.defaultSuggestCount {
+            result.hasSuggestiblePhotos = sorted.pictures.contains { picture in
+                let url = sorted.order[picture.id]
+                return CullActions.isSuggestiblePhoto(
+                    url: url,
+                    mark: picture.mark,
+                    cameraStars: picture.cameraStars,
+                    burst: picture.burst,
+                    analysis: analyses[url],
+                    settledBursts: settledPhotoBursts
+                )
+            }
+        }
         result.failedURLs = problems.failed
         result.flaggedCount = problems.flagged
         result.issuesCount = problems.flagged + problems.failed.count
@@ -299,6 +327,18 @@ final class CullController: ObservableObject {
         guard let workspace else { return [:] }
         let sorted = sorted(workspace.pictures)
         return CullActions.autoPickChanges(sorted.pictures.map { $0.identified(as: sorted.order[$0.id]) })
+    }
+
+    /// What Suggest Ten Photos would give five stars to, as `lutty-cli media cull suggest` does it.
+    func suggestPhotoChanges(count: Int = CullActions.defaultSuggestCount) -> [URL: MediaMark] {
+        guard let workspace else { return [:] }
+        let sorted = sorted(workspace.pictures)
+        return CullActions.suggestChanges(
+            sorted.pictures.map { $0.identified(as: sorted.order[$0.id]) },
+            analyses: analyses,
+            count: count,
+            featurePrints: featurePrintCache
+        )
     }
 
     /// What `PickOrder` needs about each picture of a list, and the review pile's order. Only the marks are read again after

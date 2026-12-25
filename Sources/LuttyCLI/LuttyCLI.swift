@@ -407,7 +407,7 @@ struct LuttyCLI {
             let snapshot = try WorkspaceLock.loadSnapshot(at: URL(fileURLWithPath: path))
             return try await WorkspaceOperation(command: command, state: snapshot, manifestFiles: manifest).run().0
         }
-        if id == "media cull auto-pick" || id == "media cull reject-flagged" {
+        if id == "media cull auto-pick" || id == "media cull suggest" || id == "media cull reject-flagged" {
             let snapshot = try WorkspaceLock.loadSnapshot(at: URL(fileURLWithPath: path))
             try await CullCommands.warmCache(command, state: snapshot)
         }
@@ -560,6 +560,7 @@ struct LuttyCLI {
         "grade match set",
         "grade match remove",
         "media cull auto-pick",
+        "media cull suggest",
         "media cull reject-flagged",
         "media moments keep-only",
         "media missing relink-folder",

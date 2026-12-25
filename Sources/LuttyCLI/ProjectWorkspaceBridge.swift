@@ -1071,7 +1071,7 @@ enum ProjectWorkspaceBridge {
 
         // Warm caches under a shared snapshot before acquiring the exclusive lock.
         var shotMatchWarm: ShotMatchCacheWarmResult?
-        if id == "media cull auto-pick" || id == "media cull reject-flagged"
+        if id == "media cull auto-pick" || id == "media cull suggest" || id == "media cull reject-flagged"
             || (id == "media versions" && !MediaVersionsCommands.isReadOnly(command))
             || (id == "media moments keep-only" && command["dry-run"] == nil)
             || (id == "grade match apply" && command["dry-run"] == nil && command["no-cache"] == nil) {
@@ -1079,7 +1079,7 @@ enum ProjectWorkspaceBridge {
                 try validateCommandKind(id, for: opened.manifest)
                 return try await hydrateWorkspaceState(from: opened).state
             }
-            if id == "media cull auto-pick" || id == "media cull reject-flagged" {
+            if id == "media cull auto-pick" || id == "media cull suggest" || id == "media cull reject-flagged" {
                 try await CullCommands.warmCache(command, state: warmState)
             } else if id == "media versions" {
                 try await MediaVersionsCommands.warmCache(command, state: warmState)

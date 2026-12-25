@@ -7721,6 +7721,19 @@
     },
     {
       "kind": "workspaceMethod",
+      "id": "Workspace.cullSuggestPhotos",
+      "where": "Sources/LuttyApp/WorkspaceCull.swift:49",
+      "cli": [
+        "media cull suggest"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
       "id": "ModelPreflight.cliExportAndAutomation",
       "where": "Sources/LuttyCore/ML/ModelPreflight.swift:12",
       "cli": [

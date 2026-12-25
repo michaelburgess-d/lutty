@@ -426,7 +426,7 @@ public enum CullGrouper {
         return distSq > 0 ? sqrt(distSq) : 0
     }
 
-    private static func decodedDistance(
+    fileprivate static func decodedDistance(
         _ lhs: DecodedFeaturePrint,
         _ rhs: DecodedFeaturePrint
     ) -> Float? {
@@ -1366,6 +1366,266 @@ public enum CullActions {
         }
         let marks = Dictionary(pictures.map { ($0.id, $0.mark) }) { first, _ in first }
         return changes.filter { marks[$0.key] != $0.value }
+    }
+
+    /// Default number of five-star photos `suggestChanges` aims for (enough for a carousel).
+    public static let defaultSuggestCount = 10
+    /// Quality lift per camera star (1–5): raises camera-starred photos clearly above unstarred peers,
+    /// while staying well below `suggestVisualPenalty` so near copies don't fill the set.
+    public static let suggestCameraStarBoost: Float = 0.06
+    /// Vision feature-print distance at which two photos count as visually distinct
+    /// (twice `CullSensitivity.normal.distanceThreshold`, so bursts and same-angle shots pay a penalty).
+    public static let suggestVisualRadius: Float = 0.90
+    /// Maximum deduction for a visually identical photo (`distance = 0`); outweighs camera stars
+    /// and typical quality gaps so near copies lose to distinct shots and aren't added as filler.
+    public static let suggestVisualPenalty: Float = 0.80
+    /// Capture-time gap (10 minutes) beyond which two photos count as separate moments of a shoot.
+    public static let suggestTimeWindow: TimeInterval = 600
+    /// Maximum deduction for a photo taken at the same moment (`dt = 0`): spreads picks across
+    /// a shoot without blocking a strong, visually distinct photo taken at the same stop.
+    public static let suggestTimePenalty: Float = 0.15
+    /// Floor on a candidate's remaining score after similarity and time deductions, so a short
+    /// or repetitive shoot returns fewer photos instead of padding up with weak shots or near copies.
+    public static let suggestMinimumScore: Float = 0.20
+
+    /// Whether an unmarked photo can be considered by `suggestChanges` before comparing it with chosen shots.
+    /// Shared with the Cull UI so the button's disabled state stays fast on 2,000-photo shoots without decoding prints.
+    public static func isSuggestiblePhoto(
+        url: URL,
+        mark: MediaMark,
+        cameraStars: Int,
+        burst: String?,
+        analysis: CullAnalysis?,
+        settledBursts: Set<String>
+    ) -> Bool {
+        guard MediaFormats.isStill(url), mark == .unmarked else { return false }
+        if let burst, settledBursts.contains(burst) { return false }
+        guard let analysis, !analysis.analysisFailed else { return false }
+        guard defaultRejectIssues.isDisjoint(with: analysis.issues) else { return false }
+        return suggestBaseScore(compositeScore: analysis.compositeScore, cameraStars: cameraStars) >= suggestMinimumScore
+    }
+
+    private static func suggestBaseScore(compositeScore: Float, cameraStars: Int) -> Float {
+        let quality = CullScoring.clamp01(compositeScore)
+        let stars = min(5, max(0, cameraStars))
+        return quality + Float(stars) * suggestCameraStarBoost
+    }
+
+    /// Suggests up to `count` varied, sharp photos to give five stars, keeping existing five-star photos
+    /// and counting them towards `count`.
+    ///
+    /// - Photos only (`MediaFormats.isStill`); videos, rejected photos, unanalysed or failed photos, and
+    ///   photos flagged with `defaultRejectIssues` (blurry, screenshots/documents) are left out.
+    ///   Closed eyes and bad exposure already lower `compositeScore` and are not penalised twice.
+    /// - Each unsettled burst contributes at most one candidate: the member with the most camera stars,
+    ///   then highest `compositeScore`, then earliest library order. Bursts with a five-star photo add nothing.
+    /// - Picks greedily one at a time by `baseScore - visualPenalty - timePenalty`, where penalties come from
+    ///   the closest already-chosen photo (including existing five-star photos). Missing feature prints or dates
+    ///   are neutral. Ties go by library order.
+    /// - Decodes each needed feature print at most once (reusing `featurePrints` when supplied) and compares
+    ///   candidates only against chosen photos.
+    public static func suggestChanges(
+        _ pictures: [PickCandidate<URL>],
+        analyses: [URL: CullAnalysis],
+        count: Int = defaultSuggestCount,
+        featurePrints: CullFeaturePrintCache? = nil,
+        distance: CullGrouper.FeatureDistance? = nil
+    ) -> [URL: MediaMark] {
+        guard count > 0, !pictures.isEmpty else { return [:] }
+
+        var seen: Set<URL> = []
+        seen.reserveCapacity(pictures.count)
+        var existingPicks: [URL] = []
+        var settledBursts: Set<String> = []
+        var photos: [(libraryIndex: Int, picture: PickCandidate<URL>)] = []
+        photos.reserveCapacity(pictures.count)
+
+        for picture in pictures {
+            guard MediaFormats.isStill(picture.id), seen.insert(picture.id).inserted else { continue }
+            let libraryIndex = photos.count
+            photos.append((libraryIndex, picture))
+            if picture.mark == .pick {
+                existingPicks.append(picture.id)
+                if let burst = picture.burst {
+                    settledBursts.insert(burst)
+                }
+            }
+        }
+
+        let needed = count - existingPicks.count
+        guard needed > 0 else { return [:] }
+
+        struct Candidate {
+            let url: URL
+            let libraryIndex: Int
+            let cameraStars: Int
+            let quality: Float
+            let baseScore: Float
+            let captureDate: Date?
+            let featurePrintData: Data?
+        }
+
+        var standalone: [Candidate] = []
+        var burstBest: [String: Candidate] = [:]
+
+        for (libraryIndex, picture) in photos {
+            let analysis = analyses[picture.id]
+            guard isSuggestiblePhoto(
+                url: picture.id,
+                mark: picture.mark,
+                cameraStars: picture.cameraStars,
+                burst: picture.burst,
+                analysis: analysis,
+                settledBursts: settledBursts
+            ), let analysis else { continue }
+
+            let quality = CullScoring.clamp01(analysis.compositeScore)
+            let stars = min(5, max(0, picture.cameraStars))
+            let candidate = Candidate(
+                url: picture.id,
+                libraryIndex: libraryIndex,
+                cameraStars: stars,
+                quality: quality,
+                baseScore: suggestBaseScore(compositeScore: quality, cameraStars: stars),
+                captureDate: analysis.captureDate,
+                featurePrintData: analysis.featurePrintData
+            )
+
+            if let burst = picture.burst {
+                if let current = burstBest[burst] {
+                    let isBetter: Bool
+                    if candidate.cameraStars != current.cameraStars {
+                        isBetter = candidate.cameraStars > current.cameraStars
+                    } else if candidate.quality != current.quality {
+                        isBetter = candidate.quality > current.quality
+                    } else {
+                        isBetter = false
+                    }
+                    if isBetter {
+                        burstBest[burst] = candidate
+                    }
+                } else {
+                    burstBest[burst] = candidate
+                }
+            } else {
+                standalone.append(candidate)
+            }
+        }
+
+        var candidates = standalone + burstBest.values
+        guard !candidates.isEmpty else { return [:] }
+        candidates.sort { $0.libraryIndex < $1.libraryIndex }
+
+        struct Reference {
+            let captureDate: Date?
+            let featurePrintData: Data?
+            let decoded: DecodedFeaturePrint
+        }
+
+        let existingPayloads: [Data?] = existingPicks.map { url in
+            guard let analysis = analyses[url], !analysis.analysisFailed else { return nil }
+            return analysis.featurePrintData
+        }
+        let candidatePayloads: [Data?] = candidates.map(\.featurePrintData)
+
+        let decodedExisting: [DecodedFeaturePrint]
+        let decodedCandidates: [DecodedFeaturePrint]
+        if distance == nil {
+            let allURLs = existingPicks + candidates.map(\.url)
+            let allPayloads = existingPayloads + candidatePayloads
+            let decodedAll: [DecodedFeaturePrint]
+            if let featurePrints {
+                decodedAll = featurePrints.decodedBatch(for: allURLs, payloads: allPayloads)
+            } else {
+                decodedAll = allPayloads.map { data in
+                    guard let data else { return .empty }
+                    return CullGrouper.decodeFeaturePrint(data)
+                }
+            }
+            decodedExisting = Array(decodedAll.prefix(existingPicks.count))
+            decodedCandidates = Array(decodedAll.dropFirst(existingPicks.count))
+        } else {
+            decodedExisting = Array(repeating: .empty, count: existingPicks.count)
+            decodedCandidates = Array(repeating: .empty, count: candidates.count)
+        }
+
+        func visualCloseness(candidateIndex: Int, to ref: Reference) -> Float {
+            let rawDistance: Float?
+            if let distance {
+                if let lhs = candidates[candidateIndex].featurePrintData, let rhs = ref.featurePrintData {
+                    rawDistance = distance(lhs, rhs)
+                } else {
+                    rawDistance = nil
+                }
+            } else {
+                rawDistance = CullGrouper.decodedDistance(decodedCandidates[candidateIndex], ref.decoded)
+            }
+            guard let rawDistance, rawDistance.isFinite, rawDistance >= 0 else { return 0 }
+            let ratio = rawDistance / suggestVisualRadius
+            return ratio >= 1 ? 0 : (1 - ratio)
+        }
+
+        func timeCloseness(candidateDate: Date?, to refDate: Date?) -> Float {
+            guard let candidateDate, let refDate else { return 0 }
+            let dt = abs(candidateDate.timeIntervalSince(refDate))
+            guard dt.isFinite, dt < suggestTimeWindow else { return 0 }
+            return Float(1 - dt / suggestTimeWindow)
+        }
+
+        var maxVisual = [Float](repeating: 0, count: candidates.count)
+        var maxTime = [Float](repeating: 0, count: candidates.count)
+        var chosen = [Bool](repeating: false, count: candidates.count)
+
+        func applyPenalty(from ref: Reference) {
+            for idx in 0..<candidates.count where !chosen[idx] {
+                let v = visualCloseness(candidateIndex: idx, to: ref)
+                if v > maxVisual[idx] { maxVisual[idx] = v }
+                let t = timeCloseness(candidateDate: candidates[idx].captureDate, to: ref.captureDate)
+                if t > maxTime[idx] { maxTime[idx] = t }
+            }
+        }
+
+        for i in 0..<existingPicks.count {
+            let url = existingPicks[i]
+            let validAnalysis = analyses[url].flatMap { $0.analysisFailed ? nil : $0 }
+            let ref = Reference(
+                captureDate: validAnalysis?.captureDate,
+                featurePrintData: existingPayloads[i],
+                decoded: decodedExisting[i]
+            )
+            applyPenalty(from: ref)
+        }
+
+        var changes: [URL: MediaMark] = [:]
+        changes.reserveCapacity(min(needed, candidates.count))
+
+        for _ in 0..<needed {
+            var bestIndex: Int?
+            var bestScore: Float = -.infinity
+            for idx in 0..<candidates.count where !chosen[idx] {
+                let score = candidates[idx].baseScore
+                    - maxVisual[idx] * suggestVisualPenalty
+                    - maxTime[idx] * suggestTimePenalty
+                if score > bestScore {
+                    bestScore = score
+                    bestIndex = idx
+                }
+            }
+            guard let pickIdx = bestIndex, bestScore >= suggestMinimumScore else { break }
+            chosen[pickIdx] = true
+            changes[candidates[pickIdx].url] = .pick
+            if changes.count < needed {
+                let picked = candidates[pickIdx]
+                let ref = Reference(
+                    captureDate: picked.captureDate,
+                    featurePrintData: picked.featurePrintData,
+                    decoded: decodedCandidates[pickIdx]
+                )
+                applyPenalty(from: ref)
+            }
+        }
+
+        return changes
     }
 
     /// Computes mark changes that mark items flagged with any of `issues` as `.reject`.
