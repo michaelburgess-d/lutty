@@ -4,6 +4,9 @@ Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet u
 
 ## Unreleased
 
+- **Two cameras in the right order** — Style & Send, exports, carousels and new Reels follow the time each photo was taken.
+- **Match Camera Clocks** — When one camera's clock was wrong, choose a photo or video of the same moment from each, and Lutty lines up the rest. Your files are not changed.
+- **Show Area** — Paints the part of the picture that a colour changes.
 - **Remove Passage** — Cuts a part out of every recording of a Composite take at once, and the layout moves with it.
 - **Level Dialogue is easier to find** — It now appears in Audio and Video › Edit whenever a clip has more than one shot, without selecting a shot first.
 - **Three guides for whole jobs** — Trim & Send a Clip, Snap & Send, and Teach on Zoom or Teams go from start to finish, with full Help pages and `lutty-cli help examples`. The teaching guide uses your own Live Stream project, keeps your choices and never goes on air by itself.
