@@ -424,6 +424,16 @@ private func loudestFrame(in samples: [Float], near second: Double) throws -> In
     noDuckOptions.audio.duck = false
     let steadyDuckedOff = try await mixedPCM(steadySources, plan: steadyPlan, options: noDuckOptions)
     #expect(steadyDuckedOn == steadyDuckedOff)
+
+    // Without a soundtrack or with ducking off, Unify skips speech measurement.
+    var noMusicOptions = dialogueOptions
+    noMusicOptions.audio.soundtrack = nil
+    let noMusicProject = try await Unify.prepare(dialogueSources, options: noMusicOptions)
+    #expect(noMusicProject.items.first?.speechRanges == nil)
+    #expect(noMusicProject.plan.segments.first?.speechRanges == nil)
+    let duckOffProject = try await Unify.prepare(dialogueSources, options: noDuckOptions)
+    #expect(duckOffProject.items.first?.speechRanges == nil)
+    #expect(duckOffProject.plan.segments.first?.speechRanges == nil)
 }
 
 // MARK: Live playback
