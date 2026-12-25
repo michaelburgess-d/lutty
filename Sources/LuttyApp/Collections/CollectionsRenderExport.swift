@@ -46,7 +46,7 @@ extension CollectionsController {
     }
 
     var canExport: Bool {
-        !exporting && activeCollection != nil && exportableCount > 0
+        !exporting && activeCollection != nil && exportableCount > 0 && blockedProofPage == nil
     }
 
     var primaryExportTitle: String {
@@ -233,7 +233,7 @@ extension CollectionsController {
         }
     }
 
-    private func storeThumb(_ image: CGImage, for key: ThumbKey) {
+    func storeThumb(_ image: CGImage, for key: ThumbKey) {
         thumbCache[key] = image
         thumbOrder.removeAll { $0 == key }
         thumbOrder.append(key)
@@ -326,6 +326,8 @@ extension CollectionsController {
         cancelThumbnails()
         clearLargeImage()
         cancelProofTasks()
+        cancelSearchThumbnails()
+        if case .searching = searchPhase { clearSearch() }
         stateRefreshTask?.cancel()
     }
 

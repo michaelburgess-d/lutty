@@ -171,20 +171,14 @@ final class CollectionsController: ObservableObject {
 
     @Published var searchQuery = ""
     @Published var searchPhase: CollectionSearchPhase = .idle
-    @Published var searchThumbRevision = 0
     @Published var wantsSearchFocus = false
-    @Published var addingSearchMatchIDs: Set<String> = []
+    @Published var addingSearchMatchIDs: Set<Int> = []
     var searchGeneration = 0
-    var searchedCollectionID: UUID?
     var searchedSourceKeys: [CollectionSearchSourceKey] = []
     var searchTask: Task<Void, Never>?
-    var searchTaskIsDebouncing = false
-    var searchThumbCache: [CollectionSearchThumbKey: CGImage] = [:]
-    var searchThumbOrder: [CollectionSearchThumbKey] = []
-    var searchThumbTasks: [CollectionSearchThumbKey: Task<Void, Never>] = [:]
-    var failedSearchThumbKeys: Set<CollectionSearchThumbKey> = []
-    var visibleSearchItems: [CollectionSearchMatchItem] = []
-    var resolvedAddedPlacementIDs: [String: UUID] = [:]
+    var searchThumbTasks: [ThumbKey: Task<Void, Never>] = [:]
+    var failedSearchThumbKeys: Set<ThumbKey> = []
+    var visibleSearchItems: [Int: CollectionSearchMatchItem] = [:]
     var cachedSearchModel: SemanticModel?
     var hasResolvedSearchModel = false
     let searchTimelineCache = CollectionSearchTimelineCache()
@@ -210,6 +204,8 @@ final class CollectionsController: ObservableObject {
     var thumbTasks: [UUID: Task<Void, Never>] = [:]
     var proofPageCache: [CollectionsProofPageKey: CollectionProofPreviewPage] = [:]
     var proofPageOrder: [CollectionsProofPageKey] = []
+    /// The last page drawn for each picture on show, kept up while the next one is drawn.
+    var shownProofPages: [UUID: (key: CollectionsProofPageKey, page: CollectionProofPreviewPage)] = [:]
     var proofPageResolutions: [CollectionsProofPageKey: Int] = [:]
     var proofPageErrors: [CollectionsProofPageKey: String] = [:]
     var proofTasks: [CollectionsProofPageKey: Task<Void, Never>] = [:]
@@ -318,7 +314,7 @@ final class CollectionsController: ObservableObject {
         destinationDirectory = nil
         viewMode = .grid
         proofFacingPages = false
-        resetSearch()
+        clearSearch()
         clearCaches()
 
         if case .string(let rawID) = viewState.unknownFields["selectedCollectionID"],
@@ -390,7 +386,7 @@ final class CollectionsController: ObservableObject {
         lastExportCompletion = nil
         recentCollectionIDs = []
         visiblePlacementIDs = []
-        resetSearch()
+        clearSearch()
         clearCaches()
         LayoutUndoNotices.shared.dismiss()
     }
@@ -401,7 +397,7 @@ final class CollectionsController: ObservableObject {
         store = updated
         hasStoredCollections = true
         clearCaches()
-        handleCollectionChangedForSearch(relinked: true)
+        handleCollectionChangedForSearch()
         refreshSourceStates()
         refreshLargeImage()
         refreshProofPreview()
@@ -412,7 +408,9 @@ final class CollectionsController: ObservableObject {
         editsRevision &+= 1
         renderFailures = [:]
         dropRenderer()
-        refreshSearchThumbnailsAfterEdits()
+        cancelSearchThumbnails()
+        failedSearchThumbKeys = []
+        scheduleVisibleSearchThumbnails()
         scheduleVisibleThumbnails()
         refreshLargeImage()
         refreshProofPreview()
@@ -449,7 +447,7 @@ final class CollectionsController: ObservableObject {
         guard isOpen else { return }
         isOpen = false
         viewMode = .grid
-        resetSearch()
+        clearSearch()
         clearLargeImage()
         cancelProofTasks()
         workspace?.scheduleProjectSidecarSave(marksChange: false)
@@ -485,7 +483,7 @@ final class CollectionsController: ObservableObject {
         exportError = nil
         lastExportCompletion = nil
         viewMode = output == .proof && !(id.flatMap { store[$0]?.placements.isEmpty } ?? true) ? .proof : .grid
-        resetSearch()
+        clearSearch()
         syncSelectionToActiveCollection()
         refreshSourceStates()
         scheduleVisibleThumbnails()
@@ -502,7 +500,7 @@ final class CollectionsController: ObservableObject {
             selectionAnchorID = first
         }
         // Results show in place of the grid, so a search can’t stay on behind another view.
-        if mode != .grid { resetSearch() }
+        if mode != .grid { clearSearch() }
         viewMode = mode
         refreshLargeImage()
         refreshProofPreview()
@@ -517,7 +515,8 @@ final class CollectionsController: ObservableObject {
             }
         }
         guard !activePlacements.isEmpty else { return }
-        setViewMode(viewMode == .large ? .grid : .large)
+        let back: ViewMode = output == .proof ? .proof : .grid
+        setViewMode(viewMode == .large ? back : .large)
     }
 
     // MARK: - Collection CRUD
@@ -684,7 +683,7 @@ final class CollectionsController: ObservableObject {
             selectedCollectionID = store.items.first?.id
         }
         syncSelectionToActiveCollection()
-        handleCollectionChangedForSearch(relinked: false)
+        handleCollectionChangedForSearch()
         refreshSourceStatesIfNeeded()
         scheduleVisibleThumbnails()
         if viewMode == .large { refreshLargeImage() }

@@ -180,7 +180,7 @@ extension Workspace {
         if page == .looks, stylesDrilledMaskID != nil { return .leaveMaskDetails }
         if cullActive { return cull.compareWithBest ? .leaveCompareWithBest : .leaveCull }
         if collectionsActive {
-            if collections.viewMode == .large { return .closeCollectionLarge }
+            if collections.viewMode != .grid { return .closeCollectionLarge }
             if collections.isSearchActive { return .clearCollectionSearch }
             return .leaveCollections
         }
@@ -222,7 +222,7 @@ extension Workspace {
         case .leaveCompareWithBest: toggleCompareWithBest()
         case .leaveCull: setCullMode(false)
         case .closeCollectionLarge: collections.setViewMode(.grid)
-        case .clearCollectionSearch: collections.clearSearch()
+        case .clearCollectionSearch: collections.closeSearch()
         case .leaveCollections: collections.close()
         }
     }

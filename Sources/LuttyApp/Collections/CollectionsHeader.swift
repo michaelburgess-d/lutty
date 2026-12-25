@@ -121,6 +121,12 @@ struct CollectionsPrimaryActionHeader: View {
                 collections.goToMediaToAdd()
             }
         }
+        if let page = collections.blockedProofPage {
+            return .init(message: "Page \(page.item.pageNumber) can’t be made: \(page.reason)") {
+                collections.setViewMode(.proof)
+                collections.selectProofPage(placementID: page.item.id)
+            }
+        }
         return .init(message: "Fix the pictures marked in the grid to export") {
             collections.selectBlockedPictures()
         }

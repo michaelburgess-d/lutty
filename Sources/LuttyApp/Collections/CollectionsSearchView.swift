@@ -34,9 +34,7 @@ struct CollectionsSearchBar: View {
             )
             .frame(minWidth: 220, maxWidth: 420)
             .onExitCommand {
-                if collections.isSearchActive {
-                    collections.clearSearch()
-                }
+                collections.closeSearch()
                 searchFocused = false
             }
             .optionTooltip(
@@ -56,7 +54,7 @@ struct CollectionsSearchBar: View {
                     accessibilityIdentifier: "lutty.collections.search.close",
                     key: .fixed(.escape)
                 ) {
-                    collections.clearSearch()
+                    collections.closeSearch()
                     searchFocused = false
                 }
             }
@@ -81,7 +79,11 @@ struct CollectionsSearchBar: View {
     private var statusTrailing: some View {
         switch collections.searchPhase {
         case .idle:
-            EmptyView()
+            if !collections.searchQuery.isEmpty {
+                Text("Press Return to search")
+                    .font(LuttyTheme.captionFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+            }
         case .searching:
             HStack(spacing: 6) {
                 ProgressView()
@@ -90,7 +92,7 @@ struct CollectionsSearchBar: View {
                     .font(LuttyTheme.captionFont)
                     .foregroundStyle(LuttyTheme.secondary)
                 Button("Cancel") {
-                    collections.clearSearch()
+                    collections.closeSearch()
                     searchFocused = false
                 }
                 .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
@@ -101,8 +103,7 @@ struct CollectionsSearchBar: View {
         case .results(_, let result):
             let summary = CollectionSearchCoverageSummary(
                 result: result,
-                collection: collection,
-                sourceStates: collections.sourceStates
+                collection: collection
             )
             let text: String = if !summary.searchedAnything {
                 "Not searched"
@@ -133,7 +134,6 @@ struct CollectionsSearchResultsView: View {
     @StateObject private var showCoverageDetails = ValueBox(false)
 
     var body: some View {
-        let _ = collections.searchThumbRevision
         let _ = collections.thumbRevision
         Group {
             switch collections.searchPhase {
@@ -149,6 +149,8 @@ struct CollectionsSearchResultsView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(LuttyTheme.canvas)
+        // A new look needs new thumbnails.
+        .onChange(of: collection) { _, _ in collections.scheduleVisibleSearchThumbnails() }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Search results for \(collection.name)")
         .accessibilityIdentifier("lutty.collections.search.results")
@@ -174,7 +176,7 @@ struct CollectionsSearchResultsView: View {
                 .multilineTextAlignment(.center)
             }
             Button("Cancel") {
-                collections.clearSearch()
+                collections.closeSearch()
             }
             .buttonStyle(LuttyButtonStyle(prominent: false))
             .optionTooltip("Cancel Search", detail: "Stops this search and returns to the collection grid.")
@@ -202,7 +204,7 @@ struct CollectionsSearchResultsView: View {
                 .accessibilityIdentifier("lutty.collections.search.retry")
 
                 Button("Back to Grid") {
-                    collections.clearSearch()
+                    collections.closeSearch()
                 }
                 .buttonStyle(LuttyButtonStyle(prominent: false))
                 .optionTooltip("Back to Grid", detail: "Closes search and shows the collection grid.")
@@ -220,8 +222,7 @@ struct CollectionsSearchResultsView: View {
     private func resultsContent(query: String, result: CollectionSearchResult) -> some View {
         let summary = CollectionSearchCoverageSummary(
             result: result,
-            collection: collection,
-            sourceStates: collections.sourceStates
+            collection: collection
         )
         if !summary.searchedAnything {
             notSearchedState(summary: summary)
@@ -238,12 +239,12 @@ struct CollectionsSearchResultsView: View {
                 LuttyEmptyState(
                     summary.gapItems.isEmpty
                         ? summary.searchedLine
-                        : summary.gapItems.joined(separator: " · ") + ".",
+                        : summary.gapItems.joined(separator: " "),
                     title: "Nothing Was Searched",
                     systemImage: "exclamationmark.triangle"
                 ) {
                     Button("Back to Grid") {
-                        collections.clearSearch()
+                        collections.closeSearch()
                     }
                     .buttonStyle(LuttyButtonStyle(prominent: false))
                     .optionTooltip("Back to Grid", detail: "Closes search and returns to the collection grid.")
@@ -270,7 +271,7 @@ struct CollectionsSearchResultsView: View {
                     if summary.gapItems.isEmpty {
                         return summary.searchedLine
                     }
-                    return "\(summary.searchedLine) \(summary.gapItems.joined(separator: " · "))."
+                    return ([summary.searchedLine] + summary.gapItems).joined(separator: " ")
                 }()
                 LuttyEmptyState(
                     detailMessage,
@@ -278,7 +279,7 @@ struct CollectionsSearchResultsView: View {
                     systemImage: "magnifyingglass"
                 ) {
                     Button("Clear Search") {
-                        collections.clearSearch()
+                        collections.closeSearch()
                     }
                     .buttonStyle(LuttyButtonStyle(prominent: false))
                     .optionTooltip("Clear Search", detail: "Clears the search and returns to the collection grid.")
@@ -335,7 +336,7 @@ struct CollectionsSearchResultsView: View {
                         }
                     }
                     .accessibilityElement(children: .contain)
-                    .accessibilityLabel("\(group.sourceName), \(group.items.count) \(group.items.count == 1 ? "match" : "matches")")
+                    .accessibilityLabel("\(group.source.name), \(group.items.count) \(group.items.count == 1 ? "match" : "matches")")
                 }
             }
             .padding(14)
@@ -344,12 +345,12 @@ struct CollectionsSearchResultsView: View {
 
     private func groupHeader(_ group: CollectionSearchGroup) -> some View {
         HStack(spacing: 6) {
-            Image(systemName: group.kind == .film ? "film" : "photo")
+            Image(systemName: group.source.kind == .film ? "film" : "photo")
                 .font(LuttyTheme.captionFont.weight(.medium))
                 .foregroundStyle(LuttyTheme.secondary)
                 .accessibilityHidden(true)
 
-            Text(group.sourceName)
+            Text(group.source.name)
                 .font(LuttyTheme.secondaryFont.weight(.semibold))
                 .foregroundStyle(LuttyTheme.primary)
                 .lineLimit(1)
@@ -370,38 +371,10 @@ struct CollectionsSearchResultsView: View {
                 .foregroundStyle(LuttyTheme.secondary)
 
             Spacer(minLength: 8)
-
-            if let coverage = group.coverage {
-                let note = groupCoverageNote(coverage: coverage, kind: group.kind)
-                if !note.isEmpty {
-                    Text(note)
-                        .font(LuttyTheme.captionFont)
-                        .foregroundStyle(LuttyTheme.muted)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-            }
         }
         .padding(.horizontal, 2)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isHeader)
-    }
-
-    private func groupCoverageNote(coverage: CollectionSearchResult.Coverage, kind: CollectionSource.Kind) -> String {
-        var parts: [String] = []
-        if !coverage.tracks.isEmpty {
-            parts.append(coverage.tracks.count == 1 ? coverage.tracks[0] : "\(coverage.tracks.count) subtitle tracks")
-        }
-        if let interval = coverage.pictureInterval, interval > 0 {
-            let rounded = (interval * 10).rounded() / 10
-            let formatted = abs(rounded.rounded() - rounded) < 0.05
-                ? "\(Int(rounded.rounded())) s"
-                : String(format: "%.1f s", rounded)
-            parts.append("Pictures every \(formatted)")
-        } else if kind == .photo && coverage.problems.isEmpty {
-            parts.append("Picture searched")
-        }
-        return parts.joined(separator: " · ")
     }
 
     // MARK: - Coverage Strip & Per-File Details
@@ -422,7 +395,7 @@ struct CollectionsSearchResultsView: View {
                         .fixedSize(horizontal: false, vertical: true)
 
                     if !summary.gapItems.isEmpty {
-                        Text(summary.gapItems.joined(separator: " · "))
+                        Text(summary.gapItems.joined(separator: " "))
                             .font(LuttyTheme.captionFont)
                             .foregroundStyle(LuttyTheme.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -570,7 +543,7 @@ private struct CollectionSearchResultRow: View {
                     .clipShape(RoundedRectangle(cornerRadius: LuttyTheme.microCornerRadius))
                     .padding(2)
             } else {
-                Image(systemName: item.sourceKind == .film ? "film" : "photo")
+                Image(systemName: item.source.kind == .film ? "film" : "photo")
                     .font(LuttyTheme.iconMediumFont)
                     .foregroundStyle(LuttyTheme.muted)
             }
@@ -639,7 +612,7 @@ private struct CollectionSearchResultRow: View {
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
             } else {
-                Text(item.sourceKind == .film ? "Matched by picture at this moment." : "Matched by picture.")
+                Text(item.source.kind == .film ? "Matched by picture at this moment." : "Matched by picture.")
                     .font(LuttyTheme.secondaryFont)
                     .foregroundStyle(LuttyTheme.secondary)
                     .lineLimit(1)
@@ -690,15 +663,9 @@ private struct CollectionSearchResultRow: View {
             .disabled(isAdding)
             .optionTooltip(
                 "Add to Collection",
-                detail: item.sourceKind == .film
-                    ? "Adds the exact frame at \(timeLabel) to “\(collectionName)”."
-                    : "Adds this photo to “\(collectionName)”."
+                detail: "Adds the exact frame at \(timeLabel) to “\(collectionName)”."
             )
-            .accessibilityLabel(
-                item.sourceKind == .film
-                    ? "Add \(item.match.source) at \(timeLabel) to \(collectionName)"
-                    : "Add \(item.match.source) to \(collectionName)"
-            )
+            .accessibilityLabel("Add \(item.match.source) at \(timeLabel) to \(collectionName)")
             .accessibilityIdentifier("lutty.collections.search.add")
         }
     }

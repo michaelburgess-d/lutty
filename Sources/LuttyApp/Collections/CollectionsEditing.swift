@@ -129,7 +129,7 @@ extension CollectionsController {
         }
     }
 
-    private func finishAdd(
+    func finishAdd(
         _ additions: [CollectionAddition],
         to collectionID: UUID,
         targetName: String,
@@ -222,6 +222,8 @@ extension CollectionsController {
     }
 
     func selectAll() {
+        // The pages preview shows one picture, so nothing out of sight is selected there.
+        guard viewMode != .proof else { return }
         let ids = activePlacements.map(\.id)
         guard !ids.isEmpty else { return }
         selectedPlacementIDs = Set(ids)
@@ -248,6 +250,7 @@ extension CollectionsController {
     }
 
     func navigate(_ direction: Direction, extending: Bool) {
+        if viewMode == .proof { return stepProofSpread(by: direction == .left || direction == .up ? -1 : 1) }
         let ids = activePlacements.map(\.id)
         guard !ids.isEmpty else { return }
         let cols = max(1, gridColumns)

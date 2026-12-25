@@ -48,6 +48,12 @@ struct CollectionsProofPageKey: Hashable, Sendable {
     let marginBits: UInt64
     let captioned: Bool
     let credited: Bool
+
+    /// Whether `other` is this picture on a page of the same shape.
+    func showsSamePicture(as other: Self) -> Bool {
+        collectionID == other.collectionID && placementID == other.placementID && path == other.path
+            && revision == other.revision && frame == other.frame && page == other.page && isPortrait == other.isPortrait
+    }
 }
 
 struct CollectionsProofPageItem: Identifiable, Equatable {
@@ -124,16 +130,17 @@ struct CollectionsProofSpread: Equatable {
 }
 
 enum CollectionsProofPageDisplayState {
-    case loading
+    /// `last` is the same picture before a change to its look or page, to keep up meanwhile.
+    case loading(last: CollectionProofPreviewPage?)
     case ready(CollectionProofPreviewPage)
     case failed(String)
 }
 
 @MainActor
 extension CollectionsController {
-    private static let proofCacheLimit = 24
+    private static let proofCacheLimit = 8
     private static let proofResolutionLimit = 500
-    private static let proofPreviewLongEdge = 1100
+    private static let proofPreviewLongEdge = 2048
 
     var activeCollectionHasCredits: Bool {
         guard let collection = activeCollection else { return false }
@@ -205,11 +212,11 @@ extension CollectionsController {
 
     func proofCurrentPageIndex(in plan: CollectionsProofPlan) -> Int {
         guard !plan.pages.isEmpty else { return 0 }
-        if let currentID = currentPlacementID,
-           let index = plan.pages.firstIndex(where: { $0.id == currentID }) {
-            return index
-        }
-        return 0
+        guard let currentID = currentPlacementID else { return 0 }
+        if let index = plan.pages.firstIndex(where: { $0.id == currentID }) { return index }
+        // A picture without a page gives way to the next one that has one.
+        guard let place = activePlacements.firstIndex(where: { $0.id == currentID }) else { return 0 }
+        return plan.pages.firstIndex { $0.collectionPosition > place + 1 } ?? plan.pages.count - 1
     }
 
     func proofCurrentSpread(
@@ -299,7 +306,25 @@ extension CollectionsController {
         if let error = proofPageErrors[key] {
             return .failed(error)
         }
-        return .loading
+        return .loading(last: shownProofPages[item.id].flatMap { $0.key.showsSamePicture(as: key) ? $0.page : nil })
+    }
+
+    /// A page that can't be made with its credit. The PDF can't be saved until it can.
+    var blockedProofPage: (item: CollectionsProofPageItem, reason: String)? {
+        guard output == .proof, proof.credited, !proofPageErrors.isEmpty, let collection = activeCollection else { return nil }
+        for item in proofPlan(for: collection).pages {
+            if let reason = proofPageError(for: item, in: collection) { return (item, reason) }
+        }
+        return nil
+    }
+
+    /// The keys act on the page that shows, never on a picture out of sight.
+    private func selectShownProofPage(in plan: CollectionsProofPlan) {
+        let shown = plan.pages.isEmpty ? nil : plan.pages[proofCurrentPageIndex(in: plan)].id
+        guard currentPlacementID != shown || selectedPlacementIDs != Set([shown].compactMap(\.self)) else { return }
+        selectedPlacementIDs = Set([shown].compactMap(\.self))
+        currentPlacementID = shown
+        selectionAnchorID = shown
     }
 
     func proofPageResolution(for item: CollectionsProofPageItem, in collection: MediaCollection) -> Int? {
@@ -344,6 +369,7 @@ extension CollectionsController {
             return
         }
         let plan = proofPlan(for: collection)
+        selectShownProofPage(in: plan)
         guard let current = proofCurrentSpread(in: plan) else {
             cancelProofTasks()
             return
@@ -362,7 +388,9 @@ extension CollectionsController {
             task.cancel()
             proofTasks.removeValue(forKey: key)
         }
+        shownProofPages = shownProofPages.filter { id, _ in visibleItems.contains { $0.id == id } }
         for (item, key) in visibleEntries {
+            if let page = proofPageCache[key] { shownProofPages[item.id] = (key, page) }
             if proofPageCache[key] != nil || proofPageErrors[key] != nil || proofTasks[key] != nil {
                 continue
             }
@@ -381,6 +409,7 @@ extension CollectionsController {
         let collectionID = collection.id
         let placement = item.placement
         let position = item.collectionPosition
+        let failureKey = thumbKey(for: placement, in: collection)
         let longEdge = Self.proofPreviewLongEdge
 
         // Detached so rendering runs off the main thread; cancelling the stored handle propagates directly.
@@ -401,6 +430,7 @@ extension CollectionsController {
                           self.activeCollection?.id == collectionID else { return }
                     self.proofTasks[key] = nil
                     self.storeProofPage(rendered, for: key)
+                    self.shownProofPages[placement.id] = (key, rendered)
                     self.proofPageErrors[key] = nil
                     self.proofRevision &+= 1
                 }
@@ -412,8 +442,15 @@ extension CollectionsController {
                           self.activeCollection?.id == collectionID else { return }
                     self.proofTasks[key] = nil
                     if !FailureText.isCancellation(error) {
-                        self.proofPageErrors[key] = FailureText.plainReason(for: error)
+                        let reason = FailureText.plainReason(for: error)
                         self.recheckSource(of: placement)
+                        if !options.credited, let failureKey {
+                            // The picture itself can't be drawn, so it is left out of the pages and the PDF alike.
+                            self.renderFailures[placement.id] = RenderFailure(key: failureKey, reason: reason)
+                            self.refreshProofPreview()
+                        } else {
+                            self.proofPageErrors[key] = reason
+                        }
                     }
                     self.proofRevision &+= 1
                 }
@@ -443,6 +480,7 @@ extension CollectionsController {
     func clearProofCache() {
         cancelProofTasks()
         proofPageCache = [:]
+        shownProofPages = [:]
         proofPageOrder = []
         proofPageResolutions = [:]
         proofPageErrors = [:]

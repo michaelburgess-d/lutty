@@ -120,9 +120,9 @@ struct CollectionsProofPreviewView: View {
 
                 if !issues.lowResolution.isEmpty {
                     let numbers = pageNumberList(issues.lowResolution.map(\.pageNumber))
-                    let title = issues.lowResolution.count == 1
-                        ? "Low resolution: page \(numbers)"
-                        : "Low resolution: pages \(numbers)"
+                    // A page's figure is known once it has been drawn.
+                    let isComplete = plan.pages.allSatisfy { collections.proofPageResolution(for: $0, in: collection) != nil }
+                    let title = "Low resolution\(isComplete ? "" : " so far"): \(issues.lowResolution.count == 1 ? "page" : "pages") \(numbers)"
                     Button {
                         if let target = nextIssuePage(from: issues.lowResolution) {
                             collections.selectProofPage(placementID: target.id)
@@ -232,9 +232,9 @@ struct CollectionsProofPreviewView: View {
                         collections.selectProofPage(placementID: item.id)
                     }
                 }
-                .accessibilityAction(named: "Select Page \(item.pageNumber)") {
+                .accessibilityActions {
                     if selectable {
-                        collections.selectProofPage(placementID: item.id)
+                        Button("Select Page \(item.pageNumber)") { collections.selectProofPage(placementID: item.id) }
                     }
                 }
 
@@ -261,12 +261,18 @@ struct CollectionsProofPreviewView: View {
                     .accessibilityAddTraits(.isImage)
                     .accessibilityIdentifier("lutty.collections.proof.page.\(item.pageNumber)")
 
-            case .loading:
+            case .loading(let last):
                 Rectangle()
                     .fill(LuttyTheme.panel)
                     .overlay {
+                        if let last {
+                            Image(decorative: last.image, scale: 2).resizable().interpolation(.high)
+                        }
+                    }
+                    .overlay(alignment: last == nil ? .center : .bottomTrailing) {
                         ProgressView()
                             .controlSize(.small)
+                            .padding(last == nil ? 0 : 8)
                     }
                     .frame(width: width, height: height)
                     .accessibilityElement()

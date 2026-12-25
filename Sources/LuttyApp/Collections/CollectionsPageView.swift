@@ -26,10 +26,7 @@ struct CollectionsPageView: View {
                 .background(LuttyTheme.canvas)
         }
         .onAppear { collections.pageAppeared() }
-        .onDisappear {
-            collections.pageDisappeared()
-            collections.cancelSearchThumbnails()
-        }
+        .onDisappear { collections.pageDisappeared() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             collections.refreshSourceStates()
         }
