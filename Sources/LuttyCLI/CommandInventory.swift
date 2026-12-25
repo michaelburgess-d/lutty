@@ -101,7 +101,6 @@ enum CommandInventory {
         "camera card list",
         "camera card pull",
         "camera card thumbnail",
-        "camera latest",
         "camera looks list",
         "camera receive",
         "camera receive status",
@@ -131,6 +130,13 @@ enum CommandInventory {
         "auto bias remove",
         "recipe rename",
         "recipe remove",
+    ]
+
+    /// Commands that leave the project alone, so they need no lock on it, but change something else Lutty keeps.
+    private static let savesOutsideTheProject: Set<String> = [
+        "auto bias save-from",
+        "cache clear",
+        "record session recover",
     ]
 
     /// Workspace commands whose read-only vs mutating behaviour depends on positional arguments
@@ -217,6 +223,7 @@ enum CommandInventory {
             || ProjectWorkspaceBridge.workspaceOnlyExportCommands.contains(id) {
             return []
         }
+        if id == "project export" { return allProjectKindNames.filter { $0 != ProjectKind.stream.cliName } }
         if LuttyCLI.isGlobalOnlyCommand(id) {
             return allProjectKindNames
         }
@@ -232,6 +239,9 @@ enum CommandInventory {
 
     static func changes(for command: Command) -> ChangeScope {
         let id = command.id
+        if savesOutsideTheProject.contains(id) { return .edits }
+        // With no OUTPUT it saves to the recipe library, over any recipe of that name.
+        if id == "recipe save" { return .depends }
         if id.hasPrefix("frames ") {
             return .none
         }
@@ -248,7 +258,7 @@ enum CommandInventory {
         }
         if id.hasPrefix("record ") {
             if id == "record attach" { return .edits }
-            if id == "record quick" { return .depends }
+            if id == "record quick" || id == "record run" { return .depends }
             return .none
         }
         if id.hasPrefix("generate ") {

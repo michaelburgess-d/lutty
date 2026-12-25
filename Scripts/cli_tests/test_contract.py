@@ -109,7 +109,7 @@ def contract(cli, root):
     look_apply = cli.call("help", "look", "apply", without_workspace=True)
     assert look_apply == {
         "id": "look apply",
-        "usage": "look apply [--scope current|selection|filtered] [--include-input] [--dry-run]",
+        "usage": "look apply [--scope current|selection|filtered|picked|all] [--include-input] [--dry-run]",
         "status": "ready",
         "arguments": {"min": 0, "max": 0},
         "options": [
@@ -119,7 +119,7 @@ def contract(cli, root):
                 "name": "scope",
                 "takesValue": True,
                 "repeatable": False,
-                "values": ["current", "selection", "filtered"],
+                "values": ["current", "selection", "filtered", "picked", "all"],
             },
         ],
         "changes": "edits",
@@ -130,7 +130,12 @@ def contract(cli, root):
     mask_status = cli.call("help", "mask", "status", without_workspace=True)
     assert mask_status["changes"] == "none" and mask_status["dryRun"] is False, mask_status
     assert help_by_id["picture set"]["changes"] == "edits" and help_by_id["picture set"]["dryRun"] is True
-    assert help_by_id["media places"]["changes"] == "depends"
+    for command in ("media places", "recipe save"):
+        assert help_by_id[command]["changes"] == "depends", help_by_id[command]
+    # These need no lock on a project, but change something else that is saved.
+    for command in ("auto bias save-from", "cache clear", "camera latest", "record session recover"):
+        assert help_by_id[command]["changes"] == "edits", help_by_id[command]
+    assert "stream" not in help_by_id["project export"]["projectKinds"]
     assert help_by_id["unify plan"]["projectKinds"] == ["reel"] and help_by_id["unify plan"]["changes"] == "none"
     assert help_by_id["export run"]["projectKinds"] == ["edit", "reel", "composite"]
     mask_set_opts = {opt["name"]: opt for opt in help_by_id["mask set"]["options"]}
