@@ -7,7 +7,10 @@ Sharing one photo or one clip never takes an extra step.
 ## 1. Files, a carousel and a Reel in one press
 
 - Five-star videos are in the set beside the photos, shown by the frame in the middle of what plays.
-- Files, Carousel and Reel are switched on or off by themselves. The button says what it will make. A set of one is always a file.
+- Files, Carousel and Reel are switched on or off by themselves. The button says what it will make. A set of one is always a file, opens large, and Return exports it.
+- Return always exports the whole set, and ⇧Return only what is selected. While some are selected the button says **Export All**.
+- A file cropped to the shape of the slide fills it. Any other is shown whole with a white border, and the bar says how many before anything is made.
+- Names say where a file is for, such as `photo-1__web.jpg`.
 - The grid is the order of the slides and the shots. Tiles show their number, and the first is the cover.
 - Files and slides go through the ordinary export queue as one export. The Reel is planned beside the project's own and never changes it. **Open Reel in Compose** replaces the project's Reel as one step that can be undone.
 - A Reel keeps its style's pace, and is held to 30 seconds when it would run longer. Every shot keeps its own edits.
