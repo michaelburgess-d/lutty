@@ -415,6 +415,15 @@ struct BatchCullingTests {
         ]
         let shortResult = CullActions.suggestChanges([p1, p2, blurry, weak].map { PickCandidate($0) }, analyses: shortAnalyses)
         #expect(shortResult == [p1: .pick, p2: .pick])
+        // A shoot in one place still gives ten: these look alike and were taken together, but none is a near copy.
+        var onePlace: [URL: CullAnalysis] = [:]
+        for index in 1...12 {
+            var vector = [Float](repeating: 0, count: 13)
+            vector[0] = 1
+            vector[index] = 0.5
+            onePlace[photo("place\(index)")] = makeAnalysis(score: 0.6, vector: vector, date: t0)
+        }
+        #expect(CullActions.suggestChanges(onePlace.keys.map { PickCandidate($0) }, analyses: onePlace).count == 10)
 
         // 8. Determinism: identical input returns the exact same answer twice, and featurePrintCache decodes each print once.
         let cache = CullFeaturePrintCache()

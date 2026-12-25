@@ -1384,8 +1384,7 @@ public enum CullActions {
     /// Maximum deduction for a photo taken at the same moment (`dt = 0`): spreads picks across
     /// a shoot without blocking a strong, visually distinct photo taken at the same stop.
     public static let suggestTimePenalty: Float = 0.15
-    /// Floor on a candidate's remaining score after similarity and time deductions, so a short
-    /// or repetitive shoot returns fewer photos instead of padding up with weak shots or near copies.
+    /// The lowest quality worth suggesting. Weak photos and near copies are never used to make up the number.
     public static let suggestMinimumScore: Float = 0.20
 
     /// Whether an unmarked photo can be considered by `suggestChanges` before comparing it with chosen shots.
@@ -1602,7 +1601,8 @@ public enum CullActions {
         for _ in 0..<needed {
             var bestIndex: Int?
             var bestScore: Float = -.infinity
-            for idx in 0..<candidates.count where !chosen[idx] {
+            // A photo closer to a chosen one than half the radius is a near copy.
+            for idx in 0..<candidates.count where !chosen[idx] && maxVisual[idx] < 0.5 {
                 let score = candidates[idx].baseScore
                     - maxVisual[idx] * suggestVisualPenalty
                     - maxTime[idx] * suggestTimePenalty
@@ -1611,7 +1611,7 @@ public enum CullActions {
                     bestIndex = idx
                 }
             }
-            guard let pickIdx = bestIndex, bestScore >= suggestMinimumScore else { break }
+            guard let pickIdx = bestIndex else { break }
             chosen[pickIdx] = true
             changes[candidates[pickIdx].url] = .pick
             if changes.count < needed {
