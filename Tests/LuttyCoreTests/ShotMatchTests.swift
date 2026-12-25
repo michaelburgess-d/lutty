@@ -372,9 +372,9 @@ struct ShotMatchTests {
             #expect(cast(try await match(sea, matched(nil), to: grass)) > 0.1)
 
             // The limits hold on their own, and Strength can't push past them.
-            let grey = [ShotMatchSample(rgb: SIMD3(repeating: 0.2), skinWeight: 0)]
+            let neutral = [ShotMatchSample(rgb: SIMD3(repeating: 0.2), skinWeight: 0)]
             let limited = ShotMatcher.finalizeLightMatch(
-                rawExposureEV: -2, rawWarmth: 1, rawTint: 0.4, targetPostEVSamples: grey, referenceSamples: grey,
+                rawExposureEV: -2, rawWarmth: 1, rawTint: 0.4, targetPostEVSamples: neutral, referenceSamples: neutral,
                 checkSceneMismatch: false).parameters
             #expect(limited.exposureEV == -1.5 && limited.warmth == 0.6 && limited.tint == 0.15)
             var strong = ShotMatchLayer(reference: ShotMatchReference(referenceMode: .light), parameters: limited, options: plain)
