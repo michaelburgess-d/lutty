@@ -106,9 +106,9 @@ public struct AutoBiasSuggestionEvidence: Codable, Equatable, Sendable {
         self.dismissed = dismissed
     }
 
-    /// Compact, path-free file identifier derived from the standardised file path.
+    /// Compact, path-free file identifier derived from the standardised file path. Virtual copies count as their file.
     public static func fileIdentifier(for url: URL) -> String {
-        let path = url.standardizedFileURL.path
+        let path = url.mediaFile.standardizedFileURL.path
         let digest = SHA256.hash(data: Data(path.utf8))
         return String(digest.map { String(format: "%02x", $0) }.joined().prefix(16))
     }

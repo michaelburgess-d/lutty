@@ -689,8 +689,11 @@ extension Workspace {
                 self.report(error, doing: "adjust the picture automatically", unaffected: "The picture is unchanged.")
             case .success(let (estimate, autoBias)):
                 self.succeeded(doing: "adjust the picture automatically")
-                guard self.grade.picture == settings.picture else {
-                    self.status = "Kept your newer Adjustments edit."
+                // Also what the measurement and the remembered tweaks were chosen for.
+                guard self.grade.picture == settings.picture, self.grade.autoMode == settings.autoMode,
+                      self.grade.autoBias == settings.autoBias, self.grade.input == settings.input,
+                      self.grade.rendering == settings.rendering else {
+                    self.status = "Kept your newer edit. Run \(label) again to use it."
                     return
                 }
                 self.styleAutoReport = StyleAutoReport(asset: asset, estimate: estimate, controls: controls)

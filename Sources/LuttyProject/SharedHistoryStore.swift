@@ -27,6 +27,8 @@ public struct SharedItem: Codable, Equatable, Identifiable, Sendable {
     public var originalFileSize: Int64?
     public var originalModifiedSeconds: Int?
     public var originalModifiedNanoseconds: Int?
+    /// The file's number on its disk. It finds an original that was moved after another file took its old place.
+    public var originalFileNumber: UInt64?
     public var captureDate: Date?
     public var destinationID: String?
     public var destinationName: String?
@@ -53,6 +55,7 @@ public struct SharedItem: Codable, Equatable, Identifiable, Sendable {
         originalFileSize: Int64? = nil,
         originalModifiedSeconds: Int? = nil,
         originalModifiedNanoseconds: Int? = nil,
+        originalFileNumber: UInt64? = nil,
         captureDate: Date? = nil,
         destinationID: String? = nil,
         destinationName: String? = nil,
@@ -74,6 +77,7 @@ public struct SharedItem: Codable, Equatable, Identifiable, Sendable {
         self.originalFileSize = originalFileSize
         self.originalModifiedSeconds = originalModifiedSeconds
         self.originalModifiedNanoseconds = originalModifiedNanoseconds
+        self.originalFileNumber = originalFileNumber
         self.captureDate = captureDate
         self.destinationID = destinationID
         self.destinationName = destinationName
@@ -97,6 +101,7 @@ public struct SharedItem: Codable, Equatable, Identifiable, Sendable {
         case originalFileSize
         case originalModifiedSeconds
         case originalModifiedNanoseconds
+        case originalFileNumber
         case captureDate
         case destinationID
         case destinationName
@@ -121,6 +126,7 @@ public struct SharedItem: Codable, Equatable, Identifiable, Sendable {
         originalFileSize = try container.decodeIfPresent(Int64.self, forKey: .originalFileSize)
         originalModifiedSeconds = try container.decodeIfPresent(Int.self, forKey: .originalModifiedSeconds)
         originalModifiedNanoseconds = try container.decodeIfPresent(Int.self, forKey: .originalModifiedNanoseconds)
+        originalFileNumber = try container.decodeIfPresent(UInt64.self, forKey: .originalFileNumber)
         captureDate = try container.decodeIfPresent(Date.self, forKey: .captureDate)
         destinationID = try container.decodeIfPresent(String.self, forKey: .destinationID)
         destinationName = try container.decodeIfPresent(String.self, forKey: .destinationName)
@@ -145,6 +151,7 @@ public struct SharedItem: Codable, Equatable, Identifiable, Sendable {
         try container.encodeIfPresent(originalFileSize, forKey: .originalFileSize)
         try container.encodeIfPresent(originalModifiedSeconds, forKey: .originalModifiedSeconds)
         try container.encodeIfPresent(originalModifiedNanoseconds, forKey: .originalModifiedNanoseconds)
+        try container.encodeIfPresent(originalFileNumber, forKey: .originalFileNumber)
         try container.encodeIfPresent(captureDate, forKey: .captureDate)
         try container.encodeIfPresent(destinationID, forKey: .destinationID)
         try container.encodeIfPresent(destinationName, forKey: .destinationName)
@@ -568,6 +575,7 @@ public actor SharedHistoryStore {
                 if let size = storedItem.originalFileSize { merged.originalFileSize = size }
                 if let mtimeSec = storedItem.originalModifiedSeconds { merged.originalModifiedSeconds = mtimeSec }
                 if let mtimeNsec = storedItem.originalModifiedNanoseconds { merged.originalModifiedNanoseconds = mtimeNsec }
+                if let number = storedItem.originalFileNumber { merged.originalFileNumber = number }
                 if let captureDate = storedItem.captureDate { merged.captureDate = captureDate }
                 if let name = storedItem.destinationName { merged.destinationName = name }
                 if !storedItem.outputPaths.isEmpty {
@@ -652,6 +660,7 @@ public actor SharedHistoryStore {
                 if let statInfo {
                     next[index].originalModifiedSeconds = statInfo.mtimeSeconds
                     next[index].originalModifiedNanoseconds = statInfo.mtimeNanoseconds
+                    next[index].originalFileNumber = statInfo.inode
                 }
                 if let captureDate { next[index].captureDate = captureDate }
                 updatedItem = next[index]
@@ -912,6 +921,7 @@ public actor SharedHistoryStore {
             originalFileSize: fileSize,
             originalModifiedSeconds: statInfo?.mtimeSeconds,
             originalModifiedNanoseconds: statInfo?.mtimeNanoseconds,
+            originalFileNumber: statInfo?.inode,
             captureDate: captureDate,
             destinationID: destinationID,
             destinationName: destinationName,
@@ -1075,6 +1085,10 @@ public actor SharedHistoryStore {
             }
         }
 
+        if resolvedOriginal == nil, !isUnmounted, let moved = movedOriginal(of: item), isUsableOriginal(moved) {
+            resolvedOriginal = moved
+        }
+
         return makeResolvedItem(
             item: item,
             resolvedOriginal: resolvedOriginal,
@@ -1143,6 +1157,11 @@ public actor SharedHistoryStore {
             }
         }
 
+        if resolvedOriginal == nil, !isUnmounted, let moved = movedOriginal(of: item),
+           await matchesOriginalIdentity(moved) {
+            resolvedOriginal = moved
+        }
+
         return makeResolvedItem(
             item: item,
             resolvedOriginal: resolvedOriginal,
@@ -1150,6 +1169,24 @@ public actor SharedHistoryStore {
             thumbnailsDirectory: thumbnailsDirectory,
             originalsDirectory: resolvedOriginalsDir
         )
+    }
+
+    /// Where the file with the recorded number is now, on the disk of the old place. macOS follows a bookmark to
+    /// whatever file has the old place, so a bookmark can't find a moved original once another file is there.
+    /// The number may belong to another file by now, so callers still have to compare it. Files in the Trash don't count.
+    private static func movedOriginal(of item: SharedItem) -> URL? {
+        guard let number = item.originalFileNumber, let path = item.originalPath, !path.isEmpty else { return nil }
+        var folder = URL(fileURLWithPath: path).mediaFile.deletingLastPathComponent()
+        while folder.path != "/", !FileManager.default.fileExists(atPath: folder.path) { folder.deleteLastPathComponent() }
+        var info = Darwin.stat()
+        guard stat(folder.path, &info) == 0 else { return nil }
+        let descriptor = Darwin.open("/.vol/\(info.st_dev)/\(number)", O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+        guard descriptor >= 0 else { return nil }
+        defer { _ = Darwin.close(descriptor) }
+        var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        guard fcntl(descriptor, F_GETPATH, &buffer) == 0 else { return nil }
+        let found = URL(fileURLWithPath: String(cString: buffer)).standardizedFileURL
+        return found.pathComponents.contains { $0 == ".Trash" || $0 == ".Trashes" } ? nil : found
     }
 
     private enum OriginalComparison {

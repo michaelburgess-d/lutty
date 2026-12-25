@@ -48,10 +48,10 @@ extension WorkspaceOperation {
     func restoredDecision(from snapshot: EditSnapshot, for file: String) -> Decision {
         let current = state.decision(file)
         var restored = ProjectWorkspaceBridge.decision(from: snapshot.edit)
-        // A snapshot doesn't hold where the Picture controls stood when Auto was turned on.
-        if restored.auto == current.auto {
+        // A snapshot doesn't hold where the Picture controls stood when Auto was turned on or ran.
+        if restored.auto == current.auto, restored.picture == current.picture {
             restored.autoBiasBaseline = current.autoBiasBaseline
-        } else if restored.auto != AutoMode.off.rawValue {
+        } else if restored.normalisesSource(file) {
             restored.autoBiasBaseline = (restored.picture ?? PictureAdjustments()).withoutAutoTweaks
         }
         restored.lookLink = LinkedLooks.linkAfterRestoring(restored.lookGrade(), over: current.lookGrade())

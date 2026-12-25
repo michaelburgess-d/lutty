@@ -497,7 +497,7 @@ extension Workspace {
             personalAutoPreference = nil
             personalAutoSuggestion = nil
             personalAutoNotice = FailureText(
-                doing: "read your remembered tweaks", unaffected: "Auto Adjust was used without them.", error: error).text
+                doing: "read your remembered tweaks", unaffected: "Your files are unchanged.", error: error).text
         }
     }
 
@@ -651,6 +651,7 @@ extension Workspace {
             }
             var next = self.grade
             next.autoBias = offset
+            next.picture = next.picture.replacingAutoTweaks(with: offset)
             self.edit("Update Remembered Tweaks", scope: .styles, grade: next)
         }
     }
@@ -761,6 +762,7 @@ extension Workspace {
                           current.autoBias != item.bias else { continue }
                     var next = current
                     next.autoBias = item.bias
+                    next.picture = next.picture.replacingAutoTweaks(with: item.bias)
                     changes.append(EditHistoryChange(media: snap.url, before: current, after: next))
                     grades[snap.url] = next
                 }
@@ -782,7 +784,10 @@ extension Workspace {
                     self.refreshPersonalAutoPreference()
                     return
                 }
+                // What later tweaks are measured from has no tweaks in it, so this doesn't change it.
+                let baselines = self.personalAutoBaselines
                 self.applyGradeChanges(changes, grades: grades, label: "Update Remembered Tweaks", scope: scope)
+                self.personalAutoBaselines = baselines
                 let count = changes.count
                 let noun = count == 1 ? "file" : "files"
                 let message = "Updated remembered tweaks on \(count) \(noun). Undo restores them all." + skipSuffix
@@ -954,15 +959,24 @@ extension Workspace {
 
     /// Removes evidence for any file whose edit was undone and stops its current Auto result from counting
     /// toward suggestions until Auto runs again.
-    func personalAutoDidUndo(affected: Set<URL>, selected: URL?, undonePicture: PictureAdjustments) {
+    func personalAutoDidUndo(undone: [URL: PictureAdjustments]) {
+        let affected = Set(undone.keys)
         guard !affected.isEmpty else { return }
         for url in affected {
             personalAutoBaselines[url]?.countsForSuggestions = false
         }
         // Undoing Auto itself leaves nothing to measure from. Undoing a later tweak keeps Auto's values.
-        if let selected, affected.contains(selected), let applied = personalAutoBaselines[selected]?.applied,
-           !AutoBias.controlsChanged(from: applied, to: undonePicture) {
-            personalAutoStopSuggestions(for: selected)
+        // Undoing Normalise Source leaves nothing either.
+        for (url, undonePicture) in undone {
+            guard let baseline = personalAutoBaselines[url] else { continue }
+            if let applied = baseline.applied {
+                if !AutoBias.controlsChanged(from: applied, to: undonePicture) { personalAutoStopSuggestions(for: url) }
+            } else {
+                let current = resolvedGrade(for: url)
+                if current.autoMode.resolved(for: url, input: current.input.supported(for: url)) == .off {
+                    personalAutoStopSuggestions(for: url)
+                }
+            }
         }
         if let pending = personalAutoPendingSuggestionAsset, affected.contains(pending) {
             personalAutoPendingSuggestionAsset = nil
@@ -988,7 +1002,8 @@ extension Workspace {
     /// Stops counting files whose covered Picture sliders were overwritten externally (paste, recipe, Automation,
     /// linked looks, Batch Enhance), so those changes never count as manual post-Auto tweaks.
     func personalAutoExternalGradesApplied(_ changes: [EditHistoryChange]) {
-        for change in changes where AutoBias.controlsChanged(from: change.before.picture, to: change.after.picture) {
+        for change in changes where change.before.autoMode != change.after.autoMode
+            || AutoBias.controlsChanged(from: change.before.picture, to: change.after.picture) {
             personalAutoStopSuggestions(for: change.media)
         }
     }

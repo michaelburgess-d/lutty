@@ -23,7 +23,7 @@ All are described in [what to fix first](../Plans/scenarios/investigation.md), w
 
 - **Photos and iPhone sources:** check on a real iPhone and Photos library. The list is in [Plan 191](../Plans/191-iphone-to-mac-NEXT.md).
 - **HDR** of edited and slow-motion clips from Photos is unproven, and a ProRAW photo without a JPEG or HEIC can be imported but not opened.
-- **Copy for WhatsApp** hasn't been pasted into WhatsApp itself. A large JPEG is read on the main thread, which can make Lutty pause.
+- **Copy for WhatsApp** hasn't been pasted into WhatsApp itself.
 - **`export run --copy`** leaves out Reel covers, and `export quick` after a run with mixed settings remembers only the first file's.
 
 ## Style & Send: files, carousel and Reel (Plan 149) · 25 December 2026
@@ -36,10 +36,10 @@ All are described in [what to fix first](../Plans/scenarios/investigation.md), w
 
 None of this has been seen in the open app.
 
-- **Reels:** on a slow beat the end of a clip can freeze for about 0.2 s. The playhead can jump after two shots of one recording change places. Steady, constant sound is scored on picture alone. Edit for Me encodes grades on the main thread, which may stall with many files.
+- **Reels:** a clip with no spare footage ends off the beat. Steady, constant sound is scored on picture alone. Edit for Me encodes grades on the main thread, which may stall with many files.
 - **Suggest Ten** hasn't been tried on a real shoot of about 200 photos.
 - **Check Exposure** can count vivid colours in a RAW as lost.
-- **Shared list:** a moved original isn't found when another file has its old place. The edit recorded for a high-frame-rate clip leaves out its speed change.
+- **Shared list:** when another file has its old place, a moved original is found only if it was shared after 25 December 2026 and is still on the same disk.
 - **Clip Sequences** exports aren't added to the Shared list, so their film gets no kept copy.
 - **No kept copy** is made when the card is already gone as the share is recorded, or for an original that was relinked without one. A file changed before its first copy loses the earlier version.
 - **Undo after reopening a relinked item** leaves the list on the new place. A Relink choice isn't remembered if the project's drive is away.
@@ -49,7 +49,12 @@ None of this has been seen in the open app.
 ## Linked looks, colour changes and Remembered Tweaks (Plans 153, 151 and 92) · 25 December 2026
 
 - **Not seen in the app yet:** the link menus, picking a colour, Show Area, the curve, and the tweak chips, suggestion and settings.
-- **Remembered Tweaks:** its last rework was tested but not reviewed. Turning Normalise Source off after Auto stops the tweaks applying.
+- **Remembered Tweaks**, found by reading the code and not reproduced:
+  - Tweaks saved with "Use on this file now" still stop when Normalise Source is turned off.
+  - Automation replays Auto Adjust and Enhance without them.
+  - If the saved tweaks file is damaged, Auto Adjust and Enhance run without them and don't say so.
+  - `lutty-cli --project` can't run `auto bias save-from`, and undoing `picture reset` there doesn't restore what it measures from.
+  - After Update Remembered Tweaks, an Enhance chip can show as edited by hand.
 
 ## Collections (Plan 179) · 25 December 2026
 

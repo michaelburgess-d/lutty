@@ -517,7 +517,8 @@ extension Workspace {
             }
         }
         let currentSelection = selection
-        let originalPicture = grade.picture
+        let undonePictures = direction == .undo
+            ? Dictionary(uniqueKeysWithValues: application.grades.keys.map { ($0, resolvedGrade(for: $0).picture) }) : [:]
         let originalTimeline = grade.timeline
         let originalTime = originalTimeline.sourceTime(at: playhead, sourceDuration: sourceDuration)
         applyingEditHistory = true
@@ -591,7 +592,7 @@ extension Workspace {
         scheduleLibraryWrite()
         refreshActiveShotMatchStale()
         if direction == .undo {
-            personalAutoDidUndo(affected: Set(application.grades.keys), selected: currentSelection, undonePicture: originalPicture)
+            personalAutoDidUndo(undone: undonePictures)
         }
         let actionTitle: String = if application.entries.count == 1 {
             formattedEditHistoryAction(for: application.entries[0])
