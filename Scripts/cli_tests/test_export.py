@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
@@ -1174,7 +1175,8 @@ def instagram_workflow(cli, root):
 @scenario(name="instagram_carousel", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("export", "instagram"))
 def instagram_carousel(cli, root):
     import fcntl
-    import hashlib
+    import base64
+import hashlib
     import struct
     import time
     import zlib
@@ -1892,3 +1894,16 @@ def export_inspect(cli, root):
     assert longer["deliveries"][0]["report"]["outcome"] == "passed", longer
     # A format that Lutty reads but doesn't write is played through as well.
     assert "decode" not in checks(cli.call("export", "inspect", outro, "--full", without_workspace=True), "failure")
+
+    # GIF and WebP files are also checked for opening, size and frame count.
+    sample_gif = root / "sample.gif"
+    ffmpeg("-f", "lavfi", "-i", "testsrc2=s=32x32:r=5:d=0.4", sample_gif)
+    gif_report = cli.call("export", "inspect", sample_gif, without_workspace=True)
+    assert gif_report["outcome"] == "passed", gif_report
+    bad_gif = root / "bad.gif"
+    bad_gif.write_bytes(b"GIF89a\x00")
+    assert cli.call("export", "inspect", bad_gif, without_workspace=True)["outcome"] == "failed"
+    sample_webp = root / "sample.webp"
+    sample_webp.write_bytes(base64.b64decode("UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA="))
+    webp_report = cli.call("export", "inspect", sample_webp, without_workspace=True)
+    assert webp_report["outcome"] == "passed", webp_report
