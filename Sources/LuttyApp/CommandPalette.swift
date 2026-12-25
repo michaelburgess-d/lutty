@@ -192,6 +192,10 @@ enum PaletteCommand: Sendable {
     case recordSteps
     /// Selects every file marked Pick across the library (`UX-104`).
     case selectPicks
+    /// Links the whole-frame look across the selected files (Plan 153).
+    case linkLook
+    /// Unlinks the look on the selected files (Plan 153).
+    case unlinkLook
     /// Opens the Find Frames temporary inspector for the current video clip.
     case findFrames
     /// Opens the transport Go to Time… popover for the current video clip.
@@ -202,6 +206,8 @@ enum PaletteCommand: Sendable {
     case applyShotVolumeToAll
     /// Resets every shot's volume to 0 dB, including Silent shots.
     case resetAllShotVolumes
+    /// Levels speech loudness across shots by setting per-shot volumes.
+    case levelDialogue
     /// Runs a Media › Collections command.
     case collection(CollectionPaletteCommand)
     /// Opens Media › Clip Sequence for the selected video.
@@ -659,8 +665,8 @@ extension Workspace {
             return [.openCollections, .newCollection, .renameCollection, .addToCollection].contains(command)
         case .tab, .exportPreset, .userExportPreset, .textPreset, .unifyStyle, .media:
             return cropDraftNeedsConfirmation
-        case .style, .recipe, .shellLayout, .externalViewerDisplay, .recordSteps, .selectPicks,
-             .applyShotVolumeToAll, .resetAllShotVolumes:
+        case .style, .recipe, .shellLayout, .externalViewerDisplay, .recordSteps, .selectPicks, .linkLook, .unlinkLook,
+             .applyShotVolumeToAll, .resetAllShotVolumes, .levelDialogue:
             return false
         }
     }
@@ -843,6 +849,10 @@ extension Workspace {
             performWorkflowRecordingCommand()
         case .selectPicks:
             selectPicks()
+        case .linkLook:
+            linkLooks(editPasteTargets)
+        case .unlinkLook:
+            unlinkLooks(editPasteTargets)
         case .findFrames:
             openFrameFinder()
         case .goToTime:
@@ -853,6 +863,8 @@ extension Workspace {
             applyShotVolumeToAll()
         case .resetAllShotVolumes:
             resetAllShotVolumes()
+        case .levelDialogue:
+            levelDialogue()
         case .collection(let command):
             switch command {
             case .openCollections:
@@ -1234,6 +1246,12 @@ extension Workspace {
         case .selectPicks:
             if let reason = projectNavigationUnavailableReason(forTab: .cull) { return reason }
             return fileScopeCounts.picked == 0 ? "Give files five stars in Media › Cull first" : nil
+        case .linkLook:
+            if let reason = projectNavigationUnavailableReason(for: .looks) { return reason }
+            return editPasteTargets.count >= 2 ? nil : "Select two or more files first"
+        case .unlinkLook:
+            if let reason = projectNavigationUnavailableReason(for: .looks) { return reason }
+            return editPasteTargets.contains(where: { isLookLinked($0) }) ? nil : "Select a file with a linked look first"
         case .findFrames, .goToTime:
             if !hasActiveProject { return "Open or start a project first" }
             guard selection != nil, isVideo, duration > 0 else { return "Needs a selected video clip" }
@@ -1244,6 +1262,8 @@ extension Workspace {
             return applyShotVolumeToAllDisabledReason()
         case .resetAllShotVolumes:
             return resetAllShotVolumesDisabledReason
+        case .levelDialogue:
+            return levelDialogueDisabledReason
         case .collection(let command):
             if !hasActiveProject { return "Open or start a project first" }
             if !supportsCollections { return "Collections need a Photo & Video or Reel project" }
@@ -1494,6 +1514,26 @@ extension Workspace {
         )
         entries.append((selectPicksEntry, .selectPicks))
 
+        let linkLookEntry = PaletteEntry(
+            id: "action.linkLook",
+            kind: .action,
+            title: "Link Look",
+            keywords: ["link look", "linked look", "sync look", "style", "group", "selection"],
+            suggestedAction: "Run",
+            disabledReason: paletteUnavailableReason(.linkLook)
+        )
+        entries.append((linkLookEntry, .linkLook))
+
+        let unlinkLookEntry = PaletteEntry(
+            id: "action.unlinkLook",
+            kind: .action,
+            title: "Unlink Look",
+            keywords: ["unlink look", "detach look", "linked look", "style", "selection"],
+            suggestedAction: "Run",
+            disabledReason: paletteUnavailableReason(.unlinkLook)
+        )
+        entries.append((unlinkLookEntry, .unlinkLook))
+
         let findFramesEntry = PaletteEntry(
             id: "action.findFrames",
             kind: .action,
@@ -1546,6 +1586,16 @@ extension Workspace {
             disabledReason: paletteUnavailableReason(.resetAllShotVolumes)
         )
         entries.append((resetAllShotVolumesEntry, .resetAllShotVolumes))
+
+        let levelDialogueEntry = PaletteEntry(
+            id: "action.levelDialogue",
+            kind: .action,
+            title: "Level Dialogue",
+            keywords: ["level dialogue", "level speech", "dialogue", "speech", "shot volume", "loudness", "balance", "audio", "voice"],
+            suggestedAction: "Run",
+            disabledReason: paletteUnavailableReason(.levelDialogue)
+        )
+        entries.append((levelDialogueEntry, .levelDialogue))
 
         for command in CollectionPaletteCommand.allCases {
             let entry = PaletteEntry(

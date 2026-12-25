@@ -228,7 +228,8 @@ public struct ShotMatcher: Sendable {
             for: target,
             role: .target,
             referenceMode: nil,
-            useCache: useCache
+            useCache: useCache,
+            skipPostScene: referenceMode == .light
         )
         try Task.checkCancellation()
 
@@ -241,22 +242,24 @@ public struct ShotMatcher: Sendable {
             referenceFacesDetected: refStats.facesDetected
         )
 
-        let parameters: ShotMatchParameters
+        let solution: LightMatchSolution
         if tgtExtracted.prepared.rendersScene {
-            parameters = try await solveSceneReferredURL(
+            solution = try await solveSceneReferredURL(
                 targetExtracted: tgtExtracted,
                 referenceSamples: refStats.samples,
                 targetFacesDetected: tgtStats.facesDetected,
                 referenceFacesDetected: refStats.facesDetected,
-                options: resolvedOptions
+                options: resolvedOptions,
+                referenceMode: referenceMode
             )
         } else {
-            parameters = Self.solve(
+            solution = Self.solveWithOutcome(
                 targetSamples: tgtStats.samples,
                 referenceSamples: refStats.samples,
                 targetFacesDetected: tgtStats.facesDetected,
                 referenceFacesDetected: refStats.facesDetected,
-                options: resolvedOptions
+                options: resolvedOptions,
+                referenceMode: referenceMode
             )
         }
         let refMetadata = ShotMatchReference(
@@ -269,7 +272,7 @@ public struct ShotMatcher: Sendable {
             referenceGradeHash: referenceMode == .source ? nil : refGradeHash,
             shotSectionID: reference.shotSectionID
         )
-        let layer = ShotMatchLayer(reference: refMetadata, parameters: parameters, options: resolvedOptions)
+        let layer = ShotMatchLayer(reference: refMetadata, parameters: solution.parameters, options: resolvedOptions)
         let elapsed = started.duration(to: .now)
         let elapsedMs = Double(elapsed.components.seconds) * 1000.0
             + Double(elapsed.components.attoseconds) / 1e15
@@ -279,7 +282,8 @@ public struct ShotMatcher: Sendable {
             referenceFacesDetected: refStats.facesDetected,
             targetCacheHit: tgtExtracted.cacheHit,
             referenceCacheHit: refCacheHit,
-            elapsedMilliseconds: elapsedMs
+            elapsedMilliseconds: elapsedMs,
+            skippedReason: solution.skippedReason
         )
     }
 
@@ -361,12 +365,45 @@ public struct ShotMatcher: Sendable {
         skinAwareMode: ShotMatchSkinAwareMode = .auto,
         allowVision: Bool = true
     ) async throws -> ShotMatchLayer {
+        try await matchWithOutcome(
+            targetImage: targetImage,
+            targetGrade: targetGrade,
+            targetPictureOwner: targetPictureOwner,
+            targetIsHDR: targetIsHDR,
+            referenceImage: referenceImage,
+            referenceGrade: referenceGrade,
+            referencePictureOwner: referencePictureOwner,
+            referenceIsHDR: referenceIsHDR,
+            reference: reference,
+            options: options,
+            skinAwareMode: skinAwareMode,
+            allowVision: allowVision,
+            checkSceneMismatch: true
+        ).layer
+    }
+
+    func matchWithOutcome(
+        targetImage: CIImage,
+        targetGrade: Grade = Grade(),
+        targetPictureOwner: UUID? = nil,
+        targetIsHDR: Bool = false,
+        referenceImage: CIImage,
+        referenceGrade: Grade = Grade(),
+        referencePictureOwner: UUID? = nil,
+        referenceIsHDR: Bool = false,
+        reference: ShotMatchReference = ShotMatchReference(),
+        options: ShotMatchOptions = ShotMatchOptions(),
+        skinAwareMode: ShotMatchSkinAwareMode = .auto,
+        allowVision: Bool = true,
+        checkSceneMismatch: Bool = true
+    ) async throws -> (layer: ShotMatchLayer, skippedReason: String?) {
         try Task.checkCancellation()
-        let targetGrade = reference.referenceMode == .light ? targetGrade.withoutLook : targetGrade
+        let referenceMode = reference.referenceMode
+        let targetGrade = referenceMode == .light ? targetGrade.withoutLook : targetGrade
         let renderedReference = engine.renderForShotMatchReference(
             referenceImage,
             with: referenceGrade,
-            mode: reference.referenceMode,
+            mode: referenceMode,
             pictureOwner: referencePictureOwner,
             sourceIsHDR: referenceIsHDR
         )
@@ -377,7 +414,7 @@ public struct ShotMatcher: Sendable {
         )
         try Task.checkCancellation()
 
-        let parameters: ShotMatchParameters
+        let solution: LightMatchSolution
         let resolvedOptions: ShotMatchOptions
         let targetFacesDetected: Int
         if targetGrade.rendersScene {
@@ -408,40 +445,54 @@ public struct ShotMatcher: Sendable {
                 targetPictureOwner: targetPictureOwner,
                 targetFacesDetected: sceneStats.facesDetected,
                 referenceFacesDetected: refStats.facesDetected,
-                options: resolvedOptions
+                options: resolvedOptions,
+                referenceMode: referenceMode
             )
             try Task.checkCancellation()
-            let stage1Layer = ShotMatchLayer(
-                parameters: ShotMatchParameters(
+            if referenceMode == .light {
+                targetFacesDetected = sceneStats.facesDetected
+                solution = Self.finalizeLightMatch(
+                    rawExposureEV: stage1.rawExposureEV,
+                    rawWarmth: stage1.rawWarmth,
+                    rawTint: stage1.rawTint,
+                    targetPostEVSamples: stage1.postEVDisplaySamples,
+                    referenceSamples: refStats.samples,
+                    checkSceneMismatch: checkSceneMismatch
+                )
+            } else {
+                let stage1Layer = ShotMatchLayer(
+                    parameters: ShotMatchParameters(
+                        exposureEV: stage1.exposureEV,
+                        warmth: stage1.rawWarmth,
+                        tint: stage1.rawTint
+                    ),
+                    options: ShotMatchOptions(strength: 1, toneStrength: 1, colorStrength: 1, skinAware: false)
+                )
+                let renderedPostScene = engine.renderForShotMatchTargetPostScene(
+                    targetImage,
+                    with: targetGrade,
+                    sceneMatch: stage1Layer,
+                    pictureOwner: targetPictureOwner,
+                    sourceIsHDR: targetIsHDR
+                )
+                let postSceneStats = try extractProxyStats(
+                    from: [renderedPostScene],
+                    sourceIsHDR: targetIsHDR,
+                    allowVision: allowVision && sceneStats.facesDetected > 0
+                )
+                targetFacesDetected = max(sceneStats.facesDetected, postSceneStats.facesDetected)
+                let parameters = Self.solveStage2CurveAndMKL(
                     exposureEV: stage1.exposureEV,
-                    warmth: stage1.warmth,
-                    tint: stage1.tint
-                ),
-                options: ShotMatchOptions(strength: 1, toneStrength: 1, colorStrength: 1, skinAware: false)
-            )
-            let renderedPostScene = engine.renderForShotMatchTargetPostScene(
-                targetImage,
-                with: targetGrade,
-                sceneMatch: stage1Layer,
-                pictureOwner: targetPictureOwner,
-                sourceIsHDR: targetIsHDR
-            )
-            let postSceneStats = try extractProxyStats(
-                from: [renderedPostScene],
-                sourceIsHDR: targetIsHDR,
-                allowVision: allowVision && sceneStats.facesDetected > 0
-            )
-            targetFacesDetected = max(sceneStats.facesDetected, postSceneStats.facesDetected)
-            parameters = Self.solveStage2CurveAndMKL(
-                exposureEV: stage1.exposureEV,
-                warmth: stage1.warmth,
-                tint: stage1.tint,
-                targetPostSamples: postSceneStats.samples,
-                referenceSamples: refStats.samples,
-                targetFacesDetected: targetFacesDetected,
-                referenceFacesDetected: refStats.facesDetected,
-                options: resolvedOptions
-            )
+                    warmth: stage1.rawWarmth,
+                    tint: stage1.rawTint,
+                    targetPostSamples: postSceneStats.samples,
+                    referenceSamples: refStats.samples,
+                    targetFacesDetected: targetFacesDetected,
+                    referenceFacesDetected: refStats.facesDetected,
+                    options: resolvedOptions
+                )
+                solution = LightMatchSolution(parameters: parameters, skippedReason: nil)
+            }
         } else {
             let renderedTarget = engine.renderForShotMatchTarget(
                 targetImage,
@@ -464,12 +515,14 @@ public struct ShotMatcher: Sendable {
                 referenceFacesDetected: refStats.facesDetected
             )
             resolvedOptions = opts
-            parameters = Self.solve(
+            solution = Self.solveWithOutcome(
                 targetSamples: tgtStats.samples,
                 referenceSamples: refStats.samples,
                 targetFacesDetected: tgtStats.facesDetected,
                 referenceFacesDetected: refStats.facesDetected,
-                options: resolvedOptions
+                options: resolvedOptions,
+                referenceMode: referenceMode,
+                checkSceneMismatch: checkSceneMismatch
             )
         }
 
@@ -488,7 +541,8 @@ public struct ShotMatcher: Sendable {
                 pictureOwner: resolvedReference.shotSectionID
             )
         }
-        return ShotMatchLayer(reference: resolvedReference, parameters: parameters, options: resolvedOptions)
+        let layer = ShotMatchLayer(reference: resolvedReference, parameters: solution.parameters, options: resolvedOptions)
+        return (layer, solution.skippedReason)
     }
 
     static func resolveSkinAware(
@@ -542,7 +596,8 @@ public struct ShotMatcher: Sendable {
         for input: ShotMatchInput,
         role: ShotMatchSampleRole,
         referenceMode: ShotMatchReference.Mode?,
-        useCache: Bool = true
+        useCache: Bool = true,
+        skipPostScene: Bool = false
     ) async throws -> ExtractedStats {
         if role == .reference, referenceMode == .light {
             return try await extractStats(for: ShotMatchInput(url: input.url, grade: input.grade.withoutLook, frameTime: input.frameTime,
@@ -624,7 +679,7 @@ public struct ShotMatcher: Sendable {
             pictureOwner: effectiveOwner
         )
 
-        let needsGPUPostScene = role == .target && prepared.rendersScene && (
+        let needsGPUPostScene = !skipPostScene && role == .target && prepared.rendersScene && (
             prepared.hasActiveSceneBloom ||
             prepared.geometry.removeVignetting ||
             prepared.geometry.removeFringing ||
@@ -820,8 +875,10 @@ public struct ShotMatcher: Sendable {
         referenceSamples: [ShotMatchSample],
         targetFacesDetected: Int,
         referenceFacesDetected: Int,
-        options: ShotMatchOptions
-    ) async throws -> ShotMatchParameters {
+        options: ShotMatchOptions,
+        referenceMode: ShotMatchReference.Mode = .graded,
+        checkSceneMismatch: Bool = true
+    ) async throws -> LightMatchSolution {
         let prepared = targetExtracted.prepared
         let stage1 = Self.solveSceneStage1EVAndWB(
             targetSceneSamples: targetExtracted.stats.samples,
@@ -830,15 +887,27 @@ public struct ShotMatcher: Sendable {
             targetPictureOwner: targetExtracted.shotSectionID,
             targetFacesDetected: targetFacesDetected,
             referenceFacesDetected: referenceFacesDetected,
-            options: options
+            options: options,
+            referenceMode: referenceMode
         )
         try Task.checkCancellation()
+
+        if referenceMode == .light {
+            return Self.finalizeLightMatch(
+                rawExposureEV: stage1.rawExposureEV,
+                rawWarmth: stage1.rawWarmth,
+                rawTint: stage1.rawTint,
+                targetPostEVSamples: stage1.postEVDisplaySamples,
+                referenceSamples: referenceSamples,
+                checkSceneMismatch: checkSceneMismatch
+            )
+        }
 
         let stage1Layer = ShotMatchLayer(
             parameters: ShotMatchParameters(
                 exposureEV: stage1.exposureEV,
-                warmth: stage1.warmth,
-                tint: stage1.tint
+                warmth: stage1.rawWarmth,
+                tint: stage1.rawTint
             ),
             options: ShotMatchOptions(strength: 1, toneStrength: 1, colorStrength: 1, skinAware: false)
         )
@@ -879,16 +948,17 @@ public struct ShotMatcher: Sendable {
             }
         }
 
-        return Self.solveStage2CurveAndMKL(
+        let parameters = Self.solveStage2CurveAndMKL(
             exposureEV: stage1.exposureEV,
-            warmth: stage1.warmth,
-            tint: stage1.tint,
+            warmth: stage1.rawWarmth,
+            tint: stage1.rawTint,
             targetPostSamples: postSamples,
             referenceSamples: referenceSamples,
             targetFacesDetected: targetFacesDetected,
             referenceFacesDetected: referenceFacesDetected,
             options: options
         )
+        return LightMatchSolution(parameters: parameters, skippedReason: nil)
     }
 
     private func renderSampleImage(
@@ -1216,6 +1286,150 @@ public struct ShotMatcher: Sendable {
 
     // MARK: - Pure-Math Core Solver (internal, testable without images)
 
+    /// Shared output of the display and scene-referred solve paths.
+    struct LightMatchSolution: Equatable, Sendable {
+        let parameters: ShotMatchParameters
+        let skippedReason: String?
+    }
+
+    struct SceneStage1Solution: Sendable {
+        let rawExposureEV: Double
+        let exposureEV: Double
+        let rawWarmth: Double
+        let rawTint: Double
+        let postEVDisplaySamples: [ShotMatchSample]
+    }
+
+    /// Single shared rule for `.light` mode across display and scene-referred URL and in-memory paths:
+    /// caps exposure, warmth and tint, checks whether the scenes are too different, and leaves the
+    /// tone curve, colour transfer and split-tone zones at identity.
+    static func finalizeLightMatch(
+        rawExposureEV: Double,
+        rawWarmth: Double,
+        rawTint: Double,
+        targetPostEVSamples: [ShotMatchSample],
+        referenceSamples: [ShotMatchSample],
+        checkSceneMismatch: Bool = true
+    ) -> LightMatchSolution {
+        guard !targetPostEVSamples.isEmpty, !referenceSamples.isEmpty else {
+            return LightMatchSolution(parameters: .identity, skippedReason: ShotMatchLightLimits.nothingToCompareReason)
+        }
+        let exposureEV = clamp(rawExposureEV, to: -ShotMatchLightLimits.maxExposureEV...ShotMatchLightLimits.maxExposureEV)
+        let warmth = clamp(rawWarmth, to: -ShotMatchLightLimits.maxWarmth...ShotMatchLightLimits.maxWarmth)
+        let tint = clamp(rawTint, to: -ShotMatchLightLimits.maxTint...ShotMatchLightLimits.maxTint)
+
+        if checkSceneMismatch {
+            let wbGains = ShotMatchParameters.whiteBalanceGains(warmth: warmth, tint: tint)
+            var targetPostWB: [ShotMatchSample] = []
+            targetPostWB.reserveCapacity(targetPostEVSamples.count)
+            for s in targetPostEVSamples {
+                targetPostWB.append(ShotMatchSample(rgb: s.rgb * wbGains, skinWeight: s.skinWeight))
+            }
+            if isSceneTooDifferentForLightMatch(
+                rawExposureEV: rawExposureEV,
+                rawWarmth: rawWarmth,
+                rawTint: rawTint,
+                targetPostSamples: targetPostWB,
+                referenceSamples: referenceSamples
+            ) {
+                return LightMatchSolution(
+                    parameters: .identity,
+                    skippedReason: ShotMatchLightLimits.differentSceneReason
+                )
+            }
+        }
+
+        return LightMatchSolution(
+            parameters: ShotMatchParameters(exposureEV: exposureEV, warmth: warmth, tint: tint),
+            skippedReason: nil
+        )
+    }
+
+    /// Decides from the measurements already taken whether two pictures are too different for Match Light.
+    static func isSceneTooDifferentForLightMatch(
+        rawExposureEV: Double,
+        rawWarmth: Double,
+        rawTint: Double,
+        targetPostSamples: [ShotMatchSample],
+        referenceSamples: [ShotMatchSample]
+    ) -> Bool {
+        if !rawExposureEV.isFinite || abs(rawExposureEV) > ShotMatchLightLimits.sceneMismatchExposureEV {
+            return true
+        }
+        if !rawWarmth.isFinite || abs(rawWarmth) > ShotMatchLightLimits.sceneMismatchWarmth {
+            return true
+        }
+        if !rawTint.isFinite || abs(rawTint) > ShotMatchLightLimits.sceneMismatchTint {
+            return true
+        }
+        return colourOverlap(targetSamples: targetPostSamples, referenceSamples: referenceSamples)
+            < ShotMatchLightLimits.minColourOverlap
+    }
+
+    /// Histogram intersection (`0...1`) of two pictures' Oklab neutral-and-hue distributions.
+    static func colourOverlap(
+        targetSamples: [ShotMatchSample],
+        referenceSamples: [ShotMatchSample]
+    ) -> Double {
+        guard let tgtHist = colourHistogram(targetSamples),
+              let refHist = colourHistogram(referenceSamples) else {
+            return 0
+        }
+        var intersection = 0.0
+        for i in 0..<tgtHist.count {
+            intersection += min(tgtHist[i], refHist[i])
+        }
+        return intersection
+    }
+
+    /// Soft 9-bin Oklab chromaticity histogram: bin 0 is neutral (`relativeChroma <= 0.04...0.10`),
+    /// bins 1...8 are 45-degree hue sectors.
+    private static func colourHistogram(_ samples: [ShotMatchSample]) -> [Double]? {
+        let hueBins = 8
+        func accumulate(minLuminance: Double) -> (bins: [Double], total: Double, count: Int) {
+            var bins = [Double](repeating: 0, count: 1 + hueBins)
+            var total = 0.0
+            var count = 0
+            for s in samples {
+                let rgb = SIMD3<Double>(Double(s.rgb.x), Double(s.rgb.y), Double(s.rgb.z))
+                let y = ShotMatchOklab.luma(rgb)
+                guard y.isFinite, y >= minLuminance, rgb.x.isFinite, rgb.y.isFinite, rgb.z.isFinite else { continue }
+                let lab = ShotMatchOklab.linearToOklab(rgb)
+                guard lab.x.isFinite, lab.y.isFinite, lab.z.isFinite else { continue }
+                count += 1
+                let chroma = hypot(lab.y, lab.z)
+                let relativeChroma = chroma / max(lab.x, 0.05)
+                let wNeutral = 1.0 - smoothstep(0.04, 0.10, relativeChroma)
+                bins[0] += wNeutral
+                let wChroma = 1.0 - wNeutral
+                if wChroma > 0 {
+                    var angle = atan2(lab.z, lab.y) / (2.0 * .pi)
+                    if angle < 0 { angle += 1.0 }
+                    let pos = angle * Double(hueBins)
+                    let idx = max(0, Int(floor(pos)))
+                    let bin0 = idx % hueBins
+                    let bin1 = (bin0 + 1) % hueBins
+                    let frac = min(1.0, max(0.0, pos - floor(pos)))
+                    bins[1 + bin0] += wChroma * (1.0 - frac)
+                    bins[1 + bin1] += wChroma * frac
+                }
+                total += 1.0
+            }
+            return (bins, total, count)
+        }
+        var acc = accumulate(minLuminance: 0.005)
+        if acc.count < 16 {
+            acc = accumulate(minLuminance: 1e-4)
+        }
+        guard acc.total > 0 else { return nil }
+        return acc.bins.map { $0 / acc.total }
+    }
+
+    private static func clamp(_ value: Double, to range: ClosedRange<Double>) -> Double {
+        guard value.isFinite else { return 0 }
+        return min(range.upperBound, max(range.lowerBound, value))
+    }
+
     /// Solves Exposure EV -> Bradford WB (`warmth`, `tint`) -> 7-knot PCHIP L curve -> regularized 2x2 Oklab MKL
     /// with optional Vision-face skin weighting (display-referred single-stage path).
     static func solve(
@@ -1223,18 +1437,43 @@ public struct ShotMatcher: Sendable {
         referenceSamples: [ShotMatchSample],
         targetFacesDetected: Int = 0,
         referenceFacesDetected: Int = 0,
-        options: ShotMatchOptions = ShotMatchOptions()
+        options: ShotMatchOptions = ShotMatchOptions(),
+        referenceMode: ShotMatchReference.Mode = .graded,
+        checkSceneMismatch: Bool = true
     ) -> ShotMatchParameters {
+        solveWithOutcome(
+            targetSamples: targetSamples,
+            referenceSamples: referenceSamples,
+            targetFacesDetected: targetFacesDetected,
+            referenceFacesDetected: referenceFacesDetected,
+            options: options,
+            referenceMode: referenceMode,
+            checkSceneMismatch: checkSceneMismatch
+        ).parameters
+    }
+
+    static func solveWithOutcome(
+        targetSamples: [ShotMatchSample],
+        referenceSamples: [ShotMatchSample],
+        targetFacesDetected: Int = 0,
+        referenceFacesDetected: Int = 0,
+        options: ShotMatchOptions = ShotMatchOptions(),
+        referenceMode: ShotMatchReference.Mode = .graded,
+        checkSceneMismatch: Bool = true
+    ) -> LightMatchSolution {
         guard !targetSamples.isEmpty, !referenceSamples.isEmpty else {
-            return .identity
+            return LightMatchSolution(parameters: .identity, skippedReason: referenceMode == .light
+                ? ShotMatchLightLimits.nothingToCompareReason : nil)
         }
 
         // Step A: Exposure EV (5%–95% trimmed log2 luminance excluding deep shadows < 0.005 and highlights > 0.92).
         let logYTgt = trimmedLog2Luminance(targetSamples)
         let logYRef = trimmedLog2Luminance(referenceSamples)
         let rawEV = (logYRef.isFinite && logYTgt.isFinite) ? (logYRef - logYTgt) : 0
-        let exposureEV = min(ShotMatchParameters.exposureRange.upperBound,
-                             max(ShotMatchParameters.exposureRange.lowerBound, rawEV))
+        let evRange = referenceMode == .light
+            ? -ShotMatchLightLimits.maxExposureEV...ShotMatchLightLimits.maxExposureEV
+            : ShotMatchParameters.exposureRange
+        let exposureEV = clamp(rawEV, to: evRange)
         let evGain = Float(exp2(exposureEV))
 
         // Apply solved exposure to target samples ahead of Step B.
@@ -1244,7 +1483,7 @@ public struct ShotMatcher: Sendable {
             postEVTarget.append(ShotMatchSample(rgb: s.rgb * evGain, skinWeight: s.skinWeight))
         }
 
-        // Step B: White balance from neutral/achromatic and global scene illuminant cues
+        // Step B: White balance from neutral/achromatic and (outside `.light` mode) global scene illuminant cues
         // (post-WB `skinProtection` preserves skin hues along the natural melanin vector without
         // letting cross-subject skin complexion ratios cast neutral backgrounds).
         let tgtChromaSummary = chromaticitySummary(postEVTarget, excludeVisionSkin: targetFacesDetected > 0)
@@ -1252,8 +1491,21 @@ public struct ShotMatcher: Sendable {
 
         let (warmth, tint) = solveStepBWhiteBalance(
             target: tgtChromaSummary,
-            reference: refChromaSummary
+            reference: refChromaSummary,
+            allowFallback: referenceMode != .light
         )
+
+        if referenceMode == .light {
+            return finalizeLightMatch(
+                rawExposureEV: rawEV,
+                rawWarmth: warmth,
+                rawTint: tint,
+                targetPostEVSamples: postEVTarget,
+                referenceSamples: referenceSamples,
+                checkSceneMismatch: checkSceneMismatch
+            )
+        }
+
         let wbGains = ShotMatchParameters.whiteBalanceGains(warmth: warmth, tint: tint)
 
         // Apply solved WB to target samples ahead of Steps C and D so curves and MKL match the kernel's input.
@@ -1263,7 +1515,7 @@ public struct ShotMatcher: Sendable {
             postWBTarget.append(ShotMatchSample(rgb: s.rgb * wbGains, skinWeight: s.skinWeight))
         }
 
-        return solveStage2CurveAndMKL(
+        let parameters = solveStage2CurveAndMKL(
             exposureEV: exposureEV,
             warmth: warmth,
             tint: tint,
@@ -1273,6 +1525,7 @@ public struct ShotMatcher: Sendable {
             referenceFacesDetected: referenceFacesDetected,
             options: options
         )
+        return LightMatchSolution(parameters: parameters, skippedReason: nil)
     }
 
     /// Stage 1 of the `rendersScene` split: measures pre-curve scene light aligned with any pre-existing
@@ -1286,10 +1539,11 @@ public struct ShotMatcher: Sendable {
         targetPictureOwner: UUID?,
         targetFacesDetected: Int,
         referenceFacesDetected: Int,
-        options: ShotMatchOptions
-    ) -> (exposureEV: Double, warmth: Double, tint: Double) {
+        options: ShotMatchOptions,
+        referenceMode: ShotMatchReference.Mode = .graded
+    ) -> SceneStage1Solution {
         guard !targetSceneSamples.isEmpty, !referenceSamples.isEmpty else {
-            return (0, 0, 0)
+            return SceneStage1Solution(rawExposureEV: 0, exposureEV: 0, rawWarmth: 0, rawTint: 0, postEVDisplaySamples: [])
         }
         let effective = gradeForSceneDevelopment(targetGrade, pictureOwner: targetPictureOwner)
         let baseDev = SceneDevelopment(grade: effective.grade, auto: effective.auto, shotMatch: nil, rendersDisplay: true)
@@ -1311,7 +1565,11 @@ public struct ShotMatcher: Sendable {
             preMatchScene.append(ShotMatchSample(rgb: rgb, skinWeight: s.skinWeight))
         }
 
-        func solveExposureEV(using dev: SceneDevelopment) -> Double {
+        let evRange = referenceMode == .light
+            ? -ShotMatchLightLimits.maxExposureEV...ShotMatchLightLimits.maxExposureEV
+            : ShotMatchParameters.exposureRange
+
+        func solveExposureEV(using dev: SceneDevelopment) -> (raw: Double, clamped: Double) {
             let lutCount = 256
             let lutMax: Float = 0.95
             var invLUT = [Double](repeating: 0, count: lutCount + 1)
@@ -1367,16 +1625,15 @@ public struct ShotMatcher: Sendable {
             }
 
             let rawEV = (logYRefScene.isFinite && logYTgtScene.isFinite) ? (logYRefScene - logYTgtScene) : 0
-            return min(ShotMatchParameters.exposureRange.upperBound,
-                       max(ShotMatchParameters.exposureRange.lowerBound, rawEV))
+            return (rawEV, clamp(rawEV, to: evRange))
         }
 
         // Invert `baseDev` (which already includes effective `grade.picture` contrast/highlights/shadows,
         // `autoBias`, `shotGrades.pictureDelta`, and `sceneLookGain`), then refine once if the solved EV
         // shifts `SceneDevelopment.shape.white` (via `lowestGain < 1`).
-        var exposureEV = solveExposureEV(using: baseDev)
+        var solvedEV = solveExposureEV(using: baseDev)
         let provisionalLayer = ShotMatchLayer(
-            parameters: ShotMatchParameters(exposureEV: exposureEV),
+            parameters: ShotMatchParameters(exposureEV: solvedEV.clamped),
             options: ShotMatchOptions(strength: 1, toneStrength: 1, colorStrength: 1, skinAware: false)
         )
         let refinedDev = SceneDevelopment(
@@ -1386,7 +1643,7 @@ public struct ShotMatcher: Sendable {
             rendersDisplay: true
         )
         if abs(refinedDev.shape.white - baseDev.shape.white) > 1e-3 {
-            exposureEV = solveExposureEV(using: refinedDev)
+            solvedEV = solveExposureEV(using: refinedDev)
         }
         // Render post-EV target scene samples through `activeDev` into the same display-linear Rec.709
         // domain as `referenceSamples` so Stage 1 WB accounts for `SceneRendering` shoulder compression,
@@ -1395,7 +1652,7 @@ public struct ShotMatcher: Sendable {
             grade: effective.grade,
             auto: effective.auto,
             shotMatch: ShotMatchLayer(
-                parameters: ShotMatchParameters(exposureEV: exposureEV),
+                parameters: ShotMatchParameters(exposureEV: solvedEV.clamped),
                 options: ShotMatchOptions(strength: 1, toneStrength: 1, colorStrength: 1, skinAware: false)
             ),
             rendersDisplay: true
@@ -1411,9 +1668,16 @@ public struct ShotMatcher: Sendable {
 
         let (warmth, tint) = solveStepBWhiteBalance(
             target: tgtChromaSummary,
-            reference: refChromaSummary
+            reference: refChromaSummary,
+            allowFallback: referenceMode != .light
         )
-        return (exposureEV, warmth, tint)
+        return SceneStage1Solution(
+            rawExposureEV: solvedEV.raw,
+            exposureEV: solvedEV.clamped,
+            rawWarmth: warmth,
+            rawTint: tint,
+            postEVDisplaySamples: postEVDisplay
+        )
     }
 
     /// Stage 2 (shared by display-referred after EV/WB and `rendersScene` after `renderScene`):
@@ -1802,7 +2066,8 @@ public struct ShotMatcher: Sendable {
 
     private static func solveStepBWhiteBalance(
         target: ChromaticitySummary,
-        reference: ChromaticitySummary
+        reference: ChromaticitySummary,
+        allowFallback: Bool = true
     ) -> (warmth: Double, tint: Double) {
         let hasNeutral = target.neutralFraction >= 0.01 && reference.neutralFraction >= 0.01
         if hasNeutral {
@@ -1811,6 +2076,7 @@ public struct ShotMatcher: Sendable {
                 referenceRGB: reference.neutralMeanRGB
             )
         }
+        guard allowFallback else { return (0, 0) }
         if target.fallbackWeight > 1e-6 && reference.fallbackWeight > 1e-6 {
             return ShotMatchOklab.solveWhiteBalance(
                 sourceRGB: target.fallbackMeanRGB,

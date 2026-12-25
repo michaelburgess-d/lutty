@@ -1957,6 +1957,7 @@ extension Workspace {
         missingReconcileTask = nil
         cancelFolderEnhance()
         cancelFolderAnalyze(stopWatcher: true)
+        resetPersonalAutoForProjectSwitch()
         writeLibraryTask?.cancel()
         writeLibraryTask = nil
         stopTransport()

@@ -460,11 +460,12 @@ struct LuttyCLI {
         "media moments analyze",
         "media moments list",
         "picture retouch list",
-        "auto bias save-from",
         "shots grade list",
         "shots grade show",
         "picture show",
+        "picture colour list",
         "text list",
+        "look links",
         "style layers list",
         "style custom list",
         "style suggest",
@@ -497,6 +498,8 @@ struct LuttyCLI {
         "edit enhance",
         "picture set",
         "picture reset",
+        "picture colour add",
+        "picture curve",
         "picture auto-frame",
         "audio match",
         "export quick",
@@ -510,6 +513,7 @@ struct LuttyCLI {
         "media missing relink-folder",
         "shots grade set",
         "shots grade reset",
+        "timeline level-dialogue",
     ]
 
     private static func isGlobalOnlyCommand(_ id: String) -> Bool {
@@ -536,6 +540,8 @@ struct LuttyCLI {
         if readOnlySnapshotCommands.contains(id) { return true }
         if command["dry-run"] != nil, dryRunSnapshotCommands.contains(id) { return true }
         switch id {
+        case "auto bias save-from":
+            return command["apply-here"] == nil
         case "media versions":
             return MediaVersionsCommands.isReadOnly(command)
         case "media places":

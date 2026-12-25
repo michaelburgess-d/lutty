@@ -611,6 +611,7 @@ struct LibraryStoreTests {
             bookmark: Data([0xDE, 0xAD]),
             input: InputProfile.slog3Cine.rawValue,
             look: StockLook.warm.rawValue,
+            lookLink: UUID(uuidString: "6F9619FF-8B86-D011-B42D-00C04FC964FF"),
             technical: "/Styles/Tech.cube",
             strength: 0.85,
             crop: FrameCrop.square.rawValue,

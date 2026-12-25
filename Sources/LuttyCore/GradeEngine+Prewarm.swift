@@ -20,6 +20,12 @@ extension GradeEngine {
         picture.picture.shadows = 0.1
         picture.picture.warmth = 0.1
         picture.picture.tint = 0.1
+        picture.picture.colours = [
+            ColourChange(sample: ColourSample(hue: 210, saturation: 0.6, brightness: 0.7), brightness: -0.1)
+        ]
+        picture.picture.curve = BrightnessCurve(points: [
+            .init(x: 0, y: 0), .init(x: 0.5, y: 0.55), .init(x: 1, y: 1)
+        ])
 
         var detail = base
         detail.picture.definition = 0.1

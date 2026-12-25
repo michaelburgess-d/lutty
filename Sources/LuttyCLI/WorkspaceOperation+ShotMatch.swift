@@ -232,6 +232,7 @@ extension WorkspaceOperation {
         var changed = false
         var rows: [[String: Any]] = []
         rows.reserveCapacity(spec.targets.count)
+        var skipped: [[String: Any]] = []
         var targetGrades: [Grade] = []
         targetGrades.reserveCapacity(spec.targets.count)
         var referenceFacesDetected = preparedReference.facesDetected
@@ -267,7 +268,13 @@ extension WorkspaceOperation {
             referenceCacheHit = result.referenceCacheHit && (shotMatchWarm?.referenceCacheHit ?? true)
             let reportedTargetCacheHit = result.targetCacheHit && (shotMatchWarm?.targetCacheHits[Self.warmTargetKey(target)] ?? true)
 
-            if let shotID = target.shotID {
+            if let skippedReason = result.skippedReason {
+                skipped.append([
+                    "target": target.file,
+                    "shotID": target.shotID?.uuidString ?? NSNull(),
+                    "reason": skippedReason,
+                ])
+            } else if let shotID = target.shotID {
                 var shotGrades = decision.shotGrades ?? ShotGrades()
                 if shotGrades.shotMatch(for: shotID) != result.layer {
                     shotGrades.setShotMatch(result.layer, for: shotID)
@@ -297,6 +304,7 @@ extension WorkspaceOperation {
                 "cacheHit": referenceCacheHit,
             ] as [String: Any],
             "warnings": warnings,
+            "skipped": skipped,
             "results": rows,
         ]
         return (payload, changed && !spec.dryRun ? next : nil)
@@ -621,11 +629,24 @@ extension WorkspaceOperation {
         result: ShotMatchResult,
         reportedCacheHit: Bool
     ) throws -> [String: Any] {
+        if let skippedReason = result.skippedReason {
+            return [
+                "target": target.file,
+                "shotID": target.shotID?.uuidString ?? NSNull(),
+                "skipped": true,
+                "reason": skippedReason,
+                "facesDetected": result.targetFacesDetected,
+                "cacheHit": reportedCacheHit,
+                "elapsedMs": result.elapsedMilliseconds,
+                "match": NSNull(),
+            ]
+        }
         let layer = result.layer
         let params = layer.parameters
         return [
             "target": target.file,
             "shotID": target.shotID?.uuidString ?? NSNull(),
+            "skipped": false,
             "facesDetected": result.targetFacesDetected,
             "cacheHit": reportedCacheHit,
             "computed": [
