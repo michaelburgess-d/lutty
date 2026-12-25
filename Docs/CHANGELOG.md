@@ -6,7 +6,10 @@ Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet u
 
 - **Files, a carousel and a Reel in one press** — Style & Send now takes your five-star videos too, and makes separate files, numbered slides and a short Reel together.
 - **Put files in order** — Drag files in Style & Send, or press ⌥← and ⌥→, to set the order of the carousel and Reel, and see each file as its slide or Reel shot.
-- **Match Light** — Press M in Style & Send to give the other files the light of one, and each keeps its own look.
+- **Match Light** — Press M in Style & Send to give the other files the light of one. Each keeps its own look, and files from a different scene are left alone, with the reason.
+- **Linked looks** — Link several files, and changing the look of one changes them all, until you unlink them.
+- **Pick a colour and change it** — Click a colour in the picture to change its hue, saturation or brightness, see the area it covers, and draw a brightness curve in Light.
+- **Auto remembers your tweaks** — Lutty can add your usual changes for each camera to Auto, and shows when it has. It suggests a tweak after five files, and you can turn it off at any time.
 - **Send to several places** — One export can go to more than one place, each in its own folder, with short names such as `photo-1__web.jpg`.
 - **Volume for each shot** — Drag the line on the audio lane, or use the Shot Volume slider in Audio and Video › Edit. It sounds the same in the preview, the export, Reel and Composite.
 - **Level Dialogue** — One press evens out speech across the shots of a video, and one Undo takes it back.

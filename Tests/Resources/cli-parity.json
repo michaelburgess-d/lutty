@@ -3598,11 +3598,11 @@
         "auto bias save-from",
         "auto bias set"
       ],
-      "status": "partial",
-      "history": "not-recorded",
-      "missing": "auto bias save-from is lock-free/read-only and does not offer an --apply-here option to carry the nudge out of Picture sliders into item autoBias as one undoable edit.",
-      "decision": "extend",
-      "reason": "Proposal: add optional --apply-here (with WorkspaceHistory recording) to auto bias save-from if parity with app 'Make This My Auto' is wanted."
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
     },
     {
       "kind": "workspaceMethod",
