@@ -102,12 +102,14 @@ struct AutomationCompositeTests {
         var scenes = shifted.scenes
         scenes[0].titleCard?.title = "Chapter 2"
         scenes[1].cameraSourceID = "missing-source"
+        scenes[1].layoutID = "missing-layout"
         let edited = try Self.saved(steps(shifting: true) + [
             AutomationCompositeStep(title: "Edit Title Card", change: .scenes(scenes, layouts: [])),
             AutomationCompositeStep(title: "Change Title Card Length", change: .titleCardLength(seconds: 4, atSeconds: 0)),
         ]).applyingComposite(to: base)
         #expect(edited.scenes.first?.titleCard?.title == "Chapter 2")
         #expect(edited.scenes[1].cameraSourceID == nil)
+        #expect(edited.scenes[1].layoutID == "presenter")
         #expect(edited.scenes.first?.durationSeconds == 4)
         #expect(edited.scenes[1].startSeconds == shifted.scenes[1].startSeconds + 2)
         #expect(edited.sources.allSatisfy { abs($0.offsetSeconds - 4.0) < 1e-6 })

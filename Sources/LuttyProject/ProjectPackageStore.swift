@@ -302,6 +302,7 @@ public enum ProjectPackageStore: Sendable {
     public static func open(
         at packageURL: URL,
         readOnly: Bool = false,
+        isInUse: Bool = false,
         supportedCapabilities: Set<String> = ProjectCapability.supported
     ) async throws -> OpenedProjectPackage {
         let standardizedPackage = packageURL.standardizedFileURL
@@ -386,7 +387,7 @@ public enum ProjectPackageStore: Sendable {
 
         let editsURL = standardizedPackage.appending(path: ProjectPackageLayout.editsDatabaseFileName)
         try validateNotSymlinkIfPresent(at: editsURL, expectDirectory: false)
-        let libraryStore = LibraryStore(file: editsURL, isReadOnly: readOnly)
+        let libraryStore = LibraryStore(file: editsURL, isReadOnly: readOnly, isInUse: isInUse)
 
         // Files relinked just before the project closed, which its edits may not have followed yet.
         let relinked = manifest.pendingMoves ?? ProjectPathRemap()

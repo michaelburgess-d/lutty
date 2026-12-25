@@ -307,6 +307,8 @@ final class CompositeWorkspace: ObservableObject {
     var showsExportResult: (() -> Bool)?
     /// Reports committed Composite mutations as Automation steps when workflow recording is active.
     var onAutomationStep: ((AutomationCompositeStep) -> Void)?
+    /// Told when Undo takes back the edit that reported a step.
+    var onAutomationStepUndone: ((UUID) -> Void)?
     /// Persists camera `ClipMoments` extracted from Capture marks onto the camera file in `Workspace`.
     var onCameraMomentsExtracted: ((URL, ClipMoments) -> Void)?
     /// Synchronizes Composite canvas size / frame rate changes into Stream while Stream is idle.
@@ -478,6 +480,7 @@ final class CompositeWorkspace: ObservableObject {
             applied += 1
         }
         guard applied > 0 else { return }
+        takeBackAutomationSteps()
         syncHistoryFlags()
         replan(notifyPersistence: true)
         readFoundFiles(since: sources)
@@ -506,6 +509,10 @@ final class CompositeWorkspace: ObservableObject {
             applied += 1
         }
         guard applied > 0 else { return }
+        while let step = undoneSteps.last, step.depth <= undoLabelStack.count {
+            recordedSteps.append(undoneSteps.removeLast())
+            onAutomationStep?(step.step)
+        }
         syncHistoryFlags()
         replan(notifyPersistence: true)
         readFoundFiles(since: sources)
@@ -527,12 +534,28 @@ final class CompositeWorkspace: ObservableObject {
         undoLabelStack.append(title)
         if undoLabelStack.count > history.maxDepth {
             undoLabelStack.removeFirst(undoLabelStack.count - history.maxDepth)
+            recordedSteps = recordedSteps.compactMap { $0.depth > 1 ? ($0.depth - 1, $0.step) : nil }
         }
         redoLabelStack.removeAll()
+        undoneSteps.removeAll()
+        lastJoinedEdit = nil
+        recordedEditID = UUID()
     }
 
     /// The recorded step of the last edit. Edits that join it in Undo replace that step.
     private var recordedEditID = UUID()
+
+    /// The step each edit sent to a workflow, with how many edits Undo held after it. Undo takes the step back.
+    private var recordedSteps: [(depth: Int, step: AutomationCompositeStep)] = []
+    /// What Undo took back, last first, for Redo to send again.
+    private var undoneSteps: [(depth: Int, step: AutomationCompositeStep)] = []
+
+    private func takeBackAutomationSteps() {
+        while let last = recordedSteps.last, last.depth > undoLabelStack.count {
+            undoneSteps.append(recordedSteps.removeLast())
+            onAutomationStepUndone?(last.step.id)
+        }
+    }
 
     /// Edits that share a `joining` key within a second of each other become one undo step, so typing a word or
     /// dragging a slider doesn't fill the history. Typing on a title card is one step however long it takes.
@@ -546,7 +569,6 @@ final class CompositeWorkspace: ObservableObject {
         let joins = key != nil && lastJoinedEdit?.key == key && isRecent && history.canUndo
         if !joins {
             recordHistorySnapshot(currentHistorySnapshot, title: label)
-            recordedEditID = UUID()
         }
         lastJoinedEdit = key.map { ($0, now) }
         project = next
@@ -599,6 +621,8 @@ final class CompositeWorkspace: ObservableObject {
         activeEditorReturnContext = nil
         pendingFixInEditorRequest = nil
         history.clear()
+        recordedSteps.removeAll()
+        undoneSteps.removeAll()
         undoLabelStack.removeAll()
         redoLabelStack.removeAll()
         lastJoinedEdit = nil
@@ -1070,6 +1094,8 @@ final class CompositeWorkspace: ObservableObject {
         pause()
         loadedProjectDirectory = nil
         history.clear()
+        recordedSteps.removeAll()
+        undoneSteps.removeAll()
         undoLabelStack.removeAll()
         redoLabelStack.removeAll()
         syncHistoryFlags()
@@ -1347,6 +1373,8 @@ final class CompositeWorkspace: ObservableObject {
             history = start.history
             undoLabelStack = start.undoLabels
             redoLabelStack = start.redoLabels
+            takeBackAutomationSteps()
+            undoneSteps.removeAll()
             syncHistoryFlags()
         }
         replan(notifyPersistence: changed)
@@ -2434,7 +2462,10 @@ final class CompositeWorkspace: ObservableObject {
 
     private func emitAutomationStep(_ title: String, change: AutomationCompositeStep.Change, id: UUID = UUID()) {
         guard !isReplayingAutomation else { return }
-        onAutomationStep?(AutomationCompositeStep(id: id, title: title, change: change))
+        let step = AutomationCompositeStep(id: id, title: title, change: change)
+        recordedSteps.removeAll { $0.step.id == id }
+        recordedSteps.append((undoLabelStack.count, step))
+        onAutomationStep?(step)
     }
 
     func setProjectName(_ newName: String) {

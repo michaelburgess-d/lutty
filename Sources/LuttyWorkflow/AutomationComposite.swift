@@ -519,6 +519,9 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
                 if case let .blurredSource(sourceID) = scene.titleCard?.background, known(sourceID) == nil {
                     scene.titleCard?.background = .solid(hex: "#111318")
                 }
+                if scene.customLayout == nil, updated.layout(forID: scene.layoutID) == nil {
+                    scene.layoutID = scene.titleCard == nil ? "presenter" : "title-card"
+                }
                 return scene
             }
             return updated

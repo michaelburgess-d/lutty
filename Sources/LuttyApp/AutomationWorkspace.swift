@@ -517,6 +517,7 @@ final class AutomationWorkspace: ObservableObject {
         // Typing a title is one edit, so its step takes each new version.
         if let index = draft.composite.firstIndex(where: { $0.id == step.id }), (try? step.validate()) != nil {
             draft.composite[index] = step
+            invalidateDraftDryRunIfNeeded()
             unsaved = true
             return
         }
@@ -540,6 +541,23 @@ final class AutomationWorkspace: ObservableObject {
             ensureSetNodeInBranchingGraph(.composite, before: before, label: "Record Step · \(step.title)")
         } else {
             syncLinearGraphIfPresent(before: before, recordingLabel: "Record Step · \(step.title)")
+        }
+        unsaved = true
+    }
+
+    /// Removes a recorded Composite step whose edit was undone while still recording.
+    func takeBackComposite(_ id: UUID) {
+        guard recordingComposite || recordingAsset != nil,
+              let index = draft.composite.firstIndex(where: { $0.id == id }) else { return }
+        let before = makeDraftSnapshot()
+        let title = draft.composite.remove(at: index).title
+        if index < compositeInsertAt { compositeInsertAt -= 1 }
+        recordingCapturedCount = max(0, recordingCapturedCount - 1)
+        // A graph with branches keeps its Composite node, which then has nothing to do.
+        if draft.hasBranchingGraph {
+            invalidateDraftDryRunIfNeeded()
+        } else {
+            syncLinearGraphIfPresent(before: before, recordingLabel: "Undo Step · \(title)")
         }
         unsaved = true
     }
