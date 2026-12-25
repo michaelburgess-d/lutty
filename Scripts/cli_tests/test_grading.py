@@ -128,12 +128,54 @@ def batch_apply(cli, root):
     cli.call("media", "filter", "--kind", "all")
     link = cli.call("look", "link", PHOTO, CHART)["id"]
     cli.call("look", "select", "Warm", "--strength", 0.25)
+    assert cli.call("history", "list")["undo"][0]["label"] == "Adjust Style"
     shown = [cli.call("grade", "show", "--file", file) for file in (PHOTO, CHART)]
     assert [grade["strength"] for grade in shown] == [0.25, 0.25]
     assert [grade["crop"] for grade in shown] == ["original", "9:16"]
     assert [(group["id"], sorted(group["files"])) for group in cli.call("look", "links")] == [(link, sorted([str(PHOTO), str(CHART)]))]
     cli.call("history", "undo")
     assert [cli.call("grade", "show", "--file", file)["strength"] for file in (PHOTO, CHART)] == [0.5, 0.5]
+    # Automation apply spreads a changed look (preview does not), and masking a shared layer leaves the link instead of removing it elsewhere.
+    wf_layer_id = str(uuid4()).upper()
+    linked_wf = {
+        "id": str(uuid4()),
+        "version": 12,
+        "name": "Linked Look Workflow",
+        "steps": [
+            {
+                "id": str(uuid4()),
+                "title": "Add Warm Layer",
+                "dependencyNames": {},
+                "styles": {
+                    "upserts": [{
+                        "id": wf_layer_id,
+                        "name": "Warm Layer",
+                        "styleKey": "warm",
+                        "strength": 0.6,
+                        "enabled": True,
+                        "mask": "whole",
+                        "strokes": [],
+                    }],
+                    "removes": [],
+                },
+            }
+        ],
+    }
+    wf_path = root / "linked-look.luttyworkflow.json"
+    wf_path.write_text(json.dumps(linked_wf))
+    cli.call("automation", "preview", wf_path, "--file", PHOTO)
+    assert not cli.call("grade", "show", "--file", CHART).get("styleLayers")
+    applied = cli.call("automation", "apply", wf_path, "--file", PHOTO)
+    assert applied["items"][0]["decision"]["styleLayers"][0]["id"] == wf_layer_id
+    assert cli.call("grade", "show", "--file", CHART)["styleLayers"][0]["id"] == wf_layer_id
+    cli.call("mask", "set", "--file", PHOTO, "--layer", "0", "--kind", "brush")
+    assert cli.call("grade", "show", "--file", PHOTO).get("lookLink") is None
+    assert cli.call("look", "links") == []
+    assert cli.call("grade", "show", "--file", CHART)["styleLayers"][0]["id"] == wf_layer_id
+    assert cli.call("grade", "show", "--file", CHART).get("lookLink") == link
+    cli.call("history", "undo")
+    assert len(cli.call("look", "links")) == 1
+    assert cli.call("grade", "show", "--file", PHOTO)["styleLayers"][0]["mask"] == "whole"
     cli.call("look", "unlink", CHART)
     assert cli.call("look", "links") == []
     assert digest(PHOTO).hex() == "73c79fd9fbd73dff89548b611aaedc3c5a7e3412ec190c23881ea8434ff2214c"

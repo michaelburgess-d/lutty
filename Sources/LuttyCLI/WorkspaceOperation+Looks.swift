@@ -291,4 +291,37 @@ extension WorkspaceState {
         }
         return added.map { urlToFile[$0.media] ?? $0.media.path }
     }
+
+    /// Clears `lookLink` on returning files whose saved shared look differs from members already in the workspace.
+    mutating func unlinkStaleReturningLooks(for returning: [String], existing: [String]) {
+        let candidates = returning.filter { decision($0).lookLink != nil }
+        guard !candidates.isEmpty, !existing.isEmpty else { return }
+        let returningURLs = candidates.map(Self.url)
+        var urlToFile = Dictionary(zip(returningURLs, candidates), uniquingKeysWith: { first, _ in first })
+        for file in existing {
+            let url = Self.url(file)
+            if urlToFile[url] == nil { urlToFile[url] = file }
+        }
+        let snapshot = self
+        let stale = LinkedLooks.staleReturningLinks(
+            in: returningURLs,
+            grade: { url in snapshot.decision(urlToFile[url] ?? url.path).lookGrade() },
+            existingMembers: { id in
+                var members: [URL: Grade] = [:]
+                for file in existing {
+                    let current = snapshot.decision(file)
+                    if current.lookLink == id {
+                        members[Self.url(file)] = current.lookGrade()
+                    }
+                }
+                return members
+            }
+        )
+        for url in stale {
+            let file = urlToFile[url] ?? url.path
+            var updated = decision(file)
+            updated.lookLink = nil
+            decisions[file] = updated
+        }
+    }
 }

@@ -2501,6 +2501,16 @@ final class Workspace: ObservableObject {
         }
     }
 
+    /// Clears `grade.lookLink` in place without re-entering `gradeDidChange`.
+    func clearCurrentLookLink(notify: Bool = true) {
+        guard editStore.untracked.lookLink != nil else { return }
+        editStore.grade.lookLink = nil
+        if let selection, decisions[selection] != nil {
+            decisions[selection]?.lookLink = nil
+        }
+        if notify { objectWillChange.send() }
+    }
+
     private func gradeDidChange(from oldValue: Grade) {
         do {
             if oldValue.timeline != grade.timeline {
@@ -2573,11 +2583,24 @@ final class Workspace: ObservableObject {
                     let linkedChanges = LinkedLooks.propagating(&recordedChanges) { id in
                         linkedLookMembers(for: id)
                     }
+                    let detachedLink = recordedChanges[0].after.lookLink == nil && grade.lookLink != nil
+                    let wasSharingLook = detachedLink && isLookLinked(selection)
+                    if detachedLink {
+                        clearCurrentLookLink(notify: quietSliderTick)
+                    }
                     if editHistory.record(recordedChanges,
                                           label: intent.label, scope: intent.scope, coalescingKey: merge,
                                           gesture: gesture) {
                         if !linkedChanges.isEmpty {
                             applyLinkedLookChanges(linkedChanges)
+                        }
+                        if wasSharingLook {
+                            let reason = LinkedLooks.localisedMask(from: oldValue, to: grade)
+                                ? "part of it is masked"
+                                : "a style layer has a time range"
+                            let message = "This file no longer shares its look, because \(reason)."
+                            status = message
+                            luttyAnnounce(message)
                         }
                         automation.capture(asset: selection, before: oldValue, after: grade,
                                            title: intent.label,

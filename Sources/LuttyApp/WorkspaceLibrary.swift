@@ -199,10 +199,13 @@ extension Workspace {
         guard libraryRecoveryMessage == nil, !urls.isEmpty else { return }
         var seen: Set<String> = []
         var pathsToLoad: [String] = []
+        var urlsToLoad: [URL] = []
         for url in urls {
-            let key = LibraryPathKey.normalizedFilePath(url.path)
+            let standardized = url.standardizedFileURL
+            let key = LibraryPathKey.normalizedFilePath(standardized.path)
             if !loadedLibraryFiles.contains(key), seen.insert(key).inserted {
                 pathsToLoad.append(key)
+                urlsToLoad.append(standardized)
             }
         }
         guard !pathsToLoad.isEmpty else { return }
@@ -213,6 +216,7 @@ extension Workspace {
             mergeSliceWithPendingOverlay(loaded, keys: requestedSet)
             loadedLibraryFiles.formUnion(requestedSet)
             workflow.replaceMarks(librarySlice.marks.isEmpty ? nil : librarySlice.marks)
+            unlinkStaleReturningLooks(for: urlsToLoad)
         } catch {
             // Leave current in-memory slice untouched on read failure.
         }
@@ -733,26 +737,41 @@ extension Workspace {
 
     func resolvedGrade(for file: URL, includingSelection: Bool = true) -> Grade {
         if includingSelection && file == selection { return grade }
+        return resolvedGrade(
+            for: file,
+            includingSelection: false,
+            styles: currentStyles,
+            layerStyles: importedLayerStyles
+        )
+    }
+
+    func resolvedGrade(
+        for file: URL,
+        includingSelection: Bool = true,
+        styles: [UUID: Cube],
+        layerStyles: [String: Cube]
+    ) -> Grade {
+        if includingSelection && file == selection { return grade }
         if let decision = decisions[file] {
-            var existing = decision.refreshingStyles(currentStyles)
-            existing.layerStyles = importedLayerStyles
+            var existing = decision.refreshingStyles(styles)
+            existing.layerStyles = layerStyles
             return existing
         }
         if var existing = savedGrade(for: file) {
-            existing.layerStyles = importedLayerStyles
+            existing.layerStyles = layerStyles
             return existing
         }
-        return folderDefaultGrade(for: file)
+        return folderDefaultGrade(for: file, layerStyles: layerStyles)
     }
 
     /// The grade a file starts with before any edit: its folder's input and Auto defaults. Enhance on Open compares
     /// against this to tell an untouched file from one that was edited during the session.
-    func folderDefaultGrade(for file: URL) -> Grade {
+    func folderDefaultGrade(for file: URL, layerStyles: [String: Cube]? = nil) -> Grade {
         let fileKey = LibraryPathKey.normalizedFilePath(file.path)
         let defaults = librarySlice.inheritedDefaults[fileKey]
             ?? currentFolder.flatMap { libraryGlobal.defaults[LibraryPathKey.normalizedFolderPath($0.path)] }
         var result = Grade()
-        result.layerStyles = importedLayerStyles
+        result.layerStyles = layerStyles ?? importedLayerStyles
         result.input = PreviewMedia.defaultInput(
             for: file,
             inherited: defaults?.input.flatMap(InputProfile.init(rawValue:))

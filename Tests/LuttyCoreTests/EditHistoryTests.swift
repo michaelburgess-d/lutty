@@ -209,6 +209,144 @@ struct EditHistoryTests {
         _ = try linked.replay(.undo)
         _ = try linked.replay(.undo)
         #expect(files.allSatisfy { linked.grades[$0]?.lookLink == joined[asset]?.lookLink } && joined[asset]?.lookLink != nil)
+
+        // Finding 2: localising a shared layer detaches that file in the same step and spreads nothing.
+        let groupID = try #require(linked.grades[asset]?.lookLink)
+        let beforeMask = try #require(linked.grades[other])
+        var afterMask = beforeMask
+        afterMask.styleLayers[0].mask = .brush
+        var maskBatch = [EditHistoryChange(media: other, before: beforeMask, after: afterMask)]
+        let maskSpread = LinkedLooks.propagating(&maskBatch) { [grades = linked.grades] id in
+            grades.filter { $0.value.lookLink == id }
+        }
+        #expect(maskSpread.isEmpty)
+        #expect(maskBatch.count == 1 && maskBatch[0].after.lookLink == nil)
+        #expect(linked.history.record(maskBatch, label: "Mask", scope: .styles))
+        linked.grades[other] = maskBatch[0].after
+        #expect(linked.grades[other]?.lookLink == nil)
+        #expect(linked.grades[asset]?.styleLayers.map(\.name) == ["Warm"])
+        #expect(linked.grades[third]?.styleLayers.map(\.name) == ["Warm", "Sky", "Flash"])
+        _ = try linked.replay(.undo)
+        #expect(linked.grades[other]?.lookLink == groupID && linked.grades[other]?.styleLayers[0].mask == .whole)
+        var afterTimed = beforeMask
+        afterTimed.styleLayers[0].startTime = 0.5
+        var timedBatch = [EditHistoryChange(media: other, before: beforeMask, after: afterTimed)]
+        let timedSpread = LinkedLooks.propagating(&timedBatch) { [grades = linked.grades] id in
+            grades.filter { $0.value.lookLink == id }
+        }
+        #expect(timedSpread.isEmpty && timedBatch[0].after.lookLink == nil)
+
+        // Finding 3 (core): propagating rewrites an in-batch member whose own grade did not change (e.g. moments only).
+        let moment = try makeMoments()
+        let beforeLead = try #require(linked.grades[asset])
+        var afterLead = beforeLead
+        afterLead.styleLayers[0].strength = 0.5
+        let beforeOther = try #require(linked.grades[other])
+        var mixedBatch = [
+            EditHistoryChange(media: asset, before: beforeLead, after: afterLead),
+            EditHistoryChange(media: other, before: beforeOther, after: beforeOther, afterMoments: moment)
+        ]
+        let mixedExtra = LinkedLooks.propagating(&mixedBatch) { [grades = linked.grades] id in
+            grades.filter { $0.value.lookLink == id }
+        }
+        #expect(mixedBatch[1].after.styleLayers.first?.strength == 0.5)
+        #expect(mixedBatch[1].afterMoments == moment)
+        #expect(mixedExtra.map(\.media) == [third])
+        #expect(linked.history.record(mixedBatch, label: "Mixed", scope: .batch))
+        for change in mixedBatch {
+            linked.grades[change.media] = change.after
+            if change.beforeMoments != change.afterMoments { linked.moments[change.media] = change.afterMoments }
+        }
+        #expect(try linked.replay(.undo).grades.count == 3)
+        #expect(linked.grades[other]?.styleLayers.first?.strength == 1)
+
+        // Finding 4: applying keeps each local layer after the same number of shared layers (or after the last one).
+        var targetOrder = Grade()
+        targetOrder.styleLayers = [
+            StyleLayerDecision(name: "Top", styleKey: "cool", mask: .brush),
+            StyleLayerDecision(name: "Old1", styleKey: "warm"),
+            StyleLayerDecision(name: "Mid", styleKey: "cool", mask: .brush),
+            StyleLayerDecision(name: "Old2", styleKey: "warm"),
+            StyleLayerDecision(name: "Bot", styleKey: "cool", mask: .brush)
+        ]
+        var twoShared = Grade()
+        twoShared.styleLayers = [
+            StyleLayerDecision(name: "New1", styleKey: "warm"),
+            StyleLayerDecision(name: "New2", styleKey: "cool")
+        ]
+        #expect(LinkedLooks.applying(from: twoShared, to: targetOrder).styleLayers.map(\.name) == ["Top", "New1", "Mid", "New2", "Bot"])
+        var oneShared = Grade()
+        oneShared.styleLayers = [StyleLayerDecision(name: "New1", styleKey: "warm")]
+        #expect(LinkedLooks.applying(from: oneShared, to: targetOrder).styleLayers.map(\.name) == ["Top", "New1", "Mid", "Bot"])
+
+        // Finding 5: a target local layer sharing an id with an incoming shared layer gets a fresh id.
+        let collidingID = UUID()
+        var incomingColliding = Grade()
+        incomingColliding.styleLayers = [StyleLayerDecision(id: collidingID, name: "Shared", styleKey: "warm")]
+        var targetColliding = Grade()
+        targetColliding.styleLayers = [StyleLayerDecision(id: collidingID, name: "Masked", styleKey: "warm", mask: .brush)]
+        let resolvedCollision = LinkedLooks.applying(from: incomingColliding, to: targetColliding)
+        #expect(resolvedCollision.styleLayers.count == 2)
+        #expect(Set(resolvedCollision.styleLayers.map(\.id)).count == 2)
+        #expect(resolvedCollision.styleLayers.first(where: { $0.name == "Shared" })?.id == collidingID)
+        #expect(resolvedCollision.styleLayers.first(where: { $0.name == "Masked" })?.id != collidingID)
+
+        // Finding 6: styles and lookLink changes on the same file conflict in both directions.
+        var conflictSession = Session()
+        var styledOnly = Grade()
+        styledOnly.styleLayers = [StyleLayerDecision(name: "Warm", styleKey: "warm")]
+        var styledAndLinked = styledOnly
+        styledAndLinked.lookLink = groupID
+        let styleFirst = conflictSession.record(.init(media: asset, before: Grade(), after: styledOnly),
+                                                label: "Style", scope: .styles)
+        let linkSecond = conflictSession.record(.init(media: asset, before: styledOnly, after: styledAndLinked),
+                                                label: "Link Look", scope: .styles)
+        #expect(!conflictSession.history.availability(.undo, scope: .styles, target: styleFirst).canApply)
+        #expect(conflictSession.history.availability(.undo, scope: .styles, target: linkSecond).canApply)
+        var reverseConflict = Session()
+        var linkedOnly = Grade()
+        linkedOnly.lookLink = groupID
+        var linkedThenStyled = linkedOnly
+        linkedThenStyled.styleLayers = [StyleLayerDecision(name: "Warm", styleKey: "warm")]
+        let linkFirst = reverseConflict.record(.init(media: asset, before: Grade(), after: linkedOnly),
+                                               label: "Link Look", scope: .styles)
+        _ = reverseConflict.record(.init(media: asset, before: linkedOnly, after: linkedThenStyled),
+                                   label: "Style", scope: .styles)
+        #expect(!reverseConflict.history.availability(.undo, scope: .styles, target: linkFirst).canApply)
+
+        // Finding 7: returning files with stale shared looks lose their link; reloaded copies of the same style match.
+        let lutURL = FileManager.default.temporaryDirectory.appending(path: "lutty-linked-\(UUID().uuidString).cube")
+        defer { try? FileManager.default.removeItem(at: lutURL) }
+        try """
+        TITLE "Identity"
+        LUT_3D_SIZE 2
+        0 0 0
+        1 0 0
+        0 1 0
+        1 1 0
+        0 0 1
+        1 0 1
+        0 1 1
+        1 1 1
+        """.write(to: lutURL, atomically: true, encoding: .utf8)
+        let loadedLookA = try Cube(file: lutURL)
+        let loadedLookB = try Cube(file: lutURL)
+        #expect(loadedLookA.id != loadedLookB.id)
+        var existingMember = Grade()
+        existingMember.look = loadedLookA
+        existingMember.lookLink = groupID
+        var returningSame = Grade()
+        returningSame.look = loadedLookB
+        returningSame.lookLink = groupID
+        var returningStale = Grade()
+        returningStale.look = Cube(stock: .warm)
+        returningStale.lookLink = groupID
+        let staleReturning = LinkedLooks.staleReturningLinks(
+            in: [other, third],
+            grade: { $0 == other ? returningSame : returningStale },
+            existingMembers: { $0 == groupID ? [asset: existingMember] : [:] }
+        )
+        #expect(staleReturning == [third])
     }
 
     @Test func aCutWaitsForLaterKeyframesAndCoversItMoves() throws {

@@ -512,18 +512,27 @@ final class FinishScreen: ObservableObject {
         }
         guard !changes.isEmpty else { return }
         let requested = Set(edits.keys)
-        let extraLinked = LinkedLooks.following(changes) { id in
+        let added = LinkedLooks.propagating(&changes) { id in
             workspace.linkedLookMembers(for: id)
-        }.filter { !requested.contains($0.media) }
+        }
+        for change in changes {
+            grades[change.media] = change.after
+        }
+        let extraLinked = added.filter { !requested.contains($0.media) }
         let effectiveLabel: String = if !extraLinked.isEmpty, let what {
-            FinishWords.label(what, changes.count + extraLinked.count, noun: Self.noun(of: changes.map(\.media) + extraLinked.map(\.media)))
+            FinishWords.label(what, changes.count, noun: Self.noun(of: changes.map(\.media)))
         } else {
             label
         }
-        workspace.applyGradeChanges(changes, grades: grades, label: effectiveLabel, scope: scope)
+        workspace.applyGradeChanges(
+            changes,
+            grades: grades,
+            label: effectiveLabel,
+            scope: scope,
+            propagateLinkedLooks: false
+        )
         if !extraLinked.isEmpty {
-            let total = changes.count + extraLinked.count
-            say("Changed on \(total), because their looks are linked.")
+            say("Changed on \(changes.count), because their looks are linked.")
         }
     }
 
