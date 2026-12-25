@@ -48,8 +48,8 @@ public struct LibraryRelink: Equatable, Sendable {
         return own != LibrarySnapshot.FolderSettings() && own != defaults
     }
 
-    /// Moves everything saved for the missing file and its virtual copies to the replacement, both as it is shown and as it will be written.
-    /// `slice` must hold the missing file's records.
+    /// Moves everything saved for the missing file and its virtual copies to the replacement, both as it is shown and as
+    /// it will be written. `slice` must hold the missing file's records and the copies'.
     /// - Parameters:
     ///   - bookmark: how to find the replacement again if it moves.
     ///   - dropsOldBookmark: true when no bookmark is better than the one saved, which finds the other file.

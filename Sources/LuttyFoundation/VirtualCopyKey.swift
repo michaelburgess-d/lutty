@@ -10,7 +10,7 @@ public enum VirtualCopyKey {
     public static func path(copying source: String, id: UUID) -> String {
         let name = source.lastIndex(of: "/").map(source.index(after:)) ?? source.startIndex
         let dot = source.lastIndex(of: ".").flatMap { $0 > name ? $0 : nil } ?? source.endIndex
-        return source[..<dot] + marker + id.uuidString.lowercased() + source[dot...]
+        return "\(source[..<dot])\(marker)\(id.uuidString.lowercased())\(source[dot...])"
     }
 
     /// Nil for a real file, including one whose name only looks a little like a copy's.
@@ -18,7 +18,7 @@ public enum VirtualCopyKey {
         guard let found = path.range(of: marker, options: .backwards),
               let end = path.index(found.upperBound, offsetBy: 36, limitedBy: path.endIndex),
               let id = UUID(uuidString: String(path[found.upperBound..<end])) else { return nil }
-        let source = String(path[..<found.lowerBound] + path[end...])
+        let source = "\(path[..<found.lowerBound])\(path[end...])"
         return self.path(copying: source, id: id) == path ? (source, id) : nil
     }
 
