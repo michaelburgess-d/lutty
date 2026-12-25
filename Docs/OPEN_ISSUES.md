@@ -43,8 +43,6 @@ None of this has been seen in the open app.
 - **Clip Sequences** exports aren't added to the Shared list, so their film gets no kept copy.
 - **No kept copy** is made when the card is already gone as the share is recorded, or for an original that was relinked without one. A file changed before its first copy loses the earlier version.
 - **Undo after reopening a relinked item** leaves the list on the new place. A Relink choice isn't remembered if the project's drive is away.
-- **`shared remove`** deletes the last original without a warning. The app does warn.
-- **`shared list` straight after `export wait`** can miss the newest entry.
 - **`shared.json`** is limited to 8 MB.
 - **Kept copies haven't been tested** with real cards, exFAT, FAT file times after a time-zone change, or a damaged list replaced during clean-up.
 

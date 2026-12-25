@@ -454,7 +454,7 @@ Generated from `Command.all` in the `lutty-cli` contract. Run `Scripts/dev docs`
 
 - `shared list`
 - `shared open ID --project PATH`
-- `shared remove [ID] [--copy | --copies]`
+- `shared remove [ID] [--copy | --copies] [--confirm]`
 - `shared show ID`
 
 ## shortcuts
