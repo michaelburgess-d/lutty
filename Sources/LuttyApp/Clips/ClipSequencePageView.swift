@@ -94,7 +94,8 @@ struct ClipSequencePageView: View {
                                 clips: clips, clip: clip, displayTitle: sequence.displayTitle(clip, number: index + 1),
                                 index: index, totalCount: items.count, exportNumber: includedNumbers[clip.id],
                                 isSelected: clips.selectedClipID == clip.id, isDropTarget: dropTargetIndex.value == index,
-                                poster: clips.poster(for: clip), plannedItems: plannedMap[clip.id] ?? []
+                                poster: clips.poster(for: clip), plannedItems: plannedMap[clip.id] ?? [],
+                                lacksCard: sequence.titleCard && clip.isIncluded && !clip.hasTitle
                             )
                             .id(clip.id)
                             .onAppear { clips.rowAppeared(clip.id) }.onDisappear { clips.rowDisappeared(clip.id) }
@@ -130,7 +131,7 @@ struct ClipSequencePageView: View {
 private struct ClipSequenceRowView: View {
     let clips: ClipSequenceController, clip: SequenceClip, displayTitle: String
     let index: Int, totalCount: Int, exportNumber: Int?, isSelected: Bool, isDropTarget: Bool
-    let poster: CGImage?, plannedItems: [PlannedClip]
+    let poster: CGImage?, plannedItems: [PlannedClip], lacksCard: Bool
     @StateObject private var hover = LuttyHoverBox()
     @StateObject private var titleDraft = ValueBox<String>("")
     @FocusState private var titleFocused: Bool
@@ -176,6 +177,11 @@ private struct ClipSequenceRowView: View {
                     Text("\(FrameSearch.timecode(clip.start)) – \(FrameSearch.timecode(clip.end)) · \(ClipSequenceController.formatLength(length))")
                         .font(LuttyTheme.captionFont.monospacedDigit())
                         .foregroundStyle(clip.isIncluded ? LuttyTheme.secondary : LuttyTheme.muted).lineLimit(1)
+                    if lacksCard {
+                        Text("No title card").font(LuttyTheme.captionFont.weight(.medium)).foregroundStyle(LuttyTheme.secondary)
+                            .fixedSize()
+                            .optionTooltip("No Title Card", detail: "This clip has no title. Type one, or use Suggest Titles in Setup.")
+                    }
                     plannedStatusSummary(ready: readyItems, problems: problemItems)
                 }
             }
@@ -205,7 +211,7 @@ private struct ClipSequenceRowView: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel(["Clip \(rowPosition) of \(totalCount)", displayTitle, clip.isIncluded ? "Included" : "Left out",
                              "\(FrameSearch.timecode(clip.start)) to \(FrameSearch.timecode(clip.end)), \(ClipSequenceController.formatLength(length))",
-                             problemItems.first?.problem].compactMap { $0 }.joined(separator: ", "))
+                             lacksCard ? "No title card" : nil, problemItems.first?.problem].compactMap { $0 }.joined(separator: ", "))
         .accessibilityAction(named: "Move Up") { clips.moveClip(clip.id, toIndex: index - 1) }
         .accessibilityAction(named: "Move Down") { clips.moveClip(clip.id, toIndex: index + 1) }
         .accessibilityAction(named: "Split Clip") { clips.promptSplitClip(clip.id) }
@@ -247,6 +253,9 @@ private struct ClipSequenceRowView: View {
         var lines: [String] = []
         for item in items {
             lines.append(item.file.lastPathComponent)
+            if let titleCardNote = item.titleCardNote {
+                lines.append(titleCardNote)
+            }
             if let note = item.note {
                 lines.append(note)
             }

@@ -65,7 +65,19 @@ public struct SequenceClip: Identifiable, Codable, Equatable, Sendable {
     public var end: Double
     /// May be empty; shown and named as "Clip N".
     public var title: String
+    /// The title Suggest Titles last gave this clip. Once a title is typed, it no longer matches.
+    public var suggestedTitle: String?
     public var isIncluded: Bool
+
+    /// True when Suggest Titles may name this clip: it has no title, or still has the one it was given.
+    public var hasAutomaticTitle: Bool {
+        !hasTitle || title == suggestedTitle
+    }
+
+    /// False when the clip is shown and named as "Clip N".
+    public var hasTitle: Bool {
+        !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
     public init(id: UUID = UUID(), start: Double, end: Double, title: String = "", isIncluded: Bool = true) {
         self.id = id
@@ -116,10 +128,14 @@ public struct ClipSequence: Codable, Equatable, Sendable {
     public var captions: Bool
     /// Preferred embedded subtitle stream index when there is no subtitle file beside the film.
     public var captionTrack: Int?
+    /// When true, each exported clip with a title opens with it on a card over its own picture.
+    public var titleCard: Bool
+    /// How the title card looks: one of `ClipTitleCard.styles`.
+    public var titleStyle: TextPreset
     public private(set) var clips: [SequenceClip]
 
     private enum CodingKeys: String, CodingKey {
-        case path, split, rules, namePattern, shapes, captions, captionTrack, clips
+        case path, split, rules, namePattern, shapes, captions, captionTrack, titleCard, titleStyle, clips
     }
 
     public init(
@@ -130,6 +146,8 @@ public struct ClipSequence: Codable, Equatable, Sendable {
         shapes: [ClipShape] = [.original],
         captions: Bool = false,
         captionTrack: Int? = nil,
+        titleCard: Bool = false,
+        titleStyle: TextPreset = ClipTitleCard.defaultStyle,
         clips: [SequenceClip] = []
     ) {
         self.path = CanonicalPath.standardized(path)
@@ -139,6 +157,8 @@ public struct ClipSequence: Codable, Equatable, Sendable {
         self.shapes = ClipShape.normalized(shapes)
         self.captions = captions
         self.captionTrack = captionTrack
+        self.titleCard = titleCard
+        self.titleStyle = titleStyle
         self.clips = clips
     }
 
@@ -152,6 +172,9 @@ public struct ClipSequence: Codable, Equatable, Sendable {
         shapes = ClipShape.normalized(decodedShapes)
         captions = try container.decodeIfPresent(Bool.self, forKey: .captions) ?? false
         captionTrack = try container.decodeIfPresent(Int.self, forKey: .captionTrack)
+        titleCard = try container.decodeIfPresent(Bool.self, forKey: .titleCard) ?? false
+        titleStyle = try container.decodeIfPresent(String.self, forKey: .titleStyle)
+            .flatMap(ClipTitleCard.style(id:)) ?? ClipTitleCard.defaultStyle
         clips = try container.decodeIfPresent([SequenceClip].self, forKey: .clips) ?? []
     }
 
@@ -164,6 +187,8 @@ public struct ClipSequence: Codable, Equatable, Sendable {
         try container.encode(ClipShape.normalized(shapes), forKey: .shapes)
         try container.encode(captions, forKey: .captions)
         try container.encodeIfPresent(captionTrack, forKey: .captionTrack)
+        try container.encode(titleCard, forKey: .titleCard)
+        try container.encode(titleStyle.rawValue, forKey: .titleStyle)
         try container.encode(clips, forKey: .clips)
     }
 
@@ -197,6 +222,15 @@ public struct ClipSequence: Codable, Equatable, Sendable {
         change(&updated)
         try Self.validate(&updated, duration: duration)
         clips[index] = updated
+    }
+
+    /// Names the clips in `titles`, leaving alone any clip whose title was typed.
+    public mutating func applySuggestedTitles(_ titles: [UUID: String]) {
+        for index in clips.indices where clips[index].hasAutomaticTitle {
+            guard let title = titles[clips[index].id], !title.isEmpty else { continue }
+            clips[index].title = title
+            clips[index].suggestedTitle = title
+        }
     }
 
     /// Moves clips, in their current order, to `index` among the remaining clips, like `MediaCollection.move`.
@@ -253,11 +287,14 @@ public struct ClipSequence: Codable, Equatable, Sendable {
               ordered[firstOrder + 1].element.id == second.id else {
             throw LuttyError.message("Only clips that follow one another in the film can be merged.")
         }
-        let firstTitle = first.title.trimmingCharacters(in: .whitespacesAndNewlines)
         var merged = first
         merged.start = first.start
         merged.end = second.end
-        merged.title = firstTitle.isEmpty ? second.title : first.title
+        // A typed title is kept before a suggested one.
+        if !first.hasTitle || (first.hasAutomaticTitle && !second.hasAutomaticTitle) {
+            merged.title = second.title
+            merged.suggestedTitle = second.suggestedTitle
+        }
         merged.isIncluded = first.isIncluded || second.isIncluded
         clips[index] = merged
         clips.remove(at: index + 1)
