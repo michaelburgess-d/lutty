@@ -445,7 +445,10 @@ public struct GradeEngine: Sendable {
                                      sourceIsHDR: sourceIsHDR,
                                      skipSpatialNoiseReduction: skipSpatialNoiseReduction,
                                      clipDuration: clipDuration)
-        let result = rendered.applyingGrain(at: time)
+        var result = rendered.applyingGrain(at: time)
+        if let lostDetail = maskOverlay?.lostDetail {
+            result = markLostDetail(result, lostDetail, sourceIsHDR: sourceIsHDR)
+        }
         guard includeText, !grade.textOverlays.isEmpty else { return result }
         if let frame = rendered.textFrame {
             guard !frame.isNull, !frame.isEmpty else { return result }
