@@ -524,7 +524,7 @@ struct WorkspaceState: Codable {
         var addedFiles: [String] = []
         for url in additions {
             guard MediaFiles.isMedia(url) else {
-                throw CLIError.failed("E_MEDIA", "Unsupported media item \(url.lastPathComponent).")
+                throw CLIError.failed("E_MEDIA", "Unsupported media item \(url.itemName).")
             }
             let path = url.path
             if takenOut.remove(path) != nil { removed?.removeAll { $0 == path } }

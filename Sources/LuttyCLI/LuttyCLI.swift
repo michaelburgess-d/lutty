@@ -186,7 +186,7 @@ struct LuttyCLI {
             let profile = try command.choice(name, from: InputProfile.allCases.map(\.cliName), label: "input")
             let input = InputProfile(cliName: profile) ?? .display
             guard input.supported(for: file) == input else {
-                throw CLIError.usage("\(file.lastPathComponent) cannot use the \(profile) input.")
+                throw CLIError.usage("\(file.itemName) cannot use the \(profile) input.")
             }
             grade.input = input
         } else {

@@ -924,7 +924,7 @@ extension WorkspaceOperation {
                 decision = applied.decision
                 ranAudioMatch = applied.trace?.ranEnabledAudioMatch == true
                 skippedMoments += applied.skippedMomentOperations
-                workflowWarnings += applied.warnings.map { "\(input.lastPathComponent): \($0)" }
+                workflowWarnings += applied.warnings.map { "\(input.itemName): \($0)" }
                 if useGraphExportTargets {
                     let scheduled = applied.scheduledExports
                     let inputIsVideo = GradeEngine.isVideo(input)
@@ -1061,7 +1061,7 @@ extension WorkspaceOperation {
                                                                  enhanceDeclined: state.enhanceRecord(for: file).declined)
                         decision = applied.decision
                         skippedMoments += applied.skippedMomentOperations
-                        workflowWarnings += applied.warnings.map { "\(input.lastPathComponent): \($0)" }
+                        workflowWarnings += applied.warnings.map { "\(input.itemName): \($0)" }
                     } catch is CancellationError { throw CancellationError() }
                     catch {
                         skipped.append(file)
@@ -1742,14 +1742,14 @@ extension WorkspaceOperation {
                 decision = applied.decision
                 ranAudioMatch = applied.trace?.ranEnabledAudioMatch == true
                 skippedMoments += applied.skippedMomentOperations
-                workflowWarnings += applied.warnings.map { "\(input.lastPathComponent): \($0)" }
+                workflowWarnings += applied.warnings.map { "\(input.itemName): \($0)" }
             } else if let automation {
                 do {
                     let applied = try await automation.apply(to: original, file: file, moments: state.moments(for: file),
                                                              enhanceDeclined: state.enhanceRecord(for: file).declined)
                     decision = applied.decision
                     skippedMoments += applied.skippedMomentOperations
-                    workflowWarnings += applied.warnings.map { "\(input.lastPathComponent): \($0)" }
+                    workflowWarnings += applied.warnings.map { "\(input.itemName): \($0)" }
                 } catch is CancellationError { throw CancellationError() }
                 catch {
                     skippedEntries.append(["file": file, "reason": error.localizedDescription])

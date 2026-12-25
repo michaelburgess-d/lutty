@@ -168,7 +168,7 @@ extension WorkspaceOperation {
             } catch {
                 throw CLIError.failed(
                     "E_MEDIA",
-                    "Could not analyze anchor file \(anchorURL.lastPathComponent): \(error.localizedDescription)"
+                    "Could not analyze anchor file \(anchorURL.itemName): \(error.localizedDescription)"
                 )
             }
 
@@ -260,7 +260,7 @@ extension WorkspaceOperation {
         } catch {
             throw CLIError.failed(
                 "E_MEDIA",
-                "Could not analyze anchor file \(anchorURL.lastPathComponent): \(error.localizedDescription)"
+                "Could not analyze anchor file \(anchorURL.itemName): \(error.localizedDescription)"
             )
         }
 
@@ -315,7 +315,7 @@ extension WorkspaceOperation {
         } catch {
             throw CLIError.failed(
                 "E_MEDIA",
-                "Could not analyze media file \(targetURL.lastPathComponent): \(error.localizedDescription)"
+                "Could not analyze media file \(targetURL.itemName): \(error.localizedDescription)"
             )
         }
 
@@ -482,7 +482,7 @@ extension WorkspaceOperation {
     private static func embedPoster(at url: URL, using model: SemanticModel) async throws -> [Float] {
         let poster = try await PreviewMedia.poster(from: url, longEdge: SemanticIndexer.defaultLongEdge)
         guard let cgImage = renderToSRGBCGImage(poster.image) else {
-            throw LuttyError.message("Could not render preview image for \(url.lastPathComponent).")
+            throw LuttyError.message("Could not render preview image for \(url.itemName).")
         }
         return try await model.embed(image: cgImage)
     }

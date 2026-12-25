@@ -61,7 +61,7 @@ extension Workspace {
             luttyAnnounce(status)
             return
         }
-        let name = shown.count == 1 ? shown[0].lastPathComponent : "\(shown.count) files"
+        let name = shown.count == 1 ? shown[0].itemName : "\(shown.count) files"
         status = "Removed \(name) from the project. The \(changes.count == 1 ? "original and its" : "originals and their") "
             + "edits are kept."
         luttyAnnounce(status)

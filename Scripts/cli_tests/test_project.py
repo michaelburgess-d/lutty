@@ -666,6 +666,8 @@ def virtual_copies(cli, root):
 
     # The copy is still the current file for the next command, so an edit can't land on the original by mistake.
     assert call("picture", "show")["picture"]["exposure"] == -2
+    # The status bar names the copy as people know it, never by its internal path.
+    assert call("view", "layout")["layout"]["infoArea"]["identity"]["fileName"] == "IMG_0001.png · Dark"
     # Every file on show, where a new project exports only the current one.
     config = json.loads((project / "export.json").read_text())
     config["mediaEdit"]["scope"] = "shown"

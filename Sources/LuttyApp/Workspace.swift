@@ -1197,7 +1197,7 @@ final class Workspace: ObservableObject {
             ordered.reserveCapacity(1 + semantic.rankedMatches.count)
             var seen: Set<URL> = []
             if available.contains(anchor),
-               kindFilter.matches(name: anchor.lastPathComponent, isVideo: GradeEngine.isVideo(anchor), mark: .unmarked),
+               kindFilter.matches(name: anchor.itemName, isVideo: GradeEngine.isVideo(anchor), mark: .unmarked),
                seen.insert(anchor).inserted {
                 ordered.append(anchor)
             }
@@ -1279,7 +1279,7 @@ final class Workspace: ObservableObject {
         case "SLog3-Cine-MovingChart": "Moving colour chart"
         case "Sony-a7IV": "Sony a7 IV · RAW"
         case "Sony-RX100V-Flower": "Sony RX100 V · RAW"
-        default: url.deletingPathExtension().lastPathComponent
+        default: url.itemStem
         }
     }
 

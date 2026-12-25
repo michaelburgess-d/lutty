@@ -428,7 +428,7 @@ extension WorkspaceOperation {
             let url = URL(fileURLWithPath: current)
             let isEdited = currentEditInput.map(EditSummaryGenerator.isEdited) ?? false
             identityValue = [
-                "fileName": url.lastPathComponent,
+                "fileName": url.itemName,
                 "path": current,
                 "mediaKind": PreviewMediaKind(url: url).rawValue,
                 "isEdited": isEdited,

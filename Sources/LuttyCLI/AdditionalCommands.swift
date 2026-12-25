@@ -92,7 +92,7 @@ enum AdditionalCommands {
             let copies = state.virtualCopyPaths(of: path)
             var item: [String: Any] = [
                 "path": path,
-                "name": url.lastPathComponent,
+                "name": url.itemName,
                 "hasEdits": state.decisions[path] != nil || !state.snapshots(for: path).isEmpty || !copies.isEmpty,
                 "hasMoments": !state.moments(for: path).moments.isEmpty
                     || copies.contains { !state.moments(for: $0).moments.isEmpty },

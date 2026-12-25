@@ -300,7 +300,7 @@ public enum CompositeRender {
             if let audio = sourceEdits[source.id]?.audioEdits {
                 let url = source.resolvedURL(relativeTo: effectiveBase)
                 try VoiceReplacementMixer.refuseUnsupportedExport(
-                    clipName: url.lastPathComponent, audio: audio, exportKind: "Composite"
+                    clipName: url.itemName, audio: audio, exportKind: "Composite"
                 )
             }
         }
@@ -454,7 +454,7 @@ public enum CompositeRender {
                     stillImages[source.id] = cached
                 } else {
                     guard let image = loadNormalizedStill(url: url, inputProfile: profile, engine: engine) else {
-                        throw LuttyError.message("Could not decode \(url.lastPathComponent).")
+                        throw LuttyError.message("Could not decode \(url.itemName).")
                     }
                     stillByKey[key] = image
                     stillImages[source.id] = image

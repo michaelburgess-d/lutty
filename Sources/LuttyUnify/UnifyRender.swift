@@ -65,7 +65,7 @@ extension Unify {
         }
         for source in sources {
             try VoiceReplacementMixer.refuseUnsupportedExport(
-                clipName: source.url.lastPathComponent, audio: source.grade.audio, exportKind: "Reel"
+                clipName: source.url.itemName, audio: source.grade.audio, exportKind: "Reel"
             )
         }
         let engine = GradeEngine(context: GradeEngine.overlappedContext())

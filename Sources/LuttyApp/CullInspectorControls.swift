@@ -125,7 +125,7 @@ struct CullInspectorControls: View {
                 .font(LuttyTheme.captionFont)
                 .foregroundStyle(LuttyTheme.warning)
                 .optionTooltip("Couldn’t Check",
-                               detail: failed.prefix(8).map(\.lastPathComponent).joined(separator: "\n") + (failed.count > 8 ? "\n…" : ""))
+                               detail: failed.prefix(8).map(\.itemName).joined(separator: "\n") + (failed.count > 8 ? "\n…" : ""))
         }
     }
 

@@ -438,7 +438,7 @@ extension Workspace {
             } else if self.missingFiles.isEmpty, !followed.relinked.isEmpty {
                 let count = followed.relinked.count
                 self.status = count == 1
-                    ? "Found \(followed.relinked[0].lastPathComponent) in its new place, with its edits."
+                    ? "Found \(followed.relinked[0].itemName) in its new place, with its edits."
                     : "Found \(count) files in their new places, with their edits."
             } else {
                 self.status = Self.missingCheckStatusMessage(
@@ -1167,8 +1167,8 @@ extension Workspace {
         guard saveEnabled else { return }
         let panel = NSOpenPanel()
         // A Mac open panel has no visible title bar, so the message carries it.
-        panel.title = "Find \(missing.lastPathComponent)"
-        panel.message = "Find \(missing.lastPathComponent)"
+        panel.title = "Find \(missing.itemName)"
+        panel.message = "Find \(missing.itemName)"
         panel.prompt = "Relink"
         let extensions = GradeEngine.isVideo(missing) ? MediaFormats.videoExtensions : MediaFormats.stillExtensions
         panel.allowedContentTypes = extensions.sorted().compactMap { UTType(filenameExtension: $0) }
@@ -1179,7 +1179,7 @@ extension Workspace {
             if let relinked = result.relinked.first {
                 succeeded(doing: "relink the file")
                 select(relinked)
-                status = "Relinked \(missing.lastPathComponent)."
+                status = "Relinked \(missing.itemName)."
                 luttyAnnounce(status)
             } else if let reason = result.refusals.first {
                 report(FailureText(doing: "relink the file", unaffected: "Its saved edits are unchanged.", reason: reason))
@@ -1296,11 +1296,11 @@ extension Workspace {
         sampleMissingFiles.removeAll { $0 == missing || $0.standardizedFileURL == target }
         guard !FileManager.default.fileExists(atPath: target.path) else {
             addReturnedProjectFiles()
-            status = "\(missing.lastPathComponent) is back, so its edits were kept."
+            status = "\(missing.itemName) is back, so its edits were kept."
             return
         }
         removeMissing(missing)
-        status = "Removed \(missing.lastPathComponent) from missing media."
+        status = "Removed \(missing.itemName) from missing media."
         scheduleLibraryWrite()
     }
 
@@ -1317,7 +1317,7 @@ extension Workspace {
         }
         for url in removed { removeMissing(url) }
         status = removed.count == 1
-            ? "Removed \(removed[0].lastPathComponent) from missing media."
+            ? "Removed \(removed[0].itemName) from missing media."
             : "Cleared \(removed.count) missing media items."
         scheduleLibraryWrite()
     }

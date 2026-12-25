@@ -246,7 +246,7 @@ extension WorkspaceOperation {
                     }.joined(separator: ", ")
                     throw CLIError.failed(
                         "E_AMBIGUOUS_AUDIO_TRACK",
-                        "Multiple candidate audio tracks in \(clipURL.lastPathComponent): \(detail)."
+                        "Multiple candidate audio tracks in \(clipURL.itemName): \(detail)."
                     )
                 case .invalidPreferredTrack:
                     throw CLIError.usage(error.localizedDescription)
@@ -254,7 +254,7 @@ extension WorkspaceOperation {
             } catch let error as CLIError {
                 throw error
             } catch {
-                throw CLIError.failed("E_MEDIA", "\(video.lastPathComponent): \(error.localizedDescription)")
+                throw CLIError.failed("E_MEDIA", "\(video.itemName): \(error.localizedDescription)")
             }
             dialogueLevelResult = levelling
             if !dryRun, levelling.hasChanges {

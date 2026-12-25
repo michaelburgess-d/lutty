@@ -17,6 +17,8 @@ final class TranscriptController: ObservableObject {
     @Published private(set) var isTranscribing = false
     @Published private(set) var progress: Double = 0
     @Published private(set) var progressStage = ""
+    /// The setting to turn on before anything can be transcribed. The section shows it with a button.
+    @Published var setupProblem: TranscriptSetupError?
     @Published var selectedLanguage = "auto"
     @Published private(set) var selectedTokenIDs: Set<String> = []
     @Published private(set) var selectionAnchorID: String?
@@ -89,6 +91,13 @@ final class TranscriptController: ObservableObject {
     var currentVideo: URL? {
         guard let workspace, let url = workspace.selection, GradeEngine.isVideo(url.mediaFile) else { return nil }
         return url
+    }
+
+    /// Why the current video can't be transcribed, or nil. Says nothing until the clip has loaded.
+    var transcribeDisabledReason: String? {
+        guard let workspace, currentVideo != nil, workspace.sourceDurationTime.isNumeric,
+              workspace.sourceDurationTime > .zero, !workspace.hasAudioTrack else { return nil }
+        return "This video has no audio track, so there is nothing to transcribe."
     }
 
     var currentDocument: TranscriptDocument? {
@@ -197,8 +206,9 @@ final class TranscriptController: ObservableObject {
     // MARK: - Transcription
 
     func transcribeCurrent(force: Bool = false) {
-        guard let workspace, let url = currentVideo else { return }
+        guard let workspace, let url = currentVideo, transcribeDisabledReason == nil else { return }
         let mediaURL = url.mediaFile
+        setupProblem = nil
         stopAudition()
         cancelReview()
         review = nil
@@ -267,7 +277,12 @@ final class TranscriptController: ObservableObject {
                 self.isTranscribing = false
                 self.progress = 0
                 self.progressStage = ""
-                workspace.report(error, doing: "transcribe this video", unaffected: "Nothing was changed.")
+                if let setup = error as? TranscriptSetupError {
+                    workspace.succeeded(doing: "transcribe this video")
+                    self.setupProblem = setup
+                } else {
+                    workspace.report(error, doing: "transcribe this video", unaffected: "Nothing was changed.")
+                }
             }
         }
     }

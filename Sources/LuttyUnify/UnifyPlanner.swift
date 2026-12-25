@@ -173,7 +173,7 @@ private struct UnifyPlanner {
     private func trimmedRange(_ item: UnifyItem) throws -> ClosedRange<Double>? {
         guard item.kind == .clip else { return nil }
         guard let duration = item.duration, duration.isFinite, duration > 0 else {
-            throw LuttyError.message("\(item.url.lastPathComponent) has no playable duration.")
+            throw LuttyError.message("\(item.url.itemName) has no playable duration.")
         }
         switch options.trim.mode {
         case .none:
@@ -401,7 +401,7 @@ private struct UnifyPlanner {
     private func caption(for item: UnifyItem) -> String? {
         switch options.captions {
         case .none: nil
-        case .name: item.url.deletingPathExtension().lastPathComponent
+        case .name: item.url.itemStem
         case .date: item.captureDate?.formatted(date: .long, time: .omitted)
         }
     }

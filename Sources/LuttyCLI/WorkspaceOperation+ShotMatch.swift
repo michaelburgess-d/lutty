@@ -48,7 +48,7 @@ extension WorkspaceOperation {
         } catch is CancellationError {
             throw CancellationError()
         } catch {
-            throw CLIError.failed("E_SHOT_MATCH", "\(spec.refURL.lastPathComponent): \(error.localizedDescription)")
+            throw CLIError.failed("E_SHOT_MATCH", "\(spec.refURL.itemName): \(error.localizedDescription)")
         }
 
         let targetEntries: [(key: String, target: ShotMatchTarget, input: ShotMatchInput)] = try spec.targets.map { target in
@@ -78,7 +78,7 @@ extension WorkspaceOperation {
                     } catch is CancellationError {
                         throw CancellationError()
                     } catch {
-                        throw CLIError.failed("E_SHOT_MATCH", "\(entry.target.url.lastPathComponent): \(error.localizedDescription)")
+                        throw CLIError.failed("E_SHOT_MATCH", "\(entry.target.url.itemName): \(error.localizedDescription)")
                     }
                 }
             }
@@ -227,7 +227,7 @@ extension WorkspaceOperation {
         } catch is CancellationError {
             throw CancellationError()
         } catch {
-            throw CLIError.failed("E_SHOT_MATCH", "\(spec.refURL.lastPathComponent): \(error.localizedDescription)")
+            throw CLIError.failed("E_SHOT_MATCH", "\(spec.refURL.itemName): \(error.localizedDescription)")
         }
 
         var next = state
@@ -263,7 +263,7 @@ extension WorkspaceOperation {
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
-                throw CLIError.failed("E_SHOT_MATCH", "\(target.url.lastPathComponent): \(error.localizedDescription)")
+                throw CLIError.failed("E_SHOT_MATCH", "\(target.url.itemName): \(error.localizedDescription)")
             }
 
             referenceFacesDetected = result.referenceFacesDetected
@@ -405,7 +405,7 @@ extension WorkspaceOperation {
                 let scopeLabel = target.shotID.map { "shot \($0.uuidString) of " } ?? ""
                 throw CLIError.failed(
                     "E_SHOT_MATCH",
-                    "No Shot Match layer on \(scopeLabel)\(target.url.lastPathComponent). Apply one first with grade match apply."
+                    "No Shot Match layer on \(scopeLabel)\(target.url.itemName). Apply one first with grade match apply."
                 )
             }
 

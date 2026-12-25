@@ -260,7 +260,7 @@ extension Workspace {
                 guard folderEnhanceCurrent(request, scan: scan, folder: folder) else { return }
                 // Not marked: a thrown error may be passing. Skipped for the rest of the session at this revision.
                 folderEnhanceFailures[url.path] = revision
-                failed.append(url.lastPathComponent)
+                failed.append(url.itemName)
             }
         }
         if !failed.isEmpty {

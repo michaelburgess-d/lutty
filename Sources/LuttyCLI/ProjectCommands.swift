@@ -149,7 +149,7 @@ enum ProjectCommands {
             let items: [URL] = isDir.boolValue ? try MediaFiles.scan(url, recursive: false) : [url]
             for item in items {
                 guard MediaFiles.isMedia(item) else {
-                    throw CLIError.failed("E_MEDIA", "Unsupported media item \(item.lastPathComponent).")
+                    throw CLIError.failed("E_MEDIA", "Unsupported media item \(item.itemName).")
                 }
                 explicitPaths.insert(LibraryPathKey.normalizedFilePath(item.path))
                 appendMedia(item)
@@ -442,7 +442,7 @@ enum ProjectCommands {
                 expandedURLs.append(contentsOf: try MediaFiles.scan(url, recursive: false))
             } else {
                 guard MediaFiles.isMedia(url) else {
-                    throw CLIError.failed("E_MEDIA", "Unsupported media item \(url.lastPathComponent).")
+                    throw CLIError.failed("E_MEDIA", "Unsupported media item \(url.itemName).")
                 }
                 expandedURLs.append(url)
             }

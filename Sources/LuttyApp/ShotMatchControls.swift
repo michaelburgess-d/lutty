@@ -102,7 +102,7 @@ enum ShotMatchFormat {
 
     static func referenceName(_ reference: ShotMatchReference) -> String {
         if let summary = reference.sourceSummary, !summary.isEmpty { return summary }
-        return reference.path.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "Reference"
+        return reference.path.map { URL(fileURLWithPath: $0).itemName } ?? "Reference"
     }
 
     static func fineTuneSummary(_ parameters: ShotMatchParameters) -> String {

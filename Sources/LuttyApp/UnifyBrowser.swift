@@ -172,7 +172,7 @@ struct UnifyBrowser: View {
             Menu {
                 Section("In reel from other folders") {
                     ForEach(outside, id: \.self) { url in
-                        Button("Remove \(url.lastPathComponent) from Reel") { unify.remove(url) }
+                        Button("Remove \(url.itemName) from Reel") { unify.remove(url) }
                     }
                 }
                 Divider()

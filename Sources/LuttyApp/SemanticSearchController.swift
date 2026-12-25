@@ -658,7 +658,7 @@ final class SemanticSearchController: ObservableObject {
         let poster = try await PreviewMedia.poster(from: url, longEdge: SemanticIndexer.defaultLongEdge)
         try Task.checkCancellation()
         guard let cgImage = renderToSRGBCGImage(poster.image) else {
-            throw LuttyError.message("Could not render preview image for \(url.lastPathComponent).")
+            throw LuttyError.message("Could not render preview image for \(url.itemName).")
         }
         return try await model.embed(image: cgImage)
     }

@@ -1028,7 +1028,7 @@ final class UnifyWorkspace: ObservableObject {
             let key = keys[index]
             do {
                 guard let item = try result.get() else {
-                    throw LuttyError.message("\(key.url.lastPathComponent) could not be read.")
+                    throw LuttyError.message("\(key.url.itemName) could not be read.")
                 }
                 items[key] = item
                 if measuresSpeech && item.hasAudio {
@@ -1061,7 +1061,7 @@ final class UnifyWorkspace: ObservableObject {
         }
         if healthyItems.isEmpty {
             if reporting, !failed.isEmpty { issues.merge(failed) { $1 } }
-            throw ItemFailure(names: snapshot.keys.map(\.url).filter { failed[$0] != nil }.map(\.lastPathComponent))
+            throw ItemFailure(names: snapshot.keys.map(\.url).filter { failed[$0] != nil }.map(\.itemName))
         }
         if reporting, !failed.isEmpty {
             issues.merge(failed) { $1 }
@@ -1223,7 +1223,7 @@ final class UnifyWorkspace: ObservableObject {
     /// A plain reason for a file that cannot be read, naming a file that is no longer where it was.
     private nonisolated static func describe(_ error: Error, for url: URL) -> String {
         if !FileManager.default.isReadableFile(atPath: url.path) {
-            return "\(url.lastPathComponent) can no longer be found. It may have been moved, renamed or deleted."
+            return "\(url.itemName) can no longer be found. It may have been moved, renamed or deleted."
         }
         return FailureText.plainReason(for: error)
     }

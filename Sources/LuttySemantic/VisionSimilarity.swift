@@ -154,7 +154,7 @@ public final class VisionSimilarity: Sendable {
 
             let encoded: Data = try autoreleasepool {
                 guard let cgImage = Self.renderToSRGBCGImage(poster.image) else {
-                    throw LuttyError.message("Could not render preview image for \(standardized.lastPathComponent).")
+                    throw LuttyError.message("Could not render preview image for \(standardized.itemName).")
                 }
                 return try Self.computeFeaturePrint(for: cgImage)
             }

@@ -844,7 +844,7 @@ private struct MediaExampleTile: View {
                                     moments: workspace.moments,
                                     committedMoments: workspace.clipMoments(for: url),
                                     url: url, title: workspace.mediaTitle(url),
-                                    detail: "\(url.lastPathComponent) · Double-click to edit.",
+                                    detail: "\(url.itemName) · Double-click to edit.",
                                     value: ([current ? "Current" : "", selected ? "Selected" : "",
                                              workspace.isEdited(url) ? "Edited" : ""]
                                         + (mark == .unmarked ? [] : [mark.title]))
@@ -1004,7 +1004,7 @@ private struct MissingFolderSearchSummary: View {
         }
         .toggleStyle(.checkbox)
         .frame(minHeight: 24)
-        .optionTooltip(choice.match.missing.lastPathComponent, detail: "\(old)\n→ \(new)")
+        .optionTooltip(choice.match.missing.itemName, detail: "\(old)\n→ \(new)")
         .accessibilityLabel("Relink \(old) to \(new)")
         .accessibilityHint(choice.isClear ? "" : "Only the name matches. Check it before you tick it.")
     }
@@ -1023,14 +1023,14 @@ private struct MissingMediaRow: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            Text(url.lastPathComponent).lineLimit(1)
-                .optionTooltip(url.lastPathComponent, detail: url.path)
+            Text(url.itemName).lineLimit(1)
+                .optionTooltip(url.itemName, detail: url.path)
             Spacer(minLength: 0)
-            LuttyIconButton(title: "Relink \(url.lastPathComponent)", systemImage: "link",
+            LuttyIconButton(title: "Relink \(url.itemName)", systemImage: "link",
                             detail: "Locate a replacement for this missing file.") {
                 workspace.relink(url)
             }
-            LuttyIconButton(title: "Remove \(url.lastPathComponent)", systemImage: "xmark",
+            LuttyIconButton(title: "Remove \(url.itemName)", systemImage: "xmark",
                             detail: "Forget this missing file and its orphaned saved state.",
                             role: .destructive) {
                 if workspace.hasSavedEdits(on: url) {
@@ -1041,7 +1041,7 @@ private struct MissingMediaRow: View {
             }
             .popover(isPresented: $state.confirming, arrowEdge: popoverEdge) {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("Remove \(url.lastPathComponent) from Missing Media? Its saved edits, moments, and marks will be permanently forgotten.")
+                    Text("Remove \(url.itemName) from Missing Media? Its saved edits, moments, and marks will be permanently forgotten.")
                         .font(LuttyTheme.secondaryFont)
                         .fixedSize(horizontal: false, vertical: true)
                     HStack {

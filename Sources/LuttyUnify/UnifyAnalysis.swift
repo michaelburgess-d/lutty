@@ -32,7 +32,7 @@ public extension Unify {
                 throw error
             } catch {
                 try Task.checkCancellation()
-                throw LuttyError.message("Could not use \(source.url.lastPathComponent) in the reel. \(FailureText.loggedReason(for: error, doing: "use a file in a reel"))")
+                throw LuttyError.message("Could not use \(source.url.itemName) in the reel. \(FailureText.loggedReason(for: error, doing: "use a file in a reel"))")
             }
             try Task.checkCancellation()
             await progress?(Double(index + 1) / Double(max(1, sources.count)))
@@ -93,7 +93,7 @@ public extension Unify {
             } catch {
                 try Task.checkCancellation()
                 itemIssues.append(UnifyPlan.ItemIssue(
-                    file: source.url.lastPathComponent,
+                    file: source.url.itemName,
                     readError: FailureText.loggedReason(for: error, doing: "use a file in a reel")
                 ))
             }

@@ -320,7 +320,7 @@ extension WorkspaceOperation {
         case .all: "All"
         case .undated: "Undated"
         case .day(let day): String(format: "%04d-%02d-%02d", day.year, day.month, day.day)
-        case .event(let first): "From \(first.lastPathComponent)"
+        case .event(let first): "From \(first.itemName)"
         case .camera(let make, let model):
             make == nil && model == nil ? "Unknown camera" : [make, model].compactMap { $0 }.joined(separator: " ")
         case .orientation(let value): value?.rawValue.capitalized ?? "Unknown orientation"
