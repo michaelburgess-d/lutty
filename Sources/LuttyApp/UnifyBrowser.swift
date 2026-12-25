@@ -40,6 +40,7 @@ struct UnifyBrowser: View {
                     emptyExportStoryboard
                 } else {
                     emptyStoryboard(visible: visible, hasAnyMedia: hasAnyMedia)
+                    UnifyStatusStrip(workspace: workspace, unify: unify)
                 }
             } else {
                 // Unify's transport and NLE timeline live in the shared tray below (matching normal preview
@@ -126,7 +127,7 @@ struct UnifyBrowser: View {
                 .luttyBannerTooltip("In This Reel", detail: selectionSummary)
             otherFolders
         } trailing: {
-            if !unify.selection.isEmpty || !visible.isEmpty {
+            if !unify.selection.isEmpty {
                 PreviewTopStripButton(
                     compactButtons ? nil : (unify.isEditingForMe ? "Editing…" : "Edit for Me"),
                     systemImage: "sparkles",
@@ -141,10 +142,8 @@ struct UnifyBrowser: View {
                     "Edit for Me",
                     detail: unify.keptShotCount > 0
                         ? "Rebuild the rest of the reel from your files while keeping pinned shots unchanged."
-                        : "Make a first cut from the files in the reel, or the selected ones, leaving out rejects, blur, shake and near duplicates."
+                        : "Make a first cut from the files in the reel, leaving out rejects, blur, shake and near duplicates."
                 )
-            }
-            if !unify.selection.isEmpty {
                 PreviewTopStripButton(
                     compactButtons ? nil : "Add All Shown (\(visible.count))",
                     systemImage: "checklist",
@@ -836,18 +835,12 @@ private struct UnifyStatusStrip: View {
         return unify.stillError
     }
 
-    private var remainingPlanWarnings: [String] {
-        guard let warnings = unify.plan?.warnings else { return [] }
-        guard let notice = unify.editForMeNotice else { return warnings }
-        return warnings.filter { $0 != notice }
-    }
-
     private var hasAnyContent: Bool {
         planningError != nil || previewError != nil || frameError != nil
             || unify.editForMeNotice != nil
             || unify.activeOrientationMismatch != nil
             || !failedURLs.isEmpty
-            || !remainingPlanWarnings.isEmpty
+            || unify.plan?.warnings.isEmpty == false
     }
 
     var body: some View {
@@ -908,8 +901,7 @@ private struct UnifyStatusStrip: View {
                     failedFilesRow(failedURLs)
                 }
 
-                if let first = remainingPlanWarnings.first {
-                    let warnings = remainingPlanWarnings
+                if let warnings = unify.plan?.warnings, let first = warnings.first {
                     let summary = warnings.count > 1 ? "\(first) (and \(warnings.count - 1) more)" : first
                     Label(summary, systemImage: "exclamationmark.triangle.fill")
                         .font(LuttyTheme.captionFont)

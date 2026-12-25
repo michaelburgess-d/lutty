@@ -312,42 +312,6 @@ struct UnifyPanel: View {
 
     @ViewBuilder
     private var summary: some View {
-        let editPool = workspace.unifyEditForMePool
-        let editUnavailable: String? = unify.isEditingForMe
-            ? "Building a first cut…"
-            : (editPool.isEmpty ? "Open a folder or add photos and videos first." : nil)
-
-        HStack(spacing: 8) {
-            LuttyIconButton(
-                title: unify.isEditingForMe ? "Editing for Me…" : "Edit for Me",
-                systemImage: "sparkles",
-                detail: unify.keptShotCount > 0
-                    ? "Rebuild the rest of the reel from your files while keeping pinned shots unchanged."
-                    : "Make a first cut from the files in the reel, or the selected ones, leaving out rejects, blur, shake and near duplicates.",
-                showsTitle: true
-            ) {
-                workspace.runUnifyEditForMe()
-            }
-            .luttyDisabled(reason: editUnavailable, title: "Edit for Me")
-            .accessibilityIdentifier("lutty.unify.inspector.editForMe")
-
-            if unify.isEditingForMe {
-                ProgressView()
-                    .controlSize(.small)
-                    .accessibilityLabel("Building first cut")
-            }
-            Spacer(minLength: 0)
-        }
-
-        if let notice = unify.editForMeNotice {
-            LuttyBanner(
-                severity: .info,
-                message: notice,
-                dismissal: .dismiss { unify.dismissEditForMeNotice() }
-            )
-            .accessibilityIdentifier("lutty.unify.editForMeNotice")
-        }
-
         if let plan = unify.plan {
             VStack(alignment: .leading, spacing: 4) {
                 LuttyValueRow("Shots", value: "\(UnifyFormat.shotCount(in: plan))")
@@ -360,7 +324,7 @@ struct UnifyPanel: View {
             .monospacedDigit()
         } else {
             LuttyRowNote(unify.selection.isEmpty
-                ? "Add photos and videos, or press Edit for Me to build a first cut."
+                ? "Add photos and videos, then choose a template."
                 : "Shots and length appear here once Lutty has read your files.")
         }
 
@@ -383,29 +347,15 @@ struct UnifyPanel: View {
             UnifyFormat.seconds(shot.duration)
         }
         return VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .center, spacing: 8) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Shot \(shot.shotNumber) · \(title)")
-                        .font(LuttyTheme.secondaryFont.weight(.semibold))
-                        .foregroundStyle(LuttyTheme.primary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    Text(timing)
-                        .font(LuttyTheme.captionFont.monospacedDigit())
-                        .foregroundStyle(LuttyTheme.secondary)
-                }
-                Spacer(minLength: 4)
-                LuttyIconButton(
-                    title: shot.kept ? "Kept" : "Keep",
-                    systemImage: shot.kept ? "pin.fill" : "pin",
-                    detail: shot.kept
-                        ? "This shot’s file, part and place among kept shots stay fixed when Edit for Me runs again. Click to unpin."
-                        : "Hold this shot’s file, part and place among kept shots when Edit for Me runs again.",
-                    showsTitle: true
-                ) {
-                    unify.toggleKeep(shot.url)
-                }
-                .accessibilityIdentifier("lutty.unify.shot.keep")
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Shot \(shot.shotNumber) · \(title)")
+                    .font(LuttyTheme.secondaryFont.weight(.semibold))
+                    .foregroundStyle(LuttyTheme.primary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Text(timing)
+                    .font(LuttyTheme.captionFont.monospacedDigit())
+                    .foregroundStyle(LuttyTheme.secondary)
             }
 
             if let reason = shot.reason, !reason.isEmpty {
