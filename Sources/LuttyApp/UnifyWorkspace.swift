@@ -93,15 +93,15 @@ final class UnifyWorkspace: ObservableObject {
         let keys: [Source]
         /// All selected source keys (including any isolated read failures) so signatures match `Snapshot.signature`.
         let snapshotKeys: [Source]
+        /// As planned. A short reel's length is settled here, once its shots are measured.
         let options: UnifyOptions
-        let soundtrackStamp: Data?
+        /// What was asked for.
+        let signature: Signature
         let items: [UnifyItem]
         let soundtrack: UnifySoundtrack?
         let plan: UnifyPlan
         /// Per-file analysis errors isolated into this plan (UX-292).
         let failedIssues: [URL: String]
-
-        var signature: Signature { Signature(keys: snapshotKeys, options: options, soundtrack: soundtrackStamp) }
     }
 
     private struct Snapshot {
@@ -271,6 +271,8 @@ final class UnifyWorkspace: ObservableObject {
     var onDraftPlay: (() -> Void)?
 
     private let jobs: BackgroundJobs
+    /// Only the project's own reel has a storyboard to draw.
+    private let isProjectReel: Bool
     private let engine = GradeEngine()
     /// Analysis by file and grade revision, including each clip's audio activity envelope. Pruned after each plan
     /// to the selected revisions plus a few recent ones, so undoing an edit does not analyse again.
@@ -378,11 +380,13 @@ final class UnifyWorkspace: ObservableObject {
     /// The Unify tab's model once it has been created, so quitting can describe its work without creating it.
     private(set) static weak var loaded: UnifyWorkspace?
 
-    init(jobs: BackgroundJobs) {
+    /// `isProjectReel` is false for the short reel that Style & Send makes beside the project's own.
+    init(jobs: BackgroundJobs, isProjectReel: Bool = true) {
         self.jobs = jobs
+        self.isProjectReel = isProjectReel
         // Drafts recorded by instances that have exited, never those of a running instance.
         Task.detached(priority: .utility) { UnifyDraftStore.removeAbandoned() }
-        Self.loaded = self
+        if isProjectReel { Self.loaded = self }
         // The player reports time jumps and every start and stop through this observer as well as playback progress.
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 15), queue: .main) {
             [weak self] time in
@@ -532,7 +536,7 @@ final class UnifyWorkspace: ObservableObject {
             guard !Task.isCancelled else { return }
             do {
                 let previewPlan = try await Self.makePlan(prepared.items, options: previewOptions,
-                                                          soundtrack: prepared.soundtrack)
+                                                          soundtrack: prepared.soundtrack).1
                 guard !Task.isCancelled else { return }
                 let clampedTime = min(max(0, time), max(0, previewPlan.duration - 1 / Double(previewPlan.fps)))
                 let image = try await Self.frame(prepared.sources, previewPlan, previewOptions,
@@ -820,6 +824,15 @@ final class UnifyWorkspace: ObservableObject {
         }
     }
 
+    /// Stops measuring. Nothing is planned until something changes.
+    func cancelRefresh() {
+        refreshTask?.cancel()
+        refreshTask = nil
+        guard isUpdating else { return }
+        pendingRefresh = false
+        status = prepared == nil ? .empty : .ready
+    }
+
     /// Read a failed file again, or every file with a problem when `url` is nil, and plan again.
     func retry(_ url: URL? = nil) {
         let targets = Set(url.map { [$0] } ?? Array(issues.keys))
@@ -1043,19 +1056,20 @@ final class UnifyWorkspace: ObservableObject {
             }
         }
         try Task.checkCancellation()
-        let plan = try await Self.makePlan(healthyItems, options: snapshot.options, soundtrack: soundtrack,
-                                           itemIssues: itemIssues)
+        let (options, plan) = try await Self.makePlan(healthyItems, options: snapshot.options, staysShort: !isProjectReel,
+                                                      soundtrack: soundtrack, itemIssues: itemIssues)
         return Prepared(sources: healthySources, keys: healthyKeys, snapshotKeys: snapshot.keys,
-                        options: snapshot.options, soundtrackStamp: snapshot.soundtrackStamp, items: healthyItems,
+                        options: options, signature: snapshot.signature, items: healthyItems,
                         soundtrack: soundtrack, plan: plan, failedIssues: failed)
     }
 
     /// Plan on a background thread: a long clip's loudest-window search must not stall the interface.
-    private nonisolated static func makePlan(_ items: [UnifyItem], options: UnifyOptions,
+    private nonisolated static func makePlan(_ items: [UnifyItem], options: UnifyOptions, staysShort: Bool = false,
                                              soundtrack: UnifySoundtrack?,
-                                             itemIssues: [UnifyPlan.ItemIssue] = []) async throws -> UnifyPlan {
+                                             itemIssues: [UnifyPlan.ItemIssue] = []) async throws -> (UnifyOptions, UnifyPlan) {
         let work = Task.detached(priority: .userInitiated) {
-            try Unify.plan(items: items, options: options, soundtrack: soundtrack, itemIssues: itemIssues)
+            let options = staysShort ? try options.keptShort(for: items) : options
+            return (options, try Unify.plan(items: items, options: options, soundtrack: soundtrack, itemIssues: itemIssues))
         }
         return try await withTaskCancellationHandler {
             let plan = try await work.value
@@ -1249,7 +1263,7 @@ final class UnifyWorkspace: ObservableObject {
 
     private func renderStill() {
         stillTask?.cancel()
-        guard let prepared else {
+        guard isProjectReel, let prepared else {
             stillPending = false
             return
         }
@@ -1293,6 +1307,7 @@ final class UnifyWorkspace: ObservableObject {
 
     private func renderThumbnails(_ prepared: Prepared) {
         thumbnailTask?.cancel()
+        guard isProjectReel else { return }
         let engine = engine
         let keys = UnifyPosterRenderer.cacheKeys(plan: prepared.plan, options: prepared.options,
                                                sourceFingerprints: prepared.keys.map(\.fingerprint))

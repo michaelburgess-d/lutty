@@ -5,6 +5,7 @@ import LuttyAppServices
 import LuttyCore
 import LuttyDesignSystem
 import LuttyProject
+import LuttyUnify
 import SwiftUI
 
 /// One photo in the grid.
@@ -12,6 +13,8 @@ import SwiftUI
 final class FinishTile: ObservableObject {
     @Published fileprivate(set) var image: CGImage?
     @Published fileprivate(set) var problem: FinishProblem?
+    /// How long a video plays after its edits. Nil for a photo.
+    @Published fileprivate(set) var duration: Double?
 }
 
 /// The finishing screen: what is in the set, what is chosen, and the work that draws it.
@@ -52,6 +55,11 @@ final class FinishScreen: ObservableObject {
     @Published private(set) var looks = FinishLooks()
     @Published private(set) var lookPhoto: StyleThumbnailRenderer.Photo?
     @Published private(set) var destination = FinishDestination.web
+    /// What one press makes. A set of one is always sent as a file.
+    @Published var makes = FinishMakes()
+    @Published var slideFrame = CarouselFrame.feed4x5
+    @Published var reelStyle = UnifyStyle.slideshow
+    @Published var reelShape = UnifyCanvas.portrait1080
     @Published private(set) var problems: [URL: FinishProblem] = [:]
     /// The photos with a problem when Check was pressed, and any found since. A solved one stays until the person goes
     /// back, so nothing moves under their hands.
@@ -61,6 +69,7 @@ final class FinishScreen: ObservableObject {
     @Published private(set) var placing = 0
     /// Return was pressed before the crops were placed.
     @Published private(set) var isExportWaiting = false
+    private var waitsForSelected = false
     /// What the last press did, beside the buttons.
     @Published private(set) var note: String?
     /// The window the screen is in, whose keys it takes.
@@ -68,14 +77,13 @@ final class FinishScreen: ObservableObject {
     /// Photos in one row, for ↑ and ↓.
     var columns = 4
 
-    /// The exports started here, and what they were made from.
-    private var sent: Set<UUID> = []
-    private var sentSet: SentSet?
-    private struct SentSet: Equatable {
-        var destination: FinishDestination
-        var folder: URL?
-        var revisions: [URL: Int]
-    }
+    /// What the last press makes, and what it was made from.
+    @Published var sent: Sent?
+    /// The reel of this screen, apart from the project's own. Made when a Reel is first switched on.
+    var reelIfLoaded: UnifyWorkspace?
+    var reelObservers: Set<AnyCancellable> = []
+    /// What the Reel was last given.
+    var reelKey: ReelKey?
 
     private var origin = Origin.project
     /// Photos that had their chance to get the last choices. Undoing those is not undone by coming back.
@@ -119,7 +127,7 @@ final class FinishScreen: ObservableObject {
         Self.loaded = self
     }
 
-    private var defaults: UserDefaults? { workspace.isCaptureSession ? nil : .standard }
+    var defaults: UserDefaults? { workspace.isCaptureSession ? nil : .standard }
     private static let autoKey = "LuttyFinishAuto.v1", cropKey = "LuttyFinishCrop.v1", destinationKey = "LuttyFinishDestination.v1"
 
     // MARK: - Opening and leaving
@@ -146,12 +154,12 @@ final class FinishScreen: ObservableObject {
         if preparedProject != workspace.activeProject?.id {
             preparedProject = workspace.activeProject?.id
             prepared = []
-            sent = []
+            sent = nil
         }
-        if !isSending { sent = [] }
-        sentSet = nil
+        if isSending { sent?.set = nil } else { sent = nil }
         looks = FinishLooks(workspace, defaults: defaults)
         destination = defaults?.string(forKey: Self.destinationKey).flatMap(FinishDestination.init(rawValue:)) ?? .web
+        readMakes()
         selection = FinishSelection()
         checking = nil
         large = nil
@@ -170,6 +178,8 @@ final class FinishScreen: ObservableObject {
         workspace.leaveCropOrConfirm { [weak self] in
             guard let self else { return }
             workspace.finishPendingRetouchCommits()
+            workspace.player.pause()
+            if workspace.unifyLoaded { workspace.unify.pausePlayback() }
             window?.makeFirstResponder(nil)
             isAway = false
             isOpen = true
@@ -198,6 +208,15 @@ final class FinishScreen: ObservableObject {
         leave()
         forget()
         preparedProject = nil
+        sent = nil
+        reelKey = nil
+        reelIfLoaded?.resetForProjectSwitch()
+    }
+
+    /// A log or HDR clip is drawn differently once its camera tag is known.
+    func cameraTagsChanged() {
+        sampled = nil
+        if isOpen { refreshSoon() }
     }
 
     private func observe() {
@@ -227,6 +246,7 @@ final class FinishScreen: ObservableObject {
         near = []
         largeTask?.cancel()
         sampleTask?.cancel()
+        restReel()
         if pending.isEmpty { stopWork() }
     }
 
@@ -266,8 +286,12 @@ final class FinishScreen: ObservableObject {
     var shown: [URL] { checking.map { list in photos.filter(Set(list).contains) } ?? photos }
     var targets: [URL] { selection.targets(in: shown) }
     var sendable: [URL] { photos.filter { problems[$0]?.preventsExport != true } }
-    /// Five-star videos are not drawn here. Export sends them.
-    var videoCount: Int { workspace.pickedMedia.count(where: GradeEngine.isVideo) }
+    var sendableSelection: [URL] { sendable.filter(selection.selected.contains) }
+    var noun: FinishNoun { Self.noun(of: photos) }
+    static func noun(of files: [URL]) -> FinishNoun {
+        let videos = files.count(where: GradeEngine.isVideo)
+        return .of(photos: files.count - videos, videos: videos)
+    }
 
     func tile(_ photo: URL) -> FinishTile {
         if let tile = tiles[photo] { return tile }
@@ -288,10 +312,11 @@ final class FinishScreen: ObservableObject {
     /// Takes over the set and the edits as the project has them now.
     private func refresh() {
         guard isOpen || !pending.isEmpty else { return }
-        let now = workspace.libraryMarksLoaded ? workspace.pickedMedia.filter(GradeEngine.isStill) : []
+        let now = workspace.libraryMarksLoaded ? workspace.pickedMedia : []
         if isOpen, now != photos {
             let before = shown
             photos = now
+            workspace.inspectCameraTags(now.filter(GradeEngine.isVideo))
             let here = Set(now)
             for gone in states.keys where !here.contains(gone) {
                 states[gone] = nil
@@ -347,7 +372,7 @@ final class FinishScreen: ObservableObject {
         let plain = new.filter {
             EditHistoryChange(media: $0, before: workspace.folderDefaultGrade(for: $0), after: workspace.resolvedGrade(for: $0)).inferredScope == nil
         }
-        if !plain.isEmpty { change(plain, edit, label: FinishWords.label("Last Choices", plain.count), scope: .batch) }
+        if !plain.isEmpty { change(plain, edit, label: FinishWords.label("Last Choices", plain.count, noun: Self.noun(of: plain)), scope: .batch) }
     }
 
     /// The edits each photo has, with the choice that still waits for its crop.
@@ -363,6 +388,8 @@ final class FinishScreen: ObservableObject {
             guard EditHistoryChange(media: photo, before: old, after: grade).inferredScope != nil else { continue }
             states[photo]?.grade = grade
             states[photo]?.revision += 1
+            // Another length, and another picture in the middle of it.
+            if old.timeline != grade.timeline, GradeEngine.isVideo(photo) { states[photo]?.subjects = nil }
             if states[photo]?.subjects?.geometry != grade.geometry.normalized { states[photo]?.subjects = nil }
             updateProblem(photo)
         }
@@ -395,13 +422,13 @@ final class FinishScreen: ObservableObject {
 
     func choose(_ crop: FinishCrop) {
         defaults?.set(crop.rawValue, forKey: Self.cropKey)
-        apply(FinishEdit(crop: crop), what: crop == .full ? "Full Photo" : "\(crop.title) Crop", scope: .picture)
+        apply(FinishEdit(crop: crop), what: crop == .full ? "Full Picture" : "\(crop.title) Crop", scope: .picture)
     }
 
     private func apply(_ edit: FinishEdit, what: String, scope: EditScope) {
         let photos = targets.filter { isLoaded($0) && problems[$0]?.preventsExport != true }
         guard !photos.isEmpty else { return }
-        change(photos, edit, label: FinishWords.label(what, photos.count), scope: scope)
+        change(photos, edit, label: FinishWords.label(what, photos.count, noun: Self.noun(of: photos)), scope: scope)
         updateGrades()
         settlePending()
         updateChoices()
@@ -414,7 +441,7 @@ final class FinishScreen: ObservableObject {
         for photo in photos { ensureState(photo) }
         let mustWait = edit.needsSubjects && photos.contains { states[$0]?.subjects == nil && states[$0]?.failure == nil }
         if mustWait {
-            pendingLabel = pending.isEmpty ? label : FinishWords.label("Crops", Set(pending.keys).union(photos).count)
+            pendingLabel = pending.isEmpty ? label : FinishWords.label("Crops", Set(pending.keys).union(photos).count, noun: noun)
             for photo in photos { pending[photo] = (pending[photo] ?? FinishEdit()).merging(edit) }
             return
         }
@@ -454,7 +481,7 @@ final class FinishScreen: ObservableObject {
         defer {
             if isExportWaiting {
                 isExportWaiting = false
-                export()
+                export(selectedOnly: waitsForSelected)
             }
         }
         guard !pending.isEmpty else { return }
@@ -568,19 +595,24 @@ final class FinishScreen: ObservableObject {
             guard !Task.isCancelled, let self, large?.photo == photo else { return }
             if let image { large = Large(photo: photo, image: image, isExact: true) }
             // The person goes on in a moment.
-            if let next { _ = await Task.detached(priority: .utility) { try? pictures.prepareLarge(next.0, with: next.1) }.value }
+            if let next { _ = await Task.detached(priority: .utility) { try? await pictures.prepareLarge(next.0, with: next.1) }.value }
         }
     }
 
     func openInEditor(_ photo: URL? = nil) {
         guard let photo = photo ?? large?.photo ?? selection.current ?? shown.first else { return }
         selection.select(photo)
+        goAway()
+        workspace.page = .looks
+        workspace.select(photo)
+    }
+
+    /// Leaves for another tab with a way back.
+    func goAway() {
         isOpen = false
         workspace.shortcutGuide.close(.finish)
         isAway = true
         rest()
-        workspace.page = .looks
-        workspace.select(photo)
     }
 
     // MARK: - Drawing
@@ -623,7 +655,11 @@ final class FinishScreen: ObservableObject {
         while running.count < Self.slots {
             let heavy = running.values.count(where: \.isHeavy) < Self.heavySlots
             let needs = (isOpen ? photos : Array(pending.keys)).compactMap { need(of: $0, pictures) }
-            guard let next = FinishQueue.next(needs, visible: visible, near: near, heavy: heavy) else { return }
+            guard let next = FinishQueue.next(needs, visible: visible, near: near, heavy: heavy) else {
+                // Measuring the shots of a Reel can wait until everything on screen is drawn.
+                if running.isEmpty { followReel() }
+                return
+            }
             start(next.work, next.id, pictures)
         }
     }
@@ -689,7 +725,7 @@ final class FinishScreen: ObservableObject {
                                         _ pictures: FinishPictures) async -> Outcome {
         do {
             switch work {
-            case .quick: return .quick(try pictures.quick(photo, geometry: grade.geometry))
+            case .quick: return .quick(try await pictures.quick(photo, grade: grade))
             case .redraw:
                 if let quick, !pictures.isReady(photo, with: grade), let first = try pictures.draw(quick, with: grade) {
                     return .drawn(first, isExact: false)
@@ -709,8 +745,10 @@ final class FinishScreen: ObservableObject {
         switch outcome {
         case .quick(let quick):
             // The photo may have been turned meanwhile. Then it is looked at again.
-            guard quick.subjects.geometry == state.grade.geometry.normalized else { return }
+            guard quick.subjects.geometry == state.grade.geometry.normalized,
+                  state.revision == revision || !GradeEngine.isVideo(photo) else { return }
             state.subjects = quick.subjects
+            if tile(photo).duration != quick.duration { tile(photo).duration = quick.duration }
             // Only for what is drawn soon. The rest of a large set would fill the memory.
             if visible.contains(photo) || near.contains(photo) { state.quick = quick }
             states[photo] = state
@@ -756,11 +794,12 @@ final class FinishScreen: ObservableObject {
               let pictures = pictures() else { return }
         sampled = photo
         sampleTask?.cancel()
+        let grade = states[photo]?.grade ?? workspace.resolvedGrade(for: photo)
         sampleTask = Task { [weak self] in
             // Holding an arrow key passes many photos.
             if self?.lookPhoto != nil { try? await Task.sleep(for: .milliseconds(250)) }
             guard !Task.isCancelled else { return }
-            let image = await Task.detached(priority: .utility) { try? pictures.sample(photo) }.value
+            let image = await Task.detached(priority: .utility) { try? await pictures.sample(photo, with: grade) }.value
             guard let self, !Task.isCancelled, let image else { return }
             samples += 1
             lookPhoto = .init(revision: samples, image: image)
@@ -774,39 +813,31 @@ final class FinishScreen: ObservableObject {
         defaults?.set(destination.rawValue, forKey: Self.destinationKey)
     }
 
-    /// Exports of this screen are on their way.
-    var isSending: Bool { workspace.exportJobs.contains { sent.contains($0.id) && [.waiting, .rendering].contains($0.status) } }
+    /// `list` with the edits as they are now.
+    func items(_ list: [URL]) -> [SentSet.Item] { list.map { .init(photo: $0, revision: states[$0]?.revision ?? 0) } }
 
-    /// What the last export from here came to.
-    var result: ExportRunResult? { workspace.currentExportResult.flatMap { sent.isDisjoint(with: $0.jobIDs) ? nil : $0 } }
-
-    private var currentSet: SentSet {
+    var currentSet: SentSet {
         SentSet(destination: destination, folder: photos.first.map(workspace.finishFolder),
-                revisions: Dictionary(uniqueKeysWithValues: photos.map { ($0, states[$0]?.revision ?? 0) }))
+                photos: items(photos),
+                makes: made, slideFrame: slideFrame, reelStyle: reelStyle, reelShape: reelShape)
     }
 
     /// Everything is sent as it is now, so one more Return shows the files instead of making them again.
-    var isDone: Bool { !isSending && result?.report.outcome == .done && sentSet == currentSet }
+    var isDone: Bool { !isSending && outcome?.kind == .done && sent?.set == currentSet }
 
-    func showInFinder() {
-        if let result { ExportSuccessCenter.shared.revealOutputs(result.outputs) }
-    }
-
-    /// Sends every photo of the set, or only the selected ones.
+    /// Sends the whole set, or only what is selected.
     func export(selectedOnly: Bool = false) {
         guard !isSending else { return }
         guard pending.isEmpty else {
             isExportWaiting = true
+            waitsForSelected = selectedOnly
             return
         }
-        let list = selectedOnly ? sendable.filter(selection.selected.contains) : sendable
+        let list = selectedOnly ? sendableSelection : sendable
         guard !list.isEmpty else { return }
         note = nil
         let pictures = pictures
-        if let jobs = workspace.exportFinished(list, to: destination, auto: { pictures?.autoAdjustment(for: $0, with: $1) }) {
-            sent = jobs
-            sentSet = selectedOnly ? nil : currentSet
-        }
+        send(list, set: selectedOnly ? nil : currentSet) { pictures?.autoAdjustment(for: $0, with: $1) }
     }
 
     // MARK: - Words
@@ -849,6 +880,10 @@ final class FinishScreen: ObservableObject {
 
     func perform(_ action: FinishCommand, isRepeat: Bool = false) {
         switch action {
+        case .make, .exportSelected, .openReel: guard canRun(action) else { return }
+        default: break
+        }
+        switch action {
         case .move(let direction, let extending): move(direction, extending: extending)
         // Holding any other key down must not repeat it.
         case _ where isRepeat: break
@@ -857,6 +892,9 @@ final class FinishScreen: ObservableObject {
         case .openInEditor: openInEditor()
         case .remove: remove()
         case .auto: toggleAuto()
+        case .make(let make): toggle(make)
+        case .exportSelected: export(selectedOnly: true)
+        case .openReel: openReelInCompose()
         case .selectAll: selectAll()
         case .undo: undo(.undo)
         case .redo: undo(.redo)
@@ -880,6 +918,9 @@ final class FinishScreen: ObservableObject {
         case .move, .large, .openInEditor: !shown.isEmpty
         case .remove: large != nil || !selection.selected.isEmpty
         case .auto: !targets.isEmpty
+        case .make(let make): showsMakes && large == nil && !isSending && sendable.count >= make.minimum
+        case .exportSelected: large == nil && !isSending && !sendableSelection.isEmpty
+        case .openReel: large == nil && !isSending && showsMakes && made.contains(.reel)
         case .selectAll: large == nil && !shown.isEmpty
         case .undo: !pending.isEmpty || workspace.editHistory.availability(.undo).canApply
         case .redo: workspace.editHistory.availability(.redo).canApply

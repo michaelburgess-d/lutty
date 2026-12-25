@@ -13,7 +13,7 @@ extension Workspace {
     /// Why Style & Send cannot open, or nil.
     var finishUnavailableReason: String? {
         guard hasActiveProject else { return "Open or start a project first" }
-        return media.isEmpty ? "Add photos first" : nil
+        return media.isEmpty ? "Add photos or videos first" : nil
     }
 }
 

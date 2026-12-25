@@ -21,7 +21,7 @@ public enum FinishCrop: String, CaseIterable, Identifiable, Sendable {
 
     public var detail: String {
         switch self {
-        case .full: "The whole photo."
+        case .full: "The whole frame."
         case .portrait: "An Instagram post. People stay in the frame."
         case .square: "A square. People stay in the frame."
         case .story: "A story, or a phone screen. People stay in the frame."
@@ -55,24 +55,66 @@ public enum FinishDestination: String, CaseIterable, Identifiable, Sendable {
     public var detail: String {
         switch self {
         case .web: "Sharp on any screen, and small enough to send."
-        case .whatsApp: "1600 px, the size WhatsApp would reduce it to."
-        case .instagram: "1080 px wide in the crop you chose. Photos without one keep their shape."
-        case .fullSize: "Every pixel, as a JPEG."
+        case .whatsApp: "1600 px photos and compact 480p video, sized for WhatsApp."
+        case .instagram: "1080 px wide in the crop you chose. Files without one keep their shape."
+        case .fullSize: "Every pixel: JPEG for photos, MP4 for video."
         }
     }
 
-    /// The ordinary export preset for a photo with this crop. Nil is a crop the person drew.
-    public func preset(for crop: FinishCrop?) -> String {
+    /// An export preset and its settings for one destination and media kind.
+    public struct Preset: Equatable, Sendable {
+        public var id: String
+        public var settings: [String: String]
+        /// The crop has the shape of the post, so it fills the frame. A crop lands on whole pixels, so without this it
+        /// could leave a black line one pixel wide.
+        public var fills: Bool
+
+        public init(id: String, settings: [String: String] = [:], fills: Bool = false) {
+            self.id = id
+            self.settings = settings
+            self.fills = fills
+        }
+    }
+
+    /// The ordinary export preset for a photo or video with this crop. Nil is a crop the person drew.
+    public func preset(for crop: FinishCrop?, isVideo: Bool) -> Preset {
+        if !isVideo {
+            switch self {
+            case .web: return Preset(id: "web-2048")
+            case .whatsApp: return Preset(id: "whatsapp")
+            case .fullSize: return Preset(id: ExportPresetCatalog.originalID)
+            case .instagram:
+                switch crop {
+                case .portrait: return Preset(id: "instagram-feed", fills: true)
+                case .square: return Preset(id: "instagram-square", fills: true)
+                case .story: return Preset(id: "instagram-story", fills: true)
+                case .full, nil: return Preset(id: "web-2048")
+                }
+            }
+        }
+        let webVideo = Preset(id: "custom-video", settings: [
+            "aspect": "original",
+            "maxLongEdge": "2048",
+            "container": "mp4",
+            "codec": "h264",
+        ])
         switch self {
-        case .web: "web-2048"
-        case .whatsApp: "whatsapp"
-        case .fullSize: ExportPresetCatalog.originalID
+        case .web: return webVideo
+        case .whatsApp: return Preset(id: "whatsapp-480p")
+        case .fullSize: return Preset(id: ExportPresetCatalog.originalID)
         case .instagram:
             switch crop {
-            case .portrait: "instagram-feed"
-            case .square: "instagram-square"
-            case .story: "instagram-story"
-            case .full, nil: "web-2048"
+            case .portrait: return Preset(id: "instagram-feed", fills: true)
+            case .story: return Preset(id: "instagram-reel", fills: true)
+            case .square:
+                return Preset(id: "custom-video", settings: [
+                    "aspect": "1:1",
+                    "longEdge": "1080",
+                    "container": "mp4",
+                    "codec": "h264",
+                    "bitrate": "8000000",
+                ], fills: true)
+            case .full, nil: return webVideo
             }
         }
     }
@@ -279,19 +321,46 @@ public struct FinishSelection<ID: Hashable & Sendable>: Equatable, Sendable {
     }
 }
 
+/// What the finishing screen calls the set: photos, videos, or both together.
+public enum FinishNoun: Equatable, Sendable {
+    case photos, videos, files
+
+    public static func of(photos: Int, videos: Int) -> FinishNoun {
+        if photos > 0, videos > 0 { return .files }
+        return videos > 0 ? .videos : .photos
+    }
+
+    /// "1 photo", "42 files".
+    public func counted(_ count: Int) -> String { "\(count) \(word(for: count))" }
+
+    fileprivate func titled(_ count: Int) -> String {
+        let word = word(for: count)
+        return "\(count) \(word.prefix(1).uppercased())\(word.dropFirst())"
+    }
+
+    private func word(for count: Int) -> String {
+        switch self {
+        case .photos: count == 1 ? "photo" : "photos"
+        case .videos: count == 1 ? "video" : "videos"
+        case .files: count == 1 ? "file" : "files"
+        }
+    }
+}
+
 /// The words that say what a press will do.
 public enum FinishWords {
     /// "All 42 photos" or "3 selected".
-    public static func scope(selected: Int, shown: Int, isChecking: Bool) -> String {
+    public static func scope(selected: Int, shown: Int, isChecking: Bool, noun: FinishNoun = .photos) -> String {
         if selected > 0 { return "\(selected) selected" }
-        if shown == 1 { return "1 photo" }
-        return isChecking ? "These \(shown) photos" : "All \(shown) photos"
+        if shown == 1 { return noun.counted(1) }
+        let items = noun.counted(shown)
+        return isChecking ? "These \(items)" : "All \(items)"
     }
 
-    public static func export(_ count: Int) -> String { "Export \(count)" }
-
     /// For the undo list: "Film on 42 Photos".
-    public static func label(_ what: String, _ count: Int) -> String { "\(what) on \(count == 1 ? "1 Photo" : "\(count) Photos")" }
+    public static func label(_ what: String, _ count: Int, noun: FinishNoun = .photos) -> String {
+        "\(what) on \(noun.titled(count))"
+    }
 
     /// One value when every photo has it. Nil when they differ or there are none.
     public static func common<Value: Equatable>(_ values: some Sequence<Value>) -> Value? {
@@ -386,6 +455,10 @@ public enum FinishCommand: Equatable, Sendable {
     /// Clears the stars, so the photo leaves the set.
     case remove
     case auto
+    /// Switches files, the carousel or the Reel on or off.
+    case make(FinishMake)
+    case exportSelected
+    case openReel
     case selectAll
     case undo, redo
     /// Out of the large view, then out of the selection, then out of the screen.
@@ -455,6 +528,15 @@ public struct FinishKey: Equatable, Sendable {
 
         .init(id: "finish.auto", title: "Auto On or Off", group: .send, action: .auto, chords: [.init("a")]),
         .init(id: "finish.main", title: "Press the Solid Button", group: .send, action: .main, chords: [.init("return")]),
+        .init(id: "finish.makeFiles", title: "Files On or Off", group: .send, action: .make(.files), chords: [.init("1")],
+              row: "Make Files, Carousel or Reel"),
+        .init(id: "finish.makeCarousel", title: "Carousel On or Off", group: .send, action: .make(.carousel), chords: [.init("2")],
+              row: "Make Files, Carousel or Reel"),
+        .init(id: "finish.makeReel", title: "Reel On or Off", group: .send, action: .make(.reel), chords: [.init("3")],
+              row: "Make Files, Carousel or Reel"),
+        .init(id: "finish.exportSelected", title: "Export Only the Selected", group: .send, action: .exportSelected,
+              chords: [.init("return", .shift)]),
+        .init(id: "finish.openReel", title: "Open Reel in Compose", group: .send, action: .openReel, chords: [.init("r")]),
         .init(id: "finish.undo", title: "Undo", group: .send, action: .undo, chords: [.init("z", .command)], row: "Undo or Redo"),
         .init(id: "finish.redo", title: "Redo", group: .send, action: .redo, chords: [.init("z", [.command, .shift])],
               row: "Undo or Redo"),

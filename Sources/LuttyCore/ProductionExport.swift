@@ -2168,9 +2168,11 @@ extension ProductionExport {
                 extensions = []
                 try configureCustomStill(settings: settings, isVideo: isVideo)
             case "custom-video":
-                try Self.checkKeys(settings, allowed: ["codec", "container", "longEdge", "aspect",
+                try Self.checkKeys(settings, allowed: ["codec", "container", "longEdge", "maxLongEdge", "aspect",
                                                        "bitrate", "bitrateKbps", "dynamicRange"])
                 longEdge = try Self.integer(settings, "longEdge", range: 1...Int(Int32.max))
+                // Unlike `longEdge`, it leaves a smaller video as it is.
+                maxLongEdge = try Self.integer(settings, "maxLongEdge", range: 1...Int(Int32.max))
                 targetAspect = try Self.aspectRatio(settings["aspect"])
                 extensions = []
                 try configureCustomVideo(settings: settings, isVideo: isVideo)
