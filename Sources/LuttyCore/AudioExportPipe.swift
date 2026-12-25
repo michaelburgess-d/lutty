@@ -23,7 +23,8 @@ struct AudioTrackPlan {
     let processes: Bool
     var delivery: AudioDeliveryFormat
     let writerSettings: [String: Any]
-    let hasBoundaryFades: Bool
+    /// Whether the chain limits peaks. A replaced voice limits itself, so on its own it leaves the clip's sound alone.
+    let limits: Bool
 
     var verifiesAAC: Bool { processedDelivery?.aac != nil }
 
@@ -80,11 +81,11 @@ struct AudioTrackPlan {
             ]
         }
         if let layout = delivery.outputLayout { settings[AVChannelLayoutKey] = layout }
-        let processes = bitrate != nil || !edits.isNeutral || timelineChangesPlayback || hasBoundaryFades
+        let limits = bitrate != nil || edits.hasProcessorEdits || timelineChangesPlayback || hasBoundaryFades
             || truncated || delivery.outputChannels != sourceChannels
         return Self(format: format, isEnabled: isEnabled, languageCode: languageCode,
-                    extendedLanguageTag: extendedLanguageTag, passthrough: passthrough, processes: processes,
-                    delivery: delivery, writerSettings: settings, hasBoundaryFades: hasBoundaryFades)
+                    extendedLanguageTag: extendedLanguageTag, passthrough: passthrough,
+                    processes: limits || !edits.isNeutral, delivery: delivery, writerSettings: settings, limits: limits)
     }
 }
 
@@ -325,11 +326,10 @@ final class AudioPipe {
         var plan = setup.plan
         plan.delivery.limiterCeilingDB = limiterCeilingDB
         self.plan = plan
-        let limits = plan.delivery.aac != nil || edits.hasProcessorEdits || gain != 1 || plan.hasBoundaryFades
         let renderer: AudioExportRenderer? = if let delivery = plan.processedDelivery {
             try AudioEditing.passRenderer(
                 edits: edits, gain: gain, delivery: delivery, channelLabels: AudioEditing.channelLabels(for: plan.format),
-                limits: limits,
+                limits: plan.limits || gain != 1,
                 key: setup.content.map { AudioStageTape.Key(track: $0.track, edit: $0.edit, edits: edits, delivery: delivery) },
                 tapes: tapes, records: recordsTape)
         } else { nil }
