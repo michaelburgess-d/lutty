@@ -1477,13 +1477,15 @@ public enum CompositeRegions {
         durationSeconds: Double,
         maxContiguousGapSeconds: Double = 4.5
     ) -> [CompositeCheckedTimeRange] {
-        let good = sampleTimes.filter { $0.isFinite && $0 >= 0 }.sorted()
+        let failures = failedTimes.filter { $0.isFinite && $0 >= 0 }.sorted()
+        let good = sampleTimes
+            .filter { t in t.isFinite && t >= 0 && !failures.contains { abs($0 - t) <= 1e-3 } }
+            .sorted()
         guard !good.isEmpty else { return [] }
         let validDuration = durationSeconds.isFinite && durationSeconds > 0 ? durationSeconds : 0
         if validDuration <= 0 {
             return [CompositeCheckedTimeRange(startSeconds: 0, endSeconds: 0)]
         }
-        let failures = failedTimes.filter { $0.isFinite && $0 >= 0 }.sorted()
         let gapLimit = max(0.5, maxContiguousGapSeconds)
 
         func hasFailure(strictlyBetween a: Double, and b: Double) -> Bool {
