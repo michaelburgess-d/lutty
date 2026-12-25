@@ -31,6 +31,27 @@ public struct ScreenFeedNotice: Equatable, Sendable {
     }
 }
 
+/// Live problem shown when the chosen camera disconnects or stops while on air.
+public struct CameraFeedNotice: Equatable, Sendable {
+    public static let title = "Camera stopped"
+
+    public let sourceName: String
+    public let reason: String
+
+    public init(sourceName: String, reason: String = "") {
+        self.sourceName = sourceName
+        self.reason = reason
+    }
+
+    public var message: String {
+        let detail = CaptureText.sentence(reason)
+        if detail.isEmpty {
+            return "\(sourceName) isn’t connected. People can’t see it now."
+        }
+        return "\(sourceName) stopped showing. \(detail)"
+    }
+}
+
 /// Decides whether a stopped screen feed while on air should restart once or alert the presenter.
 ///
 /// Acts only on stream start/running/stop/failure events, never on frame age (a still screen sends few or no new

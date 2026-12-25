@@ -1327,6 +1327,14 @@ final class RecordWorkspace: ObservableObject {
                 MenuBarCompanion.shared.refreshFromRecord()
             }
             .store(in: &streamCancellables)
+        cameraPreview.$failure.removeDuplicates().dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] failure in
+                MainActor.assumeIsolated {
+                    self?.stream.handleCameraPreviewFailure(failure)
+                }
+            }
+            .store(in: &streamCancellables)
         composite.onOutputChanged = { [weak self] output in
             self?.stream.syncFromCompositeOutput(output)
         }
@@ -1688,7 +1696,7 @@ final class RecordWorkspace: ObservableObject {
 
     /// On a fresh setup with no user override yet, matches layout to chosen sources (UX-111).
     private func autoMatchLayoutIfNeeded() {
-        guard !hasUserChosenLayout, !hasCustomizedActiveLayout else { return }
+        guard !hasUserChosenLayout, !hasCustomizedActiveLayout, !stream.isOnAir, phase == .idle else { return }
         let target: String
         if cameraID != nil && !hasSelectedScreen {
             target = "camera"
@@ -3358,31 +3366,50 @@ final class RecordWorkspace: ObservableObject {
     }
 
     /// Lists cameras and microphones again, keeping each choice. A chosen device that has gone is never replaced:
-    /// `missingDevices` says so until it returns. A recording in progress keeps its devices (its fault shows instead).
+    /// `missingDevices` says so until it returns. A recording in progress keeps its devices unless on air after
+    /// its recorded camera ended, in which case the returning camera can feed the live broadcast again.
     func refreshDevices(saved: RecordPreferences? = nil) {
         devicesLoaded = true
         cameras = discovery.devices(for: .camera).filter(\.isConnected)
         microphones = discovery.devices(for: .microphone).filter(\.isConnected)
         RecordDevicePreferenceStore.rememberDeviceNames(cameras + microphones)
-        guard phase == .idle || phase == .review || saved != nil else { return }
+        let canResolveAll = phase == .idle || phase == .review || saved != nil
+        let canResolveLiveCamera = !canResolveAll && stream.isOnAir && recordedCameraEnded
+        guard canResolveAll || canResolveLiveCamera else { return }
         let names = RecordDevicePreferenceStore.deviceNames
         let camera = resolveDevice(.camera, saved: saved.map(\.camera), current: cameraID, in: cameras, names: names)
-        let microphone = resolveDevice(.microphone, saved: saved.map(\.microphone), current: microphoneID,
-                                       in: microphones, names: names)
         let before = missingDevices
-        var missing: [RecordStreamKind: MissingDevice] = [:]
+        var missing = before
         missing[.camera] = camera.missing
-        missing[.microphone] = microphone.missing
+        let microphone: CaptureDeviceResolver.Resolution?
+        if canResolveAll {
+            let resolvedMic = resolveDevice(.microphone, saved: saved.map(\.microphone), current: microphoneID,
+                                            in: microphones, names: names)
+            missing[.microphone] = resolvedMic.missing
+            microphone = resolvedMic
+        } else {
+            microphone = nil
+        }
+        if before[.camera] != nil, missing[.camera] == nil {
+            dismissedNoticeIDs.remove(RecordNotice.missingID(.camera))
+        }
         if missing != before { missingDevices = missing }
+        // Tell Stream before clearing `cameraID` so readiness and notices update together without double announcements.
+        if saved == nil, stream.isOnAir, let lostCamera = missing[.camera], lostCamera != before[.camera] {
+            dismissedNoticeIDs.remove(RecordNotice.missingID(.camera))
+            stream.cameraLostWhileOnAir(lostCamera)
+        }
         resolvingDevices = true
         if cameraID != camera.deviceID { cameraID = camera.deviceID }
-        if microphoneID != microphone.deviceID { microphoneID = microphone.deviceID }
+        if let microphone, microphoneID != microphone.deviceID { microphoneID = microphone.deviceID }
         resolvingDevices = false
         // At launch the notice in Record is enough. A device that goes while Lutty is open is said at once.
         guard saved == nil else { return }
-        for stream in [RecordStreamKind.camera, .microphone] {
-            guard let device = missing[stream], device != before[stream] else { continue }
-            announceMissing(stream, device.message)
+        let streamsToReport: [RecordStreamKind] = canResolveAll ? [.camera, .microphone] : [.camera]
+        for kind in streamsToReport {
+            guard let device = missing[kind], device != before[kind] else { continue }
+            if kind == .camera, stream.isOnAir { continue }
+            announceMissing(kind, device.message)
         }
     }
 
@@ -3396,17 +3423,22 @@ final class RecordWorkspace: ObservableObject {
     private func resolveDevice(_ stream: RecordStreamKind, saved: String??, current: String?,
                                in devices: [RecordCaptureDeviceDescriptor],
                                names: [String: String]) -> CaptureDeviceResolver.Resolution {
+        if let saved {
+            let wantsNone = saved == RecordPreferences.none
+            return CaptureDeviceResolver.resolve(stream, wantedID: wantsNone ? nil : saved, wantsNone: wantsNone,
+                                                 connected: devices, knownNames: names)
+        }
         let preferences = LuttySettings.shared.record
         let neverChosen = (stream == .camera ? preferences.camera : preferences.microphone) == nil
-        let wanted: String?
-        if let saved {
-            wanted = saved
-        } else {
-            wanted = missingDevices[stream]?.id ?? (neverChosen ? nil : current ?? RecordPreferences.none)
-        }
-        let wantsNone = wanted == RecordPreferences.none
-        return CaptureDeviceResolver.resolve(stream, wantedID: wantsNone ? nil : wanted, wantsNone: wantsNone,
-                                             connected: devices, knownNames: names)
+        return CaptureDeviceResolver.resolveRefresh(
+            stream,
+            currentID: current,
+            missingID: missingDevices[stream]?.id,
+            neverChosen: neverChosen,
+            isOnAir: self.stream.isOnAir,
+            connected: devices,
+            knownNames: names
+        )
     }
 
     /// Picking a device replaces the missing one as the person's choice.
@@ -3787,6 +3819,7 @@ final class RecordWorkspace: ObservableObject {
             screenAuthorizedOrPicker: screenAuthorizedOrPicker,
             streamPreviewActive: section == .stream,
             streamOnAir: stream.isOnAir,
+            recordedCameraEnded: recordedCameraEnded,
             recordedScreenEnded: recordedScreenEnded
         )
         let decision = RecordMonitorPolicy.evaluate(input)
@@ -3881,6 +3914,26 @@ final class RecordWorkspace: ObservableObject {
         if (decision.camera == .run || decision.screen == .run) && (stream.isOnAir || section == .stream) {
             stream.attachPreviewTaps()
         }
+    }
+
+    /// Whether the take being recorded has lost its camera. The take's own capture feeds Stream until then.
+    private(set) var recordedCameraEnded = false
+
+    /// Whether Stream gets the camera from the live preview, rather than from the take being recorded.
+    var previewOwnsCameraFeed: Bool {
+        switch phase {
+        case .idle, .review: true
+        case .recording, .finalising: recordedCameraEnded
+        case .preparing, .countdown, .starting: false
+        }
+    }
+
+    /// Why the camera can't be changed now. While on air, a lost recorded camera can be replaced for the broadcast.
+    var cameraSetupLockedReason: String? {
+        if stream.isOnAir, recordedCameraEnded, phase == .recording || phase == .finalising {
+            return nil
+        }
+        return setupLockedReason
     }
 
     /// Whether the take being recorded has lost its screen. The take's own capture feeds Stream until then.
@@ -4453,6 +4506,7 @@ final class RecordWorkspace: ObservableObject {
     private func beginCapture() async {
         phase = .starting
         faults = []
+        recordedCameraEnded = false
         recordedScreenEnded = false
         acknowledgedFaultIDs = []
         resetMutedSpeech()
@@ -4910,6 +4964,11 @@ final class RecordWorkspace: ObservableObject {
         }
         MenuBarCompanion.shared.refreshFromRecord()
         controls.refresh()
+        if !recordedCameraEnded, !live.contains(.camera),
+           let cameraFault = faults.last(where: { $0.stream == .camera }) {
+            recordedCameraEnded = true
+            handleRecordedCameraEnded(reason: cameraFault.reason)
+        }
         if !recordedScreenEnded, !live.contains(.screen), faults.contains(where: { $0.stream == .screen }) {
             recordedScreenEnded = true
             stream.recordedScreenEnded()
@@ -4921,6 +4980,25 @@ final class RecordWorkspace: ObservableObject {
                                              detail: "Every source stopped."),
             message: "Every source stopped recording, so Lutty ended the take"
                 + (cause.map { ": \(Self.interruptionText($0))." } ?? "."))
+    }
+
+    /// Removes a camera lost mid-recording from what people see on air and remembers it in `missingDevices`.
+    private func handleRecordedCameraEnded(reason: RecordInterruptionReason?) {
+        guard stream.isOnAir else { return }
+        let lostID = cameraID
+        let lostName = selectedCamera?.name ?? lostID.flatMap { RecordDevicePreferenceStore.deviceNames[$0] }
+        cameras = discovery.devices(for: .camera).filter(\.isConnected)
+        if let lostID {
+            let missing = MissingDevice(stream: .camera, id: lostID, name: lostName)
+            missingDevices[.camera] = missing
+            dismissedNoticeIDs.remove(RecordNotice.missingID(.camera))
+            stream.recordedCameraEnded(missing: missing, reason: reason)
+            resolvingDevices = true
+            cameraID = nil
+            resolvingDevices = false
+        } else {
+            stream.recordedCameraEnded(missing: missingDevices[.camera], reason: reason)
+        }
     }
 
     /// Keep Recording: the person has seen the problem. The take still counts as having one.

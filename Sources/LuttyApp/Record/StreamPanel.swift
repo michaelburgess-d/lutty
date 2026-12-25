@@ -406,6 +406,9 @@ struct StreamPanel: View {
         if let screenFailure = stream.screenFeedNotice {
             RecordNoticeBanner(notice: .screenFeedStopped(screenFailure, stream: stream))
         }
+        if let cameraFailure = stream.cameraFeedNotice {
+            RecordNoticeBanner(notice: .cameraFeedStopped(cameraFailure, stream: stream))
+        }
         if stream.hasPendingDisplayChange {
             pendingDisplayChangeBanner
         }

@@ -57,6 +57,8 @@ public struct RecordMonitorInput: Equatable, Hashable, Sendable {
     public var streamPreviewActive: Bool
     /// True while Lutty Stream is On Air, keeping camera and screen feeds alive even when Lutty is occluded or on another tab.
     public var streamOnAir: Bool
+    /// True when the take being recorded has lost its camera, so a broadcast can use the live camera preview again.
+    public var recordedCameraEnded: Bool
     /// True when the take being recorded has lost its screen, so a broadcast has to open the screen for itself.
     public var recordedScreenEnded: Bool
 
@@ -75,6 +77,7 @@ public struct RecordMonitorInput: Equatable, Hashable, Sendable {
         screenAuthorizedOrPicker: Bool = false,
         streamPreviewActive: Bool = false,
         streamOnAir: Bool = false,
+        recordedCameraEnded: Bool = false,
         recordedScreenEnded: Bool = false
     ) {
         self.stageVisible = stageVisible
@@ -91,6 +94,7 @@ public struct RecordMonitorInput: Equatable, Hashable, Sendable {
         self.screenAuthorizedOrPicker = screenAuthorizedOrPicker
         self.streamPreviewActive = streamPreviewActive
         self.streamOnAir = streamOnAir
+        self.recordedCameraEnded = recordedCameraEnded
         self.recordedScreenEnded = recordedScreenEnded
     }
 }
@@ -174,8 +178,10 @@ public enum RecordMonitorPolicy {
 
         let releasing = input.phase.isReleasingForRecording
 
+        let replacesRecordedCamera = input.streamOnAir && input.recordedCameraEnded
+            && (input.phase == .recording || input.phase == .finalising)
         let cameraAction: RecordMonitorAction
-        if videoMonitorsAllowed, input.hasCamera, input.cameraAuthorized {
+        if videoMonitorsAllowed || replacesRecordedCamera, input.hasCamera, input.cameraAuthorized {
             cameraAction = .run
         } else if releasing {
             cameraAction = .holdForRelease

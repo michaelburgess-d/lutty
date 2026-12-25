@@ -220,5 +220,40 @@ struct CaptureNoticesTests {
         #expect(SavedScreenChoice.valueToSave(
             selectionSaved: "none", isEphemeralPicker: false, missingScreen: "display:1", previousSaved: "display:1"
         ) == "display:1")
+
+        // While on air, losing the live camera never switches to another camera unasked, even when no camera was saved.
+        let builtInCam = RecordCaptureDeviceDescriptor(id: "cam-builtin", name: "FaceTime HD", kind: .camera, isDefault: true)
+        let deskCam = RecordCaptureDeviceDescriptor(id: "cam-desk", name: "Sony ZV-E10", kind: .camera)
+        let names = ["cam-desk": "Sony ZV-E10", "cam-builtin": "FaceTime HD"]
+        let onAirLost = CaptureDeviceResolver.resolveRefresh(
+            .camera, currentID: "cam-desk", missingID: nil, neverChosen: true, isOnAir: true,
+            connected: [builtInCam], knownNames: names
+        )
+        #expect(onAirLost.deviceID == nil)
+        #expect(onAirLost.missing == MissingDevice(stream: .camera, id: "cam-desk", name: "Sony ZV-E10"))
+        // If the same camera comes back while on air, it is used again and no longer missing.
+        let onAirBack = CaptureDeviceResolver.resolveRefresh(
+            .camera, currentID: nil, missingID: onAirLost.missing?.id, neverChosen: true, isOnAir: true,
+            connected: [builtInCam, deskCam], knownNames: names
+        )
+        #expect(onAirBack.deviceID == "cam-desk")
+        #expect(onAirBack.missing == nil)
+        // Plugging in a camera while on air with no camera live never puts it on air unasked.
+        let onAirNoCamera = CaptureDeviceResolver.resolveRefresh(
+            .camera, currentID: nil, missingID: nil, neverChosen: true, isOnAir: true,
+            connected: [builtInCam], knownNames: names
+        )
+        #expect(onAirNoCamera.deviceID == nil)
+        #expect(onAirNoCamera.missing == nil)
+        // Off air with no explicit choice keeps the existing fallback behaviour.
+        let offAirFallback = CaptureDeviceResolver.resolveRefresh(
+            .camera, currentID: "cam-desk", missingID: nil, neverChosen: true, isOnAir: false,
+            connected: [builtInCam], knownNames: names
+        )
+        #expect(offAirFallback.deviceID == "cam-builtin")
+        #expect(offAirFallback.missing == nil)
+        // The camera feed notice names the disconnected camera in plain words.
+        #expect(CameraFeedNotice(sourceName: "Sony ZV-E10").message
+            == "Sony ZV-E10 isn’t connected. People can’t see it now.")
     }
 }

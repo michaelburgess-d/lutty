@@ -79,6 +79,29 @@ struct RecordNotice: Identifiable {
             dismiss: { [weak stream] in stream?.dismissScreenFeedNotice() })
     }
 
+    /// The chosen camera disconnected or stopped while on air.
+    @MainActor
+    static func cameraFeedStopped(
+        _ notice: CameraFeedNotice,
+        stream: StreamWorkspace,
+        showRecord: ShowRecord? = nil
+    ) -> RecordNotice {
+        RecordNotice(
+            id: "cameraFeedStopped", severity: .error, title: CameraFeedNotice.title, message: notice.message,
+            symbol: "video.slash",
+            actions: [
+                .init(title: "Choose Camera", isProminent: true, disabledReason: stream.record?.cameraSetupLockedReason) { [weak stream] in
+                    guard let stream else { return }
+                    if let showRecord {
+                        showRecord { stream.perform(.chooseCamera) }
+                    } else {
+                        stream.perform(.chooseCamera)
+                    }
+                },
+            ],
+            dismiss: { [weak stream] in stream?.dismissCameraFeedNotice() })
+    }
+
     /// Everything wrong with going on air, for the menu bar.
     @MainActor
     static func onAir(_ stream: StreamWorkspace, showRecord: @escaping ShowRecord) -> [RecordNotice] {
@@ -108,6 +131,9 @@ struct RecordNotice: Identifiable {
         }
         if let screenFailure = stream.screenFeedNotice {
             list.append(.screenFeedStopped(screenFailure, stream: stream, showRecord: showRecord))
+        }
+        if let cameraFailure = stream.cameraFeedNotice {
+            list.append(.cameraFeedStopped(cameraFailure, stream: stream, showRecord: showRecord))
         }
         if let fallback = stream.fallbackNotice {
             list.append(RecordNotice(id: "fallback", severity: .warning, message: fallback, symbol: "info.circle",
@@ -214,6 +240,7 @@ extension RecordWorkspace {
         guard phase == .idle else { return [] }
         return RecordStreamKind.allCases.compactMap { stream in
             if place == .stream, stream == .microphone, !self.stream.recordToo { return nil }
+            if place != .capture, stream == .camera, self.stream.cameraFeedNotice != nil { return nil }
             let id = RecordNotice.missingID(stream)
             guard let message = stream == .screen ? missingScreenMessage : missingDevices[stream]?.message,
                   !dismissedNoticeIDs.contains(id) else { return nil }
