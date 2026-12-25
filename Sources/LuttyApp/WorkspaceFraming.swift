@@ -267,6 +267,10 @@ extension Workspace {
             }
         }
         cancelCrop()
+        // Every way of applying counts: the button, Return and the canvas bar.
+        if let run = tutorials.run, run.source == selection, run.steps.contains(where: { $0.target == .crop(grade.crop) }) {
+            tutorials.perform(.applyCrop)
+        }
     }
 
     func cancelCrop() {

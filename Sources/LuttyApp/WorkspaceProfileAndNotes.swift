@@ -119,6 +119,7 @@ extension Workspace {
         edit("Set Reel Cover", scope: .timeline, grade: next)
         exportReelCover = true
         status = "Reel cover set to \(Self.formatCoverTime(time))."
+        if selection == tutorials.run?.source { tutorials.perform(.reelCover) }
     }
 
     func setReelCover(timeSeconds: Double, gridOffset: Double? = nil) {
@@ -418,6 +419,7 @@ extension Workspace {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(caption, forType: .string)
         status = "Caption copied to clipboard."
+        if target == tutorials.run?.source { tutorials.perform(.copyCaption) }
         return true
     }
 
