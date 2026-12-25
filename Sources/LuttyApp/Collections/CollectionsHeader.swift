@@ -125,8 +125,8 @@ struct CollectionsPrimaryActionHeader: View {
         if let blocked = collections.blockedProofPage {
             return .init(message: "Page \(blocked.page.pageNumber) can’t be made: \(blocked.reason)") {
                 collections.setViewMode(.proof)
-                if let firstID = blocked.page.slots.first?.placement.id {
-                    collections.selectProofPage(placementID: firstID)
+                if let id = collections.pictureToSelect(on: blocked.page) {
+                    collections.selectProofPage(placementID: id)
                 }
             }
         }

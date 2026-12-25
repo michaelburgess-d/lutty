@@ -308,7 +308,7 @@ extension CollectionsController {
             luttyAnnounce(message)
             return
         }
-        let cols = max(1, gridColumns)
+        let cols = max(1, viewMode == .proof ? CollectionProofPageLayout(proof).columns : gridColumns)
         let step: Int = switch direction {
         case .left: -1
         case .right: 1
@@ -766,7 +766,9 @@ extension CollectionsController {
     func setFocalPoint(_ point: CollectionFocalPoint?, for placementID: UUID, live: Bool) {
         let normalized = point?.normalized
         let label = (!live && normalized == nil) ? "Centre Focal Point" : "Move Focal Point"
+        if liveFocalPlacementID != placementID { commitPendingGesture() }
         beginLiveEdit(label)
+        liveFocalPlacementID = placementID
         guard var working = activeCollection else { return }
         guard working.placements.contains(where: { $0.id == placementID && $0.focalPoint != normalized }) else {
             if !live { commitPendingGesture() }
@@ -868,7 +870,7 @@ extension CollectionsController {
         commitPendingGesture()
         refreshSavedPageStyles()
         guard pageStylesLoadError == nil else { return }
-        let suggested = matchingSavedPageStyle?.name ?? activeCollection?.name ?? "Page Style"
+        let suggested = matchingSavedPageStyle?.name ?? "Page Style"
         pageStyleSheet = .save(initialName: suggested)
     }
 

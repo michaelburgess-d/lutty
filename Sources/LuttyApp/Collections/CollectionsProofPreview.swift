@@ -158,6 +158,15 @@ enum CollectionsProofPageDisplayState {
     case loading(last: CollectionProofPreviewPage?)
     case ready(CollectionProofPreviewPage)
     case failed(String)
+
+    /// What the outlines and clicks over the pictures need. A page that can’t be made has none.
+    var overlay: (rendered: CollectionProofPreviewPage?, isLoading: Bool)? {
+        switch self {
+        case .ready(let page): (page, false)
+        case .loading(let last): (last, true)
+        case .failed: nil
+        }
+    }
 }
 
 @MainActor
@@ -279,10 +288,15 @@ extension CollectionsController {
         workspace?.scheduleProjectSidecarSave(marksChange: false)
     }
 
+    /// The picture that stopped the page from being made, or its first one.
+    func pictureToSelect(on page: CollectionProofPage) -> UUID? {
+        let failed = activeCollection.flatMap { proofPageFailedPictures[proofPageKey(for: page, in: $0)] }
+        return failed ?? page.slots.first?.placement.id
+    }
+
     func selectProofPage(at index: Int, in plan: CollectionsProofPlan) {
-        guard plan.pages.indices.contains(index),
-              let firstSlot = plan.pages[index].slots.first else { return }
-        selectProofPage(placementID: firstSlot.placement.id)
+        guard plan.pages.indices.contains(index), let id = pictureToSelect(on: plan.pages[index]) else { return }
+        selectProofPage(placementID: id)
         if let spread = proofCurrentSpread(in: plan) {
             luttyAnnounce(spread.spread.label(totalPages: plan.pages.count, facing: proofFacingPages),
                           group: "collections.proofPage")
@@ -555,14 +569,16 @@ extension CollectionsController {
                             if !options.credited, let failureKey = failureKeys[slotError.placementID] {
                                 // The picture itself can't be drawn, so it is left out of the pages and the PDF alike.
                                 self.renderFailures[slotError.placementID] = RenderFailure(key: failureKey, reason: reason)
-                                self.refreshProofPreview()
                             } else {
                                 self.proofPageErrors[key] = reason
+                                self.proofPageFailedPictures[key] = slotError.placementID
                             }
                         } else {
                             let reason = FailureText.plainReason(for: error)
                             self.proofPageErrors[key] = reason
                         }
+                        // The page may have been waiting to be drawn with newer options.
+                        self.refreshProofPreview()
                     }
                     self.proofRevision &+= 1
                 }
@@ -596,6 +612,7 @@ extension CollectionsController {
         proofPageOrder = []
         proofPageResolutions = [:]
         proofPageErrors = [:]
+        proofPageFailedPictures = [:]
         proofRevision &+= 1
     }
 }

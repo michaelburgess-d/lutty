@@ -464,9 +464,14 @@ enum CollectionCommands {
                 try collection.updateSource(source.id) { $0.revision = accepted }
             }
             if let title = c["title"]?.trimmingCharacters(in: .whitespacesAndNewlines) {
+                // A page style applied before the title keeps its credit type.
+                let type = collection.pageStyle?.creditTypography ?? .init()
                 try collection.updateSource(source.id) {
                     guard $0.kind == .film else { throw LuttyError.message("Only films have a title.") }
-                    var credit = $0.credit ?? FrameCredit(title: title)
+                    var fresh = FrameCredit(title: title, scale: type.scale)
+                    fresh.creditFont = type.creditFont
+                    fresh.subtitleFont = type.subtitleFont
+                    var credit = $0.credit ?? fresh
                     credit.title = title
                     $0.credit = title.isEmpty && !credit.hasSubtitles ? nil : credit
                 }

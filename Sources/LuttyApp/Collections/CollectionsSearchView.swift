@@ -92,13 +92,16 @@ struct CollectionsSearchBar: View {
                     .font(LuttyTheme.captionFont.monospacedDigit())
                     .foregroundStyle(LuttyTheme.secondary)
                     .lineLimit(1)
-                Button("Cancel") {
-                    collections.closeSearch()
+                let keeps = collections.searchSoFar != nil
+                Button(keeps ? "Stop" : "Cancel") {
+                    collections.stopSearch()
                     searchFocused = false
                 }
                 .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
-                .optionTooltip("Cancel Search", detail: "Stops this search and returns to the collection grid.")
-                .accessibilityLabel("Cancel search")
+                .optionTooltip(keeps ? "Stop Search" : "Cancel Search",
+                               detail: keeps ? "Stops looking and keeps the matches found so far."
+                                   : "Stops this search and returns to the collection grid.")
+                .accessibilityLabel(keeps ? "Stop search" : "Cancel search")
                 .accessibilityIdentifier("lutty.collections.search.cancel")
             }
         case .results(_, let result):
@@ -141,7 +144,11 @@ struct CollectionsSearchResultsView: View {
             case .idle:
                 EmptyView()
             case .searching(let query, let status):
-                searchingState(query: query, status: status)
+                if let found = collections.searchSoFar {
+                    matchesList(query: query, result: found, summary: nil)
+                } else {
+                    searchingState(query: query, status: status)
+                }
             case .failed(_, let message):
                 failedState(message: message)
             case .results(let query, let result):
@@ -307,12 +314,12 @@ struct CollectionsSearchResultsView: View {
     private func matchesList(
         query: String,
         result: CollectionSearchResult,
-        summary: CollectionSearchCoverageSummary
+        summary: CollectionSearchCoverageSummary?
     ) -> some View {
         let groups = collections.searchGroups(for: result, in: collection)
         return ScrollView {
             LazyVStack(alignment: .leading, spacing: LuttyTheme.sectionSpacing) {
-                coverageSummaryCard(summary)
+                if let summary { coverageSummaryCard(summary) }
 
                 ForEach(groups) { group in
                     VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {

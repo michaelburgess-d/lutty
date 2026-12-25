@@ -335,8 +335,15 @@ private func expectProofMatchesPreview(_ original: MediaCollection, renderer: Co
             context.interpolationQuality = .high
             context.drawPDFPage(page)
         }
-        #expect(difference(try bytes(shown), saved) < 2)
+        let whole = difference(try bytes(shown), saved)
+        #expect(whole < 2)
         #expect(difference(try bytes(await preview(collection, 8 - position, options)), saved) > 4)
+        // Captions and credits cover little of a page, so check that the PDF is closest to the preview that has both.
+        for part in [\CollectionProofOptions.captioned, \.credited] {
+            var without = options
+            without[keyPath: part] = false
+            #expect(difference(try bytes(await preview(collection, position, without)), saved) > whole)
+        }
     }
     // The same renderer still has the film open with its credit.
     let credited = try bytes(await preview(collection, 2, options))
@@ -378,6 +385,23 @@ private func expectProofMatchesPreview(_ original: MediaCollection, renderer: Co
         }
         #expect(difference(try bytes(shown), saved) < 2)
     }
+
+    // A contact sheet draws its pictures small, so its credits are scaled in another way than on the PDF's own page.
+    var sheetOptions = pairOptions
+    sheetOptions.layout = .contactSheet(columns: 3)
+    let sheetFile = dir.appendingPathComponent("proof-sheet.pdf")
+    _ = try await CollectionDelivery.proof(pairCollection, using: renderer, to: sheetFile, options: sheetOptions)
+    let sheetPage = try #require(CGPDFDocument(sheetFile as CFURL)?.page(at: 1))
+    let sheetPlan = try #require(CollectionProofPageLayout(sheetOptions).pages(for: pairPictures).first)
+    let sheetShown = try await CollectionDelivery.proofPreview(
+        sheetPlan, in: pairCollection, using: renderer, options: sheetOptions, longEdge: 600).image
+    let sheetSaved = try pixels(sheetShown) { context in
+        let box = sheetPage.getBoxRect(.mediaBox)
+        context.scaleBy(x: CGFloat(sheetShown.width) / box.width, y: CGFloat(sheetShown.height) / box.height)
+        context.interpolationQuality = .high
+        context.drawPDFPage(sheetPage)
+    }
+    #expect(difference(try bytes(sheetShown), sheetSaved) < 2)
 
     // Filled page with an off-centre focal point on a two-tone 64×36 photo: PDF matches preview and shifts the crop.
     let splitURL = dir.appendingPathComponent("split.png")
