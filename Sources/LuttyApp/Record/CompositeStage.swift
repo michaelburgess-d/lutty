@@ -41,6 +41,9 @@ struct CompositeStage: View {
                 composite.pendingFixInEditorRequest = nil
                 workspace.openSourceInEditorFromComposite(request.sourceURL, targetPage: request.targetPage)
             }
+            // Comparing belongs to Compose, so leaving it goes back to the edited project.
+            .onChange(of: isExportPreview) { _, _ in composite.setCompareOriginal(false) }
+            .onDisappear { composite.setCompareOriginal(false) }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("lutty.composite.stage")
     }
@@ -232,8 +235,8 @@ struct CompositeStage: View {
                         LuttyBanner(
                             severity: composite.draftAnalysisDidFail ? .warning : .info,
                             message: draftNotice,
-                            actionTitle: composite.hasPendingDraftProposal ? "Apply Draft" : nil,
-                            action: composite.hasPendingDraftProposal ? { composite.applyPendingDraftProposal() } : nil,
+                            actionTitle: "Try Again",
+                            action: { composite.improveDraft() },
                             dismissal: .dismiss { composite.dismissDraftAnalysisNotice() }
                         )
                         .frame(maxWidth: 480)

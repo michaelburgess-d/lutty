@@ -257,7 +257,7 @@ public enum CompositeDraft {
                 detail: "Isolate voice, reduce background noise and normalise loudness on \(label(of: voice))."
             ))
         }
-        if let cut = draft.startSeconds, !startTrimmedIDs(in: project).isEmpty {
+        if let cut = startCut(in: project)?.seconds {
             changes.append(.init(
                 kind: .trimLeadingSilence,
                 title: "Trim leading silence",
@@ -332,9 +332,13 @@ public enum CompositeDraft {
         return updated
     }
 
-    /// How far the draft moved the start of the timeline, when that trim is still in place.
-    public static func startCutSeconds(in project: CompositeProject) -> Double {
-        startTrimmedIDs(in: project).isEmpty ? 0 : project.appliedDraft?.startSeconds ?? 0
+    /// The silence the draft cut from the start, while that trim is in place, and where in the timeline it was.
+    /// That is after a title card added since.
+    public static func startCut(in project: CompositeProject) -> (at: Double, seconds: Double)? {
+        let trimmed = startTrimmedIDs(in: project)
+        guard let seconds = project.appliedDraft?.startSeconds,
+              let first = project.sources.filter({ trimmed.contains($0.id) }).map(\.offsetSeconds).min() else { return nil }
+        return (max(0, first), seconds)
     }
 
     // MARK: - What Can Change
@@ -447,12 +451,10 @@ public enum CompositeDraft {
         return trims
     }
 
-    /// Puts the draft's cut back where the recordings now start, which is after a title card added since.
+    /// Puts back the silence the draft cut, and moves what follows it.
     private static func restoreStart(of project: inout CompositeProject) {
-        guard let draft = project.appliedDraft, let cut = draft.startSeconds else { return }
+        guard let draft = project.appliedDraft, let (start, cut) = startCut(in: project) else { return }
         let trimmed = startTrimmedIDs(in: project)
-        guard let first = project.sources.filter({ trimmed.contains($0.id) }).map(\.offsetSeconds).min() else { return }
-        let start = max(0, first)
         for index in project.sources.indices {
             let source = project.sources[index]
             if trimmed.contains(source.id), let trim = draft.startTrims[source.id] {

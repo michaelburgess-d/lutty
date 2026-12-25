@@ -211,10 +211,8 @@ final class CompositeWorkspace: ObservableObject {
     // Ephemeral draft improvement, Compare Original, and Review Changes state (Plan 178 item 2; never saved/exported)
     @Published var isImprovingDraft = false
     @Published var isComparingOriginal = false
-    @Published var draftBaselineProject: CompositeProject?
     @Published var draftAnalysisNotice: String?
     @Published var draftAnalysisDidFail = false
-    var pendingDraftProposal: (proposal: CompositeDraftProposal, baseline: CompositeProject)?
     var draftAnalysisGeneration: UInt64 = 0
     var draftAnalysisTask: Task<Void, Never>? {
         didSet { teardownBag.track("draftImprove", task: draftAnalysisTask) }
@@ -421,8 +419,13 @@ final class CompositeWorkspace: ObservableObject {
 
     // MARK: - Playback & Active State Accessors
 
-    var currentTime: Double { playback.currentTime }
-    var duration: Double { playback.duration }
+    // Times are always the edited project's. Compare Original also plays the silence the draft cut from the start.
+    var currentTime: Double {
+        let time = playback.currentTime
+        guard let cut = comparedStartCut, time > cut.at else { return time }
+        return max(cut.at, time - cut.seconds)
+    }
+    var duration: Double { isComparingOriginal ? plan?.duration.seconds ?? 0 : playback.duration }
     var isPlaying: Bool { playback.isPlaying }
     var canTogglePlayback: Bool { duration > 0 }
 
@@ -430,7 +433,10 @@ final class CompositeWorkspace: ObservableObject {
     func play() { playback.play() }
     func pause() { playback.pause() }
     func stop() { playback.stop() }
-    func seek(to seconds: Double) { playback.seek(to: seconds) }
+    func seek(to seconds: Double) {
+        guard let cut = comparedStartCut, seconds > cut.at else { return playback.seek(to: seconds) }
+        playback.seek(to: seconds + cut.seconds)
+    }
     func stepFrames(_ delta: Int) { playback.stepFrames(delta) }
     func changeSpeed(by steps: Int) { playback.changeSpeed(by: steps) }
     func shuttle(direction: Double, fast: Bool) { playback.shuttle(direction: direction, fast: fast) }
@@ -516,6 +522,7 @@ final class CompositeWorkspace: ObservableObject {
     func undo(steps: Int) {
         guard steps > 0 else { return }
         lastJoinedEdit = nil
+        setCompareOriginal(false)
         var applied = 0
         let sources = project.sources
         for _ in 0..<steps {
@@ -533,7 +540,6 @@ final class CompositeWorkspace: ObservableObject {
         }
         guard applied > 0 else { return }
         takeBackAutomationSteps()
-        if isComparingOriginal { isComparingOriginal = false }
         syncHistoryFlags()
         replan(notifyPersistence: true)
         readFoundFiles(since: sources)
@@ -547,6 +553,7 @@ final class CompositeWorkspace: ObservableObject {
     func redo(steps: Int) {
         guard steps > 0 else { return }
         lastJoinedEdit = nil
+        setCompareOriginal(false)
         var applied = 0
         let sources = project.sources
         for _ in 0..<steps {
@@ -567,7 +574,6 @@ final class CompositeWorkspace: ObservableObject {
             recordedSteps.append(undoneSteps.removeLast())
             onAutomationStep?(step.step)
         }
-        if isComparingOriginal { isComparingOriginal = false }
         syncHistoryFlags()
         replan(notifyPersistence: true)
         readFoundFiles(since: sources)
@@ -618,7 +624,7 @@ final class CompositeWorkspace: ObservableObject {
         var next = project
         mutate(&next)
         guard next != project else { return }
-        if isComparingOriginal { isComparingOriginal = false }
+        setCompareOriginal(false)
 
         let now = ProcessInfo.processInfo.systemUptime
         let isRecent = titleTyping != nil || now - (lastJoinedEdit?.at ?? 0) < 1
@@ -653,6 +659,7 @@ final class CompositeWorkspace: ObservableObject {
 
     /// Applies a transient live preview project state during an annotation drag without recording Undo or persistence.
     func applyPreviewedAnnotationProject(_ previewProject: CompositeProject) {
+        setCompareOriginal(false)
         project = previewProject
         replan(notifyPersistence: false)
     }
@@ -660,6 +667,12 @@ final class CompositeWorkspace: ObservableObject {
     /// Puts back the project from before a drag, for a commit that plans again straight away.
     func restoreAnnotationBaseline(_ baseline: CompositeProject) {
         project = baseline
+    }
+
+    /// Whether a drag, a title being typed or a region being drawn hasn't finished its Undo step yet.
+    var isMidEdit: Bool {
+        titleTyping != nil || isEditingRegions || isEditingFocusRegion || annotationDragBaselineProject != nil
+            || offsetDragBaselineProject != nil || studioDragBaselineProject != nil
     }
 
     private func syncHistoryFlags() {
@@ -812,6 +825,7 @@ final class CompositeWorkspace: ObservableObject {
     func previewStudioLayout(_ layout: CompositeLayout) {
         guard let targetID = selectedScene?.id,
               let idx = project.scenes.firstIndex(where: { $0.id == targetID }) else { return }
+        setCompareOriginal(false)
         if studioDragBaselineProject == nil {
             studioDragBaselineProject = project
         }
@@ -844,6 +858,7 @@ final class CompositeWorkspace: ObservableObject {
             next.customLayouts.append(layout)
         }
         guard next != baseline else { return }
+        setCompareOriginal(false)
 
         recordHistorySnapshot(
             HistorySnapshot(
@@ -1216,7 +1231,6 @@ final class CompositeWorkspace: ObservableObject {
         titleTypingStart?.history.updateSnapshots(movedSnapshot)
         offsetDragBaselineProject = offsetDragBaselineProject.map(moved)
         studioDragBaselineProject = studioDragBaselineProject.map(moved)
-        draftBaselineProject = draftBaselineProject.map(moved)
         let relinked = moved(project)
         guard relinked != project else { return }
         project = relinked
@@ -1939,6 +1953,7 @@ final class CompositeWorkspace: ObservableObject {
     func previewSourceOffset(id sourceID: String, offsetSeconds: Double) {
         guard offsetSeconds.isFinite,
               let idx = project.sources.firstIndex(where: { $0.id == sourceID }) else { return }
+        setCompareOriginal(false)
         if offsetDragBaselineProject == nil {
             offsetDragBaselineProject = project
         }
@@ -2241,6 +2256,7 @@ final class CompositeWorkspace: ObservableObject {
 
     func enterFocusRegionEditing() {
         guard selectedScene != nil else { return }
+        setCompareOriginal(false)
         pause()
         focusRegionOriginal = selectedScene?.focusRegion
         focusRegionDraft = selectedScene?.focusRegion ?? CompositeRect(x: 0.15, y: 0.15, width: 0.70, height: 0.70)
@@ -2599,6 +2615,7 @@ final class CompositeWorkspace: ObservableObject {
         do {
             let loaded = try CompositeProject.load(from: url)
             cancelRegionEditing()
+            resetDraftReviewState()
             pause()
             annotationDragBaselineProject = nil
             loadedProjectDirectory = url.deletingLastPathComponent().standardizedFileURL
@@ -2635,7 +2652,7 @@ final class CompositeWorkspace: ObservableObject {
         baseDirectoryOverride: URL? = nil
     ) {
         guard !isExporting else { return }
-        if isComparingOriginal { setCompareOriginal(false) }
+        setCompareOriginal(false)
         guard let targetPlan = planOverride ?? plan, targetPlan.duration > .zero else {
             exportError = "Add a source or title card before exporting."
             return
@@ -2879,7 +2896,9 @@ final class CompositeWorkspace: ObservableObject {
             )
             plan = compiled
             planError = nil
-            let playbackPlan = effectivePlaybackPlan(for: compiled, sourceEdits: edits)
+            let playbackPlan = effectivePlaybackPlan(
+                for: compiled, sourceEdits: edits, speechRanges: primaryVoiceSpeechRanges
+            )
             playback.update(
                 plan: playbackPlan,
                 sourceEdits: edits,
@@ -3687,6 +3706,7 @@ final class CompositeWorkspace: ObservableObject {
         }
 
         let before = project
+        resetDraftReviewState()
         commit("Use Recording Regions") { $0 = rebuilt }
         if project != before {
             emitAutomationStep(
@@ -3734,7 +3754,6 @@ final class CompositeWorkspace: ObservableObject {
             )
         }
         if project != before {
-            recordPresetDraftBaseline(before)
             emitAutomationStep(
                 "Apply \(preset.displayName) Preset",
                 change: .cleanupPreset(

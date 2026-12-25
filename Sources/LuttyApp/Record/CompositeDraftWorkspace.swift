@@ -1,57 +1,45 @@
 import CoreMedia
 import Foundation
+import LuttyAudio
 import LuttyComposite
 import LuttyCore
 import LuttyWorkflow
 
-/// Immediate draft playback, background improvement, temporary Compare Original preview,
-/// and per-change Review Changes controls on `CompositeWorkspace` (Plan 178 item 2).
+/// The improved draft of a recording: made in the background while the take already plays, compared with the
+/// original, and turned off change by change (Plan 178 item 2).
 ///
-/// All comparison and draft-review state is ephemeral (never persisted into `CompositeProject`
-/// and never exported). Originals on disk are never modified.
+/// What the draft changed is saved in `CompositeProject.appliedDraft`. Comparing is never saved or exported.
 @MainActor
 extension CompositeWorkspace {
-    /// Active improvements between the pre-draft baseline and the current project.
-    var draftChanges: [CompositeDraftChange] {
-        guard let baseline = draftBaselineProject else { return [] }
-        return CompositeDraft.summarizeChanges(from: baseline, to: project)
+    /// The draft's changes that are still in place.
+    var draftChanges: [CompositeDraftChange] { CompositeDraft.changes(in: project) }
+
+    var hasDraftChanges: Bool { !draftChanges.isEmpty }
+
+    /// The silence the draft cut from the start, while the original is playing with it.
+    var comparedStartCut: (at: Double, seconds: Double)? {
+        isComparingOriginal ? CompositeDraft.startCut(in: project) : nil
     }
 
-    /// True when at least one reversible draft or preset change can be compared or turned off.
-    var hasDraftChanges: Bool {
-        !draftChanges.isEmpty
-    }
-
-    /// True when a background draft finished after conflicting user edits and is waiting to be offered.
-    var hasPendingDraftProposal: Bool {
-        pendingDraftProposal != nil
-    }
-
-    /// Plays the newly opened take right away with its recorded layout and sound, while working out
-    /// reversible speech, silence-trim and shared-content framing improvements in the background.
+    /// Plays the newly opened take right away as recorded, and improves it in the background.
     func startImmediateDraftPlaybackAndImprovement() {
+        if duration > 0 && !isPlaying { play() }
+        improveDraft()
+    }
+
+    /// Measures the recordings in the background, then makes the draft's changes as one Undo step.
+    func improveDraft() {
         cancelDraftImprovement(notifyUser: false)
         guard !project.sources.isEmpty else { return }
+        dismissDraftAnalysisNotice()
 
-        let baseline = project
-        let baseDir = baseDirectory
-        draftBaselineProject = baseline
-        isComparingOriginal = false
-        draftAnalysisNotice = nil
-        draftAnalysisDidFail = false
-        pendingDraftProposal = nil
-
-        // Play immediately with the recorded layout and sound; CompositePlaybackEngine starts channels as they load.
-        if duration > 0 && !isPlaying {
-            play()
-        }
-
-        draftAnalysisGeneration &+= 1
+        let recorded = project
+        let folder = baseDirectory
         let generation = draftAnalysisGeneration
         isImprovingDraft = true
 
         let work = Task.detached(priority: .utility) { () async throws -> CompositeDraftProposal in
-            try await CompositeDraft.analyze(for: baseline, baseDirectory: baseDir)
+            try await CompositeDraft.analyze(for: recorded, baseDirectory: folder)
         }
 
         draftAnalysisTask = Task { @MainActor [weak self] in
@@ -71,23 +59,18 @@ extension CompositeWorkspace {
 
             switch outcome {
             case .success(let proposal):
-                self.finishDraftImprovement(proposal: proposal, baseline: baseline)
+                if self.project.id == recorded.id { self.applyDraft(proposal) }
             case .failure(let error):
-                if error is CancellationError {
-                    self.draftAnalysisDidFail = false
-                    self.draftAnalysisNotice = "Stopped improving the draft. Your recording stays playable as recorded."
-                } else {
-                    let reason = FailureText.plainReason(for: error)
-                    self.draftAnalysisDidFail = true
-                    self.draftAnalysisNotice = "Couldn’t finish improving the draft (\(reason)). Your recording stays playable as recorded."
-                }
+                let reason = FailureText.plainReason(for: error)
+                self.draftAnalysisDidFail = true
+                self.draftAnalysisNotice = "Couldn’t finish improving the draft (\(reason)). Your recording stays playable as recorded."
             }
         }
     }
 
     /// Stops any in-flight background draft analysis, keeping the opening edit playable.
     func cancelDraftImprovement(notifyUser: Bool = false) {
-        let wasRunning = isImprovingDraft || draftAnalysisTask != nil
+        let wasRunning = isImprovingDraft
         draftAnalysisGeneration &+= 1
         draftAnalysisTask?.cancel()
         draftAnalysisTask = nil
@@ -98,38 +81,9 @@ extension CompositeWorkspace {
         }
     }
 
-    /// Applies a deferred draft proposal that was held back because of user edits during analysis.
-    func applyPendingDraftProposal() {
-        guard let pending = pendingDraftProposal else { return }
-        pendingDraftProposal = nil
-        draftAnalysisNotice = nil
-        draftAnalysisDidFail = false
-
-        let before = project
-        // Apply directly onto the current project as the new baseline so the person explicitly accepts it.
-        let result = CompositeDraft.apply(pending.proposal, baseline: before, to: before)
-        guard result.didChange else {
-            setNotice("No draft improvements were needed.")
-            return
-        }
-        commitDraftResult(result, before: before, baselineForReview: before, proposal: pending.proposal)
-    }
-
     func dismissDraftAnalysisNotice() {
         draftAnalysisNotice = nil
         draftAnalysisDidFail = false
-        pendingDraftProposal = nil
-    }
-
-    /// Records the pre-preset project as the Compare Original / Review Changes baseline so imported
-    /// meeting recordings treated through existing presets get the same comparison and change list.
-    func recordPresetDraftBaseline(_ before: CompositeProject) {
-        if draftBaselineProject == nil || draftBaselineProject?.id != before.id {
-            draftBaselineProject = before
-        }
-        if isComparingOriginal {
-            isComparingOriginal = false
-        }
     }
 
     /// Toggles the temporary Compare Original preview & sound (never saved and never exported).
@@ -137,175 +91,90 @@ extension CompositeWorkspace {
         setCompareOriginal(!isComparingOriginal)
     }
 
-    /// Switches preview & playback temporarily between the improved project and the original baseline.
-    /// Never modifies `project`, never persists, and never affects export.
+    /// Plays the project without the draft's changes, or goes back to it, at the same moment of the recording.
+    /// Every edit goes back first, so none can land on the original.
     func setCompareOriginal(_ enabled: Bool) {
-        guard enabled != isComparingOriginal else { return }
-        guard !enabled || draftBaselineProject != nil else { return }
-
-        let delta: Double
-        if let baseline = draftBaselineProject {
-            delta = CompositeDraft.leadingTrimDeltaSeconds(from: baseline, to: project) ?? 0
-        } else {
-            delta = 0
-        }
-        let targetTime: Double = enabled
-            ? currentTime + delta
-            : max(0, currentTime - delta)
-
+        guard enabled != isComparingOriginal, !enabled || hasDraftChanges else { return }
+        let time = currentTime
         isComparingOriginal = enabled
         replan(notifyPersistence: false)
-        if delta > 1e-3, playback.duration > 0 {
-            seek(to: min(max(0, targetTime), playback.duration))
-        }
+        if CompositeDraft.startCut(in: project) != nil { seek(to: time) }
     }
 
-    /// Turns off one draft change from Review Changes as a normal undoable Composite edit.
+    /// Turns off one of the draft's changes as a normal Undo step.
     func turnOffDraftChange(_ change: CompositeDraftChange) {
-        guard let baseline = draftBaselineProject else { return }
-        if isComparingOriginal {
-            isComparingOriginal = false
-        }
-        let before = project
-        commit("Turn Off \(change.title)") { proj in
-            proj = CompositeDraft.reverting(change.kind, in: proj, baseline: baseline)
-        }
-        guard project != before else { return }
-        if !hasDraftChanges {
-            isComparingOriginal = false
-        }
-        setNotice("Turned off \(change.title.lowercased()).")
+        turnOffDraft([change.kind], label: "Turn Off \(change.title)", notice: "Turned off \(change.title.lowercased()).")
     }
 
-    /// Reverts all currently active draft improvements in one undoable step.
+    /// Turns off every change the draft made that is still in place, as one Undo step.
     func revertAllDraftImprovements() {
-        guard let baseline = draftBaselineProject, hasDraftChanges else { return }
-        if isComparingOriginal {
-            isComparingOriginal = false
-        }
-        if canUndo, undoLabels.first == "Improve Recording Draft" {
-            undo()
-            setNotice("Reverted draft improvements.")
+        turnOffDraft(draftChanges.map(\.kind), label: "Revert Draft Improvements", notice: "Reverted draft improvements.")
+    }
+
+    /// Clears the draft analysis and comparison when another project takes this one's place.
+    func resetDraftReviewState() {
+        cancelDraftImprovement(notifyUser: false)
+        setCompareOriginal(false)
+        dismissDraftAnalysisNotice()
+    }
+
+    /// The plan to show and play right now. `plan` stays the edited project's, so an export never gets the original.
+    func effectivePlaybackPlan(
+        for compiled: CompositePlan,
+        sourceEdits: [String: CompositeSourceEditOverrides],
+        speechRanges: [String: [SpeechActivityRange]]
+    ) -> CompositePlan {
+        guard isComparingOriginal else { return compiled }
+        let original = try? CompositePlanner.plan(
+            CompositeDraft.turningOff(in: compiled.project),
+            sourceDurations: sourceDurations,
+            sourceEdits: sourceEdits,
+            // Speech was measured in the trimmed voice.
+            speechRanges: comparedStartCut == nil ? speechRanges : [:]
+        )
+        return original ?? compiled
+    }
+
+    // MARK: - Changing the Project
+
+    private func applyDraft(_ proposal: CompositeDraftProposal) {
+        guard !isMidEdit else {
+            draftAnalysisDidFail = false
+            draftAnalysisNotice = "The draft was ready while you were making a change, so it was left as you had it."
             return
         }
         let before = project
-        commit("Revert Draft Improvements") { proj in
-            for change in CompositeDraft.summarizeChanges(from: baseline, to: proj) {
-                proj = CompositeDraft.reverting(change.kind, in: proj, baseline: baseline)
-            }
+        let improved = CompositeDraft.apply(
+            proposal, to: before, sourceEdits: sourceEditsProvider?(before.sources) ?? [:]
+        )
+        guard let made = proposal.made(from: before, to: improved) else { return }
+        keepingMoment {
+            commit("Improve Recording Draft") { $0 = improved }
         }
-        if project != before {
-            setNotice("Reverted draft improvements.")
-        }
+        emitAutomationStep("Improve Recording Draft", change: .improveDraft(made))
+        setNotice("Draft ready — \(made.kinds.count) \(made.kinds.count == 1 ? "improvement" : "improvements") applied.")
     }
 
-    /// Clears all ephemeral draft analysis and comparison state (e.g. on project switch or saved load).
-    func resetDraftReviewState() {
-        cancelDraftImprovement(notifyUser: false)
-        isComparingOriginal = false
-        draftBaselineProject = nil
-        draftAnalysisNotice = nil
-        draftAnalysisDidFail = false
-        pendingDraftProposal = nil
-    }
-
-    /// Returns the plan that `CompositePlaybackEngine` should display and play right now.
-    /// `self.plan` always stays on the real edited project so Export never exports Compare Original.
-    func effectivePlaybackPlan(
-        for compiled: CompositePlan,
-        sourceEdits: [String: CompositeSourceEditOverrides]
-    ) -> CompositePlan {
-        guard isComparingOriginal, let baseline = draftBaselineProject else {
-            return compiled
-        }
-        if let originalPlan = try? CompositePlanner.plan(
-            baseline,
-            sourceDurations: sourceDurations,
-            sourceEdits: sourceEdits
-        ) {
-            return originalPlan
-        }
-        return compiled
-    }
-
-    // MARK: - Private Draft Application
-
-    private func finishDraftImprovement(
-        proposal: CompositeDraftProposal,
-        baseline: CompositeProject
-    ) {
-        guard project.id == baseline.id else { return }
-        guard !proposal.isEmpty else { return }
-
+    private func turnOffDraft(_ kinds: [CompositeDraftChange.Kind], label: String, notice: String) {
         let before = project
-        let result = CompositeDraft.apply(proposal, baseline: baseline, to: before)
-
-        if result.didChange {
-            // Preserve any edits the person made while analysis ran as the comparison baseline so
-            // Compare Original and Review Changes isolate only the draft's own changes.
-            let reviewBaseline = (before == baseline) ? baseline : before
-            commitDraftResult(result, before: before, baselineForReview: reviewBaseline, proposal: proposal)
-        } else if !result.skippedChanges.isEmpty {
-            // Every proposed improvement conflicted with edits made while analysis ran — offer instead of overwriting.
-            pendingDraftProposal = (proposal: proposal, baseline: baseline)
-            draftAnalysisDidFail = false
-            draftAnalysisNotice = "You edited the project while the draft was being prepared, so your changes were kept."
-        }
-    }
-
-    private func commitDraftResult(
-        _ result: CompositeDraftApplyResult,
-        before: CompositeProject,
-        baselineForReview: CompositeProject,
-        proposal: CompositeDraftProposal
-    ) {
-        let wasPlaying = isPlaying
-        let priorTime = currentTime
-        let leadDelta = CompositeDraft.leadingTrimDeltaSeconds(from: before, to: result.project) ?? 0
-
-        commit("Improve Recording Draft") { proj in
-            proj = result.project
+        keepingMoment {
+            commit(label) { $0 = CompositeDraft.turningOff(kinds, in: $0) }
         }
         guard project != before else { return }
+        emitAutomationStep(label, change: .turnOffDraft(kinds))
+        setNotice(notice)
+    }
 
-        draftBaselineProject = baselineForReview
-
-        // Keep playhead aligned to the same spoken moment after leading silence trim.
-        if leadDelta > 1e-3, playback.duration > 0 {
-            let shifted = min(max(0, priorTime - leadDelta), playback.duration)
-            seek(to: shifted)
-            if wasPlaying && !isPlaying {
-                play()
-            }
-        }
-
-        // Record Automation using the existing Composite cleanup preset step.
-        let appliedKinds = Set(result.appliedChanges.map(\.kind))
-        let silenceStart: Double? = appliedKinds.contains(.trimLeadingSilence) ? proposal.leadingSilenceMasterSeconds : nil
-        let silenceEnd: Double? = appliedKinds.contains(.trimTrailingSilence) ? proposal.trailingSilenceMasterSeconds : nil
-        let validSilenceEnd: Double?
-        if let s = silenceStart, let e = silenceEnd, e <= s {
-            validSilenceEnd = nil
-        } else {
-            validSilenceEnd = silenceEnd
-        }
-        let hideOverride: Bool? = appliedKinds.contains(.hideIgnoredRegions) ? true : nil
-        emitAutomationStep(
-            "Improve Recording Draft",
-            change: .cleanupPreset(
-                .tidy,
-                silenceTrimStart: silenceStart,
-                silenceTrimEnd: validSilenceEnd,
-                hideIgnoredRegionsOverride: hideOverride
-            )
-        )
-
-        if result.skippedChanges.isEmpty {
-            let count = result.appliedChanges.count
-            setNotice("Draft ready — \(count) \(count == 1 ? "improvement" : "improvements") applied.")
-        } else {
-            let names = result.appliedChanges.map(\.title).joined(separator: ", ")
-            setNotice("Applied \(names). Kept your edits where they overlapped.")
-        }
+    /// Keeps the playhead at the same moment of the recording when `edit` trims the start or puts it back.
+    private func keepingMoment(_ edit: () -> Void) {
+        setCompareOriginal(false)
+        let time = currentTime
+        let before = CompositeDraft.startCut(in: project)
+        let wasPlaying = isPlaying
+        edit()
+        defer { if wasPlaying && !isPlaying { play() } }
+        let after = CompositeDraft.startCut(in: project)
+        guard before?.seconds != after?.seconds, let cut = after ?? before, time > cut.at else { return }
+        seek(to: after == nil ? time + cut.seconds : max(cut.at, time - cut.seconds))
     }
 }

@@ -1033,11 +1033,14 @@ final class MenuBarCompanion: NSObject, ObservableObject, NSMenuDelegate, NSPopo
                 self.openLuttyWindow()
             }
         case .composite:
+            // Making a project clears the review, so the take is found first and opened last.
+            let take = workspace.record.review?.takeDirectory
             Task { @MainActor [weak self, weak workspace] in
                 guard let self, let workspace else { return }
                 if !workspace.hasActiveProject {
                     await workspace.createProject(kind: .composite)
                 }
+                if let take { workspace.record.openInComposite(take) }
                 workspace.openCompositeTab()
                 self.openLuttyWindow()
             }

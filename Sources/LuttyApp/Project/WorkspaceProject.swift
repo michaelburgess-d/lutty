@@ -1537,11 +1537,13 @@ extension Workspace {
     }
 
     /// Creates a new unsaved Talk & Composite scratch project seeded with a finished Capture take.
-    func spawnCompositeProjectFromTake(_ take: RecordTakeSummary) async {
-        guard !projectSession.isTransitioning else { return }
+    /// Returns whether that project is now open.
+    @discardableResult
+    func spawnCompositeProjectFromTake(_ take: RecordTakeSummary) async -> Bool {
+        guard !projectSession.isTransitioning else { return false }
         guard let takeDirectory = take.takeDirectory else {
             status = "This take has no saved folder to open in Composite."
-            return
+            return false
         }
         do {
             let composite = try await CompositeProject.fromSession(at: takeDirectory)
@@ -1553,10 +1555,12 @@ extension Workspace {
             if await openNewScratchProject(opened.packageURL) {
                 succeeded(doing: "open the take in Composite")
                 status = "Created an unsaved Talk & Composite project from \(take.title)."
+                return true
             }
         } catch {
             presentProjectError(error, doing: "open the take in Composite", unaffected: "The take is unchanged.")
         }
+        return false
     }
 
     // MARK: - Close & quit
