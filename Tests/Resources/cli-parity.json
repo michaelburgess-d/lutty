@@ -8787,6 +8787,21 @@
       "inCLIdoc": true
     },
     {
+      "id": "audio replace list",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "audio replace set",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "audio replace remove",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
       "id": "picture show",
       "inCapabilities": true,
       "inCLIdoc": true

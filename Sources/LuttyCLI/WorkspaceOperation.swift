@@ -75,6 +75,9 @@ struct WorkspaceOperation {
         if id == "audio profile" || (id == "audio match" && command["dry-run"] != nil) {
             return try await AudioMatchCommands.run(command, state: state)
         }
+        if id == "audio replace list" || (["audio replace set", "audio replace remove"].contains(id) && command["dry-run"] != nil) {
+            return try await VoiceReplacementCommands.run(command, state: state)
+        }
         if id == "grade match show" || (id.hasPrefix("grade match ") && command["dry-run"] != nil) {
             return try await shotMatch()
         }
@@ -374,6 +377,8 @@ struct WorkspaceOperation {
             return try await editAudio()
         case "audio profile", "audio match":
             return try await AudioMatchCommands.run(command, state: state)
+        case "audio replace list", "audio replace set", "audio replace remove":
+            return try await VoiceReplacementCommands.run(command, state: state)
         case "picture auto-frame":
             let file = try state.item(command["file"])
             var decision = state.decision(file)

@@ -129,6 +129,9 @@ struct ExportVideoSource {
     func audioPlans(for plan: ProductionExport.Plan, edits: AudioEdits,
                     truncated: Bool = false) async throws -> [CMPersistentTrackID: AudioTrackPlan] {
         guard plan.audioMode != .none else { return [:] }
+        if !edits.removed, !edits.voiceReplacements.isEmpty {
+            try VoiceReplacementMixer.validate(edits.voiceReplacements)
+        }
         guard retimedSegments == nil || !truncated else {
             throw LuttyError.message("Truncation is unavailable for retimed audio export.")
         }
@@ -204,6 +207,10 @@ struct ExportVideoSource {
                progress: (@Sendable (ProductionExport.Progress) async -> Void)?) async throws -> (audioTracks: Int, warnings: [String]) {
         let end = exportEnd(configuration: configuration)
         let truncated = end < duration
+        if configuration.id != "prototype", plan.audioMode != .none,
+           !grade.audio.removed, !grade.audio.voiceReplacements.isEmpty {
+            try VoiceReplacementMixer.validate(grade.audio.voiceReplacements)
+        }
         let retimedScale = try retimedOutputTimeScale(configuration: configuration, plan: plan)
         let isProRes = plan.codec.hasPrefix("prores")
         let decodeSettings = try await GradeEngine.videoPixelSettings(for: track, pixelFormat422: isProRes)
@@ -278,6 +285,9 @@ struct ExportVideoSource {
         var warnings: [String] = []
         if configuration.id != "prototype", plan.audioMode != .none {
             let plans = try await audioPlans(for: plan, edits: grade.audio, truncated: truncated)
+            let voiceReplacementSources = (!grade.audio.silencesTrack && !grade.audio.voiceReplacements.isEmpty)
+                ? try await VoiceReplacementMixer.load(grade.audio.voiceReplacements)
+                : []
             let tapes = audioCalibration.tapes
             for audioTrack in audio {
                 guard var trackPlan = plans[audioTrack.trackID] else { continue }
@@ -298,8 +308,10 @@ struct ExportVideoSource {
                     guard input.plan.runs.contains(where: { $0.sourceFrames != nil }) else { continue }
                     retimedInput = input
                     boundaries = .empty
-                    route = try AudioPipe.setup(retimed: input, plan: trackPlan, writer: writer, timeRange: range)
-                    gain = try await AudioEditing.gain(for: input, edits: grade.audio, delivery: delivery, tapes: tapes)
+                    route = try AudioPipe.setup(retimed: input, plan: trackPlan, writer: writer, timeRange: range,
+                                                voiceReplacements: voiceReplacementSources)
+                    gain = try await AudioEditing.gain(for: input, edits: grade.audio, delivery: delivery,
+                                                       tapes: tapes, voiceReplacements: voiceReplacementSources)
                 } else {
                     retimedInput = nil
                     boundaries = if trackPlan.processedDelivery != nil {
@@ -310,11 +322,12 @@ struct ExportVideoSource {
                     let audioReader = try AVAssetReader(asset: asset)
                     if let range { audioReader.timeRange = range }
                     route = try AudioPipe.setup(track: audioTrack, plan: trackPlan, boundaries: boundaries,
-                                                reader: audioReader, writer: writer)
+                                                reader: audioReader, writer: writer,
+                                                voiceReplacements: voiceReplacementSources)
                     gain = if let delivery = route.plan.processedDelivery {
                         try await AudioEditing.gain(for: audioTrack, asset: asset, edits: grade.audio,
                                                     analysis: loudness, delivery: delivery, boundaries: boundaries,
-                                                    tapes: tapes)
+                                                    tapes: tapes, voiceReplacements: voiceReplacementSources)
                     } else { 1 }
                 }
                 if route.plan.verifiesAAC {
@@ -323,7 +336,8 @@ struct ExportVideoSource {
                         // The legacy retry cache does not identify a snapped timeline.
                         let result = try await AudioCodecCeiling.calibrate(
                             trackPlan, retimed: retimedInput, edits: grade.audio, gain: gain,
-                            timeRange: range, in: staging, stallTimeout: stallTimeout, tapes: tapes)
+                            timeRange: range, in: staging, stallTimeout: stallTimeout, tapes: tapes,
+                            voiceReplacements: voiceReplacementSources)
                         calibrated = .init(plan: result.plan, gain: result.gain,
                                            loudnessShortfallLU: result.loudnessShortfallLU)
                     } else {
@@ -333,7 +347,7 @@ struct ExportVideoSource {
                             let result = try await AudioCodecCeiling.calibrate(
                                 trackPlan, track: audioTrack, asset: asset, edits: grade.audio, gain: gain,
                                 timeRange: range, boundaries: boundaries, in: staging, stallTimeout: stallTimeout,
-                                tapes: tapes)
+                                tapes: tapes, voiceReplacements: voiceReplacementSources)
                             return .init(plan: result.plan, gain: result.gain,
                                          loudnessShortfallLU: result.loudnessShortfallLU)
                         }

@@ -2266,6 +2266,14 @@ final class Workspace: ObservableObject {
     /// RNNoise and Apple Sound Isolation availability, probed off the main thread for each clip.
     @Published var audioEngines: AudioCleanupEngines?
     @Published var audioPlaybackSession: AudioEditing.PlaybackSession?
+    /// In-progress voice replacement auditioned in the Replace Voice sheet before Keep.
+    @Published var voiceReplacementPreview: VoiceReplacement? = nil {
+        didSet {
+            if voiceReplacementPreview != oldValue {
+                refreshAudioMix()
+            }
+        }
+    }
     weak var audioPlaybackItem: AVPlayerItem?
     var audioPlaybackTransitions: [ResolvedTransitionSpan] = []
     var retimedCarrier: RetimedPlaybackCarrier?

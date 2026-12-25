@@ -78,6 +78,11 @@ struct TimelineRetimingTests {
         grade.styleLayers = [layer("Always", nil, nil), layer("A", 0.5, 1.5), layer("B", 2.5, 3.5), layer("C", 4.5, 5.5)]
         grade.retouch = [try spot(nil, nil), try spot(0.5, 1.5), try spot(2.5, 3.5), try spot(4.5, nil)]
         grade.retouchOperations = [try patch(nil, nil), try patch(0.5, 1.5), try patch(2.5, 3.5), try patch(4.5, 5.5)]
+        grade.audio.voiceReplacements = [
+            VoiceReplacement(start: 0.5, end: 1.5, sourcePath: "/takes/a.wav"),
+            VoiceReplacement(start: 2.5, end: 3.5, sourcePath: "/takes/b.wav"),
+            VoiceReplacement(start: 4.5, end: 5.5, sourcePath: "/takes/c.wav", sourceStart: 0.25, gainDB: -1.5),
+        ]
         return grade
     }
 
@@ -94,6 +99,7 @@ struct TimelineRetimingTests {
             #expect(after.textOverlays == before.textOverlays && after.videoFX == before.videoFX)
             #expect(after.styleLayers == before.styleLayers && after.reelCover == before.reelCover)
             #expect(after.retouch == before.retouch && after.retouchOperations == before.retouchOperations)
+            #expect(after.audio.voiceReplacements == before.audio.voiceReplacements)
             let gap = after.timeline.segments(sourceDuration: source).first { $0.isGap }
             after.timeline.rippleDelete = true
             let closed = after.deleteTimelineSegment(id: try #require(gap).id, sourceDuration: 6)
@@ -125,6 +131,31 @@ struct TimelineRetimingTests {
         try #require(after.retouchOperations.map { $0.id } == [0, 1, 3].map { before.retouchOperations[$0].id })
         #expect(Array(after.retouchOperations.prefix(2)) == Array(before.retouchOperations.prefix(2)))
         expectTimes(after.retouchOperations[2].start, after.retouchOperations[2].end, (2.5, 3.5), "patch C")
+
+        try #require(after.audio.voiceReplacements.count == 2)
+        #expect(after.audio.voiceReplacements[0] == before.audio.voiceReplacements[0])
+        #expect(after.audio.voiceReplacements[1].id == before.audio.voiceReplacements[2].id)
+        expectTimes(after.audio.voiceReplacements[1].start, after.audio.voiceReplacements[1].end, (2.5, 3.5), "voice replacement C")
+        #expect(near(after.audio.voiceReplacements[1].sourceStart, 0.25))
+
+        // Deleting the leading part of a replacement advances sourceStart so the remaining words stay aligned.
+        var trimmed = Grade()
+        trimmed.timeline.rippleDelete = true
+        _ = try #require(trimmed.timeline.split(at: 2.0, sourceDuration: 6.0))
+        trimmed.audio.voiceReplacements = [VoiceReplacement(start: 1.0, end: 5.0, sourcePath: "/takes/long.wav", sourceStart: 0.2)]
+        let leadingShot = try shot(0, in: trimmed)
+        #expect(trimmed.deleteTimelineSegment(id: leadingShot, sourceDuration: 6))
+        try #require(trimmed.audio.voiceReplacements.count == 1)
+        expectTimes(trimmed.audio.voiceReplacements[0].start, trimmed.audio.voiceReplacements[0].end, (0.0, 3.0), "trimmed voice")
+        #expect(near(trimmed.audio.voiceReplacements[0].sourceStart, 1.2))
+
+        // Copy Edits must never carry a voice replacement to a different file, nor wipe the target's own replacements.
+        let copied = try PortableEditRecipe(copyingEditsFrom: before, groups: [.audio])
+        var target = Grade()
+        let targetOwn = VoiceReplacement(start: 0.5, end: 1.0, sourcePath: "/takes/target.wav")
+        target.audio.voiceReplacements = [targetOwn]
+        let pasted = try copied.applying(to: target, groups: [.audio], availableStyles: [:])
+        #expect(pasted.audio.voiceReplacements == [targetOwn])
 
         // A cover with no source frame moves with the clip. One with a source frame finds it without help.
         #expect(near(after.reelCover?.timeSeconds, 3))

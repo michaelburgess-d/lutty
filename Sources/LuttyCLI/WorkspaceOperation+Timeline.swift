@@ -855,6 +855,7 @@ extension Decision {
         grade.styleLayers = styleLayers ?? []
         grade.retouch = retouch ?? []
         grade.retouchOperations = retouchOperations ?? []
+        grade.audio = audio ?? AudioEdits()
         grade.reelCover = reelCover
         grade.keepTimedItemsInStep(from: oldTimeline, sourceDuration: sourceDuration)
         if textOverlays != nil { textOverlays = grade.textOverlays.isEmpty ? nil : grade.textOverlays }
@@ -863,6 +864,7 @@ extension Decision {
         if styleLayers != nil { styleLayers = grade.styleLayers.isEmpty ? nil : grade.styleLayers }
         if retouch != nil { retouch = grade.retouch.isEmpty ? nil : grade.retouch }
         if retouchOperations != nil { retouchOperations = grade.retouchOperations.isEmpty ? nil : grade.retouchOperations }
+        if audio != nil { audio = grade.audio.isNeutral ? nil : grade.audio }
         reelCover = grade.reelCover
     }
 }

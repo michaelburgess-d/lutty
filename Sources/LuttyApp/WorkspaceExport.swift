@@ -790,6 +790,10 @@ extension Workspace {
             status = srBlocker.detail
             return false
         }
+        if let voiceBlocker = exportVoiceReplacementBlocker {
+            status = voiceBlocker.detail
+            return false
+        }
         guard let selection else { return false }
         let tutorialSource: URL?
         let tutorialBatch = tutorials.exportsSelectedSamples
@@ -2113,6 +2117,9 @@ extension Workspace {
         }
         if let srBlocker = exportSuperResolutionBlocker {
             return srBlocker
+        }
+        if let voiceBlocker = exportVoiceReplacementBlocker {
+            return voiceBlocker
         }
         return nil
     }

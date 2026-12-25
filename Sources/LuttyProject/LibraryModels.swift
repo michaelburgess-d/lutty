@@ -100,6 +100,7 @@ public enum LibraryCapability: Sendable {
     public static let videoFXAndMotionV1 = "videoFXAndMotion.v1"
     public static let editSnapshotsV1 = "editSnapshots.v1"
     public static let virtualCopiesV1 = "virtualCopies.v1"
+    public static let voiceReplacementsV1 = "voiceReplacements.v1"
 
     public static let supported: Set<String> = [
         smartMasksV1,
@@ -111,6 +112,7 @@ public enum LibraryCapability: Sendable {
         videoFXAndMotionV1,
         editSnapshotsV1,
         virtualCopiesV1,
+        voiceReplacementsV1,
     ]
 
     /// Lists a library no longer keeps. One that still names them opens, and forgets them at its next save.
@@ -147,6 +149,9 @@ public enum LibraryCapability: Sendable {
         }
         if edit.virtualCopy != nil {
             result.insert(virtualCopiesV1)
+        }
+        if let audio = edit.audio, audio.hasVoiceReplacements {
+            result.insert(voiceReplacementsV1)
         }
         return result
     }

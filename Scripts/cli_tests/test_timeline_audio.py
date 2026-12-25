@@ -1200,6 +1200,128 @@ def audio_match(cli, root):
     assert not still_out.exists()
 
 
+@scenario(name="audio_replace_voice", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("audio",))
+def audio_replace_voice(cli, root):
+    import math
+    import struct
+
+    clip = root / "voice-base.mov"
+    replacement = root / "voice-take.wav"
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+            "-f", "lavfi", "-i", "testsrc2=size=64x36:rate=30:duration=3.0",
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=3.0",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-shortest", str(clip),
+        ],
+        check=True,
+    )
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+            "-f", "lavfi", "-i", "sine=frequency=1000:sample_rate=48000:duration=1.5",
+            "-c:a", "pcm_s24le", str(replacement),
+        ],
+        check=True,
+    )
+
+    cli.call("workspace", "init")
+    cli.call("media", "add", str(clip))
+
+    # 1. Read-only list starts empty and writes no history.
+    initial = cli.call("audio", "replace", "list", "--file", str(clip))
+    assert initial["replacements"] == [] and initial["missing"] == [], initial
+    assert cli.call("history", "list")["undo"] == []
+
+    # 2. Dry-run previews length mismatch without touching the workspace.
+    before_ws = cli.workspace.read_text()
+    preview = cli.call(
+        "audio", "replace", "set",
+        "--file", str(clip), "--start", "1.0", "--end", "2.0",
+        "--source", str(replacement), "--gain", "0", "--dry-run",
+    )
+    assert preview["dryRun"] is True, preview
+    assert abs(preview["differenceSeconds"] - 0.5) < 0.08, preview
+    assert "trimmed" in preview.get("notice", "").lower(), preview
+    assert cli.workspace.read_text() == before_ws
+
+    # 3. Commit replacement and export; verify 1000 Hz inside [1.0, 2.0] and 440 Hz outside.
+    applied = cli.call(
+        "audio", "replace", "set",
+        "--file", str(clip), "--start", "1.0", "--end", "2.0",
+        "--source", str(replacement), "--gain", "0",
+    )
+    assert applied["dryRun"] is False and len(applied["replacements"]) == 1, applied
+    listed = cli.call("audio", "replace", "list", "--file", str(clip))
+    assert len(listed["replacements"]) == 1 and listed["missing"] == [], listed
+
+    out_dir = root / "replace-out"
+    exported = cli.call("export", "run", out_dir, "--preset", "custom")
+    assert exported["failures"] == 0 and len(exported["jobs"]) == 1, exported
+    exported_file = Path(exported["jobs"][0]["output"])
+    assert exported_file.is_file()
+
+    def tone_power(path: Path, start: float, duration: float, freq_hz: float) -> float:
+        rate = 48_000
+        raw = subprocess.run(
+            [
+                "ffmpeg", "-hide_banner", "-loglevel", "error",
+                "-ss", f"{start:.2f}", "-t", f"{duration:.2f}",
+                "-i", str(path), "-ac", "1", "-ar", str(rate), "-f", "f32le", "-",
+            ],
+            capture_output=True, check=True, timeout=30,
+        ).stdout
+        samples = struct.unpack(f"<{len(raw) // 4}f", raw)
+        assert len(samples) > 1000, len(samples)
+        w = 2.0 * math.pi * freq_hz / rate
+        coeff = 2.0 * math.cos(w)
+        s1 = s2 = 0.0
+        for x in samples:
+            s0 = x + coeff * s1 - s2
+            s2 = s1
+            s1 = s0
+        power = s1 * s1 + s2 * s2 - coeff * s1 * s2
+        return math.sqrt(max(0.0, power)) / len(samples)
+
+    # Before range [0.2, 0.8]: original 440 Hz unchanged.
+    p440_before = tone_power(exported_file, 0.20, 0.60, 440.0)
+    p1000_before = tone_power(exported_file, 0.20, 0.60, 1000.0)
+    assert p440_before > 0.1 and p440_before > p1000_before * 10.0, (p440_before, p1000_before)
+
+    # Inside range [1.2, 1.8]: replacement 1000 Hz replaces original 440 Hz.
+    p440_inside = tone_power(exported_file, 1.20, 0.60, 440.0)
+    p1000_inside = tone_power(exported_file, 1.20, 0.60, 1000.0)
+    assert p1000_inside > 0.1 and p1000_inside > p440_inside * 10.0, (p440_inside, p1000_inside)
+
+    # After range [2.2, 2.8]: original 440 Hz unchanged.
+    p440_after = tone_power(exported_file, 2.20, 0.60, 440.0)
+    p1000_after = tone_power(exported_file, 2.20, 0.60, 1000.0)
+    assert p440_after > 0.1 and p440_after > p1000_after * 10.0, (p440_after, p1000_after)
+
+    # 4. Missing replacement source is reported by list and blocks export cleanly.
+    moved = root / "voice-take-moved.wav"
+    replacement.rename(moved)
+    missing_list = cli.call("audio", "replace", "list", "--file", str(clip))
+    assert missing_list["missing"] == [str(replacement)], missing_list
+
+    blocked_out = root / "replace-missing-out"
+    blocked = cli.call("export", "run", blocked_out, "--preset", "custom")
+    assert blocked["failures"] == 1, blocked
+    assert blocked["jobs"][0]["status"] == "failed", blocked
+    assert "missing" in blocked["jobs"][0].get("error", "").lower(), blocked
+    assert not Path(blocked["jobs"][0]["output"]).exists()
+
+    # 5. Remove with --dry-run leaves replacement; remove without --dry-run clears it.
+    moved.rename(replacement)
+    dry_rm = cli.call("audio", "replace", "remove", "--file", str(clip), "--start", "1.0", "--end", "2.0", "--dry-run")
+    assert dry_rm["dryRun"] is True and dry_rm["removed"] == 1, dry_rm
+    assert len(cli.call("audio", "replace", "list", "--file", str(clip))["replacements"]) == 1
+
+    removed = cli.call("audio", "replace", "remove", "--file", str(clip), "--start", "1.0", "--end", "2.0")
+    assert removed["dryRun"] is False and removed["removed"] == 1 and removed["replacements"] == [], removed
+    assert cli.call("audio", "replace", "list", "--file", str(clip))["replacements"] == []
+
+
 @scenario(name="transcript_editing", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("timeline", "transcript"))
 def transcript_editing(cli, root):
     """Transcript analyze, show, filler/pause/selection review, apply, stale rejection, and single-step undo."""
