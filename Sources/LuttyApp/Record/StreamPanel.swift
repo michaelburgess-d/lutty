@@ -35,7 +35,8 @@ struct StreamStage: View {
     // MARK: - Top Strip
 
     private var currentLayoutTitle: String {
-        if let option = RecordWorkspace.layoutOptions.first(where: { $0.id == record.layoutID }) {
+        if !record.hasCustomizedActiveLayout,
+           let option = RecordWorkspace.layoutOptions.first(where: { $0.id == record.layoutID }) {
             return "Layout: \(option.name)"
         }
         return "Layout: \(record.layoutName)"
@@ -68,7 +69,7 @@ struct StreamStage: View {
                         stream.selectLayout(id: option.id)
                     } label: {
                         let title = "\(option.name) (\(option.number))"
-                        if record.layoutID == option.id {
+                        if record.layoutID == option.id, !record.hasCustomizedActiveLayout {
                             Label(title, systemImage: "checkmark")
                         } else {
                             Text(title)
@@ -505,7 +506,7 @@ struct StreamPanel: View {
                         record.presentScreenPicker()
                     }
                     .buttonStyle(LuttyButtonStyle(compact: true))
-                    .luttyDisabled(reason: record.setupLockedReason)
+                    .luttyDisabled(reason: record.screenSetupLockedReason)
                     .fixedSize()
                 }
                 Spacer(minLength: 0)

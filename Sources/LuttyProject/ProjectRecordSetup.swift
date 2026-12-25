@@ -37,6 +37,9 @@ public struct ProjectRecordSetupWatch: Equatable, Sendable {
     /// A project has opened, or Lutty has applied a remembered setup. None of it is the person's change.
     public mutating func opened(with setup: ProjectRecordSetup) { known = setup }
 
+    /// Lutty has changed the layout to suit the chosen sources. Anything else that has changed is still the person's.
+    public mutating func matchedLayout(_ layout: CompositeLayout) { known?.layout = layout }
+
     /// The project is closing, so what is cleared after this isn't the person's change either.
     public mutating func closed() { known = nil }
 

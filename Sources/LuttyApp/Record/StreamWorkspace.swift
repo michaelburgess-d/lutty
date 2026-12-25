@@ -44,6 +44,8 @@ final class StreamWorkspace: ObservableObject {
             handlePresetSelectionChanged(selectedPreset)
         }
     }
+    /// The preset in use. A change of size while on air can still be cancelled until it is confirmed.
+    var settledPreset: StreamDisplayPreset { pendingOnAirResize == nil ? selectedPreset : displaySize.matchedPreset }
     @Published var customWidthText: String = "1920"
     @Published var customHeightText: String = "1080"
     @Published private(set) var customSizeError: String?
@@ -393,6 +395,12 @@ final class StreamWorkspace: ObservableObject {
         screenFeedRecovery.failedReason != nil
     }
 
+    /// Lets a screen that failed start again, such as after the Mac wakes.
+    func allowScreenRestart() {
+        guard isHoldingFailedScreenFeed else { return }
+        screenFeedRecovery.resetForSourceChange()
+    }
+
     func restartScreenFeed() {
         guard let record else { return }
         screenFeedNotice = nil
@@ -415,7 +423,7 @@ final class StreamWorkspace: ObservableObject {
     }
 
     var showsWholeDisplayAdvice: Bool {
-        guard let record, record.permission(.screen) == .authorized,
+        guard let record, record.permission(.screen) == .authorized || record.screen == .picker,
               record.activeLayout.slots.contains(where: { !$0.isHidden && ($0.role == .focus || $0.role == .secondary) })
         else { return false }
         return WholeDisplayAdvice.shouldShow(
@@ -485,7 +493,9 @@ final class StreamWorkspace: ObservableObject {
                 objectWillChange.send()
             }
         } else {
-            if cameraFeedNotice != nil, record.cameraID != nil, record.missingDevices[.camera] == nil {
+            // A preview that has only been stopped has no failure either, which doesn't bring the camera back.
+            if cameraFeedNotice != nil, record.cameraPreview.deviceID != nil, record.missingDevices[.camera] == nil,
+               record.permission(.camera) == .authorized {
                 cameraFeedNotice = nil
                 MenuBarCompanion.shared.refreshFromRecord()
             }
@@ -564,11 +574,9 @@ final class StreamWorkspace: ObservableObject {
 
     /// The take being recorded lost its screen, which fed the broadcast too, so the preview takes over once.
     func recordedScreenEnded() {
-        guard isOnAir, let record else {
-            // Going on air later must not show the last picture of a screen that has gone.
-            compositor.clearScreenFrame()
-            return
-        }
+        // Neither a restart nor going on air later may show the last picture of a screen that has gone.
+        compositor.clearScreenFrame()
+        guard isOnAir, let record else { return }
         let feed = record.screenPreview.feedGeneration
         screenFeedRecovery.startFeed(id: feed)
         handleScreenFeedEvent(.failed(generation: feed, reason: ""))
@@ -630,7 +638,7 @@ final class StreamWorkspace: ObservableObject {
         if cameraFeedNotice != nil,
            let record,
            record.missingDevices[.camera] == nil,
-           record.permission(.camera) == .authorized,
+           record.cameraID == nil || record.permission(.camera) == .authorized,
            !(record.previewOwnsCameraFeed && record.cameraPreview.failure != nil) {
             cameraFeedNotice = nil
             MenuBarCompanion.shared.refreshFromRecord()
@@ -1041,8 +1049,8 @@ final class StreamWorkspace: ObservableObject {
 
     func selectLayout(id: String) {
         guard let record else { return }
-        if record.layoutID != id {
-            record.layoutID = id
+        if record.layoutID != id || record.hasCustomizedActiveLayout {
+            record.selectSimpleLayout(id)
         } else {
             syncCompositorConfiguration()
         }
@@ -1190,8 +1198,8 @@ final class StreamWorkspace: ObservableObject {
     private func selectLayoutWithoutCue(number: Int) {
         guard let option = RecordWorkspace.layoutOptions.first(where: { $0.number == number }),
               let record else { return }
-        if record.layoutID != option.id {
-            record.layoutID = option.id
+        if record.layoutID != option.id || record.hasCustomizedActiveLayout {
+            record.selectSimpleLayout(option.id)
         } else {
             syncCompositorConfiguration()
         }

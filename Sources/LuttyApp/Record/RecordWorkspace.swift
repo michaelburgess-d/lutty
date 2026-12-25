@@ -1717,6 +1717,9 @@ final class RecordWorkspace: ObservableObject {
         if phase == .idle { refreshPlan() }
     }
 
+    /// Told when Lutty, not a person, changes the layout to suit the chosen sources.
+    var onLayoutMatchedToSources: ((CompositeLayout) -> Void)?
+
     /// On a fresh setup with no user override yet, matches layout to chosen sources (UX-111).
     private func autoMatchLayoutIfNeeded() {
         guard !hasUserChosenLayout, !hasCustomizedActiveLayout, !stream.isOnAir, phase == .idle else { return }
@@ -1739,6 +1742,7 @@ final class RecordWorkspace: ObservableObject {
                 composite.syncLayoutFromCapture(target)
             }
             loadingSetup = previousLoading
+            onLayoutMatchedToSources?(activeLayout)
         }
     }
 
@@ -3752,10 +3756,9 @@ final class RecordWorkspace: ObservableObject {
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                if self.finishedForSleep {
-                    self.finishedForSleep = false
-                    self.refreshMonitors()
-                }
+                self.finishedForSleep = false
+                self.stream.allowScreenRestart()
+                self.refreshMonitors()
                 self.stream.verifyOutputAfterWake()
             }
         })
@@ -3765,7 +3768,8 @@ final class RecordWorkspace: ObservableObject {
     /// Invoked via `DeskSleep`, which holds sleep back until this returns (up to macOS's 30-second limit).
     private func finishRecordingForSleep() async {
         // The saved take leads back to setup, which would open the camera and screen just as the Mac sleeps.
-        finishedForSleep = phase != .idle && phase != .review
+        // The Mac can say twice that it is going to sleep, so a second time doesn't undo this.
+        if phase != .idle && phase != .review { finishedForSleep = true }
         switch phase {
         case .recording:
             await stopRecording(
@@ -3785,6 +3789,7 @@ final class RecordWorkspace: ObservableObject {
             await stopTask?.value
         case .preparing, .countdown:
             cancelCountdown()
+            await releaseMonitors()
         case .idle, .review:
             break
         }
@@ -3879,16 +3884,7 @@ final class RecordWorkspace: ObservableObject {
                 cameraPreview.start(deviceID: cameraID)
             }
         case .stop:
-            cameraMonitorEpoch &+= 1
-            let epoch = cameraMonitorEpoch
-            cameraStopTask?.cancel()
-            cameraStopTask = Task { @MainActor [weak self] in
-                guard !Task.isCancelled, let self, self.cameraMonitorEpoch == epoch else { return }
-                await self.cameraPreview.stop()
-                if self.cameraMonitorEpoch == epoch {
-                    self.cameraStopTask = nil
-                }
-            }
+            stopCameraPreview()
         case .holdForRelease, .holdForRecording:
             break
         }
@@ -3928,11 +3924,6 @@ final class RecordWorkspace: ObservableObject {
                     : RecordScreenPreviewSupport.defaultPreviewFrameRate
             )
         case .stop:
-            screenMonitorEpoch &+= 1
-            let epoch = screenMonitorEpoch
-            screenStopTask?.cancel()
-            pickerExclusionForPreview = false
-            updatePickerWindowExclusion()
             let stopState: RecordScreenPreview.State
             if !hasSelectedScreen {
                 stopState = .idle
@@ -3943,13 +3934,7 @@ final class RecordWorkspace: ObservableObject {
             } else {
                 stopState = .stopped
             }
-            screenStopTask = Task { @MainActor [weak self] in
-                guard !Task.isCancelled, let self, self.screenMonitorEpoch == epoch else { return }
-                await self.screenPreview.stop(reason: stopState)
-                if self.screenMonitorEpoch == epoch {
-                    self.screenStopTask = nil
-                }
-            }
+            stopScreenPreview(leaving: stopState)
         case .holdForRelease, .holdForRecording:
             break
         }
@@ -4090,6 +4075,36 @@ final class RecordWorkspace: ObservableObject {
         monitoredMicrophone = nil
         micLevel = nil
         trackMicTask { await controller.cancel() }
+    }
+
+    /// Stops the camera preview unless something starts it again first.
+    private func stopCameraPreview() {
+        cameraMonitorEpoch &+= 1
+        let epoch = cameraMonitorEpoch
+        cameraStopTask?.cancel()
+        cameraStopTask = Task { @MainActor [weak self] in
+            guard !Task.isCancelled, let self, self.cameraMonitorEpoch == epoch else { return }
+            await self.cameraPreview.stop()
+            if self.cameraMonitorEpoch == epoch {
+                self.cameraStopTask = nil
+            }
+        }
+    }
+
+    /// Stops the screen preview unless something starts it again first.
+    private func stopScreenPreview(leaving stopState: RecordScreenPreview.State) {
+        screenMonitorEpoch &+= 1
+        let epoch = screenMonitorEpoch
+        screenStopTask?.cancel()
+        pickerExclusionForPreview = false
+        updatePickerWindowExclusion()
+        screenStopTask = Task { @MainActor [weak self] in
+            guard !Task.isCancelled, let self, self.screenMonitorEpoch == epoch else { return }
+            await self.screenPreview.stop(reason: stopState)
+            if self.screenMonitorEpoch == epoch {
+                self.screenStopTask = nil
+            }
+        }
     }
 
     /// Closes the preview camera, live screen preview, and the meter's microphone before the recording opens them,
@@ -5029,6 +5044,7 @@ final class RecordWorkspace: ObservableObject {
         }
         if !recordedScreenEnded, !live.contains(.screen), faults.contains(where: { $0.stream == .screen }) {
             recordedScreenEnded = true
+            refreshPermissions()
             stream.recordedScreenEnded()
         }
         guard live.isEmpty else { return }
@@ -5930,7 +5946,7 @@ extension RecordWorkspace {
     /// What of this setup belongs to the open project.
     var projectSetup: ProjectRecordSetup {
         ProjectRecordSetup(layout: activeLayout, background: background, content1: content1, content2: content2,
-                           displayPreset: stream.selectedPreset.rawValue, recordsStream: stream.recordToo)
+                           displayPreset: stream.settledPreset.rawValue, recordsStream: stream.recordToo)
     }
 
     /// Current Capture layout, slot attachments, discovered takes, and Stream preferences as `record.json`.
@@ -5982,7 +5998,7 @@ extension RecordWorkspace {
             externalTakesDirectory: projectTakesDirectoryOverride == nil
                 ? ProjectPathResolver.makeFolderRef(for: sessionsFolder, packageURL: packageURL)
                 : nil,
-            streamDisplayPreset: stream.selectedPreset.rawValue,
+            streamDisplayPreset: stream.settledPreset.rawValue,
             streamRecordToo: stream.recordToo)
     }
 
@@ -6124,7 +6140,7 @@ extension RecordWorkspace {
             scenes: [initialScene]))
         setProjectTakesDirectory(nil)
         stopMicMonitor()
-        // Stops the previews the next project doesn't need, without cutting off ones it has started.
-        refreshMonitors()
+        stopCameraPreview()
+        stopScreenPreview(leaving: .stopped)
     }
 }

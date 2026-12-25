@@ -71,8 +71,18 @@ struct ProjectSafetyTests {
             #expect(changed, "edit \(index)")
             expect(.moveToTrash, changed: changed, answers: [.dontSave])
         }
-        watch.closed()
+        // Lutty suiting the layout to the sources isn't an edit, but doesn't hide one made with it.
+        setup.layout = CompositeLayout.builtIn[2]
+        watch.matchedLayout(setup.layout)
+        let matched = watch.isChanged(by: setup)
+        #expect(!matched)
         setup.background = nil
+        setup.layout = CompositeLayout.builtIn[1]
+        watch.matchedLayout(setup.layout)
+        let editedToo = watch.isChanged(by: setup)
+        #expect(editedToo)
+        watch.closed()
+        setup.content2 = nil
         let clearedByClosing = watch.isChanged(by: setup)
         #expect(!clearedByClosing)
         // Ending the tutorial closes that project only, not one opened meanwhile.
