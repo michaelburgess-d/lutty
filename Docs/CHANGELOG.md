@@ -4,6 +4,12 @@ Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet u
 
 ## Unreleased
 
+- **Exports that stop are retried** — A queued command-line export that stops making progress is tried once more, then fails and names the file and stage.
+- **Choose the file to export** — `export run` and `export quick` take `--file`, and quick export works with a project.
+- **Export check on the result card** — The card, Activity and export queue show what the check found, or say that the file wasn't checked. File > Show Last Export Report opens the latest report.
+- **Rename virtual copies** — Rename a copy, or make one from a snapshot in History.
+- **Save captions and transcripts** — Save captions (.vtt) or the words (.md) from Text > Transcript, matched to what is heard after your edits.
+- **Export a course clip** — `lutty-cli export course` puts a clip, its captions, transcript and poster in a ts-builder course.
 - **Reels with repeated shots** — Use one clip several times, each with its own part. Swap or duplicate a shot, keep whole Moments with Beat Sync, and put shots in the order they were filmed.
 - **Suggest Ten** — Cull suggests ten good photos, without near copies.
 - **Check Exposure** — See what is lost in bright and dark areas, and fix it where the file allows.
