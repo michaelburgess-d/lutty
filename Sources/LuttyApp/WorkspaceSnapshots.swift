@@ -63,7 +63,9 @@ extension Workspace {
 
     func applyHistorySnapshots(_ changes: [URL: Data]) {
         for (file, data) in changes {
-            if let list = try? JSONDecoder().decode([EditSnapshot].self, from: data) { saveSnapshots(list, for: file) }
+            guard let list = try? JSONDecoder().decode([EditSnapshot].self, from: data),
+                  !updateDeletedVirtualCopy(file, { $0.edit.snapshots = list.isEmpty ? nil : list }) else { continue }
+            saveSnapshots(list, for: file)
         }
     }
 

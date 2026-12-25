@@ -439,6 +439,29 @@ struct EditHistoryTests {
         let refused = session.history.perform(.undo, scope: .media, current: { session.grades[$0] }, currentMark: { _ in nil })
         #expect(refused == nil)
 
+        // Another file matched to the one that moved, and a snapshot of it, name the new place in every step.
+        func matched(to file: URL) -> Grade {
+            var grade = Grade()
+            grade.shotMatch = ShotMatchLayer(reference: ShotMatchReference(path: file.path))
+            return grade
+        }
+        let id = UUID()
+        func list(_ file: URL) throws -> Data {
+            try JSONEncoder().encode([file.path, VirtualCopyKey.path(copying: file.path, id: id), "/clips/one.move", "é"])
+        }
+        session = Session()
+        session.record(.init(media: other, before: Grade(), after: matched(to: asset)), label: "Shot Match", scope: .styles)
+        session.history.record([EditHistorySnapshotsChange(media: other, before: Data("[]".utf8), after: try list(asset))],
+                               label: "Take Snapshot")
+        session.relink(from: asset, to: moved)
+        session.grades[other] = matched(to: moved)
+        let movedSnapshots = try list(moved)
+        let snapshotUndone = session.history.perform(.undo, current: { session.grades[$0] }, currentMark: { _ in nil },
+                                                     currentSnapshots: { _ in movedSnapshots })
+        #expect(snapshotUndone?.snapshots == [other: Data("[]".utf8)])
+        #expect(try session.replay(.undo).grades[other]?.shotMatch == nil)
+        #expect(try session.replay(.redo).grades[other]?.shotMatch?.reference.path == moved.path)
+
         // Deleted virtual copies and their history entries follow their file across relink, undo and redo.
         let copyID = UUID()
         let assetCopy = URL(fileURLWithPath: VirtualCopyKey.path(copying: asset.path, id: copyID))

@@ -611,6 +611,14 @@ public struct ShotMatchLayer: Codable, Equatable, Hashable, Sendable {
         self.options = options
     }
 
+    /// This layer with its reference where `newPath` says it is now.
+    func movingReference(_ newPath: (String) -> String?) -> ShotMatchLayer {
+        guard let path = reference.path.flatMap(newPath) else { return self }
+        var next = self
+        next.reference.path = path
+        return next
+    }
+
     /// True when applying this layer has no visual effect and can be skipped cleanly.
     public var isIdentity: Bool {
         guard options.enabled, options.strength > 0 else { return true }

@@ -456,7 +456,10 @@ extension Workspace {
             currentNotes: { projectSession.deletedVirtualCopies[$0]?.postNotes ?? postNotes(for: $0) },
             currentSnapshots: { Self.encoded(projectSession.deletedVirtualCopies[$0]?.edit.snapshots ?? snapshots(for: $0)) }
         ) else {
-            if let problem = editHistory.availability(direction, scope: scope, target: target).reason {
+            let next = editHistory.availability(direction, scope: scope, target: target)
+            if let problem = next.reason ?? next.entry.map({
+                "“\($0.label)” can’t be \(direction == .undo ? "undone" : "redone") because the edit has changed since."
+            }) {
                 status = problem
                 luttyAnnounce(problem)
             }
@@ -504,6 +507,12 @@ extension Workspace {
         for (url, recorded) in application.grades {
             // History holds looks as they were parsed then; a style file reloaded since renders its current revision.
             let decision = recorded.refreshingStyles(styles)
+            if updateDeletedVirtualCopy(url, {
+                var edit = libraryEdit(decision, bookmark: $0.edit.bookmark, unknownFields: $0.edit.unknownFields)
+                edit.snapshots = $0.edit.snapshots
+                edit.virtualCopy = $0.edit.virtualCopy
+                $0.edit = edit
+            }) { continue }
             decisions[url] = decision
             if url == currentSelection {
                 let previousCover = grade.reelCover
@@ -517,15 +526,20 @@ extension Workspace {
             }
         }
         for (url, moments) in application.moments {
+            if updateDeletedVirtualCopy(url, {
+                $0.moments = moments.moments.isEmpty ? nil : .init(moments: moments, bookmark: $0.edit.bookmark)
+            }) { continue }
             saveMoments(moments, for: url)
             self.moments.notifyCommittedChanged(for: url)
         }
-        if !application.marks.isEmpty {
-            applyHistoryMarks(application.marks)
+        let marks = application.marks.filter { url, mark in
+            !updateDeletedVirtualCopy(url) { $0.mark = mark == .unmarked ? nil : mark }
         }
-        if !application.notes.isEmpty {
-            applyHistoryNotes(application.notes)
+        if !marks.isEmpty { applyHistoryMarks(marks) }
+        let notes = application.notes.filter { url, notes in
+            !updateDeletedVirtualCopy(url) { $0.postNotes = notes == PostNotes() ? nil : notes }
         }
+        if !notes.isEmpty { applyHistoryNotes(notes) }
         applyHistorySnapshots(application.snapshots)
         if let order = application.order { saveFinishOrder(order) }
         let lost = applyHistoryMembership(application.membership)

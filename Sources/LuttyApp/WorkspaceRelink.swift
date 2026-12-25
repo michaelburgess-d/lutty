@@ -120,6 +120,7 @@ extension Workspace {
             for (relink, _, ref) in accepted { manifest.relink(relink.from, to: ref) }
         }) else { return result }
 
+        let shown = selection
         projectSession.relinkedFiles.merge(files) { $1 }
         mergeSliceWithPendingOverlay(saved, keys: Set(accepted.map(\.relink.from)))
         for (relink, move, ref) in accepted {
@@ -128,6 +129,13 @@ extension Workspace {
         }
         editHistory.record(accepted.map { EditHistoryRelinkChange(from: $0.move.missing, to: $0.move.replacement) },
                            label: accepted.count == 1 ? "Relink File" : "Relink \(accepted.count) Files")
+        // Taking a file off the screen while its edits move leaves nothing selected.
+        if selection == nil, let shown {
+            let place = accepted.lazy.compactMap {
+                VirtualCopyKey.relinkedURL(for: shown.standardizedFileURL, from: $0.move.missing, to: $0.move.replacement)
+            }.first ?? shown
+            if media.contains(place) { select(place) }
+        }
         finishSavingRelinkedFiles()
         succeeded(doing: doing)
         result.relinked = accepted.map(\.move.replacement)
@@ -147,10 +155,8 @@ extension Workspace {
             return (gone, ProjectRelink.movedFiles(gone, in: manifest, packageURL: packageURL))
         }.value
         guard !moves.isEmpty else { return (RelinkResult(), gone) }
-        let shown = selection?.mediaFile.standardizedFileURL
         let result = await relinkFiles(moves)
         let followed = moves.filter { result.relinked.contains($0.replacement) }
-        if selection == nil, let move = followed.first(where: { $0.missing == shown }) { select(move.replacement) }
         return (result, gone.filter { file in !followed.contains { $0.missing == file.standardizedFileURL } })
     }
 
@@ -166,6 +172,11 @@ extension Workspace {
                 succeeded(doing: "open this file")
                 status = "\(file.lastPathComponent) was moved. Its edits are now with \(found.path)."
                 luttyAnnounce(status)
+                return
+            }
+            // Something else may have found it, or put it back, while this looked.
+            guard media.contains(file), !FileManager.default.fileExists(atPath: file.path) else {
+                if let job { jobs.finish(job, state: .cancelled) }
                 return
             }
             let reason = result.refusals.first ?? (VolumeSpace.isUnmountedVolumePath(file)
@@ -272,10 +283,10 @@ extension Workspace {
             collections: collectionsLoaded ? collections.store : nil)
     }
 
-    /// Whether anything has been done to `file` in this session.
+    /// Whether `file` has marks or steps to undo. Edits are saved as they are made, so `replacementHasOwnWork` finds them;
+    /// `decisions` also holds every file that was only looked at.
     private func isEditedNow(_ file: URL) -> Bool {
-        decisions.keys.contains { $0.mediaFile.standardizedFileURL == file }
-            || editHistory.entries.contains { $0.media.contains { $0.mediaFile == file } }
+        editHistory.entries.contains { $0.media.contains { $0.mediaFile == file } }
             || workflow.mark(for: file) != .unmarked
             || virtualCopies(of: file).contains { workflow.mark(for: $0) != .unmarked }
     }
@@ -303,10 +314,11 @@ extension Workspace {
         libraryBookmarkTasks.removeValue(forKey: relink.to)?.task.cancel()
         if selection == replacement {
             select(nil)
-            decisions[replacement] = nil
         } else if selection?.mediaFile == missing {
             select(nil)
         }
+        // It may have been looked at before, which keeps an edit in memory that would hide the one it gets now.
+        decisions[replacement] = nil
         let copies = virtualCopies(of: missing)
         var movedOldByNew: [String: String] = [relink.to: relink.from]
         for copy in copies {
@@ -356,14 +368,13 @@ extension Workspace {
             return editsBefore[path] != edit
         }
         if !rewritten.isEmpty {
-            for url in Array(decisions.keys) {
-                let key = LibraryPathKey.normalizedFilePath(url.path)
-                if let edit = rewritten[key] {
-                    decisions[url] = savedGrade(edit, for: url)
-                }
-            }
-            if let selection, let edit = rewritten[LibraryPathKey.normalizedFilePath(selection.path)] {
-                grade = savedGrade(edit, for: selection)
+            for (url, decision) in decisions { decisions[url] = decision.movingReferences(relink.pathRemap.newPath) }
+            if let selection, rewritten[LibraryPathKey.normalizedFilePath(selection.path)] != nil {
+                // The relink is the step to undo, not what it does to the edit on screen.
+                let wasApplying = applyingEditHistory
+                applyingEditHistory = true
+                grade = grade.movingReferences(relink.pathRemap.newPath)
+                applyingEditHistory = wasApplying
             }
             if rewritten.contains(where: { editsBefore[movedOldByNew[$0.key] ?? $0.key]?.snapshots != $0.value.snapshots }) {
                 movesSnapshots = true

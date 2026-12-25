@@ -190,6 +190,15 @@ extension Workspace {
         scheduleLibraryWrite()
     }
 
+    /// Undo or Redo went through changes to a copy that is still deleted afterwards. They are kept with it, for when it
+    /// comes back. `false` for a file that isn't a deleted copy.
+    func updateDeletedVirtualCopy(_ copy: URL, _ change: (inout DeletedVirtualCopy) -> Void) -> Bool {
+        guard var saved = projectSession.deletedVirtualCopies[copy] else { return false }
+        change(&saved)
+        projectSession.deletedVirtualCopies[copy] = saved
+        return true
+    }
+
     /// Saves a deleted copy again once Undo has put it back.
     func saveReturnedVirtualCopy(_ copy: URL) {
         guard saveEnabled, let saved = projectSession.deletedVirtualCopies.removeValue(forKey: copy) else { return }

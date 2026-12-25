@@ -812,6 +812,11 @@ public enum TranscriptEditor {
                 }
             }
 
+            // Speech before the first picture or after the last has no frame to cut at, so the cut can take in much more
+            // than the words, or leave some of them.
+            let missesWord = candidate.proposalKind != .pause
+                && max(abs((sourceStart - candidate.rawStart).seconds), abs((sourceEnd - candidate.rawEnd).seconds)) > 0.1
+
             let enabled = blockedReason == nil
             let checked = enabled ? candidate.defaultChecked : false
             proposals.append(TranscriptCutProposal(
@@ -827,7 +832,7 @@ public enum TranscriptEditor {
                 contextAfter: candidate.contextAfter,
                 enabled: enabled,
                 checked: checked,
-                requiresEstimatedAcknowledgement: candidate.edgeUncertain || touchesNeighbourWord,
+                requiresEstimatedAcknowledgement: candidate.edgeUncertain || touchesNeighbourWord || missesWord,
                 blockedReason: blockedReason
             ))
         }

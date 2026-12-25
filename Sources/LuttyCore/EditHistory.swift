@@ -1,6 +1,16 @@
 import Foundation
 import LuttyFoundation
 
+public extension Grade {
+    /// This edit with every Shot Match reference where `newPath` says it is now, and all else as it is on screen.
+    func movingReferences(_ newPath: (String) -> String?) -> Grade {
+        var next = self
+        next.shotMatch = shotMatch?.movingReference(newPath)
+        next.shotGrades = shotGrades.movingReferences(newPath)
+        return next
+    }
+}
+
 public enum EditScope: String, CaseIterable, Identifiable, Sendable {
     case media, styles, picture, text, timeline, audio, batch
 
@@ -814,7 +824,9 @@ public struct EditHistory: Sendable {
                 guard let next = moved(patch.media) else { return patch }
                 return MediaPatch(
                     media: next, deltas: patch.deltas, moments: patch.moments, mark: patch.mark,
-                    notes: patch.notes, snapshots: patch.snapshots,
+                    notes: patch.notes, snapshots: patch.snapshots.map {
+                        .init(media: next, before: $0.before, after: $0.after)
+                    },
                     membership: patch.membership.map {
                         .init(media: next, isAdded: $0.isAdded, position: $0.position)
                     }, relink: patch.relink)
@@ -825,6 +837,7 @@ public struct EditHistory: Sendable {
             updated.undoOrder = previous.undoOrder
             transactions[index] = updated
         }
+        moveReferences(from: old, to: replacement)
         // A file that made room is in the order too.
         for index in transactions.indices {
             guard let order = transactions[index].order else { continue }
@@ -835,6 +848,68 @@ public struct EditHistory: Sendable {
             transactions[index].order = .init(media: following(order.media), before: following(order.before), after: following(order.after))
         }
         return true
+    }
+
+    /// The edits of any file can name the one that moved, as the reference of a Shot Match. A step only applies to an
+    /// edit that is exactly as it left it, so the steps have to follow as the saved edits do.
+    private mutating func moveReferences(from old: URL, to replacement: URL) {
+        func newPath(_ path: String) -> String? {
+            VirtualCopyKey.relinkedPath(for: path, from: old.path, to: replacement.path)
+        }
+        for index in transactions.indices {
+            let previous = transactions[index]
+            var changed = false
+            let patches = previous.patches.map { patch in
+                let deltas = patch.deltas.map { delta in
+                    guard delta.field == .match || delta.field == .shotGrades else { return delta }
+                    let next = FieldDelta(field: delta.field, before: delta.before.movingReferences(newPath),
+                                          after: delta.after.movingReferences(newPath))
+                    if next.before != delta.before || next.after != delta.after { changed = true }
+                    return next
+                }
+                let snapshots = patch.snapshots.map { change in
+                    let next = EditHistorySnapshotsChange(
+                        media: change.media, before: Self.moving(old.path, to: replacement.path, in: change.before),
+                        after: Self.moving(old.path, to: replacement.path, in: change.after))
+                    if next != change { changed = true }
+                    return next
+                }
+                return MediaPatch(media: patch.media, deltas: deltas, moments: patch.moments, mark: patch.mark,
+                                  notes: patch.notes, snapshots: snapshots, membership: patch.membership, relink: patch.relink)
+            }
+            guard changed else { continue }
+            var updated = Transaction(entry: previous.entry, patches: patches, key: previous.key, gesture: previous.gesture,
+                                      time: previous.time, order: previous.order)
+            updated.undoOrder = previous.undoOrder
+            transactions[index] = updated
+        }
+    }
+
+    /// Encoded snapshots with the file at `old`, and copies of it, at `new`. Everything else stays byte for byte, because
+    /// a step compares them with the ones the file has.
+    private static func moving(_ old: String, to new: String, in json: Data) -> Data {
+        // A copy has its mark before the extension, so what comes before and after it is replaced around it.
+        let marked = UUID(), mark = marked.uuidString.lowercased()
+        func quoted(_ path: String) -> String? {
+            (try? JSONEncoder().encode(path)).map { String(decoding: $0, as: UTF8.self) }
+        }
+        guard var text = String(data: json, encoding: .utf8), let from = quoted(old), let to = quoted(new),
+              let copyFrom = quoted(VirtualCopyKey.path(copying: old, id: marked))?.components(separatedBy: mark),
+              let copyTo = quoted(VirtualCopyKey.path(copying: new, id: marked))?.components(separatedBy: mark),
+              copyFrom.count == 2, copyTo.count == 2 else { return json }
+        text = text.replacingOccurrences(of: from, with: to)
+        var start = text.startIndex
+        while let head = text.range(of: copyFrom[0], range: start..<text.endIndex) {
+            start = head.upperBound
+            guard let end = text.index(head.upperBound, offsetBy: mark.count, limitedBy: text.endIndex),
+                  text[end...].hasPrefix(copyFrom[1]) else { continue }
+            let copy = copyTo[0] + text[head.upperBound..<end] + copyTo[1]
+            let tail = text.index(end, offsetBy: copyFrom[1].count)
+            let offset = text.distance(from: text.startIndex, to: head.lowerBound) + copy.count
+            text.replaceSubrange(head.lowerBound..<tail, with: copy)
+            start = text.index(text.startIndex, offsetBy: offset)
+        }
+        return Data(text.utf8)
     }
 
     private func names(_ url: URL) -> Bool {
@@ -1209,6 +1284,14 @@ private enum Value: Sendable, Equatable {
         case let (.audio(a), .audio(b)): a == b
         case let (.reelCover(a), .reelCover(b)): a == b
         default: false
+        }
+    }
+
+    func movingReferences(_ newPath: (String) -> String?) -> Self {
+        switch self {
+        case .match(let layer): .match(layer?.movingReference(newPath))
+        case .shotGrades(let grades): .shotGrades(grades.movingReferences(newPath))
+        default: self
         }
     }
 

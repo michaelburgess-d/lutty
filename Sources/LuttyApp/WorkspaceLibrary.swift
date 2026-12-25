@@ -674,8 +674,13 @@ extension Workspace {
             case .relink(let replacement):
                 let canonicalReplacement = replacement.standardizedFileURL
                 let targetKey = LibraryPathKey.normalizedFilePath(canonicalReplacement.path)
-                if media.contains(missing) {
-                    // Moving only the edits would leave the tray and the project naming a file without any.
+                let isListed = activeProject == nil || media.contains(canonicalReplacement)
+                    || projectSession.unresolvedMedia.keeps(missing.path)
+                    || MissingMediaResolver.sampleSubpath(from: path) != nil
+                let isTrashed = canonicalReplacement.pathComponents.contains { $0 == ".Trash" || $0 == ".Trashes" }
+                if media.contains(missing) || !isListed || isTrashed {
+                    // Moving only the edits would leave them with a file the project doesn't show, and the file it does
+                    // show without any.
                     unresolved.append(missing)
                 } else if let problem = relinkProblemLocal(
                     missing,
@@ -1300,6 +1305,7 @@ extension Workspace {
         missingFiles.removeAll { $0 == missing || $0.standardizedFileURL == target }
         sampleMissingFiles.removeAll { $0 == missing || $0.standardizedFileURL == target }
         guard !FileManager.default.fileExists(atPath: target.path) else {
+            addReturnedProjectFiles()
             status = "\(missing.lastPathComponent) is back, so its edits were kept."
             return
         }
@@ -1314,6 +1320,7 @@ extension Workspace {
         let removed = missingFiles.filter { !FileManager.default.fileExists(atPath: $0.path) }
         missingFiles.removeAll()
         sampleMissingFiles.removeAll()
+        addReturnedProjectFiles()
         guard !removed.isEmpty else {
             status = "The missing files are back, so their edits were kept."
             return

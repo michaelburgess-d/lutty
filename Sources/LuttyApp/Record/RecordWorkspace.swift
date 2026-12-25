@@ -1603,7 +1603,11 @@ final class RecordWorkspace: ObservableObject {
         if let background { attachments["background"] = ProjectMediaRef(absolutePath: background.standardizedFileURL.path) }
         if let content1 { attachments["content1"] = ProjectMediaRef(absolutePath: content1.standardizedFileURL.path) }
         if let content2 { attachments["content2"] = ProjectMediaRef(absolutePath: content2.standardizedFileURL.path) }
-        for (index, path) in overlaySourcePathsByImportedPath.values.enumerated() {
+        let overlays = (activeLayout.customParts ?? []).compactMap { part -> String? in
+            guard case let .image(path, _) = part.content else { return nil }
+            return overlaySourcePathsByImportedPath[path]
+        }
+        for (index, path) in overlays.enumerated() {
             attachments["overlay-\(index)"] = ProjectMediaRef(absolutePath: path)
         }
         let customLayoutJSON: String? = if hasCustomizedActiveLayout {

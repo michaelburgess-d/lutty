@@ -828,18 +828,25 @@ public enum TranscriptAnalyzer {
             var mergedOverlap: [RawSegment] = []
             var matchedNext: Set<Int> = []
 
+            /// How well two segments match, or nil. The same word at the same place wins over any other that overlaps.
+            func match(_ a: RawSegment, _ b: RawSegment) -> Double? {
+                let overlap = min(a.endSeconds, b.endSeconds) - max(a.startSeconds, b.startSeconds)
+                let word = TranscriptFillerDetector.normalizedWord(a.text)
+                let isSame = !word.isEmpty && word == TranscriptFillerDetector.normalizedWord(b.text)
+                    && abs(a.startSeconds - b.startSeconds) <= 0.25
+                return isSame ? 1_000 + overlap : overlap > 0 ? overlap : nil
+            }
+
             for prevSeg in prevOverlap {
                 let prevMid = (prevSeg.startSeconds + prevSeg.endSeconds) * 0.5
-                let prevNorm = TranscriptFillerDetector.normalizedWord(prevSeg.text)
                 var bestMatchIndex: Int?
+                var bestScore = 0.0
                 for (nextIdx, nextSeg) in nextOverlap.enumerated() where !matchedNext.contains(nextIdx) {
-                    let timeOverlap = min(prevSeg.endSeconds, nextSeg.endSeconds) - max(prevSeg.startSeconds, nextSeg.startSeconds)
-                    let nextNorm = TranscriptFillerDetector.normalizedWord(nextSeg.text)
-                    let closeMatch = !prevNorm.isEmpty && prevNorm == nextNorm && abs(prevSeg.startSeconds - nextSeg.startSeconds) <= 0.25
-                    if timeOverlap > 0 || closeMatch {
-                        bestMatchIndex = nextIdx
-                        break
-                    }
+                    // A word that only touches the next one's place leaves it for the word that belongs there.
+                    guard let score = match(prevSeg, nextSeg), score > bestScore,
+                          !prevOverlap.contains(where: { (match($0, nextSeg) ?? 0) > score }) else { continue }
+                    bestScore = score
+                    bestMatchIndex = nextIdx
                 }
                 if let matchIdx = bestMatchIndex {
                     matchedNext.insert(matchIdx)

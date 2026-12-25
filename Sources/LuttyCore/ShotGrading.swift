@@ -252,6 +252,15 @@ public struct ShotGrades: Codable, Equatable, Hashable, Sendable {
         overrides[sectionID] = existing
     }
 
+    /// These with every Shot Match reference that `newPath` has a new place for.
+    func movingReferences(_ newPath: (String) -> String?) -> ShotGrades {
+        var next = self
+        for (id, override) in overrides {
+            if let moved = override.shotMatch?.movingReference(newPath) { next.overrides[id]?.shotMatch = moved }
+        }
+        return next
+    }
+
     public mutating func setOverride(_ override: ShotGradeOverride?, for sectionID: UUID) throws {
         guard let override, !override.isEmpty else {
             overrides.removeValue(forKey: sectionID)
