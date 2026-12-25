@@ -343,6 +343,13 @@ final class CollectionsController: ObservableObject {
         exportError = nil
         lastExportCompletion = nil
         destinationDirectory = nil
+        func choice<Choice: RawRepresentable>(_ key: String, _ standard: Choice) -> Choice where Choice.RawValue == String {
+            guard case .string(let raw) = viewState.unknownFields[key] else { return standard }
+            return Choice(rawValue: raw) ?? standard
+        }
+        output = choice("collectionsOutput", .pictures)
+        format = choice("collectionsFormat", .png)
+        includeContactSheet = viewState.unknownFields["collectionsContactSheet"] != .bool(false)
         viewMode = .grid
         proofFacingPages = false
         clearSearch()
@@ -365,6 +372,7 @@ final class CollectionsController: ObservableObject {
         } else {
             syncSelectionToActiveCollection()
         }
+        if output == .proof, !activePlacements.isEmpty { viewMode = .proof }
 
         let savedOpen: Bool = if case .bool(let flag) = viewState.unknownFields["collectionsOpen"] { flag } else { false }
         let shouldOpen = [.mediaEdit, .reel].contains(projectKind)
@@ -375,10 +383,19 @@ final class CollectionsController: ObservableObject {
         if isOpen {
             refreshSourceStates()
             refreshLargeImage()
+            refreshProofPreview()
         }
     }
 
+    func saveViewState() {
+        workspace?.scheduleProjectSidecarSave(marksChange: false)
+    }
+
     func persistViewState(into viewState: inout ProjectViewState) {
+        // Only choices that differ from the usual ones are written.
+        viewState.unknownFields["collectionsOutput"] = output == .pictures ? nil : .string(output.rawValue)
+        viewState.unknownFields["collectionsFormat"] = format == .png ? nil : .string(format.rawValue)
+        viewState.unknownFields["collectionsContactSheet"] = includeContactSheet ? nil : .bool(false)
         if isOpen {
             viewState.unknownFields["collectionsOpen"] = .bool(true)
         } else {
@@ -494,6 +511,8 @@ final class CollectionsController: ObservableObject {
         if let workspace, workspace.page != .media {
             workspace.page = .media
         }
+        // Add to Collection is in this section, which starts closed.
+        workspace?.openInspectorSection("media.selection")
         workspace?.scheduleProjectSidecarSave(marksChange: false)
     }
 
@@ -516,6 +535,8 @@ final class CollectionsController: ObservableObject {
         forgetShownPictures()
         exportError = nil
         lastExportCompletion = nil
+        // A folder chosen for one collection must not collect the pictures of the next.
+        destinationDirectory = nil
         viewMode = output == .proof && !(id.flatMap { store[$0]?.placements.isEmpty } ?? true) ? .proof : .grid
         clearSearch()
         syncSelectionToActiveCollection()

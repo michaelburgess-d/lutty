@@ -6,6 +6,7 @@ import LuttyCore
 import LuttyDesignSystem
 import LuttyFoundation
 import LuttySemantic
+import SwiftUI
 import UniformTypeIdentifiers
 
 /// Intake, selection, keyboard navigation, reordering, picture edits, source recovery and looks
@@ -241,11 +242,15 @@ extension CollectionsController {
     }
 
     func selectBlockedPictures() {
-        let blocked = blockedPlacementIDs
-        guard !blocked.isEmpty else { return }
-        selectedPlacementIDs = blocked
-        currentPlacementID = activePlacements.first { blocked.contains($0.id) }?.id
-        selectionAnchorID = currentPlacementID
+        // One at a time, because Locate… and Use Changed File work on one picture. Asking again goes to the next.
+        let blockedIDs = blockedPlacementIDs
+        let blocked = activePlacements.map(\.id).filter(blockedIDs.contains)
+        guard let first = blocked.first else { return }
+        let shown = selectedPlacementIDs.count == 1 ? blocked.firstIndex { selectedPlacementIDs.contains($0) } : nil
+        let next = shown.map { blocked[($0 + 1) % blocked.count] } ?? first
+        selectedPlacementIDs = [next]
+        currentPlacementID = next
+        selectionAnchorID = next
         setViewMode(.grid)
     }
 
@@ -332,8 +337,26 @@ extension CollectionsController {
         }
     }
 
-    func dragReorder(ids: Set<UUID>, toIndex destination: Int) {
-        guard let collection = activeCollection, !ids.isEmpty else { return }
+    /// A picture that is part of the selection takes the rest of it along.
+    func draggedPictures(_ id: UUID) -> Set<UUID> {
+        selectedPlacementIDs.contains(id) ? selectedPlacementIDs : [id]
+    }
+
+    /// Pictures dragged later land after the tile under the pointer, and pictures dragged earlier land before it. Nil
+    /// over one of the dragged pictures, where nothing would move.
+    func dropEdge(dragging id: UUID, onto target: Int) -> HorizontalEdge? {
+        dropEdge(of: draggedPictures(id), onto: target)
+    }
+
+    private func dropEdge(of ids: Set<UUID>, onto target: Int) -> HorizontalEdge? {
+        let placements = activePlacements
+        guard placements.indices.contains(target), !ids.contains(placements[target].id),
+              let first = placements.firstIndex(where: { ids.contains($0.id) }) else { return nil }
+        return first < target ? .trailing : .leading
+    }
+
+    func dragReorder(ids: Set<UUID>, onto target: Int) {
+        guard let collection = activeCollection, let edge = dropEdge(of: ids, onto: target) else { return }
         commitPendingGesture()
         if let pinnedIndex = collection.placements.firstIndex(where: { ids.contains($0.id) && $0.isPinned }) {
             let message = "Picture \(pinnedIndex + 1) is pinned. Unpin it to move it."
@@ -341,6 +364,13 @@ extension CollectionsController {
             luttyAnnounce(message)
             return
         }
+        // `move` counts places in the finished order, where the dragged pictures no longer stand before the target and
+        // pinned ones hold their slots.
+        let placements = collection.placements
+        let ahead = placements[..<(edge == .trailing ? target + 1 : target)].count { !$0.isPinned && !ids.contains($0.id) }
+        let destination = placements.indices.first { index in
+            index - placements[..<index].count { $0.isPinned } == ahead
+        } ?? placements.count
         do {
             try mutate { try $0.edit(collection.id, "Reorder Pictures") { try $0.move(ids, to: destination) } }
             if let updated = activeCollection,
@@ -424,7 +454,7 @@ extension CollectionsController {
             }
             if viewMode == .large { refreshLargeImage() }
             let noun = ids.count == 1 ? "1 picture" : "\(ids.count) pictures"
-            luttyAnnounce("Removed \(noun)")
+            LayoutUndoNotices.shared.show("Removed \(noun)", systemImage: "trash", onUndo: undoIfLatest())
         } catch {
             workspace?.reportWorkflowStatus(FailureText.plainReason(for: error))
         }

@@ -84,7 +84,7 @@ extension CollectionsController {
         }
         let folder = resolvedExportDirectory
         if let folder {
-            parts.append(Self.shortPath(folder))
+            parts.append("→ \(Self.shortPath(folder))")
         }
         return parts.joined(separator: " · ")
     }

@@ -444,7 +444,10 @@ extension Workspace {
 
     private func setHistoryNotice(_ direction: EditDirection, actionTitle: String) {
         let verb = direction == .undo ? "Undid" : "Redid"
-        lastCommandNotice = "\(verb): \(actionTitle)"
+        let notice = "\(verb): \(actionTitle)"
+        lastCommandNotice = notice
+        // The words beside the arrows are hidden in a narrow window.
+        notices.showResult(notice)
         luttyAnnounce("\(verb) \(actionTitle)")
     }
 

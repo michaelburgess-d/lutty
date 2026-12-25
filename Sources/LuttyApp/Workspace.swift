@@ -236,7 +236,7 @@ final class Workspace: ObservableObject {
             controller.$nameSheet.dropFirst().map { _ in () }.eraseToAnyPublisher(),
             controller.$returnCollectionID.dropFirst().removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
             controller.$selectedCollectionID.dropFirst().removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
-            controller.$selectedPlacementIDs.dropFirst().map(\.isEmpty).removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            controller.$selectedPlacementIDs.dropFirst().map(\.count).removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
             controller.$liveCollection.dropFirst().map { $0 == nil }.removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
             controller.$store.dropFirst().map { [weak self] _ in
                 MainActor.assumeIsolated { self?.lastCommandNotice = nil }

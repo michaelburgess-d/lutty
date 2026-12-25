@@ -66,22 +66,24 @@ struct CollectionsPageView: View {
                     PreviewTopStripDivider()
                     PreviewTopStripButton(
                         "−1 Frame",
-                        systemImage: "chevron.left",
+                        systemImage: "backward.frame",
                         accessibilityLabel: "Previous Frame"
                     ) {
                         collections.stepSelectedFrame(by: -1)
                     }
-                    .optionTooltip("Previous Frame", detail: "Step one frame earlier in this film (,).")
+                    .optionTooltip("Previous Frame", detail: "Step one frame earlier in this film.",
+                                   key: .fixed(.collectionPreviousFrame))
                     .accessibilityIdentifier("lutty.collections.topStrip.prevFrame")
 
                     PreviewTopStripButton(
                         "+1 Frame",
-                        systemImage: "chevron.right",
+                        systemImage: "forward.frame",
                         accessibilityLabel: "Next Frame"
                     ) {
                         collections.stepSelectedFrame(by: 1)
                     }
-                    .optionTooltip("Next Frame", detail: "Step one frame later in this film (.).")
+                    .optionTooltip("Next Frame", detail: "Step one frame later in this film.",
+                                   key: .fixed(.collectionNextFrame))
                     .accessibilityIdentifier("lutty.collections.topStrip.nextFrame")
                 }
 
@@ -97,7 +99,8 @@ struct CollectionsPageView: View {
                     }
                     .optionTooltip(
                         "Remove",
-                        detail: "Take the selected pictures out of this collection. Your files and edits are untouched."
+                        detail: "Take the selected pictures out of this collection. Your files and edits are untouched.",
+                        key: .fixed(.collectionRemove)
                     )
                     .accessibilityIdentifier("lutty.collections.topStrip.remove")
                 }
@@ -218,7 +221,8 @@ private struct CollectionsGridView: View {
                                 isSelected: collections.selectedPlacementIDs.contains(id),
                                 isCurrent: collections.currentPlacementID == id,
                                 isGridFocused: gridFocused,
-                                isDropTarget: dropTargetIndex.value == index,
+                                dropEdge: dropTargetIndex.value == index
+                                    ? draggedID.value.flatMap { collections.dropEdge(dragging: $0, onto: index) } : nil,
                                 thumbnail: thumb.image,
                                 isUpdating: thumb.isUpdating,
                                 problemBadge: collections.placementProblemBadge(placement),
@@ -296,6 +300,7 @@ private struct CollectionsGridView: View {
                 }
             }
         }
+        .luttyHint("collections") { HoverHints.line("Drag or ⌥-arrow to reorder", "Space shows it large") }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Pictures in \(collection.name)")
         .accessibilityIdentifier("lutty.collections.grid")
@@ -334,14 +339,12 @@ private struct CollectionTileDropDelegate: DropDelegate {
         }
         guard let dragged = draggedID.value,
               let provider = info.itemProviders(for: [UTType.plainText]).first else { return false }
-        let ids: Set<UUID> = collections.selectedPlacementIDs.contains(dragged)
-            ? collections.selectedPlacementIDs
-            : [dragged]
+        let ids = collections.draggedPictures(dragged)
         let index = targetIndex
         // An earlier drag that was let go elsewhere is still remembered, so check that this is the same picture.
         _ = provider.loadObject(ofClass: String.self) { [collections] text, _ in
             guard text == dragged.uuidString else { return }
-            Task { @MainActor in collections.dragReorder(ids: ids, toIndex: index) }
+            Task { @MainActor in collections.dragReorder(ids: ids, onto: index) }
         }
         return true
     }

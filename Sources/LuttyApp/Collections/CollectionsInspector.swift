@@ -184,6 +184,14 @@ struct CollectionsInspector: View {
         let selectionValue: Bool? = allWithEdits ? true : (allOriginal ? false : nil)
 
         VStack(alignment: .leading, spacing: 4) {
+            if uniqueSources.count == 1, let sourceID = uniqueSources.first,
+               let source = collection.sources.first(where: { $0.id == sourceID }),
+               source.kind == .film, case let count = collection.placements.count(where: { $0.sourceID == sourceID }), count > 1 {
+                Text("Changes all \(count) pictures from \(source.name)")
+                    .font(LuttyTheme.captionFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             LuttySegments(
                 title: "Show",
                 selection: Binding<Bool?>(
@@ -210,16 +218,6 @@ struct CollectionsInspector: View {
                 }
             )
             .accessibilityIdentifier("lutty.collections.picture.showsEdits")
-
-            if uniqueSources.count == 1, let sourceID = uniqueSources.first,
-               let source = collection.sources.first(where: { $0.id == sourceID }),
-               source.kind == .film {
-                let count = collection.placements.count { $0.sourceID == sourceID }
-                Text("Applies to \(count == 1 ? "1 picture" : "all \(count) pictures") from \(source.name).")
-                    .font(LuttyTheme.captionFont)
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
         }
     }
 
@@ -434,6 +432,9 @@ struct CollectionsInspector: View {
                 }
             }
         }
+        .onChange(of: collections.output) { collections.saveViewState() }
+        .onChange(of: collections.format) { collections.saveViewState() }
+        .onChange(of: collections.includeContactSheet) { collections.saveViewState() }
         .sheet(item: $collections.pageStyleSheet) { sheet in
             CollectionPageStyleSheetHost(collections: collections, sheet: sheet)
         }

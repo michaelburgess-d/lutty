@@ -43,8 +43,8 @@ struct CollectionsPrimaryActionHeader: View {
                 }
                 .buttonStyle(.plain)
                 .optionTooltip(
-                    "Select Blocked Pictures",
-                    detail: "Selects the pictures whose files are missing or changed, or that can’t be shown."
+                    count == 1 ? "Show the Picture" : "Show the Next One",
+                    detail: "Selects a picture whose file is missing or changed, or that can’t be shown, so you can fix it."
                 )
                 .accessibilityIdentifier("lutty.collections.blockedLink")
             }

@@ -128,13 +128,34 @@ lutty-cli --project Book.luttyproj collection export "Autumn Book" ./book --cont
 - `collection list` and `collection show NAME` report the collections, their pictures in order, and whether each file is `ready`, `missing` or `changed`.
 - `collection create NAME`, `collection rename NAME NEW`, `collection duplicate NAME [NEW]` and `collection delete NAME` manage them. Names ignore case and are unique in a project.
 - `collection add` puts pictures at the end, or at `--position N`. Pictures already there are left out and counted in `alreadyThere`; `--repeat` adds them again. Photos show the project's edits and film frames show the original, unless `--edits on|off` says otherwise. A saved selection keeps its own choice.
-- PICTURE is a position from 1, or an ID from `collection show`. `collection move NAME PICTURE... --to N` reorders, `collection remove NAME PICTURE...` takes pictures out, and `collection set NAME PICTURE...` changes `--rating`, `--note`, `--pin` or the frame, with `--step N` or `--at TIME`. A pinned picture keeps its number while others move. Notes are never exported.
+- PICTURE is a position from 1, or an ID from `collection show`. `collection move NAME PICTURE... --to N` reorders, `collection remove NAME PICTURE...` takes pictures out, and `collection set NAME PICTURE...` changes `--rating`, `--note`, `--pin`, `--focus X,Y|centre` (the part of the picture to keep when a PDF proof fills its space; 0 to 1 on each axis from the top left), or the frame with `--step N` or `--at TIME`. A pinned picture keeps its number while others move. Notes are never exported.
 - `collection look NAME` sets the look over the whole collection. `--source FILE` sets one film's or photo's own look, which goes underneath. `--picture N,...` changes only those pictures, on `--layer film` or `collection`. `--strength` alone adjusts the current look and `--clear` returns to the shared one, or to none.
 - `collection source NAME FILE` switches all of a file's pictures between edited and original with `--edits`, sets a film's credit with `--title`, and takes a replaced file with `--accept`. A film is accepted only when every chosen frame is still at exactly the same time.
-- `collection search NAME TEXT` looks through the collection's own films and photos, or only `--source FILE`. It finds words in subtitle files beside a film and in its own subtitle streams, and pictures when a search model is installed. Each match gives the `seconds` to use with `collection add --at`, and `coverage` says which tracks were read, how far apart the pictures looked at were, and what could not be searched.
+- `collection search NAME TEXT` looks through the collection's own films and photos, or only `--source FILE`. It finds words in subtitle files beside a film and in its own subtitle streams, words shown on screen in photos and film frames (skip with `--no-text`), and pictures when a search model is installed. Each match gives the `seconds` to use with `collection add --at` (left out for photos), and `coverage` says which subtitle tracks were read, how far apart the on-screen text and picture samples were (`textInterval`, `pictureInterval`), and what could not be searched.
 - `collection undo` and `collection redo` work on every collection change in the project, and are saved with it.
 - `collection export NAME DIR` writes numbered full-size stills. `--contact-sheet` adds a labelled sheet and `--credits` adds each film's title and subtitles. A missing or changed file stops the export; `--skip-missing` leaves its pictures out and lists them under `omitted`. Nothing is overwritten.
-- `collection proof NAME FILE.pdf` writes a PDF for review with one whole picture on each page. `--page a4|a5|letter|square`, `--orientation landscape|portrait` and `--margin MM` set the page (A4 landscape and 15 mm if left out), and `--captions` adds each page's number, file name and time. `lowResolution` lists pictures printed at fewer than 150 pixels per inch. It is a proof, not a print-ready file.
+- `collection page NAME` shows or saves how a collection's PDF proof is laid out: `--page a4|a5|letter|square`, `--orientation landscape|portrait`, `--layout single|pair|contact-sheet`, `--columns 2-6`, `--fit whole|fill`, `--margin MM`, `--captions on|off` and `--credits on|off`. Changes can be undone with `collection undo`.
+- `collection proof NAME FILE.pdf` writes a PDF for review with that setup (at first A4 landscape, 15 mm margins and one whole picture on each page). The same options change it for one run only, with `--captions` and `--credits` as plain switches. Each page in the result lists its `pictures`, `lowResolution` lists the pages with a picture under 150 pixels per inch, and `lowResolutionPictures` names them. It is a proof, not a print-ready file.
+- `collection style list`, `show STYLE`, `rename STYLE NEW` and `remove STYLE` manage saved page styles, without a project. `collection style save STYLE --from COLLECTION [--replace]` saves a collection's page setup and credit type, never its file names, titles, dialogue or notes. `collection style apply STYLE COLLECTION [--font NAME]` copies them onto a collection as one step to undo. A missing font stops it unless `--font` gives an installed one. `LUTTY_PAGE_STYLES_PATH` or `LUTTY_PAGE_STYLES_DIR` keeps the styles somewhere else.
+
+## Clip sequences
+
+A clip sequence turns one long video in a project into a numbered set of short clips. It is saved in the project and never changes the video. Each command needs `--project`, and the video must already be in the project.
+
+```sh
+lutty-cli --project Lesson.luttyproj clips find Lesson.mp4 --split silence --lead-in 0.4 --lead-out 0.4 --min-length 2 --short merge
+lutty-cli --project Lesson.luttyproj clips set Lesson.mp4 1 --title "Introduction" --start 0.5 --end 18
+lutty-cli --project Lesson.luttyproj clips export Lesson.mp4 ./clips --name "{index:02} - {title}" --dry-run
+lutty-cli --project Lesson.luttyproj clips export Lesson.mp4 ./clips --name "{index:02} - {title}"
+```
+
+- `clips find FILE --split moments|silence [--lead-in S] [--lead-out S] [--min-length S] [--short merge|drop]` finds clips from the video's moments or its pauses, and saves them.
+- `clips show FILE` lists the clips in order, with the rules that found them.
+- `clips add FILE --start S --end S [--title T]` adds a clip by hand, and `clips remove FILE N` takes one out.
+- `clips set FILE N [--start S] [--end S] [--title T] [--include on|off]` changes one. N is a position from 1, or a clip's ID.
+- `clips move FILE N --to M` reorders, `clips split FILE N --at S` splits at a time in the video, and `clips merge FILE N` joins a clip to the next when they follow each other in the video.
+- `clips undo` and `clips redo` work on every clip change in the project, and are saved with it.
+- `clips export FILE FOLDER [--preset ID] [--name PATTERN]` exports every included clip with the video's own grade, cuts, speed changes, text and sound. `--dry-run` only lists them. Names can use `{index}`, `{index:02}`, `{title}` and `{source}`. Existing files are never replaced.
 
 ## Design coverage
 
