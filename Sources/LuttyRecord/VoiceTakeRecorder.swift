@@ -8,10 +8,13 @@ import os
 public struct RecordedVoiceTake: Equatable, Sendable {
     public let url: URL
     public let durationSeconds: Double
+    /// Why the take ended before the person pressed Stop. The file holds everything up to then.
+    public let interruption: String?
 
-    public init(url: URL, durationSeconds: Double) {
+    public init(url: URL, durationSeconds: Double, interruption: String? = nil) {
         self.url = url
         self.durationSeconds = durationSeconds
+        self.interruption = interruption
     }
 }
 
@@ -48,29 +51,39 @@ public final class VoiceTakeRecorder: @unchecked Sendable {
 
     private struct State {
         var phase: Phase = .idle
+        /// Set once the microphone is running, so an interruption after it leaves a take worth keeping.
+        var started = false
         var generation: UInt64 = 0
         var backend: (any RecordCaptureStreamBackend)?
         var outputURL: URL?
         var file: AVAudioFile?
         var framesWritten: Int64 = 0
-        var writeError: Error?
+        var writeFailed = false
         var faultMessage: String?
     }
 
     private let authorizer: any RecordCapturePermissionAuthorizer
     private let backendFactory: any RecordCaptureBackendFactory
+    private let write: @Sendable (AVAudioFile, AVAudioPCMBuffer) throws -> Void
     private let writerQueue = DispatchQueue(label: "lutty.voiceTake.writer", qos: .userInitiated)
     private let stateLock = OSAllocatedUnfairLock(uncheckedState: State())
 
     private let targetSampleRate = 48_000.0
     private let targetChannels = 1
 
-    public init(
-        authorizer: any RecordCapturePermissionAuthorizer = SystemRecordCapturePermissionAuthorizer(),
-        backendFactory: any RecordCaptureBackendFactory = SystemRecordCaptureBackendFactory()
+    public convenience init() {
+        self.init(authorizer: SystemRecordCapturePermissionAuthorizer(), backendFactory: SystemRecordCaptureBackendFactory())
+    }
+
+    /// `write` lets a test fill the disk.
+    init(
+        authorizer: any RecordCapturePermissionAuthorizer,
+        backendFactory: any RecordCaptureBackendFactory,
+        write: @escaping @Sendable (AVAudioFile, AVAudioPCMBuffer) throws -> Void = { try $0.write(from: $1) }
     ) {
         self.authorizer = authorizer
         self.backendFactory = backendFactory
+        self.write = write
     }
 
     public var isRecording: Bool {
@@ -78,7 +91,8 @@ public final class VoiceTakeRecorder: @unchecked Sendable {
     }
 
     /// Ensures microphone permission (requesting if `.notDetermined`) and starts recording to `destinationURL`.
-    /// Never routes microphone input to any audio output device.
+    /// Never routes microphone input to any audio output device. After `onInterrupt`, `finish()` returns what was
+    /// recorded until then.
     public func start(
         deviceID: String?,
         destinationURL: URL,
@@ -89,11 +103,12 @@ public final class VoiceTakeRecorder: @unchecked Sendable {
             guard s.phase == .idle else { throw VoiceTakeRecorderError.alreadyRecording }
             s.generation &+= 1
             s.phase = .starting
+            s.started = false
             s.backend = nil
             s.outputURL = nil
             s.file = nil
             s.framesWritten = 0
-            s.writeError = nil
+            s.writeFailed = false
             s.faultMessage = nil
             return s.generation
         }
@@ -191,11 +206,13 @@ public final class VoiceTakeRecorder: @unchecked Sendable {
             let becameRecording = stateLock.withLockUnchecked { s -> Bool in
                 guard s.generation == myGen, s.phase == .starting, !Task.isCancelled else { return false }
                 s.phase = .recording
+                s.started = true
                 return true
             }
             guard becameRecording else {
+                let fault = stateLock.withLockUnchecked { $0.generation == myGen ? $0.faultMessage : nil }
                 await abortStart(generation: myGen, backend: micBackend, url: destinationURL)
-                throw CancellationError()
+                throw fault.map(VoiceTakeRecorderError.interrupted) ?? CancellationError()
             }
         } catch {
             await abortStart(generation: myGen, backend: micBackend, url: destinationURL)
@@ -203,11 +220,14 @@ public final class VoiceTakeRecorder: @unchecked Sendable {
         }
     }
 
-    /// Stops recording, closes the WAV file, and returns the recorded take. Deletes the file if empty, faulted, or cancelled.
+    /// Stops recording, closes the WAV file, and returns the recorded take, including one that an unplugged microphone
+    /// or a full disk cut short. Deletes the file only if it is empty, unreadable or cancelled.
     public func finish() async throws -> RecordedVoiceTake {
         let taken: (generation: UInt64, backend: (any RecordCaptureStreamBackend)?, url: URL) = try stateLock.withLockUnchecked { s in
-            guard s.phase == .recording, let url = s.outputURL else {
-                throw VoiceTakeRecorderError.notRecording
+            // An interrupted take is already stopping, and waits here to be collected.
+            guard s.started, s.phase == .recording || (s.phase == .stopping && s.faultMessage != nil),
+                  let url = s.outputURL else {
+                throw s.faultMessage.map(VoiceTakeRecorderError.interrupted) ?? .notRecording
             }
             s.phase = .stopping
             let activeBackend = s.backend
@@ -225,23 +245,17 @@ public final class VoiceTakeRecorder: @unchecked Sendable {
             try? FileManager.default.removeItem(at: taken.url)
             throw CancellationError()
         }
-        if let fault = outcome.fault {
-            try? FileManager.default.removeItem(at: taken.url)
-            throw VoiceTakeRecorderError.interrupted(fault)
+        var frames = outcome.frames
+        if outcome.fault != nil {
+            // A failed write may have left the file shorter than what was counted.
+            frames = min(frames, (try? AVAudioFile(forReading: taken.url))?.length ?? 0)
         }
-        if let writeError = outcome.writeError {
+        guard frames > 0 else {
             try? FileManager.default.removeItem(at: taken.url)
-            let message = ExportFailure.isDiskFull(writeError)
-                ? "The disk is full. Free some space, then try again."
-                : writeError.localizedDescription
-            throw VoiceTakeRecorderError.ioFailed(message)
+            throw outcome.fault.map(VoiceTakeRecorderError.interrupted) ?? .emptyRecording
         }
-        guard outcome.frames > 0 else {
-            try? FileManager.default.removeItem(at: taken.url)
-            throw VoiceTakeRecorderError.emptyRecording
-        }
-        let duration = Double(outcome.frames) / targetSampleRate
-        return RecordedVoiceTake(url: taken.url, durationSeconds: duration)
+        return RecordedVoiceTake(url: taken.url, durationSeconds: Double(frames) / targetSampleRate,
+                                 interruption: outcome.fault)
     }
 
     /// Cancels an active or starting recording and removes its partial file from disk.
@@ -286,24 +300,23 @@ public final class VoiceTakeRecorder: @unchecked Sendable {
     }
 
     private func drainAndClose(generation: UInt64?, resetPhaseToIdle: Bool) async
-        -> (frames: Int64, writeError: Error?, fault: String?, superseded: Bool) {
+        -> (frames: Int64, fault: String?, superseded: Bool) {
         await withCheckedContinuation { continuation in
             writerQueue.async { [weak self] in
                 guard let self else {
-                    continuation.resume(returning: (0, nil, nil, true))
+                    continuation.resume(returning: (0, nil, true))
                     return
                 }
-                let result = autoreleasepool { () -> (Int64, Error?, String?, Bool) in
+                let result = autoreleasepool { () -> (Int64, String?, Bool) in
                     self.stateLock.withLockUnchecked { s in
                         let superseded = generation.map { s.generation != $0 } ?? false
                         let frames = s.framesWritten
-                        let writeError = s.writeError
                         let fault = s.faultMessage
                         if !superseded {
                             s.file = nil
                             if resetPhaseToIdle && s.phase == .stopping { s.phase = .idle }
                         }
-                        return (frames, writeError, fault, superseded)
+                        return (frames, fault, superseded)
                     }
                 }
                 continuation.resume(returning: result)
@@ -366,8 +379,8 @@ public final class VoiceTakeRecorder: @unchecked Sendable {
         guard buffer.frameLength > 0 else { return .ignored }
         return stateLock.withLockUnchecked { s -> AppendOutcome in
             guard s.generation == generation,
-                  s.phase == .starting || s.phase == .recording,
-                  s.writeError == nil, s.faultMessage == nil,
+                  // Sound captured before Stop or a fault can still be waiting here, and belongs to the take.
+                  s.phase != .idle, !s.writeFailed,
                   let file = s.file else {
                 return .ignored
             }
@@ -377,14 +390,19 @@ public final class VoiceTakeRecorder: @unchecked Sendable {
                       buffer.format.commonFormat == .pcmFormatFloat32 else {
                     throw VoiceTakeRecorderError.ioFailed("The microphone delivered an unsupported audio format.")
                 }
-                try file.write(from: buffer)
+                try write(file, buffer)
                 s.framesWritten += Int64(buffer.frameLength)
                 return .wrote(Double(s.framesWritten) / targetSampleRate)
             } catch {
                 let message = ExportFailure.isDiskFull(error)
                     ? "The disk is full. Recording stopped."
                     : (FailureText.reason(for: error) ?? "Could not write the voice take. Recording stopped.")
-                s.writeError = error
+                s.writeFailed = true
+                // Stop or a fault has already ended the take, and `finish()` reports this.
+                guard s.phase != .stopping else {
+                    s.faultMessage = s.faultMessage ?? message
+                    return .ignored
+                }
                 s.faultMessage = message
                 s.phase = .stopping
                 let activeBackend = s.backend

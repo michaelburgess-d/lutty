@@ -437,6 +437,29 @@ def nle_timeline(cli, root):
     cli.call("history", "undo", "--scope", "timeline")
     assert [seg["gainDB"] for seg in cli.call("timeline", "list")["segments"]] == [0, 0, 0, 0, 0]
 
+    # Replacing the first shot's quiet words with the third shot's loud ones is what gets measured, here and in
+    # Match Audio, though the clip was measured and cached before.
+    loud_take = root / "dialogue-take.wav"
+    subprocess.run(
+        ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-ss", "2.4", "-t", "1.2", "-i", str(dialogue_clip),
+         "-vn", "-c:a", "pcm_s24le", str(loud_take)],
+        check=True, timeout=30,
+    )
+    old_words = cli.call("audio", "profile", "--file", str(dialogue_clip))["items"][0]["profile"]
+    cli.call("audio", "replace", "set", "--file", str(dialogue_clip), "--start", "0", "--end", "1.2",
+             "--source", str(loud_take))
+    new_words = cli.call("audio", "profile", "--file", str(dialogue_clip))["items"][0]
+    assert not new_words["cacheHit"], new_words
+    assert new_words["profile"]["integratedLUFS"] > old_words["integratedLUFS"] + 0.5, (old_words, new_words)
+    replaced_shots = cli.call("timeline", "level-dialogue")["shots"]
+    assert abs(replaced_shots[0]["speechLUFSBefore"] - dry_shots[2]["speechLUFSBefore"]) < 0.5, (replaced_shots[0], dry_shots[2])
+    assert replaced_shots[1]["speechLUFSBefore"] == dry_shots[1]["speechLUFSBefore"], (replaced_shots[1], dry_shots[1])
+    # The volumes it set are heard on the new words, so a second run finds nothing to do.
+    assert cli.call("timeline", "level-dialogue", "--dry-run")["changed"] is False
+    cli.call("history", "undo")
+    cli.call("history", "undo")
+    assert cli.call("audio", "replace", "list", "--file", str(dialogue_clip))["replacements"] == []
+
     # Letting a shot's sound run over a cut never changes what its neighbour is levelled to.
     expected_gains = [shot["suggestedGainDB"] for shot in dry_shots]
     for split in ("-0.6", "0.6"):
@@ -1327,6 +1350,18 @@ def audio_replace_voice(cli, root):
         assert n > 1000, (label, n)
         max_diff = max(abs(a[i] - b[i]) for i in range(n))
         assert max_diff < 0.002, (label, max_diff)
+
+    # The shot's volume applies to the new words as well as the old ones.
+    cli.call("timeline", "volume", "all", "-12")
+    quiet_dir = root / "replace-quiet-out"
+    quiet_dir.mkdir(parents=True, exist_ok=True)
+    quiet_exp = cli.call("export", "run", quiet_dir, "--preset", "custom")
+    assert quiet_exp["failures"] == 0 and len(quiet_exp["jobs"]) == 1, quiet_exp
+    quiet_file = Path(quiet_exp["jobs"][0]["output"])
+    for label, start_s, freq, full in [("old words", 0.20, 440.0, p440_before), ("new words", 1.20, 1000.0, p1000_inside)]:
+        ratio = tone_power(quiet_file, start_s, 0.60, freq) / full
+        assert abs(ratio - 10 ** (-12 / 20)) < 0.02, (label, ratio)
+    cli.call("history", "undo")
 
     # Reel export using a clip with a replaced voice is refused cleanly.
     blocked_reel = root / "voice-reel.mp4"

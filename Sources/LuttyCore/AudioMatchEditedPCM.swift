@@ -2,6 +2,7 @@ import AudioToolbox
 @preconcurrency import AVFoundation
 @preconcurrency import CoreMedia
 import Foundation
+import LuttyAudio
 
 /// Pre-user-DSP adapter from LuttyCore's edited and retimed PCM paths to `AudioMatchProfile`.
 ///
@@ -12,6 +13,8 @@ import Foundation
 /// - Measurements run on the **pre-user-DSP** edited PCM stream (native preview rate, channels and
 ///   BS.1770-4 layout weights, with the timeline's boundary fades and transitions only) so user gain, EQ,
 ///   denoise, voice isolation, limiter, or a prior Match Audio adjustment cannot bias a future match.
+/// - Replaced voices (`voiceReplacements`) are mixed in as the export mixes them, so the words measured are the
+///   words heard.
 ///
 /// ### Picture and timing contract
 /// - Edited ranges are **half-open** `[start, end)` converted to the shared absolute sample grid
@@ -64,6 +67,7 @@ public enum AudioMatchEditedPCM {
         track: AVAssetTrack,
         transitions: [ResolvedTransitionSpan] = [],
         levels: ShotLevels,
+        voiceReplacements: [VoiceReplacement] = [],
         editedRange: CMTimeRange? = nil
     ) async throws -> AudioMatchProfile {
         try Task.checkCancellation()
@@ -109,7 +113,9 @@ public enum AudioMatchEditedPCM {
             boundaries: boundaries,
             channelWeights: weights,
             readerTimeRange: readerRange,
-            frameRange: resolved.frameRange
+            frameRange: resolved.frameRange,
+            voiceReplacements: try await loadReplacements(voiceReplacements, in: resolved),
+            clipEndFrame: resolved.totalFrames
         )
         return try await streamAssetTrack(request)
     }
@@ -131,6 +137,7 @@ public enum AudioMatchEditedPCM {
         track: AVAssetTrack,
         segments: [TimelineSegment],
         transitions: [ResolvedTransitionSpan] = [],
+        voiceReplacements: [VoiceReplacement] = [],
         editedRange: CMTimeRange? = nil
     ) async throws -> AudioMatchProfile {
         try Task.checkCancellation()
@@ -150,7 +157,8 @@ public enum AudioMatchEditedPCM {
             sampleRate: delivery.sampleRate,
             transitions: transitions
         )
-        return try await measure(retimed: input, delivery: delivery, editedRange: editedRange)
+        return try await measure(retimed: input, delivery: delivery, voiceReplacements: voiceReplacements,
+                                 editedRange: editedRange)
     }
 
     // MARK: - Internal Core PCM route adapters
@@ -159,6 +167,7 @@ public enum AudioMatchEditedPCM {
     static func measure(
         retimed input: RetimedAudioExportInput,
         delivery: AudioDeliveryFormat,
+        voiceReplacements: [VoiceReplacement] = [],
         editedRange: CMTimeRange? = nil
     ) async throws -> AudioMatchProfile {
         try Task.checkCancellation()
@@ -172,7 +181,8 @@ public enum AudioMatchEditedPCM {
         if resolved.frameRange.isEmpty {
             return silentProfile(delivery: delivery, frameCount: 0)
         }
-        let request = RetimedReadRequest(input: input, delivery: delivery, frameRange: resolved.frameRange)
+        let request = RetimedReadRequest(input: input, delivery: delivery, frameRange: resolved.frameRange,
+                                         voiceReplacements: try await loadReplacements(voiceReplacements, in: resolved))
         return try await streamRetimedRequest(request)
     }
 
@@ -339,12 +349,23 @@ public enum AudioMatchEditedPCM {
         let channelWeights: [Double]
         let readerTimeRange: CMTimeRange?
         let frameRange: Range<Int64>
+        let voiceReplacements: [VoiceReplacementMixer.LoadedSource]
+        let clipEndFrame: Int64
     }
 
     private struct RetimedReadRequest: @unchecked Sendable {
         let input: RetimedAudioExportInput
         let delivery: AudioDeliveryFormat
         let frameRange: Range<Int64>
+        let voiceReplacements: [VoiceReplacementMixer.LoadedSource]
+    }
+
+    /// The takes heard in `range`, and those that meet its edges, which decide how the edges fade.
+    private static func loadReplacements(_ replacements: [VoiceReplacement], in range: ResolvedEditedRange) async throws
+        -> [VoiceReplacementMixer.LoadedSource] {
+        try await VoiceReplacementMixer.load(replacements.filter {
+            $0.start <= range.end.seconds && $0.end >= range.start.seconds
+        })
     }
 
     private static func streamAssetTrack(
@@ -367,7 +388,14 @@ public enum AudioMatchEditedPCM {
             throw LuttyError.message("Could not decode the selected audio track.")
         }
         reader.add(output)
-        let source = AssetReaderAudioSource(reader: reader, output: output)
+        var source: AudioSampleSource = AssetReaderAudioSource(reader: reader, output: output)
+        if !request.voiceReplacements.isEmpty {
+            let mixer = try VoiceReplacementMixer.prepare(request.voiceReplacements, rate: request.delivery.sampleRate,
+                                                          channels: request.delivery.sourceChannels,
+                                                          clipEndFrame: request.clipEndFrame)
+            source = try VoiceReplacementSampleSource(inner: source, mixer: mixer, levels: request.boundaries.levels,
+                                                      delivery: request.delivery)
+        }
         return try measure(
             source: source,
             sampleRate: request.delivery.sampleRate,
@@ -383,7 +411,15 @@ public enum AudioMatchEditedPCM {
         on queue: isolated MediaReaderQueue = MediaReaderQueue("audio.match.profile")
     ) throws -> AudioMatchProfile {
         try Task.checkCancellation()
-        let feed = try request.input.makePlaybackFeed(delivery: request.delivery)
+        var feed: AudioPreviewFeed = try request.input.makePlaybackFeed(delivery: request.delivery)
+        if !request.voiceReplacements.isEmpty {
+            let mixer = try VoiceReplacementMixer.prepare(request.voiceReplacements, rate: request.delivery.sampleRate,
+                                                          channels: request.delivery.sourceChannels,
+                                                          clipEndFrame: request.input.plan.totalFrames)
+            feed = VoiceReplacementPreviewFeed(feed, mixer: mixer,
+                                               levels: ShotLevelGain(request.input.plan.levels, rate: request.delivery.sampleRate),
+                                               channels: request.delivery.sourceChannels)
+        }
         return try streamRetimed(
             plan: request.input.plan,
             delivery: request.delivery,
