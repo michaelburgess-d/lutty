@@ -807,15 +807,15 @@ struct WorkspaceHistory: Codable {
 
     struct Patch: Codable {
         var file: String
-        let before: Value
-        let after: Value
+        var before: Value
+        var after: Value
         let hadDecision: Bool
         var companionShotGrades: CompanionShotGrades? = nil
     }
 
     struct CompoundPatch: Codable {
         var file: String
-        let deltas: [DomainDelta]
+        var deltas: [DomainDelta]
         let hadDecision: Bool
         var beforeMoments: ClipMoments? = nil
         var afterMoments: ClipMoments? = nil
