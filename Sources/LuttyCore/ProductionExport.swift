@@ -2498,11 +2498,9 @@ extension ProductionExport {
                     }
                 }
                 if trims, let effectiveTargetAspect {
-                    // A crop that went through 0 to 1 and back can land a hair under a whole pixel.
-                    func wholePixels(_ value: CGFloat) -> CGFloat { (value + 1e-6).rounded(.down) }
-                    let width = wholePixels(min(crop.width, crop.height * effectiveTargetAspect))
-                    let height = wholePixels(min(crop.height, crop.width / effectiveTargetAspect))
-                    crop = CGRect(x: wholePixels(crop.midX - width / 2), y: wholePixels(crop.midY - height / 2),
+                    let width = min(crop.width, crop.height * effectiveTargetAspect).rounded(.down)
+                    let height = min(crop.height, crop.width / effectiveTargetAspect).rounded(.down)
+                    crop = CGRect(x: (crop.midX - width / 2).rounded(.down), y: (crop.midY - height / 2).rounded(.down),
                                   width: width, height: height)
                 }
                 if usedPeopleCrop {
