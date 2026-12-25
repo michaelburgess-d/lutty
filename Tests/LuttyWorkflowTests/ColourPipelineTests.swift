@@ -317,7 +317,7 @@ private let colourGrid: [SIMD3<Float>] = {
     #expect(mixed.side == .dark && mixed.brightArea > 0.25 && mixed.darkArea > 0.4, "\(mixed)")
     let glint = try await exposure("glint") { x, y in (30..<34).contains(x) && (16..<20).contains(y) ? 255 : 128 }
     #expect(glint.brightArea > 0 && glint.brightArea < 0.02 && glint.side == nil, "\(glint)")
-    // Show Area leaves the lost pixels as they are and tints the rest, with what was black before the edit.
+    // Show Area paints the lost pixels red and leaves the rest, with what was black before the edit.
     let patches = pixelRow([SIMD3(repeating: 0.5), SIMD3(repeating: 0), SIMD3(repeating: 0.05), SIMD3(repeating: 1)], height: 4)
     for (side, lost) in [(ExposureCheck.Side.bright, 3), (.dark, 2)] {
         var marking = Grade()
@@ -326,7 +326,7 @@ private let colourGrid: [SIMD3<Float>] = {
         let overlay = StyleMaskOverlay(lostDetail: ExposureCheck(side: side))
         let marked = engine.readRow(engine.render(patches, with: marking, maskOverlay: overlay))
         for (index, pixel) in marked.enumerated() {
-            #expect((pixel.x > pixel.y + 0.1) == (index != lost), "\(side): \(marked)")
+            #expect((pixel.x > pixel.y + 0.1) == (index == lost), "\(side): \(marked)")
         }
     }
 }

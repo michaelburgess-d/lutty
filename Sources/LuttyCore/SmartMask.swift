@@ -947,6 +947,11 @@ enum SmartMaskOverlayRenderer {
         }
     }
 
+    /// Paints `area` itself red, where Ruby paints everything a mask leaves out.
+    static func paint(_ area: CIImage, on image: CIImage) -> CIImage {
+        apply(.ruby, mask: area.applyingFilter("CIColorInvert"), to: image)
+    }
+
     private static let rubyKernel = CIColorKernel(source: """
         kernel vec4 rubyOverlay(__sample pixel, __sample mask) {
             vec4 p = unpremultiply(pixel);

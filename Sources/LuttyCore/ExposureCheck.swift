@@ -318,7 +318,7 @@ extension GradeEngine {
         return ExposureSamples(width: width, height: height, pixels: pixels)
     }
 
-    /// Marks the lost pixels of the finished picture for the viewer, as a mask is marked. Only `render` calls it, and only
+    /// Marks the lost pixels of the finished picture red for the viewer. Only `render` calls it, and only
     /// for a `StyleMaskOverlay`, which no export has. `unedited` is only read for dark detail.
     func markLostDetail(_ image: CIImage, _ check: ExposureCheck, unedited: CIImage) -> CIImage {
         guard let side = check.side, let kernel = Self.lostDetailKernel else { return image }
@@ -327,7 +327,7 @@ extension GradeEngine {
             side == .bright ? 1.0 : 0.0,
             Double(side == .bright ? ExposureLimits.white : ExposureLimits.black),
         ])
-        return SmartMaskOverlayRenderer.apply(.ruby, mask: mask, to: image)
+        return SmartMaskOverlayRenderer.paint(mask, on: image)
     }
 
     private static let lostDetailKernel = CIColorKernel(source: """
