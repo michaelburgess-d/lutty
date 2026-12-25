@@ -827,6 +827,7 @@ extension Workspace {
         let bookmark = previous?.bookmark ?? librarySlice.momentsByFile[key]?.bookmark
         var edit = libraryEdit(decision, bookmark: bookmark, unknownFields: previous?.unknownFields ?? [:])
         edit.snapshots = previous?.snapshots
+        edit.virtualCopy = previous?.virtualCopy
         librarySlice.edits[key] = edit
         pendingLibraryMutations.setEdit(edit, forFilePath: key)
         if bookmark == nil {
