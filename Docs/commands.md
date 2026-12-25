@@ -267,6 +267,7 @@ Generated from `Command.all` in the `lutty-cli` contract. Run `Scripts/dev docs`
 - `media cull groups [--sensitivity tight|normal|loose]`
 - `media cull list [--filter review|unreviewed|picks|all|rejects|best|issues] [--sort pile|quality|group|name]`
 - `media cull reject-flagged [--blurry] [--utility] [--eyes-closed] [--exposure] [--overwrite] [--dry-run]`
+- `media cull suggest [--count N] [--sensitivity tight|normal|loose] [--dry-run]`
 - `media drop PATH...`
 - `media filter [--kind all|still|video] [--search TEXT] [--sort name|modified] [--mark all|pick|reject|unmarked]`
 - `media index [--force] [--status]`
@@ -327,6 +328,7 @@ Generated from `Command.all` in the `lutty-cli` contract. Run `Scripts/dev docs`
 ## picture
 
 - `picture auto-frame [--file PATH] [--aspect ASPECT] [--mode auto|level|frame|compose|shape] [--dry-run]`
+- `picture check [PATH] [--time SECONDS]`
 - `picture colour add [--at X,Y] [--colour HEX] [--time SECONDS] [--hue N] [--saturation N] [--brightness N] [--range N] [--feather N] [--file PATH | --scope SCOPE] [--dry-run]`
 - `picture colour list [--file PATH]`
 - `picture colour remove ID [--file PATH]`
@@ -405,6 +407,13 @@ Generated from `Command.all` in the `lutty-cli` contract. Run `Scripts/dev docs`
 - `settings list [--section NAME] [--changed] [--search QUERY]`
 - `settings reset [KEY | --section NAME | --all]`
 - `settings set KEY VALUE`
+
+## shared
+
+- `shared list`
+- `shared open ID --project PATH`
+- `shared remove ID`
+- `shared show ID`
 
 ## shortcuts
 
@@ -505,9 +514,9 @@ Generated from `Command.all` in the `lutty-cli` contract. Run `Scripts/dev docs`
 ## unify
 
 - `unify frame OUTPUT [PATH...] [--time SECONDS] [--files-from PATH | --scope SCOPE] [--style slideshow|screensaver|day-vibe|night-vibe|party-vibe|cinematic|memories|noir|highlights|before-after|beat-sync] [--options JSON | --options-file PATH] [--workflow WORKFLOW [--saved] [--library PATH]]`
-- `unify plan [PATH...] [--files-from PATH | --scope SCOPE] [--style slideshow|screensaver|day-vibe|night-vibe|party-vibe|cinematic|memories|noir|highlights|before-after|beat-sync] [--options JSON | --options-file PATH] [--workflow WORKFLOW [--saved] [--library PATH]]`
+- `unify plan [PATH...] [--files-from PATH | --scope SCOPE] [--style slideshow|screensaver|day-vibe|night-vibe|party-vibe|cinematic|memories|noir|highlights|before-after|beat-sync] [--options JSON | --options-file PATH] [--edit-for-me] [--workflow WORKFLOW [--saved] [--library PATH]]`
 - `unify recipe DIRECTORY [PATH...] [--files-from PATH | --scope SCOPE] [--style slideshow|screensaver|day-vibe|night-vibe|party-vibe|cinematic|memories|noir|highlights|before-after|beat-sync] [--options JSON | --options-file PATH] [--workflow WORKFLOW [--saved] [--library PATH]]`
-- `unify run OUTPUT.mp4 [PATH...] [--files-from PATH | --scope SCOPE] [--style slideshow|screensaver|day-vibe|night-vibe|party-vibe|cinematic|memories|noir|highlights|before-after|beat-sync] [--options JSON | --options-file PATH] [--workflow WORKFLOW [--saved] [--library PATH]]`
+- `unify run OUTPUT.mp4 [PATH...] [--files-from PATH | --scope SCOPE] [--style slideshow|screensaver|day-vibe|night-vibe|party-vibe|cinematic|memories|noir|highlights|before-after|beat-sync] [--options JSON | --options-file PATH] [--edit-for-me] [--workflow WORKFLOW [--saved] [--library PATH]]`
 - `unify styles`
 
 ## updates
