@@ -22,11 +22,11 @@ _HELD_LOCKS_GUARD = threading.Lock()
 
 # Worktrees on one Mac share these limits, so parallel threads can't build all at once or fill the disk.
 DEFAULT_BUILD_SLOTS = 2
-DEFAULT_MIN_FREE_GB = 25.0
+DEFAULT_MIN_FREE_GB = 20.0
 
 
 def check_free_disk(path: Path) -> None:
-    """Refuse heavy work when the volume is close to the 20 GB the owner wants kept free."""
+    """Refuse heavy work when the volume is below the 20 GB the owner wants kept free."""
     minimum = float(os.environ.get("LUTTY_MIN_FREE_GB", DEFAULT_MIN_FREE_GB))
     free = shutil.disk_usage(path).free / 1e9
     if free < minimum:

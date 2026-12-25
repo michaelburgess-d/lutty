@@ -2,7 +2,7 @@
 
 **NEXT.** Start with the existing Clearer Speech control in Video and reuse it in [Finish Recording](178-finish-recording-NEXT.md). One action previews a conservative mix. Listen to the same short passage before and after at matched playback volume. Offer a strength control, Reset and an optional detail view. Show which track is being treated. If speech is uncertain, suggest a passage to audition and leave the original alone.
 
-Use existing processing and separate music tracks. Do not require a transcription, model download or [stem separation](183-stem-separation-DEFER.md). Keep recording, live monitoring and the meeting application's microphone routing untouched.
+Use existing processing and separate music tracks. Do not require a transcription, model download or stem separation (Plan 183, deferred). Keep recording, live monitoring and the meeting application's microphone routing untouched.
 
 ## Steps
 

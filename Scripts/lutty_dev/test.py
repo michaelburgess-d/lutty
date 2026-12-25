@@ -6,6 +6,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Sequence
 
@@ -286,6 +287,7 @@ def run_swift_tests(
 
         # Step 2: Run test phases
         if tier == "fast" and not force_serial and can_split_local:
+            tests_started = time.monotonic()
             # Phase 1: pure-CPU suites in parallel
             p1 = run_swift(
                 "test",
@@ -323,6 +325,8 @@ def run_swift_tests(
             )
             if dry_run:
                 print(p2.stdout)
+            elif p2.returncode == 0 and not changed and not effective_extra:
+                _report_fast_time(time.monotonic() - tests_started, config.test.fast_limit_seconds)
             return p2.returncode
 
         mode_args = ["--no-parallel"] if pass_no_parallel else []
@@ -348,6 +352,16 @@ def run_swift_tests(
         return _run_phases()
     with BuildLock(repo_root):
         return _run_phases()
+
+
+def _report_fast_time(seconds: float, limit: int) -> None:
+    """Say how long the everyday tier took, without its build. Over the limit is a warning: a busy Mac is slower."""
+    print(f"[test] The everyday tier ran in {seconds:.0f} s (limit {limit} s).", file=sys.stderr)
+    if limit > 0 and seconds > limit:
+        print(
+            "[test] WARNING: over the limit. Make the slowest tests faster, or move them to the media tier.",
+            file=sys.stderr,
+        )
 
 
 def _detect_test_cli_tier_support(test_cli_script: Path) -> bool:

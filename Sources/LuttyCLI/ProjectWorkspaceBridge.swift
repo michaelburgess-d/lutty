@@ -434,6 +434,7 @@ enum ProjectWorkspaceBridge {
         }
 
         state.compositeProject = opened.compositeProject
+        state.lastExport = opened.exportConfiguration.lastExport
 
         if let lastPage = opened.manifest.viewState.lastPage {
             state.view.page = WorkspaceState.ViewState.page(named: lastPage)
@@ -1257,6 +1258,7 @@ enum ProjectWorkspaceBridge {
         into opened: inout OpenedProjectPackage
     ) throws {
         var nextExport = opened.exportConfiguration
+        nextExport.lastExport = lastExport
         nextExport.mediaEdit.activePresetID = lastExport.preset
         if let def = ExportPresetCatalog.definition(for: lastExport.preset) {
             if def.supportedKinds.contains(.photo) {

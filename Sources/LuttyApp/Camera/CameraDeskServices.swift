@@ -15,6 +15,8 @@ struct CameraDeskServices: Sendable {
     var cardRoll: @Sendable (URL) -> any CameraRoll
     var write: @Sendable (URL, Grade, QuickDelivery.Target, URL, GradeEngine) async throws -> URL
     var receiving = DeskReceiving.live
+    /// Apple Photos and an iPhone on a cable.
+    var photos = CameraHardware.current.photos
     var demo: DeskDemo?
     /// With a pretend camera, the folder for everything the desk would otherwise keep on this Mac.
     static let pretendFolder: URL? = ProcessInfo.processInfo.environment["LUTTY_CAMERA"].map { _ in

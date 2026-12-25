@@ -8050,6 +8050,11 @@
       "inCLIdoc": true
     },
     {
+      "id": "media copy rename",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
       "id": "media copy delete",
       "inCapabilities": true,
       "inCLIdoc": true
@@ -8770,6 +8775,11 @@
       "inCLIdoc": true
     },
     {
+      "id": "transcript export",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
       "id": "audio show",
       "inCapabilities": true,
       "inCLIdoc": true
@@ -9216,6 +9226,11 @@
     },
     {
       "id": "export frame",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "export course",
       "inCapabilities": true,
       "inCLIdoc": true
     },
@@ -9736,6 +9751,16 @@
     },
     {
       "id": "camera receive status",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "photos list",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "photos fetch",
       "inCapabilities": true,
       "inCLIdoc": true
     },

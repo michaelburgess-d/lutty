@@ -288,5 +288,85 @@ struct CameraRollTests {
         #expect(!FileManager.default.fileExists(atPath: other.path))
         try FileManager.default.removeItem(at: twin)
         await #expect(throws: (any Error).self) { try await roll.files(second, .quick) { _ in } }
+
+        // iPhone pairing over plain values: RAW listed before JPEG without a group ID, edited HEIC with a JPEG render,
+        // two FullSizeRender edits, a Live Photo with a group ID on one half only, and same-name photos in separate folders.
+        let base = Date(timeIntervalSince1970: 1_797_900_000)
+        func phoneFile(
+            folder: String = "100APPLE",
+            name: String,
+            originalName: String = "",
+            size: Int64 = 1000,
+            offset: TimeInterval = 0,
+            groupID: String? = nil,
+            fileID: String? = nil,
+            pairedRawID: String? = nil
+        ) throws -> PhoneFile {
+            try #require(PhoneFile(
+                folder: folder,
+                name: name,
+                originalName: originalName,
+                size: size,
+                date: base.addingTimeInterval(offset),
+                groupID: groupID,
+                fileID: fileID,
+                pairedRawID: pairedRawID
+            ))
+        }
+
+        // 1. RAW listed before its JPEG without a group ID (linked via pairedRawID).
+        let rawBeforeJpeg = PhoneRoll.shots([
+            try phoneFile(name: "IMG_1001.DNG", size: 20_000, offset: 0, fileID: "raw-1"),
+            try phoneFile(name: "IMG_1001.JPG", size: 3_000, offset: 0, fileID: "jpg-1", pairedRawID: "raw-1"),
+        ])
+        #expect(rawBeforeJpeg.count == 1)
+        #expect(rawBeforeJpeg[0].item.name == "IMG_1001" && rawBeforeJpeg[0].item.hasRAW && rawBeforeJpeg[0].item.hasJPEG && rawBeforeJpeg[0].item.canOpen)
+        #expect(rawBeforeJpeg[0].shot.map(\.savedName) == ["IMG_1001.JPG", "IMG_1001.DNG"])
+
+        // 2. Edited HEIC with a JPEG render (HEIC has a lone relatedUUID or Live Photo group; JPEG render has no ID).
+        let editedHeic = PhoneRoll.shots([
+            try phoneFile(name: "IMG_1002.HEIC", size: 4_000, offset: 10, groupID: "aae-only"),
+            try phoneFile(name: "IMG_E1002.JPG", size: 3_500, offset: 300),
+            try phoneFile(name: "IMG_1003.HEIC", size: 4_000, offset: 20, groupID: "live-edit"),
+            try phoneFile(name: "IMG_1003.MOV", size: 5_000, offset: 20, groupID: "live-edit"),
+            try phoneFile(name: "IMG_E1003.JPG", size: 3_600, offset: 400),
+        ])
+        #expect(editedHeic.count == 2)
+        #expect(editedHeic.map(\.item.name) == ["IMG_1003", "IMG_1002"])
+        #expect(editedHeic.map { $0.shot.map(\.savedName) } == [["IMG_1003.JPG"], ["IMG_1002.JPG"]])
+        #expect(editedHeic.allSatisfy { $0.shot[0].isEdited && $0.item.kind == .photo })
+
+        // 3. Two edits called FullSizeRender.jpg each save under their original photo's name.
+        let fullSizeRenders = PhoneRoll.shots([
+            try phoneFile(name: "IMG_1004.HEIC", size: 4_000, offset: 30, groupID: "fsr-1"),
+            try phoneFile(name: "FullSizeRender.jpg", size: 3_200, offset: 130, groupID: "fsr-1"),
+            try phoneFile(name: "IMG_1005.HEIC", size: 4_100, offset: 40, groupID: "fsr-2"),
+            try phoneFile(name: "FullSizeRender.jpg", size: 3_300, offset: 140, groupID: "fsr-2"),
+        ])
+        #expect(fullSizeRenders.count == 2)
+        #expect(fullSizeRenders.map(\.item.name) == ["IMG_1004", "IMG_1005"])
+        #expect(fullSizeRenders.map { $0.shot.map(\.savedName) } == [["IMG_1004.jpg"], ["IMG_1005.jpg"]])
+
+        // 4. Live Photo with an ID on one half only keeps the still and leaves out the short .MOV clip.
+        let halfIDLive = PhoneRoll.shots([
+            try phoneFile(name: "IMG_1006.HEIC", size: 4_000, offset: 50, groupID: "half-1"),
+            try phoneFile(name: "IMG_1006.MOV", size: 5_000, offset: 50.5),
+            try phoneFile(name: "IMG_1007.HEIC", size: 4_000, offset: 60),
+            try phoneFile(name: "IMG_1007.MOV", size: 5_000, offset: 60.5, groupID: "half-2"),
+        ])
+        #expect(halfIDLive.count == 2)
+        #expect(halfIDLive.map(\.item.name) == ["IMG_1006", "IMG_1007"])
+        #expect(halfIDLive.allSatisfy { $0.item.kind == .photo && $0.shot.count == 1 })
+
+        // 5. Two different photos with the same name in different folders stay separate.
+        let separateFolders = PhoneRoll.shots([
+            try phoneFile(folder: "100APPLE", name: "IMG_0001.JPG", size: 2_000, offset: 70),
+            try phoneFile(folder: "101APPLE", name: "IMG_0001.JPG", size: 2_500, offset: 70),
+        ])
+        #expect(separateFolders.count == 2)
+        #expect(separateFolders.map { $0.shot[0].folder } == ["100APPLE", "101APPLE"])
+        var separateIndex = RollIndex<[PhoneFile]>()
+        separateIndex.add(separateFolders)
+        #expect(separateIndex.items.count == 2 && Set(separateIndex.items.map(\.id)).count == 2)
     }
 }

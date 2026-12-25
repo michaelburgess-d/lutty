@@ -1357,6 +1357,9 @@ extension Workspace {
                                         includeLocation: job.location, settings: job.settings
                                     )
                                     coverOutput = cover.destination
+                                    if let coverDelivery = cover.delivery {
+                                        deliveries.append(DeliveredFile(url: cover.destination, record: coverDelivery))
+                                    }
                                     warnings.append(contentsOf: cover.warnings)
                                 } catch {
                                     warnings.append(FailureText(doing: "export the cover", unaffected: "The video was exported.", error: error).text)
@@ -1495,6 +1498,11 @@ extension Workspace {
         let storage = ExportFailure.Storage(destination: path)
         exportSpaceRetries[id] = storage.pauses(in: pausedExportVolumes)
         exportJobProgress[id] = nil
+        if exportJobs[index].isCombinedGroup, let groupID = exportJobs[index].groupID {
+            jobs.cancelFullDeliveryScan(for: groupID)
+        } else {
+            jobs.cancelFullDeliveryScan(for: id)
+        }
         lastExportRun = nil
         exportJobs[index].status = .waiting
         exportJobs[index].error = nil
@@ -1738,6 +1746,9 @@ extension Workspace {
             },
             onDismiss: { [weak self] in
                 self?.exportJobs.removeAll { $0.id == jobID && $0.status != .waiting && $0.status != .rendering }
+                if self?.lastExportRun?.activityJobID == jobID {
+                    self?.lastExportRun = nil
+                }
             }
         )
     }
@@ -1762,6 +1773,7 @@ extension Workspace {
         copyCaption: Bool = true,
         announceCompletion: Bool = true,
         findingsCount: Int = 0,
+        checkState: ExportSuccessNotice.CheckState = .checked,
         seeReportJobID: UUID? = nil
     ) -> URL? {
         if !outputs.isEmpty {
@@ -1781,13 +1793,22 @@ extension Workspace {
         }
         if announceCompletion && !outputs.isEmpty {
             let existingOutputs = outputs.filter { FileManager.default.fileExists(atPath: $0.path) }
-            let checkSuffix = findingsCount > 0 ? " · \(DeliveredFile.thingsToCheckPhrase(findingsCount))" : ""
+            let checkSuffix: String = if findingsCount > 0 {
+                " · \(DeliveredFile.thingsToCheckPhrase(findingsCount))"
+            } else if checkState == .notChecked {
+                " · Not checked"
+            } else if checkState == .partlyChecked {
+                " · Partly checked"
+            } else {
+                ""
+            }
             if outputs.count == 1, let first = outputs.first {
                 lastCommandNotice = "Exported \(first.lastPathComponent)\(checkSuffix)"
             } else {
                 lastCommandNotice = "Exported \(outputs.count) files\(checkSuffix)"
             }
-            let seeReport: (() -> Void)? = (findingsCount > 0 && seeReportJobID != nil) ? { [weak self] in
+            let needsReport = findingsCount > 0 || checkState != .checked
+            let seeReport: (() -> Void)? = (needsReport && seeReportJobID != nil) ? { [weak self] in
                 if let jobID = seeReportJobID {
                     self?.jobs.requestShowDeliveryReport(for: jobID)
                 }
@@ -1795,10 +1816,11 @@ extension Workspace {
             ExportSuccessCenter.shared.show(
                 outputs: existingOutputs.isEmpty ? outputs : existingOutputs,
                 findingsCount: findingsCount,
+                checkState: checkState,
                 seeReport: seeReport
             )
-            // Finder stays back when there are findings so it doesn't cover the report notice.
-            if findingsCount == 0 {
+            // Finder stays back when there are findings or the check could not finish so it doesn't cover the report notice.
+            if findingsCount == 0 && checkState == .checked {
                 revealAfterExport(outputs)
             }
         }
@@ -1814,17 +1836,19 @@ extension Workspace {
     }
 
     /// Unified post-export handoff triggered when a `.reel` (Unify) export completes.
-    func handleCompletedReelExport(output: URL, findingsCount: Int = 0, jobID: UUID? = nil) {
+    func handleCompletedReelExport(output: URL, delivery: DeliveredFile? = nil, jobID: UUID? = nil) {
         let reelSettings = activeProject?.exportConfiguration.reel ?? ReelExportSettings()
         let notes = PostNotes(caption: reelSettings.postCaption, altText: reelSettings.postAltText)
         let sidecarText = reelSettings.writeCaptionSidecar ? notes.sidecarText() : nil
+        let deliveries = delivery.map { [$0] } ?? []
         _ = didCompleteExportHandoff(
             outputs: [output],
             captionText: reelSettings.postCaption,
             sidecarText: sidecarText,
             sidecarDestination: output,
-            findingsCount: findingsCount,
-            seeReportJobID: jobID
+            findingsCount: delivery?.findingAlertCount ?? 0,
+            checkState: ExportSuccessNotice.checkState(for: deliveries, outputs: [output]),
+            seeReportJobID: delivery == nil ? nil : jobID
         )
         if reelSettings.exportReelCover, unifyLoaded, let prepared = unify.prepared {
             exportUnifyReelCover(
@@ -1837,7 +1861,7 @@ extension Workspace {
     }
 
     /// Unified post-export handoff triggered when a `.composite` video export completes.
-    func handleCompletedCompositeExport(output: URL, findingsCount: Int = 0, jobID: UUID? = nil) {
+    func handleCompletedCompositeExport(output: URL, delivery: DeliveredFile? = nil, jobID: UUID? = nil) {
         let compSettings = activeProject?.exportConfiguration.composite ?? CompositeExportSettings()
         let text: String
         if let project = loadedRecord?.composite.project {
@@ -1845,13 +1869,15 @@ extension Workspace {
         } else {
             text = compSettings.postDescription.trimmingCharacters(in: .whitespacesAndNewlines)
         }
+        let deliveries = delivery.map { [$0] } ?? []
         _ = didCompleteExportHandoff(
             outputs: [output],
             captionText: text,
             sidecarText: compSettings.writeCaptionSidecar ? text : nil,
             sidecarDestination: output,
-            findingsCount: findingsCount,
-            seeReportJobID: jobID
+            findingsCount: delivery?.findingAlertCount ?? 0,
+            checkState: ExportSuccessNotice.checkState(for: deliveries, outputs: [output]),
+            seeReportJobID: delivery == nil ? nil : jobID
         )
     }
 

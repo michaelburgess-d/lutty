@@ -500,6 +500,45 @@ package final class UnifyPrivateFolder: @unchecked Sendable {
         unlinkat(directory, name, AT_REMOVEDIR)
     }
 
+    /// Removes regular files and nested Lutty staging folders left behind by an abandoned attempt inside
+    /// this intact private folder, then removes this folder when empty. Never follows symlinks.
+    package func removeAbandonedScratch() {
+        withFolder { folder in
+            Self.removeAbandonedEntries(in: folder, depth: 0)
+        }
+        removeIfEmpty()
+    }
+
+    private static func removeAbandonedEntries(in dirfd: Int32, depth: Int) {
+        guard depth <= 2 else { return }
+        let duplicate = dup(dirfd)
+        guard duplicate >= 0 else { return }
+        guard let directory = fdopendir(duplicate) else {
+            close(duplicate)
+            return
+        }
+        defer { closedir(directory) }
+        while let entry = readdir(directory) {
+            let name = withUnsafeBytes(of: entry.pointee.d_name) { bytes in
+                String(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self)
+            }
+            guard !name.isEmpty, name != ".", name != ".." else { continue }
+            var info = stat()
+            guard fstatat(dirfd, name, &info, AT_SYMLINK_NOFOLLOW) == 0 else { continue }
+            let kind = info.st_mode & S_IFMT
+            if kind == S_IFREG {
+                _ = unlinkat(dirfd, name, 0)
+            } else if kind == S_IFDIR, depth < 2, name.hasPrefix(".lutty-") || name.hasPrefix("lutty-") {
+                let child = openat(dirfd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+                if child >= 0 {
+                    defer { close(child) }
+                    removeAbandonedEntries(in: child, depth: depth + 1)
+                }
+                _ = unlinkat(dirfd, name, AT_REMOVEDIR)
+            }
+        }
+    }
+
     /// Runs `body` with a descriptor for the folder, only while the original path still opens this folder.
     private func withFolder<T>(_ body: (Int32) -> T) -> T? {
         let folder = open(url.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)

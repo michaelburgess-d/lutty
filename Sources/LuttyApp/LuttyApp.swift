@@ -342,7 +342,7 @@ private struct UnifyExportCompletionObserver: View {
                     if tracker.ids.insert(item.id).inserted {
                         workspace.handleCompletedReelExport(
                             output: item.output,
-                            findingsCount: item.delivery?.findingAlertCount ?? 0,
+                            delivery: item.delivery,
                             jobID: item.job
                         )
                     }
@@ -368,7 +368,7 @@ private struct CompositeExportCompletionObserver: View {
                 tracker.handledURL = nextURL
                 workspace.handleCompletedCompositeExport(
                     output: nextURL,
-                    findingsCount: composite.lastExportDelivery?.findingAlertCount ?? 0,
+                    delivery: composite.lastExportDelivery,
                     jobID: composite.lastCompletedExportJobID
                 )
             }
@@ -718,6 +718,14 @@ private struct FileSaveMenuCommands: View {
                 .menuShortcut(.quickExport, in: settings.shortcuts)
                 .disabled(quickExportAvailability.isDisabled)
                 .help(quickExportAvailability.tooltip(whenEnabled: quickExportEnabledDetail))
+
+            let lastExportReportAvailability = ActionAvailability.firstBlocker([
+                loaded,
+                .from(disabledReason: workspace.lastExportReportUnavailableReason),
+            ])
+            Button("Show Last Export Report", action: workspace.showLastExportReport)
+                .disabled(lastExportReportAvailability.isDisabled)
+                .help(lastExportReportAvailability.tooltip(whenEnabled: "Open the check report for the latest export in Activity."))
 
             if hasActiveProject && projectKind == .composite {
                 let compositeBusy = workspace.loadedRecord?.composite.isExporting == true
@@ -1445,6 +1453,14 @@ struct UnifiedHistoryMenuCommands: View {
         }
             .disabled(copyProblem != nil)
             .help(copyProblem ?? Workspace.createVirtualCopyDetail)
+        if workspace.activeProject?.kind == .mediaEdit {
+            let renameProblem = workspace.renameVirtualCopyProblem(workspace.selection)
+            Button(Workspace.renameVirtualCopyLabel) {
+                if let file = workspace.selection { workspace.askToRenameVirtualCopy(file) }
+            }
+                .disabled(renameProblem != nil)
+                .help(renameProblem ?? Workspace.renameVirtualCopyDetail)
+        }
     }
 
     @ViewBuilder private var pair: some View {

@@ -28,7 +28,8 @@ public enum DeliveryInspector {
     package static func quick(
         _ url: URL,
         expecting expectation: DeliveryExpectation,
-        timeout: Duration
+        timeout: Duration,
+        onProgress: (@Sendable () -> Void)? = nil
     ) async throws -> DeliveryReport {
         try Task.checkCancellation()
         let inspectedAt = Date()
@@ -50,11 +51,11 @@ public enum DeliveryInspector {
             do {
                 switch expectation.kind {
                 case .still:
-                    workResult = try await DeliveryReadGuard.run(timeout: timeout) { guardState in
+                    workResult = try await DeliveryReadGuard.run(timeout: timeout, onProgress: onProgress) { guardState in
                         try inspectStillQuick(url: url, expecting: expectation, guardState: guardState)
                     }
                 case .audio:
-                    workResult = try await DeliveryReadGuard.run(timeout: timeout) { guardState in
+                    workResult = try await DeliveryReadGuard.run(timeout: timeout, onProgress: onProgress) { guardState in
                         let queue = MediaReaderQueue("delivery.quick.audio")
                         return try await inspectAudioQuickOnQueue(
                             url: url,
@@ -72,7 +73,8 @@ public enum DeliveryInspector {
                         )
                     } else {
                         // Finding a last frame that is held for long can mean reading back a long way.
-                        workResult = try await DeliveryReadGuard.run(timeout: timeout, limit: timeout * 2) { guardState in
+                        workResult = try await DeliveryReadGuard.run(timeout: timeout, limit: timeout * 2,
+                                                                     onProgress: onProgress) { guardState in
                             let queue = MediaReaderQueue("delivery.quick.video")
                             return try await inspectNativeVideoQuickOnQueue(
                                 url: url,
@@ -2703,9 +2705,15 @@ final class DeliveryReadGuard: Sendable {
     }
 
     private let state = OSAllocatedUnfairLock(initialState: State())
+    private let onProgress: (@Sendable () -> Void)?
+
+    init(onProgress: (@Sendable () -> Void)? = nil) {
+        self.onProgress = onProgress
+    }
 
     func recordProgress() {
         state.withLock { $0.lastActivity = .now }
+        onProgress?()
     }
 
     private func complete() {
@@ -2771,10 +2779,11 @@ final class DeliveryReadGuard: Sendable {
         timeout: Duration,
         limit: Duration? = nil,
         cancelDrainLimit: Duration = .milliseconds(250),
+        onProgress: (@Sendable () -> Void)? = nil,
         operation: @escaping @Sendable (DeliveryReadGuard) async throws -> Value
     ) async throws -> Value {
         try Task.checkCancellation()
-        let guardState = DeliveryReadGuard()
+        let guardState = DeliveryReadGuard(onProgress: onProgress)
         let box = OSAllocatedUnfairLock<Value?>(initialState: nil)
         let workerDone = OSAllocatedUnfairLock(initialState: false)
         let worker = Task.detached(priority: .userInitiated) {

@@ -93,7 +93,8 @@ struct WorkspaceOperation {
         if id == "timeline inspect" {
             return try await inspectTimeline()
         }
-        if id == "transcript analyze" || id == "transcript show" || id == "transcript review" {
+        if id == "transcript analyze" || id == "transcript show" || id == "transcript review"
+            || id == "transcript export" {
             return try await TranscriptCommands.run(command, state: state)
         }
         if id == "timeline level-dialogue", command["dry-run"] != nil {
@@ -320,7 +321,7 @@ struct WorkspaceOperation {
             return try await editReelCover()
         case "edit snapshot create", "edit snapshot restore", "edit snapshot delete":
             return try editSnapshots()
-        case "media copy create", "media copy delete":
+        case "media copy create", "media copy rename", "media copy delete":
             return try virtualCopies()
         case "notes get", "notes set", "notes clear":
             return try editNotes()
@@ -437,6 +438,8 @@ struct WorkspaceOperation {
             let result = try await PreviewCache.benchmark(source: file, runs: runs)
             return (["sampleCount": result.runs, "residentSwitchP95Milliseconds": result.residentSwitchP95Milliseconds,
                      "details": try json(result)], nil)
+        case "export course":
+            return (try await CourseClipExport.run(command, state: state), nil)
         case "export frame":
             let source = try state.video()
             let cursor = try command["time"].map { try command.number($0, in: 0...86_400, label: "time") } ?? state.transport.time
