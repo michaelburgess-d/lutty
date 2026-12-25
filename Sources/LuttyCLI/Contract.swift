@@ -89,6 +89,7 @@ struct Command {
               flags: ["blurry", "utility", "eyes-closed", "exposure", "overwrite", "dry-run"], nameWords: 3),
         .init("media copy list [--file PATH]", values: ["file"], nameWords: 3),
         .init("media copy create [--name NAME] [--file PATH]", values: ["name", "file"], nameWords: 3),
+        .init("media copy rename --name NAME --to NEW_NAME [--file PATH]", values: ["name", "to", "file"], nameWords: 3),
         .init("media copy delete --name NAME [--file PATH]", values: ["name", "file"], nameWords: 3),
         .init("media missing list", nameWords: 3),
         .init("media missing relink MISSING REPLACEMENT", 2...2, nameWords: 3),

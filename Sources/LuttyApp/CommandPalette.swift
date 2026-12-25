@@ -193,6 +193,7 @@ enum PaletteCommand: Sendable {
     /// Selects every file marked Pick across the library (`UX-104`).
     case selectPicks
     case createVirtualCopy
+    case renameVirtualCopy
     /// Opens the Find Frames temporary inspector for the current video clip.
     case findFrames
     /// Opens the transport Go to Time… popover for the current video clip.
@@ -653,7 +654,7 @@ extension Workspace {
             return [.openFolder, .importMedia, .importStyles, .fullScreenPreview, .openSegmentSpeed, .pasteEditsSpecial, .showHistory, .focusSearch,
                     .focusGenerationPrompt, .reviewGeneration, .commandPalette, .retouch, .openModels, .openCamera, .styleAndSend].contains(action)
         case .recentFolder, .control, .inspectorSection, .setting, .tutorial, .resumeTutorial, .helpTopic, .whatsNew,
-             .findFrames, .goToTime, .setShotVolume, .inspectLastExport, .createVirtualCopy:
+             .findFrames, .goToTime, .setShotVolume, .inspectLastExport, .createVirtualCopy, .renameVirtualCopy:
             // A jump needs the palette gone to show the control, setting or help view it opens.
             return true
         case .collection(let command):
@@ -846,6 +847,8 @@ extension Workspace {
             selectPicks()
         case .createVirtualCopy:
             if let selection { askForVirtualCopy(of: selection) }
+        case .renameVirtualCopy:
+            if let selection { askToRenameVirtualCopy(selection) }
         case .findFrames:
             openFrameFinder()
         case .goToTime:
@@ -1237,6 +1240,8 @@ extension Workspace {
             return fileScopeCounts.picked == 0 ? "Give files five stars in Media › Cull first" : nil
         case .createVirtualCopy:
             return virtualCopyProblem(selection)
+        case .renameVirtualCopy:
+            return renameVirtualCopyProblem(selection)
         case .findFrames, .goToTime:
             if !hasActiveProject { return "Open or start a project first" }
             guard selection != nil, isVideo, duration > 0 else { return "Needs a selected video clip" }
@@ -1499,6 +1504,18 @@ extension Workspace {
             disabledReason: paletteUnavailableReason(.createVirtualCopy)
         )
         entries.append((createVirtualCopyEntry, .createVirtualCopy))
+
+        if activeProject?.kind == .mediaEdit {
+            let renameVirtualCopyEntry = PaletteEntry(
+                id: "action.renameVirtualCopy",
+                kind: .action,
+                title: Self.renameVirtualCopyLabel,
+                keywords: ["rename virtual copy", "virtual copy", "rename copy", "version", "variant"],
+                suggestedAction: "Run",
+                disabledReason: paletteUnavailableReason(.renameVirtualCopy)
+            )
+            entries.append((renameVirtualCopyEntry, .renameVirtualCopy))
+        }
 
         let findFramesEntry = PaletteEntry(
             id: "action.findFrames",

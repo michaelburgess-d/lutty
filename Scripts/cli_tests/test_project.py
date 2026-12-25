@@ -585,7 +585,25 @@ def virtual_copies(cli, root):
     assert all(Path(path).is_file() for path in over_paths), over_paths
     call("project", "media", "remove", collision)
 
-    call("media", "copy", "delete", "--name", "Dark", "--file", photo)
+    # Renaming a copy keeps its path, edit and mark, enforces name rules, and refuses another copy's name.
+    renamed_list = call("media", "copy", "rename", "--name", "Dark", "--to", "Moody", "--file", photo)["copies"]
+    assert len(renamed_list) == 1 and renamed_list[0]["name"] == "Moody" and renamed_list[0]["file"] == found["file"]
+    assert (exposure(photo), exposure(found["file"])) == (0.5, -1)
+    assert [item["name"] for item in call("media", "list")["items"]] == ["copied.png", "copied.png · Moody"]
+    renamed_marks = {item["name"]: item["mark"] for item in call("media", "list")["items"]}
+    assert renamed_marks["copied.png · Moody"] == "reject" and renamed_marks["copied.png"] == "unmarked"
+    assert "lutty-vc" not in (project / "project.json").read_text()
+    call("media", "copy", "create", "--name", "Warm", "--file", photo)
+    call("media", "copy", "rename", "--name", "Moody", "--to", "warm", "--file", photo, expected=("E_INVALID", 1))
+    call("media", "copy", "rename", "--name", "Moody", "--to", "a" * 61, "--file", photo, expected=("E_INVALID", 1))
+    call("media", "copy", "rename", "--name", "Moody", "--to", "Bad/Name", "--file", photo, expected=("E_INVALID", 1))
+    call("media", "copy", "rename", "--name", "Moody", "--to", "Bad\x07Name", "--file", photo, expected=("E_INVALID", 1))
+    call("media", "copy", "rename", "--name", "Ghost", "--to", "Other", "--file", photo, expected=("E_INVALID", 1))
+    case_only = call("media", "copy", "rename", "--name", "Moody", "--to", "moody", "--file", photo)["copies"]
+    assert any(c["file"] == found["file"] and c["name"] == "moody" for c in case_only)
+    call("media", "copy", "delete", "--name", "Warm", "--file", photo)
+
+    call("media", "copy", "delete", "--name", "moody", "--file", photo)
     assert copies() == [] and photo.exists() and exposure(photo) == 0.5
     assert [item["name"] for item in call("media", "list")["items"]] == ["copied.png"]
 

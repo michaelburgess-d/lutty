@@ -1,6 +1,7 @@
 import AppKit
 import CoreImage
 import LuttyCore
+import LuttyFoundation
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -658,6 +659,18 @@ enum CanonicalMediaThumbnailMenu {
             NSWorkspace.shared.activateFileViewerSelecting(Array(Set(menuTargets.map(\.mediaFile))))
         }
         LuttyNativeMenu.addSeparator(to: menu)
+        if workspace.activeProject?.kind == .mediaEdit, menuTargets.count == 1, VirtualCopyKey.isCopy(url.path) {
+            let renameProblem = workspace.renameVirtualCopyProblem(url)
+            LuttyNativeMenu.addItem(
+                to: menu,
+                title: Workspace.renameVirtualCopyLabel,
+                symbol: "pencil",
+                enabled: renameProblem == nil,
+                toolTip: renameProblem ?? Workspace.renameVirtualCopyDetail
+            ) {
+                workspace.askToRenameVirtualCopy(url)
+            }
+        }
         let removeProblem = workspace.removeFromProjectProblem(menuTargets)
         LuttyNativeMenu.addItem(
             to: menu,

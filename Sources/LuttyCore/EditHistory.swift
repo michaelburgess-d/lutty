@@ -379,6 +379,19 @@ public struct EditHistorySnapshotsChange: Equatable, Sendable {
     }
 }
 
+/// A virtual copy's name before and after a rename. Its path and edits stay the same.
+public struct EditHistoryRenameChange: Equatable, Sendable {
+    public let media: URL
+    public let before: String
+    public let after: String
+
+    public init(media: URL, before: String, after: String) {
+        self.media = media
+        self.before = before
+        self.after = after
+    }
+}
+
 /// A file taken out of the project, or put back. It says nothing about the file's edits, which are kept either way.
 public struct EditHistoryMembershipChange: Equatable, Sendable {
     public let media: URL
@@ -447,7 +460,7 @@ public enum EditHistoryLabelFormatter {
     public static func targetSummary(for entry: EditHistoryEntry) -> String {
         switch entry.media.count {
         case 0: return ""
-        case 1: return entry.media[0].lastPathComponent
+        case 1: return entry.media[0].itemName
         default: return "\(entry.media.count) files"
         }
     }
@@ -493,6 +506,8 @@ public struct EditHistoryApplication: Sendable {
     public let notes: [URL: PostNotes]
     /// Each file's snapshots, for steps that took or deleted one.
     public let snapshots: [URL: Data]
+    /// Each virtual copy's new name, for steps that renamed one.
+    public let renames: [URL: String]
     /// Files to take out of the project or put back, in the order of their positions.
     public let membership: [EditHistoryMembershipChange]
     /// Files whose edits move to another file, in the order to move them. The rest of the change names files as they
@@ -557,6 +572,15 @@ public struct EditHistory: Sendable {
     @discardableResult
     public mutating func record(
         _ changes: [EditHistorySnapshotsChange], label: String, at time: ContinuousClock.Instant = .now
+    ) -> Bool {
+        recordPatches(changes.filter { $0.before != $0.after }.map(MediaPatch.init), label: label, scope: .media,
+                      coalescingKey: nil, gesture: nil, updateLabelOnCoalesce: false, at: time)
+    }
+
+    /// Records a virtual copy renamed. Its path and edits stay the same.
+    @discardableResult
+    public mutating func record(
+        _ changes: [EditHistoryRenameChange], label: String, at time: ContinuousClock.Instant = .now
     ) -> Bool {
         recordPatches(changes.filter { $0.before != $0.after }.map(MediaPatch.init), label: label, scope: .media,
                       coalescingKey: nil, gesture: nil, updateLabelOnCoalesce: false, at: time)
@@ -692,11 +716,14 @@ public struct EditHistory: Sendable {
             }
             return "\(names[0]) → \(names[1])"
         }
+        if let transaction, transaction.patches.count == 1, let rename = transaction.patches[0].rename {
+            return "\(rename.before) → \(rename.after)"
+        }
         guard let transaction,
               let mark = transaction.patches.first?.mark,
               transaction.patches.allSatisfy({
                   $0.mark?.before == mark.before && $0.mark?.after == mark.after
-                      && $0.deltas.isEmpty && $0.moments == nil && $0.notes == nil
+                      && $0.deltas.isEmpty && $0.moments == nil && $0.notes == nil && $0.rename == nil
               }) else {
             return nil
         }
@@ -713,7 +740,8 @@ public struct EditHistory: Sendable {
         currentMoments: (URL) -> ClipMoments? = { _ in nil },
         currentMark: (URL) -> MediaMark?,
         currentNotes: (URL) -> PostNotes? = { _ in nil },
-        currentSnapshots: (URL) -> Data? = { _ in nil }
+        currentSnapshots: (URL) -> Data? = { _ in nil },
+        currentName: (URL) -> String? = { _ in nil }
     ) -> EditHistoryApplication? {
         let candidates = indices(for: direction, scope: scope)
         let selected: [Int]
@@ -730,6 +758,7 @@ public struct EditHistory: Sendable {
         var marks: [URL: MediaMark] = [:]
         var notes: [URL: PostNotes] = [:]
         var snapshots: [URL: Data] = [:]
+        var renames: [URL: String] = [:]
         var membership: [URL: EditHistoryMembershipChange] = [:]
         var order: [URL]?
         // Global undo walks newest first. Conflicting entries must have been undone in that
@@ -767,6 +796,12 @@ public struct EditHistory: Sendable {
                           value == expected else { return nil }
                     snapshots[patch.media] = direction == .undo ? change.before : change.after
                 }
+                if let change = patch.rename {
+                    let expected = direction == .undo ? change.after : change.before
+                    guard let value = renames[patch.media] ?? currentName(patch.media),
+                          value == expected else { return nil }
+                    renames[patch.media] = direction == .undo ? change.before : change.after
+                }
                 // Opening a folder also changes which files are in the project, so what is there now isn't checked:
                 // the step only says where each file ends up.
                 if let change = patch.membership {
@@ -802,7 +837,7 @@ public struct EditHistory: Sendable {
         }
         return EditHistoryApplication(entries: selected.map { transactions[$0].entry },
                                       grades: grades, moments: moments, marks: marks, notes: notes,
-                                      snapshots: snapshots,
+                                      snapshots: snapshots, renames: renames,
                                       membership: membership.values.sorted {
                                           ($0.position, $0.media.path) < ($1.position, $1.media.path)
                                       },
@@ -825,6 +860,9 @@ public struct EditHistory: Sendable {
                 return MediaPatch(
                     media: next, deltas: patch.deltas, moments: patch.moments, mark: patch.mark,
                     notes: patch.notes, snapshots: patch.snapshots.map {
+                        .init(media: next, before: $0.before, after: $0.after)
+                    },
+                    rename: patch.rename.map {
                         .init(media: next, before: $0.before, after: $0.after)
                     },
                     membership: patch.membership.map {
@@ -875,7 +913,8 @@ public struct EditHistory: Sendable {
                     return next
                 }
                 return MediaPatch(media: patch.media, deltas: deltas, moments: patch.moments, mark: patch.mark,
-                                  notes: patch.notes, snapshots: snapshots, membership: patch.membership, relink: patch.relink)
+                                  notes: patch.notes, snapshots: snapshots, rename: patch.rename,
+                                  membership: patch.membership, relink: patch.relink)
             }
             guard changed else { continue }
             var updated = Transaction(entry: previous.entry, patches: patches, key: previous.key, gesture: previous.gesture,
@@ -971,7 +1010,8 @@ public struct EditHistory: Sendable {
     private func merge(_ earlier: [MediaPatch], with later: [MediaPatch]) -> [MediaPatch]? {
         var result: [MediaPatch] = []
         for (a, b) in zip(earlier, later) {
-            guard a.media == b.media, a.membership == nil, b.membership == nil,
+            guard a.media == b.media, a.rename == nil, b.rename == nil,
+                  a.membership == nil, b.membership == nil,
                   a.relink == nil, b.relink == nil else { return nil }
             var merged: [FieldDelta] = []
             // One step of a drag can change a field the last one left alone, such as a trim that reaches a title.
@@ -1063,6 +1103,18 @@ private struct Transaction: Sendable {
         }) {
             return true
         }
+        // Renaming, creating or deleting copies of the same file share a namespace of copy names.
+        if patches.contains(where: { patch in
+            patch.rename != nil && other.patches.contains {
+                ($0.rename != nil || $0.membership != nil) && $0.media.mediaFile == patch.media.mediaFile
+            }
+        }) || other.patches.contains(where: { patch in
+            patch.rename != nil && patches.contains {
+                ($0.rename != nil || $0.membership != nil) && $0.media.mediaFile == patch.media.mediaFile
+            }
+        }) {
+            return true
+        }
         if patches.count > other.patches.count { return other.conflicts(with: self) }
         return patches.contains { patch in other.byMedia[patch.media].map(patch.conflicts(with:)) == true }
     }
@@ -1075,22 +1127,25 @@ private struct MediaPatch: Sendable {
     let mark: MarkDelta?
     let notes: NoteDelta?
     let snapshots: EditHistorySnapshotsChange?
+    let rename: EditHistoryRenameChange?
     let membership: EditHistoryMembershipChange?
     /// Keeps the names it was made with, while `media` follows the file.
     let relink: EditHistoryRelinkChange?
 
     var isMarkOnly: Bool {
-        mark != nil && deltas.isEmpty && moments == nil && notes == nil && snapshots == nil && membership == nil && relink == nil
+        mark != nil && deltas.isEmpty && moments == nil && notes == nil && snapshots == nil && rename == nil && membership == nil && relink == nil
     }
 
     init(media: URL, deltas: [FieldDelta], moments: MomentsDelta?, mark: MarkDelta? = nil, notes: NoteDelta? = nil,
-         snapshots: EditHistorySnapshotsChange? = nil, membership: EditHistoryMembershipChange? = nil, relink: EditHistoryRelinkChange? = nil) {
+         snapshots: EditHistorySnapshotsChange? = nil, rename: EditHistoryRenameChange? = nil,
+         membership: EditHistoryMembershipChange? = nil, relink: EditHistoryRelinkChange? = nil) {
         self.media = media
         self.deltas = deltas
         self.moments = moments
         self.mark = mark
         self.notes = notes
         self.snapshots = snapshots
+        self.rename = rename
         self.membership = membership
         self.relink = relink
     }
@@ -1101,6 +1156,10 @@ private struct MediaPatch: Sendable {
 
     init(_ change: EditHistorySnapshotsChange) {
         self.init(media: change.media, deltas: [], moments: nil, snapshots: change)
+    }
+
+    init(_ change: EditHistoryRenameChange) {
+        self.init(media: change.media, deltas: [], moments: nil, rename: change)
     }
 
     init(_ change: EditHistoryMembershipChange) {
@@ -1137,6 +1196,7 @@ private struct MediaPatch: Sendable {
         if mark != nil, other.mark != nil { return true }
         if notes != nil, other.notes != nil { return true }
         if snapshots != nil, other.snapshots != nil { return true }
+        if rename != nil, other.rename != nil { return true }
         if membership != nil || relink != nil, other.membership != nil || other.relink != nil { return true }
         return deltas.contains { ours in
             other.deltas.contains { theirs in

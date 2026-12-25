@@ -4,7 +4,7 @@ import LuttyFoundation
 import LuttyProject
 
 extension WorkspaceOperation {
-    /// `media copy list|create|delete`: second versions of a file, each with an edit of its own. The `file` of a copy
+    /// `media copy list|create|rename|delete`: second versions of a file, each with an edit of its own. The `file` of a copy
     /// goes wherever another command takes a file of the project.
     mutating func virtualCopies() throws -> (Any, WorkspaceState?) {
         guard state.isProject else { throw CLIError.usage("Virtual copies need a project. Add --project PATH.") }
@@ -36,6 +36,20 @@ extension WorkspaceOperation {
         guard let name = command["name"] else { throw CLIError.usage("Provide --name.") }
         guard let found = copies.first(where: { $0.1.name.localizedCaseInsensitiveCompare(name) == .orderedSame }) else {
             throw CLIError.failed("E_INVALID", "This file has no copy called “\(name)”.")
+        }
+        if id == "media copy rename" {
+            guard let newName = command["to"] else { throw CLIError.usage("Provide --to.") }
+            var copy = found.1
+            let taken = copies.filter { $0.0 != found.0 }.map(\.1.name)
+            do {
+                try copy.rename(newName, taken: taken)
+            } catch {
+                throw CLIError.failed("E_INVALID", error.localizedDescription)
+            }
+            guard copy.name != found.1.name else { return (reply(), nil) }
+            state.virtualCopies?[found.0] = copy
+            VirtualCopyNames.set(copy.name, for: found.0)
+            return (reply(), state)
         }
         AdditionalCommands.forget(found.0, in: &state)
         return (reply(), state)
