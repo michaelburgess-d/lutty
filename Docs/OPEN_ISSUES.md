@@ -7,11 +7,9 @@ This file lists what is still open. Delivered work is in [CHANGELOG.md](CHANGELO
 All are described in [what to fix first](../Plans/scenarios/investigation.md), with the evidence. Each line goes when its fix reaches `main`.
 
 - **Don't share a tidied class recording.** With Hide Others on, learners' faces and names can still appear full size. Being fixed on `stream/recording`.
-- **Cutting a break out of a class** can leave minutes of black picture, reported as a success. Being fixed on `stream/recording`.
-- **Cutting one file of a take** puts camera and screen out of step, without a warning. Being fixed on `stream/recording`.
+- **Cutting one file of a take** still puts camera and screen out of step, now with a warning. Use Remove Passage, which cuts every file of the take.
 - **An export that stops making progress in the app** never ends by itself while Lutty measures its loudness. Queued command-line exports are retried once, then fail, except with `--export-cover` or when a network disk hangs while the finished file is moved. A stuck analysis can hold up later analysis in the same worker.
-- **Drone clips:** Lutty offers to stabilise clips the drone already steadied, which makes them worse. Silent clips are marked down when finding Moments. Originals dragged out of Media still hold the location and serial number.
-- **Style & Send waits for the capture times** before it shows any tiles. The fix is written on the Shoot stream, not built yet.
+- **Drone clips:** Originals dragged out of Media still hold the location and serial number.
 
 ## Lutty Snap for iPhone (Plan 190) · 25 December 2026
 
@@ -30,11 +28,8 @@ All are described in [what to fix first](../Plans/scenarios/investigation.md), w
 
 ## Style & Send: files, carousel and Reel (Plan 149) · 25 December 2026
 
-- **The export notice comes too early:** when files and a Reel are exported together, it appears once the files are done, before the Reel is.
-- **Key names:** a few in Style & Send still say Photo when the set has videos.
 - **Slow to show on reopening:** tiles stayed empty for over six seconds after reopening a project, on a very busy Mac. Time it once on a quiet one.
 - **Needs a person:** dragging a tile, its right-click menu, a single video, and a set of 300 files.
-- **Holding ⌥←** refreshes the whole set once for every key repeat.
 - **Not tested:** sending, Stop, Retry, quitting while a Reel is being prepared and switching project have no automated test. Speed with a large set or 4K clips is unknown.
 
 ## Repeated shots, Suggest Ten, Check Exposure and the Shared list · 25 December 2026
@@ -44,12 +39,19 @@ None of this has been seen in the open app.
 - **Reels:** on a slow beat the end of a clip can freeze for about 0.2 s. The playhead can jump after two shots of one recording change places. Steady, constant sound is scored on picture alone. Edit for Me encodes grades on the main thread, which may stall with many files.
 - **Suggest Ten** hasn't been tried on a real shoot of about 200 photos.
 - **Check Exposure** can count vivid colours in a RAW as lost.
-- **Shared list:** a moved original isn't found when another file has its old place. The edit recorded for a high-frame-rate clip leaves out its speed change. Reopening a shared virtual copy puts its edit on the main photo. Photos sent from the camera can be gone later.
+- **Shared list:** a moved original isn't found when another file has its old place. The edit recorded for a high-frame-rate clip leaves out its speed change. Reopening a shared virtual copy puts its edit on the main photo.
+- **Clip Sequences** exports aren't added to the Shared list, so their film gets no kept copy.
+- **No kept copy** is made when the card is already gone as the share is recorded, or for an original that was relinked without one. A file changed before its first copy loses the earlier version.
+- **Undo after reopening a relinked item** leaves the list on the new place. A Relink choice isn't remembered if the project's drive is away.
+- **`shared remove`** deletes the last original without a warning. The app does warn.
+- **`shared list` straight after `export wait`** can miss the newest entry.
+- **`shared.json`** is limited to 8 MB.
+- **Kept copies haven't been tested** with real cards, exFAT, FAT file times after a time-zone change, or a damaged list replaced during clean-up.
 
 ## Linked looks, colour changes and Remembered Tweaks (Plans 153, 151 and 92) · 25 December 2026
 
 - **Not seen in the app yet:** the link menus, picking a colour, Show Area, the curve, and the tweak chips, suggestion and settings.
-- **Remembered Tweaks:** its last rework was tested but not reviewed. Turning Normalise Source off after Auto stops the tweaks applying. A failed save when dismissing a suggestion isn't reported.
+- **Remembered Tweaks:** its last rework was tested but not reviewed. Turning Normalise Source off after Auto stops the tweaks applying.
 
 ## Collections (Plan 179) · 25 December 2026
 
@@ -125,6 +127,19 @@ None of this has been seen in the open app.
 - **Replace Voice:** Audio Match and Level Dialogue still measure the old words. Captions over a replaced passage are refused: export the video, then transcribe that file. Reel and Composite exports refuse these clips: export the clip first.
 - **Replace Voice recording:** if the microphone is unplugged or the disk fills during a take, Lutty says so but deletes the unfinished take. Pressing Stop can drop the last moment of a take. Both are next on Protect's list.
 - **Replace Screen, Replace Voice and Drafts** haven't been tried in the running app, including recording.
+
+## Clip Sequences, DJI drones and guides · 25 December 2026
+
+- **A clip or trim that starts after a short replacement file has run out** is refused, though the full film exports. It affects Replace Screen and Replace Voice. Collections is fixing it.
+- **The title card preview** shows black instead of a replaced screen. The exported clip is right. Collections is fixing it.
+- **Avata 2:** not checked with a real drone, by cable (internal storage and microSD) or card reader. The location notice doesn't appear for its clips, whose position is in the `djmd` track.
+- **Trim & Send and similar guides** probably get stuck if Media was left in Cull. Collections' next set has the fix.
+- **Dragging clips out** needs a manual check.
+- **A Sony left on USB with its card in a reader** can make a card command wait up to 12 seconds. `--card` avoids it.
+- **Clip edges:** transitions near a clip's edge get shorter. Clips in differing audio formats may differ slightly in loudness.
+- **Title cards** may overlap the film's own opening text. Their preview shows stabilisation only if the film is already analysed.
+- **Suggest Titles** can end a sentence early at an abbreviation such as "Plan B."
+- **Clip keys** aren't in the `?` guide.
 
 ## Shortcut guide (Plan 189) · 23 December 2026
 

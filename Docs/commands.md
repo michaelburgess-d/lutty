@@ -460,7 +460,7 @@ Generated from `Command.all` in the `lutty-cli` contract. Run `Scripts/dev docs`
 
 - `shared list`
 - `shared open ID --project PATH`
-- `shared remove ID`
+- `shared remove [ID] [--copy | --copies]`
 - `shared show ID`
 
 ## shortcuts

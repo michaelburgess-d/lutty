@@ -59,7 +59,7 @@ Standing decisions for Lutty. Read this before planning, coordinating or releasi
 ## 7. Agents, sharing and teaching
 
 - **Agents may leave drafts (2026-12-25).** A Drafts folder holds ordinary projects, each with one small file saying what was asked, what was decided and whether it is ready. No revisions or approval history. Agents never send, post or delete originals.
-- **The Shared list keeps a copy of each original (2026-12-25),** and shows how much space the copies use.
+- **The Shared list keeps a copy of each original (2026-12-25),** and shows how much space the copies use. The list holds the newest 200 entries, and never drops an older one whose copy may be the only original left (coordinator's choice).
 - **Tidied class recordings are held back (2026-12-25)** until hiding learners passes on a real recording.
 - **Live zoom comes before the larger cursor (2026-12-25)** in Plan 119.
 

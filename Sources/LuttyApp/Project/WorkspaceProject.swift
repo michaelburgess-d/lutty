@@ -34,12 +34,15 @@ extension Workspace {
         let declinedBeforeScan = DeclinedProjects.ids
         async let recents = RecentProjectsStore.shared.resolvedEntries()
         async let shared = SharedHistoryStore.shared.resolvedEntries()
+        async let sharedCopies = SharedHistoryStore.shared.totalCopiesBytes()
         async let scratch = ScratchProjectManager.discoverRecoverableScratchProjects()
         async let drafts = Task.detached(priority: .userInitiated) { await ProjectDraftStore.list() }.value
-        let (loadedRecents, scratchProjects, loadedDrafts, loadedShared) = await (recents, scratch, drafts, shared)
+        let (loadedRecents, scratchProjects, loadedDrafts, loadedShared, copiesBytes) =
+            await (recents, scratch, drafts, shared, sharedCopies)
         guard projectSession.hubRefreshToken == refreshToken else { return }
         projectSession.recentProjects = loadedRecents
         projectSession.sharedItems = loadedShared
+        projectSession.sharedCopiesBytes = copiesBytes
         projectSession.recoverableScratchProjects = scratchProjects
         luttyWithAnimation(.easeInOut(duration: 0.16)) {
             projectSession.drafts = loadedDrafts
@@ -57,6 +60,16 @@ extension Workspace {
     /// or files were opened from Finder. When it can't, the Project Hub says why.
     func routeStartupProject(loadBundledExampleMedia: Bool) async {
         await refreshProjectHubState()
+        if !isCaptureSession {
+            Task.detached(priority: .background) {
+                guard await SharedHistoryStore.shared.hasPendingCopies() else { return }
+                await SharedOriginalCopyDrainer.shared.kick(store: .shared) {
+                    Task { @MainActor in
+                        NotificationCenter.default.post(name: .luttySharedHistoryDidChange, object: nil)
+                    }
+                }
+            }
+        }
         let arguments = CommandLine.arguments
         func value(_ name: String) -> String? {
             guard let index = arguments.firstIndex(of: name), arguments.indices.contains(index + 1) else { return nil }

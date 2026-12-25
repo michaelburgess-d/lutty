@@ -3,6 +3,7 @@ import CoreImage
 import Darwin
 import Foundation
 import LuttyCore
+import LuttyFoundation
 import LuttyUnify
 import LuttyWorkflow
 
@@ -93,7 +94,7 @@ enum UnifyCommands {
         /// The saved edits of the workflow's Shot Match references.
         private let referenceGrade: (@Sendable (URL) -> Grade?)?
         /// What the workflow couldn't do as recorded, by file.
-        private let workflowWarnings: [String]
+        private let warnings: [String]
 
         init(_ command: Invocation, workspace: String?) async throws {
             let id = command.command.id
@@ -227,7 +228,7 @@ enum UnifyCommands {
                       decisions: decisions, library: library, moments: moments, enhanceDeclines: enhanceDeclines,
                       skippedMomentOperations: 0, referenceGrade: workflow.flatMap { workflow in
                           state.flatMap { AutomationCommands.referenceGradeLookup(for: workflow, in: $0) }
-                      })
+                      }, warnings: [])
         }
 
         private init(sources: [UnifySource], options: UnifyOptions, workflow: AutomationWorkflow?,
@@ -235,7 +236,7 @@ enum UnifyCommands {
                      evidence: [String: UnifyEditEvidence], cameraClocks: CameraClocks,
                      decisions: [Decision], library: [URL],
                      moments: [ClipMoments], enhanceDeclines: [Set<EnhanceStep>], skippedMomentOperations: Int,
-                     referenceGrade: (@Sendable (URL) -> Grade?)?, workflowWarnings: [String] = []) {
+                     referenceGrade: (@Sendable (URL) -> Grade?)?, warnings: [String]) {
             self.sources = sources
             self.options = options
             self.workflow = workflow
@@ -249,13 +250,13 @@ enum UnifyCommands {
             self.enhanceDeclines = enhanceDeclines
             self.skippedMomentOperations = skippedMomentOperations
             self.referenceGrade = referenceGrade
-            self.workflowWarnings = workflowWarnings
+            self.warnings = warnings
         }
 
         /// The output with what the workflow left out: moments it would have saved, and matches it couldn't solve again.
         func reportingWorkflow(in output: [String: Any]) -> [String: Any] {
             var result = output
-            if !workflowWarnings.isEmpty { result["warnings"] = workflowWarnings }
+            if !warnings.isEmpty { result["warnings"] = (result["warnings"] as? [String] ?? []) + warnings }
             guard let workflow, workflow.hasMomentSteps else { return result }
             result["unsavedMomentSteps"] = workflow.momentStepCount
             result["skippedMomentOperations"] = skippedMomentOperations
@@ -294,7 +295,7 @@ enum UnifyCommands {
             return Input(sources: graded, options: options, workflow: workflow, preflightIssues: preflightIssues,
                          editForMe: editForMe, evidence: evidence, cameraClocks: cameraClocks,
                          decisions: decisions, library: library, moments: moments, enhanceDeclines: enhanceDeclines,
-                         skippedMomentOperations: skippedMoments, referenceGrade: referenceGrade, workflowWarnings: warnings)
+                         skippedMomentOperations: skippedMoments, referenceGrade: referenceGrade, warnings: warnings)
         }
     }
 
@@ -357,6 +358,9 @@ enum UnifyCommands {
     }
 
     static func checkSource(_ file: String) throws {
+        guard !VirtualCopyKey.isCopy(file) else {
+            throw CLIError.failed("E_MEDIA", "A Reel can’t use a virtual copy. Name its original file instead: \(VirtualCopyKey.sourcePath(of: file)).")
+        }
         var info = stat()
         guard stat(file, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG, FileManager.default.isReadableFile(atPath: file) else {
             throw CLIError.failed("E_MEDIA", "Unify source is missing or unreadable: \(file).")

@@ -816,8 +816,9 @@ extension Workspace {
     }
 
     /// Commits any stroke still waiting for its donor search, before undo, leaving Retouch, changing file,
-    /// saving, exporting or copying the edits.
+    /// saving, exporting or copying the edits. The same goes for files moved in Style & Send with a key still held down.
     func finishPendingRetouchCommits() {
+        FinishScreen.loaded?.saveOrder()
         let session = retouchSession
         guard !session.pendingCommits.isEmpty else { return }
         session.commitTask?.cancel()
