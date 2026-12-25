@@ -9,6 +9,9 @@ Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet u
 - **Match Light** — Press M in Style & Send to give the other files the light of one, and each keeps its own look.
 - **Send to several places** — One export can go to more than one place, each in its own folder, with short names such as `photo-1__web.jpg`.
 - **Volume for each shot** — Drag the line on the audio lane, or use the Shot Volume slider in Audio and Video › Edit. It sounds the same in the preview, the export, Reel and Composite.
+- **Level Dialogue** — One press evens out speech across the shots of a video, and one Undo takes it back.
+- **Music makes room for speech** — In Reel and Composite, music goes down when someone speaks and holds through short pauses, the same in the preview and the export. The Reel timeline shows the real curve.
+- **Composite preview plays your edits** — Silenced parts stay silent, and Normalise Loudness now works in both the preview and the export, so projects that use it export at a different level than before.
 - **Collections** — Keep an ordered set of photos and exact film frames in Media, give each film its own look, and export them as numbered stills with a contact sheet.
 - **See a PDF proof before saving it** — Preview each page of a collection's proof, singly or as facing pages, with film credits if you want them and a warning for pictures too small to print well.
 - **Search a collection** — Press ⌘F to find words in subtitles, or pictures if a search model is installed, and add a match with one click. Proofs and search work from `lutty-cli` too.
