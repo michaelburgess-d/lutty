@@ -1168,7 +1168,7 @@ public actor SharedHistoryStore {
         var info = Darwin.stat()
         let rc = resolved.withUnsafeFileSystemRepresentation { path -> Int32 in
             guard let path else { return -1 }
-            return Darwin.stat(path, &info)
+            return stat(path, &info)
         }
         guard rc == 0, (info.st_mode & S_IFMT) == S_IFREG else { return nil }
         return FileStatIdentity(stat: info)

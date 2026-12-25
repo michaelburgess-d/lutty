@@ -722,7 +722,7 @@ def export_quick(cli, root):
             "edit": {},
         }],
     }))
-    worker_argv = [str(cli_path()), "--shared-copy-worker"]
+    worker_argv = [str(cli.binary), "--shared-copy-worker"]
     assert len(worker_argv) == 2 and str(worker_photo) not in " ".join(worker_argv), worker_argv
     worker_proc = subprocess.run(
         worker_argv,

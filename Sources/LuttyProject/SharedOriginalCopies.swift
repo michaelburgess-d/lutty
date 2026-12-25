@@ -520,7 +520,7 @@ public enum SharedOriginalCopies: Sendable {
             _ = Darwin.close(fd)
             return .unavailable
         }
-        while Darwin.flock(fd, LOCK_EX | LOCK_NB) != 0 {
+        while flock(fd, LOCK_EX | LOCK_NB) != 0 {
             let code = errno
             if code == EINTR { continue }
             _ = Darwin.close(fd)

@@ -131,15 +131,7 @@ enum UnifyCommands {
             } else {
                 nil
             }
-            var warnings: [String] = []
-            if let scope, let state {
-                files = try await state.orderedScope(scope)
-                // As in Style & Send: each original once, in place of its copies.
-                if files.contains(where: VirtualCopyKey.isCopy) {
-                    files = VirtualCopyKey.mediaFiles(of: files.map { URL(fileURLWithPath: $0) }).map(\.path)
-                    warnings.append("The Reel uses the original files, not a virtual copy’s own edit.")
-                }
-            }
+            if let scope, let state { files = try await state.orderedScope(scope) }
             if let workflow {
                 // The same replay the app's "Apply to Unify" uses, from the reel these arguments describe.
                 let draft = options.draft
@@ -236,7 +228,7 @@ enum UnifyCommands {
                       decisions: decisions, library: library, moments: moments, enhanceDeclines: enhanceDeclines,
                       skippedMomentOperations: 0, referenceGrade: workflow.flatMap { workflow in
                           state.flatMap { AutomationCommands.referenceGradeLookup(for: workflow, in: $0) }
-                      }, warnings: warnings)
+                      }, warnings: [])
         }
 
         private init(sources: [UnifySource], options: UnifyOptions, workflow: AutomationWorkflow?,
@@ -284,7 +276,7 @@ enum UnifyCommands {
                                                        referenceGrade: referenceGrade)
             var graded: [UnifySource] = []
             var skippedMoments = 0
-            var warnings = warnings
+            var warnings: [String] = []
             for (index, source) in sources.enumerated() {
                 try Task.checkCancellation()
                 do {

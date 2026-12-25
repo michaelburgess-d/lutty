@@ -1039,7 +1039,7 @@ struct ProjectSafetyTests {
         init(originals: URL) throws {
             try FileManager.default.createDirectory(at: originals, withIntermediateDirectories: true)
             let opened = Darwin.open(originals.appending(path: ".copy.lock").path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
-            let locked = opened >= 0 && Darwin.flock(opened, LOCK_EX | LOCK_NB) == 0
+            let locked = opened >= 0 && flock(opened, LOCK_EX | LOCK_NB) == 0
             try #require(locked)
             descriptor = opened
         }
