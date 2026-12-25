@@ -586,6 +586,7 @@ public struct LibrarySnapshot: Sendable, Equatable {
     public var placeNames: [String: String]?
     public var marks: [String: MediaMark]?
     public var profileGridOrder: [String: [String]]?
+    public var cameraClocks: [String: Double]?
     public var postNotes: [String: PostNotes]?
     /// What the camera wrote in each photo. A photo with an entry is never read again.
     public var cameraFacts: [String: CameraFacts]?
@@ -602,6 +603,7 @@ public struct LibrarySnapshot: Sendable, Equatable {
         placeNames: [String: String]? = nil,
         marks: [String: MediaMark]? = nil,
         profileGridOrder: [String: [String]]? = nil,
+        cameraClocks: [String: Double]? = nil,
         postNotes: [String: PostNotes]? = nil,
         cameraFacts: [String: CameraFacts]? = nil
     ) {
@@ -616,6 +618,7 @@ public struct LibrarySnapshot: Sendable, Equatable {
         self.placeNames = placeNames
         self.marks = marks
         self.profileGridOrder = profileGridOrder
+        self.cameraClocks = cameraClocks
         self.postNotes = postNotes
         self.cameraFacts = cameraFacts
     }
@@ -629,6 +632,7 @@ public struct LibraryGlobalState: Equatable, Sendable {
     public var page: String?
     public var placeNames: [String: String]?
     public var profileGridOrder: [String: [String]]?
+    public var cameraClocks: [String: Double]?
     public var requiredCapabilities: Set<String>
 
     public init(
@@ -638,6 +642,7 @@ public struct LibraryGlobalState: Equatable, Sendable {
         page: String? = nil,
         placeNames: [String: String]? = nil,
         profileGridOrder: [String: [String]]? = nil,
+        cameraClocks: [String: Double]? = nil,
         requiredCapabilities: Set<String> = []
     ) {
         self.recentFolders = recentFolders
@@ -646,6 +651,7 @@ public struct LibraryGlobalState: Equatable, Sendable {
         self.page = page
         self.placeNames = placeNames
         self.profileGridOrder = profileGridOrder
+        self.cameraClocks = cameraClocks
         self.requiredCapabilities = requiredCapabilities
     }
 }
@@ -883,6 +889,7 @@ public struct LibraryMutationBatch: Equatable, Sendable {
     public var styles: [String]?
     public var page: String??
     public var profileGridOrder: [String: [String]]??
+    public var cameraClocks: [String: Double]??
     public var extraRequiredCapabilities: Set<String>
 
     public init(
@@ -909,6 +916,7 @@ public struct LibraryMutationBatch: Equatable, Sendable {
         styles: [String]? = nil,
         page: String?? = nil,
         profileGridOrder: [String: [String]]?? = nil,
+        cameraClocks: [String: Double]?? = nil,
         extraRequiredCapabilities: Set<String> = []
     ) {
         self.upsertEdits = upsertEdits
@@ -934,6 +942,7 @@ public struct LibraryMutationBatch: Equatable, Sendable {
         self.styles = styles
         self.page = page
         self.profileGridOrder = profileGridOrder
+        self.cameraClocks = cameraClocks
         self.extraRequiredCapabilities = extraRequiredCapabilities
     }
 
@@ -961,6 +970,7 @@ public struct LibraryMutationBatch: Equatable, Sendable {
             styles == nil &&
             page == nil &&
             profileGridOrder == nil &&
+            cameraClocks == nil &&
             extraRequiredCapabilities.isEmpty
     }
 
@@ -1174,6 +1184,9 @@ public struct LibraryMutationBatch: Equatable, Sendable {
         }
         if let value = newer.profileGridOrder {
             profileGridOrder = value
+        }
+        if let value = newer.cameraClocks {
+            cameraClocks = value
         }
         extraRequiredCapabilities.formUnion(newer.extraRequiredCapabilities)
     }

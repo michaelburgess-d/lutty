@@ -64,6 +64,9 @@ struct WorkspaceOperation {
         if id == "media places" {
             return try await MediaPlacesCommands.run(command, state: state)
         }
+        if id.hasPrefix("media clock ") {
+            return try await MediaClockCommands.run(command, state: state)
+        }
         if id == "edit enhance" {
             state.seedCameraLogTags()
             return try await enhance()
@@ -202,7 +205,13 @@ struct WorkspaceOperation {
                 info["width"] = probe.width
                 info["height"] = probe.height
                 let dateFormat = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
-                info["captured"] = metadata.captureDate.map(dateFormat.format)
+                let clocks = state.resolvedCameraClocks
+                let clockOffset = clocks.offset(make: metadata.make, model: metadata.model)
+                info["captured"] = clocks.correctedCaptureDate(for: metadata).map(dateFormat.format)
+                if let originalDate = metadata.captureDate, abs(clockOffset) >= 1e-6 {
+                    info["cameraClockOffsetSeconds"] = clockOffset
+                    info["originalCaptured"] = dateFormat.format(originalDate)
+                }
                 info["utcOffset"] = metadata.utcOffsetSeconds
                 info["captureTimeAssumesLocalZone"] = metadata.captureTimeAssumesLocalZone
                 info["fileCreated"] = metadata.fileCreationDate.map(dateFormat.format)

@@ -731,6 +731,7 @@ struct LibraryStoreTests {
             placeNames: ["37.775,-122.419": "San Francisco"],
             marks: ["/Shoot/A.mp4": .pick, "/Shoot/B.mp4": .reject],
             profileGridOrder: ["/Shoot": ["/Shoot/B.mp4", "/Shoot/A.mp4"]],
+            cameraClocks: ["sony|ilce-7cm2": 3_600],
             postNotes: ["/Shoot/A.mp4": PostNotes(caption: "Golden hour", altText: "Portrait")],
             cameraFacts: ["/Shoot/A.jpg": CameraFacts(stars: 3, captured: 64_000.25, showsBoth: true)])
     }
@@ -743,7 +744,7 @@ struct LibraryStoreTests {
             upsertPostNotes: library.postNotes ?? [:], upsertCameraFacts: library.cameraFacts ?? [:],
             upsertFolderDefaults: library.defaults,
             replacePlaceNames: library.placeNames, recentFolders: library.recentFolders, styles: library.styles,
-            page: library.page, profileGridOrder: library.profileGridOrder)
+            page: library.page, profileGridOrder: library.profileGridOrder, cameraClocks: library.cameraClocks)
     }
 
     /// The fields of `value` that are nil or hold nothing.

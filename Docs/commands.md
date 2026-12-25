@@ -121,7 +121,7 @@ Generated from `Command.all` in the `lutty-cli` contract. Run `Scripts/dev docs`
 - `composite regions list PROJECT.json`
 - `composite regions set PROJECT.json ID [--x X --y Y --width W --height H] [--role screen|camera|content|ignore] [--start S --end S] [--clear-time-range] [--presenter true|false] [--label TEXT] [--hide-others blur|cover|off] [--preset tidy|presenter|screen-only|talking-head] [--remove] [--emit-workflow PATH]`
 - `composite run OUTPUT.mp4 PROJECT.json [--workflow WORKFLOW [--saved] [--library PATH]] [--force]`
-- `composite scene PROJECT.json --action add|update|set|remove|cut|focus|title-card|cut-redo [--id ID] [--time SECONDS] [--duration SECONDS] [--layout ID] [--focus ID] [--secondary ID | --content ID] [--focus-region X,Y,W,H|clear] [--name NAME] [--transition cut|crossfade] [--transition-seconds SECONDS] [--title TEXT] [--subtitle TEXT] [--speaker TEXT] [--date TEXT] [--background-hex HEX [--background-bottom-hex HEX] | --background-image PATH | --background-source ID] [--ripple] [--redo-id ID]`
+- `composite scene PROJECT.json --action add|update|set|remove|cut|focus|title-card|cut-redo|remove-range [--id ID] [--time SECONDS] [--duration SECONDS] [--start SECONDS --end SECONDS] [--layout ID] [--focus ID] [--secondary ID | --content ID] [--focus-region X,Y,W,H|clear] [--name NAME] [--transition cut|crossfade] [--transition-seconds SECONDS] [--title TEXT] [--subtitle TEXT] [--speaker TEXT] [--date TEXT] [--background-hex HEX [--background-bottom-hex HEX] | --background-image PATH | --background-source ID] [--ripple] [--redo-id ID] [--emit-workflow PATH]`
 - `composite source PROJECT.json --action add|update|remove [--id ID] [--path PATH] [--role ROLE] [--label LABEL] [--offset SECONDS] [--gain GAIN] [--mute true|false] [--input-profile PROFILE]`
 - `composite sources add-selection [PROJECT.json] [--project PROJECT.json] [--fit-layout]`
 
@@ -174,7 +174,6 @@ Generated from `Command.all` in the `lutty-cli` contract. Run `Scripts/dev docs`
 - `export quick [--file PATH] [--scope SCOPE] [--dry-run | --enqueue]`
 - `export retry JOB`
 - `export run [DIRECTORY] [--file PATH] [--preset ID]... [--set NAME] [--scope SCOPE] [--aspect keep|set] [--location include|omit] [--strip-gps] [--metadata include|omit] [--dpi N] [--settings JSON] [--carousel-slides N] [--carousel-align X] [--export-cover] [--write-caption] [--copy] [--enqueue]`
-- `export run [DIRECTORY] [--preset ID]... [--set NAME] [--scope SCOPE] [--aspect keep|set] [--location include|omit] [--strip-gps] [--metadata include|omit] [--dpi N] [--settings JSON] [--carousel-slides N] [--carousel-align X] [--export-cover] [--write-caption] [--copy] [--enqueue]`
 - `export sets list`
 - `export sets remove NAME`
 - `export sets save NAME --preset ID... [--aspect keep|set] [--location include|omit] [--settings JSON]`
@@ -259,12 +258,13 @@ Generated from `Command.all` in the `lutty-cli` contract. Run `Scripts/dev docs`
 
 - `media add PATH...`
 - `media copy create [--name NAME] [--file PATH] [--from-snapshot NAME]`
-- `media copy delete --name NAME [--file PATH]`
-- `media copy list [--file PATH]`
-- `media copy rename --name NAME --to NEW_NAME [--file PATH]`
+- `media clock list`
+- `media clock match REFERENCE OTHER`
+- `media clock reset`
 - `media copy create [--name NAME] [--file PATH]`
 - `media copy delete --name NAME [--file PATH]`
 - `media copy list [--file PATH]`
+- `media copy rename --name NAME --to NEW_NAME [--file PATH]`
 - `media cull analyze [--scope all|filtered|selection] [--force]`
 - `media cull auto-pick [--sensitivity tight|normal|loose] [--overwrite] [--dry-run]`
 - `media cull groups [--sensitivity tight|normal|loose]`

@@ -366,7 +366,7 @@ extension Workspace {
                 }
                 let opened: OpenedProjectPackage
                 do {
-                    opened = try await ProjectPackageStore.open(at: standardized, readOnly: readOnly)
+                    opened = try await ProjectPackageStore.open(at: standardized, readOnly: readOnly, isInUse: readOnly)
                 } catch {
                     lock?.release()
                     throw error
@@ -435,6 +435,17 @@ extension Workspace {
     ) async {
         // On the Project Hub, changes to styles and recent folders may still be waiting for the shared library.
         if projectSession.activeProject == nil { _ = await flushLibrary() }
+        // Load the project's global state before mutating session, writes, or workspace state so the switch itself
+        // never suspends. Skip when there is no edits.sqlite yet so opening never creates a database.
+        var projectGlobal = LibraryGlobalState()
+        var globalLoadError: Error?
+        if await FileManager.default.fileExists(atPath: opened.libraryStore.file.path) {
+            do {
+                projectGlobal = try await opened.libraryStore.loadGlobalState()
+            } catch {
+                globalLoadError = error
+            }
+        }
         pictureReplacementPreloadTask?.cancel()
         pictureReplacementPreloadTask = nil
         previewPictureReplacements.close()
@@ -470,14 +481,36 @@ extension Workspace {
 
         librarySlice = LibraryFolderSlice()
         libraryWrites.reset(pending: edits)
+        if case .some(let order) = edits.profileGridOrder {
+            libraryGlobal.profileGridOrder = order
+        } else {
+            libraryGlobal.profileGridOrder = projectGlobal.profileGridOrder
+        }
+        if case .some(let clocks) = edits.cameraClocks {
+            libraryGlobal.cameraClocks = clocks
+        } else {
+            libraryGlobal.cameraClocks = projectGlobal.cameraClocks
+        }
+        profileGridOrderRevision += 1
+        cameraClocksRevision += 1
+        mediaCatalog.setCameraClocks(cameraClocks)
         loadedLibraryFiles = []
         flushingLibrary = false
         libraryRevision = edits.isEmpty ? 0 : 1
         savedLibraryRevision = 0
         succeeded(doing: Self.savingChanges)
         succeeded(doing: Self.savingProjectChanges)
-        libraryRecoveryMessage = nil
-        saveEnabled = !opened.isReadOnly && !isCaptureSession
+        if let globalLoadError {
+            saveEnabled = false
+            libraryRecoveryMessage = FailureText(
+                doing: "read the project library",
+                unaffected: "Library changes last only for this session.",
+                error: globalLoadError
+            ).text
+        } else {
+            libraryRecoveryMessage = nil
+            saveEnabled = !opened.isReadOnly && !isCaptureSession
+        }
         libraryMarksLoaded = true
         workflow.replaceMarks(nil)
 
@@ -553,6 +586,9 @@ extension Workspace {
         let relinks = projectSession.relinks
         if let unifyState = opened.unifyState {
             unify.loadFromProject((try? relinks.updated(unifyState)) ?? unifyState)
+        }
+        if unifyLoaded {
+            unify.cameraClocksChanged()
         }
         let needsRecord = manifest.kind == .composite || manifest.kind == .stream
             || opened.compositeProject != nil || opened.recordState != nil
@@ -2043,6 +2079,10 @@ extension Workspace {
         missingFiles = sampleMissingFiles
         librarySlice = LibraryFolderSlice()
         libraryWrites.reset()
+        libraryGlobal.profileGridOrder = nil
+        libraryGlobal.cameraClocks = nil
+        profileGridOrderRevision += 1
+        cameraClocksDidChange(notifyReel: false)
         loadedLibraryFiles = []
         libraryRevision = 0
         savedLibraryRevision = 0

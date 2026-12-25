@@ -6697,6 +6697,19 @@
     },
     {
       "kind": "workspaceMethod",
+      "id": "CompositeWorkspace.removeMarkedPassage",
+      "where": "Sources/LuttyApp/Record/CompositeWorkspace.swift",
+      "cli": [
+        "composite scene"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
       "id": "CompositeWorkspace.previewStudioLayout",
       "where": "Sources/LuttyApp/Record/CompositeWorkspace.swift:392",
       "cli": [

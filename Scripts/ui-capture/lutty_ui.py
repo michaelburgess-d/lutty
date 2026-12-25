@@ -422,6 +422,8 @@ def launch(
         # Never a real camera: its live picture would end up in the captures.
         "--env", f"LUTTY_CAMERA={'simulated' if camera_files else os.environ.get('LUTTY_CAMERA', 'simulated-none')}",
         *(["--env", f"LUTTY_CAMERA_FILES={camera_files}"] if camera_files else []),
+        *[arg for name in ("LUTTY_PHOTOS", "LUTTY_TRANSCRIPT_FIXTURE") if (value := os.environ.get(name))
+          for arg in ("--env", f"{name}={value}")],
         str(app),
         "--args", "-ApplePersistenceIgnoreState", "YES", *app_args,
     ]

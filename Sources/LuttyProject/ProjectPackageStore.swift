@@ -1370,17 +1370,24 @@ public enum ProjectPackageStore: Sendable {
             let parentFolders = Set(paths.map(LibraryPathKey.parentDirectoryPath(forFilePath:)))
             var slice: LibraryFolderSlice
             let folderDefaults: [String: LibrarySnapshot.FolderSettings]
+            let cameraClocks: [String: Double]?
             do {
                 slice = try await sourceLibraryStore.loadFiles(paths)
                 if kind != .mediaEdit { slice.removeVirtualCopies() }
-                folderDefaults = try await sourceLibraryStore.loadGlobalState().defaults
+                let global = try await sourceLibraryStore.loadGlobalState()
+                folderDefaults = global.defaults
                     .filter { parentFolders.contains($0.key) }
+                cameraClocks = global.cameraClocks
             } catch {
                 throw ProjectError.ioFailed("Could not read edits from source project: \(error.localizedDescription)")
             }
 
             do {
-                try await opened.libraryStore.importSlice(slice, folderDefaults: folderDefaults)
+                try await opened.libraryStore.importSlice(
+                    slice,
+                    folderDefaults: folderDefaults,
+                    cameraClocks: cameraClocks
+                )
             } catch {
                 throw ProjectError.ioFailed("Could not import edits into new project: \(error.localizedDescription)")
             }

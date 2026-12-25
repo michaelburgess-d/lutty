@@ -428,6 +428,7 @@ enum ProjectWorkspaceBridge {
         }
         state.placeNames = snapshot.placeNames
         state.profileGridOrder = snapshot.profileGridOrder
+        state.cameraClocks = snapshot.cameraClocks
 
         if !snapshot.styles.isEmpty {
             ProjectStyles.importStyles(snapshot.styles.map(LibraryPathKey.normalizedFilePath), into: &state)
@@ -673,6 +674,9 @@ enum ProjectWorkspaceBridge {
         }
         if updated.profileGridOrder != previousSnapshot.profileGridOrder {
             batch.profileGridOrder = .some(updated.profileGridOrder)
+        }
+        if updated.cameraClocks != previousSnapshot.cameraClocks {
+            batch.cameraClocks = .some(updated.cameraClocks)
         }
         if let recent = updated.recentFolders, recent != previousSnapshot.recentFolders {
             batch.recentFolders = recent

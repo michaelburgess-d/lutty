@@ -571,6 +571,26 @@ enum CanonicalMediaThumbnailMenu {
                 workspace.unlinkLooks(pasteTargets)
             }
         }
+        if workspace.canOfferMatchCameraClocks(targets: pasteTargets, preferredReference: workspace.selection ?? url) {
+            LuttyNativeMenu.addItem(
+                to: menu,
+                title: "Match Camera Clocks",
+                symbol: "clock",
+                toolTip: "Shifts the other camera’s capture times so these two pictures share the same moment. ⌘Z undoes it."
+            ) {
+                workspace.matchCameraClocks(targets: pasteTargets, preferredReference: workspace.selection ?? url)
+            }
+        }
+        if workspace.hasCameraClockCorrections {
+            LuttyNativeMenu.addItem(
+                to: menu,
+                title: "Reset Camera Clocks",
+                symbol: "clock.arrow.circlepath",
+                toolTip: "Clears all camera clock corrections in this project. ⌘Z undoes it."
+            ) {
+                workspace.resetCameraClocks()
+            }
+        }
 
         let currentSelection = workspace.selection
         let isMatchRunning = workspace.shotMatchState.isRunning
