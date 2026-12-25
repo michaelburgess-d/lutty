@@ -9,6 +9,7 @@ These are the owner's standing decisions for Lutty. Read this file before planni
 
 - **Coordinator model (2026-12-05).** Parallel workstreams run as T3 threads, each on its own branch. A thread ends its turn with `READY TO MERGE: <branch> @ <sha>`. Only the coordinator merges to `main`, runs the integrated suites, pushes and releases. Keep the main chat to plain-English status.
 - **Four parallel streams (2026-12-25).** The owner asked for threads managed by Opus 5.6 medium on claude-100, with Gemini Neon high for the work and xhigh for code review, and Opus 5.6 high for UI design and review. Speed of development comes first: focused tests only, no waiting, and more than 20 GB of disk kept free. In this round a thread messages the coordinator with `READY TO MERGE` and carries on, instead of ending its turn. Split and rules: [Plans/parallel-streams.md](Plans/parallel-streams.md).
+- **Tools and models (2026-12-04).** Homebrew packages and ML model downloads need no permission. To match another app such as darktable or RawTherapee, read its source from a shallow clone. Don't install it or run its build scripts.
 - **Correctness reviews (2026-12-16).** Review significant batches for correctness.
 - **Expert reviews at milestones.** When a major milestone lands with several workstreams merged, run two big-picture reviews
   - a **domain expert** (video, colour, audio, ML, macOS media)
@@ -38,9 +39,10 @@ These are the owner's standing decisions for Lutty. Read this file before planni
 
 - **Machines:**
   - **mac00** (`ssh mac00`, M2 Max, 64 GB) is the dev Mac.
+  - **mjb-air** (8 cores, 16 GB, Apple's own command-line tools, no GNU) is also used for development, including the four streams of 25 December 2026.
   - **mjb.mini** (`ssh mjb.mini`) is the previous one.
   - Each Mac serves its own `~/Shared` over SMB.
-- **Default userland is bash + GNU.** On mac00, every shell, and every agent started by T3, gets GNU `sed`, `find`, `date` and the rest first, through `~/.config/shell/env.sh`. Write GNU-style commands. Scripts that need BSD behaviour call `/usr/bin/<tool>` by absolute path. Homebrew `libtool` is deliberately not on PATH.
+- **On mac00 the default userland is bash + GNU.** There, every shell, and every agent started by T3, gets GNU `sed`, `find`, `date` and the rest first, through `~/.config/shell/env.sh`. Write GNU-style commands. Scripts that need BSD behaviour call `/usr/bin/<tool>` by absolute path. Homebrew `libtool` is deliberately not on PATH.
 - **T3 runs as a system LaunchDaemon** (`/Library/LaunchDaemons/local.t3code.remote.plist`), wrapped in `launchctl asuser <uid> sudo -u remote`. In the plain system session, Codex breaks ("Failed to synchronize managed preferences", network blocked). Don't run `t3 service install`. Restart with `sudo launchctl kickstart -k system/local.t3code.remote`.
 
 ## 4. Find Frames (2026-12-16)

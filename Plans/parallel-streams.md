@@ -36,7 +36,7 @@ Not in this round: the 30-minute recording check and the camera, drone and phone
 - **Manager:** Claude Opus 5.6 medium on claude-100. It reads the code, decides the design, writes briefs, checks diffs, builds and commits. It makes small edits itself when a brief would take longer.
 - **Implementation and research:** `delegate_task` to `antigravity`, model `gemini-4-neon`, `thought_level: high`.
 - **Code review:** the same model at `thought_level: xhigh`, once per milestone, on the whole milestone diff. One round of fixes, then merge.
-- **UI design and UI review:** `delegate_task` to `claudeAgent_claude_mjb`, model `claude-opus-5-6`, `effort: high`. One design brief before building a new surface, against `Docs/UX-CRITERIA.md` and `Docs/DESIGN-GUIDE.md`. One review of real screenshots from `Scripts/ui-capture/lutty_ui.py` at the milestone.
+- **UI design and UI review:** `delegate_task` to `claudeAgent_claude_mjb`, model `claude-opus-5-6`, `effort: high`. One design brief before building a new surface, against `Docs/UX-CRITERIA.md` and `Docs/DESIGN-GUIDE.md`. Only for new or redesigned screens, one review of real screenshots. **Only the coordinator opens Lutty**, including the hidden `lutty_ui.py` copies, and only on a merged, tested build. It sends you the screenshots. Say in your report which screens you need.
 - If a model is unavailable or out of quota, tell the coordinator. Don't switch.
 
 ## Keep moving
@@ -51,13 +51,13 @@ Not in this round: the 30-minute recording check and the camera, drone and phone
 
 The Mac has 8 cores and 16 GB. `Scripts/dev` lets two builds or test runs go at a time across all worktrees and refuses to start below 25 GB free. "Waiting for a build slot" is normal, so do other work meanwhile.
 
-- Always prefix `LUTTY_NATIVE_DEBUG=1`, and use the worktree's own `.build`. Never a second scratch path, never `swift build` directly, and never a release build. A first build takes about 7 minutes, then seconds to a minute or two.
-- Run builds in the background. Core work: `Scripts/dev build --profile core`. App work: `Scripts/dev build`.
+- **Debug builds only.** Core work: `Scripts/dev build --profile core`. App work: `Scripts/dev build --profile dev`. Command line: `Scripts/dev build --config debug --target LuttyCLI`. They share their work with the tests. **Plain `Scripts/dev build` and `--profile complete` are release builds** and compile everything a second time, so leave those to the coordinator.
+- Use the worktree's own `.build`. Never a second scratch path, and never `swift build` directly. Run builds in the background.
 - **Batch the edits, then build once.** Read every error and fix them all before the next build. Two or three builds per batch is normal. Ten means you should stop and read the code.
-- **Tests:** `Scripts/dev test all --filter '<Suites you touched>'` once per batch, and one CLI scenario with `Scripts/test_cli.py --match '<name>'`. Never the whole suite, media tier, full CLI tier, soak or benchmarks: the coordinator runs what is needed after merging. Kill a filtered run after 5 minutes.
+- **Tests:** `Scripts/dev test all --filter '<Suites you touched>'` once per batch, and one CLI scenario with `Scripts/test_cli.py --tier full --match '<name>'`. Never the whole suite, media tier, full CLI tier, soak or benchmarks: the coordinator runs what is needed after merging. Kill a filtered run after 5 minutes.
 - **There are 720 `@Test`s and the limit is 720.** Each stream's net change is zero. Add a case to an existing test, or replace a weaker one. A new feature gets at most one CLI scenario.
 - Before a milestone: `Scripts/dev check`.
-- **Disk:** if your `.build` passes 6 GB, delete it and rebuild. Remove exports, captures and temporary media as soon as you have looked at them.
+- **Disk:** the coordinator clears build folders if space runs low. Remove exports, captures and temporary media as soon as you have looked at them.
 
 ## Merging
 

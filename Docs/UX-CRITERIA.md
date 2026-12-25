@@ -1,6 +1,6 @@
 # Lutty UX criteria and objectives
 
-**Status:** Experimental, on `experiment/ux-overhaul`. Not yet approved by the owner.
+**Status:** Approved by the owner on 22 December 2026 ([DECISIONS](../DECISIONS.md) §5).
 
 [DESIGN-GUIDE.md](DESIGN-GUIDE.md) says what Lutty should look like. This document says what using it must be like, with thresholds that can fail. Where the two conflict, the conflict is listed under [Guide amendments](#guide-amendments), and the owner decides.
 

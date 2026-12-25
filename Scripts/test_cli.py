@@ -173,7 +173,8 @@ def main(argv=None) -> int:
     tier = options.tier
     suite = options.suite
     if tier is None and suite is None:
-        tier = "smoke"
+        # A named scenario may live in any tier.
+        tier = "full" if options.match else "smoke"
 
     selected = get_scenarios(tier=tier, suite=suite, match=options.match, with_ui=options.with_ui)
     if not selected:
