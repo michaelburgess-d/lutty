@@ -105,14 +105,8 @@ enum AdditionalCommands {
 
     private static func mediaMissingRelink(_ command: Invocation, state: inout WorkspaceState) throws -> (Any, WorkspaceState?) {
         let rawOld = command.arguments[0]
-        let normalizedOld = WorkspaceState.mediaPath(rawOld)
-        let referenced = allReferencedPaths(in: state)
-        let old: String
-        if referenced.contains(normalizedOld) || state.history?.references(normalizedOld) == true {
-            old = normalizedOld
-        } else if referenced.contains(rawOld) || state.history?.references(rawOld) == true {
-            old = rawOld
-        } else {
+        let candidates = Array(allReferencedPaths(in: state)) + (state.history?.referencedPaths ?? [])
+        guard let old = CanonicalPath.match(rawOld, in: candidates) else {
             throw CLIError.failed("E_MEDIA", "Missing media item not found in workspace.")
         }
         guard !FileManager.default.fileExists(atPath: old) else {
@@ -170,16 +164,16 @@ enum AdditionalCommands {
         if all {
             targets = missing
         } else {
-            let normalized = WorkspaceState.mediaPath(rawPath!)
-            if missing.contains(normalized) {
-                targets = [normalized]
-            } else if missing.contains(rawPath!) {
-                targets = [rawPath!]
-            } else if FileManager.default.fileExists(atPath: normalized) || FileManager.default.fileExists(atPath: rawPath!) {
-                let existingPath = FileManager.default.fileExists(atPath: normalized) ? normalized : rawPath!
-                throw CLIError.failed("E_MEDIA", "\(existingPath) still exists on disk and cannot be dismissed as missing.")
+            if let matched = CanonicalPath.match(rawPath!, in: missing) {
+                targets = [matched]
             } else {
-                throw CLIError.failed("E_MEDIA", "Missing media item not found in workspace.")
+                let normalized = WorkspaceState.mediaPath(rawPath!)
+                if FileManager.default.fileExists(atPath: normalized) || FileManager.default.fileExists(atPath: rawPath!) {
+                    let existingPath = FileManager.default.fileExists(atPath: normalized) ? normalized : rawPath!
+                    throw CLIError.failed("E_MEDIA", "\(existingPath) still exists on disk and cannot be dismissed as missing.")
+                } else {
+                    throw CLIError.failed("E_MEDIA", "Missing media item not found in workspace.")
+                }
             }
         }
         for target in targets {
@@ -298,7 +292,7 @@ enum AdditionalCommands {
     }
 
     private static func relinkAsset(from old: String, to rawNew: String, in state: inout WorkspaceState) throws -> (Any, WorkspaceState?) {
-        let new = WorkspaceState.path(rawNew)
+        let new = WorkspaceState.mediaPath(rawNew)
         let url = URL(fileURLWithPath: new)
         guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
               FileManager.default.isReadableFile(atPath: new), MediaFiles.isMedia(url),
@@ -306,12 +300,17 @@ enum AdditionalCommands {
             throw CLIError.failed("E_MEDIA", "Use a readable replacement of the same media kind.")
         }
         let result = ["old": old, "new": new]
-        guard old != new else { return (result, nil) }
-        guard !state.files.contains(new), state.decisions[new] == nil, state.inheritedDefaults?[new] == nil,
-              state.momentsByFile?[new] == nil, state.enhanceByFile?[new] == nil,
-              state.marks?[new] == nil, state.postNotes?[new] == nil,
-              state.editSnapshots?[new] == nil,
-              state.history?.references(new) != true else {
+        guard !CanonicalPath.matches(old, new) else { return (result, nil) }
+        var taken = Set(state.files)
+        taken.formUnion(state.decisions.keys)
+        if let inherited = state.inheritedDefaults { taken.formUnion(inherited.keys) }
+        if let moments = state.momentsByFile { taken.formUnion(moments.keys) }
+        if let enhance = state.enhanceByFile { taken.formUnion(enhance.keys) }
+        if let marks = state.marks { taken.formUnion(marks.keys) }
+        if let notes = state.postNotes { taken.formUnion(notes.keys) }
+        if let snapshots = state.editSnapshots { taken.formUnion(snapshots.keys) }
+        if let historyPaths = state.history?.referencedPaths { taken.formUnion(historyPaths) }
+        guard CanonicalPath.match(new, in: taken) == nil else {
             throw CLIError.failed("E_MEDIA", "The replacement already has a workspace reference.")
         }
         moveAsset(from: old, to: new, in: &state)

@@ -356,17 +356,18 @@ struct WorkspaceState: Codable {
     /// `path` for finding a saved media item. Foundation drops the /private prefix of the system folders only
     /// while the file exists, so an item that has gone missing would no longer match its own path.
     static func mediaPath(_ value: String) -> String {
-        let path = path(value)
-        let isAlias = ["/private/var/", "/private/tmp/", "/private/etc/"].contains { path.hasPrefix($0) }
-        return isAlias ? String(path.dropFirst("/private".count)) : path
+        CanonicalPath.normalizedMediaPath(value)
     }
 
     func item(_ path: String? = nil) throws -> String {
-        let file = path.map(Self.mediaPath) ?? current
-        guard let file, files.contains(file) else {
-            throw CLIError.failed("E_MEDIA", "Select a media item in the workspace.")
+        guard let path else {
+            guard let current, files.contains(current) else {
+                throw CLIError.failed("E_MEDIA", "Select a media item in the workspace.")
+            }
+            return current
         }
-        return file
+        if let matched = CanonicalPath.match(path, in: files) { return matched }
+        throw CLIError.failed("E_MEDIA", "Select a media item in the workspace.")
     }
 
     /// `item(_:)` for many paths.

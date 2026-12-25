@@ -576,8 +576,7 @@ enum ProjectCommands {
 
     private static func mediaRelink(_ command: Invocation, projectPath: String) async throws -> [String: Any] {
         let rawOld = command.arguments[0]
-        let oldNormalized = LibraryPathKey.normalizedFilePath(WorkspaceState.path(rawOld))
-        let newNormalized = LibraryPathKey.normalizedFilePath(WorkspaceState.path(command.arguments[1]))
+        let newNormalized = LibraryPathKey.normalizedFilePath(WorkspaceState.mediaPath(command.arguments[1]))
         let newURL = URL(fileURLWithPath: newNormalized)
 
         var info = Darwin.stat()
@@ -590,26 +589,34 @@ enum ProjectCommands {
 
         return try await ProjectWorkspaceBridge.withLockedProject(at: projectPath, exclusive: true) { opened in
             let oldUUID = UUID(uuidString: rawOld)
-            guard let index = opened.manifest.mediaItems.indices.first(where: { idx in
-                let ref = opened.manifest.mediaItems[idx]
-                if let oldUUID, ref.id == oldUUID { return true }
-                if ref.absolutePath == rawOld || LibraryPathKey.normalizedFilePath(ref.absolutePath) == oldNormalized {
-                    return true
+            let index: Int?
+            if let oldUUID {
+                index = opened.manifest.mediaItems.indices.first { opened.manifest.mediaItems[$0].id == oldUUID }
+            } else {
+                let candidatePaths = opened.manifest.mediaItems.enumerated().flatMap { idx, ref -> [String] in
+                    var paths = [ref.absolutePath]
+                    if idx < opened.resolvedMedia.count, let resolvedURL = opened.resolvedMedia[idx].resolvedURL {
+                        paths.append(resolvedURL.path)
+                    }
+                    return paths
                 }
-                if idx < opened.resolvedMedia.count,
-                   let resolvedURL = opened.resolvedMedia[idx].resolvedURL,
-                   LibraryPathKey.normalizedFilePath(resolvedURL.path) == oldNormalized {
-                    return true
+                if let matched = CanonicalPath.match(rawOld, in: candidatePaths) {
+                    index = opened.manifest.mediaItems.indices.first { idx in
+                        opened.manifest.mediaItems[idx].absolutePath == matched
+                            || (idx < opened.resolvedMedia.count && opened.resolvedMedia[idx].resolvedURL?.path == matched)
+                    }
+                } else {
+                    index = nil
                 }
-                return false
-            }) else {
+            }
+            guard let index else {
                 throw CLIError.failed("E_MEDIA", "Media item '\(rawOld)' was not found in this project.")
             }
 
             let oldRef = opened.manifest.mediaItems[index]
             let oldAbs = LibraryPathKey.normalizedFilePath(oldRef.absolutePath)
             var remappedEditCount = 0
-            if oldAbs != newNormalized {
+            if !CanonicalPath.matches(oldAbs, newNormalized) {
                 do {
                     remappedEditCount = try await ProjectRelink.perform(
                         [.init(missing: URL(fileURLWithPath: oldAbs), replacement: newURL)], in: &opened)

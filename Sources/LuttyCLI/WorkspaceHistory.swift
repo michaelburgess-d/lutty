@@ -1164,6 +1164,13 @@ struct WorkspaceHistory: Codable {
         applied.contains { $0.files.contains(file) } || undone.contains { $0.files.contains(file) }
     }
 
+    var referencedPaths: [String] {
+        var paths: [String] = []
+        for entry in applied { paths.append(contentsOf: entry.files) }
+        for entry in undone { paths.append(contentsOf: entry.files) }
+        return paths
+    }
+
     mutating func relink(from old: String, to new: String) {
         for index in applied.indices { applied[index].relink(from: old, to: new) }
         for index in undone.indices { undone[index].relink(from: old, to: new) }
