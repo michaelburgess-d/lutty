@@ -371,10 +371,13 @@ public enum SingleClipNLEAdapter {
         var audioBadges: [NLEEffectBadge] = []
         if input.isVideo {
             audioBadges = Self.audioEffectBadges(audio: grade.audio)
-            let envelope = Self.audioGainEnvelope(
+            let channelCount = input.audioWaveform?.channelCount ?? max(0, input.audioChannelCount)
+            let shotVolumes = Self.shotVolumeSpans(
+                timeline: grade.timeline,
                 audio: grade.audio,
                 segments: resolvedSegments,
-                totalDuration: totalDuration
+                selectedSegmentID: input.selectedSegmentID,
+                hasAudio: channelCount > 0
             )
             let audioItem = NLEAudioItem(
                 id: "audio:clip",
@@ -382,8 +385,10 @@ public enum SingleClipNLEAdapter {
                 timeRange: NLETimeRange(start: 0, end: totalDuration),
                 waveformSamples: input.audioWaveform?.left ?? [],
                 secondaryWaveformSamples: input.audioWaveform?.right ?? [],
-                channelCount: input.audioWaveform?.channelCount ?? max(0, input.audioChannelCount),
-                gainEnvelope: envelope,
+                channelCount: channelCount,
+                // Single-clip lanes draw per-shot volume spans only; Gain stays in the inspector.
+                gainEnvelope: [],
+                shotVolumes: shotVolumes,
                 fadeIn: 0,
                 fadeOut: 0,
                 ducked: false,
@@ -1458,55 +1463,42 @@ public enum SingleClipNLEAdapter {
         }
     }
 
-    private static func audioGainEnvelope(
+    private static func shotVolumeSpans(
+        timeline: TimelineEdits,
         audio: AudioEdits,
         segments: [TimelineSegment],
-        totalDuration: Double
-    ) -> [NLEAudioEnvelopePoint] {
-        guard totalDuration > 0 else { return [] }
-        let baseGain: Double = if audio.silencesTrack {
-            0.0
-        } else {
-            pow(10.0, PictureAdjustments.clamp(audio.gainDB, to: AudioEdits.gainRange) / 20.0)
-        }
-        guard !segments.isEmpty else {
-            return [
-                NLEAudioEnvelopePoint(time: 0, gainLinear: baseGain),
-                NLEAudioEnvelopePoint(time: totalDuration, gainLinear: baseGain),
-            ]
-        }
-
-        var points: [NLEAudioEnvelopePoint] = []
-        for segment in segments {
-            let segGain = (segment.isGap || segment.isFreeze || segment.audioMode == .mute) ? 0.0 : baseGain
-            let start = max(0, segment.start)
-            let end = max(start, segment.end)
-            if let last = points.last {
-                if abs(last.gainLinear - segGain) > 1e-6 || abs(last.time - start) > 1e-6 {
-                    points.append(NLEAudioEnvelopePoint(time: start, gainLinear: segGain))
-                }
+        selectedSegmentID: UUID?,
+        hasAudio: Bool
+    ) -> [NLEShotVolumeSpan] {
+        var spans: [NLEShotVolumeSpan] = []
+        spans.reserveCapacity(segments.count)
+        for segment in segments where segment.kind == .clip {
+            // Read from `timeline` because cached snapped segments keep older gains during live drags.
+            let gainDB = timeline.shotVolume(segmentID: segment.id) ?? segment.gainDB
+            let title = SingleClipShotNaming.shotTitle(for: segment, in: segments)
+            let disabledReason: String?
+            if !hasAudio {
+                disabledReason = SingleClipShotNaming.noAudioShotVolumeDisabledReason
+            } else if audio.removed {
+                disabledReason = "Audio track is removed."
+            } else if segment.audioMode == .mute {
+                disabledReason = SingleClipShotNaming.silentShotVolumeDisabledReason
             } else {
-                points.append(NLEAudioEnvelopePoint(time: start, gainLinear: segGain))
+                disabledReason = nil
             }
-            if end > start {
-                points.append(NLEAudioEnvelopePoint(time: end, gainLinear: segGain))
-            }
+            spans.append(
+                NLEShotVolumeSpan(
+                    shotID: segment.id,
+                    timeRange: NLETimeRange(start: segment.start, end: segment.end),
+                    gainDB: gainDB,
+                    disabledReason: disabledReason,
+                    shotTitle: title,
+                    spokenName: "\(title) volume",
+                    isSelected: selectedSegmentID == segment.id
+                )
+            )
         }
-
-        // Collapse interior collinear points with identical gain while preserving step transitions and endpoints.
-        guard points.count > 2 else { return points }
-        var compacted: [NLEAudioEnvelopePoint] = [points[0]]
-        for index in 1..<(points.count - 1) {
-            let prev = compacted.last!
-            let curr = points[index]
-            let next = points[index + 1]
-            if abs(prev.gainLinear - curr.gainLinear) <= 1e-6 && abs(curr.gainLinear - next.gainLinear) <= 1e-6 {
-                continue
-            }
-            compacted.append(curr)
-        }
-        compacted.append(points.last!)
-        return compacted
+        return spans
     }
 
     private static func deduplicatedEffectSummary(

@@ -746,6 +746,7 @@ private struct TimelineInspectPayload: Encodable {
                         secondaryWaveformSamples: audio.secondaryWaveformSamples.map { ($0 * 256).rounded() / 256 },
                         channelCount: audio.channelCount,
                         gainEnvelope: audio.gainEnvelope,
+                        shotVolumes: audio.shotVolumes,
                         fadeIn: audio.fadeIn,
                         fadeOut: audio.fadeOut,
                         ducked: audio.ducked,

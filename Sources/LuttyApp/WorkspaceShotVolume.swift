@@ -9,23 +9,12 @@ import LuttyTimeline
 extension Workspace {
     /// Rounds a shot volume to 0.1 dB within `TimelineEdits.shotVolumeRange` and removes signed zero.
     nonisolated static func roundedShotVolume(_ dB: Double) -> Double {
-        guard dB.isFinite else { return 0 }
-        let clamped = min(TimelineEdits.shotVolumeRange.upperBound,
-                          max(TimelineEdits.shotVolumeRange.lowerBound, dB))
-        let rounded = (clamped * 10).rounded() / 10
-        return rounded == 0 ? 0 : rounded
+        NLEShotVolumeGeometry.roundedGainDB(dB)
     }
 
     /// VoiceOver reading for a shot volume: `"plus 4 decibels"`, `"minus 2.5 decibels"`, `"0 decibels"`.
     nonisolated static func spokenShotVolume(_ dB: Double) -> String {
-        let rounded = roundedShotVolume(dB)
-        if rounded == 0 { return "0 decibels" }
-        let magnitude = abs(rounded)
-        let number = magnitude == magnitude.rounded()
-            ? String(Int(magnitude.rounded()))
-            : String(format: "%.1f", locale: Locale(identifier: "en_US_POSIX"), magnitude)
-        let unit = magnitude == 1 ? "decibel" : "decibels"
-        return rounded > 0 ? "plus \(number) \(unit)" : "minus \(number) \(unit)"
+        SingleClipShotNaming.spokenVolume(dB)
     }
 
     /// The shot a volume command targets: the selected shot, or the clip's only shot when nothing is selected.
@@ -52,7 +41,7 @@ extension Workspace {
             return "Wait for the clip to finish loading."
         }
         if previewLoadFailed { return "This clip could not be prepared for playback." }
-        if !hasAudioTrack { return "This clip has no audio track." }
+        if !hasAudioTrack { return SingleClipShotNaming.noAudioShotVolumeDisabledReason }
         return nil
     }
 
@@ -61,7 +50,7 @@ extension Workspace {
         if let reason = shotVolumeClipUnavailableReason { return reason }
         guard let target = speedTarget(segmentID) else { return "Select a shot first." }
         if target.audioMode == .mute {
-            return "This shot is Silent. Choose Keep Pitch or Change Pitch to change its volume."
+            return SingleClipShotNaming.silentShotVolumeDisabledReason
         }
         return nil
     }

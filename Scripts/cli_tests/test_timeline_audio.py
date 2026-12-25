@@ -276,10 +276,15 @@ def nle_timeline(cli, root):
     cli.call("timeline", "volume", "0", "6")
     assert digest(cli.workspace) == before_noop and len(cli.call("history", "list")["undo"]) == hist_noop
 
-    # Set by ID with negative argument (-6 dB).
+    # Set by ID with negative argument (-6 dB) and verify `timeline inspect` reports shot volume spans.
     seg1_id = vol_segs[1]["id"]
     vol_set1 = cli.call("timeline", "volume", seg1_id, "-6")
     assert vol_set1["segments"][0]["gainDB"] == 6 and vol_set1["segments"][1]["gainDB"] == -6, vol_set1
+    vol_inspect = cli.call("timeline", "inspect")
+    vol_audio = next(lane for lane in vol_inspect["lanes"] if lane["kind"] == "audio")["items"][0]["audio"]["_0"]
+    assert [(s["shotID"], s["gainDB"]) for s in vol_audio["shotVolumes"]] == [
+        (vol_segs[0]["id"], 6), (vol_segs[1]["id"], -6)
+    ] and vol_audio["gainEnvelope"] == [], vol_audio
 
     # Export and verify measured audio levels differ by ~12 dB between shot 0 (+6 dB) and shot 1 (-6 dB).
     vol_out = root / "shot-volume-out"

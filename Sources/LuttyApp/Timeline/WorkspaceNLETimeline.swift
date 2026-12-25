@@ -186,6 +186,11 @@ extension Workspace {
                     }
                 }
             },
+            onSetShotVolume: { [weak self] shotID, gainDB, phase in
+                Self.runOnMain {
+                    self?.handleNLESetShotVolume(shotID: shotID, gainDB: gainDB, phase: phase)
+                }
+            },
             onTrimEdge: { [weak self] id, edge, delta in
                 Self.runOnMain {
                     self?.trimSingleClipTimelineEdge(itemID: id, edge: edge, delta: delta)
@@ -505,6 +510,26 @@ extension Workspace {
                     scrub(to: time, precise: true)
                 }
             }
+        }
+    }
+
+    /// Routes single-clip volume line drags, key bursts, typed entry and Escape through `setShotVolume`
+    /// with one `sliderEditing` gesture so each interaction is one undo step and Escape leaves none.
+    private func handleNLESetShotVolume(shotID: UUID, gainDB: Double, phase: NLEShotVolumePhase) {
+        switch phase {
+        case .began:
+            openShotControls(shotID)
+            sliderEditing(true)
+        case .changed:
+            setShotVolume(shotID, to: gainDB)
+        case .ended:
+            setShotVolume(shotID, to: gainDB)
+            sliderEditing(false)
+        case .cancelled:
+            // Write the original dB back under the same merge key before ending the gesture so
+            // `EditHistory.recordPatches` drops the empty transaction.
+            setShotVolume(shotID, to: gainDB)
+            sliderEditing(false)
         }
     }
 

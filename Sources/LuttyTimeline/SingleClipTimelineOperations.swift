@@ -226,6 +226,11 @@ public enum SingleClipShotNaming {
         return String(format: "%.2f×", locale: posix, safe)
     }
 
+    /// Shared disabled reasons for Shot Volume controls and timeline spans (Plan 140).
+    public static let noAudioShotVolumeDisabledReason = "This clip has no audio track."
+    public static let silentShotVolumeDisabledReason =
+        "This shot is Silent. Choose Keep Pitch or Change Pitch to change its volume."
+
     /// Formats a shot volume in decibels with one decimal place (`"+4.0 dB"`, `"−3.0 dB"`, `"0.0 dB"`).
     public static func formatVolume(_ dB: Double) -> String {
         guard dB.isFinite else { return "0.0 dB" }
@@ -234,6 +239,18 @@ public enum SingleClipShotNaming {
         if rounded > 0 { return "+\(magnitude) dB" }
         if rounded < 0 { return "−\(magnitude) dB" }
         return "0.0 dB"
+    }
+
+    /// VoiceOver reading for a shot volume: `"plus 4 decibels"`, `"minus 2.5 decibels"`, `"0 decibels"`.
+    public static func spokenVolume(_ dB: Double) -> String {
+        let rounded = NLEShotVolumeGeometry.roundedGainDB(dB)
+        if rounded == 0 { return "0 decibels" }
+        let magnitude = abs(rounded)
+        let number = magnitude == magnitude.rounded()
+            ? String(Int(magnitude.rounded()))
+            : String(format: "%.1f", locale: posix, magnitude)
+        let unit = magnitude == 1 ? "decibel" : "decibels"
+        return rounded > 0 ? "plus \(number) \(unit)" : "minus \(number) \(unit)"
     }
 
     /// Live trim tooltip while dragging a shot edge (`UX-080`):

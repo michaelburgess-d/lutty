@@ -1,3 +1,4 @@
+import CoreGraphics
 import CoreMedia
 import Foundation
 import LuttyTestSupport
@@ -83,6 +84,137 @@ struct NLETimelineTests {
                 && edits.setSpeed(segmentID: right, rate: double, sourceDuration: source)
         })
         #expect(joined.count == 1 && abs(joined[0].end - 6) < 0.05)
+
+        // Stage 3: SingleClipNLEAdapter shot volume spans (cut clip with volume, Silent shot, freeze) and empty gainEnvelope.
+        var spanTimeline = TimelineEdits()
+        let splitAt4 = spanTimeline.split(at: CMTime(value: 4, timescale: 1), sourceDuration: source)
+        try #require(splitAt4 != nil)
+        let spanShots = spanTimeline.segments(sourceDuration: source)
+        try #require(spanShots.count == 2)
+        let unitRate = try #require(RationalRate(numerator: 1, denominator: 1))
+        let setFirstVol = spanTimeline.setShotVolume(segmentID: spanShots[0].id, gainDB: 4.0, sourceDuration: source)
+        let setSecondVol = spanTimeline.setShotVolume(segmentID: spanShots[1].id, gainDB: -6.0, sourceDuration: source)
+        let muteSecond = spanTimeline.setSpeed(segmentID: spanShots[1].id, rate: unitRate, audioMode: .mute, sourceDuration: source)
+        let insertedFreeze = spanTimeline.insertFreezeFrame(
+            at: CMTime(value: 4, timescale: 1),
+            duration: CMTime(value: 2, timescale: 1),
+            sourceDuration: source
+        )
+        try #require(setFirstVol && setSecondVol && muteSecond && insertedFreeze != nil)
+
+        var spanGrade = Grade()
+        spanGrade.timeline = spanTimeline
+        spanGrade.audio.gainDB = 6.0
+        let snapshot = SingleClipNLEAdapter.project(
+            SingleClipNLEInput(
+                isVideo: true,
+                grade: spanGrade,
+                sourceDuration: 12,
+                selectedSegmentID: spanShots[0].id,
+                audioChannelCount: 2
+            )
+        )
+        let audioLane = try #require(snapshot.lane(for: .audio))
+        let audioItem: NLEAudioItem? = audioLane.items.compactMap {
+            if case .audio(let item) = $0 { return item }
+            return nil
+        }.first
+        let unwrappedAudio = try #require(audioItem)
+        #expect(unwrappedAudio.gainEnvelope.isEmpty)
+        // Freeze frame is excluded; both clip shots keep their dB, edited ranges and editability.
+        #expect(unwrappedAudio.shotVolumes.count == 2)
+        let span0 = unwrappedAudio.shotVolumes[0]
+        let span1 = unwrappedAudio.shotVolumes[1]
+        #expect(span0.shotID == spanShots[0].id && span0.gainDB == 4.0 && span0.isEditable && span0.isSelected)
+        #expect(span0.shotTitle == "Shot 1" && span0.spokenName == "Shot 1 volume" && span0.disabledReason == nil)
+        #expect(abs(span0.timeRange.start - 0) < 1e-6 && abs(span0.timeRange.end - 4) < 1e-6)
+        #expect(span1.shotID == spanShots[1].id && span1.gainDB == -6.0 && !span1.isEditable && !span1.isSelected)
+        #expect(span1.shotTitle == "Shot 2" && span1.spokenName == "Shot 2 volume")
+        #expect(span1.disabledReason == SingleClipShotNaming.silentShotVolumeDisabledReason)
+        #expect(abs(span1.timeRange.start - 6) < 1e-6 && abs(span1.timeRange.end - 14) < 1e-6)
+
+        // Missing audio outranks Silent on spans.
+        let noAudioSnap = SingleClipNLEAdapter.project(
+            SingleClipNLEInput(isVideo: true, grade: spanGrade, sourceDuration: 12, audioChannelCount: 0)
+        )
+        let noAudioSpans: [NLEShotVolumeSpan] = noAudioSnap.lane(for: .audio)?.items.compactMap {
+            if case .audio(let item) = $0 { return item.shotVolumes }
+            return nil
+        }.first ?? []
+        #expect(noAudioSpans.count == 2 && noAudioSpans.allSatisfy {
+            !$0.isEditable && $0.disabledReason == SingleClipShotNaming.noAudioShotVolumeDisabledReason
+        })
+
+        // Spoken volume strings match the brief.
+        #expect(SingleClipShotNaming.spokenVolume(4.0) == "plus 4 decibels")
+        #expect(SingleClipShotNaming.spokenVolume(-2.5) == "minus 2.5 decibels")
+        #expect(SingleClipShotNaming.spokenVolume(0.0) == "0 decibels")
+        #expect(SingleClipShotNaming.spokenVolume(1.0) == "plus 1 decibel")
+
+        // Pure dB <-> height mapping, round trip, clamping, grab zone, and narrow-shot hit testing.
+        #expect(abs(NLEShotVolumeGeometry.normalizedGainHeight(gainDB: -24) - 0.0) < 1e-9)
+        #expect(abs(NLEShotVolumeGeometry.normalizedGainHeight(gainDB: 0) - 0.60) < 1e-9)
+        #expect(abs(NLEShotVolumeGeometry.normalizedGainHeight(gainDB: 12) - 1.0) < 1e-9)
+        #expect(abs(NLEShotVolumeGeometry.y(forGainDB: -24, drawHeight: 42) - 40.0) < 1e-9)
+        #expect(abs(NLEShotVolumeGeometry.y(forGainDB: 0, drawHeight: 42) - 17.2) < 1e-9)
+        #expect(abs(NLEShotVolumeGeometry.y(forGainDB: 12, drawHeight: 42) - 2.0) < 1e-9)
+        for sampleDB in [-24.0, -12.0, -3.5, 0.0, 4.0, 12.0] {
+            let yPos = NLEShotVolumeGeometry.y(forGainDB: sampleDB, drawHeight: 42)
+            let back = NLEShotVolumeGeometry.gainDB(forY: yPos, drawHeight: 42)
+            #expect(abs(back - sampleDB) < 1e-9, "round trip \(sampleDB)")
+        }
+        #expect(NLEShotVolumeGeometry.gainDB(forY: -100, drawHeight: 42) == 12.0)
+        #expect(NLEShotVolumeGeometry.gainDB(forY: 200, drawHeight: 42) == -24.0)
+        let topZone = NLEShotVolumeGeometry.grabZoneYRange(forGainDB: 12, drawHeight: 42)
+        let bottomZone = NLEShotVolumeGeometry.grabZoneYRange(forGainDB: -24, drawHeight: 42)
+        #expect(abs(topZone.lowerBound - 0) < 1e-9 && abs(topZone.upperBound - 24) < 1e-9)
+        #expect(abs(bottomZone.lowerBound - 18) < 1e-9 && abs(bottomZone.upperBound - 42) < 1e-9)
+        let narrowHit = NLEShotVolumeGeometry.hitTestSpan(
+            at: CGPoint(x: 10, y: NLEShotVolumeGeometry.y(forGainDB: 4.0, drawHeight: 42)),
+            in: [span0],
+            pixelsPerSecond: 5, // 4 s * 5 pps = 20 pt < 24 pt
+            drawHeight: 42
+        )
+        let wideHit = NLEShotVolumeGeometry.hitTestSpan(
+            at: CGPoint(x: 40, y: NLEShotVolumeGeometry.y(forGainDB: 4.0, drawHeight: 42)),
+            in: [span0],
+            pixelsPerSecond: 20, // 4 s * 20 pps = 80 pt >= 24 pt
+            drawHeight: 42
+        )
+        #expect(narrowHit == nil && wideHit?.shotID == span0.shotID)
+
+        // Pure gesture decision (3 pt travel, vertical beats horizontal).
+        #expect(NLEShotVolumeGeometry.decideDrag(translation: CGSize(width: 1.5, height: 2.0)) == .pending)
+        #expect(NLEShotVolumeGeometry.decideDrag(translation: CGSize(width: 1.0, height: 3.1)) == .volume)
+        #expect(NLEShotVolumeGeometry.decideDrag(translation: CGSize(width: 3.1, height: 1.0)) == .scrub)
+        #expect(NLEShotVolumeGeometry.decideDrag(translation: CGSize(width: 3.0, height: 3.0)) == .scrub)
+
+        // Pure drag session: 0 dB catch (3 pt hold, then carries on from 0), ⌘ bypass, clamping, and fine drag without jump.
+        let decisionY = NLEShotVolumeGeometry.y(forGainDB: -4.0, drawHeight: 42) // 21.0 pt; 0 dB is at 17.2 pt (3.8 pt up)
+        var catchSession = NLEShotVolumeDragSession(startGainDB: -4.0, decisionY: decisionY, drawHeight: 42)
+        let caught1 = catchSession.update(currentY: decisionY - 4.8, fine: false, commandHeld: false) // 1.0 pt past 0
+        let caught2 = catchSession.update(currentY: decisionY - 6.3, fine: false, commandHeld: false) // 2.5 pt past 0
+        let brokeOut = catchSession.update(currentY: decisionY - 7.3, fine: false, commandHeld: false) // 3.5 pt past 0 -> 0.5 pt above 0
+        #expect(caught1.isCaughtAtZero && caught1.gainDB == 0.0)
+        #expect(caught2.isCaughtAtZero && caught2.gainDB == 0.0)
+        #expect(!brokeOut.isCaughtAtZero && brokeOut.gainDB > 0 && brokeOut.gainDB <= 0.6)
+        let clampedHigh = catchSession.update(currentY: decisionY - 120, fine: false, commandHeld: false)
+        let clampedLow = catchSession.update(currentY: decisionY + 120, fine: false, commandHeld: false)
+        #expect(clampedHigh.gainDB == 12.0 && clampedLow.gainDB == -24.0)
+
+        var cmdSession = NLEShotVolumeDragSession(startGainDB: -4.0, decisionY: decisionY, drawHeight: 42)
+        let cmdCross = cmdSession.update(currentY: decisionY - 4.8, fine: false, commandHeld: true)
+        #expect(!cmdCross.isCaughtAtZero && cmdCross.gainDB > 0)
+
+        var fineSession = NLEShotVolumeDragSession(startGainDB: 0.0, decisionY: 20.0, drawHeight: 42)
+        let normalStep = fineSession.update(currentY: 16.2, fine: false, commandHeld: false) // 3.8 pt up -> +3.0 dB
+        let toggleFine = fineSession.update(currentY: 16.2, fine: true, commandHeld: false) // same Y, no jump
+        let fineStep = fineSession.update(currentY: 6.2, fine: true, commandHeld: false) // 10 pt up @ 0.1x = 1 pt
+        let toggleBack = fineSession.update(currentY: 6.2, fine: false, commandHeld: false) // same Y, no jump
+        #expect(abs(normalStep.gainDB - 3.0) < 0.2)
+        #expect(toggleFine.gainDB == normalStep.gainDB)
+        #expect(fineStep.gainDB > toggleFine.gainDB && fineStep.gainDB - toggleFine.gainDB <= 1.2)
+        #expect(toggleBack.gainDB == fineStep.gainDB)
     }
 
     @Test func trimEdgePreservesOppositeDispositionSpansAndProtectsAttachedFreeze() throws {

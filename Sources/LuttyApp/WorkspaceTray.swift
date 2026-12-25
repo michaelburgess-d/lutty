@@ -846,6 +846,7 @@ private struct WorkspaceTrayTimelineStack: View {
                         contentWidth: contentWidth,
                         viewportWidth: viewportWidth
                     )
+                    .zIndex(1)
                 }
 
                 // Does nothing until the Split key is held.
@@ -1144,9 +1145,12 @@ private struct WorkspaceTrayTimelineStack: View {
                 timelineFocused = true
                 workspace.handleNLESelectAudioSplit(join: join)
             },
-            showsSourceTag: false,
+            showsSourceTag: true,
             laneNativeMenu: {
                 audioLaneNativeMenu()
+            },
+            onReturnFocusToTimeline: {
+                timelineFocused = true
             },
             state: nleState,
             interaction: ctx.interaction
