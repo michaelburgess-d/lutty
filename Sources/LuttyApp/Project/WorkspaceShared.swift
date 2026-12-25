@@ -374,7 +374,7 @@ extension Workspace {
             // The project may have found the file by itself meanwhile. While it is still missing, adding the original
             // would list it twice. With no refusal, `relinkFiles` has reported the failure.
             guard !isMissing(oldURL) else {
-                if let reason = result.refusals.first {
+                if let reason = result.refusals.first ?? (saveEnabled ? nil : "This project can’t be changed now.") {
                     presentSharedMessage(Self.sentence(reason, then: opened.restoredNotice), doing: Self.openingSharedItem)
                 }
                 return

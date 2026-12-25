@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import os
 import LuttyCore
 import LuttyFoundation
 import LuttyProject
@@ -286,7 +287,11 @@ enum SharedCommands {
         }
     }
 
+    /// Workers this command started. One export can start many, and each stays in the process table until it is collected.
+    private static let workers = OSAllocatedUnfairLock(initialState: Set<pid_t>())
+
     private static func spawnDetachedCopyWorker() -> Bool {
+        workers.withLock { running in running = running.filter { Darwin.waitpid($0, nil, WNOHANG) == 0 } }
         let executableURL = Bundle.main.executableURL
             ?? URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL
         let executablePath = executableURL.path
@@ -320,7 +325,10 @@ enum SharedCommands {
         let rc = executablePath.withCString { execPath in
             Darwin.posix_spawn(&pid, execPath, &actions, &attr, argv, envp)
         }
-        return rc == 0
+        guard rc == 0 else { return false }
+        let worker = pid
+        workers.withLock { _ = $0.insert(worker) }
+        return true
     }
 
     // MARK: - Helpers
