@@ -39,7 +39,7 @@ struct RecordNotice: Identifiable {
     /// Left out only while the problem still blocks the person and clears itself.
     var dismiss: (@MainActor () -> Void)?
 
-    static func substitutionID(_ stream: RecordStreamKind) -> String { "substitution-\(stream.rawValue)" }
+    static func missingID(_ stream: RecordStreamKind) -> String { "missing-\(stream.rawValue)" }
 
     /// The broadcast ended by itself.
     @MainActor
@@ -180,16 +180,16 @@ extension RecordWorkspace {
 
     private func deviceNotices(in place: RecordNotice.Place,
                                showRecord: @escaping RecordNotice.ShowRecord) -> [RecordNotice] {
-        // During a take the "recording with other sources" notice says it.
         guard phase == .idle else { return [] }
-        return [RecordStreamKind.camera, .microphone].compactMap { stream in
+        return RecordStreamKind.allCases.compactMap { stream in
             if place == .stream, stream == .microphone, !self.stream.recordToo { return nil }
-            let id = RecordNotice.substitutionID(stream)
-            guard let substitution = deviceSubstitutions[stream], !dismissedNoticeIDs.contains(id) else { return nil }
+            let id = RecordNotice.missingID(stream)
+            guard let message = stream == .screen ? missingScreenMessage : missingDevices[stream]?.message,
+                  !dismissedNoticeIDs.contains(id) else { return nil }
             return RecordNotice(
-                id: id, severity: .warning, message: substitution.message,
-                symbol: stream == .camera ? "video.slash" : "mic.slash",
-                actions: [.init(title: substitution.actionTitle) { [weak self] in
+                id: id, severity: .warning, message: message,
+                symbol: stream == .camera ? "video.slash" : stream == .microphone ? "mic.slash" : "rectangle.slash",
+                actions: [.init(title: "Choose \(stream.sourceTitle)") { [weak self] in
                     showRecord { self?.revealSources() }
                 }],
                 dismiss: { [weak self] in self?.dismissNotice(id) })

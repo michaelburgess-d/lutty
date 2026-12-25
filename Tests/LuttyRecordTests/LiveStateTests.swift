@@ -186,27 +186,21 @@ struct CaptureNoticesTests {
 
         let missing = CaptureDeviceResolver.resolve(.microphone, wantedID: "shure", wantsNone: false,
                                                     connected: [builtIn], knownNames: ["shure": "Shure MV7"])
-        #expect(missing.deviceID == "builtin")
-        #expect(missing.substitution?.wantedID == "shure")
-        #expect(missing.substitution?.message == "Shure MV7 isn’t connected. Using MacBook Air Microphone.")
+        #expect(missing.deviceID == nil)
+        #expect(missing.missing?.message == "Shure MV7 isn’t connected.")
 
-        let back = CaptureDeviceResolver.resolve(.microphone, wantedID: missing.substitution?.wantedID,
+        let back = CaptureDeviceResolver.resolve(.microphone, wantedID: missing.missing?.id,
                                                  wantsNone: false, connected: [builtIn, shure])
         #expect(back.deviceID == "shure")
-        #expect(back.substitution == nil)
+        #expect(back.missing == nil)
 
         // Choosing nothing yet, or None, needs no explaining.
         let first = CaptureDeviceResolver.resolve(.microphone, wantedID: nil, wantsNone: false,
                                                   connected: [shure, builtIn])
         #expect(first.deviceID == "builtin")
-        #expect(first.substitution == nil)
+        #expect(first.missing == nil)
         let none = CaptureDeviceResolver.resolve(.microphone, wantedID: "shure", wantsNone: true, connected: [builtIn])
         #expect(none.deviceID == nil)
-        #expect(none.substitution == nil)
-
-        let noCamera = CaptureDeviceResolver.resolve(.camera, wantedID: "cam", wantsNone: false, connected: [])
-        #expect(noCamera.deviceID == nil)
-        #expect(noCamera.substitution?.message
-            == "The camera you chose isn’t connected, and there is no other camera. Recording without one.")
+        #expect(none.missing == nil)
     }
 }

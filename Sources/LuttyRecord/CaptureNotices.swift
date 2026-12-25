@@ -90,15 +90,10 @@ public struct CaptureStartFailure: Equatable, Sendable {
         return CaptureStartFailure(message: message, nextStep: .openSystemSettings(stream))
     }
 
-    public static func quickCapture(
-        _ failure: QuickCaptureFailure,
-        mode: QuickCaptureMode,
-        permissions: QuickCapturePermissions,
-        names: [String: String] = [:]
-    ) -> CaptureStartFailure {
+    public static func quickCapture(_ failure: QuickCaptureFailure, mode: QuickCaptureMode) -> CaptureStartFailure {
         switch failure {
-        case .permissionRequired:
-            return permission(blockedStream(mode: mode, permissions: permissions))
+        case .permissionRequired(let streams):
+            return permission(streams.first ?? .screen)
         case .noSourcesAvailable:
             let message = switch mode {
             case .last: "The camera, microphone or screen you used last time isn’t available."
@@ -109,55 +104,29 @@ public struct CaptureStartFailure: Equatable, Sendable {
             return CaptureStartFailure(message: message,
                                        nextStep: mode == .frontmostWindow ? .tryAgain : .chooseSources)
         case .sourceMissing(let gaps):
-            let messages = gaps.map { gap in
-                MissingSourceText.message(gap.stream, requestedID: gap.requestedID, name: gap.requestedID.flatMap { names[$0] })
-            }
-            return CaptureStartFailure(message: messages.joined(separator: " "), nextStep: .chooseSources)
+            return CaptureStartFailure(message: gaps.map(\.message).joined(separator: " "), nextStep: .chooseSources)
         case .invalidPlan(let reason):
             return CaptureStartFailure(message: reason, nextStep: .chooseSources)
         }
-    }
-
-    /// The screen comes first for a mode that can't work without it.
-    private static func blockedStream(mode: QuickCaptureMode, permissions: QuickCapturePermissions) -> RecordStreamKind {
-        func isBlocked(_ status: RecordCaptureAuthorizationStatus) -> Bool { status == .denied || status == .restricted }
-        if mode == .desktop || mode == .frontmostWindow { return .screen }
-        if isBlocked(permissions.camera) { return .camera }
-        if isBlocked(permissions.microphone) { return .microphone }
-        return .screen
     }
 }
 
 // MARK: - A chosen device that isn't there
 
-/// The chosen camera or microphone isn't connected, so another is used until it comes back.
-public struct DeviceSubstitution: Equatable, Sendable {
+/// The chosen camera or microphone isn't connected. Nothing records until it returns or someone chooses again.
+public struct MissingDevice: Equatable, Sendable {
     public let stream: RecordStreamKind
-    public let wantedID: String
-    public let wantedName: String?
-    /// `nil` when no other device is connected.
-    public let usingID: String?
-    public let usingName: String?
+    public let id: String
+    public let name: String?
 
-    public init(stream: RecordStreamKind, wantedID: String, wantedName: String?, usingID: String?, usingName: String?) {
+    public init(stream: RecordStreamKind, id: String, name: String?) {
         self.stream = stream
-        self.wantedID = wantedID
-        self.wantedName = wantedName
-        self.usingID = usingID
-        self.usingName = usingName
+        self.id = id
+        self.name = name
     }
 
-    /// For example "Shure MV7 isn't connected. Using MacBook Air Microphone."
-    public var message: String {
-        let device = stream.sourceTitle.lowercased()
-        let wanted = wantedName ?? "The \(device) you chose"
-        if let usingName {
-            return "\(wanted) isn’t connected. Using \(usingName)."
-        }
-        return "\(wanted) isn’t connected, and there is no other \(device). Recording without one."
-    }
-
-    public var actionTitle: String { "Choose \(stream.sourceTitle)" }
+    /// For example "Shure MV7 isn’t connected."
+    public var message: String { MissingSourceText.message(stream, requestedID: id, name: name) }
 }
 
 extension CaptureText {
@@ -171,29 +140,24 @@ extension CaptureText {
     }
 }
 
-/// What to say when a take started with other sources than the person expects.
+/// What to say when a take started without a source the person expects.
 public enum ChangedSourcesText {
-    public static let title = "Recording with other sources"
+    public static let title = "Recording without a source"
 
-    public static func message(substitutions: [DeviceSubstitution], skipped: [RecordStreamKind]) -> String? {
-        let substituted = Set(substitutions.map(\.stream))
-        let parts = substitutions.map(\.message)
-            + [CaptureText.skipped(skipped.filter { !substituted.contains($0) })].compactMap { $0 }
-        return parts.isEmpty ? nil : parts.joined(separator: " ")
-    }
+    public static func message(skipped: [RecordStreamKind]) -> String? { CaptureText.skipped(skipped) }
 }
 
 public enum CaptureDeviceResolver {
     public struct Resolution: Equatable, Sendable {
         public let deviceID: String?
-        public let substitution: DeviceSubstitution?
+        public let missing: MissingDevice?
     }
 
-    /// The device to use now. A chosen device that is connected always wins. When it isn't, the default is used and
-    /// the substitution says so; the choice itself is kept, so the device is used again when it returns.
+    /// The device to use now. A chosen device that isn't connected is never replaced: it stays the choice, is named as
+    /// missing, and is used again when it returns.
     ///
     /// - Parameters:
-    ///   - wantedID: The person's choice. `nil` when they never made one, so the default needs no explaining.
+    ///   - wantedID: The person's choice. `nil` when they never made one, so the default is used.
     ///   - wantsNone: They chose to record without this device.
     public static func resolve(
         _ stream: RecordStreamKind,
@@ -202,16 +166,13 @@ public enum CaptureDeviceResolver {
         connected: [RecordCaptureDeviceDescriptor],
         knownNames: [String: String] = [:]
     ) -> Resolution {
-        if wantsNone { return Resolution(deviceID: nil, substitution: nil) }
-        if let wantedID, connected.contains(where: { $0.id == wantedID }) {
-            return Resolution(deviceID: wantedID, substitution: nil)
+        if wantsNone { return Resolution(deviceID: nil, missing: nil) }
+        guard let wantedID else {
+            return Resolution(deviceID: (connected.first(where: \.isDefault) ?? connected.first)?.id, missing: nil)
         }
-        let fallback = connected.first(where: \.isDefault) ?? connected.first
-        guard let wantedID else { return Resolution(deviceID: fallback?.id, substitution: nil) }
-        return Resolution(
-            deviceID: fallback?.id,
-            substitution: DeviceSubstitution(stream: stream, wantedID: wantedID, wantedName: knownNames[wantedID],
-                                             usingID: fallback?.id, usingName: fallback?.name))
+        if connected.contains(where: { $0.id == wantedID }) { return Resolution(deviceID: wantedID, missing: nil) }
+        return Resolution(deviceID: nil,
+                          missing: MissingDevice(stream: stream, id: wantedID, name: knownNames[wantedID]))
     }
 }
 

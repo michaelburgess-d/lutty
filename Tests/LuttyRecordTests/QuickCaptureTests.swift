@@ -143,27 +143,72 @@ struct QuickCaptureTests {
         // The saved camera is gone and another one is connected.
         let noCamera = environment(cameras: [builtInCamera], microphones: [builtInMic, usbMic],
                                    displays: [mainDisplay, secondaryDisplay])
-        guard case let .failure(failure) = QuickCaptureResolver.resolve(mode: .last, savedSettings: saved, environment: noCamera),
+        // What Lutty saves about the sources names them, and finds a window again.
+        let choices = CaptureChoices(
+            camera: externalCamera.id, microphone: usbMic.id, screen: "window:999",
+            deviceNames: [externalCamera.id: "Sony ZV-E10", usbMic.id: "Shure MV7"],
+            recentScreens: [RecordRecentScreenTarget(savedValue: "window:999", title: "Safari — Documentation",
+                                                     windowOwner: "com.apple.Safari", windowTitle: "Documentation")])
+        guard case let .failure(failure) = QuickCaptureResolver.resolve(mode: .last, savedSettings: saved, choices: choices,
+                                                                        environment: noCamera),
               case let .sourceMissing(gaps) = failure else {
             Issue.record("Expected the missing camera to stop the recording")
             return
         }
         #expect(gaps.map(\.stream) == [.camera])
         #expect(gaps.map(\.requestedID) == [externalCamera.id])
-        let shown = CaptureStartFailure.quickCapture(
-            failure, mode: .last, permissions: QuickCapturePermissions(), names: [externalCamera.id: "Sony ZV-E10"])
-        #expect(shown == CaptureStartFailure(message: "Sony ZV-E10 isn’t connected.", nextStep: .chooseSources))
+        #expect(CaptureStartFailure.quickCapture(failure, mode: .last)
+            == CaptureStartFailure(message: "Sony ZV-E10 isn’t connected.", nextStep: .chooseSources))
 
-        // The other modes don't swap a chosen microphone, or a chosen window for the whole desktop, either.
+        // No mode swaps a chosen microphone, or a chosen window for the whole desktop, either.
         var closedWindow = saved
         closedWindow.screen = .window(id: 999)
         let builtInOnly = environment(cameras: [externalCamera], microphones: [builtInMic], displays: [mainDisplay],
-                                      windows: [safariWindow])
-        let all = try QuickCaptureResolver.resolve(mode: .all, savedSettings: closedWindow, environment: builtInOnly).get()
-        #expect(all.settings.screen == nil && all.settings.microphoneDeviceID == nil && all.camera == externalCamera)
-        #expect(all.gaps.map(\.requestedID) == ["window:999", usbMic.id])
-        let desktop = try QuickCaptureResolver.resolve(mode: .desktop, savedSettings: saved, environment: builtInOnly).get()
-        #expect(desktop.microphone == nil && desktop.gaps.map(\.requestedID) == [usbMic.id])
+                                      windows: [terminalWindow])
+        func missing(_ mode: QuickCaptureMode, _ settings: RecordPlanSettings) -> String? {
+            guard case let .failure(.sourceMissing(gaps)) = QuickCaptureResolver.resolve(
+                mode: mode, savedSettings: settings, choices: choices, environment: builtInOnly) else { return nil }
+            return QuickCaptureFailure.sourceMissing(gaps).localizedDescription
+        }
+        #expect(missing(.all, closedWindow) == "Shure MV7 isn’t connected. “Safari — Documentation” isn’t open.")
+        #expect(missing(.desktop, saved) == "Shure MV7 isn’t connected.")
+        #expect(missing(.frontmostWindow, saved) == "Shure MV7 isn’t connected.")
+
+        // The same window under a new number is found; another app's window under its old number isn't it.
+        let reopenedWindow = try QuickCaptureResolver.resolve(
+            mode: .last, savedSettings: closedWindow, choices: choices,
+            environment: environment(cameras: [externalCamera], microphones: [usbMic], displays: [mainDisplay],
+                                     windows: [safariWindow])).get()
+        #expect(reopenedWindow.settings.screen == .window(id: 402))
+        let reused = RecordScreenWindowDescriptor(windowID: 999, title: "Messages", ownerBundleIdentifier: "com.apple.MobileSMS")
+        #expect(throws: QuickCaptureFailure.self) {
+            try QuickCaptureResolver.resolve(
+                mode: .last, savedSettings: closedWindow, choices: choices,
+                environment: environment(cameras: [externalCamera], microphones: [usbMic], windows: [reused])).get()
+        }
+
+        // A refused permission is what to fix, whatever else is missing.
+        var refused = builtInOnly
+        refused.permissions.camera = .denied
+        guard case let .failure(permissionFailure) = QuickCaptureResolver.resolve(
+            mode: .last, savedSettings: saved, choices: choices, environment: refused) else {
+            Issue.record("Expected the refused camera to stop the recording")
+            return
+        }
+        #expect(CaptureStartFailure.quickCapture(permissionFailure, mode: .last) == .permission(.camera))
+
+        // None stays None, although a microphone is connected.
+        var silent = saved
+        silent.cameraDeviceID = nil
+        silent.microphoneDeviceID = nil
+        let none = CaptureChoices(camera: "none", microphone: "none", screen: nil, deviceNames: [:], recentScreens: [])
+        for mode in [QuickCaptureMode.desktop, .all, .frontmostWindow] {
+            let without = try QuickCaptureResolver.resolve(
+                mode: mode, savedSettings: silent, choices: none,
+                environment: environment(cameras: [builtInCamera], microphones: [builtInMic],
+                                         displays: [mainDisplay, secondaryDisplay], windows: [safariWindow])).get()
+            #expect(without.microphone == nil && without.camera == nil && without.gaps.isEmpty)
+        }
 
         // A window keeps its number only within its own app. Otherwise one window with its title is the same window.
         func reopened(_ id: CGWindowID, title: String = "Documentation") -> RecordScreenWindowDescriptor {
@@ -197,7 +242,6 @@ struct QuickCaptureTests {
         let saved = RecordPlanSettings(
             cameraDeviceID: builtInCamera.id,
             microphoneDeviceID: nil,
-            screen: .display(id: 2),
             sessionsFolder: baseFolder,
             name: "Screencast"
         )
@@ -239,7 +283,8 @@ struct QuickCaptureTests {
         #expect(all.screenDisplay == mainDisplay)
         #expect(all.microphone == builtInMic)
         #expect(all.gaps.isEmpty)
-        let allButCamera = try resolve(.all, environment(microphones: [builtInMic], displays: [mainDisplay])).get()
+        let allButCamera = try QuickCaptureResolver.resolve(mode: .all, savedSettings: nothingSaved, environment: environment(
+            microphones: [builtInMic], displays: [mainDisplay])).get()
         #expect(allButCamera.camera == nil)
         #expect(allButCamera.screenDisplay == mainDisplay)
         #expect(allButCamera.gaps.map(\.message) == ["no camera found"])
@@ -249,11 +294,12 @@ struct QuickCaptureTests {
         )) == .failure(.noSourcesAvailable("no display found")))
         #expect(resolve(.desktop, environment(
             microphones: [builtInMic], displays: [mainDisplay], permissions: QuickCapturePermissions(screen: .denied)
-        )) == .failure(.permissionRequired("Screen Recording permission required")))
+        )) == .failure(.permissionRequired([.screen])))
         #expect(resolve(.frontmostWindow, environment(
             microphones: [builtInMic], displays: [mainDisplay], windows: [terminalWindow], frontmostWindowID: 9999
         )) == .failure(.noSourcesAvailable("no shareable window found")))
-        guard case .failure(.noSourcesAvailable) = resolve(.all, environment()) else {
+        guard case .failure(.noSourcesAvailable) = QuickCaptureResolver.resolve(
+            mode: .all, savedSettings: nothingSaved, environment: environment()) else {
             Issue.record("Expected all-sources mode to fail with nothing connected")
             return
         }

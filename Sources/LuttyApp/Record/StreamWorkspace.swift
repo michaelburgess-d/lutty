@@ -261,8 +261,8 @@ final class StreamWorkspace: ObservableObject {
 
     private func cameraState(_ record: RecordWorkspace) -> StreamReadiness.SourceState {
         guard record.cameraID != nil else {
-            guard let missing = record.deviceSubstitutions[.camera] else { return .notChosen }
-            return .missing(name: missing.wantedName ?? "The camera you chose")
+            guard let missing = record.missingDevices[.camera] else { return .notChosen }
+            return .missing(name: missing.name ?? "The camera you chose")
         }
         let name = record.selectedCamera?.name ?? "Camera"
         switch record.permission(.camera) {
@@ -276,7 +276,8 @@ final class StreamWorkspace: ObservableObject {
         let name = record.screenDisplayLabel
         switch record.screen {
         case .none:
-            return .notChosen
+            return record.missingScreen == nil
+                ? .notChosen : .missing(name: record.missingScreenName ?? "The screen you chose")
         case .picker:
             // The system picker gives access to what was picked, so it needs no other permission.
             return record.pickerScreenFilter == nil ? .notChosen : .ready(name: name)

@@ -25,14 +25,17 @@ struct RecordDevicePicker: View {
     var body: some View {
         let devices = device == .camera ? record.cameras : record.microphones
         let chosen = device == .camera ? record.cameraID : record.microphoneID
+        let missing = record.missingDevices[stream]
         let allowed = record.permission(stream) == .authorized
         VStack(alignment: .leading, spacing: 6) {
             LuttyPicker(
                 title ?? stream.sourceTitle,
                 selection: Binding(
-                    get: { (device == .camera ? record.cameraID : record.microphoneID) ?? RecordPreferences.none },
+                    get: { missing?.id ?? chosen ?? RecordPreferences.none },
                     set: { record.chooseDevice($0 == RecordPreferences.none ? nil : $0, for: stream) }),
-                choices: [LuttyChoice(RecordPreferences.none, "None")] + devices.map { LuttyChoice($0.id, $0.name) },
+                choices: [LuttyChoice(RecordPreferences.none, "None")]
+                    + [missing].compactMap { $0 }.map { LuttyChoice($0.id, "\($0.name ?? "Your last \(stream.sourceTitle.lowercased())") (not connected)") }
+                    + devices.map { LuttyChoice($0.id, $0.name) },
                 disabledReason: record.setupLockedReason)
             if chosen != nil, !allowed {
                 RecordPermissionRow(record: record, stream: stream, showsButton: asksForAccess)
@@ -106,7 +109,7 @@ private struct RecordScreenControls: View {
                 record.presentScreenPicker()
             } label: {
                 HStack(spacing: 5) {
-                    Text(record.screen == .none ? "Choose Screen…" : screenTitle)
+                    Text(record.missingScreenMessage ?? (record.screen == .none ? "Choose Screen…" : screenTitle))
                         .lineLimit(1)
                         .truncationMode(.middle)
                     Spacer(minLength: 0)
@@ -118,7 +121,7 @@ private struct RecordScreenControls: View {
             }
             .buttonStyle(LuttyButtonStyle())
             .accessibilityLabel("Screen")
-            .accessibilityValue(screenTitle)
+            .accessibilityValue(record.missingScreenMessage ?? screenTitle)
             .optionTooltip(
                 "Choose Screen…",
                 detail: "Share a display, window or app for this session only, without the Screen Recording permission. Lutty’s own windows are always left out."
@@ -188,10 +191,11 @@ private struct RecordScreenControls: View {
 
     private func screenItem(_ selection: RecordScreenSelection, _ title: String) -> some View {
         Button {
-            record.screen = selection
+            record.chooseScreen(selection)
         } label: {
             let isSelected: Bool = switch (record.screen, selection) {
             case let (.application(a, _), .application(b, _)): a == b
+            case (.none, .none): record.missingScreen == nil
             default: record.screen == selection
             }
             if isSelected { Label(title, systemImage: "checkmark") } else { Text(title) }

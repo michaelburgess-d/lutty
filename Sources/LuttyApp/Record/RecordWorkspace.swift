@@ -435,37 +435,29 @@ struct RecordBlockingReason: Equatable, Sendable {
     var linkLabel: String { "\(message) — \(targetSectionName)" }
 }
 
-/// Recent persistent screen target shown below `Choose Screen…` once Screen Recording is granted (UX-290).
-struct RecordRecentScreenTarget: Codable, Equatable, Identifiable, Sendable {
-    let savedValue: String
-    let title: String
-    /// The window's app and title, to find it again when macOS gives it another number.
-    var windowOwner: String?
-    var windowTitle: String?
-
-    var id: String { savedValue }
+extension RecordRecentScreenTarget {
     var selection: RecordScreenSelection { RecordScreenSelection(saved: savedValue) }
 }
 
 /// Per-device Capture preferences (`Channels` per mic, `HDR (HLG)` per camera, recent screen targets,
 /// and first-take completion state) stored in `UserDefaults` so they persist without touching shared Settings files.
+@MainActor
 enum RecordDevicePreferenceStore {
     private static let micChannelKey = "LuttyRecordMicChannelModes.v1"
     private static let cameraHDRKey = "LuttyRecordCameraHDRByDevice.v1"
-    private static let recentScreensKey = "LuttyRecordRecentScreens.v1"
     private static let completedTakeKey = "LuttyRecordHasCompletedTake.v1"
-    private static let deviceNamesKey = "LuttyRecordDeviceNames.v1"
 
-    /// Names of the devices seen before, so a missing one can be named.
-    static var deviceNames: [String: String] {
-        (UserDefaults.standard.dictionary(forKey: deviceNamesKey) as? [String: String]) ?? [:]
-    }
+    /// Names of the devices seen before, so a missing one can be named. Only Lutty writes them, so they are read once.
+    private(set) static var deviceNames =
+        (UserDefaults.standard.dictionary(forKey: CaptureChoices.deviceNamesKey) as? [String: String]) ?? [:]
 
     static func rememberDeviceNames(_ devices: [RecordCaptureDeviceDescriptor]) {
         let known = deviceNames
         var names = known
         for device in devices { names[device.id] = device.name }
-        if names != known { UserDefaults.standard.set(names, forKey: deviceNamesKey) }
+        guard names != known else { return }
+        deviceNames = names
+        UserDefaults.standard.set(names, forKey: CaptureChoices.deviceNamesKey)
     }
 
     static func microphoneChannelMode(for deviceID: String?) -> RecordMicrophoneChannelMode {
@@ -501,21 +493,22 @@ enum RecordDevicePreferenceStore {
         UserDefaults.standard.set(dict, forKey: cameraHDRKey)
     }
 
-    static func recentScreens() -> [RecordRecentScreenTarget] {
-        guard let data = UserDefaults.standard.data(forKey: recentScreensKey),
+    private(set) static var recentScreens: [RecordRecentScreenTarget] = {
+        guard let data = UserDefaults.standard.data(forKey: CaptureChoices.recentScreensKey),
               let decoded = try? JSONDecoder().decode([RecordRecentScreenTarget].self, from: data) else {
             return []
         }
         return Array(decoded.prefix(3))
-    }
+    }()
 
     static func recordRecentScreen(_ target: RecordRecentScreenTarget) -> [RecordRecentScreenTarget] {
-        var list = recentScreens().filter { $0.savedValue != target.savedValue }
+        var list = recentScreens.filter { $0.savedValue != target.savedValue }
         list.insert(target, at: 0)
         if list.count > 3 { list = Array(list.prefix(3)) }
         if let encoded = try? JSONEncoder().encode(list) {
-            UserDefaults.standard.set(encoded, forKey: recentScreensKey)
+            UserDefaults.standard.set(encoded, forKey: CaptureChoices.recentScreensKey)
         }
+        recentScreens = list
         return list
     }
 
@@ -804,6 +797,7 @@ final class RecordWorkspace: ObservableObject {
             if phase != .idle {
                 armedAttachmentTarget = nil
             }
+            if phase == .idle || phase == .review { restoreChosenSetup() }
             if oldValue == .review && phase != .review {
                 pauseReviewPlayback()
             }
@@ -851,7 +845,7 @@ final class RecordWorkspace: ObservableObject {
                 let savedHDR = RecordDevicePreferenceStore.cameraHDR(for: cameraID)
                 if cameraHDR != savedHDR { cameraHDR = savedHDR }
                 if !loadingSetup { autoMatchLayoutIfNeeded() }
-                forgetSubstitutionIfChosen(.camera)
+                forgetMissingIfChosen(.camera)
             }
             setupChanged(cameraID != oldValue)
         }
@@ -862,14 +856,14 @@ final class RecordWorkspace: ObservableObject {
                 let savedMode = RecordDevicePreferenceStore.microphoneChannelMode(for: microphoneID)
                 if microphoneChannelMode != savedMode { microphoneChannelMode = savedMode }
                 micMeterBallistics.reset()
-                forgetSubstitutionIfChosen(.microphone)
+                forgetMissingIfChosen(.microphone)
             }
             setupChanged(microphoneID != oldValue)
         }
     }
-    /// Chosen devices that aren't connected, and what is used instead. The choice itself is kept in Settings, so
-    /// the device is used again when it returns.
-    @Published private(set) var deviceSubstitutions: [RecordStreamKind: DeviceSubstitution] = [:]
+    /// The chosen camera or microphone that isn't connected. Its ID is None meanwhile, and nothing records until it
+    /// returns or someone chooses again. The choice itself is kept in Settings.
+    @Published private(set) var missingDevices: [RecordStreamKind: MissingDevice] = [:]
     private var resolvingDevices = false
     @Published var microphoneChannelMode: RecordMicrophoneChannelMode = .monoMix {
         didSet {
@@ -1342,7 +1336,7 @@ final class RecordWorkspace: ObservableObject {
         }
         refreshPermissions()
         refreshDevices(saved: saved)
-        recentScreenTargets = RecordDevicePreferenceStore.recentScreens()
+        recentScreenTargets = RecordDevicePreferenceStore.recentScreens
         cameraHDR = RecordDevicePreferenceStore.cameraHDR(for: cameraID)
         microphoneChannelMode = RecordDevicePreferenceStore.microphoneChannelMode(for: microphoneID)
         hasUserChosenLayout = saved.layoutID != nil || hasCustomizedActiveLayout
@@ -1727,9 +1721,14 @@ final class RecordWorkspace: ObservableObject {
         let saved = selection.saved
         guard saved != RecordPreferences.none else { return }
         var target = RecordRecentScreenTarget(savedValue: saved, title: screenDisplayLabel)
-        if case .window(let id) = selection, let window = screenTargets?.window(withID: id) {
-            target.windowOwner = window.ownerBundleIdentifier
-            target.windowTitle = window.title
+        if case .window(let id) = selection {
+            if let window = screenTargets?.window(withID: id) {
+                target.windowOwner = window.ownerBundleIdentifier
+                target.windowTitle = window.title
+            } else if let known = recentScreenTargets.first(where: { $0.savedValue == saved }) {
+                // A window that isn't listed now keeps the app and title it is found again by.
+                target = known
+            }
         }
         recentScreenTargets = RecordDevicePreferenceStore.recordRecentScreen(target)
     }
@@ -1773,9 +1772,9 @@ final class RecordWorkspace: ObservableObject {
                 targetSectionName: "Record"
             )
         }
-        if let missingScreenMessage {
+        if let missingSourcesMessage {
             return RecordBlockingReason(
-                message: "\(missingScreenMessage) Choose a screen or None",
+                message: "\(missingSourcesMessage) Choose another or None",
                 targetSectionID: "record.sources",
                 targetSectionName: "Sources"
             )
@@ -1881,7 +1880,7 @@ final class RecordWorkspace: ObservableObject {
         default: return "A recording is already in progress"
         }
         if recoveringTakePath != nil { return "Finishing take recovery…" }
-        if let missingScreenMessage { return missingScreenMessage }
+        if let missingSourcesMessage { return missingSourcesMessage }
         if !hasAnySource { return "Choose a camera, microphone or screen" }
         if let blocked = requiredStreams.first(where: { [.denied, .restricted].contains(permission($0)) }) {
             return "Allow \(Self.streamName(blocked).lowercased()) access in Permissions"
@@ -2844,10 +2843,17 @@ final class RecordWorkspace: ObservableObject {
 
     private func persistSettings() {
         var prefs = LuttySettings.shared.record
-        // A missing device's stand-in is never saved over the person's choice.
-        prefs.camera = deviceSubstitutions[.camera]?.wantedID ?? cameraID ?? RecordPreferences.none
-        prefs.microphone = deviceSubstitutions[.microphone]?.wantedID ?? microphoneID ?? RecordPreferences.none
-        prefs.screen = missingScreen ?? screen.saved
+        // Quick Capture's own sources last for its recording, so the chosen ones stay in Settings.
+        if chosenSetup == nil {
+            // With no device to choose from, None wasn't a choice.
+            func saved(_ stream: RecordStreamKind, _ id: String?, before: String?,
+                       in devices: [RecordCaptureDeviceDescriptor]) -> String? {
+                missingDevices[stream]?.id ?? id ?? (before == nil && devices.isEmpty ? nil : RecordPreferences.none)
+            }
+            prefs.camera = saved(.camera, cameraID, before: prefs.camera, in: cameras)
+            prefs.microphone = saved(.microphone, microphoneID, before: prefs.microphone, in: microphones)
+            prefs.screen = missingScreen ?? screen.saved
+        }
         prefs.systemAudio = systemAudio
         prefs.separateVoiceFile = separateVoiceFile
         prefs.cameraCodec = cameraCodec.rawValue
@@ -3299,9 +3305,8 @@ final class RecordWorkspace: ObservableObject {
         if statuses != permissions { permissions = statuses }
     }
 
-    /// Lists cameras and microphones again, keeping each choice while its device is connected. A chosen device that
-    /// has gone is replaced by the system default, and `deviceSubstitutions` says so until it returns. A recording in
-    /// progress keeps its devices (its fault shows instead).
+    /// Lists cameras and microphones again, keeping each choice. A chosen device that has gone is never replaced:
+    /// `missingDevices` says so until it returns. A recording in progress keeps its devices (its fault shows instead).
     func refreshDevices(saved: RecordPreferences? = nil) {
         devicesLoaded = true
         cameras = discovery.devices(for: .camera).filter(\.isConnected)
@@ -3312,11 +3317,11 @@ final class RecordWorkspace: ObservableObject {
         let camera = resolveDevice(.camera, saved: saved.map(\.camera), current: cameraID, in: cameras, names: names)
         let microphone = resolveDevice(.microphone, saved: saved.map(\.microphone), current: microphoneID,
                                        in: microphones, names: names)
-        let before = deviceSubstitutions
-        var substitutions: [RecordStreamKind: DeviceSubstitution] = [:]
-        substitutions[.camera] = camera.substitution
-        substitutions[.microphone] = microphone.substitution
-        if substitutions != before { deviceSubstitutions = substitutions }
+        let before = missingDevices
+        var missing: [RecordStreamKind: MissingDevice] = [:]
+        missing[.camera] = camera.missing
+        missing[.microphone] = microphone.missing
+        if missing != before { missingDevices = missing }
         resolvingDevices = true
         if cameraID != camera.deviceID { cameraID = camera.deviceID }
         if microphoneID != microphone.deviceID { microphoneID = microphone.deviceID }
@@ -3324,43 +3329,61 @@ final class RecordWorkspace: ObservableObject {
         // At launch the notice in Record is enough. A device that goes while Lutty is open is said at once.
         guard saved == nil else { return }
         for stream in [RecordStreamKind.camera, .microphone] {
-            guard let substitution = substitutions[stream], substitution != before[stream] else { continue }
-            dismissedNoticeIDs.remove(RecordNotice.substitutionID(stream))
-            onStatusNotice?(substitution.message)
-            luttyAnnounce(RecordNotice.spoken(.warning, message: substitution.message))
+            guard let device = missing[stream], device != before[stream] else { continue }
+            announceMissing(stream, device.message)
         }
+    }
+
+    private func announceMissing(_ stream: RecordStreamKind, _ message: String) {
+        dismissedNoticeIDs.remove(RecordNotice.missingID(stream))
+        onStatusNotice?(message)
+        luttyAnnounce(RecordNotice.spoken(.warning, message: message))
     }
 
     /// `saved` is the choice in Settings when loading it: `.some(nil)` means none was ever made.
     private func resolveDevice(_ stream: RecordStreamKind, saved: String??, current: String?,
                                in devices: [RecordCaptureDeviceDescriptor],
                                names: [String: String]) -> CaptureDeviceResolver.Resolution {
+        let preferences = LuttySettings.shared.record
+        let neverChosen = (stream == .camera ? preferences.camera : preferences.microphone) == nil
+        let wanted: String?
         if let saved {
-            let wantsNone = saved == RecordPreferences.none
-            return CaptureDeviceResolver.resolve(stream, wantedID: wantsNone ? nil : saved, wantsNone: wantsNone,
-                                                 connected: devices, knownNames: names)
+            wanted = saved
+        } else {
+            wanted = missingDevices[stream]?.id ?? (neverChosen ? nil : current ?? RecordPreferences.none)
         }
-        let wanted = deviceSubstitutions[stream]?.wantedID ?? current
-        return CaptureDeviceResolver.resolve(stream, wantedID: wanted, wantsNone: wanted == nil,
+        let wantsNone = wanted == RecordPreferences.none
+        return CaptureDeviceResolver.resolve(stream, wantedID: wantsNone ? nil : wanted, wantsNone: wantsNone,
                                              connected: devices, knownNames: names)
     }
 
     /// Picking a device replaces the missing one as the person's choice.
-    private func forgetSubstitutionIfChosen(_ stream: RecordStreamKind) {
-        guard !resolvingDevices, deviceSubstitutions[stream] != nil else { return }
-        deviceSubstitutions[stream] = nil
+    private func forgetMissingIfChosen(_ stream: RecordStreamKind) {
+        guard !resolvingDevices, missingDevices[stream] != nil else { return }
+        missingDevices[stream] = nil
     }
 
-    /// A choice made in a picker. Picking the stand-in that is already in use makes it the choice.
+    /// A choice made in a picker. None may be chosen while the ID is already None, because the chosen device is missing.
     func chooseDevice(_ id: String?, for stream: RecordStreamKind) {
-        let hadSubstitution = deviceSubstitutions[stream] != nil
-        deviceSubstitutions[stream] = nil
+        let wasMissing = missingDevices[stream] != nil
+        missingDevices[stream] = nil
         switch stream {
         case .camera: cameraID = id
         case .microphone: microphoneID = id
         case .screen: return
         }
-        if hadSubstitution { persistSettings() }
+        if wasMissing { setupChanged(true) }
+    }
+
+    /// A screen chosen from a list. A recent window may have a new number, or be gone.
+    func chooseScreen(_ selection: RecordScreenSelection) {
+        screen = present(selection) ?? selection
+        if screenTargets != nil, present(selection) == nil { refreshScreenTargets() }
+    }
+
+    /// Looks again for the chosen window, display or app that wasn't there.
+    func lookForMissingScreen() {
+        if missingScreen != nil { refreshScreenTargets() }
     }
 
     /// Lists displays, windows and apps to record. Needs screen recording permission. Lutty's own windows are left out.
@@ -3395,13 +3418,8 @@ final class RecordWorkspace: ObservableObject {
             let found = try await SystemRecordScreenTargetDiscovery().discoverTargets()
             receiveScreenTargets(found, resetMissing: false)
             guard present(screen) != nil else {
-                let what = switch screen {
-                case .display: "display"
-                case .window: "window"
-                case .application: "app"
-                case .none, .picker: "screen"
-                }
-                return "The \(what) you chose to record is no longer available. Choose another screen in Sources."
+                return MissingSourceText.message(.screen, requestedID: screen.saved,
+                                                 name: captureChoices.names[screen.saved])
             }
             return nil
         } catch {
@@ -3418,29 +3436,8 @@ final class RecordWorkspace: ObservableObject {
         }
     }
 
-    /// Resolves the preferred display ID for an application target from its active/largest visible window,
-    /// falling back to the main display when the targets list includes displays.
     func preferredDisplayID(forApplication bundleIdentifier: String) -> UInt32? {
-        guard let targets = screenTargets else { return nil }
-        let matchingWindows = targets.windows.filter { $0.ownerBundleIdentifier == bundleIdentifier }
-        let primaryWindow = matchingWindows.first(where: \.isActive)
-            ?? matchingWindows.max(by: { ($0.frame.width * $0.frame.height) < ($1.frame.width * $1.frame.height) })
-        if let window = primaryWindow, !window.frame.isEmpty {
-            let center = CGPoint(x: window.frame.midX, y: window.frame.midY)
-            if let hosting = targets.displays.first(where: { !$0.frame.isEmpty && $0.frame.contains(center) }) {
-                return UInt32(hosting.displayID)
-            }
-            if let overlapping = targets.displays
-                .filter({ !$0.frame.isEmpty && $0.frame.intersects(window.frame) })
-                .max(by: { lhs, rhs in
-                    let la = lhs.frame.intersection(window.frame)
-                    let ra = rhs.frame.intersection(window.frame)
-                    return (la.width * la.height) < (ra.width * ra.height)
-                }) {
-                return UInt32(overlapping.displayID)
-            }
-        }
-        return (targets.displays.first(where: \.isMain) ?? targets.displays.first).map { UInt32($0.displayID) }
+        screenTargets?.preferredDisplayID(forApplication: bundleIdentifier)
     }
 
     private func receiveScreenTargets(_ found: RecordScreenShareableTargets, resetMissing: Bool = true) {
@@ -3452,6 +3449,7 @@ final class RecordWorkspace: ObservableObject {
         }
         let apps = found.applications.filter { $0.processID != pid && $0.bundleIdentifier != bundle }
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        let isFirstList = screenTargets == nil
         screenTargets = RecordScreenShareableTargets(displays: found.displays, windows: windows, applications: apps)
         loadingScreenTargets = false
         // A window that closed, a display that is not connected or an app that is not running reads as None until it
@@ -3459,10 +3457,12 @@ final class RecordWorkspace: ObservableObject {
         let wanted = missingScreen.map { RecordScreenSelection(saved: $0) } ?? screen
         let found = present(wanted)
         if found == nil, resetMissing, phase == .idle || phase == .review {
+            let wasMissing = missingScreen != nil
             resolvingScreen = true
             missingScreen = wanted.saved
             screen = .none
             resolvingScreen = false
+            if !wasMissing, !isFirstList, let missingScreenMessage { announceMissing(.screen, missingScreenMessage) }
         } else {
             if let found, found != screen || missingScreen != nil {
                 resolvingScreen = true
@@ -3493,17 +3493,23 @@ final class RecordWorkspace: ObservableObject {
     /// For example "“Keynote — Lesson” isn’t open."
     var missingScreenMessage: String? {
         guard let missingScreen else { return nil }
-        return MissingSourceText.message(.screen, requestedID: missingScreen, name: sourceNames[missingScreen])
+        return MissingSourceText.message(.screen, requestedID: missingScreen, name: missingScreenName)
     }
 
-    /// Names for the sources in a message, by device ID or by screen as the setup and Quick Capture write it.
-    private var sourceNames: [String: String] {
-        var names = RecordDevicePreferenceStore.deviceNames
-        for recent in recentScreenTargets {
-            names[recent.savedValue] = recent.title
-            if case .application(let bundle, _) = recent.selection { names["application:\(bundle)"] = recent.title }
-        }
-        return names
+    var missingScreenName: String? { missingScreen.flatMap { captureChoices.names[$0] } }
+
+    /// Every chosen source that isn't there, for example "Shure MV7 isn’t connected." Nothing records meanwhile.
+    var missingSourcesMessage: String? {
+        let messages = [missingDevices[.camera]?.message, missingDevices[.microphone]?.message, missingScreenMessage]
+            .compactMap { $0 }
+        return messages.isEmpty ? nil : messages.joined(separator: " ")
+    }
+
+    /// The names and other facts about the chosen sources that Quick Capture needs.
+    private var captureChoices: CaptureChoices {
+        let saved = LuttySettings.shared.record
+        return CaptureChoices(camera: saved.camera, microphone: saved.microphone, screen: missingScreen ?? screen.saved,
+                              deviceNames: RecordDevicePreferenceStore.deviceNames, recentScreens: recentScreenTargets)
     }
 
     /// Asks for one stream's permission, or opens System Settings when it was refused before.
@@ -3556,8 +3562,18 @@ final class RecordWorkspace: ObservableObject {
                 if before != self.permissions {
                     self.refreshDevices()
                     self.refreshScreenTargets()
+                } else {
+                    self.lookForMissingScreen()
                 }
                 self.refreshMonitors()
+            }
+        })
+        // A display was connected or disconnected.
+        cleanupStorage.addObserver(center.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
+                                                      object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.screenTargets != nil else { return }
+                self.refreshScreenTargets()
             }
         })
         // Switching away (⌘Tab) keeps live preview & meter running while Lutty's window remains visible (Plan 89).
@@ -4060,28 +4076,11 @@ final class RecordWorkspace: ObservableObject {
         )
     }
 
-    /// Pure availability check for a Quick Capture mode given current devices and permissions.
-    func quickCaptureAvailability(
-        mode: QuickCaptureMode,
-        frontmostWindowID: CGWindowID? = nil
-    ) -> QuickCaptureAvailability {
-        QuickCaptureResolver.availability(
-            mode: mode,
-            savedSettings: mode == .last ? chosenSettings() : quickCaptureSettings(),
-            environment: quickCaptureEnvironment(frontmostWindowID: frontmostWindowID)
-        )
-    }
-
     /// The sources someone chose, including any that aren't there now.
-    private func chosenSettings() -> RecordPlanSettings {
-        var settings = quickCaptureSettings()
-        settings.cameraDeviceID = deviceSubstitutions[.camera]?.wantedID ?? settings.cameraDeviceID
-        settings.microphoneDeviceID = deviceSubstitutions[.microphone]?.wantedID ?? settings.microphoneDeviceID
-        return settings
-    }
-
     private func quickCaptureSettings() -> RecordPlanSettings {
         var settings = currentPlanSettingsSnapshot()
+        settings.cameraDeviceID = missingDevices[.camera]?.id ?? settings.cameraDeviceID
+        settings.microphoneDeviceID = missingDevices[.microphone]?.id ?? settings.microphoneDeviceID
         if let missingScreen { settings.screen = RecordScreenSelection(saved: missingScreen).choice }
         return settings
     }
@@ -4091,11 +4090,43 @@ final class RecordWorkspace: ObservableObject {
         if !devicesLoaded || (cameras.isEmpty && microphones.isEmpty) {
             refreshDevices()
         }
-        if permission(.screen) == .authorized, screenTargets == nil {
-            if let found = try? await SystemRecordScreenTargetDiscovery().discoverTargets() {
-                receiveScreenTargets(found, resetMissing: false)
-            }
+        // Listed again each time: a window may have opened or closed since.
+        if permission(.screen) == .authorized,
+           let found = try? await SystemRecordScreenTargetDiscovery().discoverTargets() {
+            receiveScreenTargets(found)
         }
+    }
+
+    /// The sources before Quick Capture recorded others for one take.
+    private struct ChosenSetup {
+        let cameraID: String?
+        let microphoneID: String?
+        let missingDevices: [RecordStreamKind: MissingDevice]
+        let screen: RecordScreenSelection
+        let missingScreen: String?
+        let pickerFilter: RecordPrebuiltScreenFilter?
+    }
+    private var chosenSetup: ChosenSetup?
+
+    /// Puts the chosen sources back after a Quick Capture that recorded others.
+    private func restoreChosenSetup() {
+        guard let chosen = chosenSetup else { return }
+        let wasLoading = loadingSetup
+        loadingSetup = true
+        resolvingDevices = true
+        resolvingScreen = true
+        cameraID = chosen.cameraID
+        microphoneID = chosen.microphoneID
+        missingDevices = chosen.missingDevices
+        screen = chosen.screen
+        missingScreen = chosen.missingScreen
+        pickerScreenFilter = chosen.pickerFilter
+        resolvingDevices = false
+        resolvingScreen = false
+        loadingSetup = wasLoading
+        chosenSetup = nil
+        refreshDevices()
+        if phase == .idle { refreshPlan() }
     }
 
     /// Resolves and starts a Quick Capture take from the Menu Bar Companion, shortcuts, or Command Palette.
@@ -4107,32 +4138,43 @@ final class RecordWorkspace: ObservableObject {
             onStatusNotice?("Lutty is already recording.")
             return
         }
+        flushPendingNameEdit()
         lastStartRequest = .quickCapture(mode, frontmostWindowID)
         changedSourcesNotice = nil
         await ensureQuickCaptureEnvironmentLoaded()
+        guard phase == .idle else { return }
+        var mode = mode
+        var settings = quickCaptureSettings()
         // A screen shared through Choose Screen… belongs to this session, so only the setup knows it.
-        if mode == .last, screen == .picker, pickerScreenFilter != nil, deviceSubstitutions.isEmpty {
-            lastCaptureWasQuickCapture = true
-            startRecordingFlow(skipCountdown: !LuttySettings.shared.menuBarCountdown)
-            return
+        if mode == .last || mode == .all, screen == .picker, pickerScreenFilter != nil {
+            if missingDevices.isEmpty {
+                lastCaptureWasQuickCapture = true
+                startRecordingFlow(skipCountdown: !LuttySettings.shared.menuBarCountdown)
+                return
+            }
+            // Only the missing devices are left to report.
+            mode = .last
+            settings.screen = nil
         }
         let result = QuickCaptureResolver.resolve(
             mode: mode,
-            savedSettings: mode == .last ? chosenSettings() : quickCaptureSettings(),
+            savedSettings: settings,
+            choices: captureChoices,
             environment: quickCaptureEnvironment(frontmostWindowID: frontmostWindowID)
         )
         switch result {
         case .failure(let failure):
-            reportStartFailure(.quickCapture(
-                failure, mode: mode,
-                permissions: QuickCapturePermissions(camera: permission(.camera),
-                                                     microphone: permission(.microphone),
-                                                     screen: permission(.screen)),
-                names: sourceNames))
+            reportStartFailure(.quickCapture(failure, mode: mode))
         case .success(let resolution):
             let resolved = resolution.settings
+            // These sources are for this take. The chosen ones come back when it ends.
+            if mode != .last {
+                chosenSetup = ChosenSetup(cameraID: cameraID, microphoneID: microphoneID, missingDevices: missingDevices,
+                                          screen: screen, missingScreen: missingScreen, pickerFilter: pickerScreenFilter)
+            }
             let prevLoading = loadingSetup
             loadingSetup = true
+            missingDevices = [:]
             cameraID = resolved.cameraDeviceID
             microphoneID = resolved.microphoneDeviceID
             switch resolved.screen {
@@ -4145,22 +4187,10 @@ final class RecordWorkspace: ObservableObject {
             case .application(let bundle, let displayID):
                 screen = .application(bundle, displayID: displayID)
             }
-            sessionsFolder = resolved.sessionsFolder
-            name = resolved.name
-            if layoutID != resolved.layoutID {
-                layoutID = resolved.layoutID
-                if let builtIn = CompositeLayout.builtIn(id: resolved.layoutID) {
-                    activeLayout = builtIn
-                    composite.syncStudioLayoutFromCapture(builtIn)
-                }
-            }
             loadingSetup = prevLoading
-            persistSettings()
             stream.syncFromRecordState()
-            // The person isn't looking at Lutty, so other sources than usual are said out loud and in the menu bar.
-            changedSourcesNotice = ChangedSourcesText.message(
-                substitutions: [RecordStreamKind.camera, .microphone].compactMap { deviceSubstitutions[$0] },
-                skipped: resolution.gaps.map(\.stream))
+            // The person isn't looking at Lutty, so a source left out is said out loud and in the menu bar.
+            changedSourcesNotice = ChangedSourcesText.message(skipped: resolution.gaps.map(\.stream))
             plan = resolution.plan
             planError = nil
             lastCaptureWasQuickCapture = true
@@ -4169,6 +4199,7 @@ final class RecordWorkspace: ObservableObject {
                 MenuBarCompanion.shared.captureStartedWithOtherSources(changedSourcesNotice)
             }
             if phase == .idle {
+                restoreChosenSetup()
                 refreshPlan()
             }
         }
@@ -4203,16 +4234,16 @@ final class RecordWorkspace: ObservableObject {
             // the preview and meter, so leave them running.
             guard !Task.isCancelled else { return }
             guard allowed else {
+                let refused = requiredStreams.first { permission($0) != .authorized }
                 phase = .idle
-                if let missing = requiredStreams.first(where: { permission($0) != .authorized }) {
-                    reportStartFailure(.permission(missing))
-                }
+                if let refused { reportStartFailure(.permission(refused)) }
                 return
             }
             // Size the screen from the window or display as it is now, and fail clearly if it has gone.
             if let problem = await rediscoverChosenScreenTarget() {
                 guard !Task.isCancelled else { return }
                 phase = .idle
+                if let screenTargets { receiveScreenTargets(screenTargets) }
                 refreshPlan()
                 reportStartFailure(CaptureStartFailure(message: problem, nextStep: .chooseSources))
                 return

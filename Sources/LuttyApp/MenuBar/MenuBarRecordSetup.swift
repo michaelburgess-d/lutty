@@ -21,13 +21,13 @@ struct MenuBarRecordSetup: View {
             line("display", "Screen", screen)
             HStack(spacing: 6) {
                 line("mic", "Microphone", microphone)
-                if let record { MenuBarMicrophoneActivity(meters: record.meters) }
+                if let record, record.microphoneID != nil { MenuBarMicrophoneActivity(meters: record.meters) }
             }
-            line("folder", "Saves to", [folder.lastPathComponent, record?.minutesLeftText ?? freeSpace.text]
-                .compactMap { $0 }.joined(separator: " · "))
+            line("folder", "Saves to", [folder.lastPathComponent, space].compactMap { $0 }.joined(separator: " · "))
         }
         .task(id: folder) {
             let folder = folder
+            record?.lookForMissingScreen()
             freeSpace.text = await Task.detached { Self.space(at: folder) }.value
         }
     }
@@ -54,17 +54,24 @@ struct MenuBarRecordSetup: View {
             return record.screen == .none ? "No screen" : record.screenDisplayLabel
         }
         guard let saved = settings.record.screen, RecordScreenSelection(saved: saved) != .none else { return "No screen" }
-        return RecordDevicePreferenceStore.recentScreens().first { $0.savedValue == saved }?.title ?? "Your last screen"
+        return RecordDevicePreferenceStore.recentScreens.first { $0.savedValue == saved }?.title ?? "Your last screen"
     }
 
     private var microphone: String {
-        if let missing = record?.deviceSubstitutions[.microphone] {
-            return MissingSourceText.message(.microphone, requestedID: missing.wantedID, name: missing.wantedName)
+        if let record {
+            return record.missingDevices[.microphone]?.message ?? record.selectedMicrophone?.name ?? "No microphone"
         }
         guard let id = settings.record.microphone else { return "Default microphone" }
         if id == RecordPreferences.none { return "No microphone" }
         return RecordDevicePreferenceStore.deviceNames[id] ?? "Your last microphone"
     }
+
+    private var space: String? {
+        if record?.saveVolumeMissing == true { return Self.missingDisk }
+        return record?.minutesLeftText ?? freeSpace.text
+    }
+
+    nonisolated private static let missingDisk = "disk isn’t connected"
 
     private var folder: URL {
         record?.sessionsFolder ?? settings.record.sessionsFolder.map { URL(fileURLWithPath: $0, isDirectory: true) }
@@ -73,10 +80,8 @@ struct MenuBarRecordSetup: View {
 
     /// The folder may not exist until the first recording, so its nearest existing parent is asked.
     nonisolated private static func space(at folder: URL) -> String? {
-        var url = folder
-        while !FileManager.default.fileExists(atPath: url.path), url.pathComponents.count > 1 { url.deleteLastPathComponent() }
-        guard let bytes = try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
-            .volumeAvailableCapacityForImportantUsage else { return nil }
+        if RecordDiskSpace.isVolumeMissing(for: folder) { return missingDisk }
+        guard let bytes = RecordDiskSpace.availableBytes(near: folder) else { return nil }
         return "\(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)) free"
     }
 }
