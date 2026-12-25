@@ -162,6 +162,7 @@ enum AutoBiasCommands {
             let bias = try entry?.resolvedOffset()
             guard decision.autoBias != bias else { continue }
             decision.autoBias = bias
+            decision.picture = decision.picture?.replacingAutoTweaks(with: bias)
             next.decisions[file] = decision
             updated.append(file)
         }

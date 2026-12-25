@@ -527,7 +527,7 @@ def personal_auto_camera_tags(cli, root):
     undone = cli.call("grade", "show")
     assert "autoBias" not in undone and abs(undone["picture"]["warmth"] - styled_warmth) < 0.001, undone
 
-    # With Normalise Source on, style auto and edit enhance keep the tweak in the file's offset only
+    # With Normalise Source on, the tweak is in the file's offset and on the slider, so it stays when it is turned off
     cli.call("picture", "reset")
     cli.call("auto", "bias", "save-from", expected=("E_USAGE", 2))
     cli.call("grade", "auto", "auto")
@@ -536,7 +536,10 @@ def personal_auto_camera_tags(cli, root):
     estimated = styled["estimate"]["adjustments"].get("warmth", 0.0)
     shown = cli.call("grade", "show")
     assert shown["autoBias"] == {"warmth": 0.3}, shown
-    assert abs(shown.get("picture", {}).get("warmth", 0) - estimated) < 0.001, shown
+    assert abs(shown["picture"]["warmth"] - estimated - 0.3) < 0.02, shown
+    cli.call("grade", "auto", "off")
+    assert cli.call("grade", "show")["picture"] == shown["picture"]
+    cli.call("grade", "auto", "auto")
     cli.call("media", "select", cam_b1)
     cli.call("auto", "bias", "clear")
     cli.call("edit", "enhance", "--steps", "tone")

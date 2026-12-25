@@ -807,16 +807,16 @@ public enum Enhance {
         timeline.rippleDelete = before.timeline.rippleDelete
         switch step {
         case .tone:
-            return before.autoMode == current.autoMode &&
+            return before.autoMode == current.autoMode && before.autoBias == current.autoBias &&
                 before.input.supported(for: source) == current.input.supported(for: source) &&
                 sameTone(before.picture, current.picture)
         case .whiteBalance:
-            return before.autoMode == current.autoMode &&
+            return before.autoMode == current.autoMode && before.autoBias == current.autoBias &&
                 before.input.supported(for: source) == current.input.supported(for: source) &&
                 before.picture.warmth == current.picture.warmth &&
                 before.picture.tint == current.picture.tint
         case .vibrance:
-            return before.autoMode == current.autoMode &&
+            return before.autoMode == current.autoMode && before.autoBias == current.autoBias &&
                 before.input.supported(for: source) == current.input.supported(for: source) &&
                 before.picture.vibrance == current.picture.vibrance &&
                 before.picture.saturation == current.picture.saturation

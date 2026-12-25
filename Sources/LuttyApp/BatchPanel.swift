@@ -514,7 +514,7 @@ struct BatchPanel: View {
         func refreshAutoBiasCount() {
             Task { [weak self] in
                 let count = await Task.detached(priority: .utility) {
-                    (try? AutoBiasStore.shared.entries().count) ?? 0
+                    (try? AutoBiasStore.shared.entries().count { $0.strength > 0 }) ?? 0
                 }.value
                 self?.savedAutoBiasCount = count
             }
