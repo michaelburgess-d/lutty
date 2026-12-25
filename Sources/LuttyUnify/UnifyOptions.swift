@@ -292,6 +292,20 @@ public struct UnifyOptions: Codable, Equatable, Sendable {
         }
     }
 
+    /// Let the pacing controls set every shot that isn't kept.
+    public mutating func releaseUnkeptShots() {
+        shots = shots.filter { $0.value.kept }
+    }
+
+    /// The range and length Edit for Me chose are a starting point. Once a pacing control changes, it sets every shot
+    /// that isn't kept again.
+    public mutating func releaseShots(ifPacingChangedFrom old: UnifyOptions) {
+        guard !shots.isEmpty else { return }
+        let lengthsChanged = photoSeconds != old.photoSeconds || maxClipSeconds != old.maxClipSeconds
+            || targetSeconds != old.targetSeconds || fullClips != old.fullClips
+        if lengthsChanged || style != old.style || trim != old.trim { releaseUnkeptShots() }
+    }
+
     private static let keys = [
         "style", "canvas", "fps", "framing", "photoSeconds", "maxClipSeconds", "fullClips", "trim", "transition",
         "transitionSeconds", "motion", "order", "seed", "styling", "vibeStrength", "beforeAfter", "beatSync", "title",
@@ -425,7 +439,7 @@ public struct UnifyOptions: Codable, Equatable, Sendable {
     /// Clears all 12 template-owned override fields back to template defaults while preserving
     /// `title`, `endCard`, `audio.soundtrack`, `audio.soundtrackVolume`, `audio.normalize`,
     /// `audio.duck`, `audio.fadeOutSeconds`, `canvas`, `order`, `seed`, `fps`, `framing`,
-    /// `captions`, `codec`, `draft`, `fullClips`, and `trim` (UX-042, O-21).
+    /// `captions`, `codec`, `draft`, `fullClips`, and `trim` (UX-042, O-21). Kept shots stay kept.
     public mutating func resetTemplateOverrides() {
         photoSeconds = nil
         maxClipSeconds = nil
@@ -439,6 +453,7 @@ public struct UnifyOptions: Codable, Equatable, Sendable {
         beatSync = nil
         audio.clipAudio = .style
         audio.noiseReduction = nil
+        releaseUnkeptShots()
     }
 
     private static func formatSeconds(_ value: Double) -> String {
@@ -529,8 +544,8 @@ public struct UnifyOptions: Codable, Equatable, Sendable {
                 try check(sourceStart.isFinite && sourceStart >= 0, "Shot start time must be zero or greater.")
             }
             if let duration = shot.duration {
-                try check(duration.isFinite && (0.1...7_200.0).contains(duration),
-                          "Shot duration must be between 0.1 seconds and 2 hours.")
+                try check(duration.isFinite && duration > 0 && duration <= 7_200,
+                          "Shot duration must be more than zero and at most 2 hours.")
             }
         }
     }

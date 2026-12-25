@@ -85,8 +85,8 @@ struct UnifyPlanner {
                     effectiveRanges[position] = effectiveStart...max(effectiveStart, effectiveEnd)
                 }
                 if let explicitDuration = shot.duration, explicitDuration.isFinite {
-                    let available = max(0.1, effectiveEnd - effectiveStart)
-                    fixedDurations[position] = min(max(0.1, explicitDuration), available)
+                    // A clip shorter than a tenth of a second still ends where its file does.
+                    fixedDurations[position] = min(max(0.1, explicitDuration), effectiveEnd - effectiveStart)
                 }
             } else if item.kind == .photo, let explicitDuration = shot.duration, explicitDuration.isFinite {
                 fixedDurations[position] = min(UnifyOptions.photoSecondsRange.upperBound, max(0.1, explicitDuration))
@@ -248,19 +248,24 @@ struct UnifyPlanner {
     }
 
     private func orderedIndices() -> [Int] {
-        let indices = Array(items.indices)
-        switch options.order {
+        Self.playOrder(dates: items.map(\.captureDate), order: options.order, seed: options.seed)
+    }
+
+    /// The order files with these capture dates play in.
+    static func playOrder(dates: [Date?], order: UnifyOptions.Order, seed: UInt64) -> [Int] {
+        let indices = Array(dates.indices)
+        switch order {
         case .given:
             return indices
         case .date:
-            let dated = indices.filter { items[$0].captureDate != nil }
+            let dated = indices.filter { dates[$0] != nil }
             let sorted = dated.enumerated().sorted { left, right in
-                let (a, b) = (items[left.element].captureDate ?? .distantPast, items[right.element].captureDate ?? .distantPast)
+                let (a, b) = (dates[left.element] ?? .distantPast, dates[right.element] ?? .distantPast)
                 return a == b ? left.offset < right.offset : a < b
             }.map(\.element)
-            return sorted + indices.filter { items[$0].captureDate == nil }
+            return sorted + indices.filter { dates[$0] == nil }
         case .shuffle:
-            var generator = SplitMix64(seed: options.seed)
+            var generator = SplitMix64(seed: seed)
             var result = indices
             guard result.count > 1 else { return result }
             for index in stride(from: result.count - 1, to: 0, by: -1) {
@@ -284,8 +289,13 @@ struct UnifyPlanner {
         }
     }
 
+    /// The most of a shot one transition may cover.
+    static func transitionShare(_ recipe: UnifyRecipe) -> Double {
+        recipe.beforeAfter ? Self.comparisonTransitionShare : Self.transitionShare
+    }
+
     static func clampedTransition(_ before: Double, _ after: Double, recipe: UnifyRecipe) -> Double {
-        let share = recipe.beforeAfter ? Self.comparisonTransitionShare : Self.transitionShare
+        let share = transitionShare(recipe)
         return min(recipe.transitionSeconds, share * min(before, after))
     }
 
@@ -309,10 +319,16 @@ struct UnifyPlanner {
     }
 
     /// Snap every visible boundary (the midpoint of an overlapping transition) onto the beat grid.
-    /// Kept shots preserve their exact length and clip window.
+    /// A kept shot keeps its exact length, so the transitions beside it stay as `layout` has them and its neighbours
+    /// are cut long enough to hold them.
     private func sync(_ list: [Entry], grid: BeatGrid, layout: Layout)
         -> (durations: [Double], layout: Layout, beats: [Int?]) {
         let kind = recipe.transition
+        func isKept(_ index: Int) -> Bool { list.indices.contains(index) && list[index].kept }
+        /// The overlap into `index`, when it touches a kept shot and so can't change.
+        func settledOverlap(_ index: Int) -> Double {
+            isKept(index) || isKept(index - 1) ? layout.overlap(index, kind: kind) : 0
+        }
         var boundaries = [0.0]
         var counts: [Int?] = []
         var cursor = 0.0
@@ -326,7 +342,21 @@ struct UnifyPlanner {
                 boundaries.append(cursor)
                 continue
             }
-            let first = grid.firstIndex(after: cursor + grid.interval * 0.5)
+            var earliest = cursor + grid.interval * 0.5
+            let (settledIn, settledOut) = (settledOverlap(index), settledOverlap(index + 1))
+            if settledIn > 0 || settledOut > 0 {
+                let shortest = max(settledIn, settledOut) / Self.transitionShare(recipe) - (settledIn + settledOut) / 2
+                earliest = max(earliest, cursor + shortest - 1e-9)
+            }
+            let first = grid.firstIndex(after: earliest)
+            // A clip with a chosen range, or one beside a kept shot, can't stretch to reach a beat.
+            if list[index].kind == .clip, grid.time(first) > target + 1e-9,
+               list[index].explicitStart != nil || settledIn > 0 || settledOut > 0 {
+                counts.append(nil)
+                cursor = target
+                boundaries.append(cursor)
+                continue
+            }
             var chosen = first
             if list[index].kind == .clip {
                 while grid.time(chosen + 1) <= target + 1e-9 { chosen += 1 }
@@ -340,10 +370,13 @@ struct UnifyPlanner {
         let slots = list.indices.map { boundaries[$0 + 1] - boundaries[$0] }
         var transitions = Array(repeating: 0.0, count: list.count)
         for index in list.indices.dropFirst() {
-            transitions[index] = clampedTransition(slots[index - 1], slots[index])
+            let settled = settledOverlap(index)
+            transitions[index] = settled > 0 ? settled : clampedTransition(slots[index - 1], slots[index])
         }
         let overlaps = list.indices.map { kind.overlaps && $0 > 0 ? transitions[$0] : 0 } + [0]
-        let durations = list.indices.map { slots[$0] + overlaps[$0] / 2 + overlaps[$0 + 1] / 2 }
+        let durations = list.indices.map { index in
+            list[index].kept ? list[index].duration : slots[index] + overlaps[index] / 2 + overlaps[index + 1] / 2
+        }
         let starts = list.indices.map { boundaries[$0] - overlaps[$0] / 2 }
         return (durations, Layout(transitions: transitions, starts: starts, total: boundaries.last ?? 0), counts)
     }

@@ -24,6 +24,8 @@ public struct UnifyCommit: Codable, Equatable, Sendable {
         self.files = files.map { URL(fileURLWithPath: $0.standardizedFileURL.path) }.filter { seen.insert($0.path).inserted }
         var options = options
         options.draft = false
+        // A shot's settings leave the reel with it, however it was removed.
+        options.shots = options.shots.filter { seen.contains($0.key) }
         self.options = options
     }
 
@@ -62,7 +64,9 @@ public struct UnifyCommit: Codable, Equatable, Sendable {
         if options.title != old.title || options.endCard != old.endCard { return "Edit Unify Cards" }
         if options.audio != old.audio { return "Adjust Unify Audio" }
         if options.beforeAfter != old.beforeAfter || options.beatSync != old.beatSync { return "Change Unify Overrides" }
-        if options.shots != old.shots {
+        var shotsAside = options
+        shotsAside.shots = old.shots
+        if options.shots != old.shots, shotsAside == old {
             let keptNow = options.shots.values.count(where: \.kept)
             let keptBefore = old.shots.values.count(where: \.kept)
             if keptNow > keptBefore { return "Keep Shot" }
