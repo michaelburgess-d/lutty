@@ -78,6 +78,8 @@ enum UnifyCommands {
         let workflow: AutomationWorkflow?
         /// Pre-analysis per-file read issues isolated during `unify plan` (`UX-292`).
         let preflightIssues: [UnifyPlan.ItemIssue]
+        /// Per-camera clock corrections from the workspace/project for Date ordering.
+        let cameraClocks: CameraClocks
         /// Each source's saved decision, and the imported styles they resolve against.
         private let decisions: [Decision]
         private let library: [URL]
@@ -121,7 +123,7 @@ enum UnifyCommands {
             } else {
                 nil
             }
-            if let scope, let state { files = try state.scope(scope) }
+            if let scope, let state { files = try await state.orderedScope(scope) }
             if let workflow {
                 // The same replay the app's "Apply to Unify" uses, from the reel these arguments describe.
                 let draft = options.draft
@@ -182,6 +184,7 @@ enum UnifyCommands {
             let moments = files.map { state?.moments(for: $0) ?? ClipMoments() }
             let enhanceDeclines = files.map { state?.enhanceRecord(for: $0).declined ?? [] }
             self.init(sources: sources, options: options, workflow: workflow, preflightIssues: preflightIssues,
+                      cameraClocks: state?.resolvedCameraClocks ?? CameraClocks(),
                       decisions: decisions, library: library, moments: moments, enhanceDeclines: enhanceDeclines,
                       skippedMomentOperations: 0, referenceGrade: workflow.flatMap { workflow in
                           state.flatMap { AutomationCommands.referenceGradeLookup(for: workflow, in: $0) }
@@ -189,13 +192,15 @@ enum UnifyCommands {
         }
 
         private init(sources: [UnifySource], options: UnifyOptions, workflow: AutomationWorkflow?,
-                     preflightIssues: [UnifyPlan.ItemIssue], decisions: [Decision], library: [URL],
+                     preflightIssues: [UnifyPlan.ItemIssue], cameraClocks: CameraClocks,
+                     decisions: [Decision], library: [URL],
                      moments: [ClipMoments], enhanceDeclines: [Set<EnhanceStep>], skippedMomentOperations: Int,
                      referenceGrade: (@Sendable (URL) -> Grade?)?, workflowWarnings: [String] = []) {
             self.sources = sources
             self.options = options
             self.workflow = workflow
             self.preflightIssues = preflightIssues
+            self.cameraClocks = cameraClocks
             self.decisions = decisions
             self.library = library
             self.moments = moments
@@ -244,6 +249,7 @@ enum UnifyCommands {
                 }
             }
             return Input(sources: graded, options: options, workflow: workflow, preflightIssues: preflightIssues,
+                         cameraClocks: cameraClocks,
                          decisions: decisions, library: library, moments: moments, enhanceDeclines: enhanceDeclines,
                          skippedMomentOperations: skippedMoments, referenceGrade: referenceGrade, workflowWarnings: warnings)
         }
@@ -366,7 +372,8 @@ enum UnifyCommands {
                         progress: (@Sendable (Double) async -> Void)? = nil) async throws -> UnifyProject {
         do {
             return try await Unify.prepare(input.sources, options: input.options,
-                                           measuresSpeech: measuresSpeech, progress: progress)
+                                           measuresSpeech: measuresSpeech, cameraClocks: input.cameraClocks,
+                                           progress: progress)
         } catch is CancellationError {
             throw CLIError.failed("E_CANCELLED", "The Unify job was cancelled.")
         } catch {
@@ -382,6 +389,7 @@ enum UnifyCommands {
                 options: input.options,
                 initialIssues: input.preflightIssues,
                 measuresSpeech: measuresSpeech,
+                cameraClocks: input.cameraClocks,
                 progress: progress
             )
         } catch is CancellationError {

@@ -197,6 +197,10 @@ enum PaletteCommand: Sendable {
     case linkLook
     /// Unlinks the look on the selected files (Plan 153).
     case unlinkLook
+    /// Shifts the other selected camera's capture times to match the current file's camera.
+    case matchCameraClocks
+    /// Clears all per-camera clock corrections in the active project.
+    case resetCameraClocks
     /// Opens the Find Frames temporary inspector for the current video clip.
     case findFrames
     /// Opens the transport Go to Time… popover for the current video clip.
@@ -669,6 +673,7 @@ extension Workspace {
         case .tab, .exportPreset, .userExportPreset, .textPreset, .unifyStyle, .media:
             return cropDraftNeedsConfirmation
         case .style, .recipe, .shellLayout, .externalViewerDisplay, .recordSteps, .selectPicks, .linkLook, .unlinkLook,
+             .matchCameraClocks, .resetCameraClocks,
              .applyShotVolumeToAll, .resetAllShotVolumes, .levelDialogue,
              .compositeMarkPassageStart, .compositeRemovePassage:
             return false
@@ -859,6 +864,10 @@ extension Workspace {
             linkLooks(editPasteTargets)
         case .unlinkLook:
             unlinkLooks(editPasteTargets)
+        case .matchCameraClocks:
+            matchCameraClocks()
+        case .resetCameraClocks:
+            resetCameraClocks()
         case .findFrames:
             openFrameFinder()
         case .goToTime:
@@ -1260,6 +1269,11 @@ extension Workspace {
         case .unlinkLook:
             if let reason = projectNavigationUnavailableReason(for: .looks) { return reason }
             return editPasteTargets.contains(where: { isLookLinked($0) }) ? nil : "Select a file with a linked look first"
+        case .matchCameraClocks:
+            return matchCameraClocksUnavailableReason()
+        case .resetCameraClocks:
+            if !hasActiveProject { return "Open or start a project first" }
+            return hasCameraClockCorrections ? nil : "No camera clock corrections are set"
         case .findFrames, .goToTime:
             if !hasActiveProject { return "Open or start a project first" }
             guard selection != nil, isVideo, duration > 0 else { return "Needs a selected video clip" }
@@ -1548,6 +1562,28 @@ extension Workspace {
             disabledReason: paletteUnavailableReason(.unlinkLook)
         )
         entries.append((unlinkLookEntry, .unlinkLook))
+
+        let matchCameraClocksEntry = PaletteEntry(
+            id: "action.matchCameraClocks",
+            kind: .action,
+            title: "Match Camera Clocks",
+            keywords: ["match camera clocks", "camera clock", "clock", "sync clock", "time offset", "capture time", "cameras"],
+            suggestedAction: "Run",
+            disabledReason: paletteUnavailableReason(.matchCameraClocks)
+        )
+        entries.append((matchCameraClocksEntry, .matchCameraClocks))
+
+        if hasCameraClockCorrections {
+            let resetCameraClocksEntry = PaletteEntry(
+                id: "action.resetCameraClocks",
+                kind: .action,
+                title: "Reset Camera Clocks",
+                keywords: ["reset camera clocks", "clear camera clocks", "camera clock", "clock", "time offset", "capture time"],
+                suggestedAction: "Run",
+                disabledReason: paletteUnavailableReason(.resetCameraClocks)
+            )
+            entries.append((resetCameraClocksEntry, .resetCameraClocks))
+        }
 
         let findFramesEntry = PaletteEntry(
             id: "action.findFrames",

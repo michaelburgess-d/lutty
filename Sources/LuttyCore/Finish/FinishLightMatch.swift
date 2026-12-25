@@ -15,8 +15,8 @@ public struct FinishScene: Equatable, Sendable {
         self.camera = camera
     }
 
-    public init(_ metadata: MediaMetadata) {
-        self.init(date: metadata.captureDate, camera: metadata.model)
+    public init(_ metadata: MediaMetadata, cameraClocks: CameraClocks = CameraClocks()) {
+        self.init(date: cameraClocks.correctedCaptureDate(for: metadata), camera: metadata.model)
         if let aperture = metadata.aperture, let shutter = metadata.shutterSeconds, let iso = metadata.iso,
            aperture > 0, shutter > 0, iso > 0 {
             let stops = log2(aperture * aperture / shutter) - log2(iso / 100)
@@ -25,14 +25,14 @@ public struct FinishScene: Equatable, Sendable {
     }
 
     /// What the cameras wrote in `files`. One that can't be read is left out, and doesn't hold up the others.
-    public static func read(_ files: [URL]) async -> [URL: FinishScene] {
+    public static func read(_ files: [URL], cameraClocks: CameraClocks = CameraClocks()) async -> [URL: FinishScene] {
         var scenes: [URL: FinishScene] = [:]
         for start in stride(from: 0, to: files.count, by: 50) {
             guard !Task.isCancelled else { break }
             let read = try? await MediaMetadataReader.readCatalog(Array(files[start..<min(files.count, start + 50)])) {
                 (try? await MediaMetadataReader.read($0)) ?? MediaMetadata()
             }
-            scenes.merge((read ?? [:]).mapValues(FinishScene.init)) { $1 }
+            scenes.merge((read ?? [:]).mapValues { FinishScene($0, cameraClocks: cameraClocks) }) { $1 }
         }
         return scenes
     }
