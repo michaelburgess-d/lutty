@@ -13,6 +13,12 @@ public struct UnifyProject: Sendable {
     public var items: [UnifyItem]
     public var soundtrack: UnifySoundtrack?
     public var plan: UnifyPlan
+
+    public init(items: [UnifyItem], soundtrack: UnifySoundtrack?, plan: UnifyPlan) {
+        self.items = items
+        self.soundtrack = soundtrack
+        self.plan = plan
+    }
 }
 
 public extension Unify {
@@ -84,21 +90,26 @@ public extension Unify {
         let shouldMeasureSpeech = measuresSpeech ?? (options.audio.soundtrack != nil && options.audio.duck)
 
         var items: [UnifyItem] = []
+        var healthyIndices: [Int] = []
         var itemIssues = initialIssues
+        var seenFailedPaths: Set<String> = []
         async let pendingSoundtrack = analyzeSoundtrack(ifSet: soundtrackURL)
         try await analyzeInOrder(sources, engine: engine, measuresSpeech: shouldMeasureSpeech, cameraClocks: cameraClocks) { index, result in
             let source = sources[index]
             try Task.checkCancellation()
             do {
                 items.append(try result.get())
+                healthyIndices.append(index)
             } catch let error as CancellationError {
                 throw error
             } catch {
                 try Task.checkCancellation()
-                itemIssues.append(UnifyPlan.ItemIssue(
-                    file: source.url.lastPathComponent,
-                    readError: FailureText.loggedReason(for: error, doing: "use a file in a reel")
-                ))
+                if seenFailedPaths.insert(source.url.standardizedFileURL.path).inserted {
+                    itemIssues.append(UnifyPlan.ItemIssue(
+                        file: source.url.lastPathComponent,
+                        readError: FailureText.loggedReason(for: error, doing: "use a file in a reel")
+                    ))
+                }
             }
             try Task.checkCancellation()
             await progress?(Double(index + 1) / Double(max(1, sources.count)) * share)
@@ -113,7 +124,11 @@ public extension Unify {
 
         let soundtrack = try await pendingSoundtrack
         try Task.checkCancellation()
-        let plan = try plan(items: items, options: options, soundtrack: soundtrack, itemIssues: itemIssues)
+        var effectiveOptions = options
+        if let existingIDs = options.shotIDs, existingIDs.count == sources.count {
+            effectiveOptions.shotIDs = healthyIndices.map { existingIDs[$0] }
+        }
+        let plan = try plan(items: items, options: effectiveOptions, soundtrack: soundtrack, itemIssues: itemIssues)
         await progress?(1)
         try Task.checkCancellation()
         return UnifyProject(items: items, soundtrack: soundtrack, plan: plan)
@@ -204,6 +219,7 @@ public extension Unify {
         } else {
             speechRanges = nil
         }
+        let knownMoments = await knownMoments(for: source, duration: clip.duration)
         let metadata = try? await MediaMetadataReader.read(url)
         let date: Date?
         if let captureDate = cameraClocks.correctedCaptureDate(for: metadata) {
@@ -215,7 +231,64 @@ public extension Unify {
                          duration: clip.duration, fps: clip.fps, hasAudio: hasAudio,
                          meanLuma: lumas.reduce(0, +) / Double(lumas.count),
                          captureDate: date, hasEdits: hasEdits,
-                         activity: activity, speechRanges: speechRanges)
+                         activity: activity, speechRanges: speechRanges, knownMoments: knownMoments)
+    }
+
+    /// Known Moments on a clip's edited timeline from saved Moments, cached Moment analysis, and camera shot marks.
+    /// Never starts a Moment analysis.
+    package static func knownMoments(for source: UnifySource, duration: Double) async -> [UnifyKnownMoment] {
+        guard duration.isFinite, duration > 0,
+              let time = await UnifyEditedTime.of(source.url, timeline: source.grade.timeline, duration: duration) else {
+            return []
+        }
+        let cached = MomentAnalyzer.cachedResult(
+            for: source.url,
+            committed: source.moments,
+            timeline: source.grade.timeline,
+            inputProfile: source.grade.input
+        )
+        let suggested = cached?.suggested ?? ShotMarkMoments.suggestions(for: source.url, timeline: source.grade.timeline)
+        var saved: [UnifyKnownMoment] = []
+        var auto: [UnifyKnownMoment] = []
+        for moment in ClipMoments.resolve(committed: source.moments, suggested: suggested) {
+            let ranges = time.ranges(from: moment.sourceStart, to: moment.sourceEnd)
+            let score = moment.score.isFinite ? moment.score : 0.5
+            switch moment.state {
+            case .kept:
+                for range in ranges where range.upperBound - range.lowerBound >= 0.4 {
+                    saved.append(UnifyKnownMoment(start: range.lowerBound, end: range.upperBound, isSaved: true, score: score))
+                }
+            case .suggested:
+                for range in ranges where range.upperBound - range.lowerBound >= 0.4 {
+                    auto.append(UnifyKnownMoment(start: range.lowerBound, end: range.upperBound, isSaved: false, score: score))
+                }
+            case .dismissed:
+                break
+            }
+        }
+        saved.sort { lhs, rhs in
+            let leftLen = lhs.end - lhs.start
+            let rightLen = rhs.end - rhs.start
+            if abs(leftLen - rightLen) > 1e-6 { return leftLen > rightLen }
+            return lhs.start < rhs.start
+        }
+        auto.sort { lhs, rhs in
+            if abs(lhs.score - rhs.score) > 1e-6 { return lhs.score > rhs.score }
+            let leftLen = lhs.end - lhs.start
+            let rightLen = rhs.end - rhs.start
+            if abs(leftLen - rightLen) > 1e-6 { return leftLen > rightLen }
+            return lhs.start < rhs.start
+        }
+        var ordered: [UnifyKnownMoment] = []
+        for candidate in saved + auto {
+            let overlapsExisting = ordered.contains { existing in
+                let overlap = min(existing.end, candidate.end) - max(existing.start, candidate.start)
+                let shortest = min(existing.end - existing.start, candidate.end - candidate.start)
+                return shortest > 0 && overlap > shortest * 0.5
+            }
+            if !overlapsExisting { ordered.append(candidate) }
+        }
+        return ordered
     }
 
     /// Speech-active ranges on the clip's edited timeline via Match Audio's cached profiler,

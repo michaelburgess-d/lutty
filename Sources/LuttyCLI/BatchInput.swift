@@ -4,10 +4,10 @@ import LuttyCore
 
 enum BatchInput {
     static func paths(from value: String) throws -> [String] {
-        try paths(from: value, interruptible: false)
+        try paths(from: value, interruptible: false, deduplicate: true)
     }
 
-    static func paths(from value: String, interruptible: Bool) throws -> [String] {
+    static func paths(from value: String, interruptible: Bool, deduplicate: Bool = true) throws -> [String] {
         let (data, base): (Data, URL)
         let limitMessage = "The file manifest must be 16 MiB or smaller."
         if value == "-" {
@@ -32,6 +32,9 @@ enum BatchInput {
         }
         guard !entries.isEmpty, entries.allSatisfy({ !$0.isEmpty && !$0.contains("\0") }) else {
             throw CLIError.usage("The batch manifest needs at least one nonempty media path.")
+        }
+        if !deduplicate {
+            return entries.map { URL(fileURLWithPath: $0, relativeTo: base).standardizedFileURL.path }
         }
         var seen: Set<String> = []
         return entries.compactMap { entry in

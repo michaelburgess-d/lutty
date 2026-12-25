@@ -23,8 +23,8 @@ enum UnifyCommands {
         let input = try await Input(command, workspace: workspace).applyingWorkflowGrades()
         switch command.command.id {
         case "unify plan":
-            let project = try await prepareCollectingIssues(input)
-            return try input.reportingWorkflow(in: describe(input, project: project))
+            let resolved = try await resolveReel(input, collectingIssues: true)
+            return try input.reportingWorkflow(in: describe(input, resolved: resolved))
         case "unify frame":
             return try await input.reportingWorkflow(in: frame(command, input: input))
         default:
@@ -78,6 +78,10 @@ enum UnifyCommands {
         let workflow: AutomationWorkflow?
         /// Pre-analysis per-file read issues isolated during `unify plan` (`UX-292`).
         let preflightIssues: [UnifyPlan.ItemIssue]
+        /// Whether `--edit-for-me` was passed on `unify plan` or `unify run`.
+        let editForMe: Bool
+        /// Marks, stars and saved Moments the workspace has, by standardized file path.
+        let evidence: [String: UnifyEditEvidence]
         /// Per-camera clock corrections from the workspace/project for Date ordering.
         let cameraClocks: CameraClocks
         /// Each source's saved decision, and the imported styles they resolve against.
@@ -99,7 +103,10 @@ enum UnifyCommands {
             let workflow = try UnifyCommands.workflow(command)
             let chosen = [!paths.isEmpty, manifest != nil, scope != nil].filter { $0 }.count
             // A workflow that records its own media may start from an empty reel.
-            guard chosen == 1 || (chosen == 0 && workflow?.unify.contains(where: \.namesFiles) == true) else {
+            let bringsMedia = workflow?.unify.contains { step in
+                if case .sources = step.change { true } else { false }
+            } == true
+            guard chosen == 1 || (chosen == 0 && bringsMedia) else {
                 throw CLIError.usage("Give media paths, --files-from, or --scope (exactly one).")
             }
             if scope != nil, workspace == nil {
@@ -107,7 +114,7 @@ enum UnifyCommands {
             }
             // Read a streamed manifest before touching the workspace (its producer may need the workspace).
             let readInput = {
-                let files = try manifest.map { try BatchInput.paths(from: $0, interruptible: id == "unify run") }
+                let files = try manifest.map { try BatchInput.paths(from: $0, interruptible: id == "unify run", deduplicate: false) }
                     ?? UnifyCommands.ordered(paths)
                 return (files, try UnifyCommands.options(command))
             }
@@ -140,25 +147,37 @@ enum UnifyCommands {
             }
             guard !files.isEmpty else { throw CLIError.failed("E_MEDIA", "Choose at least one photo or video for Unify.") }
             var preflightIssues: [UnifyPlan.ItemIssue] = []
-            if id == "unify plan" {
+            let editForMe = command["edit-for-me"] != nil
+            if id == "unify plan" || editForMe {
                 var readableFiles: [String] = []
+                var readableIndices: [Int] = []
+                var seenIssuePaths: Set<String> = []
                 var firstError: Error?
-                for file in files {
+                for (index, file) in files.enumerated() {
                     try Task.checkCancellation()
                     do {
                         try UnifyCommands.checkSource(file)
                         readableFiles.append(file)
+                        readableIndices.append(index)
                     } catch {
+                        // Edit for Me leaves out files it can't read, but never a kept shot.
+                        if editForMe, options.shotSettings(at: index, for: URL(fileURLWithPath: file))?.kept == true { throw error }
                         if firstError == nil { firstError = error }
-                        preflightIssues.append(UnifyPlan.ItemIssue(
-                            file: URL(fileURLWithPath: file).lastPathComponent,
-                            readError: error.localizedDescription
-                        ))
+                        let normalizedPath = URL(fileURLWithPath: file).standardizedFileURL.path
+                        if seenIssuePaths.insert(normalizedPath).inserted {
+                            preflightIssues.append(UnifyPlan.ItemIssue(
+                                file: URL(fileURLWithPath: file).lastPathComponent,
+                                readError: error.localizedDescription
+                            ))
+                        }
                     }
                 }
                 if readableFiles.isEmpty {
                     if let firstError { throw firstError }
                     throw CLIError.failed("E_MEDIA", "Choose at least one photo or video for Unify.")
+                }
+                if let ids = options.shotIDs, ids.count == files.count {
+                    options.shotIDs = readableIndices.map { ids[$0] }
                 }
                 files = readableFiles
             } else {
@@ -173,17 +192,37 @@ enum UnifyCommands {
                                           beforeRead: id == "unify run" ? UnifyCommands.tagReadTestPause : nil)
             try Task.checkCancellation()
             let decisions = files.map { state?.decision($0) ?? Decision(file: $0) }
-            let sources = try zip(files, decisions).map { file, decision in
+            let moments = files.map { state?.moments(for: $0) ?? ClipMoments() }
+            let sources = try files.indices.map { index in
+                let file = files[index]
+                let decision = decisions[index]
                 try Task.checkCancellation()
                 do {
-                    return UnifySource(url: URL(fileURLWithPath: file), grade: try decision.grade(library: library))
+                    return UnifySource(
+                        url: URL(fileURLWithPath: file),
+                        grade: try decision.grade(library: library),
+                        moments: moments[index]
+                    )
                 } catch {
                     throw CLIError.failed("E_LOOK", "Could not load the saved grade for \(file). \(error.localizedDescription)")
                 }
             }
-            let moments = files.map { state?.moments(for: $0) ?? ClipMoments() }
             let enhanceDeclines = files.map { state?.enhanceRecord(for: $0).declined ?? [] }
+            var evidence: [String: UnifyEditEvidence] = [:]
+            if editForMe {
+                let marksTable = MediaMarkTable(state?.marks)
+                let cameraStars = state?.cameraStars ?? [:]
+                for (index, file) in files.enumerated() {
+                    let key = URL(fileURLWithPath: file).standardizedFileURL.path
+                    let mark = marksTable.mark(forPath: key)
+                    // Stars nobody has read yet are looked up, as in the app.
+                    let facts = state?.cameraFacts?[file] ?? state?.cameraFacts?[key]
+                    let stars = facts.map { mark.stars(camera: max($0.stars, cameraStars[file] ?? cameraStars[key] ?? 0)) }
+                    evidence[key] = UnifyEditEvidence(mark: mark, stars: stars, moments: moments[index])
+                }
+            }
             self.init(sources: sources, options: options, workflow: workflow, preflightIssues: preflightIssues,
+                      editForMe: editForMe, evidence: evidence,
                       cameraClocks: state?.resolvedCameraClocks ?? CameraClocks(),
                       decisions: decisions, library: library, moments: moments, enhanceDeclines: enhanceDeclines,
                       skippedMomentOperations: 0, referenceGrade: workflow.flatMap { workflow in
@@ -192,7 +231,8 @@ enum UnifyCommands {
         }
 
         private init(sources: [UnifySource], options: UnifyOptions, workflow: AutomationWorkflow?,
-                     preflightIssues: [UnifyPlan.ItemIssue], cameraClocks: CameraClocks,
+                     preflightIssues: [UnifyPlan.ItemIssue], editForMe: Bool,
+                     evidence: [String: UnifyEditEvidence], cameraClocks: CameraClocks,
                      decisions: [Decision], library: [URL],
                      moments: [ClipMoments], enhanceDeclines: [Set<EnhanceStep>], skippedMomentOperations: Int,
                      referenceGrade: (@Sendable (URL) -> Grade?)?, workflowWarnings: [String] = []) {
@@ -200,6 +240,8 @@ enum UnifyCommands {
             self.options = options
             self.workflow = workflow
             self.preflightIssues = preflightIssues
+            self.editForMe = editForMe
+            self.evidence = evidence
             self.cameraClocks = cameraClocks
             self.decisions = decisions
             self.library = library
@@ -241,7 +283,8 @@ enum UnifyCommands {
                                                          enhanceDeclined: enhanceDeclines[index])
                     skippedMoments += applied.skippedMomentOperations
                     warnings += applied.warnings.map { "\(source.url.lastPathComponent): \($0)" }
-                    graded.append(UnifySource(url: source.url, grade: try applied.decision.grade(library: library)))
+                    graded.append(UnifySource(url: source.url, grade: try applied.decision.grade(library: library),
+                                              moments: moments[index]))
                 } catch is CancellationError {
                     throw CancellationError()
                 } catch {
@@ -249,7 +292,7 @@ enum UnifyCommands {
                 }
             }
             return Input(sources: graded, options: options, workflow: workflow, preflightIssues: preflightIssues,
-                         cameraClocks: cameraClocks,
+                         editForMe: editForMe, evidence: evidence, cameraClocks: cameraClocks,
                          decisions: decisions, library: library, moments: moments, enhanceDeclines: enhanceDeclines,
                          skippedMomentOperations: skippedMoments, referenceGrade: referenceGrade, workflowWarnings: warnings)
         }
@@ -308,10 +351,9 @@ enum UnifyCommands {
         }
     }
 
-    /// Absolute paths in the given order, without repeats (the manifest convention).
+    /// Absolute paths in the given order, preserving repeated files so a file given twice becomes two shots.
     static func ordered(_ paths: [String]) -> [String] {
-        var seen: Set<String> = []
-        return paths.map(WorkspaceState.path).filter { seen.insert($0).inserted }
+        paths.map(WorkspaceState.path)
     }
 
     static func checkSource(_ file: String) throws {
@@ -399,19 +441,108 @@ enum UnifyCommands {
         }
     }
 
-    static func describe(_ input: Input, project: UnifyProject) throws -> [String: Any] {
-        let plan = project.plan
+    struct PlannedReel {
+        let sources: [UnifySource]
+        let options: UnifyOptions
+        let project: UnifyProject
+        let editForMe: UnifyEditForMeResult?
+    }
+
+    static func resolveReel(
+        _ input: Input,
+        collectingIssues: Bool,
+        progress: (@Sendable (Double) async -> Void)? = nil
+    ) async throws -> PlannedReel {
+        guard input.editForMe else {
+            let project = collectingIssues
+                ? try await prepareCollectingIssues(input, progress: progress)
+                : try await prepare(input, progress: progress)
+            return PlannedReel(sources: input.sources, options: input.options, project: project, editForMe: nil)
+        }
+        do {
+            let pool = try await Unify.editForMePool(input.sources, reelCount: input.sources.count, options: input.options,
+                                                     evidence: input.evidence)
+            var measureOptions = input.options
+            measureOptions.shotIDs = nil
+            let measured = try await Unify.prepareCollectingIssues(pool.sources, options: measureOptions,
+                                                                   cameraClocks: input.cameraClocks, progress: progress)
+            let result = try await Unify.editForMe(pool, items: measured.items, options: input.options,
+                                                   soundtrack: measured.soundtrack)
+            var options = result.commit.options
+            options.draft = input.options.draft
+            let grades = Dictionary(pool.sources.map { ($0.url, $0.grade) }) { first, _ in first }
+            let sources = result.items.map { UnifySource(url: $0.url, grade: grades[$0.url] ?? Grade()) }
+            let project = UnifyProject(items: result.items, soundtrack: measured.soundtrack, plan: result.plan)
+            return PlannedReel(sources: sources, options: options, project: project, editForMe: result)
+        } catch is CancellationError {
+            throw CLIError.failed("E_CANCELLED", "The Unify job was cancelled.")
+        } catch {
+            throw CLIError.failed("E_UNIFY", error.localizedDescription)
+        }
+    }
+
+    static func describe(_ input: Input, resolved: PlannedReel) throws -> [String: Any] {
+        let plan = resolved.project.plan
         var result: [String: Any] = [
-            "inputs": input.sources.map(\.url.path),
-            "options": try json(input.options),
+            "inputs": resolved.sources.map(\.url.path),
+            "options": try json(resolved.options),
             "plan": try json(plan),
-            "items": try items(project.items),
+            "items": try items(resolved.project.items),
             "summary": summary(plan),
         ]
-        result["soundtrack"] = try project.soundtrack.map { try json($0) } ?? NSNull()
+        result["soundtrack"] = try resolved.project.soundtrack.map { try json($0) } ?? NSNull()
         if !plan.itemIssues.isEmpty { result["itemIssues"] = try json(plan.itemIssues) }
         if let workflow = input.workflow { result["workflow"] = AutomationCommands.describe(workflow) }
+        addEditForMeFields(to: &result, resolved: resolved)
         return result
+    }
+
+    private static func addEditForMeFields(to result: inout [String: Any], resolved: PlannedReel) {
+        let plan = resolved.project.plan
+        let hasEditDetails = resolved.editForMe != nil || !resolved.options.shots.isEmpty
+        guard hasEditDetails else { return }
+        if let edit = resolved.editForMe {
+            result["editForMe"] = true
+            if let notice = edit.notice { result["notice"] = notice }
+            var shotAlternatives: [[String: Any]] = []
+            for segment in plan.segments where segment.kind == .photo || segment.kind == .clip {
+                guard let itemIndex = segment.item,
+                      edit.alternatives.indices.contains(itemIndex),
+                      let source = segment.source else { continue }
+                let choices: [[String: Any]] = edit.alternatives[itemIndex].map { alt in
+                    var entry: [String: Any] = ["file": alt.file, "duration": alt.duration]
+                    if let start = alt.start { entry["start"] = start }
+                    if let reason = alt.reason { entry["reason"] = reason }
+                    return entry
+                }
+                shotAlternatives.append([
+                    "index": segment.index,
+                    "file": source,
+                    "alternatives": choices,
+                ])
+            }
+            result["alternatives"] = shotAlternatives
+        }
+        var keptShots: [[String: Any]] = []
+        var reasons: [[String: Any]] = []
+        for segment in plan.segments where segment.kind == .photo || segment.kind == .clip {
+            if segment.kept, let source = segment.source {
+                var entry: [String: Any] = ["file": source, "duration": segment.duration]
+                if let start = segment.sourceStart { entry["sourceStart"] = start }
+                if let reason = segment.reason { entry["reason"] = reason }
+                keptShots.append(entry)
+            }
+            if let reason = segment.reason, let source = segment.source {
+                reasons.append([
+                    "index": segment.index,
+                    "file": source,
+                    "reason": reason,
+                    "kept": segment.kept,
+                ])
+            }
+        }
+        result["keptShots"] = keptShots
+        result["reasons"] = reasons
     }
 
     static func summary(_ plan: UnifyPlan) -> [String: Any] {
@@ -436,6 +567,7 @@ enum UnifyCommands {
             var item = item
             item.removeValue(forKey: "activity")
             item.removeValue(forKey: "speechRanges")
+            item.removeValue(forKey: "knownMoments")
             if let rate = item["fps"] as? Double { item.merge(frameRate(rate)) { $1 } }
             return item
         }
@@ -491,9 +623,9 @@ enum UnifyCommands {
               isFolder.boolValue else {
             throw CLIError.usage("The output folder does not exist: \(output.deletingLastPathComponent().path).")
         }
-        let project = try await prepare(input, progress: analysisTestPause)
-        let plan = project.plan
-        let (sources, options) = (input.sources, input.options)
+        let resolved = try await resolveReel(input, collectingIssues: false, progress: analysisTestPause)
+        let plan = resolved.project.plan
+        let (sources, options) = (resolved.sources, resolved.options)
         do {
             _ = try await Unify.render(sources: sources, plan: plan, options: options, to: output)
         } catch is CancellationError {
@@ -512,6 +644,7 @@ enum UnifyCommands {
         result["summary"] = summary(plan)
         result["plan"] = try json(plan)
         if let workflow = input.workflow { result["workflow"] = AutomationCommands.describe(workflow) }
+        addEditForMeFields(to: &result, resolved: resolved)
         return result
     }
 
