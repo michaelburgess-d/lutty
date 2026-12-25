@@ -18,6 +18,7 @@ public actor VideoFrameTimeline {
     private let nominalFrameRate: Float
     private let edits: [CMTimeMapping]
     private let sourceGaps: [CMTimeRange]
+    private let firstPictureTime: CMTime?
     /// Clean aperture, orientation and natural size, placed as export and the viewer place them.
     private let geometry: VideoFrameGeometry
     private let pixelSettings: [String: NSNumber]
@@ -53,6 +54,13 @@ public actor VideoFrameTimeline {
         self.nominalFrameRate = nominalRate
         self.edits = segments.filter { !$0.isEmpty }.map(\.timeMapping)
         self.sourceGaps = segments.filter(\.isEmpty).map(\.timeMapping.target).filter { !$0.isEmpty }
+        self.firstPictureTime = LeadingPicture.span(
+            of: track,
+            timeRange: range,
+            segments: segments,
+            minFrameDuration: minimum,
+            nominalFrameRate: nominalRate
+        )?.firstStart
         self.geometry = geometry
         self.pixelSettings = pixelSettings
         self.hasHDRTransfer = hasHDRTransfer
@@ -263,16 +271,17 @@ public actor VideoFrameTimeline {
     }
 
     func displayedSample(at source: CMTime) throws -> CMTime? {
-        guard range.containsTime(source), edits.isEmpty || edits.contains(where: { $0.target.containsTime(source) }) else {
+        let resolved = LeadingPicture.frameTime(for: source, firstPicture: firstPictureTime)
+        guard range.containsTime(resolved), edits.isEmpty || edits.contains(where: { $0.target.containsTime(resolved) }) else {
             return nil
         }
         let sample: CMTime
-        if let exact = sampleInEdits(at: source, by: 0) {
+        if let exact = sampleInEdits(at: resolved, by: 0) {
             sample = exact
         } else {
-            sample = try sampleTime(from: source.seconds, by: 0)
+            sample = try sampleTime(from: resolved.seconds, by: 0)
         }
-        return sample <= source ? sample : nil
+        return sample <= resolved ? sample : nil
     }
 
     private func sampleTime(from seconds: Double, by frames: Int) throws -> CMTime {

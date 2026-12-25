@@ -362,3 +362,183 @@ enum VideoDecode {
         }
         """)!
 }
+
+/// Extends a video track's first picture back to `0` when sound starts at `0` but the first
+/// video sample arrives later (such as Zoom's ~0.021 s lead-in), holding it until the second
+/// picture is due without shifting later frames or audio.
+package enum LeadingPicture {
+    /// Asset-timeline presentation span of the first video sample when it starts strictly after `0`.
+    package struct Span: Equatable, Sendable {
+        /// Asset-timeline presentation time of the first picture (`> .zero`).
+        package let firstStart: CMTime
+        /// Asset-timeline presentation time when the second picture is due (or end of the first edit).
+        package let firstEnd: CMTime
+    }
+
+    /// Resolves the source time to sample for `requested`, holding the first picture across `[0, firstPicture)`.
+    package static func frameTime(for requested: CMTime, firstPicture: CMTime?) -> CMTime {
+        guard TimelineTimeMath.isTimelineTime(requested), requested >= .zero,
+              let firstPicture, TimelineTimeMath.isTimelineTime(firstPicture),
+              firstPicture > .zero, requested < firstPicture else {
+            return requested
+        }
+        return firstPicture
+    }
+
+    /// Resolves the output presentation time of a decoded picture during export.
+    /// The very first picture of a non-gap timeline starting at `0` is stamped at `0` so it holds
+    /// until the second picture is due; later frames and user-created gaps stay untouched.
+    package static func exportTime(for sampleTime: CMTime, isFirstPicture: Bool, startsWithGap: Bool) -> CMTime {
+        guard isFirstPicture, !startsWithGap,
+              TimelineTimeMath.isTimelineTime(sampleTime), sampleTime > .zero else {
+            return sampleTime
+        }
+        return .zero
+    }
+
+    /// Returns the first picture's asset-timeline span when it starts strictly after `0`, or `nil` otherwise.
+    package static func span(of track: AVAssetTrack) async throws -> Span? {
+        let (timeRange, segments, minFrameDuration, nominalFrameRate) = try await track.load(
+            .timeRange, .segments, .minFrameDuration, .nominalFrameRate
+        )
+        return span(
+            of: track,
+            timeRange: timeRange,
+            segments: segments,
+            minFrameDuration: minFrameDuration,
+            nominalFrameRate: nominalFrameRate
+        )
+    }
+
+    /// Synchronous overload using already-loaded track metadata.
+    package static func span(
+        of track: AVAssetTrack,
+        timeRange: CMTimeRange,
+        segments: [AVAssetTrackSegment],
+        minFrameDuration: CMTime,
+        nominalFrameRate: Float
+    ) -> Span? {
+        let edits = segments.isEmpty
+            ? [CMTimeMapping(source: timeRange, target: timeRange)]
+            : segments.filter { !$0.isEmpty }.map(\.timeMapping)
+        guard let firstEdit = edits.first,
+              firstEdit.target.isValid, !firstEdit.target.isEmpty,
+              firstEdit.source.isValid, !firstEdit.source.isEmpty else {
+            return nil
+        }
+
+        var firstStart = firstEdit.target.start
+        var firstEnd = firstEdit.target.end
+        var resolvedFromCursor = false
+
+        if let cursor = track.makeSampleCursor(presentationTimeStamp: firstEdit.source.start) {
+            if cursor.presentationTimeStamp < firstEdit.source.start {
+                _ = cursor.stepInPresentationOrder(byCount: 1)
+            }
+            let pts = cursor.presentationTimeStamp
+            if firstEdit.source.containsTime(pts) {
+                let mappedStart = CMTimeMapTimeFromRangeToRange(pts, fromRange: firstEdit.source, toRange: firstEdit.target)
+                let mediaEnd: CMTime
+                if cursor.stepInPresentationOrder(byCount: 1) == 1 {
+                    mediaEnd = min(cursor.presentationTimeStamp, firstEdit.source.end)
+                } else {
+                    let sampleEnd = TimelineTimeMath.add(pts, cursor.currentSampleDuration)
+                    mediaEnd = (TimelineTimeMath.isTimelineTime(sampleEnd) && sampleEnd > pts)
+                        ? min(sampleEnd, firstEdit.source.end)
+                        : firstEdit.source.end
+                }
+                let mappedEnd = CMTimeMapTimeFromRangeToRange(mediaEnd, fromRange: firstEdit.source, toRange: firstEdit.target)
+                if TimelineTimeMath.isTimelineTime(mappedStart), TimelineTimeMath.isTimelineTime(mappedEnd),
+                   mappedEnd > mappedStart {
+                    firstStart = mappedStart
+                    firstEnd = mappedEnd
+                    resolvedFromCursor = true
+                }
+            }
+        }
+
+        if !resolvedFromCursor {
+            let fps = nominalFrameRate.isFinite && nominalFrameRate > 0 ? Double(nominalFrameRate) : 30
+            let step = ExportVideoSource.resolvedFrameDuration(
+                minFrameDuration: minFrameDuration,
+                timeScale: max(1, firstEdit.target.start.timescale),
+                fps: fps
+            )
+            let fallbackEnd = TimelineTimeMath.add(firstStart, step)
+            if TimelineTimeMath.isTimelineTime(fallbackEnd), fallbackEnd > firstStart {
+                firstEnd = min(firstEdit.target.end, fallbackEnd)
+            }
+        }
+
+        guard TimelineTimeMath.isTimelineTime(firstStart), firstStart > .zero,
+              TimelineTimeMath.isTimelineTime(firstEnd), firstEnd > firstStart else {
+            return nil
+        }
+        return Span(firstStart: firstStart, firstEnd: firstEnd)
+    }
+
+    /// Builds an immutable playback composition extending the first video picture back to `0` when
+    /// `original`'s video track starts strictly after `0`. Returns `original` unchanged for normal clips.
+    package static func playbackAsset(from original: AVURLAsset) async throws -> AVAsset {
+        guard let videoTrack = try await original.loadTracks(withMediaType: .video).first,
+              let span = try await span(of: videoTrack) else {
+            return original
+        }
+        let (videoRange, videoScale, videoEnabled, videoLang, videoExtLang, transform) = try await videoTrack.load(
+            .timeRange, .naturalTimeScale, .isEnabled, .languageCode, .extendedLanguageTag, .preferredTransform
+        )
+        let firstEnd = min(span.firstEnd, videoRange.end)
+        let firstRange = CMTimeRange(start: span.firstStart, end: firstEnd)
+        guard firstRange.isValid, firstRange.duration > .zero, firstEnd > .zero else {
+            return original
+        }
+
+        let composition = AVMutableComposition()
+        guard let compVideo = composition.addMutableTrack(
+            withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid
+        ) else {
+            throw LuttyError.message("Could not create a playback video track.")
+        }
+        compVideo.naturalTimeScale = videoScale
+        compVideo.isEnabled = videoEnabled
+        compVideo.languageCode = videoLang
+        compVideo.extendedLanguageTag = videoExtLang
+        compVideo.preferredTransform = transform
+
+        try compVideo.insertTimeRange(firstRange, of: videoTrack, at: .zero)
+        let insertedEnd = compVideo.segments.last?.timeMapping.target.end ?? .zero
+        if insertedEnd > .zero, firstEnd != insertedEnd {
+            compVideo.scaleTimeRange(CMTimeRange(start: .zero, duration: insertedEnd), toDuration: firstEnd)
+        }
+        if firstEnd < videoRange.end {
+            let tailRange = CMTimeRange(start: firstEnd, end: videoRange.end)
+            let tailStart = compVideo.segments.last?.timeMapping.target.end ?? firstEnd
+            try compVideo.insertTimeRange(tailRange, of: videoTrack, at: tailStart)
+        }
+
+        for audioTrack in try await original.loadTracks(withMediaType: .audio) {
+            let (audioRange, audioScale, audioEnabled, audioLang, audioExtLang) = try await audioTrack.load(
+                .timeRange, .naturalTimeScale, .isEnabled, .languageCode, .extendedLanguageTag
+            )
+            let audioStart = max(.zero, audioRange.start)
+            let clippedAudio = CMTimeRange(start: audioStart, end: audioRange.end)
+            guard clippedAudio.isValid, clippedAudio.duration > .zero else { continue }
+            guard let compAudio = composition.addMutableTrack(
+                withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid
+            ) else {
+                throw LuttyError.message("Could not create a playback audio track.")
+            }
+            compAudio.naturalTimeScale = audioScale
+            compAudio.isEnabled = audioEnabled
+            compAudio.languageCode = audioLang
+            compAudio.extendedLanguageTag = audioExtLang
+            try compAudio.insertTimeRange(clippedAudio, of: audioTrack, at: audioStart)
+        }
+
+        guard let built = composition.copy() as? AVComposition else {
+            return original
+        }
+        MediaFormats.retainVideoLease(from: original, in: built)
+        return built
+    }
+}

@@ -288,6 +288,14 @@ public final class TransitionVideoCompositor: NSObject, AVVideoCompositing, @unc
             .minFrameDuration,
             .nominalFrameRate
         )
+        let primaryVideoSegments = try await primaryVideo.load(.segments)
+        let leadingSpan = LeadingPicture.span(
+            of: primaryVideo,
+            timeRange: videoTimeRange,
+            segments: primaryVideoSegments,
+            minFrameDuration: minFrameDuration,
+            nominalFrameRate: nominalFrameRate
+        )
 
         for track in [trackA, trackB] {
             track.naturalTimeScale = videoScale
@@ -335,6 +343,35 @@ public final class TransitionVideoCompositor: NSObject, AVVideoCompositing, @unc
                 let rawSourceEnd = min(videoTimeRange.end, segment.sourceEndTime + sourceRightExtension)
                 let srcRange = CMTimeRange(start: rawSourceStart, end: rawSourceEnd).intersection(videoTimeRange)
                 guard srcRange.isValid, srcRange.duration > .zero else { continue }
+
+                if extTargetStart == .zero, segment.sourceStartTime == .zero, sourceLeftExtension == .zero,
+                   let leadingSpan {
+                    let firstEnd = min(leadingSpan.firstEnd, srcRange.end)
+                    let targetFirstEnd = min(segment.editedTime(forSourceTime: firstEnd), extTargetEnd)
+                    if firstEnd > leadingSpan.firstStart, targetFirstEnd > .zero {
+                        let firstRange = CMTimeRange(start: leadingSpan.firstStart, end: firstEnd)
+                        try track.insertTimeRange(firstRange, of: primaryVideo, at: .zero)
+                        let insertedEnd = track.segments.last?.timeMapping.target.end ?? .zero
+                        if insertedEnd > .zero, targetFirstEnd != insertedEnd {
+                            track.scaleTimeRange(CMTimeRange(start: .zero, duration: insertedEnd), toDuration: targetFirstEnd)
+                        }
+                        if firstEnd < srcRange.end {
+                            let tailRange = CMTimeRange(start: firstEnd, end: srcRange.end)
+                            let tailTargetStart = track.segments.last?.timeMapping.target.end ?? targetFirstEnd
+                            let tailTargetDuration = extTargetEnd - tailTargetStart
+                            if tailRange.duration > .zero, tailTargetDuration > .zero {
+                                try track.insertTimeRange(tailRange, of: primaryVideo, at: tailTargetStart)
+                                if abs((tailRange.duration - tailTargetDuration).seconds) > 1e-6 {
+                                    track.scaleTimeRange(
+                                        CMTimeRange(start: tailTargetStart, duration: tailRange.duration),
+                                        toDuration: tailTargetDuration
+                                    )
+                                }
+                            }
+                        }
+                        continue
+                    }
+                }
 
                 try track.insertTimeRange(srcRange, of: primaryVideo, at: extTargetStart)
                 if abs((srcRange.duration - extTargetDuration).seconds) > 1e-6 {

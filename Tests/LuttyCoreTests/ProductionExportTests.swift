@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreImage
 import CoreMedia
 import Foundation
 import ImageIO
@@ -142,6 +143,162 @@ import Testing
             #expect((written.latitude != nil) == asked, "\(name)")
         }
     }
+
+    // A recording whose sound starts at 0 s but whose first picture arrives at 1/48 s (as in Zoom)
+    // must hold that first picture from 0 s until the second picture is due, in both preview and export.
+    let delayed = try await makeDelayedStartClip(in: directory)
+    let delayedAsset = AVURLAsset(url: delayed, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+    let rawVideo = try #require(try await delayedAsset.loadTracks(withMediaType: .video).first)
+    let rawRange = try await rawVideo.load(.timeRange)
+    #expect(abs(rawRange.start.seconds - 1.0 / 48.0) < 0.002)
+    let rawSpan = try #require(try await LeadingPicture.span(of: rawVideo))
+    #expect(abs(rawSpan.firstStart.seconds - 1.0 / 48.0) < 0.002)
+    #expect(abs(rawSpan.firstEnd.seconds - 3.0 / 48.0) < 0.002)
+
+    let lead = CMTime(value: 1, timescale: 48)
+    let halfLead = CMTime(value: 1, timescale: 96)
+    let secondFrame = CMTime(value: 3, timescale: 48)
+    #expect(LeadingPicture.frameTime(for: .zero, firstPicture: lead) == lead)
+    #expect(LeadingPicture.frameTime(for: halfLead, firstPicture: lead) == lead)
+    #expect(LeadingPicture.frameTime(for: secondFrame, firstPicture: lead) == secondFrame)
+    #expect(LeadingPicture.frameTime(for: .zero, firstPicture: nil) == .zero)
+    #expect(LeadingPicture.exportTime(for: lead, isFirstPicture: true, startsWithGap: false) == .zero)
+    #expect(LeadingPicture.exportTime(for: secondFrame, isFirstPicture: false, startsWithGap: false) == secondFrame)
+    #expect(LeadingPicture.exportTime(for: lead, isFirstPicture: true, startsWithGap: true) == lead)
+
+    let engine = GradeEngine()
+    func centerRGB(_ image: CIImage) -> (r: UInt8, g: UInt8, b: UInt8) {
+        var rgba = [UInt8](repeating: 0, count: 4)
+        engine.context.render(
+            image,
+            toBitmap: &rgba,
+            rowBytes: 4,
+            bounds: CGRect(x: image.extent.midX, y: image.extent.midY, width: 1, height: 1),
+            format: .RGBA8,
+            colorSpace: GradeEngine.sRGB
+        )
+        return (rgba[0], rgba[1], rgba[2])
+    }
+
+    let previewAsset = try await LeadingPicture.playbackAsset(from: delayedAsset)
+    let previewVideo = try #require(try await previewAsset.loadTracks(withMediaType: .video).first)
+    let previewRange = try await previewVideo.load(.timeRange)
+    #expect(previewRange.start == .zero)
+    let previewTimes = try await frameTimes(of: previewAsset)
+    let firstPreviewTime = try #require(previewTimes.first)
+    #expect(firstPreviewTime == .zero)
+    #expect(previewTimes.count >= 2 && abs(previewTimes[1].seconds - rawSpan.firstEnd.seconds) < 0.001)
+
+    let delayedDuration = try await delayedAsset.load(.duration)
+    var trimmedFromZero = Grade()
+    let trimSplit = trimmedFromZero.timeline.split(at: CMTime(value: 1, timescale: 2), sourceDuration: delayedDuration)
+    let trimSplitID = try #require(trimSplit)
+    let didTrimTail = trimmedFromZero.timeline.delete(segmentID: trimSplitID, sourceDuration: delayedDuration.seconds)
+    try #require(didTrimTail)
+    let trimmedPreview = try await trimmedFromZero.timeline.asset(from: delayedAsset)
+    let trimmedPreviewVideo = try #require(try await trimmedPreview.loadTracks(withMediaType: .video).first)
+    #expect(try await trimmedPreviewVideo.load(.timeRange).start == .zero)
+
+    var slowed = Grade()
+    let soleShot = try #require(slowed.timeline.segments(sourceDuration: delayedDuration).first).id
+    let halfSpeed = try #require(RationalRate(numerator: 1, denominator: 2))
+    let didSlow = slowed.timeline.setSpeed(
+        segmentID: soleShot,
+        rate: halfSpeed,
+        slowMotionMethod: .nearest,
+        sourceDuration: delayedDuration
+    )
+    try #require(didSlow)
+    let frameTimeline = try await VideoFrameTimeline.load(from: delayed)
+    let sampledZero = try await frameTimeline.displayedSample(at: .zero)
+    #expect(sampledZero.map { abs($0.seconds - 1.0 / 48.0) < 0.002 } == true)
+    let retimedSegments = try await frameTimeline.retimedSegments(for: slowed.timeline)
+    let retimedZero = try await frameTimeline.retimedFrameWithOwner(at: 0.0, segments: retimedSegments, input: .display)
+    #expect(!retimedZero.isGap)
+    let retimedZeroPixel = centerRGB(retimedZero.image)
+    #expect(retimedZeroPixel.g > 180 && retimedZeroPixel.r < 80 && retimedZeroPixel.b < 80)
+    let carrier = try await RetimedPlaybackCarrier(delayed, timeline: slowed.timeline)
+    #expect(!carrier.isPictureGap(at: .zero))
+
+    let delayedExportSettings = ["container": "mov", "audioMode": "mono", "audioKbps": "96"]
+    for (label, exportGrade, checksSecondFrame) in [
+        ("unedited", Grade(), true),
+        ("trimmed-from-zero", trimmedFromZero, true),
+        ("retimed", slowed, false),
+    ] {
+        let out = directory.appending(path: "delayed-\(label).mov")
+        try await ProductionExport.run(
+            source: delayed,
+            grade: exportGrade,
+            destination: out,
+            preset: "custom",
+            aspect: "keep",
+            includeLocation: false,
+            settings: delayedExportSettings
+        )
+        let exportedAsset = AVURLAsset(url: out, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+        let exportedVideo = try #require(try await exportedAsset.loadTracks(withMediaType: .video).first)
+        let exportedRange = try await exportedVideo.load(.timeRange)
+        #expect(exportedRange.start == .zero, "\(label)")
+        let exportedTimes = try await frameTimes(of: exportedAsset)
+        let firstExportTime = try #require(exportedTimes.first)
+        #expect(firstExportTime == .zero, "\(label)")
+        if checksSecondFrame {
+            #expect(exportedTimes.count >= 2 && abs(exportedTimes[1].seconds - rawSpan.firstEnd.seconds) < 0.001, "\(label)")
+        }
+        let firstFrame = try await engine.firstVideoFrame(from: out, input: .display)
+        let firstPixel = centerRGB(firstFrame)
+        #expect(firstPixel.g > 180 && firstPixel.r < 80 && firstPixel.b < 80, "\(label)")
+    }
+}
+
+/// Writes a 64×36, 1 s clip with 48 kHz audio from 0 and its first 24 fps video sample at 1/48 s:
+/// frame 0 is bright green and frames 1+ are bright red.
+private func makeDelayedStartClip(in directory: URL) async throws -> URL {
+    let lead = CMTime(value: 1, timescale: 48)
+    let duration = CMTime(value: 1, timescale: 1)
+    let sampleRate = 48_000.0
+    let audioURL = directory.appending(path: "delayed-audio.caf")
+    let layout = try #require(AVAudioChannelLayout(layoutTag: kAudioChannelLayoutTag_Mono))
+    let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channelLayout: layout)
+    let frameCount = Int(sampleRate)
+    let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frameCount)))
+    buffer.frameLength = buffer.frameCapacity
+    let data = try #require(buffer.floatChannelData)
+    for frame in 0..<frameCount {
+        data[0][frame] = Float(0.2 * sin(2 * .pi * 440 * Double(frame) / sampleRate))
+    }
+    do {
+        let file = try AVAudioFile(forWriting: audioURL, settings: format.settings)
+        try file.write(from: buffer)
+    }
+
+    let videoURL = directory.appending(path: "delayed-video.mp4")
+    try await writeTestVideo(to: videoURL, width: 64, height: 36, frameRate: .rate24, frameCount: 24) { index in
+        index == 0 ? (24, 232, 24) : (232, 24, 24)
+    }
+
+    let composition = AVMutableComposition()
+    let videoAsset = AVURLAsset(url: videoURL)
+    let videoSource = try #require(try await videoAsset.loadTracks(withMediaType: .video).first)
+    let videoTrack = try #require(composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid))
+    let videoDuration = CMTimeSubtract(duration, lead)
+    try videoTrack.insertTimeRange(CMTimeRange(start: .zero, duration: videoDuration), of: videoSource, at: lead)
+
+    let audioAsset = AVURLAsset(url: audioURL)
+    let audioSource = try #require(try await audioAsset.loadTracks(withMediaType: .audio).first)
+    let audioTrack = try #require(composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid))
+    try audioTrack.insertTimeRange(CMTimeRange(start: .zero, duration: duration), of: audioSource, at: .zero)
+
+    let output = directory.appending(path: "delayed.mov")
+    let session = try #require(AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetPassthrough))
+    session.outputURL = output
+    session.outputFileType = .mov
+    await session.export()
+    guard session.status == .completed else {
+        throw session.error ?? LuttyError.message("Could not write delayed-start test clip.")
+    }
+    return output
 }
 
 private func bigEndian(_ value: UInt32) -> [UInt8] {

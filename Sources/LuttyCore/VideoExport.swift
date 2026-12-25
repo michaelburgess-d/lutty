@@ -32,6 +32,7 @@ struct ExportVideoSource {
     let originalDuration: CMTime
     private let originalVideoRange: CMTimeRange
     private let originalVideoGaps: [CMTimeRange]
+    private let leadingPictureStart: CMTime?
     /// Keeps the prepared MKV remux in use for this export.
     private let prepared: MediaFormats.PreparedVideo
 
@@ -95,9 +96,28 @@ struct ExportVideoSource {
         self.retimedSegments = retimedSegments
         self.ownerSegments = snappedSegments
         self.originalDuration = originalDuration
+        let originalVideoSegments = try await originalTrack.load(.segments)
+        let leadingPictureSpan = LeadingPicture.span(
+            of: originalTrack,
+            timeRange: originalTimes,
+            segments: originalVideoSegments,
+            minFrameDuration: originalMinFrameDuration,
+            nominalFrameRate: nominalRate
+        )
+        let holdsLeadingPicture = leadingPictureSpan != nil
+            && snappedSegments.first?.isGap == false
+            && snappedSegments.first?.sourceStartTime == .zero
         self.originalVideoRange = originalTimes
+        self.leadingPictureStart = leadingPictureSpan?.firstStart
         self.originalVideoGaps = if useNativeRetiming {
-            try await originalTrack.load(.segments).filter(\.isEmpty).map(\.timeMapping.target).filter { !$0.isEmpty }
+            originalVideoSegments.filter(\.isEmpty).map(\.timeMapping.target).filter { gap in
+                guard !gap.isEmpty else { return false }
+                if holdsLeadingPicture, let firstStart = leadingPictureSpan?.firstStart,
+                   gap.start == .zero, gap.end <= firstStart {
+                    return false
+                }
+                return true
+            }
         } else { [] }
         self.asset = asset
         self.original = original
@@ -250,8 +270,12 @@ struct ExportVideoSource {
         } else {
             let mappings: [CMTimeMapping]
             if timelineChangesPlayback {
-                let segments = try await track.load(.segments)
-                mappings = segments.filter { !$0.isEmpty }.map(\.timeMapping)
+                mappings = ownerSegments.filter { !$0.isGap }.map {
+                    CMTimeMapping(
+                        source: CMTimeRange(start: $0.sourceStartTime, end: $0.sourceEndTime),
+                        target: CMTimeRange(start: $0.startTime, end: $0.endTime)
+                    )
+                }
             } else {
                 mappings = [CMTimeMapping(source: outputRange, target: outputRange)]
             }
@@ -418,10 +442,23 @@ struct ExportVideoSource {
 
         let baseReadFrame: () throws -> VideoFrameWorkItem?
         if let retimedSegments {
+            let holdsLeadingPicture = leadingPictureStart != nil
+                && retimedSegments.first?.isGap == false
+                && retimedSegments.first?.sourceStartTime == .zero
+            var adjustedFirstSample = false
             let cursor = try RetimedPictureCursor(segments: retimedSegments, frameDuration: retimedStep,
                                                   sourceGaps: originalVideoGaps, truncateAt: end,
                                                   isAborted: { pumpState.isAborted }) {
-                try videoReader.next().map { RetimedPictureCursor.Sample(time: $0.sourceTime, pixels: $0.pixels) }
+                try videoReader.next().map { sample in
+                    let isFirst = !adjustedFirstSample
+                    adjustedFirstSample = true
+                    let time = LeadingPicture.exportTime(
+                        for: sample.sourceTime,
+                        isFirstPicture: isFirst && holdsLeadingPicture,
+                        startsWithGap: false
+                    )
+                    return RetimedPictureCursor.Sample(time: time, pixels: sample.pixels)
+                }
             }
             baseReadFrame = {
                 try cursor.next().map { frame in
@@ -1243,6 +1280,7 @@ private final class ExportFrames {
     private let gapStep: CMTime
     private let sliverThreshold: CMTime
     private let discardSlivers: Bool
+    private let startsWithGap: Bool
     private let isAborted: () -> Bool
     private var buffered: ExportPicture?
     private var current: ExportPicture?
@@ -1251,6 +1289,7 @@ private final class ExportFrames {
     private var nextGapTime: CMTime?
     private var gapIndex = 0
     private var started = false
+    private var emittedPicture = false
     private var emittedWindow = false
     private var previousWindowWasGap = false
 
@@ -1262,6 +1301,7 @@ private final class ExportFrames {
         self.gaps = gaps
         self.gapStep = gapStep
         self.discardSlivers = discardSlivers
+        self.startsWithGap = gaps.first.map { $0.start == .zero } ?? false
         self.sliverThreshold = frameDuration.isNumeric && frameDuration > .zero
             ? CMTimeMultiplyByRatio(frameDuration, multiplier: 1, divisor: 2)
             : CMTime(value: 1, timescale: 120)
@@ -1272,7 +1312,14 @@ private final class ExportFrames {
     func next() throws -> (CVPixelBuffer?, CMTime, CMTime?)? {
         if step == nil, gaps.isEmpty {
             guard let frame = try readPicture(), frame.time < end else { return nil }
-            return (frame.pixels, frame.time, frame.sourceTime)
+            let isFirst = !emittedPicture
+            emittedPicture = true
+            let adjusted = LeadingPicture.exportTime(
+                for: frame.time,
+                isFirstPicture: isFirst,
+                startsWithGap: startsWithGap
+            )
+            return (frame.pixels, adjusted, frame.sourceTime)
         }
         try ensureStarted()
         if let step {
@@ -1385,7 +1432,14 @@ private final class ExportFrames {
 
     private func ensureStarted() throws {
         guard !started else { return }
-        following = try readPicture()
+        if let first = try readPicture() {
+            let adjusted = LeadingPicture.exportTime(
+                for: first.time,
+                isFirstPicture: true,
+                startsWithGap: startsWithGap
+            )
+            following = ExportPicture(pixels: first.pixels, time: adjusted, sourceTime: first.sourceTime)
+        }
         time = [following?.time, nextGapTime].compactMap { $0 }.min()
         started = true
     }

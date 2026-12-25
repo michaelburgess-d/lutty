@@ -69,6 +69,11 @@ extension Workspace {
         return runtime.activeSource == selection
     }
 
+    /// Whether Level Dialogue should be shown for the open clip: whenever the clip has more than one shot.
+    var showsLevelDialogue: Bool {
+        isVideo && selection != nil && hasMultipleClipShots
+    }
+
     /// Why Level Dialogue is disabled, or `nil` when it can run.
     var levelDialogueDisabledReason: String? {
         if !hasActiveProject { return "Open or start a project first" }
@@ -79,9 +84,8 @@ extension Workspace {
         if previewLoadFailed { return "This clip could not be prepared for playback." }
         if !hasAudioTrack { return SingleClipShotNaming.noAudioShotVolumeDisabledReason }
         if grade.audio.removed { return SingleClipShotNaming.removedAudioShotVolumeDisabledReason }
-        let clipShots = timelineSegments.filter { $0.kind == .clip }
-        if clipShots.count < 2 { return "Split the clip into at least two shots first." }
-        let audibleShots = clipShots.filter { $0.audioMode != .mute }
+        if !showsLevelDialogue { return "Split the clip into at least two shots first." }
+        let audibleShots = timelineSegments.filter { $0.kind == .clip && $0.audioMode != .mute }
         if audibleShots.count < 2 { return "Needs at least two shots with sound." }
         if isLevellingDialogue { return "Levelling dialogue…" }
         return nil
