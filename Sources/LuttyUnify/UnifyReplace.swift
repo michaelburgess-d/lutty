@@ -163,6 +163,7 @@ extension Unify {
         let publication = try publish(staging, replacing: destination, authorized: authorized, using: fileSystem)
         var result = staged.result
         result.url = publication.url
+        result.delivery = result.delivery.published(at: publication.url)
         await progress?(1)
         return UnifyExportOutcome(result: result, replaced: publication.replaced, redirected: publication.redirected,
                                   requested: destination)

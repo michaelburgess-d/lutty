@@ -2076,8 +2076,9 @@ def export_inspect(cli, root):
     [saved] = job["deliveries"]
     assert saved["report"]["mode"] == "quick" and saved["report"]["outcome"] == "passed", saved
     [good] = cli.call("export", "inspect", job["id"], "--full")["files"]
+    assert good["output"] == job["output"]
     assert good["report"]["outcome"] == "passed" and not good["changedSinceExport"], good
-    assert str(root) not in json.dumps(good)
+    assert str(root) not in json.dumps(good["report"])
 
     # Another file in its place gets no benefit from that pass.
     output = Path(job["output"])
