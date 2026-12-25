@@ -260,6 +260,7 @@ enum ExportFramingChoice: String, CaseIterable, Identifiable {
 
     @MainActor
     func apply(to workspace: Workspace) {
+        workspace.exportAspectSetByPreset = false
         switch self {
         case .fillFrame:
             workspace.exportAspect = .set

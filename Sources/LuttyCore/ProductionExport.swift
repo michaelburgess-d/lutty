@@ -292,6 +292,8 @@ public enum ProductionExport {
         public let frameProcessing: ExportFrameProcessing?
         /// Pre-export render-time and backend estimate for active frame processing stages, nil when inactive or still.
         public let frameProcessingEstimate: FrameProcessingEstimate?
+        /// True when the plan used the people crop to frame an uncropped photo around detected heads.
+        public let croppedAroundPeople: Bool
 
         var frameStep: CMTime? {
             regridsFrameRate ? frameRate?.frameDuration : nil
@@ -314,7 +316,7 @@ public enum ProductionExport {
             case dynamicRange, stillColorSpace, stillBitDepth, viewingTransform
             case dpi, includeMetadata, stripGPS, tiffCompression, stillHDR
             case contentComplexity, carouselSplit
-            case frameProcessing, frameProcessingEstimate
+            case frameProcessing, frameProcessingEstimate, croppedAroundPeople
         }
 
         public init(from decoder: Decoder) throws {
@@ -360,6 +362,7 @@ public enum ProductionExport {
             carouselSplit = try container.decodeIfPresent(CarouselSplitPlan.self, forKey: .carouselSplit)
             frameProcessing = try container.decodeIfPresent(ExportFrameProcessing.self, forKey: .frameProcessing)
             frameProcessingEstimate = try container.decodeIfPresent(FrameProcessingEstimate.self, forKey: .frameProcessingEstimate)
+            croppedAroundPeople = try container.decodeIfPresent(Bool.self, forKey: .croppedAroundPeople) ?? false
         }
 
         init(width: Int, height: Int, crop: CGRect, normalizedCrop: CGRect, codec: String, container: String,
@@ -377,7 +380,8 @@ public enum ProductionExport {
              tiffCompression: Int? = nil, stillHDR: Bool = false,
              contentComplexity: Double? = nil, carouselSplit: CarouselSplitPlan? = nil,
              frameProcessing: ExportFrameProcessing? = nil,
-             frameProcessingEstimate: FrameProcessingEstimate? = nil) {
+             frameProcessingEstimate: FrameProcessingEstimate? = nil,
+             croppedAroundPeople: Bool = false) {
             self.width = width
             self.height = height
             self.crop = crop
@@ -419,6 +423,7 @@ public enum ProductionExport {
             self.carouselSplit = carouselSplit
             self.frameProcessing = frameProcessing
             self.frameProcessingEstimate = frameProcessingEstimate
+            self.croppedAroundPeople = croppedAroundPeople
         }
 
         /// True when the picture does not cover the whole output: its aspect differs from the frame, or a matte
@@ -718,6 +723,13 @@ public enum ProductionExport {
     /// Resolves the dimensions and encoder settings for one destination without writing an output.
     public static func plan(source: URL, grade: Grade, destination: URL, preset: String,
                             aspect: String, settings: [String: String] = [:]) async throws -> Plan {
+        try await plan(source: source, grade: grade, destination: destination, preset: preset,
+                       aspect: aspect, settings: settings, cropSubjects: nil)
+    }
+
+    internal static func plan(source: URL, grade: Grade, destination: URL, preset: String,
+                              aspect: String, settings: [String: String] = [:],
+                              cropSubjects suppliedSubjects: CropSubjects?) async throws -> Plan {
         let configuration = try Configuration(source: source, preset: preset, settings: settings)
         let ext = try configuration.checkDestination(destination)
         try checkAspect(aspect)
@@ -801,7 +813,18 @@ public enum ProductionExport {
         }
         let image = try GradeEngine(context: SharedCIContexts.working)
             .openStill(source, lensCorrection: grade.geometry.rawLensCorrection)
-        return try configuration.resolve(bounds: image.extent, grade: grade, aspect: aspect, ext: ext)
+        let subjects: CropSubjects?
+        if configuration.needsCropSubjects(grade: grade, aspect: aspect, bounds: image.extent) {
+            if let suppliedSubjects {
+                subjects = suppliedSubjects
+            } else {
+                subjects = await ExportSubjectsCache.shared.subjects(for: source, geometry: grade.geometry)
+            }
+        } else {
+            subjects = nil
+        }
+        return try configuration.resolve(bounds: image.extent, grade: grade, aspect: aspect, ext: ext,
+                                         cropSubjects: subjects)
     }
 
     /// Whether the edit shows frames that still need tracking. Shots the user excluded with "Continue Without Mask" don't.
@@ -1302,13 +1325,17 @@ public enum ProductionExport {
             }
         } else {
             let image = try engine.openStill(source, lensCorrection: grade.geometry.rawLensCorrection, input: grade.input)
+            let subjects: CropSubjects? = configuration.needsCropSubjects(grade: grade, aspect: aspect, bounds: image.extent)
+                ? await ExportSubjectsCache.shared.subjects(for: source, geometry: grade.geometry)
+                : nil
             var imageScale = 1.0
             var qualityCap = 1.0
             var drawn: DrawnStill?
             for attempt in 0..<6 {
                 try Task.checkCancellation()
                 let plan = try configuration.resolve(bounds: image.extent, grade: grade, aspect: aspect, ext: ext,
-                                                     imageScale: imageScale, qualityCap: qualityCap)
+                                                     imageScale: imageScale, qualityCap: qualityCap,
+                                                     cropSubjects: subjects)
                 try folder.requireUnused(staging)
                 try autoreleasepool {
                     try writeStill(image, from: source, to: staging, plan: plan, grade: grade, engine: engine,
@@ -2356,13 +2383,34 @@ extension ProductionExport {
             return grade.input.isLog ? max(1, measured) : measured
         }
 
+        /// True when Fill Frame should place the crop around people: an uncropped photo on a fixed-frame Instagram
+        /// preset with no carousel split and no matching saved crop variant.
+        func needsCropSubjects(grade: Grade, aspect: String, bounds: CGRect) -> Bool {
+            guard !isVideoSource, !outputsVideo, carouselSlides == nil,
+                  aspect == "set",
+                  ExportPresetCatalog.defaultsToFillFrameForPhoto(id),
+                  let effectiveTargetAspect = targetAspect else { return false }
+            if let variant = grade.cropVariant(matchingAspect: effectiveTargetAspect) {
+                let framing = grade.framing(in: bounds)
+                let saved = framing.pixels(framing.fit(variant))
+                if saved.width > 0, saved.height > 0 {
+                    let drift = abs(saved.width / saved.height - effectiveTargetAspect) / effectiveTargetAspect
+                    if drift <= 0.1 { return false }
+                }
+            }
+            let hasUserCrop = grade.crop != .original
+                || (grade.cropRectangle.map { CropGeometry.isValid($0) && $0 != CropGeometry.full } ?? false)
+            return !hasUserCrop
+        }
+
         func resolve(bounds: CGRect, grade: Grade, aspect: String, ext: String, duration: Double? = nil,
                      fps: Double? = nil, audioTrackCount: Int = 0, planningBytes: Int64? = nil,
                      imageScale: Double = 1, qualityCap: Double = 1, sourceWarnings: [String] = [],
                      frameDuration: CMTime? = nil, contentComplexity: Double? = nil,
                      sourceIsHDR: Bool = false, estimatedStillBytesOverride: Int64? = nil,
                      stabilisationTrack: StabilisationMotionTrack? = nil,
-                     onStabilisationSolved: ((StabilisationSolution) -> Void)? = nil) throws -> Plan {
+                     onStabilisationSolved: ((StabilisationSolution) -> Void)? = nil,
+                     cropSubjects: CropSubjects? = nil) throws -> Plan {
             let isVideo = outputsVideo
             let framing = grade.framing(in: bounds)
             let canvas = framing.canvas
@@ -2380,6 +2428,7 @@ extension ProductionExport {
             }
             var carouselSplit: CarouselSplitPlan?
             var crop: CGRect
+            var croppedAroundPeople = false
             if !isVideo, let slideCount = carouselSlides, let baseSize = resolvedFixedSize {
                 let userCrop = grade.cropBounds(in: bounds)
                 guard userCrop.width > 0, userCrop.height > 0 else { throw LuttyError.message("Export crop is empty.") }
@@ -2400,6 +2449,7 @@ extension ProductionExport {
             } else {
                 var trims = aspect == "set" && effectiveTargetAspect != nil
                 crop = grade.cropBounds(in: bounds)
+                var usedSavedCrop = false
                 if aspect == "set", let effectiveTargetAspect, let variant = grade.cropVariant(matchingAspect: effectiveTargetAspect) {
                     // A saved crop is normalized to the canvas it was drawn on. If the geometry has changed since,
                     // its shape has drifted from the ratio it was saved for: trim a small drift like any other
@@ -2409,6 +2459,22 @@ extension ProductionExport {
                     if drift <= 0.1 {
                         crop = saved
                         trims = drift > 0.005
+                        usedSavedCrop = true
+                    }
+                }
+                if !usedSavedCrop,
+                   let effectiveTargetAspect,
+                   let cropSubjects,
+                   needsCropSubjects(grade: grade, aspect: aspect, bounds: bounds) {
+                    var shaped = grade
+                    shaped.crop = .custom
+                    shaped.customCropRatio = effectiveTargetAspect
+                    shaped.cropVariants = [:]
+                    if let peopleArea = FinishEdit.area(of: shaped, subjects: cropSubjects),
+                       CropGeometry.isValid(peopleArea) {
+                        crop = framing.pixels(framing.fit(peopleArea))
+                        trims = false
+                        croppedAroundPeople = !cropSubjects.heads.isEmpty
                     }
                 }
                 if trims, let effectiveTargetAspect {
@@ -2808,7 +2874,8 @@ extension ProductionExport {
                         contentComplexity: isVideo && delivery.targetBytes != nil ? contentComplexity : nil,
                         carouselSplit: carouselSplit,
                         frameProcessing: resolvedFrameProcessing,
-                        frameProcessingEstimate: resolvedFrameProcessingEstimate)
+                        frameProcessingEstimate: resolvedFrameProcessingEstimate,
+                        croppedAroundPeople: croppedAroundPeople)
         }
 
         /// Whether an H.264 encoder takes frames this size. It stops at level 5.2, whose frames hold 36,864 macroblocks

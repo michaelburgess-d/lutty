@@ -50,12 +50,13 @@ public enum ExportSummary {
 
     /// What framing adds or takes away, when the picture and the output differ in shape. Nil when nothing changes.
     public static func framingNote(
-        picture: Double, output: Double, crops: Bool, fill: ProductionExport.FillMode, transparent: Bool = false
+        picture: Double, output: Double, crops: Bool, fill: ProductionExport.FillMode, transparent: Bool = false,
+        aroundPeople: Bool = false
     ) -> String? {
         guard picture.isFinite, output.isFinite, picture > 0, output > 0 else { return nil }
         guard abs(picture - output) / output > 0.015 else { return nil }
         let shapes = "the picture is \(ratioName(picture)) and the file is \(ratioName(output))"
-        if crops { return "Crops the edges: \(shapes)." }
+        if crops { return aroundPeople ? "Crops around people: \(shapes)." : "Crops the edges: \(shapes)." }
         switch fill {
         case .color: return transparent ? "Adds empty space: \(shapes)." : "Adds bars: \(shapes)."
         case .blur: return "Adds a blurred background: \(shapes)."

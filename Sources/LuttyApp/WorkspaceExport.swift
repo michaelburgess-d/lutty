@@ -518,7 +518,12 @@ extension Workspace {
                 let target = userPreset.flatMap { ExportTarget(rawValue: $0.basePreset) }
                     ?? ExportTarget(rawValue: presetID)
                     ?? (isVideo ? .customVideo : .customPhoto)
-                let aspect = userPreset.flatMap { ExportAspect(rawValue: $0.aspect) } ?? exportAspect
+                let fallbackAspect: ExportAspect = if !isVideo, ExportPresetCatalog.defaultsToFillFrameForPhoto(presetID) {
+                    (exportMediaMode == .video && exportAspect == .keep && exportFill == .color) ? .set : exportAspect
+                } else {
+                    exportAspectSetByPreset ? .keep : exportAspect
+                }
+                let aspect = userPreset.flatMap { ExportAspect(rawValue: $0.aspect) } ?? fallbackAspect
                 let directory = exportDirectory ?? defaultExportDirectory(for: source, batch: false)
 
                 var settings = exportSettings(for: source, includeCarouselSplit: false)
@@ -2268,7 +2273,7 @@ extension Workspace {
 
     private func exportPreviewFramingWord(for plan: ProductionExport.Plan, aspect: ExportAspect) -> String {
         if aspect == .set {
-            return "cropped"
+            return plan.croppedAroundPeople ? "cropped around people" : "cropped"
         }
         if let contentRect = exportPreviewContentRect,
            contentRect.minX > 1 || contentRect.minY > 1

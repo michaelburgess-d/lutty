@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import LuttyCamera
 import LuttyCore
 import SwiftUI
 
@@ -23,7 +24,16 @@ struct ExportSuccessNotice: Identifiable {
 final class ExportSuccessCenter: ObservableObject {
     static let shared = ExportSuccessCenter()
 
+    struct CopyFeedback: Equatable {
+        let noticeID: UUID
+        let text: String
+        let succeeded: Bool
+    }
+
     @Published private(set) var current: ExportSuccessNotice?
+    @Published private(set) var copyFeedback: CopyFeedback?
+    /// Pasteboard used by `copyOutputs(_:to:)`. Tests may override with a named pasteboard.
+    var pasteboard: NSPasteboard = .general
     /// How long the export-complete toast stays visible before fading out. Read at `show` time.
     var lifetime: Duration = .seconds(8)
 
@@ -72,6 +82,7 @@ final class ExportSuccessCenter: ObservableObject {
     }
 
     private func present(_ notice: ExportSuccessNotice) {
+        copyFeedback = nil
         current = notice
         expire(notice.id)
         luttyAnnounce(notice.detail.isEmpty ? notice.title : "\(notice.title). \(notice.detail)",
@@ -104,7 +115,38 @@ final class ExportSuccessCenter: ObservableObject {
     func dismiss() {
         expiry?.cancel()
         expiry = nil
+        copyFeedback = nil
         current = nil
+    }
+
+    @discardableResult
+    func copyOutputs(_ outputs: [URL], to board: NSPasteboard? = nil) -> Bool {
+        guard !outputs.isEmpty else { return false }
+        let missing = outputs.filter { !FileManager.default.fileExists(atPath: $0.path) }
+        guard missing.isEmpty else {
+            let message = missing.count == 1
+                ? "\(missing[0].lastPathComponent) was moved or deleted."
+                : "Some exported files were moved or deleted."
+            setCopyFeedback(message, succeeded: false)
+            return false
+        }
+        guard DeskClipboard.copy(outputs, to: board ?? pasteboard) else {
+            setCopyFeedback("Could not copy to the clipboard. Try again.", succeeded: false)
+            return false
+        }
+        let message = outputs.count == 1
+            ? "Copied. Press ⌘V in the chat."
+            : "Copied \(outputs.count) files. Press ⌘V in the chat."
+        setCopyFeedback(message, succeeded: true)
+        return true
+    }
+
+    private func setCopyFeedback(_ text: String, succeeded: Bool) {
+        if let id = current?.id {
+            copyFeedback = CopyFeedback(noticeID: id, text: text, succeeded: succeeded)
+            if expiry != nil { expire(id) }
+        }
+        luttyAnnounce(text)
     }
 
     func revealOutputs(_ outputs: [URL]) {
@@ -185,16 +227,18 @@ struct ExportSuccessBanner: View {
                 .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 2) {
+                let feedback = center.copyFeedback?.noticeID == notice.id ? center.copyFeedback : nil
+                let detailText = feedback?.text ?? notice.detail
                 Text(notice.title)
                     .font(LuttyTheme.bodyFont.weight(.semibold))
                     .foregroundStyle(LuttyTheme.primary)
                     .lineLimit(2)
                     .truncationMode(.middle)
                     .fixedSize(horizontal: false, vertical: true)
-                if !notice.detail.isEmpty {
-                    Text(notice.detail)
+                if !detailText.isEmpty {
+                    Text(detailText)
                         .font(LuttyTheme.secondaryFont)
-                        .foregroundStyle(LuttyTheme.secondary)
+                        .foregroundStyle(feedback?.succeeded == false ? LuttyTheme.warning : LuttyTheme.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -219,6 +263,29 @@ struct ExportSuccessBanner: View {
                 .buttonStyle(LuttyButtonStyle(compact: true))
                 .accessibilityHint("Exports only the files that didn't finish.")
                 .accessibilityIdentifier("lutty.exportSuccess.retry")
+            }
+
+            if !notice.outputs.isEmpty {
+                let copied = center.copyFeedback?.noticeID == notice.id && center.copyFeedback?.succeeded == true
+                Button {
+                    center.copyOutputs(notice.outputs)
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                            .font(LuttyTheme.captionFont.weight(.medium))
+                            .accessibilityHidden(true)
+                        Text(copied ? "Copied" : "Copy")
+                            .font(LuttyTheme.secondaryFont.weight(.medium))
+                            .lineLimit(1)
+                    }
+                }
+                .buttonStyle(LuttyButtonStyle(compact: true))
+                .optionTooltip("Copy", detail: notice.outputs.count == 1
+                    ? "Copies the exported file to paste into a chat or app."
+                    : "Copies all \(notice.outputs.count) exported files to paste into a chat or app.")
+                .accessibilityLabel(copied ? "Copied" : "Copy")
+                .accessibilityHint("Copies the exported files to the clipboard.")
+                .accessibilityIdentifier("lutty.exportSuccess.copy")
             }
 
             if notice.outputs.count == 1, let only = notice.outputs.first {
@@ -260,7 +327,7 @@ struct ExportSuccessBanner: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .frame(maxWidth: 600, alignment: .leading)
+        .frame(maxWidth: 680, alignment: .leading)
         .background {
             shape
                 .fill(LuttyTheme.popoverSurface)

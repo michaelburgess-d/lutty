@@ -243,6 +243,83 @@ def export_quick(cli, root):
     resaved_state = json.loads(cli.workspace.read_text())["state"]
     assert "lastExport" not in resaved_state, resaved_state
 
+    # Instagram photo presets default to Fill Frame (`set`) without mutating edits; explicit `--aspect keep` keeps bars.
+    ig_plan = cli.call("export", "plan", root / "ig-default-plan", "--preset", "instagram-feed")
+    assert ig_plan["aspect"] == "set", ig_plan
+    assert ig_plan["details"][0]["plan"]["crop"][1] == [64, 80], ig_plan["details"][0]["plan"]
+    ig_preview = cli.call("export", "preview", root / "ig-default-preview.png", "--preset", "instagram-feed")
+    assert ig_preview["padding"] is False, ig_preview
+    ig_run = cli.call("export", "run", root / "ig-default-run", "--preset", "instagram-feed")
+    assert ig_run["failures"] == 0 and ig_run["jobs"][0]["recipe"]["aspect"] == "set", ig_run
+    assert cli.call("grade", "show")["crop"] == "original"
+
+    ig_keep_plan = cli.call("export", "plan", root / "ig-keep-plan", "--preset", "instagram-feed", "--aspect", "keep")
+    assert ig_keep_plan["aspect"] == "keep", ig_keep_plan
+    assert ig_keep_plan["details"][0]["plan"]["crop"][1] == [120, 80], ig_keep_plan["details"][0]["plan"]
+    ig_keep_preview = cli.call("export", "preview", root / "ig-keep-preview.png", "--preset", "instagram-feed", "--aspect", "keep")
+    assert ig_keep_preview["padding"] is True, ig_keep_preview
+
+    # `export run --copy` rejects `--enqueue`, and copies finished outputs in order onto a named pasteboard.
+    cli.call("export", "run", root / "copy-enqueue", "--copy", "--enqueue", expected=("E_USAGE", 2))
+    from urllib.parse import unquote, urlparse
+
+    pb_name = f"lutty-cli-export-copy-{uuid4().hex}"
+    read_pb_js = (
+        "ObjC.import('AppKit');"
+        f"const pb = $.NSPasteboard.pasteboardWithName($({json.dumps(pb_name)}));"
+        "const items = pb.pasteboardItems;"
+        "const out = [];"
+        "if (items && !items.isNil()) {"
+        "  for (let i = 0; i < items.count; i++) {"
+        "    const item = items.objectAtIndex(i);"
+        "    const url = item.stringForType($.NSPasteboardTypeFileURL);"
+        "    const jpg = item.dataForType($('public.jpeg'));"
+        "    out.push({url: (url && !url.isNil()) ? ObjC.unwrap(url) : null, hasJpeg: Boolean(jpg && !jpg.isNil() && jpg.length > 0)});"
+        "  }"
+        "}"
+        "JSON.stringify(out);"
+    )
+    clear_pb_js = (
+        "ObjC.import('AppKit');"
+        f"const pb = $.NSPasteboard.pasteboardWithName($({json.dumps(pb_name)}));"
+        "pb.clearContents;"
+        "pb.releaseGlobally;"
+    )
+    try:
+        copy_jpg = cli.call(
+            "export", "run", root / "copy-jpg",
+            "--preset", "instagram-feed",
+            "--copy",
+            env_overrides={"LUTTY_PASTEBOARD": pb_name},
+        )
+        assert copy_jpg["failures"] == 0 and copy_jpg["copied"] is True, copy_jpg
+        jpg_out = copy_jpg["jobs"][0]["output"]
+        assert copy_jpg["copiedFiles"] == [jpg_out], copy_jpg
+        pb_items = json.loads(subprocess.check_output(["osascript", "-l", "JavaScript", "-e", read_pb_js], text=True))
+        assert len(pb_items) == 1 and pb_items[0]["hasJpeg"] is True, pb_items
+        assert Path(unquote(urlparse(pb_items[0]["url"]).path)).resolve() == Path(jpg_out).resolve(), pb_items
+        assert Path(unquote(urlparse(pb_items[0]["url"]).path)).resolve() != first.resolve(), pb_items
+
+        cli.call("media", "select", first, second)
+        copy_png = cli.call(
+            "export", "run", root / "copy-png",
+            "--scope", "selection",
+            "--preset", "custom",
+            "--settings", '{"format":"png","longEdge":48}',
+            "--copy",
+            env_overrides={"LUTTY_PASTEBOARD": pb_name},
+        )
+        assert copy_png["failures"] == 0 and copy_png["copied"] is True, copy_png
+        png_outs = [job["output"] for job in copy_png["jobs"]]
+        assert len(png_outs) == 2 and copy_png["copiedFiles"] == png_outs, copy_png
+        pb_png_items = json.loads(subprocess.check_output(["osascript", "-l", "JavaScript", "-e", read_pb_js], text=True))
+        assert [Path(unquote(urlparse(item["url"]).path)).resolve() for item in pb_png_items] == [
+            Path(p).resolve() for p in png_outs
+        ], pb_png_items
+        assert all(item["hasJpeg"] is False for item in pb_png_items), pb_png_items
+    finally:
+        subprocess.run(["osascript", "-l", "JavaScript", "-e", clear_pb_js], capture_output=True)
+
 
 @scenario(name="export_sets", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("export",))
 def export_sets(cli, root):

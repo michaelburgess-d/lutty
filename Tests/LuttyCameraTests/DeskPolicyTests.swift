@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 @testable import LuttyCamera
 import LuttyFoundation
@@ -36,6 +37,34 @@ struct DeskPolicyTests {
         sources.list([shot], isComplete: true)
         sources.use(card: nil)
         #expect(isReceived(sources.originals("1")) && sources.originals("2") == nil)
+
+        // DeskClipboard copies every file type in order, adds JPEG data for JPEGs, and leaves the pasteboard alone if any file is missing.
+        let dir = FileManager.default.temporaryDirectory.appending(path: "desk-clipboard-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let jpg = dir.appending(path: "one.jpg"), png = dir.appending(path: "two.png"), mp4 = dir.appending(path: "three.mp4")
+        let jpegBytes = Data("jpeg-bytes".utf8)
+        try? jpegBytes.write(to: jpg)
+        try? Data("png-bytes".utf8).write(to: png)
+        try? Data("mp4-bytes".utf8).write(to: mp4)
+        let board = NSPasteboard(name: .init("LuttyTestClipboard-\(UUID().uuidString)"))
+        defer {
+            board.clearContents()
+            board.releaseGlobally()
+        }
+        #expect(DeskClipboard.copy([jpg, png, mp4], to: board))
+        let items = board.pasteboardItems ?? []
+        #expect(items.count == 3)
+        let urls = items.compactMap { $0.string(forType: .fileURL).flatMap(URL.init(string:))?.standardizedFileURL.path }
+        #expect(urls == [jpg, png, mp4].map(\.standardizedFileURL.path))
+        #expect(items.first?.data(forType: .init("public.jpeg")) == jpegBytes)
+        #expect(items.dropFirst().allSatisfy { $0.data(forType: .init("public.jpeg")) == nil })
+
+        try? FileManager.default.removeItem(at: png)
+        #expect(!DeskClipboard.copy([jpg, png], to: board))
+        #expect((board.pasteboardItems ?? []).count == 3)
+        #expect(!DeskClipboard.copy([], to: board))
+        #expect((board.pasteboardItems ?? []).count == 3)
     }
 
     @Test("Marks decide the piles, nothing moves under the person's hands, undo takes a mark back, and marks outlast the desk")

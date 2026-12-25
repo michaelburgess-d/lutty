@@ -164,3 +164,56 @@ public extension GradeEngine {
         return abs(CGFloat(max(picture.width, picture.height)) / CGFloat(min(picture.width, picture.height)) / shape - 1) < 0.015
     }
 }
+
+/// Caches detected `CropSubjects` per photo file and normalized `PictureGeometry` off the main actor, so export
+/// preview redraws, preset switches, and the export itself detect people once per photo and geometry.
+internal actor ExportSubjectsCache {
+    static let shared = ExportSubjectsCache()
+
+    private struct Key: Hashable, Sendable {
+        let path: String
+        let fileSize: Int64?
+        let modified: TimeInterval?
+        let geometry: PictureGeometry
+    }
+
+    private var entries: [Key: CropSubjects] = [:]
+    private var order: [Key] = []
+    private var inFlight: [Key: Task<CropSubjects?, Never>] = [:]
+    private static let limit = 64
+
+    func subjects(for source: URL, geometry: PictureGeometry) async -> CropSubjects? {
+        let normalized = geometry.normalized
+        let key = Self.key(for: source, geometry: normalized)
+        if let cached = entries[key] { return cached }
+        if let existing = inFlight[key] { return await existing.value }
+        let task = Task.detached(priority: .userInitiated) { () -> CropSubjects? in
+            let engine = GradeEngine(context: SharedCIContexts.working)
+            return try? engine.cropSubjects(for: source, geometry: normalized)
+        }
+        inFlight[key] = task
+        let result = await task.value
+        inFlight[key] = nil
+        if let result {
+            entries[key] = result
+            order.removeAll { $0 == key }
+            order.append(key)
+            while order.count > Self.limit, let oldest = order.first {
+                order.removeFirst()
+                entries.removeValue(forKey: oldest)
+            }
+        }
+        return result
+    }
+
+    private static func key(for source: URL, geometry: PictureGeometry) -> Key {
+        let resolved = source.standardizedFileURL
+        let values = try? resolved.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+        return Key(
+            path: resolved.path,
+            fileSize: values?.fileSize.map(Int64.init),
+            modified: values?.contentModificationDate?.timeIntervalSinceReferenceDate,
+            geometry: geometry
+        )
+    }
+}

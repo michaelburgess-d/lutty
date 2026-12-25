@@ -1123,13 +1123,13 @@ final class FinishScreen: ObservableObject {
     }
 
     /// The one solid button on the screen, which Return presses.
-    enum SolidButton { case openCull, next, done, showInFinder, export }
+    enum SolidButton { case openCull, next, done, copy, showInFinder, export }
 
     /// Nil: there is none, or it can't be pressed now.
     var solidButton: SolidButton? {
         if photos.isEmpty { return isReading ? nil : .openCull }
         if isBrowsing, let large { return large.photo == shown.last ? .done : .next }
-        if isDone { return .showInFinder }
+        if isDone { return isCopyMainWhenDone ? .copy : .showInFinder }
         return isSending || sendable.isEmpty ? nil : .export
     }
 
@@ -1138,6 +1138,7 @@ final class FinishScreen: ObservableObject {
         case .openCull: goToPick()
         case .next: move(.right, extending: false)
         case .done: toggleLarge()
+        case .copy: copyFinished()
         case .showInFinder: showInFinder()
         case .export: export()
         case nil: break

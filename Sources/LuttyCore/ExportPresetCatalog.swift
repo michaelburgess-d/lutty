@@ -821,4 +821,11 @@ public enum ExportPresetCatalog {
         guard let definition = byID[presetID] else { return false }
         return definition.supports(isVideo: isVideo)
     }
+
+    /// True for built-in Instagram photo presets with a fixed output frame (Feed 4:5, Portrait 3:4, Square 1:1, Story 9:16).
+    public static func defaultsToFillFrameForPhoto(_ presetID: String) -> Bool {
+        guard InstagramPreflight.isInstagramPreset(presetID),
+              let definition = byID[presetID] else { return false }
+        return definition.supportsPhoto && definition.targetAspectRatio != nil
+    }
 }

@@ -1951,7 +1951,9 @@ final class Workspace: ObservableObject {
     @Published var previewLoadFailed = false
     @Published var matroskaOpenFailed = false
     @Published var exporting = false
-    @Published var exportMediaMode: ExportMediaKind = .photo
+    @Published var exportMediaMode: ExportMediaKind = .photo {
+        didSet { if oldValue != exportMediaMode { updateDefaultFramingForPresetChange() } }
+    }
     var exportMediaModeManuallyPinned = false
     var lastAutoFollowedMediaKind: ExportMediaKind? = nil
     var lastPhotoExportTarget: ExportTarget = .original
@@ -1997,6 +1999,7 @@ final class Workspace: ObservableObject {
                         lastVideoExportTarget = exportTarget
                     }
                 }
+                updateDefaultFramingForPresetChange()
             }
             // An Automatic loudness target previews the selected preset's default.
             if oldValue != exportTarget, isVideo, grade.audio.normalizeLoudness, grade.audio.loudnessTarget == nil {
@@ -2007,6 +2010,8 @@ final class Workspace: ObservableObject {
     @Published var exportAspect = ExportAspect.keep {
         didSet { if !isApplyingSavedExportPreset && oldValue != exportAspect { detachUserExportPresetIfNeeded() } }
     }
+    /// True while `exportAspect == .set` was applied automatically for a built-in Instagram photo preset.
+    var exportAspectSetByPreset = false
     @Published var exportFill = ProductionExport.FillMode.color {
         didSet { if !isApplyingSavedExportPreset && oldValue != exportFill { detachUserExportPresetIfNeeded() } }
     }

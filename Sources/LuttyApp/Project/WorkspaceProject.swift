@@ -2276,6 +2276,7 @@ extension Workspace {
         newProjectExportPresetIDs = [:]
         isApplyingSavedExportPreset = true
         defer { isApplyingSavedExportPreset = false }
+        exportAspectSetByPreset = false
         exportScope = switch settings.scope {
         case .current: .current
         case .selected: .selected
