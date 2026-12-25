@@ -20,7 +20,7 @@
 		};
 		A10000000000000000000002 = {
 			isa = PBXGroup;
-			children = (A10000000000000000000004, A10000000000000000000005, A10000000000000000000003);
+			children = (A10000000000000000000004, A10000000000000000000005, A10000000000000000000017, A10000000000000000000003);
 			sourceTree = "<group>";
 		};
 		A10000000000000000000003 = {
@@ -31,13 +31,24 @@
 		};
 		A10000000000000000000004 = { isa = PBXFileSystemSynchronizedRootGroup; path = App; sourceTree = "<group>"; };
 		A10000000000000000000005 = { isa = PBXFileSystemSynchronizedRootGroup; path = Kit; sourceTree = "<group>"; };
+		A10000000000000000000017 = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (A10000000000000000000018);
+			path = Checks;
+			sourceTree = "<group>";
+		};
+		A10000000000000000000018 = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (main.swift);
+			target = A10000000000000000000006;
+		};
 		A10000000000000000000006 = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = A10000000000000000000011;
 			buildPhases = (A10000000000000000000020, A10000000000000000000021, A10000000000000000000022);
 			buildRules = ();
 			dependencies = ();
-			fileSystemSynchronizedGroups = (A10000000000000000000004, A10000000000000000000005);
+			fileSystemSynchronizedGroups = (A10000000000000000000004, A10000000000000000000005, A10000000000000000000017);
 			name = LuttySnap;
 			packageProductDependencies = (A10000000000000000000009);
 			productName = LuttySnap;

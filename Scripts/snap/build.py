@@ -2,13 +2,14 @@
 """Builds Lutty Snap and the parts of Lutty it uses, on a Mac without Xcode.
 
     Scripts/snap/build.py                 the core and the app, against iOS rules
+    Scripts/snap/build.py --iphone        the real app with the iPhone SDK, unsigned (needs Xcode)
     Scripts/snap/build.py --checks        the core and the checks, against iOS rules
     Scripts/snap/build.py --checks --mac  the same checks as an ordinary Mac program
 
 iOS rules means Mac Catalyst: `os(iOS)` is true, and calls iOS doesn't have are errors. The result also runs on this Mac.
 It isn't a substitute for the iPhone SDK or a real phone. Output goes to .build/snap and .build/snap-mac.
 """
-import argparse, hashlib, subprocess, sys
+import argparse, hashlib, os, subprocess, sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -17,7 +18,8 @@ from lutty_dev.lock import acquire_build_slot  # noqa: E402
 
 SNAP = ROOT / "iPhone" / "LuttySnap"
 C = ROOT / "Sources" / "CRNNoise"
-PLUGINS = Path("/Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/usr/lib/swift/host/plugins")
+XCODE = Path("/Applications/Xcode.app/Contents/Developer")
+PLUGINS = XCODE / "Platforms/iPhoneOS.platform/Developer/usr/lib/swift/host/plugins"
 # In build order, each with the modules it needs.
 MODULES = {
     "LuttyFoundation": [],
@@ -81,14 +83,33 @@ def build(out, target, extra, product):
     macros = PLUGINS / "libSwiftUIMacros.dylib"
     if product != "Checks" and not macros.exists():
         raise Failed(f"{name} needs Xcode for SwiftUI's macros: {macros} is missing.")
-    run([*swift, *(["-plugin-path", PLUGINS] if macros.exists() else []), "-module-name", name.replace("-", "_"), *([] if product == "Checks" else ["-parse-as-library"]),
+    run([*swift, *(["-plugin-path", PLUGINS] if macros.exists() else []), "-module-name", name.replace("-", "_"), *([] if product == "Checks" else ["-parse-as-library"]), *(["-D", "SNAP_CHECKS"] if product == "Checks" else []),
          "-L", out, "-lCRNNoise", *[f"-l{module}" for module in MODULES], "-lc++",
          "-o", out / name, *sources], out / f"{name}.log")
     print(f"{name}: builds, {out / name}")
 
 
+def iphone(*options, configuration="Release"):
+    """`xcode-select` stays on Command Line Tools, which Lutty's releases need, so Xcode is named only here."""
+    log = ROOT / ".build" / "snap" / "iphone.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    environment = {**os.environ, "DEVELOPER_DIR": str(XCODE)}
+    command = ["xcodebuild", "-project", SNAP / "LuttySnap.xcodeproj", "-scheme", "LuttySnap", "-configuration", configuration,
+               "-destination", "generic/platform=iOS", "-derivedDataPath", ROOT / ".build" / "snap-xcode", "-jobs", "4",
+               "-skipMacroValidation", *(options or ["CODE_SIGNING_ALLOWED=NO"]), "build"]
+    with open(log, "w") as file:
+        code = subprocess.run([str(part) for part in command], cwd=ROOT, env=environment, stdout=file, stderr=file).returncode
+    if code:
+        lines = [line for line in log.read_text().splitlines() if "error:" in line]
+        raise Failed("\n".join([f"iPhone build failed, log in {log}", *dict.fromkeys(lines)]))
+    app = ROOT / ".build" / "snap-xcode" / "Build" / "Products" / f"{configuration}-iphoneos" / "LuttySnap.app"
+    print(f"LuttySnap: builds for iPhone, {app}")
+    return app
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--iphone", action="store_true", help="build the real app with Xcode")
     parser.add_argument("--checks", action="store_true", help="build the checks instead of the app")
     parser.add_argument("--screens", action="store_true", help="build the program that draws Snap's screens")
     parser.add_argument("--mac", action="store_true", help="build the checks for the Mac, to compare with")
@@ -103,7 +124,10 @@ def main():
                                        "-L", f"{support}/usr/lib/swift", "-L", f"{support}/usr/lib"])
     slot = acquire_build_slot()
     try:
-        build(out, target, extra, "Checks" if args.checks else "Screens" if args.screens else "App")
+        if args.iphone:
+            iphone()
+        else:
+            build(out, target, extra, "Checks" if args.checks else "Screens" if args.screens else "App")
     except Failed as error:
         print(error)
         return 1

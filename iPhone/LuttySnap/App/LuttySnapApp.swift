@@ -14,6 +14,9 @@ struct LuttySnapApp: App {
         WindowGroup {
             SnapScreen(model: model)
                 .task {
+                    #if SNAP_CHECKS
+                    await SnapChecks.runIfAsked()
+                    #endif
                     await model.start()
                     await model.watch()
                 }
