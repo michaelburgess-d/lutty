@@ -14,6 +14,8 @@ public final class VolumeRoll: CameraRoll {
         var size: UInt64
         var modified: Date
         var isLocked: Bool
+        /// Optional companion `.LRF` beside a DJI clip; used only as a preview fallback and never listed or copied.
+        var lrf: URL? = nil
     }
 
     /// Files in one folder with the same name apart from the extension.
@@ -21,10 +23,12 @@ public final class VolumeRoll: CameraRoll {
         var stem: String
         var files: [File]
         var sidecar: URL?
+        var lrf: URL? = nil
         /// Non-nil for DJI or multi-volume rolls so same-named files on two volumes never share an ID.
         var volumeTag: String?
         /// False when the maker does not store camera-side star ratings.
         var hasCameraStars = true
+        var isDJI = false
         var modified: Date { files.map(\.modified).max() ?? .distantPast }
     }
 
@@ -111,12 +115,16 @@ public final class VolumeRoll: CameraRoll {
                 }
                 var volumeGroups: [Group] = []
                 for folder in folders {
-                    var byStem: [String: [File]] = [:], sidecars: [String: URL] = [:]
+                    var byStem: [String: [File]] = [:], sidecars: [String: URL] = [:], lrfs: [String: URL] = [:]
                     for entry in try CardFolder.entries(folder, on: volume) where !entry.isFolder {
                         let name = entry.url.deletingPathExtension().lastPathComponent
-                        if entry.url.pathExtension.uppercased() == "XML" {
+                        let ext = entry.url.pathExtension.uppercased()
+                        if ext == "XML" {
                             // `C0001M01.XML` belongs to `C0001.MP4`.
                             if name.count > 3 { sidecars[String(name.dropLast(3))] = entry.url }
+                        } else if ext == "LRF" {
+                            // Low-resolution preview beside a DJI clip; never listed, counted, copied or imported.
+                            lrfs[name] = entry.url
                         } else if let kind = CardFile.Kind(fileExtension: entry.url.pathExtension), stem == nil || stem == name {
                             byStem[name, default: []].append(File(url: entry.url, kind: kind, size: entry.size, modified: entry.modified,
                                                                   isLocked: entry.isLocked))
@@ -124,7 +132,7 @@ public final class VolumeRoll: CameraRoll {
                     }
                     volumeGroups += byStem.map {
                         Group(stem: $0.key, files: $0.value.sorted { $0.url.path < $1.url.path }, sidecar: sidecars[$0.key],
-                              volumeTag: tag, hasCameraStars: hasCameraStars)
+                              lrf: lrfs[$0.key], volumeTag: tag, hasCameraStars: hasCameraStars, isDJI: maker == .dji)
                     }
                 }
                 readableVolumes += 1
@@ -163,8 +171,11 @@ public final class VolumeRoll: CameraRoll {
         let clips = group.files.filter { $0.kind == .movie }
         let raw = group.files.first { $0.kind == .raw }, photos = group.files.filter { $0.kind != .movie }
         var found = clips.map { clip -> (RollItem, [File]) in
-            let header = (try? ClipHeader.read(clip: clip.url, sidecar: group.sidecar)) ?? ClipHeader(xml: "")
+            var clip = clip
+            clip.lrf = group.lrf
+            let header = (try? ClipHeader.read(clip: clip.url, sidecar: group.sidecar, preferMP4: group.isDJI)) ?? ClipHeader(xml: "")
             var item = item(group.stem, .clip, taken: header.taken, [clip], volumeTag: group.volumeTag)
+            item.durationSeconds = header.durationSeconds
             item.isSLog3 = header.isSLog3
             item.hasShotMarks = header.hasShotMarks
             return (item, [clip])
@@ -241,7 +252,7 @@ public final class VolumeRoll: CameraRoll {
         guard let file = RollFile.quick.choose(from: try await find(item), kind: \.kind).first else {
             throw CameraError.card("\(item.name) has no picture.")
         }
-        let picture = file.kind == .movie ? try await CardPreview.screen(clip: file.url)
+        let picture = file.kind == .movie ? try await CardPreview.screen(clip: file.url, fallback: file.lrf)
             : try await offThread { try CardPreview.screen(photo: file.url) }
         if isKept { previews[item.id, .screen] = picture }
         return picture

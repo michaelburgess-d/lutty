@@ -141,6 +141,57 @@ struct CameraRollTests {
         await #expect(throws: CameraError.card("DSC00004.JPG cannot be shown.")) {
             _ = try await roll.preview(try #require(found.first { $0.name == "DSC00004" }), .tile)
         }
+
+        // DJI flights: embedded covr JPEG, .LRF fallback, UTC mvhd timestamp (not filename), damaged MP4 bounded failure, and .LRF never listed or copied.
+        let djiRoot = FileManager.default.temporaryDirectory.appending(path: "lutty-dji-mp4-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: djiRoot) }
+        let djiDir = djiRoot.appending(path: "DCIM/DJI_001", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: djiDir, withIntermediateDirectories: true)
+        let coverA = CardFixture.picture(width: 64, height: 36)
+        let coverB = CardFixture.picture(width: 48, height: 32)
+        let utcA = Date(timeIntervalSince1970: 1_798_207_200) // 2026-12-25 14:00:00 UTC
+        let utcB = Date(timeIntervalSince1970: 1_798_210_800) // 2026-12-25 15:00:00 UTC
+        let wrongFileDate = Date(timeIntervalSince1970: 1_798_100_000)
+        // Clip 1: wrong date in filename & mtime, valid UTC creation_time & covr JPEG inside MP4, plus a companion .LRF.
+        let clip1URL = djiDir.appending(path: "DJI_20261225060000_0001_D.MP4")
+        try CardFixture.mp4(createdUTC: utcA, durationSeconds: 270, cover: coverA).write(to: clip1URL)
+        try FileManager.default.setAttributes([.modificationDate: wrongFileDate], ofItemAtPath: clip1URL.path)
+        let lrf1URL = djiDir.appending(path: "DJI_20261225060000_0001_D.LRF")
+        try CardFixture.mp4(createdUTC: utcA, durationSeconds: 270, cover: coverB).write(to: lrf1URL)
+        // Clip 2: MP4 without covr, valid companion .LRF with covr (QuickTime meta variant).
+        let clip2URL = djiDir.appending(path: "DJI_20261225070000_0002_D.MP4")
+        try CardFixture.mp4(createdUTC: utcB, durationSeconds: 45, cover: nil).write(to: clip2URL)
+        let lrf2URL = djiDir.appending(path: "DJI_20261225070000_0002_D.LRF")
+        try CardFixture.mp4(createdUTC: utcB, durationSeconds: 45, cover: coverB, quickTimeMeta: true).write(to: lrf2URL)
+        // Clip 3: damaged/half-written MP4 with bogus box length and no .LRF -> listed with file date, preview fails cleanly.
+        let clip3URL = djiDir.appending(path: "DJI_20261225080000_0003_D.MP4")
+        try (CardFixture.big(0xFFFF_FFFF, 4) + Data("moov".utf8) + Data(repeating: 0xAA, count: 64)).write(to: clip3URL)
+        try FileManager.default.setAttributes([.modificationDate: wrongFileDate], ofItemAtPath: clip3URL.path)
+        // Orphan .LRF with no matching MP4 -> must never be listed or counted.
+        try CardFixture.mp4(createdUTC: utcB, durationSeconds: 10, cover: coverB).write(to: djiDir.appending(path: "DJI_ORPHAN.LRF"))
+
+        let djiRoll = VolumeRoll(volume: djiRoot)
+        let djiItems = try await all(djiRoll)
+        #expect(djiItems.count == 3)
+        #expect(djiItems.map(\.name) == ["DJI_20261225070000_0002_D", "DJI_20261225060000_0001_D", "DJI_20261225080000_0003_D"])
+        let item2 = djiItems[0], item1 = djiItems[1], item3 = djiItems[2]
+        #expect(item1.taken == CameraClock(photoDate: utcA) && item1.durationSeconds == 270)
+        #expect(item2.taken == CameraClock(photoDate: utcB) && item2.durationSeconds == 45)
+        #expect(item3.taken == CameraClock(fileDate: wrongFileDate) && item3.durationSeconds == nil)
+        // Size counts only the MP4, never the .LRF.
+        #expect(item1.bytes == UInt64(try Data(contentsOf: clip1URL).count))
+        // Preview uses MP4 covr first, else .LRF covr, and fails cleanly on a damaged MP4.
+        #expect(try await djiRoll.preview(item1, .screen) == coverA)
+        #expect(try await !djiRoll.preview(item1, .tile).isEmpty)
+        #expect(try await djiRoll.preview(item2, .screen) == coverB)
+        await #expect(throws: CameraError.card("DJI_20261225080000_0003_D.MP4 has no preview.")) {
+            _ = try await djiRoll.preview(item3, .screen)
+        }
+        // Copying copies only the MP4, never the .LRF.
+        let djiOut = djiRoot.appending(path: "copied", directoryHint: .isDirectory)
+        let copiedDJI = try await djiRoll.copy(item1, .all, into: djiOut, progress: progress)
+        #expect(copiedDJI.map(\.lastPathComponent) == ["DJI_20261225060000_0001_D.MP4"])
+        #expect(try FileManager.default.contentsOfDirectory(atPath: djiOut.path) == ["DJI_20261225060000_0001_D.MP4"])
     }
 
     @Test("A list is never short without an error: one caller lists at a time, two lists in a row must agree, and a missing card is no empty card")

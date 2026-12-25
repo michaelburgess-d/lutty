@@ -120,6 +120,39 @@ struct CardFixture {
 
     static func little(_ value: Int, _ bytes: Int) -> Data { Data((0..<bytes).map { UInt8(truncatingIfNeeded: value >> (8 * $0)) }) }
 
+    static func big(_ value: UInt64, _ bytes: Int) -> Data {
+        Data((0..<bytes).reversed().map { UInt8(truncatingIfNeeded: value >> (8 * $0)) })
+    }
+
+    /// Tiny valid ISO BMFF box container with `ftyp`, `mdat`, `moov`/`mvhd` (UTC creation time + duration) and optional `covr` JPEG.
+    static func mp4(createdUTC: Date?, durationSeconds: UInt32 = 10, cover: Data? = nil, quickTimeMeta: Bool = false) -> Data {
+        func box(_ type: String, _ payload: Data) -> Data {
+            big(UInt64(8 + payload.count), 4) + Data(type.utf8) + payload
+        }
+        let ftyp = box("ftyp", Data("isom".utf8) + big(0, 4) + Data("isommp41".utf8))
+        let mdat = box("mdat", Data(repeating: 0, count: 64))
+        var moovPayload = Data()
+        if let createdUTC {
+            let mp4Time = UInt64(max(0, Int64(createdUTC.timeIntervalSince1970))) + MP4Header.macEpochOffset
+            var mvhd = Data([0, 0, 0, 0]) // version 0 + flags
+            mvhd += big(mp4Time, 4) // creation_time (UTC)
+            mvhd += big(mp4Time, 4) // modification_time
+            mvhd += big(1_000, 4) // timescale
+            mvhd += big(UInt64(durationSeconds) * 1_000, 4) // duration
+            mvhd += Data(count: 80) // rest of mvhd
+            moovPayload += box("mvhd", mvhd)
+        }
+        if let cover {
+            let dataBox = box("data", big(13, 4) + big(0, 4) + cover)
+            let covrBox = box("covr", dataBox)
+            let ilstBox = box("ilst", covrBox)
+            let metaPayload = (quickTimeMeta ? Data() : Data([0, 0, 0, 0])) + ilstBox
+            let metaBox = box("meta", metaPayload)
+            moovPayload += box("udta", metaBox)
+        }
+        return ftyp + mdat + box("moov", moovPayload)
+    }
+
     private static func tiff(time: String, fraction: String, xmp: Data? = nil, preview: Data? = nil) -> Data {
         let count = 2 + (xmp == nil ? 0 : 1) + (preview == nil ? 0 : 2)
         let exif = 8 + 2 + count * 12 + 4, texts = exif + 2 + 2 * 12 + 4

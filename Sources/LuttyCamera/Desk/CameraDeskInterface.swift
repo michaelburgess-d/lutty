@@ -108,12 +108,14 @@ public struct RollItem: Identifiable, Equatable, Sendable {
     public var hasJPEG: Bool
     public var isSLog3: Bool
     public var bytes: UInt64
+    /// Clip length in seconds when read from the file header without opening AVFoundation.
+    public var durationSeconds: Double?
     /// False when the item's only file is a RAW format Lutty cannot open (such as DNG).
     public var canOpen: Bool
 
     public init(id: String, name: String, kind: Kind, taken: CameraClock, rating: Int = 0, isProtected: Bool = false,
                 hasShotMarks: Bool = false, hasRAW: Bool = false, hasJPEG: Bool = false, isSLog3: Bool = false,
-                bytes: UInt64 = 0, canOpen: Bool = true) {
+                bytes: UInt64 = 0, durationSeconds: Double? = nil, canOpen: Bool = true) {
         self.id = id
         self.name = name
         self.kind = kind
@@ -125,6 +127,7 @@ public struct RollItem: Identifiable, Equatable, Sendable {
         self.hasJPEG = hasJPEG
         self.isSLog3 = isSLog3
         self.bytes = bytes
+        self.durationSeconds = durationSeconds
         self.canOpen = canOpen
     }
 }

@@ -205,7 +205,7 @@ struct PickView: View {
                 if let problem = desk.roll.scores[item.id]?.problem { Text(problem).foregroundStyle(LuttyTheme.warning) }
                 if item.hasRAW { Text(item.hasJPEG ? "RAW + JPEG" : "RAW") }
                 if item.kind == .clip {
-                    Text(desk.shown.seconds.map { "Clip \(DeskReadout.recordingTime(Int($0.rounded())))" } ?? "Clip")
+                    Text((desk.shown.seconds ?? item.durationSeconds).map { "Clip \(DeskReadout.recordingTime(Int($0.rounded())))" } ?? "Clip")
                 }
                 if item.isSLog3 { Text("S-Log3") }
                 if desk.roll.done.contains(item.id) { Text("Done").foregroundStyle(LuttyTheme.success) }
