@@ -1044,6 +1044,7 @@ struct WorkspaceColumnHost: View {
                     if layout.showsRail && !workspace.previewFullscreen {
                         StagePreviewTopStrip(workspace: workspace)
                             .devLabel("StagePreviewTopStrip")
+                        PersonalAutoSuggestionBanner(workspace: workspace)
                     }
                     WorkspaceStage(workspace: workspace)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)

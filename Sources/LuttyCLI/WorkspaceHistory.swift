@@ -1191,7 +1191,7 @@ struct WorkspaceHistory: Codable {
         "look apply", "look select", "look remove", "look link", "look unlink",
         "grade input", "grade auto", "style auto",
         "style layers move-adjustments", "style custom apply",
-        "automation apply", "auto bias update", "auto bias clear",
+        "automation apply", "auto bias save-from", "auto bias update", "auto bias clear",
     ]
 
     /// A cover with a source frame finds it again by itself, so only one without moves with a timeline edit.
@@ -1253,6 +1253,8 @@ struct WorkspaceHistory: Codable {
             (.styles, "Apply Custom Style")
         case "automation apply":
             (.batch, automationApplyLabel(output: output))
+        case "auto bias save-from":
+            (.styles, "Remember My Tweaks")
         case "auto bias update":
             (.styles, "Update to Current My Auto")
         case "auto bias clear":

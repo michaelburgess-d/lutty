@@ -197,6 +197,10 @@ extension WorkspaceOperation {
         let files: [String]
         if let file = command["file"] { files = [try state.item(file)] }
         else { files = try state.scope(command["scope"] ?? "current") }
+        let biasEntries = (try? AutoBiasStore.shared.entries()) ?? []
+        let cameras = biasEntries.isEmpty
+            ? [:]
+            : await AutoBiasCommands.readCameraIdentities(for: files.map { URL(fileURLWithPath: $0) })
         var results: [[String: Any]] = []
         var changed = false
         for file in files {
@@ -204,12 +208,20 @@ extension WorkspaceOperation {
             var decision = original
             let grade = try decision.grade(library: state.styleURLs)
             let source = URL(fileURLWithPath: file)
+            let supportedInput = grade.input.supported(for: source)
             let editedTime = GradeEngine.isVideo(source) ? (time ?? (file == state.current ? state.transport.time : nil)) : nil
             let estimate = try await GradeEngine(context: SharedCIContexts.working).estimateStyleControls(source: source, grade: grade, method: method,
                                                                          editedTime: editedTime)
-            let picture = estimate.applying(to: grade.picture, controls: controls)
+            let autoBias = try AutoBiasCommands.resolveBias(
+                for: source, input: supportedInput, entries: biasEntries, cameras: cameras
+            )
+            let rawPicture = estimate.applying(to: grade.picture, controls: controls, autoBias: nil)
+            let picture = estimate.applying(to: grade.picture, controls: controls, autoBias: autoBias)
             decision.picture = picture == PictureAdjustments() && decision.picture == nil ? nil : picture
             if !WorkspaceHistory.decisionsEqual(original, decision) {
+                if grade.autoMode.resolved(for: source, input: supportedInput) == .off {
+                    decision.autoBiasBaseline = rawPicture
+                }
                 state.decisions[file] = decision
                 changed = true
             }

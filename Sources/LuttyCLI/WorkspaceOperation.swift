@@ -65,7 +65,7 @@ struct WorkspaceOperation {
             state.seedCameraLogTags()
             return try await enhance()
         }
-        if id == "auto bias save-from" {
+        if id == "auto bias save-from", command["apply-here"] == nil {
             return (try await AutoBiasCommands.saveFromWithMetadata(command, state: state), nil)
         }
         if id == "edit copy-from", command["dry-run"] != nil {
@@ -394,6 +394,8 @@ struct WorkspaceOperation {
             return try await editGeometry()
         case "style auto":
             return try await autoStyleControls()
+        case "auto bias save-from":
+            return try await AutoBiasCommands.saveFromApplyingWithMetadata(command, state: state)
         case "auto bias clear":
             return try AutoBiasCommands.clear(command, state: state)
         case "auto bias update":

@@ -116,9 +116,17 @@ public struct AutoBiasStore: Sendable {
         }
     }
 
+    private struct SuggestionSettings: Codable {
+        static let currentVersion = 1
+
+        let version: Int
+        let evidence: AutoBiasSuggestionEvidence
+    }
+
     private static let maximumSize = 64 * 1024
     public let directory: URL
     private var settings: URL { directory.appending(path: "offsets.json") }
+    private var suggestionsFile: URL { directory.appending(path: "suggestions.json") }
 
     public init(directory: URL) { self.directory = directory }
 
@@ -212,9 +220,25 @@ public struct AutoBiasStore: Sendable {
             throw LuttyError.message("The Personal Auto preferences contain duplicate entries.")
         }
         for entry in updates { _ = try entry.resolvedOffset() }
-        try change { current in
-            current.removeAll { keys.contains($0.key) }
-            current.append(contentsOf: updates)
+        try withLock {
+            try Task.checkCancellation()
+            var latest = try entries()
+            latest.removeAll { keys.contains($0.key) }
+            latest.append(contentsOf: updates)
+            try Task.checkCancellation()
+            try Self.data(for: latest).write(to: settings, options: .atomic)
+            var evidence = (try? readSuggestions()) ?? AutoBiasSuggestionEvidence()
+            var cleared = false
+            for entry in updates where entry.key.profile == nil {
+                if let camera = entry.key.camera, let kind = entry.key.kind {
+                    if evidence.clearGroup(AutoBiasSuggestionKey(camera: camera, kind: kind)) {
+                        cleared = true
+                    }
+                }
+            }
+            if cleared {
+                try writeSuggestions(evidence)
+            }
         }
     }
 
@@ -231,11 +255,124 @@ public struct AutoBiasStore: Sendable {
         try change { $0.removeAll { $0.key == key } }
     }
 
+    // MARK: - Stage 2 Local Suggestions
+
+    /// Reads local suggestion evidence from `suggestions.json`. Kept on this Mac and omitted from JSON export.
+    public func suggestionEvidence() throws -> AutoBiasSuggestionEvidence {
+        try readSuggestions()
+    }
+
+    /// Returns a suggestion for `key` when the local evidence meets the threshold and no camera+kind offset is saved.
+    public func suggestion(for key: AutoBiasSuggestionKey) throws -> AutoBiasSuggestion? {
+        let currentEntries = try entries()
+        let evidence = try readSuggestions()
+        return evidence.suggestion(for: key, existingEntries: currentEntries)
+    }
+
+    /// Records or removes one file's post-Auto observation and returns any resulting suggestion for `key`.
+    @discardableResult
+    public func recordObservation(
+        fileID: String,
+        key: AutoBiasSuggestionKey,
+        offset: AutoBias?,
+        source: AutoBiasObservationSource
+    ) throws -> AutoBiasSuggestion? {
+        try withLock {
+            let currentEntries = try entries()
+            var evidence = try readSuggestions()
+            if evidence.record(
+                fileID: fileID,
+                key: key,
+                offset: offset,
+                source: source,
+                existingEntries: currentEntries
+            ) {
+                try writeSuggestions(evidence)
+            }
+            return evidence.suggestion(for: key, existingEntries: currentEntries)
+        }
+    }
+
+    /// Removes every observation recorded for `fileID` (for example after Undo).
+    public func removeObservedFile(fileID: String) throws {
+        guard FileManager.default.fileExists(atPath: suggestionsFile.path) else { return }
+        try withLock {
+            var evidence = try readSuggestions()
+            if evidence.removeFile(fileID: fileID) {
+                try writeSuggestions(evidence)
+            }
+        }
+    }
+
+    /// Permanently dismisses suggestions for `key`.
+    public func dismissSuggestion(for key: AutoBiasSuggestionKey) throws {
+        try withLock {
+            var evidence = try readSuggestions()
+            if evidence.dismiss(key) {
+                try writeSuggestions(evidence)
+            }
+        }
+    }
+
+    /// Saves the suggested average offset for `suggestion.key` and clears its accumulated evidence in one locked step.
+    public func acceptSuggestion(_ suggestion: AutoBiasSuggestion) throws {
+        let entry = Entry(key: suggestion.key.autoBiasKey, offset: suggestion.offset)
+        _ = try entry.resolvedOffset()
+        try withLock {
+            try Task.checkCancellation()
+            var latest = try entries()
+            latest.removeAll { $0.key == entry.key }
+            latest.append(entry)
+            try Task.checkCancellation()
+            try Self.data(for: latest).write(to: settings, options: .atomic)
+            var evidence = try readSuggestions()
+            if evidence.clearGroup(suggestion.key) {
+                try writeSuggestions(evidence)
+            }
+        }
+    }
+
+    private func readSuggestions() throws -> AutoBiasSuggestionEvidence {
+        let data: Data
+        do {
+            let handle = try FileHandle(forReadingFrom: suggestionsFile)
+            defer { try? handle.close() }
+            data = try handle.read(upToCount: Self.maximumSize + 1) ?? Data()
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+            return AutoBiasSuggestionEvidence()
+        }
+        guard data.count <= Self.maximumSize else {
+            throw LuttyError.message("The Personal Auto suggestions are too large.")
+        }
+        let stored = try JSONDecoder().decode(SuggestionSettings.self, from: data)
+        guard stored.version == SuggestionSettings.currentVersion else {
+            throw LuttyError.message("The Personal Auto suggestions need a newer Lutty.")
+        }
+        return stored.evidence
+    }
+
+    private func writeSuggestions(_ evidence: AutoBiasSuggestionEvidence) throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .prettyPrinted]
+        let payload = try encoder.encode(SuggestionSettings(version: SuggestionSettings.currentVersion, evidence: evidence))
+        try payload.write(to: suggestionsFile, options: .atomic)
+    }
+
     private func change(_ update: (inout [Entry]) throws -> Void) throws {
+        try withLock {
+            try Task.checkCancellation()
+            var latest = try entries()
+            try update(&latest)
+            try Task.checkCancellation()
+            try Self.data(for: latest).write(to: settings, options: .atomic)
+        }
+    }
+
+    private func withLock<Value>(_ body: () throws -> Value) throws -> Value {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
         let lockURL = directory.appending(path: ".lock")
-        var bodyError: Error?
+        var bodyResult: Result<Value, Error>?
         do {
             try POSIXFileLock.withExclusiveLock(
                 at: lockURL,
@@ -243,22 +380,18 @@ public struct AutoBiasStore: Sendable {
                 timeout: .seconds(1),
                 checkCancellation: true
             ) {
-                do {
-                    try Task.checkCancellation()
-                    var latest = try entries()
-                    try update(&latest)
-                    try Task.checkCancellation()
-                    try Self.data(for: latest).write(to: settings, options: .atomic)
-                } catch {
-                    bodyError = error
-                }
+                bodyResult = Result { try body() }
             }
         } catch is CancellationError {
             throw CancellationError()
         } catch is POSIXError {
             throw LuttyError.message("Could not lock the Personal Auto preferences.")
         }
-        if let bodyError { throw bodyError }
+        switch bodyResult {
+        case .success(let value): return value
+        case .failure(let error): throw error
+        case nil: throw LuttyError.message("Could not lock the Personal Auto preferences.")
+        }
     }
 
     private static func data(for entries: [Entry]) throws -> Data {

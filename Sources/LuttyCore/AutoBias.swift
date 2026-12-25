@@ -58,6 +58,20 @@ public struct AutoBias: Codable, Equatable, Sendable {
         return result
     }
 
+    /// Resets every control that Personal Auto carries back to its clamped value in `baseline`, leaving
+    /// unrelated Picture fields untouched.
+    public static func resetControls(
+        in picture: PictureAdjustments,
+        to baseline: PictureAdjustments
+    ) -> PictureAdjustments {
+        var result = picture
+        for control in Control.allCases {
+            let keyPath = control.keyPath
+            result[keyPath: keyPath] = PictureAdjustments.clamp(baseline[keyPath: keyPath], to: control.range)
+        }
+        return result
+    }
+
     /// Applies only the offsets belonging to `controls` (used by Auto Adjust and Enhance picture steps),
     /// clamping each shifted value to its legal slider range and rounding to `control.step` so sliders remain clean.
     public func applying(

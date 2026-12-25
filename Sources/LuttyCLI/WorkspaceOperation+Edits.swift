@@ -162,6 +162,10 @@ extension WorkspaceOperation {
             var file: String, source: URL, revision: UnifyFileFingerprint, record: EnhanceRecord
             var requested: [EnhanceStep], original: Decision, grade: Grade, options: Enhance.Options
         }
+        let biasEntries = (try? AutoBiasStore.shared.entries()) ?? []
+        let cameras = biasEntries.isEmpty
+            ? [:]
+            : await AutoBiasCommands.readCameraIdentities(for: files.map { URL(fileURLWithPath: $0) })
         var items: [Item] = []
         for file in files {
             let source = URL(fileURLWithPath: file)
@@ -171,7 +175,16 @@ extension WorkspaceOperation {
             if unedited, state.decisions[file] != nil || requested.isEmpty { continue }
             let original = state.decision(file)
             let grade = try original.grade(library: state.styleURLs)
-            let options = Enhance.Options(steps: requested, declined: record.declined, styleAutoMethod: styleAutoMethod)
+            let supportedInput = grade.input.supported(for: source)
+            let autoBias = try AutoBiasCommands.resolveBias(
+                for: source, input: supportedInput, entries: biasEntries, cameras: cameras
+            )
+            let options = Enhance.Options(
+                steps: requested,
+                declined: record.declined,
+                styleAutoMethod: styleAutoMethod,
+                autoBias: autoBias
+            )
             items.append(Item(file: file, source: source, revision: revision, record: record, requested: requested,
                               original: original, grade: grade, options: options))
         }
@@ -246,6 +259,13 @@ extension WorkspaceOperation {
                 }
             }
             if !WorkspaceHistory.decisionsEqual(original, decision) {
+                let appliedAutoPicture = result.outcomes.contains {
+                    $0.state == .applied && ($0.step == .tone || $0.step == .whiteBalance || $0.step == .vibrance)
+                }
+                if !dryRun, appliedAutoPicture, let raw = result.unbiasedPicture,
+                   item.grade.autoMode.resolved(for: source, input: item.grade.input.supported(for: source)) == .off {
+                    decision.autoBiasBaseline = raw
+                }
                 changed = true
                 next.decisions[file] = decision
             }

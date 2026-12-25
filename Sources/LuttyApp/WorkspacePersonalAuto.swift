@@ -8,9 +8,16 @@ extension Notification.Name {
 /// The Adjustments values a remembered-tweaks nudge is measured from.
 struct PersonalAutoBaseline: Equatable {
     let picture: PictureAdjustments
-    /// True when this session turned Normalise Source on for the file. False when it was already on when the
-    /// file was shown, or the user restarted the measurement: earlier settings from before it are then unknown.
+    /// True when this session turned Normalise Source on, ran Auto Adjust, or ran Enhance on the file.
+    /// False when Normalise Source was already on when the file was shown, or the user restarted the
+    /// measurement: earlier settings from before it are then unknown.
     let fromEnabling: Bool
+    /// Remembered-tweaks offset applied directly into the Adjustments sliders by Auto Adjust or Enhance
+    /// while Normalise Source is off. Cleared when switched off for this file.
+    var appliedSliderBias: AutoBias? = nil
+    /// Slider values right after Auto Adjust or Enhance applied `appliedSliderBias`, so switching it off
+    /// subtracts only the offset and keeps any later manual nudge.
+    var appliedSliderPicture: PictureAdjustments? = nil
 }
 
 /// The selected item's resolved preference. It drives the Styles controls only, never rendering.
@@ -70,6 +77,14 @@ fileprivate struct PersonalAutoContext: Equatable, Sendable {
     let input: InputProfile
     let kind: AutoBiasKey.Kind
     let infoRevision: Int
+}
+
+fileprivate struct PersonalAutoBatchTarget: Sendable {
+    let url: URL
+    let input: InputProfile
+    let kind: AutoBiasKey.Kind
+    let startBias: AutoBias?
+    let revision: UnifyFileFingerprint
 }
 
 fileprivate struct CachedPersonalAutoCamera: Sendable {
@@ -165,6 +180,45 @@ fileprivate enum PersonalAutoReader {
         await Task.detached(priority: .userInitiated) {
             await Self.camera(for: source, cached: cached)
         }.value
+    }
+
+    static func cameras(for sources: [URL]) async -> [URL: PersonalAutoCameraRead] {
+        var startRevisions: [URL: UnifyFileFingerprint] = [:]
+        var present: [URL] = []
+        for source in sources where startRevisions[source] == nil {
+            if let revision = UnifyFileFingerprint.resolved(source) {
+                startRevisions[source] = revision
+                present.append(source)
+            }
+        }
+        guard !present.isEmpty else { return [:] }
+        let catalog: [URL: MediaMetadata]
+        do {
+            catalog = try await MediaMetadataReader.readCatalog(present)
+        } catch {
+            var fallback: [URL: MediaMetadata] = [:]
+            for source in present {
+                guard !Task.isCancelled else { return [:] }
+                if let metadata = try? await MediaMetadataReader.read(source) {
+                    fallback[source] = metadata
+                }
+            }
+            catalog = fallback
+        }
+        guard !Task.isCancelled else { return [:] }
+        var reads: [URL: PersonalAutoCameraRead] = [:]
+        for source in present {
+            let startRevision = startRevisions[source]
+            let unchanged = UnifyFileFingerprint.resolved(source) == startRevision
+            let metadata = catalog[source]
+            reads[source] = PersonalAutoCameraRead(
+                camera: unchanged ? AutoBiasCameraIdentity(metadata: metadata) : nil,
+                revision: startRevision,
+                verified: unchanged && metadata != nil,
+                stable: unchanged
+            )
+        }
+        return reads
     }
 }
 
@@ -308,12 +362,31 @@ extension Workspace {
 
     var personalAutoBaseline: PersonalAutoBaseline? { selection.flatMap { personalAutoBaselines[$0] } }
 
-    /// The current preference when it differs from the item's stored copy and Auto is on.
+    /// The remembered-tweaks offset genuinely active on the selected file right now — either its stored
+    /// `grade.autoBias` (when Normalise Source is on) or the offset Auto Adjust / Enhance applied to its sliders.
+    var personalAutoActiveItemBias: AutoBias? {
+        if personalAutoIsOn {
+            guard let itemBias = grade.autoBias, !itemBias.isEmpty else { return nil }
+            return itemBias
+        }
+        guard let applied = personalAutoBaseline?.appliedSliderBias, !applied.isEmpty else { return nil }
+        return applied
+    }
+
+    /// A saved preference that will apply next time Auto Adjust or Enhance runs on this file, shown quietly only
+    /// when no offset is currently active on the file and Normalise Source is off.
+    var personalAutoSavedPreviewBias: AutoBias? {
+        guard personalAutoActiveItemBias == nil, !personalAutoIsOn else { return nil }
+        guard let offset = personalAutoPreference?.offset, !offset.isEmpty else { return nil }
+        return offset
+    }
+
+    /// The current preference when it differs from the item's stored copy and Normalise Source is on
+    /// (including when the preference was removed or muted to zero while the item still keeps an older copy).
     var personalAutoUpdateAvailable: Bool {
         guard personalAutoIsOn, let context = personalAutoContext, let preference = personalAutoPreference,
-              preference.matches(context),
-              let offset = preference.offset else { return false }
-        return offset != grade.autoBias
+              preference.matches(context) else { return false }
+        return preference.offset != grade.autoBias
     }
 
     /// The Normalise Source picker. Turning it on for a file that had it off records the Adjustments sliders as
@@ -365,6 +438,7 @@ extension Workspace {
     func presentPersonalAuto() {
         guard let context = personalAutoContext else {
             personalAutoPreference = nil
+            personalAutoSuggestion = nil
             return
         }
         if personalAutoIsOn, personalAutoBaselines[context.source] == nil {
@@ -372,6 +446,7 @@ extension Workspace {
         }
         if personalAutoPreference.map({ !$0.matches(context) }) ?? false {
             personalAutoPreference = nil
+            personalAutoSuggestion = nil
         }
         refreshPersonalAutoPreference()
     }
@@ -413,8 +488,10 @@ extension Workspace {
                 key: resolved?.key,
                 offset: resolved?.offset
             )
+            refreshPersonalAutoSuggestion()
         case .failure(let error):
             personalAutoPreference = nil
+            personalAutoSuggestion = nil
             personalAutoNotice = FailureText(
                 doing: "read your remembered tweaks", unaffected: "Auto Adjust was used without them.", error: error).text
         }
@@ -527,13 +604,41 @@ extension Workspace {
         }
     }
 
-    /// Switches the stored offset off for the selected file, as one undoable edit.
+    /// Switches the active remembered-tweaks offset off for the selected file, as one undoable edit.
+    /// Works both when Normalise Source stores `grade.autoBias` and when Auto Adjust or Enhance applied the
+    /// offset directly into the Adjustments sliders.
     func clearItemPersonalAuto() {
-        guard grade.autoBias != nil else { return }
+        if personalAutoIsOn, grade.autoBias != nil {
+            personalAutoRequest += 1
+            var next = grade
+            next.autoBias = nil
+            edit("Turn Off Remembered Tweaks for This File", scope: .styles, grade: next)
+            return
+        }
+        guard !personalAutoIsOn,
+              let asset = selection,
+              var baseline = personalAutoBaselines[asset],
+              let appliedBias = baseline.appliedSliderBias,
+              let appliedPicture = baseline.appliedSliderPicture else { return }
         personalAutoRequest += 1
         var next = grade
-        next.autoBias = nil
-        edit("Turn Off Remembered Tweaks for This File", scope: .styles, grade: next)
+        for control in appliedBias.offsets.keys {
+            let keyPath = control.personalAutoKeyPath
+            let range = control.personalAutoRange
+            let delta = appliedPicture[keyPath: keyPath] - baseline.picture[keyPath: keyPath]
+            guard delta != 0 else { continue }
+            let shifted = next.picture[keyPath: keyPath] - delta
+            next.picture[keyPath: keyPath] = min(max(shifted, range.lowerBound), range.upperBound)
+        }
+        baseline.appliedSliderBias = nil
+        baseline.appliedSliderPicture = nil
+        personalAutoBaselines[asset] = baseline
+        if styleAutoReport?.asset == asset {
+            styleAutoReport?.appliedBias = nil
+        }
+        if next.picture != grade.picture {
+            edit("Turn Off Remembered Tweaks for This File", scope: .styles, grade: next)
+        }
     }
 
     /// Copies the current remembered tweaks to the selected file, as one undoable edit. The preference is read
@@ -553,14 +658,349 @@ extension Workspace {
                   self.personalAutoIsOn, self.grade.autoBias == startBias,
                   lookup.isCurrent(for: context.source) else { return }
             self.applyPersonalAutoLookup(lookup, context: context)
-            guard case .success(let resolved) = lookup.resolved, let offset = resolved?.offset else {
-                if case .success = lookup.resolved { self.personalAutoNotice = "There are no remembered tweaks for this file now." }
+            guard case .success(let resolved) = lookup.resolved else { return }
+            let offset = resolved?.offset
+            guard offset != startBias else {
+                if offset == nil {
+                    self.personalAutoNotice = "There are no remembered tweaks for this file now."
+                }
                 return
             }
-            guard offset != startBias else { return }
             var next = self.grade
             next.autoBias = offset
             self.edit("Update Remembered Tweaks", scope: .styles, grade: next)
+        }
+    }
+
+    /// Copies the current remembered tweaks onto every target file whose Normalise Source is on, as one undoable step.
+    func updatePersonalAuto(for targets: [URL], scope: EditScope = .batch) {
+        let present = Set(media)
+        var seen: Set<URL> = []
+        let ordered = targets.filter { present.contains($0) && seen.insert($0).inserted }
+        guard !ordered.isEmpty else { return }
+
+        personalAutoBatchRequest += 1
+        let request = personalAutoBatchRequest
+        personalAutoBatchUpdating = true
+        personalAutoBatchSummary = nil
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.loadLibrarySlice(forFiles: ordered)
+            guard self.personalAutoBatchRequest == request else { return }
+            if self.needsSavedEdits(ordered) {
+                self.personalAutoBatchUpdating = false
+                let message = "Couldn’t read the saved edits for every target file, so nothing was changed."
+                self.personalAutoBatchSummary = message
+                self.status = message
+                luttyAnnounce(message)
+                return
+            }
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                if self.whenCameraTagsKnown(ordered, { continuation.resume() }) { continuation.resume() }
+            }
+            guard self.personalAutoBatchRequest == request else { return }
+
+            var snapshots: [PersonalAutoBatchTarget] = []
+            for url in ordered where self.media.contains(url) {
+                let current = self.resolvedGrade(for: url)
+                let input = current.input.supported(for: url)
+                guard current.autoMode.resolved(for: url, input: input) != .off,
+                      let revision = UnifyFileFingerprint.resolved(url) else { continue }
+                snapshots.append(PersonalAutoBatchTarget(
+                    url: url,
+                    input: input,
+                    kind: AutoBiasKey.Kind(source: url),
+                    startBias: current.autoBias,
+                    revision: revision
+                ))
+            }
+            guard !snapshots.isEmpty else {
+                self.personalAutoBatchUpdating = false
+                let message = "None of the target files have Normalise Source on, so nothing was changed."
+                self.personalAutoBatchSummary = message
+                self.personalAutoNotice = message
+                self.status = message
+                luttyAnnounce(message)
+                return
+            }
+
+            let targetsToResolve = snapshots
+            let resolvedResult = await Task.detached(priority: .userInitiated) { () -> Result<[(PersonalAutoBatchTarget, AutoBias?)], Error> in
+                do {
+                    let entries = try AutoBiasStore.shared.entries()
+                    let cameraReads = await PersonalAutoReader.cameras(for: targetsToResolve.map(\.url))
+                    var updates: [(PersonalAutoBatchTarget, AutoBias?)] = []
+                    for snap in targetsToResolve {
+                        guard let read = cameraReads[snap.url], read.stable, read.revision == snap.revision else { continue }
+                        let entry = AutoBiasStore.resolve(
+                            entries, camera: read.camera, profile: snap.input, kind: snap.kind
+                        )
+                        let bias = try entry?.resolvedOffset()
+                        updates.append((snap, bias))
+                    }
+                    return .success(updates)
+                } catch {
+                    return .failure(error)
+                }
+            }.value
+
+            guard self.personalAutoBatchRequest == request else { return }
+            self.personalAutoBatchUpdating = false
+
+            switch resolvedResult {
+            case .failure(let error):
+                let message = FailureText(
+                    doing: "read your remembered tweaks",
+                    unaffected: "Your files are unchanged.",
+                    error: error
+                ).text
+                self.personalAutoBatchSummary = message
+                self.personalAutoNotice = message
+                self.status = message
+                luttyAnnounce(message)
+            case .success(let resolved):
+                var changes: [EditHistoryChange] = []
+                var grades: [URL: Grade] = [:]
+                for (snap, bias) in resolved {
+                    guard self.media.contains(snap.url),
+                          UnifyFileFingerprint.resolved(snap.url) == snap.revision else { continue }
+                    let current = self.resolvedGrade(for: snap.url)
+                    let input = current.input.supported(for: snap.url)
+                    guard input == snap.input,
+                          current.autoMode.resolved(for: snap.url, input: input) != .off,
+                          current.autoBias == snap.startBias,
+                          current.autoBias != bias else { continue }
+                    var next = current
+                    next.autoBias = bias
+                    changes.append(EditHistoryChange(media: snap.url, before: current, after: next))
+                    grades[snap.url] = next
+                }
+                guard !changes.isEmpty else {
+                    let message = "Target files already use your latest remembered tweaks."
+                    self.personalAutoBatchSummary = message
+                    self.personalAutoNotice = message
+                    self.status = message
+                    luttyAnnounce(message)
+                    self.refreshPersonalAutoPreference()
+                    return
+                }
+                self.applyGradeChanges(changes, grades: grades, label: "Update Remembered Tweaks", scope: scope)
+                let count = changes.count
+                let noun = count == 1 ? "file" : "files"
+                let message = "Updated remembered tweaks on \(count) \(noun). Undo restores them all."
+                self.personalAutoBatchSummary = message
+                self.personalAutoNotice = message
+                self.status = message
+                luttyAnnounce(message)
+                self.refreshPersonalAutoPreference()
+            }
+        }
+    }
+
+    /// Records the plain-Auto Picture baseline after single-file Enhance applies Tone, White Balance or Vibrance
+    /// while Normalise Source is off, so Remember My Tweaks, per-file switch-off and Stage 2 suggestions work after Enhance.
+    func recordEnhancePersonalAutoBaseline(
+        result: EnhanceResult,
+        acceptedOutcomes: [EnhanceOutcome],
+        nextPicture: PictureAdjustments,
+        asset: URL
+    ) {
+        guard selection == asset, !personalAutoIsOn, let raw = result.unbiasedPicture else { return }
+        let acceptedPictureSteps = Set(
+            acceptedOutcomes
+                .filter { $0.state == .applied || $0.state == .ok }
+                .map(\.step)
+                .filter { $0 == .tone || $0 == .whiteBalance || $0 == .vibrance }
+        )
+        guard !acceptedPictureSteps.isEmpty else { return }
+        var baselinePicture = nextPicture
+        for step in acceptedPictureSteps {
+            switch step {
+            case .tone:
+                baselinePicture.exposure = raw.exposure
+                baselinePicture.brilliance = raw.brilliance
+                baselinePicture.contrast = raw.contrast
+                baselinePicture.highlights = raw.highlights
+                baselinePicture.shadows = raw.shadows
+                baselinePicture.blackPoint = raw.blackPoint
+            case .whiteBalance:
+                baselinePicture.warmth = raw.warmth
+                baselinePicture.tint = raw.tint
+            case .vibrance:
+                baselinePicture.vibrance = raw.vibrance
+            default:
+                break
+            }
+        }
+        let appliedBias = (result.appliedAutoBias != nil && baselinePicture != nextPicture) ? result.appliedAutoBias : nil
+        personalAutoBaselines[asset] = PersonalAutoBaseline(
+            picture: baselinePicture,
+            fromEnabling: true,
+            appliedSliderBias: appliedBias,
+            appliedSliderPicture: appliedBias != nil ? nextPicture : nil
+        )
+    }
+
+    // MARK: - Stage 2 Suggestions
+
+    /// Observes direct manual Picture tweaks after Auto in this session. Programmatic edits (Auto Adjust, Enhance,
+    /// resets, recipes, paste, Automation, Undo, linked looks) do not count.
+    func personalAutoGradeCommitted(from old: Grade, to new: Grade, asset: URL) {
+        guard editIntent == nil, !applyingEditHistory, !switchingMedia,
+              recordedStyleAuto == nil, recordedEnhance == nil else { return }
+        guard old.picture != new.picture else { return }
+        guard let baseline = personalAutoBaselines[asset], baseline.fromEnabling else { return }
+        if sliderGesture != nil {
+            personalAutoPendingSuggestionAsset = asset
+            return
+        }
+        personalAutoSuggestionDebounceTask?.cancel()
+        personalAutoSuggestionDebounceTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard let self, !Task.isCancelled else { return }
+            self.recordPersonalAutoObservation(for: asset)
+        }
+    }
+
+    /// Flushes a dragged slider's post-Auto tweak once the drag ends.
+    func personalAutoSliderEditingEnded() {
+        guard let asset = personalAutoPendingSuggestionAsset else { return }
+        personalAutoPendingSuggestionAsset = nil
+        recordPersonalAutoObservation(for: asset)
+    }
+
+    /// Removes evidence for any file whose edit was undone so undone changes never count toward a suggestion.
+    func personalAutoDidUndo(affected: Set<URL>) {
+        guard !affected.isEmpty else { return }
+        if let pending = personalAutoPendingSuggestionAsset, affected.contains(pending) {
+            personalAutoPendingSuggestionAsset = nil
+        }
+        if let selection, affected.contains(selection) {
+            personalAutoSuggestionDebounceTask?.cancel()
+        }
+        let fileIDs = affected.map(AutoBiasSuggestionEvidence.fileIdentifier(for:))
+        let currentSelection = selection
+        Task { @MainActor [weak self] in
+            await Task.detached(priority: .utility) {
+                for fileID in fileIDs {
+                    try? AutoBiasStore.shared.removeObservedFile(fileID: fileID)
+                }
+            }.value
+            guard let self, self.selection == currentSelection else { return }
+            self.refreshPersonalAutoSuggestion()
+        }
+    }
+
+    /// Clears Auto baselines for files whose Picture sliders were overwritten externally (paste, recipe, Automation,
+    /// linked looks, Batch Enhance) so those changes are never counted as manual post-Auto tweaks.
+    func personalAutoExternalGradesApplied(_ changes: [EditHistoryChange]) {
+        for change in changes where change.before.picture != change.after.picture {
+            personalAutoBaselines[change.media] = nil
+            if personalAutoPendingSuggestionAsset == change.media {
+                personalAutoPendingSuggestionAsset = nil
+            }
+            if selection == change.media {
+                personalAutoSuggestionDebounceTask?.cancel()
+            }
+        }
+    }
+
+    private func recordPersonalAutoObservation(for asset: URL) {
+        guard selection == asset,
+              let context = personalAutoContext,
+              let baseline = personalAutoBaselines[asset],
+              baseline.fromEnabling else { return }
+        let adjusted = personalAutoIsOn
+            ? (grade.autoBias?.applying(to: grade.picture) ?? grade.picture)
+            : grade.picture
+        guard let offset = try? AutoBias.difference(from: baseline.picture, to: adjusted) else { return }
+        let fileID = AutoBiasSuggestionEvidence.fileIdentifier(for: asset)
+        let kind = context.kind
+        let cachedCamera = cachedPersonalAutoCamera(for: context)
+        personalAutoSuggestionRequest += 1
+        let request = personalAutoSuggestionRequest
+        Task { @MainActor [weak self] in
+            let suggestion = await Task.detached(priority: .utility) { () -> AutoBiasSuggestion? in
+                let read = await PersonalAutoReader.camera(for: asset, cached: cachedCamera)
+                guard read.stable, let camera = read.camera else { return nil }
+                let key = AutoBiasSuggestionKey(camera: camera, kind: kind)
+                return try? AutoBiasStore.shared.recordObservation(
+                    fileID: fileID,
+                    key: key,
+                    offset: offset.isEmpty ? nil : offset,
+                    source: .manual
+                )
+            }.value
+            guard let self, self.personalAutoSuggestionRequest == request, self.selection == asset else { return }
+            self.personalAutoSuggestion = suggestion
+        }
+    }
+
+    /// Checks whether the selected file's camera and kind currently has an undismissed Stage 2 suggestion.
+    func refreshPersonalAutoSuggestion() {
+        guard let asset = selection,
+              let preference = personalAutoPreference,
+              let camera = preference.camera else {
+            personalAutoSuggestion = nil
+            return
+        }
+        let key = AutoBiasSuggestionKey(camera: camera, kind: preference.kind)
+        personalAutoSuggestionRequest += 1
+        let request = personalAutoSuggestionRequest
+        Task { @MainActor [weak self] in
+            let suggestion = await Task.detached(priority: .utility) { () -> AutoBiasSuggestion? in
+                try? AutoBiasStore.shared.suggestion(for: key)
+            }.value
+            guard let self, self.personalAutoSuggestionRequest == request, self.selection == asset else { return }
+            self.personalAutoSuggestion = suggestion
+        }
+    }
+
+    /// Accepts the active Stage 2 suggestion, saving the averaged offset for that camera and kind.
+    /// Existing edits on files are left untouched.
+    func acceptPersonalAutoSuggestion() {
+        guard let suggestion = personalAutoSuggestion else { return }
+        personalAutoSuggestion = nil
+        let title = PersonalAutoText.key(suggestion.key.autoBiasKey)
+        let summary = PersonalAutoText.summary(suggestion.offset)
+        Task { @MainActor [weak self] in
+            let failure = await Task.detached(priority: .userInitiated) { () -> String? in
+                do {
+                    try AutoBiasStore.shared.acceptSuggestion(suggestion)
+                    return nil
+                } catch {
+                    return FailureText(
+                        doing: "save your remembered tweaks",
+                        unaffected: "Your files are unchanged.",
+                        error: error
+                    ).text
+                }
+            }.value
+            guard let self else { return }
+            if let failure {
+                self.personalAutoNotice = failure
+                self.status = failure
+                luttyAnnounce(failure)
+                return
+            }
+            let notice = "Saved remembered tweaks for \(title): \(summary)."
+            self.personalAutoNotice = notice
+            self.lastCommandNotice = notice
+            self.status = notice
+            luttyAnnounce(notice)
+            NotificationCenter.default.post(name: .luttyAutoBiasStoreDidChange, object: nil)
+            self.refreshPersonalAutoPreference()
+        }
+    }
+
+    /// Permanently dismisses the active Stage 2 suggestion for its camera and kind.
+    func dismissPersonalAutoSuggestion() {
+        guard let suggestion = personalAutoSuggestion else { return }
+        personalAutoSuggestion = nil
+        let key = suggestion.key
+        Task.detached(priority: .utility) {
+            try? AutoBiasStore.shared.dismissSuggestion(for: key)
         }
     }
 

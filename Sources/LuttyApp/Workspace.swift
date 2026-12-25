@@ -1346,6 +1346,7 @@ final class Workspace: ObservableObject {
                 objectWillChange.send()
             }
             menuRefresh.sliderEnded()
+            personalAutoSliderEditingEnded()
         }
     }
 
@@ -1638,9 +1639,16 @@ final class Workspace: ObservableObject {
     @Published var personalAutoPreference: PersonalAutoPreference?
     @Published var personalAutoReview: PersonalAutoReview?
     @Published var personalAutoNotice: String?
+    @Published var personalAutoSuggestion: AutoBiasSuggestion?
+    @Published var personalAutoBatchUpdating = false
+    @Published var personalAutoBatchSummary: String?
     /// Increment for each edit request and each preference refresh, so a read that finishes late is dropped.
     var personalAutoRequest = 0
     var personalAutoPreferenceRequest = 0
+    var personalAutoBatchRequest = 0
+    var personalAutoSuggestionRequest = 0
+    var personalAutoPendingSuggestionAsset: URL?
+    var personalAutoSuggestionDebounceTask: Task<Void, Never>?
     @Published var compareMode: String? {
         didSet {
             let previousSection = activeSectionCompare
@@ -2613,6 +2621,7 @@ final class Workspace: ObservableObject {
                                            enhance: editIntent == nil ? nil : recordedEnhance)
                         // Turning framing or loudness on by hand allows that Enhance step again. Undo never does.
                         enhanceDirectEditCommitted(from: oldValue, to: grade, asset: selection)
+                        personalAutoGradeCommitted(from: oldValue, to: grade, asset: selection)
                         if recordedEnhance != nil, !isCaptureSession {
                             LuttySettings.shared.markFirstRunStepCompleted("enhance")
                         }

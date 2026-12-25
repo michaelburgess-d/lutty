@@ -472,6 +472,7 @@ extension Workspace {
         }
         commitEnhanceEdit(label, scope: scope, grade: next, touchesFrame: !keepDraft && !levelFields.isEmpty,
                           recording: recording)
+        recordEnhancePersonalAutoBaseline(result: result, acceptedOutcomes: outcomes, nextPicture: next.picture, asset: asset)
         EnhanceFrontDoorStore.markSeen(video: GradeEngine.isVideo(asset))
         if asset == tutorials.run?.source { tutorials.perform(single ? .enhanceResult : .enhance) }
         if let postRun = EnhancePresentation.formatPostRunNotice(chips: applied) {

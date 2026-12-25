@@ -234,10 +234,13 @@ extension Workspace {
             let grade = resolvedGrade(for: url)
             let declined = record.declined
             let styleMethod = LuttySettings.shared.styleAutoMethod
+            let supportedInput = grade.input.supported(for: url)
             do {
+                let autoBias = await Workspace.resolveAutoBias(for: url, input: supportedInput)
                 let result = try await EnhanceAnalysis.run(grade, source: url, steps: steps, declined: declined,
                                                            loudnessTarget: previewLoudnessTarget,
                                                            styleAutoMethod: styleMethod,
+                                                           autoBias: autoBias,
                                                            engine: previewEngine)
                 guard folderEnhanceCurrent(request, scan: scan, folder: folder) else { return }
                 items.append(FolderEnhanceItem(url: url, grade: grade, fingerprint: revision, declined: declined,

@@ -1161,6 +1161,17 @@ private struct StylesSourceSectionView: View {
                 .foregroundStyle(LuttyTheme.secondary)
                 .optionTooltip("Source Normalised", detail: wbDetail)
         }
+        if workspace.personalAutoIsOn, let bias = workspace.grade.autoBias, !bias.isEmpty {
+            LuttyChip(
+                "+ my tweaks",
+                icon: "person.crop.circle.badge.checkmark",
+                detail: "\(PersonalAutoText.summary(bias))\nClick to turn off remembered tweaks on this file. ⌘Z brings them back.",
+                isSelected: true,
+                action: workspace.clearItemPersonalAuto
+            )
+            .accessibilityLabel("Normalise Source plus remembered tweaks")
+            .accessibilityValue(PersonalAutoText.summary(bias))
+        }
         if workspace.currentFolder != nil {
             LuttyIconButton(
                 title: "Use Settings for New Files",
