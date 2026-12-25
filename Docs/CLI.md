@@ -109,13 +109,33 @@ lutty-cli --project Book.luttyproj collection export "Autumn Book" ./book --cont
 
 - Names are case-insensitive and unique per project. `collection show` reports each file as `ready`, `missing`, or `changed`.
 - `collection add` appends (or inserts at `--position N`), skips pictures already present (`alreadyThere`) unless `--repeat` is passed, and defaults photos to project edits and film frames to original unless `--edits` overrides (a saved plan keeps its own choice).
-- `PICTURE` is a 1-based position or an ID from `collection show`. Pinned pictures keep their position when others move. Notes are never exported.
+- `PICTURE` is a 1-based position or an ID from `collection show`. Pinned pictures keep their position when others move. `collection set --focus X,Y|centre` is the part of a picture to keep when a proof page is filled (0 to 1 from the top left). Notes are never exported.
 - `collection look` applies a whole-collection look; `--source` sets a per-file look underneath; `--picture` overrides specific pictures on `--layer film|collection`. `--strength` alone adjusts the current look; `--clear` returns to the shared look or none.
 - `collection source` switches all of a file's pictures between edited and original (`--edits`), sets a film's credit (`--title`), or accepts a replaced film (`--accept`, only when every chosen frame stays at the exact same timestamp).
-- `collection search` searches sibling and embedded subtitles (and pictures when a search model is installed), returning `seconds` for `collection add --at` and `coverage` (tracks read, sampling interval, and unsearched items).
+- `collection search` searches sibling and embedded subtitles, words shown on screen (skip with `--no-text`), and pictures when a search model is installed, returning `seconds` for `collection add --at` (none for photos) and `coverage` (tracks read, `textInterval`, `pictureInterval`, and unsearched items).
 - `collection undo`/`redo` persist with the project.
 - `collection export` writes numbered full-size stills without overwriting; missing or changed files stop export unless `--skip-missing` is set (listed in `omitted`).
-- `collection proof` writes a review PDF (not print-ready), one picture per page, defaulting to A4 landscape with 15 mm margins (`--captions` adds page number, filename, and time); `lowResolution` flags pictures under 150 ppi.
+- `collection page` saves how the PDF proof is laid out (paper, orientation, one picture, pairs or a contact sheet, whole or filled, margin, captions, credits). `collection proof` writes that review PDF (not print-ready; at first A4 landscape, 15 mm margins, one whole picture per page); the same options change one run only. `lowResolution` flags pages with a picture under 150 ppi, and `lowResolutionPictures` names them.
+- `collection style` keeps named page styles outside any project, with page setup and credit type but never file names, titles, dialogue, or notes. `style apply` is one undo step; a missing font stops it unless `--font` names an installed one. `LUTTY_PAGE_STYLES_PATH` or `LUTTY_PAGE_STYLES_DIR` moves the styles.
+
+## Clip sequences
+
+A clip sequence turns one long video in a Photo & Video or Reel project into numbered short clips. It is saved in the project and never changes the video. Every command requires `--project`.
+
+```sh
+lutty-cli --project Lesson.luttyproj clips find Lesson.mp4 --split silence --lead-in 0.4 --lead-out 0.4 --min-length 2 --short merge
+lutty-cli --project Lesson.luttyproj clips set Lesson.mp4 1 --title "Introduction" --start 0.5 --end 18
+lutty-cli --project Lesson.luttyproj clips export Lesson.mp4 ./clips --name "{index:02} - {title}" --dry-run
+```
+
+- A clip is named by its position from 1 or its ID. Times are seconds in the original video. `clips merge` joins a clip to the next only when they follow each other in the video.
+- `clips undo`/`redo` cover every clip change in the project and persist with it.
+- `clips titles` gives each clip without a typed title one from its first sentence, from a saved transcript, then subtitles. It never transcribes; with neither it fails `E_NO_SPEECH`. `noSpeech` lists clips in which nothing is said, and `clips show` marks these titles `titleSuggested`.
+- `clips options` saves the name pattern, shapes, captions and title card; the same options on `clips export` apply to that run only.
+- `--title-card on` opens each titled clip with its title for 2.5 s (half the clip if under 5 s) without changing length, sound or captions. `--title-style` takes `opening-title` (default), `editorial-title`, `chapter-title`, `black-card` or `color-card`.
+- `clips export` uses the video's own grade, cuts, speed changes, text and sound, writes an `.srt` beside each video with captions on, and never replaces files. Names can use `{index}`, `{index:02}`, `{title}`, `{source}`, and `{shape}`; with several shapes and no `{shape}`, names end in the shape. A shape the preset can't make is a `problem` and the others go ahead; a `note` says when `original` gets bars.
+- `clips chapters` prints or writes a chapter list for the whole edited film, starting at `0:00`, and warns about fewer than three chapters, chapters under 10 seconds, and clips that start in the same second (only the first is kept).
+- `clips contents` lists or writes a CSV of the included clips: number, title, start, end, length, and the file names of a first export into an empty folder. It never overwrites.
 
 ## Media, culling, moments, and search
 

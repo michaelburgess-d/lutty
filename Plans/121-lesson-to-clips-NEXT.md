@@ -4,9 +4,9 @@ Turn one long recording — a lesson, talk, podcast, meeting or event — into a
 
 **Built.** Stage 1: **Make Clip Sequence…** on a video finds clips from Moments or silence, or takes them by hand. They can be reviewed, reordered, trimmed, split, merged and exported with the film's own edits, on their own page or with `clips`. The list is saved in the project with its own undo.
 
-**Built.** Each clip can also be reframed to a shape such as 9:16, carry its captions, and be listed in a chapter file.
+**Built.** Each clip can also be reframed to a shape such as 9:16, carry its captions, and be listed in a chapter file or a contents file. Titles can be suggested from what is said, and shown on a card at the start of each clip.
 
-**Left:** title cards, transcript titles, and editorial suggestions.
+**Left:** end cards, titles read from slides, splitting by topic, and editorial suggestions.
 
 ## Why
 
