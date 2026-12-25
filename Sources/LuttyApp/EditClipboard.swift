@@ -433,6 +433,16 @@ struct EditClipboardMenuItems: View {
             workspace.applyPreviousEdits(to: pasteTargets, relativeTo: copySource)
         }
             .disabled(previous == nil || clipboard.applying || !pasteTargets.contains(where: { $0 != previous }))
+        if pasteTargets.count >= 2 {
+            Button("Link Look", systemImage: "link") {
+                workspace.linkLooks(pasteTargets)
+            }
+        }
+        if pasteTargets.contains(where: { workspace.isLookLinked($0) }) {
+            Button("Unlink Look", systemImage: "minus.circle") {
+                workspace.unlinkLooks(pasteTargets)
+            }
+        }
     }
 }
 

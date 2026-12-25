@@ -164,6 +164,9 @@ extension Workspace {
             }
             guard next.picture != grade.picture else { return }
             edit("Reset \(group.title)", scope: .styles, grade: next)
+            if group == .light || group == .color {
+                personalAutoStopSuggestions(for: selection)
+            }
 
         case .adjustmentLayer:
             sliderEditing(false)

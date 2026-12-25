@@ -480,7 +480,21 @@ final class Workspace: ObservableObject {
     }
     /// Local masked style layer currently drilled into on `Styles › Look` (Plan 106 / Plan 107).
     /// Cleared automatically when `selection` changes, when `page` leaves `.looks`, or when the layer is removed.
-    @Published var stylesDrilledMaskID: UUID? = nil
+    @Published var stylesDrilledMaskID: UUID? = nil {
+        didSet {
+            if oldValue != stylesDrilledMaskID { endPickingColour() }
+        }
+    }
+    /// Picking a colour in the picture (`ColourPicking.swift`).
+    @Published var colourPick: ColourPick?
+    /// The colour whose controls are shown.
+    @Published var selectedColour: UUID?
+    /// The colour whose part of the picture is marked: until it is switched off, and while its Range or Feather is held.
+    @Published var colourArea: ColourPick?
+    @Published var heldColourArea: ColourPick?
+    var colourPickTask: Task<Void, Never>? {
+        didSet { teardownBag.track("colourPickTask", task: colourPickTask) }
+    }
     /// One-shot flag consumed by `StylesPanel` to jump straight to `+ Add Mask › Brush` presets (Plan 106 / Plan 108).
     @Published var pendingOpenBrushPresets: Bool = false
 
@@ -764,11 +778,13 @@ final class Workspace: ObservableObject {
                 if activeSectionCompare != nil { activeSectionCompare = nil }
                 if page == .generation, generationLoaded, selection != nil { generation.clearJobPreview() }
                 enhanceSelectionChanged()
+                personalAutoSelectionChanged()
                 retouchSelectionChanged()
                 shotSelectionChanged()
                 shotMatchSelectionChanged()
                 quickLookOriginalSelectionChanged()
                 clearBrushTileGuardNotice()
+                endPickingColour()
                 if stylesDrilledMaskID != nil { stylesDrilledMaskID = nil }
                 carouselSplitFocusSlide = nil
                 exportSelectionChanged()
@@ -1325,6 +1341,7 @@ final class Workspace: ObservableObject {
         if editing {
             lastSliderGesture += 1
             sliderGesture = lastSliderGesture
+            personalAutoSliderEditingBegan()
         } else {
             sliderGesture = nil
         }
@@ -1336,6 +1353,7 @@ final class Workspace: ObservableObject {
                 objectWillChange.send()
             }
             menuRefresh.sliderEnded()
+            personalAutoSliderEditingEnded()
         }
     }
 
@@ -1417,7 +1435,11 @@ final class Workspace: ObservableObject {
             }
         }
     }
-    @Published var styleBrush = StyleBrushSettings(defaults: LuttySettings.shared.brushDefaults)
+    @Published var styleBrush = StyleBrushSettings(defaults: LuttySettings.shared.brushDefaults) {
+        didSet {
+            if styleBrush.enabled { endPickingColour() }
+        }
+    }
     /// Transient notice shown when the user clicks a Style Library tile while actively brush painting.
     @Published var brushTileGuardNotice: String?
     var brushTileGuardTask: Task<Void, Never>? {
@@ -1628,9 +1650,24 @@ final class Workspace: ObservableObject {
     @Published var personalAutoPreference: PersonalAutoPreference?
     @Published var personalAutoReview: PersonalAutoReview?
     @Published var personalAutoNotice: String?
+    @Published var personalAutoSuggestion: AutoBiasSuggestion?
+    @Published var personalAutoBatchUpdating = false
+    @Published var personalAutoBatchSummary: String?
     /// Increment for each edit request and each preference refresh, so a read that finishes late is dropped.
     var personalAutoRequest = 0
     var personalAutoPreferenceRequest = 0
+    var personalAutoBatchRequest = 0
+    var personalAutoSuggestionRequest = 0
+    var personalAutoPendingSuggestionAsset: URL?
+    var personalAutoSuggestionDebounceTask: Task<Void, Never>? {
+        didSet { teardownBag.track("personalAutoSuggestionDebounce", task: personalAutoSuggestionDebounceTask) }
+    }
+    var personalAutoObservationTask: Task<Void, Never>? {
+        didSet { teardownBag.track("personalAutoObservation", task: personalAutoObservationTask) }
+    }
+    var personalAutoObservationAsset: URL?
+    var personalAutoSuggestionQueue: Task<Void, Never>?
+    var personalAutoDismissedSuggestionKeys: Set<AutoBiasSuggestionKey> = []
     @Published var compareMode: String? {
         didSet {
             let previousSection = activeSectionCompare
@@ -2429,6 +2466,7 @@ final class Workspace: ObservableObject {
             if oldValue == .looks {
                 endBrushing()
                 setClickMaskEditing(false)
+                endPickingColour()
                 if stylesDrilledMaskID != nil { stylesDrilledMaskID = nil }
                 StyleTileHoverController.shared.cancel(in: self)
             } else if oldValue == .media {
@@ -2492,6 +2530,16 @@ final class Workspace: ObservableObject {
         }
     }
 
+    /// Clears `grade.lookLink` in place without re-entering `gradeDidChange`.
+    func clearCurrentLookLink(notify: Bool = true) {
+        guard editStore.untracked.lookLink != nil else { return }
+        editStore.grade.lookLink = nil
+        if let selection, decisions[selection] != nil {
+            decisions[selection]?.lookLink = nil
+        }
+        if notify { objectWillChange.send() }
+    }
+
     private func gradeDidChange(from oldValue: Grade) {
         do {
             if oldValue.timeline != grade.timeline {
@@ -2540,6 +2588,7 @@ final class Workspace: ObservableObject {
                 oldValue.look?.id != grade.look?.id || oldValue.unresolvedCreativeStyle != grade.unresolvedCreativeStyle ||
                 oldValue.technicalLook?.id != grade.technicalLook?.id ||
                 oldValue.unresolvedTechnicalStyle != grade.unresolvedTechnicalStyle || oldValue.strength != grade.strength ||
+                oldValue.lookLink != grade.lookLink ||
                 oldValue.crop != grade.crop || oldValue.cropRectangle != grade.cropRectangle ||
                 oldValue.customCropRatio != grade.customCropRatio || oldValue.cropVariants != grade.cropVariants ||
                 oldValue.geometry != grade.geometry || oldValue.stabilisation != grade.stabilisation ||
@@ -2559,9 +2608,29 @@ final class Workspace: ObservableObject {
                         continuousEditKey(from: oldValue, to: grade)
                     }
                     let gesture = merge == nil ? nil : sliderGesture
-                    if editHistory.record([EditHistoryChange(media: selection, before: oldValue, after: grade)],
+                    var recordedChanges = [EditHistoryChange(media: selection, before: oldValue, after: grade)]
+                    let linkedChanges = LinkedLooks.propagating(&recordedChanges) { id in
+                        linkedLookMembers(for: id)
+                    }
+                    let detachedLink = recordedChanges[0].after.lookLink == nil && grade.lookLink != nil
+                    let wasSharingLook = detachedLink && isLookLinked(selection)
+                    if detachedLink {
+                        clearCurrentLookLink(notify: quietSliderTick)
+                    }
+                    if editHistory.record(recordedChanges,
                                           label: intent.label, scope: intent.scope, coalescingKey: merge,
                                           gesture: gesture) {
+                        if !linkedChanges.isEmpty {
+                            applyLinkedLookChanges(linkedChanges)
+                        }
+                        if wasSharingLook {
+                            let reason = LinkedLooks.localisedMask(from: oldValue, to: grade)
+                                ? "part of it is masked"
+                                : "a style layer has a time range"
+                            let message = "This file no longer shares its look, because \(reason)."
+                            status = message
+                            luttyAnnounce(message)
+                        }
                         automation.capture(asset: selection, before: oldValue, after: grade,
                                            title: intent.label,
                                            mergeKey: merge.map { key in gesture.map { "\(key)#\($0)" } ?? key },
@@ -2573,6 +2642,7 @@ final class Workspace: ObservableObject {
                                            enhance: editIntent == nil ? nil : recordedEnhance)
                         // Turning framing or loudness on by hand allows that Enhance step again. Undo never does.
                         enhanceDirectEditCommitted(from: oldValue, to: grade, asset: selection)
+                        personalAutoGradeCommitted(from: oldValue, to: grade, asset: selection)
                         if recordedEnhance != nil, !isCaptureSession {
                             LuttySettings.shared.markFirstRunStepCompleted("enhance")
                         }
@@ -2618,6 +2688,7 @@ final class Workspace: ObservableObject {
         didSet {
             if cropEditing, depthSession.isPickingFocus { endPickingDepthFocus() }
             if cropEditing, depthSession.depthMaskPickLayerID != nil { endPickingDepthMask() }
+            if cropEditing { endPickingColour() }
             if cropEditing, smartMaskSession.clickMaskEditing { setClickMaskEditing(false) }
             if cropEditing != oldValue { syncViewerZoomIfNeeded() }
         }
@@ -2628,6 +2699,7 @@ final class Workspace: ObservableObject {
         didSet {
             if retouchEditing, depthSession.isPickingFocus { endPickingDepthFocus() }
             if retouchEditing, depthSession.depthMaskPickLayerID != nil { endPickingDepthMask() }
+            if retouchEditing { endPickingColour() }
             if retouchEditing, smartMaskSession.clickMaskEditing { setClickMaskEditing(false) }
         }
     }
@@ -3126,6 +3198,16 @@ final class Workspace: ObservableObject {
                 }
             }
         }
+        let autoBiasObserver = NotificationCenter.default.addObserver(
+            forName: .luttyAutoBiasStoreDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.refreshPersonalAutoPreference()
+            }
+        }
+        teardownBag.storeNotificationObserver("autoBiasStoreChange", token: autoBiasObserver)
         loadExportSets()
         loadUserExportPresets()
     }

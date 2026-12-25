@@ -169,6 +169,59 @@ struct EnhanceTests {
         #expect(partial.outcomes[1].summary == "Frame reader failed.")
         #expect(partial.after.cropRectangle == nil)
         #expect(partial.after.picture.exposure == 0.35 && partial.after.audio.normalizeLoudness)
+
+        try await verifyRememberedTweaksCountOnce()
+    }
+
+    private func verifyRememberedTweaksCountOnce() async throws {
+        let saved = try AutoBias(offsets: [.exposure: 0.2, .warmth: 0.3])
+        let steps: [EnhanceStep] = [.tone, .whiteBalance]
+        func run(_ grade: Grade, bias: AutoBias?) async throws -> EnhanceResult {
+            try await Enhance.run(grade, source: Self.still, options: .init(steps: steps, autoBias: bias),
+                                  analyzers: Self.analyzers())
+        }
+        let plain = try await run(Grade(), bias: nil).after.picture
+
+        // Normalise Source off: the tweaks are on the sliders and nowhere else.
+        let off = try await run(Grade(), bias: saved)
+        let shifted = off.after.picture
+        #expect(abs(shifted.exposure - 0.55) < 1e-9 && abs(shifted.warmth - 0.16) < 1e-9)
+        #expect(off.after.autoBias == nil && off.unbiasedPicture?.warmth == plain.warmth)
+
+        // Normalise Source on: the tweaks are in the file's offset and the sliders hold plain Auto.
+        var normalised = Grade()
+        normalised.autoMode = .auto
+        let on = try await run(normalised, bias: saved)
+        #expect(on.after.picture == plain && on.after.autoBias == saved)
+        normalised.autoBias = try AutoBias(offsets: [.warmth: 0.1])
+        let kept = try await run(normalised, bias: saved)
+        #expect(kept.after.picture == plain && kept.after.autoBias?.offsets == [.warmth: 0.1, .exposure: 0.2])
+        #expect(GradeEngine.styleControlMeasurementGrade(normalised).autoBias == nil)
+
+        // Whatever brings the two together (Normalise Source, paste, Undo, an update), each tweak counts once.
+        let saves = try JSONDecoder().decode(PictureAdjustments.self, from: JSONEncoder().encode(shifted))
+        #expect(saves == shifted)
+        let together = saved.applying(to: saves)
+        #expect(abs(together.exposure - 0.55) < 1e-9 && abs(together.warmth - 0.16) < 1e-9)
+        let updated = try AutoBias(offsets: [.warmth: 0.5]).applying(to: shifted)
+        #expect(abs(updated.warmth - 0.36) < 1e-9 && updated.exposure == shifted.exposure)
+        var byHand = shifted
+        byHand.warmth = 0.2
+        #expect(abs(saved.applying(to: byHand).warmth - 0.2) < 1e-9)
+        byHand.resetColor()
+        #expect(abs(saved.applying(to: byHand).warmth - 0.3) < 1e-9)
+
+        // Turning tweaks off moves only the sliders still where Auto left them.
+        #expect(shifted.autoTweaks.activeBias(in: shifted).map { Set($0.offsets.keys) } == [.exposure, .warmth])
+        var moved = shifted
+        moved.exposure = 1
+        #expect(moved.autoTweaks.activeBias(in: moved).map { Set($0.offsets.keys) } == [.warmth])
+        let cleared = moved.turningOffAutoTweaks()
+        #expect(cleared.exposure == 1 && cleared.warmth == plain.warmth)
+
+        // Switching a step off takes its record with it.
+        let reverted = try #require(off.reverting(.whiteBalance, in: off.after))
+        #expect(reverted.picture.warmth == 0 && Set(reverted.picture.autoTweaks.entries.keys) == [.exposure])
     }
 
     @Test func manualEditsSkipOnlyTheirOwningDisjointStep() async throws {

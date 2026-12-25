@@ -712,7 +712,8 @@ private struct StylesWholeImageAdjustmentsSectionView: View {
                     onResetRGB: { workspace.resetTonalRGB(range: $0, channel: $1, forLayer: nil) },
                     onResetGroup: { workspace.resetPictureAdjustmentGroup($0, mode: .clip) },
                     isVideo: workspace.isVideo,
-                    marksTutorialGroups: true // PICTURE tutorials (round 2)
+                    marksTutorialGroups: true, // PICTURE tutorials (round 2)
+                    colourTarget: (workspace, nil)
                 )
                 .disabled(workspace.selection == nil)
 
@@ -998,7 +999,8 @@ private struct StylesMaskAdjustmentsSectionView: View {
                 onResetRGB: { workspace.resetTonalRGB(range: $0, channel: $1, forLayer: layer.id) },
                 onResetGroup: { workspace.resetPictureAdjustmentGroup($0, mode: .adjustmentLayer, layerID: layer.id) },
                 rendersScene: workspace.grade.rendersScene,
-                isVideo: workspace.isVideo
+                isVideo: workspace.isVideo,
+                colourTarget: (workspace, layer.id)
             )
             .disabled(workspace.selection == nil)
 
@@ -1158,6 +1160,17 @@ private struct StylesSourceSectionView: View {
                 .font(LuttyTheme.secondaryFont)
                 .foregroundStyle(LuttyTheme.secondary)
                 .optionTooltip("Source Normalised", detail: wbDetail)
+        }
+        if workspace.personalAutoIsOn, let bias = workspace.grade.autoBias, !bias.isEmpty {
+            LuttyChip(
+                "+ my tweaks",
+                icon: "person.crop.circle.badge.checkmark",
+                detail: "\(PersonalAutoText.summary(bias))\nClick to turn off remembered tweaks on this file. ⌘Z brings them back.",
+                isSelected: true,
+                action: workspace.clearItemPersonalAuto
+            )
+            .accessibilityLabel("Normalise Source plus remembered tweaks")
+            .accessibilityValue(PersonalAutoText.summary(bias))
         }
         if workspace.currentFolder != nil {
             LuttyIconButton(
