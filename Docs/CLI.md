@@ -240,6 +240,10 @@ For scene rendering of a Sony RAW still, use `grade input camera-raw`. Video gen
 
 Export settings accept `fillColor` for colour fill and `matteColor` and `matteWidth` for borders. A matte sets `padding` even when source and output aspects match. Supported plans accept `dynamicRange=hlg` for HDR video, `colorSpace=srgb|display-p3|adobe-rgb|prophoto-rgb` for stills, `bitDepth=8|16` for PNG/TIFF (and `bitDepth=10` with `hdr=on` on `custom-photo` HEIF), `dpi=1...2400`, `includeMetadata=on|off`, `stripGPS=on|off`, `compression=lzw|none|deflate` for TIFF, `orientation=auto|landscape|portrait` for 300 DPI Print presets, and `viewing=bt1886` for still viewing. Set `codec=h264` to select eight-bit SDR on YouTube presets.
 
+### Composite drafts and callouts
+
+`composite annotation list|add|edit|remove` manages text, boxes and arrows. `composite draft` makes the same changes for `--session`, `--recording` and an existing project. `--disable` also turns a change off in a saved draft. `--emit-workflow` writes nothing when nothing changed.
+
 ### Virtual copies
 
 `media copy list|create|delete` keeps second versions of a file, each with its own edit, in a Photo & Video project. `media copy create --name Mono --file PATH` starts one from the file's edit; without `--name` it is called Copy 1, Copy 2 and so on. The reply gives each copy a `file`. Use that wherever a command takes a file of the project, such as `picture set --file`, `media select` or `export`. A copy exports as `NAME - Mono`. `media copy delete --name Mono --file PATH` deletes the copy and its edit, never the file.

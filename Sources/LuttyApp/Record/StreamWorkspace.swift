@@ -17,7 +17,12 @@ import LuttyComposite
 /// `@MainActor` while providing reactive UI state for `StreamStage` and `StreamPanel`.
 @MainActor
 final class StreamWorkspace: ObservableObject {
-    weak var record: RecordWorkspace?
+    weak var record: RecordWorkspace? {
+        didSet {
+            oldValue?.screenPreview.onFeedEvent = nil
+            bindScreenPreviewEvents()
+        }
+    }
 
     let compositor = LiveCompositor()
     let outputWindowController = StreamOutputWindowController()
@@ -39,6 +44,8 @@ final class StreamWorkspace: ObservableObject {
             handlePresetSelectionChanged(selectedPreset)
         }
     }
+    /// The preset in use. A change of size while on air can still be cancelled until it is confirmed.
+    var settledPreset: StreamDisplayPreset { pendingOnAirResize == nil ? selectedPreset : displaySize.matchedPreset }
     @Published var customWidthText: String = "1920"
     @Published var customHeightText: String = "1080"
     @Published private(set) var customSizeError: String?
@@ -84,6 +91,12 @@ final class StreamWorkspace: ObservableObject {
     @Published private(set) var errorMessage: String?
     /// The broadcast ended without the person asking, until it is closed or they are on air again.
     @Published private(set) var offAirNotice: UnexpectedOffAir?
+    /// The screen feed stopped while on air and its automatic restart failed, until fixed or dismissed.
+    @Published private(set) var screenFeedNotice: ScreenFeedNotice?
+    /// The chosen camera disconnected or stopped while on air, until it returns, another is chosen, or dismissed.
+    @Published private(set) var cameraFeedNotice: CameraFeedNotice?
+    /// Closed by the presenter for the rest of this session.
+    @Published private(set) var wholeDisplayAdviceDismissed = false
     @Published private(set) var onAirElapsedSeconds: Int = 0
     @Published private(set) var activeContentIndex: Int?
     @Published private(set) var isContentPlaying: Bool = false
@@ -99,6 +112,9 @@ final class StreamWorkspace: ObservableObject {
     /// Going on air was refused because nothing would show.
     private var wasRefused = false
     private var tapsAttached = false
+    private var screenFeedRecovery = ScreenFeedRecovery()
+    private var trackedScreenSelection: RecordScreenSelection?
+    private var trackedPickerFilterID: ObjectIdentifier?
     private var appliedCueProfile: RecordGlobalCueProfile?
     private var settingsCancellables: Set<AnyCancellable> = []
 
@@ -155,6 +171,7 @@ final class StreamWorkspace: ObservableObject {
             }
         }
         syncCompositorConfiguration()
+        bindScreenPreviewEvents()
     }
 
     deinit {
@@ -261,12 +278,14 @@ final class StreamWorkspace: ObservableObject {
 
     private func cameraState(_ record: RecordWorkspace) -> StreamReadiness.SourceState {
         guard record.cameraID != nil else {
-            guard let missing = record.deviceSubstitutions[.camera] else { return .notChosen }
-            return .missing(name: missing.wantedName ?? "The camera you chose")
+            guard let missing = record.missingDevices[.camera] else { return .notChosen }
+            return .missing(name: missing.name ?? "The camera you chose")
         }
         let name = record.selectedCamera?.name ?? "Camera"
         switch record.permission(.camera) {
-        case .authorized: return record.cameraPreview.failure == nil ? .ready(name: name) : .missing(name: name)
+        case .authorized:
+            let previewFailed = record.previewOwnsCameraFeed && record.cameraPreview.failure != nil
+            return (previewFailed || cameraFeedNotice != nil) ? .missing(name: name) : .ready(name: name)
         case .notDetermined: return .notAsked(name: name)
         case .denied, .restricted: return .notAllowed(name: name)
         }
@@ -274,16 +293,26 @@ final class StreamWorkspace: ObservableObject {
 
     private func screenState(_ record: RecordWorkspace) -> StreamReadiness.SourceState {
         let name = record.screenDisplayLabel
+        let previewFailed: Bool = if case .failed = record.screenPreview.state {
+            record.previewOwnsScreenFeed
+        } else {
+            false
+        }
         switch record.screen {
         case .none:
-            return .notChosen
+            return record.missingScreen == nil
+                ? .notChosen : .missing(name: record.missingScreenName ?? "The screen you chose")
         case .picker:
             // The system picker gives access to what was picked, so it needs no other permission.
-            return record.pickerScreenFilter == nil ? .notChosen : .ready(name: name)
+            guard record.pickerScreenFilter != nil else { return .notChosen }
+            return (previewFailed || screenFeedNotice != nil) ? .missing(name: name) : .ready(name: name)
         case .display, .window, .application:
             guard record.permission(.screen) == .authorized else {
                 // macOS never says that screen recording was refused, so asking once is the best clue.
                 return record.screenPermissionRequested ? .notAllowed(name: name) : .notAsked(name: name)
+            }
+            if previewFailed || screenFeedNotice != nil {
+                return .missing(name: name)
             }
             if record.screenPreview.state != .running, let targets = record.screenTargets {
                 switch record.screen {
@@ -321,7 +350,13 @@ final class StreamWorkspace: ObservableObject {
         case .openCameraSettings: record.openPrivacySettings(.camera)
         case .openScreenSettings: record.openPrivacySettings(.screen)
         case .chooseCamera: record.revealSources()
-        case .chooseScreen: record.presentScreenPicker()
+        case .chooseScreen:
+            if record.permission(.screen) == .authorized {
+                record.refreshScreenTargets()
+                record.revealSources()
+            } else {
+                record.presentScreenPicker()
+            }
         case .chooseLayout: record.revealAndHighlightSection(record.section == .stream ? "record.stream" : "record.layout")
         case .chooseOutput:
             if record.section == .stream {
@@ -356,6 +391,215 @@ final class StreamWorkspace: ObservableObject {
         MenuBarCompanion.shared.refreshFromRecord()
     }
 
+    var isHoldingFailedScreenFeed: Bool {
+        screenFeedRecovery.failedReason != nil
+    }
+
+    /// Lets a screen that failed start again, such as after the Mac wakes.
+    func allowScreenRestart() {
+        guard isHoldingFailedScreenFeed else { return }
+        screenFeedRecovery.resetForSourceChange()
+    }
+
+    func restartScreenFeed() {
+        guard let record else { return }
+        screenFeedNotice = nil
+        screenFeedRecovery.resetForSourceChange()
+        if !record.restartScreenPreviewForStream() {
+            perform(.chooseScreen)
+        }
+        MenuBarCompanion.shared.refreshFromRecord()
+    }
+
+    func dismissScreenFeedNotice() {
+        screenFeedNotice = nil
+        MenuBarCompanion.shared.refreshFromRecord()
+    }
+
+    func dismissCameraFeedNotice() {
+        cameraFeedNotice = nil
+        record?.dismissNotice(RecordNotice.missingID(.camera))
+        MenuBarCompanion.shared.refreshFromRecord()
+    }
+
+    var showsWholeDisplayAdvice: Bool {
+        guard let record, record.permission(.screen) == .authorized || record.screen == .picker,
+              record.activeLayout.slots.contains(where: { !$0.isHidden && ($0.role == .focus || $0.role == .secondary) })
+        else { return false }
+        return WholeDisplayAdvice.shouldShow(
+            screenTargetKind: record.selectedScreenTargetKind,
+            dismissedForSession: wholeDisplayAdviceDismissed
+        )
+    }
+
+    func dismissWholeDisplayAdvice() {
+        wholeDisplayAdviceDismissed = true
+    }
+
+    /// The chosen camera disconnected while on air and not recording. Clears its frame and alerts once.
+    func cameraLostWhileOnAir(_ missing: MissingDevice) {
+        guard isOnAir else { return }
+        compositor.clearCameraFrame()
+        let notice = CameraFeedNotice(sourceName: missing.name ?? "The camera you chose")
+        cameraFeedNotice = notice
+        syncCompositorConfiguration()
+        announcedReadinessLevel = readiness.level
+        luttyAnnounce(
+            RecordNotice.spoken(.error, title: CameraFeedNotice.title, message: notice.message),
+            urgent: true
+        )
+        MenuBarCompanion.shared.streamCameraFeedStopped(notice)
+    }
+
+    func clearCameraPicture() {
+        compositor.clearCameraFrame()
+    }
+
+    /// The take being recorded lost its camera, which fed the broadcast too.
+    func recordedCameraEnded(missing: MissingDevice?, reason: RecordInterruptionReason?) {
+        guard isOnAir else { return }
+        compositor.clearCameraFrame()
+        let sourceName = missing?.name ?? "The camera you chose"
+        let detail: String = switch reason {
+        case .permissionRevoked: "Permission was turned off. People can’t see it now."
+        case .deviceDisconnected, nil: ""
+        default: "People can’t see it now."
+        }
+        let notice = CameraFeedNotice(sourceName: sourceName, reason: detail)
+        cameraFeedNotice = notice
+        syncCompositorConfiguration()
+        announcedReadinessLevel = readiness.level
+        MenuBarCompanion.shared.streamCameraFeedStopped(notice)
+    }
+
+    /// Updates the live picture and notice if the camera preview itself fails or recovers while preview owns the feed.
+    func handleCameraPreviewFailure(_ failure: String?) {
+        guard let record, record.previewOwnsCameraFeed else { return }
+        if let failure {
+            compositor.clearCameraFrame()
+            if isOnAir, cameraFeedNotice == nil {
+                let sourceName = record.selectedCamera?.name ?? record.missingDevices[.camera]?.name ?? "The camera you chose"
+                let notice = CameraFeedNotice(sourceName: sourceName, reason: failure)
+                cameraFeedNotice = notice
+                syncCompositorConfiguration()
+                announcedReadinessLevel = readiness.level
+                luttyAnnounce(
+                    RecordNotice.spoken(.error, title: CameraFeedNotice.title, message: notice.message),
+                    urgent: true
+                )
+                MenuBarCompanion.shared.streamCameraFeedStopped(notice)
+            } else {
+                syncCompositorConfiguration()
+                objectWillChange.send()
+            }
+        } else {
+            // A preview that has only been stopped has no failure either, which doesn't bring the camera back.
+            if cameraFeedNotice != nil, record.cameraPreview.deviceID != nil, record.missingDevices[.camera] == nil,
+               record.permission(.camera) == .authorized {
+                cameraFeedNotice = nil
+                MenuBarCompanion.shared.refreshFromRecord()
+            }
+            syncCompositorConfiguration()
+            objectWillChange.send()
+        }
+    }
+
+    private func bindScreenPreviewEvents() {
+        guard let record else { return }
+        trackedScreenSelection = record.screen
+        trackedPickerFilterID = record.pickerScreenFilter.map(ObjectIdentifier.init)
+        record.screenPreview.onFeedEvent = { [weak self] event in
+            self?.handleScreenFeedEvent(event)
+        }
+        if record.screenPreview.state.isActive {
+            screenFeedRecovery.startFeed(id: record.screenPreview.feedGeneration)
+            if record.screenPreview.state == .running {
+                screenFeedRecovery.feedRunning(id: record.screenPreview.feedGeneration, at: Self.uptimeSeconds())
+            }
+        }
+    }
+
+    private func handleScreenFeedEvent(_ event: RecordScreenPreview.FeedEvent) {
+        switch event {
+        case .started(let generation):
+            screenFeedRecovery.startFeed(id: generation)
+            if !screenFeedRecovery.retryUsed, screenFeedNotice != nil {
+                screenFeedNotice = nil
+                MenuBarCompanion.shared.refreshFromRecord()
+            }
+            objectWillChange.send()
+        case .running(let generation):
+            screenFeedRecovery.feedRunning(id: generation, at: Self.uptimeSeconds())
+            let hadNotice = screenFeedNotice != nil
+            if hadNotice { screenFeedNotice = nil }
+            syncCompositorConfiguration()
+            objectWillChange.send()
+            if isOnAir {
+                announcedReadinessLevel = readiness.level
+            }
+            if hadNotice {
+                MenuBarCompanion.shared.refreshFromRecord()
+            }
+        case .stopped:
+            screenFeedRecovery.deliberateStop()
+            if screenFeedNotice != nil {
+                screenFeedNotice = nil
+                MenuBarCompanion.shared.refreshFromRecord()
+            }
+            objectWillChange.send()
+        case .failed(let generation, let reason):
+            guard let record, record.previewOwnsScreenFeed else { return }
+            switch screenFeedRecovery.feedFailed(
+                id: generation,
+                reason: reason,
+                isOnAir: isOnAir,
+                at: Self.uptimeSeconds()
+            ) {
+            case .ignore:
+                if !isOnAir, generation == record.screenPreview.feedGeneration {
+                    compositor.clearScreenFrame()
+                    syncCompositorConfiguration()
+                    objectWillChange.send()
+                }
+            case .restartOnce:
+                if !record.restartScreenPreviewForStream() {
+                    screenFeedRecovery.markRestartCouldNotStart(reason: reason)
+                    reportScreenFeedFailure(reason: reason)
+                }
+            case .reportFailure(let failureReason):
+                reportScreenFeedFailure(reason: failureReason)
+            }
+        }
+    }
+
+    /// The take being recorded lost its screen, which fed the broadcast too, so the preview takes over once.
+    func recordedScreenEnded() {
+        // Neither a restart nor going on air later may show the last picture of a screen that has gone.
+        compositor.clearScreenFrame()
+        guard isOnAir, let record else { return }
+        let feed = record.screenPreview.feedGeneration
+        screenFeedRecovery.startFeed(id: feed)
+        handleScreenFeedEvent(.failed(generation: feed, reason: ""))
+    }
+
+    private func reportScreenFeedFailure(reason: String) {
+        compositor.clearScreenFrame()
+        let sourceName = record?.screenDisplayLabel ?? "Screen"
+        let notice = ScreenFeedNotice(sourceName: sourceName, reason: reason)
+        screenFeedNotice = notice
+        syncCompositorConfiguration()
+        announcedReadinessLevel = readiness.level
+        luttyAnnounce(
+            RecordNotice.spoken(.error, title: ScreenFeedNotice.title, message: notice.message),
+            urgent: true
+        )
+        MenuBarCompanion.shared.streamScreenFeedStopped(notice)
+    }
+
+    private static func uptimeSeconds() -> Double {
+        ProcessInfo.processInfo.systemUptime
+    }
+
     // MARK: - Display Discovery & Stage Visibility
 
     func refreshAvailableDisplays() {
@@ -374,6 +618,7 @@ final class StreamWorkspace: ObservableObject {
         streamStageVisible = visible
         if visible {
             refreshAvailableDisplays()
+            if record?.screenTargets == nil { record?.refreshScreenTargets() }
         }
         syncCompositorLifecycle()
         record?.refreshMonitors()
@@ -387,10 +632,30 @@ final class StreamWorkspace: ObservableObject {
                 self.isContentPlaying = false
             }
         }
-        if record?.cameraID == nil {
+        if record?.cameraID == nil || record?.missingDevices[.camera] != nil || record?.permission(.camera) != .authorized {
             compositor.clearCameraFrame()
         }
-        if record?.screen == RecordScreenSelection.none || record == nil {
+        if cameraFeedNotice != nil,
+           let record,
+           record.missingDevices[.camera] == nil,
+           record.cameraID == nil || record.permission(.camera) == .authorized,
+           !(record.previewOwnsCameraFeed && record.cameraPreview.failure != nil) {
+            cameraFeedNotice = nil
+            MenuBarCompanion.shared.refreshFromRecord()
+        }
+        let currentScreen = record?.screen
+        let currentFilterID = record?.pickerScreenFilter.map(ObjectIdentifier.init)
+        if currentScreen != trackedScreenSelection || currentFilterID != trackedPickerFilterID {
+            trackedScreenSelection = currentScreen
+            trackedPickerFilterID = currentFilterID
+            screenFeedRecovery.resetForSourceChange()
+            if screenFeedNotice != nil {
+                screenFeedNotice = nil
+                MenuBarCompanion.shared.refreshFromRecord()
+            }
+        }
+        if record?.screen == RecordScreenSelection.none || record == nil
+            || (record?.screen != .picker && record?.permission(.screen) != .authorized) {
             compositor.clearScreenFrame()
         }
         // The take that going on air started has ended, so going off air has nothing to stop. A later take is its own.
@@ -486,7 +751,12 @@ final class StreamWorkspace: ObservableObject {
             )
             activeRoute = outcome.route
             fallbackNotice = outcome.fallbackNotice
+            screenFeedNotice = nil
+            cameraFeedNotice = nil
+            screenFeedRecovery.resetRetryBudget()
             isOnAir = true
+            record?.syncSleepGuard()
+            record?.rememberTeachingLayout()
             onAirElapsedSeconds = 0
             lastCueFeedback = nil
 
@@ -567,8 +837,13 @@ final class StreamWorkspace: ObservableObject {
 
     private func tearDownOutput(stopCompositorCompletely: Bool) {
         let previousRoute = activeRoute
+        if isOnAir { record?.rememberTeachingLayout() }
         isOnAir = false
+        record?.syncSleepGuard()
         activeRoute = nil
+        screenFeedNotice = nil
+        cameraFeedNotice = nil
+        screenFeedRecovery.resetRetryBudget()
         pendingOnAirResize = nil
         pendingOnAirFrameRate = nil
         startedRecordingWithStream = false
@@ -576,6 +851,7 @@ final class StreamWorkspace: ObservableObject {
         lastCueFeedback = nil
 
         teardownBag.cancel("elapsed")
+        teardownBag.cancel("wake")
         pointerGuard.deactivate()
         streamHotKeys.stop()
         appliedCueProfile = nil
@@ -607,6 +883,33 @@ final class StreamWorkspace: ObservableObject {
         offAirNotice = reason
         luttyAnnounce(RecordNotice.spoken(.error, title: UnexpectedOffAir.title, message: reason.message), urgent: true)
         MenuBarCompanion.shared.streamWentOffAirUnexpectedly(reason)
+    }
+
+    /// Checks after the Mac wakes that the active output display or window still exists.
+    /// If it vanished during sleep, goes off air with the existing off-air notice. A display can take several
+    /// seconds to come back after waking, so it is looked for until then.
+    func verifyOutputAfterWake() {
+        let task = Task { [weak self] in
+            for _ in 0..<10 {
+                guard let self, self.isOnAir, self.outputLostInSleep() != nil else { return }
+                try? await Task.sleep(for: .seconds(1))
+                if Task.isCancelled { return }
+            }
+            guard let self, self.isOnAir, let reason = self.outputLostInSleep() else { return }
+            self.goOffAirUnexpectedly(reason)
+        }
+        teardownBag.replace("wake", task: task)
+    }
+
+    private func outputLostInSleep() -> UnexpectedOffAir? {
+        refreshAvailableDisplays()
+        let onlineIDs = displayBackend.onlineDisplayIDsWithValidBounds()
+        let windowOpen = outputWindowController.isOutputWindowPresent
+        return UnexpectedOffAir.afterWake(
+            route: activeRoute,
+            onlineDisplayIDs: onlineIDs,
+            outputWindowOpen: windowOpen
+        )
     }
 
     // MARK: - Size & Frame Rate Controls
@@ -746,8 +1049,8 @@ final class StreamWorkspace: ObservableObject {
 
     func selectLayout(id: String) {
         guard let record else { return }
-        if record.layoutID != id {
-            record.layoutID = id
+        if record.layoutID != id || record.hasCustomizedActiveLayout {
+            record.selectSimpleLayout(id)
         } else {
             syncCompositorConfiguration()
         }
@@ -895,8 +1198,8 @@ final class StreamWorkspace: ObservableObject {
     private func selectLayoutWithoutCue(number: Int) {
         guard let option = RecordWorkspace.layoutOptions.first(where: { $0.number == number }),
               let record else { return }
-        if record.layoutID != option.id {
-            record.layoutID = option.id
+        if record.layoutID != option.id || record.hasCustomizedActiveLayout {
+            record.selectSimpleLayout(option.id)
         } else {
             syncCompositorConfiguration()
         }
@@ -977,7 +1280,24 @@ final class StreamWorkspace: ObservableObject {
 
     func syncCompositorConfiguration() {
         let layout = record?.activeLayout ?? CompositeLayout.builtIn[0]
-        let hasScreen = record.map { $0.screen == .picker ? $0.pickerScreenFilter != nil : $0.screen != .none } ?? false
+        let screenFailed: Bool = if screenFeedNotice != nil {
+            true
+        } else if case .failed = record?.screenPreview.state {
+            true
+        } else {
+            false
+        }
+        let cameraFailed = cameraFeedNotice != nil
+            || (record?.previewOwnsCameraFeed == true && record?.cameraPreview.failure != nil)
+        let hasCamera = record.map {
+            $0.cameraID != nil && $0.permission(.camera) == .authorized
+                && $0.missingDevices[.camera] == nil && !cameraFailed
+        } ?? false
+        let hasScreen = record.map {
+            let selected = $0.screen == .picker
+                ? $0.pickerScreenFilter != nil : $0.screen != .none && $0.permission(.screen) == .authorized
+            return selected && !($0.previewOwnsScreenFeed && screenFailed)
+        } ?? false
         let primaryContent: URL?
         let secondaryContent: URL?
         if activeContentIndex == 1 {
@@ -1002,6 +1322,7 @@ final class StreamWorkspace: ObservableObject {
             frameRate: frameRate,
             focusRegions: [:],
             focusedRole: focusedRole,
+            hasSelectedCamera: hasCamera,
             hasSelectedScreen: hasScreen,
             backgroundURL: record?.background,
             contentURL: primaryContent,

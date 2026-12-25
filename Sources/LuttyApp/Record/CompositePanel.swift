@@ -160,6 +160,10 @@ struct CompositePanel: View {
             titlesContent
         }
         if composite.hasContent {
+            LuttyDisclosure("Annotations", id: "record.composite.annotations", systemImage: "highlighter",
+                            detail: annotationsSectionDetail) {
+                CompositeAnnotationsPanelContent(composite: composite)
+            }
             LuttyDisclosure("Audio", id: "record.composite.audio", systemImage: "waveform",
                             detail: audioSectionDetail) {
                 audioContent
@@ -206,6 +210,11 @@ struct CompositePanel: View {
     private var titlesSectionDetail: String {
         let count = composite.project.scenes.filter { $0.titleCard != nil || $0.layoutID == "title-card" }.count
         return count == 0 ? "None" : "\(count) \(count == 1 ? "card" : "cards")"
+    }
+
+    private var annotationsSectionDetail: String {
+        let count = composite.project.annotations.count
+        return count == 0 ? "None" : "\(count)"
     }
 
     private var audioSectionDetail: String {
