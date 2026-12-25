@@ -104,7 +104,7 @@ extension CameraDesk {
         case .deliver: destination.title(count: targetCount)
         case .openRecord: "Open Record"
         case .backToPick: "Back to Pick"
-        case .privacySettings: "Open Privacy Settings"
+        case .privacySettings, .photosSettings: "Open Privacy Settings"
         case nil: nil
         }
     }

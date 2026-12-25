@@ -514,7 +514,7 @@ package extension ShortcutAction {
         case .unifyTab: ["unify", "compose", "montage", "auto edit", "template"]
         case .batchTab: ["bulk", "multi file", "queue"]
         case .settingsTab: ["preferences", "options", "config"]
-        case .openCamera: ["sony", "a7c", "connect", "card", "shoot", "tether", "whatsapp", "instagram", "usb"]
+        case .openCamera: ["sony", "a7c", "iphone", "photos", "connect", "card", "shoot", "tether", "whatsapp", "instagram", "usb"]
         case .styleAndSend: ["finish", "five stars", "picks", "looks", "crop all", "export picks", "share photos", "instagram", "whatsapp"]
         case .openModels: ["models", "plugins", "downloads", "core ml", "on-device", "ml"]
         case .helpTab: ["tutorials", "guide", "learn", "feedback"]
