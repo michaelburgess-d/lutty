@@ -66,9 +66,14 @@ extension CollectionsController {
     }
 
     var exportConsequence: String {
-        var parts = output == .proof
-            ? ["PDF", proof.page.title, proof.isPortrait ? "portrait" : "landscape"]
-            : [format.title, "full size"] + (includeContactSheet ? ["contact sheet"] : [])
+        var parts: [String]
+        if output == .proof {
+            parts = ["PDF", proof.page.title]
+            if proof.page != .square { parts.append(proof.isPortrait ? "portrait" : "landscape") }
+            if proof.credited { parts.append("credits") }
+        } else {
+            parts = [format.title, "full size"] + (includeContactSheet ? ["contact sheet"] : [])
+        }
         let folder = resolvedExportDirectory
         if let folder {
             parts.append(Self.shortPath(folder))
@@ -115,8 +120,10 @@ extension CollectionsController {
             for placement in self.activePlacements where returned.contains(placement.sourceID) {
                 self.renderFailures[placement.id] = nil
             }
+            if !returned.isEmpty { self.proofPageErrors = [:] }
             self.sourceStates = states
             if !returned.isEmpty { self.refreshLargeImage() }
+            if self.viewMode == .proof { self.refreshProofPreview() }
             self.scheduleVisibleThumbnails()
         }
     }
@@ -130,7 +137,7 @@ extension CollectionsController {
     }
 
     /// A picture that can't be drawn may have lost its file since the last check.
-    private func recheckSource(of placement: CollectionPlacement) {
+    func recheckSource(of placement: CollectionPlacement) {
         guard let source = activeCollection?.source(of: placement), state(for: placement) == .ready else { return }
         Task { [weak self] in
             let state = await Task.detached(priority: .utility) { source.state() }.value
@@ -311,12 +318,14 @@ extension CollectionsController {
         refreshSourceStates()
         scheduleVisibleThumbnails()
         refreshLargeImage()
+        refreshProofPreview()
     }
 
     func pageDisappeared() {
         commitPendingGesture()
         cancelThumbnails()
         clearLargeImage()
+        cancelProofTasks()
         stateRefreshTask?.cancel()
     }
 
@@ -324,6 +333,8 @@ extension CollectionsController {
     func forgetShownPictures() {
         cancelThumbnails()
         clearLargeImage()
+        cancelProofTasks()
+        proofPageErrors = [:]
         lastKnownThumbs = [:]
         renderFailures = [:]
     }
@@ -333,6 +344,7 @@ extension CollectionsController {
         _renderer = nil
         cancelThumbnails()
         clearLargeImage()
+        clearProofCache()
     }
 
     // MARK: - Export
@@ -500,6 +512,7 @@ extension CollectionsController {
         projectGeneration += 1
         cancelThumbnails()
         clearLargeImage()
+        cancelProofTasks()
         stateRefreshTask?.cancel()
         stateRefreshTask = nil
         reorderCommitTask?.cancel()
@@ -522,6 +535,7 @@ extension CollectionsController {
         thumbOrder = []
         _renderer = nil
         forgetShownPictures()
+        clearProofCache()
         thumbRevision &+= 1
     }
 

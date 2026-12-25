@@ -490,6 +490,18 @@ struct CollectionsInspector: View {
         Toggle("Add captions", isOn: $collections.proof.captioned)
             .optionTooltip("Add Captions", detail: "Puts each picture’s number, file name and time in the bottom margin.")
             .accessibilityIdentifier("lutty.collections.saveAs.captions")
+
+        Toggle("Add credits", isOn: $collections.proof.credited)
+            .optionTooltip(
+                "Add Credits",
+                detail: "Draws each film’s saved title and active subtitles on its frames. Private notes are never printed."
+            )
+            .accessibilityLabel("Add credits")
+            .accessibilityIdentifier("lutty.collections.saveAs.credits")
+
+        if collections.proof.credited, !collections.activeCollectionHasCredits {
+            LuttyRowNote("No films in this collection have a saved title or subtitles yet.")
+        }
     }
 
     // MARK: Helpers

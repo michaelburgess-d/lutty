@@ -15,14 +15,23 @@ final class CollectionsController: ObservableObject {
     enum ViewMode: String, CaseIterable, Identifiable, Sendable {
         case grid = "Grid"
         case large = "Large"
+        case proof = "Proof"
 
         var id: Self { self }
         var title: String { rawValue }
-        var symbol: String { self == .grid ? "square.grid.2x2" : "rectangle" }
+        var symbol: String {
+            switch self {
+            case .grid: "square.grid.2x2"
+            case .large: "rectangle"
+            case .proof: "doc.text"
+            }
+        }
         var detail: String {
-            self == .grid
-                ? "Show all pictures in this collection as a grid."
-                : "Show the chosen picture large."
+            switch self {
+            case .grid: "Show all pictures in this collection as a grid."
+            case .large: "Show the chosen picture large."
+            case .proof: "Preview each PDF proof page as it will be saved."
+            }
         }
     }
 
@@ -59,7 +68,7 @@ final class CollectionsController: ObservableObject {
         case proof = "PDF Proof"
     }
 
-    struct LookKey: Hashable {
+    struct LookKey: Hashable, Sendable {
         let style: String
         let strengthBits: UInt64
         let lut: URL?
@@ -124,8 +133,24 @@ final class CollectionsController: ObservableObject {
 
     // MARK: - Export State
 
-    @Published var output: Output = .pictures
-    @Published var proof = CollectionProofOptions()
+    @Published var output: Output = .pictures {
+        didSet {
+            guard oldValue != output else { return }
+            handleOutputChanged()
+        }
+    }
+    @Published var proof = CollectionProofOptions() {
+        didSet {
+            guard oldValue != proof else { return }
+            handleProofOptionsChanged()
+        }
+    }
+    @Published var proofFacingPages = false {
+        didSet {
+            guard oldValue != proofFacingPages else { return }
+            if viewMode == .proof { refreshProofPreview() }
+        }
+    }
     @Published var format: FrameOutputFormat = .png
     @Published var destinationDirectory: URL?
     @Published var includeContactSheet = true
@@ -145,6 +170,7 @@ final class CollectionsController: ObservableObject {
     // MARK: - Render & Cache State
 
     @Published var thumbRevision = 0
+    @Published var proofRevision = 0
     @Published var loadingPlacementIDs: Set<UUID> = []
     @Published var largeImage: CGImage?
     @Published var largeLoading = false
@@ -160,6 +186,11 @@ final class CollectionsController: ObservableObject {
     var lastKnownThumbs: [UUID: CGImage] = [:]
     var visiblePlacementIDs: Set<UUID> = []
     var thumbTasks: [UUID: Task<Void, Never>] = [:]
+    var proofPageCache: [CollectionsProofPageKey: CollectionProofPreviewPage] = [:]
+    var proofPageOrder: [CollectionsProofPageKey] = []
+    var proofPageResolutions: [CollectionsProofPageKey: Int] = [:]
+    var proofPageErrors: [CollectionsProofPageKey: String] = [:]
+    var proofTasks: [CollectionsProofPageKey: Task<Void, Never>] = [:]
     var largeTask: Task<Void, Never>?
     var stateRefreshTask: Task<Void, Never>?
     var exportTask: Task<Void, Never>?
@@ -185,6 +216,10 @@ final class CollectionsController: ObservableObject {
     }
 
     // MARK: - Derived Collections
+
+    var availableViewModes: [ViewMode] {
+        output == .proof ? [.grid, .large, .proof] : [.grid, .large]
+    }
 
     var collections: [MediaCollection] { store.items }
 
@@ -260,6 +295,7 @@ final class CollectionsController: ObservableObject {
         lastExportCompletion = nil
         destinationDirectory = nil
         viewMode = .grid
+        proofFacingPages = false
         clearCaches()
 
         if case .string(let rawID) = viewState.unknownFields["selectedCollectionID"],
@@ -320,6 +356,7 @@ final class CollectionsController: ObservableObject {
         currentPlacementID = nil
         selectionAnchorID = nil
         viewMode = .grid
+        proofFacingPages = false
         returnCollectionID = nil
         nameSheet = nil
         sourceStates = [:]
@@ -342,6 +379,7 @@ final class CollectionsController: ObservableObject {
         clearCaches()
         refreshSourceStates()
         refreshLargeImage()
+        refreshProofPreview()
         workspace?.scheduleProjectSidecarSave()
     }
 
@@ -351,6 +389,7 @@ final class CollectionsController: ObservableObject {
         dropRenderer()
         scheduleVisibleThumbnails()
         refreshLargeImage()
+        refreshProofPreview()
     }
 
     // MARK: - Navigation & Mode
@@ -376,6 +415,7 @@ final class CollectionsController: ObservableObject {
         refreshSourceStates()
         scheduleVisibleThumbnails()
         refreshLargeImage()
+        refreshProofPreview()
     }
 
     func close() {
@@ -384,6 +424,7 @@ final class CollectionsController: ObservableObject {
         isOpen = false
         viewMode = .grid
         clearLargeImage()
+        cancelProofTasks()
         workspace?.scheduleProjectSidecarSave(marksChange: false)
     }
 
@@ -416,11 +457,12 @@ final class CollectionsController: ObservableObject {
         forgetShownPictures()
         exportError = nil
         lastExportCompletion = nil
-        viewMode = .grid
+        viewMode = output == .proof && !(id.flatMap { store[$0]?.placements.isEmpty } ?? true) ? .proof : .grid
         syncSelectionToActiveCollection()
         refreshSourceStates()
         scheduleVisibleThumbnails()
         refreshLargeImage()
+        refreshProofPreview()
         workspace?.scheduleProjectSidecarSave(marksChange: false)
     }
 
@@ -433,6 +475,7 @@ final class CollectionsController: ObservableObject {
         }
         viewMode = mode
         refreshLargeImage()
+        refreshProofPreview()
     }
 
     func toggleLarge(placementID: UUID? = nil) {
@@ -614,6 +657,7 @@ final class CollectionsController: ObservableObject {
         refreshSourceStatesIfNeeded()
         scheduleVisibleThumbnails()
         if viewMode == .large { refreshLargeImage() }
+        if viewMode == .proof { refreshProofPreview() }
         workspace?.scheduleProjectSidecarSave()
     }
 

@@ -37,9 +37,123 @@ public struct CollectionProofOptions: Equatable, Sendable {
     public init() {}
 
     public static let margins = 0.0...50.0
+    public static let lowResolutionPPI = 150
 
-    var pageSize: CGSize {
+    public var pageSize: CGSize {
         isPortrait ? page.size : CGSize(width: page.size.height, height: page.size.width)
+    }
+}
+
+/// One rendered preview page of a proof, drawn with the same geometry and drawing code as the PDF.
+public struct CollectionProofPreviewPage: Sendable {
+    public let image: CGImage
+    /// Effective resolution in pixels per inch at the printed size.
+    public let resolution: Int
+
+    public var isLowResolution: Bool { resolution < CollectionProofOptions.lowResolutionPPI }
+}
+
+/// Shared page geometry and drawing for both the saved PDF and the on-screen page preview.
+public struct CollectionProofPageLayout: Equatable, Sendable {
+    public let page: CGRect
+    public let picture: CGRect
+    public let margin: CGFloat
+    public let captioned: Bool
+
+    public init(_ options: CollectionProofOptions) {
+        let clampedMargin = min(CollectionProofOptions.margins.upperBound,
+                                max(CollectionProofOptions.margins.lowerBound, options.margin))
+        page = CGRect(origin: .zero, size: options.pageSize)
+        margin = CGFloat(clampedMargin) * 72 / 25.4
+        var area = page.insetBy(dx: margin, dy: margin)
+        // A caption needs a line of its own when the margin is too narrow for one.
+        if options.captioned, margin < 24 {
+            area.origin.y += 24 - margin
+            area.size.height -= 24 - margin
+        }
+        picture = area
+        captioned = options.captioned
+    }
+
+    /// Where the whole picture sits on the page in points, and its effective pixels per inch.
+    public func placement(for imageSize: CGSize) -> (rect: CGRect, resolution: Int) {
+        guard imageSize.width > 0, imageSize.height > 0,
+              picture.width > 0, picture.height > 0 else {
+            return (CGRect(origin: picture.origin, size: .zero), 0)
+        }
+        let scale = min(picture.width / imageSize.width, picture.height / imageSize.height)
+        let fitted = CGSize(width: imageSize.width * scale, height: imageSize.height * scale)
+        let rect = CGRect(
+            x: picture.midX - fitted.width / 2,
+            y: picture.midY - fitted.height / 2,
+            width: fitted.width,
+            height: fitted.height
+        )
+        return (rect, Int((72 / scale).rounded()))
+    }
+
+    /// Draws one proof page into a context whose coordinate space is page points.
+    func draw(picture image: CGImage, in rect: CGRect, caption: String?, into context: CGContext) {
+        context.saveGState()
+        context.setFillColor(gray: 1, alpha: 1)
+        context.fill(page)
+        context.interpolationQuality = .high
+        if !rect.isEmpty {
+            context.draw(image, in: rect)
+        }
+        if captioned, let caption {
+            drawCaption(caption, into: context)
+        }
+        context.restoreGState()
+    }
+
+    /// Renders a reduced-resolution bitmap preview using the same layout and drawing code as the PDF.
+    func renderPreview(_ image: CIImage, caption: String?, using engine: GradeEngine,
+                       longEdge: Int) throws -> CollectionProofPreviewPage {
+        let fitted = placement(for: image.extent.size)
+        let pageLongEdge = max(page.width, page.height)
+        guard pageLongEdge > 0 else {
+            throw LuttyError.message("The proof page preview can’t be made.")
+        }
+        let scale = CGFloat(max(64, longEdge)) / pageLongEdge
+        let pixelWidth = max(1, Int((page.width * scale).rounded()))
+        let pixelHeight = max(1, Int((page.height * scale).rounded()))
+        guard let context = CGContext(
+            data: nil,
+            width: pixelWidth,
+            height: pixelHeight,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: GradeEngine.sRGB,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            throw LuttyError.message("The proof page preview can’t be made.")
+        }
+        let picturePixels = max(fitted.rect.width, fitted.rect.height) * scale
+        let bitmap = try engine.thumbnail(image, longEdge: max(1, Int(picturePixels.rounded(.up))))
+        context.scaleBy(x: CGFloat(pixelWidth) / page.width, y: CGFloat(pixelHeight) / page.height)
+        draw(picture: bitmap, in: fitted.rect, caption: caption, into: context)
+        guard let rendered = context.makeImage() else {
+            throw LuttyError.message("The proof page preview can’t be made.")
+        }
+        return CollectionProofPreviewPage(image: rendered, resolution: fitted.resolution)
+    }
+
+    private func drawCaption(_ caption: String, into context: CGContext) {
+        let attributes = [
+            NSAttributedString.Key(kCTFontAttributeName as String): CTFontCreateWithName("Helvetica" as CFString, 8, nil),
+            NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(gray: 0.35, alpha: 1),
+        ] as [NSAttributedString.Key: Any]
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: caption, attributes: attributes))
+        let more = CTLineCreateWithAttributedString(NSAttributedString(string: "…", attributes: attributes))
+        let width = max(0, page.width - 2 * max(margin, 12))
+        let shown = CTLineCreateTruncatedLine(line, width, .middle, more) ?? line
+        context.textMatrix = .identity
+        context.textPosition = CGPoint(
+            x: page.midX - CTLineGetTypographicBounds(shown, nil, nil, nil) / 2,
+            y: max(10, margin / 2 - 3)
+        )
+        CTLineDraw(shown, context)
     }
 }
 
@@ -93,7 +207,7 @@ extension CollectionDelivery {
             let image = try await draw(placement, at: picture.position, in: collection, using: renderer, credited: options.credited)
             let resolution = try autoreleasepool { try pages.add(image, caption: options.captioned ? label(picture) : nil) }
             result.pages[index].resolution = resolution
-            if resolution < 150 { result.lowResolution.append(picture.position) }
+            if resolution < CollectionProofOptions.lowResolutionPPI { result.lowResolution.append(picture.position) }
             await progress?(index + 1, planned.pictures.count)
         }
         pages.finish()
@@ -108,6 +222,34 @@ extension CollectionDelivery {
         _ = try ExportPublication.publish(staged, expected: verified.identity, to: file)
         return result
     }
+
+    /// Renders one proof page at reduced resolution using the same geometry, picture rendering and
+    /// caption drawing as `proof(_:using:to:options:dryRun:progress:)`.
+    public static func proofPreview(
+        _ placement: CollectionPlacement,
+        at position: Int,
+        in collection: MediaCollection,
+        using renderer: CollectionRenderer,
+        options: CollectionProofOptions,
+        longEdge: Int = 1100
+    ) async throws -> CollectionProofPreviewPage {
+        guard CollectionProofOptions.margins.contains(options.margin) else {
+            throw LuttyError.message("Choose a margin from 0 to 50 mm.")
+        }
+        guard let source = collection.source(of: placement) else {
+            throw LuttyError.message("That picture’s file is not in \(collection.name).")
+        }
+        let image = try await draw(placement, at: position, in: collection, using: renderer, credited: options.credited)
+        try Task.checkCancellation()
+        let captionText = options.captioned
+            ? caption(position: position, source: source.name, seconds: placement.frame?.seconds)
+            : nil
+        let layout = CollectionProofPageLayout(options)
+        let engine = GradeEngine(context: SharedCIContexts.working)
+        return try autoreleasepool {
+            try layout.renderPreview(image, caption: captionText, using: engine, longEdge: longEdge)
+        }
+    }
 }
 
 private final class ProofPages {
@@ -115,21 +257,11 @@ private final class ProofPages {
 
     private let context: CGContext
     private let engine = GradeEngine(context: SharedCIContexts.working)
-    private let page: CGRect
-    private let picture: CGRect
-    private let margin: CGFloat
+    private let layout: CollectionProofPageLayout
 
     init(_ options: CollectionProofOptions, at file: URL) throws {
-        page = CGRect(origin: .zero, size: options.pageSize)
-        margin = CGFloat(options.margin) * 72 / 25.4
-        var area = page.insetBy(dx: margin, dy: margin)
-        // A caption needs a line of its own when the margin is too narrow for one.
-        if options.captioned, margin < 24 {
-            area.origin.y += 24 - margin
-            area.size.height -= 24 - margin
-        }
-        picture = area
-        var box = page
+        layout = CollectionProofPageLayout(options)
+        var box = layout.page
         guard let context = CGContext(file as CFURL, mediaBox: &box, nil) else {
             throw LuttyError.message("The PDF can’t be made.")
         }
@@ -138,20 +270,13 @@ private final class ProofPages {
 
     /// Draws the whole picture as large as the margins allow, and returns its pixels per inch.
     func add(_ image: CIImage, caption: String?) throws -> Int {
-        let size = image.extent.size
-        let scale = min(picture.width / size.width, picture.height / size.height)
-        let fitted = CGSize(width: size.width * scale, height: size.height * scale)
-        let pixels = max(fitted.width, fitted.height) / 72 * Self.resolution
-        let jpeg = try jpeg(engine.thumbnail(image, longEdge: Int(pixels.rounded(.up))))
+        let fitted = layout.placement(for: image.extent.size)
+        let pixels = max(fitted.rect.width, fitted.rect.height) / 72 * Self.resolution
+        let jpeg = try jpeg(engine.thumbnail(image, longEdge: max(1, Int(pixels.rounded(.up)))))
         context.beginPDFPage(nil)
-        context.setFillColor(gray: 1, alpha: 1)
-        context.fill(page)
-        context.interpolationQuality = .high
-        context.draw(jpeg, in: CGRect(x: picture.midX - fitted.width / 2, y: picture.midY - fitted.height / 2,
-                                      width: fitted.width, height: fitted.height))
-        if let caption { draw(caption) }
+        layout.draw(picture: jpeg, in: fitted.rect, caption: caption, into: context)
         context.endPDFPage()
-        return Int((72 / scale).rounded())
+        return fitted.resolution
     }
 
     func finish() {
@@ -170,18 +295,5 @@ private final class ProofPages {
             throw LuttyError.message("A picture can’t be added to the PDF.")
         }
         return result
-    }
-
-    private func draw(_ caption: String) {
-        let attributes = [
-            NSAttributedString.Key(kCTFontAttributeName as String): CTFontCreateWithName("Helvetica" as CFString, 8, nil),
-            NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(gray: 0.35, alpha: 1),
-        ] as [NSAttributedString.Key: Any]
-        let line = CTLineCreateWithAttributedString(NSAttributedString(string: caption, attributes: attributes))
-        let more = CTLineCreateWithAttributedString(NSAttributedString(string: "…", attributes: attributes))
-        let width = page.width - 2 * max(margin, 12)
-        let shown = CTLineCreateTruncatedLine(line, width, .middle, more) ?? line
-        context.textPosition = CGPoint(x: page.midX - CTLineGetTypographicBounds(shown, nil, nil, nil) / 2, y: max(10, margin / 2 - 3))
-        CTLineDraw(shown, context)
     }
 }

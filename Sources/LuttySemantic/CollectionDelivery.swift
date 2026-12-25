@@ -160,7 +160,11 @@ public enum CollectionDelivery {
     }
 
     static func label(_ picture: CollectionExport.Picture) -> String {
-        "\(picture.position)  \(picture.source)" + (picture.seconds.map { "  " + FrameSearch.timecode($0) } ?? "")
+        caption(position: picture.position, source: picture.source, seconds: picture.seconds)
+    }
+
+    public static func caption(position: Int, source: String, seconds: Double?) -> String {
+        "\(position)  \(source)" + (seconds.map { "  " + FrameSearch.timecode($0) } ?? "")
     }
 
     static func exists(_ file: URL) -> Bool {
