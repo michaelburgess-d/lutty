@@ -191,13 +191,20 @@ internal final class LibraryDatabase {
             }
         }
 
-        if isReadOnly || isInUse {
+        // A log without its index is left by a crash. Only a connection that can write can read it back.
+        let hasIndex = try Self.inspectSidecar(atPath: canonicalFile.path + "-shm").exists
+        let log = try Self.inspectSidecar(atPath: canonicalFile.path + "-wal")
+        let needsRecovery = !hasIndex && log.exists && log.size > 0
+        if isInUse || (isReadOnly && !needsRecovery) {
             // Read-only and in-use databases open without write access so opening never alters permissions,
             // schema, or WAL state, and never checkpoints or removes another writer's log.
+            // SQLite can't open a WAL database read-only when nobody has it open and its log is gone. It is complete
+            // then, so it opens as `immutable`.
+            let access = SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_NOFOLLOW
             var reader: OpaquePointer?
-            let result = canonicalFile.withUnsafeFileSystemRepresentation {
-                sqlite3_open_v2($0, &reader, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_NOFOLLOW, nil)
-            }
+            let result = hasIndex || needsRecovery
+                ? canonicalFile.withUnsafeFileSystemRepresentation { sqlite3_open_v2($0, &reader, access, nil) }
+                : sqlite3_open_v2(Self.sqliteImmutableURI(for: canonicalFile.path), &reader, access | SQLITE_OPEN_URI, nil)
             guard result == SQLITE_OK, let reader else {
                 if let reader { sqlite3_close(reader) }
                 throw LibraryStoreError.sqlite(code: result, operation: "open")

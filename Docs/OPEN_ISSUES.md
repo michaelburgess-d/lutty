@@ -11,7 +11,7 @@ All are described in [what to fix first](../Plans/scenarios/investigation.md), w
 - **Cutting one file of a take** puts camera and screen out of step, without a warning. Being fixed on `stream/recording`.
 - **An export that stops making progress** never ends by itself. Being fixed on `stream/protect`.
 - **Drone clips:** Lutty offers to stabilise clips the drone already steadied, which makes them worse. Silent clips are marked down when finding Moments. Originals dragged out of Media still hold the location and serial number.
-- **Style & Send orders two cameras by file name,** not by the time taken. Being fixed on `stream/shoot`.
+- **Style & Send waits for the capture times** before it shows any tiles. The fix is written on the Shoot stream, not built yet.
 
 ## Lutty Snap for iPhone (Plan 190) · 25 December 2026
 
