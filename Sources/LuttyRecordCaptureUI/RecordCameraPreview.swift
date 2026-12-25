@@ -292,8 +292,6 @@ package final class RecordCameraPreview: ObservableObject {
             // Leave the device's current format if another owner holds the configuration lock.
         }
     }
-
-    package init() {}
 }
 
 /// Shows a camera preview session using the slot's framing mode (`.fill` or `.fit`).
