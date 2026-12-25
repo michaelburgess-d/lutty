@@ -1176,7 +1176,13 @@ enum CompositeCommands {
         }
 
         let warnings = CompositeRegions.resolutionWarnings(for: compiledPlan, sourceNaturalSizes: naturalSizes)
-        let privacyActive = CompositeRegions.privacySuggestionActive(in: project)
+        let durationSeconds = durationSecondsMap(from: sourceDurations, project: project, baseDirectory: baseDir)
+        let privacyIssues = CompositeRegions.privacyIssues(
+            in: project,
+            sourceDurations: durationSeconds,
+            baseDirectory: baseDir
+        )
+        let privacyActive = !privacyIssues.isEmpty
         let regionEntries = try buildRegionEntries(for: project, baseDirectory: baseDir, naturalSizes: naturalSizes)
 
         return [
@@ -1185,6 +1191,7 @@ enum CompositeCommands {
             "hideIgnoredRegions": project.hideIgnoredRegions,
             "ignoreStyle": currentIgnoreStyle(in: project).rawValue,
             "privacySuggestionActive": privacyActive,
+            "privacyIssues": try json(privacyIssues),
             "resolutionWarnings": try json(warnings),
         ]
     }
@@ -1193,6 +1200,165 @@ enum CompositeCommands {
         var (project, projectURL) = try loadProject(at: command.arguments[0])
         let baseDir = effectiveBaseDirectory(for: project, projectURL: projectURL)
         let regionID = command.arguments[1]
+
+        let addSectionRequested = command["add-section"] != nil
+        if addSectionRequested {
+            let incompatible = ["remove", "x", "y", "width", "height", "role", "clear-time-range", "presenter"]
+            if incompatible.contains(where: { command[$0] != nil }) {
+                throw CLIError.usage("Do not combine --add-section with --remove, geometry, --role, --clear-time-range, or --presenter.")
+            }
+            guard let rawStart = command["start"], let rawEnd = command["end"] else {
+                throw CLIError.usage("--add-section requires both --start SECONDS and --end SECONDS.")
+            }
+            let startSec = try parseFiniteNumber(rawStart, label: "start")
+            guard startSec >= 0 else { throw CLIError.usage("--start must be non-negative.") }
+            let endSec = try parseFiniteNumber(rawEnd, label: "end")
+            guard endSec > startSec else {
+                throw CLIError.usage("--start (\(startSec)) must be less than --end (\(endSec)).")
+            }
+            let trimmedID = regionID.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedID.isEmpty else { throw CLIError.usage("Section id must not be empty.") }
+            if project.sources.contains(where: { $0.id == trimmedID })
+                || project.ignoreRegions.contains(where: { $0.id == trimmedID }) {
+                throw CLIError.usage("Region id '\(trimmedID)' already exists.")
+            }
+
+            let targetRecordingPath: String
+            if let rawRecording = command["recording"] {
+                let resolved = WorkspaceState.path(rawRecording)
+                try requireReadableFile(resolved)
+                targetRecordingPath = resolved
+            } else if let regional = project.sources.first(where: { $0.region != nil }) {
+                targetRecordingPath = regional.path
+            } else if let existingIgnore = project.ignoreRegions.first {
+                targetRecordingPath = existingIgnore.sourcePath
+            } else if let visual = project.sources.first(where: { $0.role.isVisual && !$0.isStillImage }) {
+                targetRecordingPath = visual.path
+            } else {
+                throw CLIError.usage("Could not determine recording path for --add-section. Pass --recording PATH.")
+            }
+
+            let hideOthersUpdate = try command["hide-others"].map(parseHideOthers)
+            let requestedPreset = try command["preset"].map(parseCleanupPreset)
+            let (initialSizes, initialDurations) = await probeNaturalSizesAndDurations(for: project, baseDirectory: baseDir)
+            let added = CompositeRegions.addingMissedSection(
+                to: project,
+                recordingPath: targetRecordingPath,
+                startSeconds: startSec,
+                endSeconds: endSec,
+                sectionID: trimmedID,
+                label: command["label"],
+                baseDirectory: baseDir,
+                naturalSizes: initialSizes,
+                sourceDurations: initialDurations
+            )
+            project = added.project
+            let effectiveRegionID = added.sectionRegionID
+
+            if let hideOthersUpdate {
+                project.hideIgnoredRegions = hideOthersUpdate.enabled
+                if let style = hideOthersUpdate.style {
+                    for idx in project.ignoreRegions.indices where project.ignoreRegions[idx].kind != .unsure {
+                        project.ignoreRegions[idx].style = style
+                    }
+                }
+            }
+
+            let (naturalSizes, sourceDurations) = await probeNaturalSizesAndDurations(for: project, baseDirectory: baseDir)
+            var tidySilenceTrim: (start: Double?, end: Double?)?
+            if let requestedPreset {
+                if requestedPreset == .tidy {
+                    let recordingURL = CompositeSource.resolveFilePath(targetRecordingPath, relativeTo: baseDir)
+                    if let bounds = try? await CompositeAnalysis.findSilenceBounds(at: recordingURL),
+                       bounds.start != nil || bounds.end != nil {
+                        tidySilenceTrim = bounds
+                    }
+                }
+                project = CompositeRegions.applyCleanupPreset(
+                    requestedPreset,
+                    to: project,
+                    naturalSizes: naturalSizes,
+                    silenceTrim: tidySilenceTrim
+                )
+                if let hideOthersUpdate {
+                    project.hideIgnoredRegions = hideOthersUpdate.enabled
+                    if let style = hideOthersUpdate.style {
+                        for idx in project.ignoreRegions.indices where project.ignoreRegions[idx].kind != .unsure {
+                            project.ignoreRegions[idx].style = style
+                        }
+                    }
+                }
+            }
+
+            try saveProject(project, to: projectURL)
+
+            let workflowPath: String?
+            if let rawWorkflow = command["emit-workflow"] {
+                var steps: [AutomationCompositeStep] = [
+                    AutomationCompositeStep(
+                        title: "Add Region Section",
+                        change: .applyRegions(
+                            recordingPath: targetRecordingPath,
+                            stretches: added.stretches,
+                            hideIgnoredRegions: project.hideIgnoredRegions,
+                            ignoreStyle: currentIgnoreStyle(in: project)
+                        )
+                    ),
+                ]
+                if let requestedPreset {
+                    steps.append(AutomationCompositeStep(
+                        title: "Apply \(requestedPreset.displayName) Preset",
+                        change: .cleanupPreset(
+                            requestedPreset,
+                            silenceTrimStart: tidySilenceTrim?.start,
+                            silenceTrimEnd: tidySilenceTrim?.end,
+                            hideIgnoredRegionsOverride: hideOthersUpdate?.enabled
+                        )
+                    ))
+                }
+                workflowPath = try emitCompositeWorkflowSteps(steps, to: rawWorkflow)
+            } else {
+                workflowPath = nil
+            }
+
+            let compiledPlan: CompositePlan
+            do {
+                compiledPlan = try CompositePlanner.plan(project, sourceDurations: sourceDurations)
+            } catch let error as CompositeProjectError {
+                throw mapProjectError(error)
+            } catch {
+                throw CLIError.failed("E_COMPOSITE", error.localizedDescription)
+            }
+
+            let warnings = CompositeRegions.resolutionWarnings(for: compiledPlan, sourceNaturalSizes: naturalSizes)
+            let durationSeconds = durationSecondsMap(from: sourceDurations, project: project, baseDirectory: baseDir)
+            let privacyIssues = CompositeRegions.privacyIssues(
+                in: project,
+                sourceDurations: durationSeconds,
+                baseDirectory: baseDir
+            )
+            let regionEntries = try buildRegionEntries(for: project, baseDirectory: baseDir, naturalSizes: naturalSizes)
+
+            var response: [String: Any] = [
+                "path": projectURL.path,
+                "regionID": effectiveRegionID,
+                "addedSection": true,
+                "removed": false,
+                "regions": regionEntries,
+                "hideIgnoredRegions": project.hideIgnoredRegions,
+                "ignoreStyle": currentIgnoreStyle(in: project).rawValue,
+                "privacySuggestionActive": !privacyIssues.isEmpty,
+                "privacyIssues": try json(privacyIssues),
+                "resolutionWarnings": try json(warnings),
+                "project": try json(project),
+            ]
+            if let workflowPath { response["workflowPath"] = workflowPath }
+            return response
+        }
+
+        if command["recording"] != nil {
+            throw CLIError.usage("--recording is only valid with --add-section.")
+        }
 
         let sourceIdx = project.sources.firstIndex { $0.id == regionID && $0.region != nil }
         let ignoreIdx = project.ignoreRegions.firstIndex { $0.id == regionID }
@@ -1321,15 +1487,24 @@ enum CompositeCommands {
                     project = converted.project
                     effectiveRegionID = converted.effectiveRegionID
                     if effectiveRole.sourceRole == .camera, let requestedPresenter {
-                        if let updatedIdx = project.sources.firstIndex(where: { $0.id == regionID }) {
-                            project.sources[updatedIdx].region?.isPresenter = requestedPresenter
-                        }
                         if requestedPresenter {
-                            project = project.clearingCompetingPresenters(
-                                except: regionID,
-                                startSeconds: nextStart,
-                                endSeconds: nextEnd
-                            )
+                            project = project.settingPresenter(sourceID: regionID)
+                        } else if let updatedIdx = project.sources.firstIndex(where: { $0.id == regionID }) {
+                            project.sources[updatedIdx].region?.isPresenter = false
+                            if let reg = project.sources[updatedIdx].region,
+                               !project.ignoreRegions.contains(where: { $0.linkedSourceID == regionID }) {
+                                project.ignoreRegions.append(CompositeIgnoreRegion(
+                                    id: project.nextIgnoreRegionID(prefix: "ignore-camera"),
+                                    sourcePath: project.sources[updatedIdx].path,
+                                    rect: reg.rect,
+                                    startSeconds: reg.startSeconds,
+                                    endSeconds: reg.endSeconds,
+                                    label: project.sources[updatedIdx].label ?? reg.label ?? "Camera",
+                                    style: hideOthersUpdate?.style ?? currentIgnoreStyle(in: project),
+                                    kind: .unconfirmedSource,
+                                    linkedSourceID: regionID
+                                ))
+                            }
                         }
                     }
                 }
@@ -1406,6 +1581,19 @@ enum CompositeCommands {
                     )
 
                     project.ignoreRegions.remove(at: iIdx)
+                    if ignore.kind == .unsure {
+                        let placeholders = project.sources.filter { src in
+                            src.role == .screen
+                                && src.region?.isUnsure == true
+                                && (src.region?.confidence ?? 1.0) <= 1e-6
+                                && src.resolvedURL(relativeTo: baseDir).standardizedFileURL.path == ignoreCanonical
+                                && src.region?.startSeconds == ignore.startSeconds
+                                && src.region?.endSeconds == ignore.endSeconds
+                        }.map(\.id)
+                        for placeholderID in placeholders {
+                            project = project.removingSourceRebalancingSingleRecordingAudio(id: placeholderID, baseDirectory: baseDir)
+                        }
+                    }
                     project = project.addingSource(newSource)
                     effectiveRegionID = restoredSourceID
                     if project.audio.primaryVoiceSourceID == nil,
@@ -1414,11 +1602,24 @@ enum CompositeCommands {
                         project.audio.primaryVoiceSourceID = newSource.id
                     }
                     if isPresenter {
-                        project = project.clearingCompetingPresenters(
-                            except: restoredSourceID,
+                        project = project.settingPresenter(sourceID: restoredSourceID)
+                    } else if nextSourceRole == .camera || nextSourceRole == .content
+                        || (nextSourceRole == .screen && !CompositeRegions.isConfidentScreen(rect: updatedRect, confidence: 1.0, isUnsure: false)) {
+                        let kind: CompositeIgnoreRegion.ProtectionKind = nextSourceRole == .screen ? .unsure : .unconfirmedSource
+                        let style: CompositeIgnoreRegion.Style = kind == .unsure
+                            ? .cover
+                            : (hideOthersUpdate?.style ?? currentIgnoreStyle(in: project))
+                        project.ignoreRegions.append(CompositeIgnoreRegion(
+                            id: project.nextIgnoreRegionID(prefix: "ignore-\(effectiveRole.rawValue)"),
+                            sourcePath: newSource.path,
+                            rect: updatedRect,
                             startSeconds: nextStart,
-                            endSeconds: nextEnd
-                        )
+                            endSeconds: nextEnd,
+                            label: updatedLabel ?? effectiveRole.rawValue.capitalized,
+                            style: style,
+                            kind: kind,
+                            linkedSourceID: restoredSourceID
+                        ))
                     }
                 }
             }
@@ -1427,7 +1628,7 @@ enum CompositeCommands {
         if let hideOthersUpdate {
             project.hideIgnoredRegions = hideOthersUpdate.enabled
             if let style = hideOthersUpdate.style {
-                for idx in project.ignoreRegions.indices {
+                for idx in project.ignoreRegions.indices where project.ignoreRegions[idx].kind != .unsure {
                     project.ignoreRegions[idx].style = style
                 }
             }
@@ -1453,7 +1654,7 @@ enum CompositeCommands {
             if let hideOthersUpdate {
                 project.hideIgnoredRegions = hideOthersUpdate.enabled
                 if let style = hideOthersUpdate.style {
-                    for idx in project.ignoreRegions.indices {
+                    for idx in project.ignoreRegions.indices where project.ignoreRegions[idx].kind != .unsure {
                         project.ignoreRegions[idx].style = style
                     }
                 }
@@ -1507,7 +1708,13 @@ enum CompositeCommands {
         }
 
         let warnings = CompositeRegions.resolutionWarnings(for: compiledPlan, sourceNaturalSizes: naturalSizes)
-        let privacyActive = CompositeRegions.privacySuggestionActive(in: project)
+        let durationSeconds = durationSecondsMap(from: sourceDurations, project: project, baseDirectory: baseDir)
+        let privacyIssues = CompositeRegions.privacyIssues(
+            in: project,
+            sourceDurations: durationSeconds,
+            baseDirectory: baseDir
+        )
+        let privacyActive = !privacyIssues.isEmpty
         let regionEntries = try buildRegionEntries(for: project, baseDirectory: baseDir, naturalSizes: naturalSizes)
 
         var response: [String: Any] = [
@@ -1518,6 +1725,7 @@ enum CompositeCommands {
             "hideIgnoredRegions": project.hideIgnoredRegions,
             "ignoreStyle": currentIgnoreStyle(in: project).rawValue,
             "privacySuggestionActive": privacyActive,
+            "privacyIssues": try json(privacyIssues),
             "resolutionWarnings": try json(warnings),
             "project": try json(project),
         ]
@@ -1584,6 +1792,7 @@ enum CompositeCommands {
             var silenceTrim: (start: Double?, end: Double?)?
             let detectedNaturalSize: CGSize?
             let detectedDuration: Double?
+            let detectedCheckedRanges: [CompositeCheckedTimeRange]?
 
             if let rawRegionsFile = command["regions-file"] {
                 let loaded = try loadRegionsFile(at: rawRegionsFile)
@@ -1601,6 +1810,7 @@ enum CompositeCommands {
                 }
                 detectedNaturalSize = loaded.naturalSize
                 detectedDuration = loaded.durationSeconds
+                detectedCheckedRanges = loaded.checkedRanges
             } else {
                 let detection: CompositeRegionDetectionResult
                 do {
@@ -1618,6 +1828,7 @@ enum CompositeCommands {
                 }
                 detectedNaturalSize = detection.frameWidth > 0 && detection.frameHeight > 0 ? detection.naturalSize : nil
                 detectedDuration = detection.durationSeconds > 0 ? detection.durationSeconds : nil
+                detectedCheckedRanges = detection.checkedRanges
             }
 
             let resolvedNaturalSize = probe?.naturalSize ?? detectedNaturalSize
@@ -1640,7 +1851,8 @@ enum CompositeCommands {
                 preset: preset,
                 silenceTrim: silenceTrim,
                 hideIgnoredRegions: hideOthers?.enabled ?? false,
-                ignoreStyle: hideOthers?.style ?? .blur
+                ignoreStyle: hideOthers?.style ?? .blur,
+                checkedRanges: detectedCheckedRanges
             )
 
             if resolvedIsStill {
@@ -1651,7 +1863,7 @@ enum CompositeCommands {
             if let hideOthers {
                 project.hideIgnoredRegions = hideOthers.enabled
                 if let style = hideOthers.style {
-                    for idx in project.ignoreRegions.indices {
+                    for idx in project.ignoreRegions.indices where project.ignoreRegions[idx].kind != .unsure {
                         project.ignoreRegions[idx].style = style
                     }
                 }
@@ -1831,7 +2043,13 @@ enum CompositeCommands {
                 for: compiledPlan,
                 sourceNaturalSizes: singleRecordingNaturalSizes
             )
-            let privacyActive = CompositeRegions.privacySuggestionActive(in: project)
+            let durationSeconds = durationSecondsMap(from: singleRecordingDurations, project: project, baseDirectory: baseDir)
+            let privacyIssues = CompositeRegions.privacyIssues(
+                in: project,
+                sourceDurations: durationSeconds,
+                baseDirectory: baseDir
+            )
+            let privacyActive = !privacyIssues.isEmpty
             let regionEntries = try buildRegionEntries(
                 for: project,
                 baseDirectory: baseDir,
@@ -1843,6 +2061,7 @@ enum CompositeCommands {
                 "regions": regionEntries,
                 "resolutionWarnings": try json(warnings),
                 "privacySuggestionActive": privacyActive,
+                "privacyIssues": try json(privacyIssues),
             ]
         }
         return [
@@ -2539,7 +2758,11 @@ enum CompositeCommands {
             for: plan,
             sourceNaturalSizes: prepared.sourceNaturalSizes
         )
-        let privacySuggestionActive = CompositeRegions.privacySuggestionActive(in: plan.project)
+        let privacyIssues = CompositeRegions.privacyIssues(
+            in: plan.project,
+            baseDirectory: prepared.baseDirectory
+        )
+        let privacySuggestionActive = !privacyIssues.isEmpty
 
         var response: [String: Any] = [
             "projectPath": prepared.projectURL.path,
@@ -2563,6 +2786,7 @@ enum CompositeCommands {
             "audioVoices": audioVoicesPayload,
             "resolutionWarnings": try json(resolutionWarnings),
             "privacySuggestionActive": privacySuggestionActive,
+            "privacyIssues": try json(privacyIssues),
         ]
         if let workflow = prepared.workflow {
             response["workflow"] = AutomationCommands.describe(workflow)
@@ -3252,6 +3476,7 @@ enum CompositeCommands {
         let durationSeconds: Double?
         let silenceTrimStart: Double?
         let silenceTrimEnd: Double?
+        let checkedRanges: [CompositeCheckedTimeRange]?
     }
 
     private static func detectionResultJSON(_ result: CompositeRegionDetectionResult) throws -> [String: Any] {
@@ -3279,13 +3504,16 @@ enum CompositeCommands {
                 "endSeconds": stretch.endSeconds,
                 "regions": regionsPayload,
             ]
+            if stretch.isUnsure {
+                row["isUnsure"] = true
+            }
             if let activeID = stretch.activeSpeakerRegionID {
                 row["activeSpeakerRegionID"] = activeID
             }
             return row
         }
 
-        return [
+        var payload: [String: Any] = [
             "recordingPath": result.recordingPath,
             "frameWidth": result.frameWidth,
             "frameHeight": result.frameHeight,
@@ -3298,7 +3526,12 @@ enum CompositeCommands {
             "stretches": stretchesPayload,
             "silenceTrimStart": result.silenceTrimStart ?? NSNull(),
             "silenceTrimEnd": result.silenceTrimEnd ?? NSNull(),
+            "checkedRanges": try json(result.checkedRanges),
         ]
+        if let fullCount = result.fullAnalysisCount {
+            payload["fullAnalysisCount"] = fullCount
+        }
+        return payload
     }
 
     private static func writeJSONObjectAtomically(_ object: Any, to destination: URL, force: Bool) throws {
@@ -3367,7 +3600,8 @@ enum CompositeCommands {
                 naturalSize: size,
                 durationSeconds: result.durationSeconds > 0 ? result.durationSeconds : nil,
                 silenceTrimStart: result.silenceTrimStart,
-                silenceTrimEnd: result.silenceTrimEnd
+                silenceTrimEnd: result.silenceTrimEnd,
+                checkedRanges: result.checkedRanges.isEmpty ? nil : result.checkedRanges
             )
         } else if let stretches = try? decoder.decode([CompositeRegionStretch].self, from: data) {
             loaded = LoadedRegionsFile(
@@ -3375,7 +3609,8 @@ enum CompositeCommands {
                 naturalSize: nil,
                 durationSeconds: stretches.map(\.endSeconds).max(),
                 silenceTrimStart: nil,
-                silenceTrimEnd: nil
+                silenceTrimEnd: nil,
+                checkedRanges: nil
             )
         } else {
             throw CLIError.failed(
@@ -3466,7 +3701,28 @@ enum CompositeCommands {
     }
 
     private static func currentIgnoreStyle(in project: CompositeProject) -> CompositeIgnoreRegion.Style {
-        project.ignoreRegions.first?.style ?? .blur
+        project.ignoreRegions.first(where: { $0.kind != .unsure })?.style
+            ?? project.ignoreRegions.first?.style
+            ?? .blur
+    }
+
+    private static func durationSecondsMap(
+        from sourceDurations: [String: CMTime],
+        project: CompositeProject,
+        baseDirectory: URL
+    ) -> [String: Double] {
+        var result: [String: Double] = [:]
+        for (key, cm) in sourceDurations where cm.isNumeric && cm.seconds.isFinite && cm.seconds > 0 {
+            result[key] = cm.seconds
+        }
+        for source in project.sources {
+            if let dur = result[source.id] ?? source.durationSeconds, dur.isFinite, dur > 0 {
+                result[source.id] = dur
+                result[source.path] = dur
+                result[source.resolvedURL(relativeTo: baseDirectory).standardizedFileURL.path] = dur
+            }
+        }
+        return result
     }
 
     private static func probeNaturalSizesAndDurations(
@@ -3537,6 +3793,9 @@ enum CompositeCommands {
             entries.append(item)
         }
         for ignore in project.ignoreRegions {
+            if ignore.kind == .unconfirmedSource || ignore.linkedSourceID != nil {
+                continue
+            }
             let canonical = CompositeSource.resolveFilePath(ignore.sourcePath, relativeTo: baseDirectory).standardizedFileURL.path
             let natural = naturalSizes[ignore.sourcePath] ?? naturalSizes[canonical]
             let px = CompositeProject.regionPixelSize(for: ignore.rect, naturalSize: natural)
@@ -3554,6 +3813,7 @@ enum CompositeCommands {
                 "label": ignore.label ?? NSNull(),
                 "isPresenter": false,
                 "style": ignore.style.rawValue,
+                "kind": ignore.kind.rawValue,
             ])
         }
         return entries
