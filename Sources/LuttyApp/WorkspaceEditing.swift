@@ -4,6 +4,7 @@ import Combine
 import Darwin
 import ImageIO
 import LuttyCore
+import LuttyFoundation
 import SwiftUI
 import UniformTypeIdentifiers
 import LuttyProject
@@ -69,7 +70,7 @@ extension Workspace {
         edit("Revert Edits", scope: .media, grade: reset, resetCuts: true)
         personalAutoStopSuggestions(for: source)
         if editHistory.entries.last?.sequence != historySequenceBefore {
-            lastCommandNotice = "Reverted edits on \(source.lastPathComponent) — Undo restores"
+            lastCommandNotice = "Reverted edits on \(source.itemName) — Undo restores"
         }
         exportReelCover = false
         syncMatchReferenceSession()
@@ -278,7 +279,7 @@ extension Workspace {
         switch activeProject?.kind {
         case .reel, .composite:
             if entry.media.count == 1 {
-                return "Clip (\(entry.media[0].lastPathComponent)) · \(entry.label)"
+                return "Clip (\(entry.media[0].itemName)) · \(entry.label)"
             } else if entry.media.count > 1 {
                 return "Clips (\(entry.media.count) files) · \(entry.label)"
             } else {
@@ -311,7 +312,7 @@ extension Workspace {
     private func formattedPendingAutoFrameUndoTitle() -> String {
         switch activeProject?.kind {
         case .reel, .composite:
-            if let filename = selection?.lastPathComponent {
+            if let filename = selection?.itemName {
                 return "Undo Clip (\(filename)) · Auto Frame"
             }
             return "Undo Clip · Auto Frame"
@@ -441,20 +442,32 @@ extension Workspace {
         if resumeCrop { finishCrop() }
         defer { if resumeCrop, page == .picture { beginCrop() } }
         var history = editHistory
-        guard let application = history.perform(direction, scope: scope, through: target,
-                                                current: { resolvedGrade(for: $0) },
-                                                currentMoments: { clipMoments(for: $0) },
-                                                currentMark: { workflow.mark(for: $0) },
-                                                currentNotes: { postNotes(for: $0) },
-                                                currentSnapshots: { Self.encoded(snapshots(for: $0)) }) else {
-            if let problem = editHistory.availability(direction, scope: scope, target: target).reason {
+        guard let application = history.perform(
+            direction, scope: scope, through: target,
+            current: { url in
+                if let deleted = projectSession.deletedVirtualCopies[url] {
+                    var restored = savedGrade(deleted.edit, for: url)
+                    restored.layerStyles = importedLayerStyles
+                    return restored
+                }
+                return resolvedGrade(for: url)
+            },
+            currentMoments: { projectSession.deletedVirtualCopies[$0]?.moments?.moments ?? clipMoments(for: $0) },
+            currentMark: { projectSession.deletedVirtualCopies[$0]?.mark ?? workflow.mark(for: $0) },
+            currentNotes: { projectSession.deletedVirtualCopies[$0]?.postNotes ?? postNotes(for: $0) },
+            currentSnapshots: { Self.encoded(projectSession.deletedVirtualCopies[$0]?.edit.snapshots ?? snapshots(for: $0)) }
+        ) else {
+            let next = editHistory.availability(direction, scope: scope, target: target)
+            if let problem = next.reason ?? next.entry.map({
+                "“\($0.label)” can’t be \(direction == .undo ? "undone" : "redone") because the edit has changed since."
+            }) {
                 status = problem
                 luttyAnnounce(problem)
             }
             return
         }
         let relinked = Set(application.relinks.flatMap { [$0.from, $0.to] })
-        let mixed = application.membership.contains { relinked.contains($0.media) }
+        let mixed = application.membership.contains { relinked.contains($0.media.mediaFile) }
             ? "A file was relinked and added or removed in these steps. Take them one at a time." : nil
         if let problem = mixed ?? historyMembershipProblem(application.membership)
             ?? historyRelinkProblem(application.relinks, direction) {
@@ -486,9 +499,22 @@ extension Workspace {
         applyingEditHistory = true
         defer { applyingEditHistory = false }
         let styles = currentStyles
+        // Returning copies need their edit row back before grades, marks or snapshots from the same jump write over it.
+        for change in application.membership where change.isAdded && !media.contains(change.media)
+            && VirtualCopyKey.isCopy(change.media.path) {
+            if (try? change.media.mediaFile.resourceValues(forKeys: [.contentModificationDateKey])) != nil {
+                saveReturnedVirtualCopy(change.media)
+            }
+        }
         for (url, recorded) in application.grades {
             // History holds looks as they were parsed then; a style file reloaded since renders its current revision.
             let decision = recorded.refreshingStyles(styles)
+            if updateDeletedVirtualCopy(url, {
+                var edit = libraryEdit(decision, bookmark: $0.edit.bookmark, unknownFields: $0.edit.unknownFields)
+                edit.snapshots = $0.edit.snapshots
+                edit.virtualCopy = $0.edit.virtualCopy
+                $0.edit = edit
+            }) { continue }
             decisions[url] = decision
             if url == currentSelection {
                 let previousCover = grade.reelCover
@@ -502,15 +528,20 @@ extension Workspace {
             }
         }
         for (url, moments) in application.moments {
+            if updateDeletedVirtualCopy(url, {
+                $0.moments = moments.moments.isEmpty ? nil : .init(moments: moments, bookmark: $0.edit.bookmark)
+            }) { continue }
             saveMoments(moments, for: url)
             self.moments.notifyCommittedChanged(for: url)
         }
-        if !application.marks.isEmpty {
-            applyHistoryMarks(application.marks)
+        let marks = application.marks.filter { url, mark in
+            !updateDeletedVirtualCopy(url) { $0.mark = mark == .unmarked ? nil : mark }
         }
-        if !application.notes.isEmpty {
-            applyHistoryNotes(application.notes)
+        if !marks.isEmpty { applyHistoryMarks(marks) }
+        let notes = application.notes.filter { url, notes in
+            !updateDeletedVirtualCopy(url) { $0.postNotes = notes == PostNotes() ? nil : notes }
         }
+        if !notes.isEmpty { applyHistoryNotes(notes) }
         applyHistorySnapshots(application.snapshots)
         if let order = application.order { saveFinishOrder(order) }
         let lost = applyHistoryMembership(application.membership)
@@ -546,7 +577,7 @@ extension Workspace {
         status = direction == .undo ? "Edit undone." : "Edit redone."
         if let first = lost.first {
             status = lost.count == 1
-                ? "\(first.lastPathComponent) isn’t where it was, so it couldn’t be put back."
+                ? "\(first.itemName) isn’t where it was, so it couldn’t be put back."
                 : "\(lost.count) files aren’t where they were, so they couldn’t be put back."
         }
     }
@@ -1054,8 +1085,9 @@ extension Workspace {
                 try Task.checkCancellation()
                 let (url, grade, originalMoments, declines, mark) = entry
                 do {
-                    guard try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true,
-                          FileManager.default.isReadableFile(atPath: url.path) else {
+                    let sourceFile = url.mediaFile
+                    guard try sourceFile.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true,
+                          FileManager.default.isReadableFile(atPath: sourceFile.path) else {
                         throw LuttyError.message("The source file is missing or unreadable.")
                     }
                     if checkSourceRevisions {

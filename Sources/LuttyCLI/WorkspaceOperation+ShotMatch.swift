@@ -2,6 +2,7 @@ import CoreGraphics
 import CoreImage
 import Foundation
 import LuttyCore
+import LuttyFoundation
 
 /// Cache hit status recorded during an unlocked `AnalysisCache` warm pass ahead of `WorkspaceLock`.
 struct ShotMatchCacheWarmResult: Sendable {
@@ -116,15 +117,16 @@ extension WorkspaceOperation {
             throw CLIError.usage("Use either --skin-aware or --no-skin-aware, not both.")
         }
 
-        let refPath = WorkspaceState.path(rawReference)
+        let refPath = WorkspaceState.mediaPath(rawReference)
         let refURL = URL(fileURLWithPath: refPath).standardizedFileURL
-        let isRegular = (try? refURL.resolvingSymlinksInPath()
+        let sourceFile = refURL.mediaFile
+        let isRegular = (try? sourceFile.resolvingSymlinksInPath()
             .resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
-        guard isRegular, FileManager.default.isReadableFile(atPath: refURL.path) else {
-            throw CLIError.failed("E_MEDIA", "Reference file is unavailable: \(refURL.lastPathComponent).")
+        guard isRegular, FileManager.default.isReadableFile(atPath: sourceFile.path) else {
+            throw CLIError.failed("E_MEDIA", "Reference file is unavailable: \(refURL.itemName).")
         }
         guard MediaFiles.isMedia(refURL) else {
-            throw CLIError.failed("E_MEDIA", "Unsupported reference media: \(refURL.lastPathComponent).")
+            throw CLIError.failed("E_MEDIA", "Unsupported reference media: \(refURL.itemName).")
         }
 
         let referenceTime = try command["reference-time"].map {

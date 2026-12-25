@@ -57,6 +57,7 @@ package final class LiveCompositor: @unchecked Sendable {
         package var frameRate: StreamFrameRate
         package var focusRegions: [CompositeSlotRole: CompositeRect]
         package var focusedRole: CompositeSlotRole
+        package var hasSelectedCamera: Bool
         package var hasSelectedScreen: Bool
         package var backgroundURL: URL?
         package var contentURL: URL?
@@ -70,6 +71,7 @@ package final class LiveCompositor: @unchecked Sendable {
             frameRate: StreamFrameRate = .fps30,
             focusRegions: [CompositeSlotRole: CompositeRect] = [:],
             focusedRole: CompositeSlotRole = .focus,
+            hasSelectedCamera: Bool = true,
             hasSelectedScreen: Bool = false,
             backgroundURL: URL? = nil,
             contentURL: URL? = nil,
@@ -82,6 +84,7 @@ package final class LiveCompositor: @unchecked Sendable {
             self.frameRate = frameRate
             self.focusRegions = focusRegions
             self.focusedRole = focusedRole
+            self.hasSelectedCamera = hasSelectedCamera
             self.hasSelectedScreen = hasSelectedScreen
             self.backgroundURL = backgroundURL
             self.contentURL = contentURL
@@ -1102,7 +1105,7 @@ package final class LiveCompositor: @unchecked Sendable {
         }
         let live = sourceHub.currentSourceFrames()
         return SourceFrames(
-            camera: live[.camera],
+            camera: config.hasSelectedCamera ? live[.camera] : nil,
             screen: config.hasSelectedScreen ? live[.focus] : nil,
             background: videoFrame(config.backgroundURL, from: backgroundVideo),
             content: videoFrame(config.contentURL, from: contentVideo)

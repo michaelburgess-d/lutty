@@ -17,7 +17,7 @@ public struct UnifyFileFingerprint: Codable, Hashable, Sendable {
     public static func resolved(_ url: URL) -> Self? {
         guard url.isFileURL else { return nil }
         var info = stat()
-        let result = url.withUnsafeFileSystemRepresentation { path in
+        let result = url.mediaFile.withUnsafeFileSystemRepresentation { path in
             guard let path else { return Int32(-1) }
             return stat(path, &info)
         }

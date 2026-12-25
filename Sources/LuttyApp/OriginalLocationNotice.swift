@@ -268,7 +268,8 @@ struct OriginalLocationNoticeBanner: View {
 @MainActor
 extension Workspace {
     /// Starts a non-blocking original-file drag out of Media and remembers it until dropped inside Lutty or superseded.
-    func dragOriginalFromMedia(_ url: URL) -> NSItemProvider {
+    func dragOriginalFromMedia(_ item: URL) -> NSItemProvider {
+        let url = item.mediaFile
         originalLocationNotices.beginDrag(
             urls: [url],
             knownMetadata: { [weak self] item in self?.mediaCatalog.metadata(for: item) }
@@ -277,7 +278,9 @@ extension Workspace {
     }
 
     /// Reveals original Media files in Finder immediately and posts a non-blocking notice if any hold a location.
-    func revealOriginalsInFinder(_ urls: [URL]) {
+    func revealOriginalsInFinder(_ items: [URL]) {
+        // A virtual copy and its original are one file.
+        let urls = Array(Set(items.map(\.mediaFile)))
         guard !urls.isEmpty else { return }
         NSWorkspace.shared.activateFileViewerSelecting(urls)
         originalLocationNotices.notifyIfLocated(

@@ -1,6 +1,7 @@
 import CoreMedia
 import Foundation
 import LuttyCore
+import LuttyFoundation
 import LuttyTestSupport
 import Testing
 
@@ -629,6 +630,59 @@ struct EditHistoryTests {
         #expect(blocked.entry?.id == relinkStep.id && blocked.reason?.contains(asset.lastPathComponent) == true)
         let refused = session.history.perform(.undo, scope: .media, current: { session.grades[$0] }, currentMark: { _ in nil })
         #expect(refused == nil)
+
+        // Another file matched to the one that moved, and a snapshot of it, name the new place in every step.
+        func matched(to file: URL) -> Grade {
+            var grade = Grade()
+            grade.shotMatch = ShotMatchLayer(reference: ShotMatchReference(path: file.path))
+            return grade
+        }
+        let id = UUID()
+        func list(_ file: URL) throws -> Data {
+            try JSONEncoder().encode([file.path, VirtualCopyKey.path(copying: file.path, id: id), "/clips/one.move", "é"])
+        }
+        session = Session()
+        session.record(.init(media: other, before: Grade(), after: matched(to: asset)), label: "Shot Match", scope: .styles)
+        session.history.record([EditHistorySnapshotsChange(media: other, before: Data("[]".utf8), after: try list(asset))],
+                               label: "Take Snapshot")
+        session.relink(from: asset, to: moved)
+        session.grades[other] = matched(to: moved)
+        let movedSnapshots = try list(moved)
+        let snapshotUndone = session.history.perform(.undo, current: { session.grades[$0] }, currentMark: { _ in nil },
+                                                     currentSnapshots: { _ in movedSnapshots })
+        #expect(snapshotUndone?.snapshots == [other: Data("[]".utf8)])
+        #expect(try session.replay(.undo).grades[other]?.shotMatch == nil)
+        #expect(try session.replay(.redo).grades[other]?.shotMatch?.reference.path == moved.path)
+
+        // Deleted virtual copies and their history entries follow their file across relink, undo and redo.
+        let copyID = UUID()
+        let assetCopy = URL(fileURLWithPath: VirtualCopyKey.path(copying: asset.path, id: copyID))
+        let movedCopy = URL(fileURLWithPath: VirtualCopyKey.path(copying: moved.path, id: copyID))
+        session = Session()
+        session.record(.init(media: assetCopy, before: Grade(), after: exposed), label: "Exposure", scope: .styles)
+        session.history.record([EditHistoryMembershipChange(media: assetCopy, isAdded: false, position: 1)],
+                               label: "Delete Virtual Copy")
+        session.relink(from: asset, to: moved)
+        let copyRelinked = session.history.record([EditHistoryRelinkChange(from: asset, to: moved)], label: "Relink File")
+        #expect(copyRelinked)
+        #expect(session.history.entries.map(\.media) == [[movedCopy], [movedCopy], [moved]])
+        let copyBack = try session.replay(.undo)
+        #expect(copyBack.relinks == [EditHistoryRelinkChange(from: moved, to: asset)])
+        #expect(session.history.entries.map(\.media) == [[assetCopy], [assetCopy], [asset]])
+        _ = try session.replay(.redo)
+        #expect(session.history.entries.map(\.media) == [[movedCopy], [movedCopy], [moved]])
+        // A copy added or edited on the missing file also blocks undoing the relink onto it.
+        var copyBlocked = session
+        copyBlocked.record(.init(media: assetCopy, before: Grade(), after: exposed), label: "Exposure", scope: .styles)
+        #expect(!copyBlocked.history.availability(.undo, scope: .media).canApply)
+        // Undoing Delete Virtual Copy after a relink puts the copy back under the relinked file's path.
+        var afterRelink = Session()
+        afterRelink.record(.init(media: assetCopy, before: Grade(), after: exposed), label: "Exposure", scope: .styles)
+        afterRelink.history.record([EditHistoryMembershipChange(media: assetCopy, isAdded: false, position: 1)],
+                                   label: "Delete Virtual Copy")
+        afterRelink.relink(from: asset, to: moved)
+        let restored = try afterRelink.replay(.undo)
+        #expect(restored.membership == [EditHistoryMembershipChange(media: movedCopy, isAdded: true, position: 1)])
     }
 
     @Test func marksUndoAndRedoWithTheirTable() throws {

@@ -1,5 +1,7 @@
+#if os(macOS)
 import CoreServices
 import Foundation
+import LuttyFoundation
 
 /// Typed subset of Spotlight (`MDItem`) attributes mapped into provisional `MediaMetadata`.
 public struct SpotlightAttributes: Sendable, Equatable {
@@ -255,7 +257,7 @@ public struct CoreServicesSpotlightProvider: SpotlightAttributeProvider {
         results.reserveCapacity(files.count)
         for url in files {
             if cancellation.isCancelled || ContinuousClock.now >= deadline { break }
-            guard let item = MDItemCreateWithURL(kCFAllocatorDefault, url as CFURL) else { continue }
+            guard let item = MDItemCreateWithURL(kCFAllocatorDefault, url.mediaFile as CFURL) else { continue }
             if let attrs = extractAttributes(from: item, fileURL: url) {
                 results[url] = attrs
             }
@@ -267,7 +269,7 @@ public struct CoreServicesSpotlightProvider: SpotlightAttributeProvider {
         guard let rawDict = MDItemCopyAttributes(item, requestedKeys as CFArray) as? [String: Any],
               !rawDict.isEmpty else { return nil }
 
-        let creationDate = try? fileURL.resourceValues(forKeys: [.creationDateKey]).creationDate
+        let creationDate = try? fileURL.mediaFile.resourceValues(forKeys: [.creationDateKey]).creationDate
         return SpotlightAttributes(
             contentCreationDate: rawDict[kMDItemContentCreationDate as String] as? Date,
             durationSeconds: doubleValue(rawDict[kMDItemDurationSeconds as String]),
@@ -397,3 +399,4 @@ public enum SpotlightMetadataReader {
         return trimmed
     }
 }
+#endif

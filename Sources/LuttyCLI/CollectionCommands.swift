@@ -2,6 +2,7 @@ import CoreMedia
 import Foundation
 import LuttyCollection
 import LuttyCore
+import LuttyFoundation
 import LuttyProject
 import LuttySemantic
 
@@ -260,7 +261,7 @@ enum CollectionCommands {
         let edits = try toggle(c, "edits")
         let snapshot = try await read(project, c)
         let collection = try find(c.arguments[0], in: snapshot.collections)
-        if let file = files.first(where: { !snapshot.media.contains($0.path) }) {
+        if let file = files.first(where: { !snapshot.media.contains($0.mediaFile.path) }) {
             throw CLIError.failed("E_MEDIA", "\(file.lastPathComponent) is not in this project. Add it with project media add first.")
         }
         let additions: [CollectionAddition]

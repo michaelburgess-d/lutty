@@ -108,7 +108,7 @@ extension Workspace {
         cancelShotWork(detail: nil)
         shotRequest += 1
         let request = shotRequest
-        let name = source.lastPathComponent
+        let name = source.itemName
         shots.phase = .detecting
         status = "Detecting shots in \(name)…"
         // The detector reports no progress, so the job row stays indeterminate.

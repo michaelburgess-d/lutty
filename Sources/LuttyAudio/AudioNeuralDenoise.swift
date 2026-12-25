@@ -1,6 +1,7 @@
 import Accelerate
 import AudioToolbox
 import CRNNoise
+import CoreAudio
 import Foundation
 
 /// Stateful, per-channel neural audio denoiser powered by vendored Xiph RNNoise.

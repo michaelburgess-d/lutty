@@ -30,7 +30,7 @@ struct Render {
     func frame(_ path: String, at time: Double?, grade: Grade, scrub: Bool = false,
                rendersRepeatedly: Bool = false) async throws -> Frame {
         let source = URL(fileURLWithPath: path)
-        guard FileManager.default.fileExists(atPath: path) else {
+        guard FileManager.default.fileExists(atPath: VirtualCopyKey.sourcePath(of: path)) else {
             throw CLIError.failed("E_MEDIA", "Source file is missing.")
         }
         guard MediaFiles.isMedia(source) else { throw CLIError.failed("E_MEDIA", "Unsupported source file.") }

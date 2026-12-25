@@ -2,6 +2,7 @@ import CoreGraphics
 import CoreImage
 import CoreVideo
 import Foundation
+import LuttyFoundation
 import ImageIO
 
 /// Reads camera-captured portrait and semantic segmentation mattes embedded inside iPhone/ImageIO photos (Plan 94).
@@ -56,7 +57,7 @@ package struct ImageIOMatteProvider: Sendable {
     /// Returns `[]` for videos or files without ImageIO auxiliary mattes.
     package func availableMattes(for source: URL) -> [SmartMaskKind] {
         guard !GradeEngine.isVideo(source),
-              let imageSource = CGImageSourceCreateWithURL(source as CFURL, nil) else {
+              let imageSource = CGImageSourceCreateWithURL(source.mediaFile as CFURL, nil) else {
             return []
         }
         let primaryIndex = CGImageSourceGetPrimaryImageIndex(imageSource)
@@ -80,7 +81,7 @@ package struct ImageIOMatteProvider: Sendable {
         }
         let targetWidth = max(1, Int(targetSize.width.rounded()))
         let targetHeight = max(1, Int(targetSize.height.rounded()))
-        guard let imageSource = CGImageSourceCreateWithURL(source as CFURL, nil) else {
+        guard let imageSource = CGImageSourceCreateWithURL(source.mediaFile as CFURL, nil) else {
             return nil
         }
         let primaryIndex = CGImageSourceGetPrimaryImageIndex(imageSource)
@@ -95,7 +96,7 @@ package struct ImageIOMatteProvider: Sendable {
 
         let orientedMatte: CIImage
         if let option = Self.ciImageOption(for: kind),
-           let ciMatte = CIImage(contentsOf: source, options: [
+           let ciMatte = CIImage(contentsOf: source.mediaFile, options: [
                option: true,
                .applyOrientationProperty: true,
            ]),

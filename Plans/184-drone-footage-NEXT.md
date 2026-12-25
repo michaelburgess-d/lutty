@@ -2,6 +2,10 @@
 
 **NEXT · M, about three days.** Plug in the Avata 2, pick a flight, open it, trim it and send it, without Finder. Serves [S9](scenarios/README.md#s9--a-flight-becomes-a-clip). The facts are in the [hardware log](dji-avata-2/hardware-log.md). Build it after the iPhone sources on the Camera page (191), which change the same files.
 
+**Built.** All six parts of the first version, tested with invented cards of tiny files.
+
+**Left:** try it with a real Avata 2, by cable with both storages and with its card in a reader. The location notice doesn't appear for Avata 2 clips yet, because their position is in the `djmd` track (see Later).
+
 ## First version
 
 1. **Recognise it.** `CardVolumeSource.looksLikeCard` accepts only Sony folders today. Give each maker a small description: how to recognise it, and what it can do. DJI is `DCIM/DJI_` followed by three digits, on a cable or in a card reader. By cable, name it "DJI Avata 2" from the vendor and product numbers. **Never read, show or log the USB product name,** because it holds the serial number. Join the internal storage and the microSD card in one list. Keep refusing unknown makers.

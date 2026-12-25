@@ -61,7 +61,7 @@ extension Workspace {
                    next: chooseExportFolderRemedy)
             return
         }
-        let stem = source.deletingPathExtension().lastPathComponent + "__frame"
+        let stem = source.itemStem + "__frame"
         var names = ExportNames(reserving: reservedExportDestinations)
         let target = names.allocate(directory.appending(path: "\(stem).png"))
         captureAndSaveCurrentFrame(source: source, destination: target)
@@ -71,7 +71,7 @@ extension Workspace {
         guard let source = selection, isVideo else { return }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.png, .jpeg]
-        panel.nameFieldStringValue = source.deletingPathExtension().lastPathComponent + "-frame.png"
+        panel.nameFieldStringValue = source.itemStem + "-frame.png"
         panel.directoryURL = mainExportDestination ?? source.deletingLastPathComponent()
         guard panel.runModal() == .OK, let path = panel.url else { return }
         var names = ExportNames(reserving: reservedExportDestinations)
@@ -526,6 +526,16 @@ enum CanonicalMediaThumbnailMenu {
         ) {
             workspace.pasteEditsSpecial(to: pasteTargets)
         }
+        let copyProblem = workspace.virtualCopyProblem(url)
+        LuttyNativeMenu.addItem(
+            to: menu,
+            title: Workspace.createVirtualCopyLabel,
+            symbol: "plus.square.on.square",
+            enabled: copyProblem == nil,
+            toolTip: copyProblem ?? Workspace.createVirtualCopyDetail
+        ) {
+            workspace.askForVirtualCopy(of: url)
+        }
         let previous = workspace.previousEditedMedia(excluding: url)
         let canApplyPrevious = previous != nil && !EditClipboard.shared.applying
             && pasteTargets.contains(where: { $0 != previous })
@@ -658,6 +668,24 @@ enum CanonicalMediaThumbnailMenu {
                 }
             }
         }
+        let whatsAppTargets = menuTargets.count > 1
+            ? LibrarySelection.ordered(menuTargets, shown: workspace.visibleMedia, library: workspace.media)
+            : [url]
+        let whatsAppTitle = menuTargets.count > 1
+            ? "Copy \(menuTargets.count) Files for WhatsApp"
+            : ShortcutAction.copyForWhatsApp.menuTitle("Copy for WhatsApp")
+        let whatsAppDisabled = workspace.copyForWhatsAppUnavailableReason(for: whatsAppTargets)
+        LuttyNativeMenu.addItem(
+            to: menu,
+            title: whatsAppTitle,
+            symbol: "doc.on.doc",
+            enabled: whatsAppDisabled == nil,
+            toolTip: whatsAppDisabled ?? (menuTargets.count > 1
+                ? "Export the \(menuTargets.count) selected files for WhatsApp and copy them to paste with ⌘V."
+                : "Export this file for WhatsApp and copy it to paste with ⌘V.")
+        ) {
+            workspace.copyForWhatsApp(urls: whatsAppTargets)
+        }
         LuttyNativeMenu.addItem(
             to: menu,
             title: "Show in Finder",
@@ -672,11 +700,10 @@ enum CanonicalMediaThumbnailMenu {
         LuttyNativeMenu.addItem(
             to: menu,
             title: menuTargets.count > 1
-                ? "Remove \(menuTargets.count) Files from Project" : Workspace.removeFromProjectLabel,
+                ? "Remove \(menuTargets.count) Files from Project" : Workspace.removeFromProjectLabel(url),
             symbol: "minus.circle",
             enabled: removeProblem == nil,
-            toolTip: removeProblem ?? "Take \(menuTargets.count > 1 ? "them" : "it") out of this project. "
-                + "Originals and edits are kept, so adding a file again brings its edits back."
+            toolTip: removeProblem ?? Workspace.removeFromProjectDetail(menuTargets)
         ) {
             workspace.removeFromProject(menuTargets)
         }
