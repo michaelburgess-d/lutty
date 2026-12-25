@@ -227,8 +227,7 @@ extension WorkspaceOperation {
             decision.picture = picture == PictureAdjustments() && decision.picture == nil ? nil : picture
             decision.autoBias = placement.itemBias
             if !WorkspaceHistory.decisionsEqual(original, decision) {
-                let normaliseOn = grade.autoMode.resolved(for: source, input: supportedInput) != .off
-                decision.recordAuto(controls: appliedControls, plain: rawPicture, normaliseSourceOn: normaliseOn)
+                decision.recordAuto(controls: appliedControls, plain: rawPicture)
                 state.decisions[file] = decision
                 changed = true
             }

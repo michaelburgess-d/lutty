@@ -120,19 +120,14 @@ public struct EnhanceResult: Sendable {
             }
             accepted.append(outcome)
         }
-        if before.autoBias == nil, current.autoBias == nil, let bias = after.autoBias {
-            let input = current.input.supported(for: source)
-            if current.autoMode == before.autoMode,
-               input == before.input.supported(for: source),
-               current.autoMode.resolved(for: source, input: input) != .off {
-                let acceptedSteps = accepted
-                    .filter { ($0.state == .applied || $0.state == .ok) && estimatedSteps.contains($0.step) }
-                    .map(\.step)
-                let acceptedControls = Enhance.styleControls(for: acceptedSteps).intersection(estimatedControls)
-                if let filtered = bias.filtered(to: acceptedControls) {
-                    grade.autoBias = filtered
-                }
-            }
+        let input = current.input.supported(for: source)
+        if let bias = after.autoBias, current.autoMode == before.autoMode, input == before.input.supported(for: source),
+           current.autoMode.resolved(for: source, input: input) != .off {
+            let acceptedSteps = accepted
+                .filter { ($0.state == .applied || $0.state == .ok) && estimatedSteps.contains($0.step) }
+                .map(\.step)
+            let added = bias.filtered(to: Enhance.styleControls(for: acceptedSteps).intersection(estimatedControls))
+            grade.autoBias = current.autoBias?.addingMissing(from: added) ?? added
         }
         return (grade, accepted)
     }
@@ -442,9 +437,7 @@ public enum Enhance {
                 estimatedSteps.insert(step)
                 estimatedControls.formUnion(proposal.estimatedControls)
             }
-            if placedItemBias == nil, let itemBias = proposal.itemBias {
-                placedItemBias = itemBias
-            }
+            if let itemBias = proposal.itemBias { placedItemBias = itemBias }
             guard outcome.state == .applied else {
                 outcomes.append(outcome)
                 continue
@@ -882,6 +875,7 @@ private extension EnhanceStep {
             transfer("stabilisation.mode", \.stabilisation.mode)
             transfer("stabilisation.strength", \.stabilisation.strength)
         }
+        grade.picture.autoTweaks.copy(Enhance.styleControls(for: [self]), from: replacement.picture.autoTweaks)
         return matches ? (grade, fields) : nil
     }
 }

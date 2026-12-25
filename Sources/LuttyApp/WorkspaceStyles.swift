@@ -694,13 +694,11 @@ extension Workspace {
                 let rawPicture = estimate.applying(to: next.picture, controls: controls, autoBias: nil)
                 next.picture = estimate.applying(to: next.picture, controls: controls, autoBias: placement.sliderBias)
                 next.autoBias = placement.itemBias
-                let normaliseOn = self.grade.autoMode.resolved(for: asset, input: supportedInput) != .off
                 self.recordAutoAdjustPersonalAuto(
                     asset: asset,
                     controls: appliedControls,
                     rawPicture: rawPicture,
                     appliedPicture: next.picture,
-                    normaliseSourceOn: normaliseOn,
                     countsForSuggestions: true
                 )
                 guard next.picture != self.grade.picture || next.autoBias != self.grade.autoBias else {
@@ -714,8 +712,7 @@ extension Workspace {
                 // PICTURE tutorials (round 2): advance only after the edit, so Auto's own values never count as the
                 // next step's hand-made Light change.
                 self.performStylesTutorialStep(.autoAdjust)
-                let usedTweaks = (normaliseOn && next.autoBias != nil) || (!normaliseOn && next.picture != rawPicture)
-                let tweaksSuffix = usedTweaks ? " + my tweaks" : ""
+                let tweaksSuffix = self.personalAutoActiveItemBias != nil ? " + my tweaks" : ""
                 self.status = "\(label) (\(method.title)\(tweaksSuffix)) applied. Undo restores the previous values."
             }
         }

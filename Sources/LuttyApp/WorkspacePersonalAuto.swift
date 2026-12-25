@@ -15,9 +15,8 @@ struct PersonalAutoBaseline: Equatable {
     /// True while direct manual nudges from this baseline count toward Stage 2 suggestions.
     /// Cleared by Undo, resets, Batch Enhance, Enhance on Open, or already-on Normalise Source.
     var countsForSuggestions: Bool
-    /// Per-control values left on sliders by Auto Adjust or Enhance while Normalise Source was off.
-    /// Active tweaks are derived directly from the picture rather than remembered separately.
-    var sliderRecord: AutoBiasSliderRecord = AutoBiasSliderRecord()
+    /// The sliders just after Auto ran, so undoing that run can be told from undoing a later tweak.
+    var applied: PictureAdjustments?
 }
 
 /// The selected item's resolved preference. It drives the Styles controls only, never rendering.
@@ -357,10 +356,9 @@ extension Workspace {
     /// `grade.autoBias` (when Normalise Source is on) or the controls still holding what Auto Adjust / Enhance left.
     var personalAutoActiveItemBias: AutoBias? {
         if personalAutoIsOn {
-            guard let itemBias = grade.autoBias, !itemBias.isEmpty else { return nil }
-            return itemBias
+            if let itemBias = grade.autoBias, !itemBias.isEmpty { return itemBias }
         }
-        return personalAutoBaseline?.sliderRecord.activeBias(in: grade.picture)
+        return grade.picture.autoTweaks.activeBias(in: grade.picture)
     }
 
     /// A saved preference that will apply next time Auto Adjust or Enhance runs on this file, shown quietly only
@@ -395,22 +393,13 @@ extension Workspace {
             presentPersonalAuto()
             return
         }
-        if let existingBias = grade.autoBias {
-            var next = grade
-            next.autoMode = mode
-            let record = personalAutoBaselines[context.source]?.sliderRecord ?? AutoBiasSliderRecord()
-            next.picture = record.removingActive(from: next.picture, movedTo: existingBias)
+        if grade.autoBias != nil {
             personalAutoBaselines[context.source] = PersonalAutoBaseline(
-                picture: next.picture,
+                picture: grade.picture.withoutAutoTweaks,
                 fromEnabling: true,
-                countsForSuggestions: true,
-                sliderRecord: record // Undo puts the tweaks back on the sliders, so the chip needs it.
+                countsForSuggestions: true
             )
-            if next.picture != grade.picture {
-                edit("Change Auto", scope: .styles, grade: next)
-            } else {
-                grade.autoMode = mode
-            }
+            grade.autoMode = mode
             return
         }
         let request = personalAutoRequest
@@ -428,16 +417,11 @@ extension Workspace {
             var next = self.grade
             next.autoMode = mode
             if case .success(let resolved) = lookup.resolved { next.autoBias = resolved?.offset }
-            let record = self.personalAutoBaselines[context.source]?.sliderRecord ?? AutoBiasSliderRecord()
-            if let newBias = next.autoBias {
-                next.picture = record.removingActive(from: next.picture, movedTo: newBias)
-            }
             // The sliders as they are just before normalisation applies, which is what the user nudges from.
             self.personalAutoBaselines[context.source] = PersonalAutoBaseline(
-                picture: next.picture,
+                picture: next.picture.withoutAutoTweaks,
                 fromEnabling: true,
-                countsForSuggestions: true,
-                sliderRecord: record
+                countsForSuggestions: true
             )
             self.edit("Change Auto", scope: .styles, grade: next)
             self.applyPersonalAutoLookup(lookup, context: context)
@@ -455,7 +439,7 @@ extension Workspace {
         }
         if personalAutoIsOn, personalAutoBaselines[context.source] == nil {
             personalAutoBaselines[context.source] = PersonalAutoBaseline(
-                picture: grade.picture,
+                picture: grade.picture.withoutAutoTweaks,
                 fromEnabling: false,
                 countsForSuggestions: false
             )
@@ -471,10 +455,9 @@ extension Workspace {
     func restartPersonalAutoBaseline() {
         guard let context = personalAutoContext, personalAutoIsOn else { return }
         personalAutoBaselines[context.source] = PersonalAutoBaseline(
-            picture: grade.picture,
+            picture: grade.picture.withoutAutoTweaks,
             fromEnabling: false,
-            countsForSuggestions: false,
-            sliderRecord: personalAutoBaselines[context.source]?.sliderRecord ?? AutoBiasSliderRecord()
+            countsForSuggestions: false
         )
         personalAutoNotice = "Remember My Tweaks now measures changes from the current Adjustments values."
     }
@@ -629,23 +612,12 @@ extension Workspace {
     /// Works both when Normalise Source stores `grade.autoBias` and when Auto Adjust or Enhance applied the
     /// offset directly into the Adjustments sliders. Controls the person moved since Auto ran stay untouched.
     func clearItemPersonalAuto() {
-        if personalAutoIsOn, grade.autoBias != nil {
-            personalAutoRequest += 1
-            var next = grade
-            next.autoBias = nil
-            edit("Turn Off Remembered Tweaks for This File", scope: .styles, grade: next)
-            return
-        }
-        guard !personalAutoIsOn,
-              let asset = selection,
-              let record = personalAutoBaselines[asset]?.sliderRecord,
-              record.activeBias(in: grade.picture) != nil else { return }
+        guard personalAutoActiveItemBias != nil else { return }
         personalAutoRequest += 1
         var next = grade
-        next.picture = record.removingActive(from: grade.picture)
-        if next.picture != grade.picture {
-            edit("Turn Off Remembered Tweaks for This File", scope: .styles, grade: next)
-        }
+        if personalAutoIsOn { next.autoBias = nil }
+        next.picture = grade.picture.turningOffAutoTweaks()
+        edit("Turn Off Remembered Tweaks for This File", scope: .styles, grade: next)
     }
 
     /// Copies the current remembered tweaks to the selected file, as one undoable edit. The preference is read
@@ -823,34 +795,33 @@ extension Workspace {
         }
     }
 
-    /// Merges the plain-Auto Picture baseline and any slider-offset records for `controls` on `asset`.
-    /// Partial Auto runs update only `controls` and preserve earlier records for other controls.
+    /// Remembers what plain Auto set for `controls`, which later tweaks are measured from. A partial run keeps the
+    /// earlier values of other controls only while they still count; after Undo or a reset it starts again.
     func recordAutoAdjustPersonalAuto(
         asset: URL,
         controls: Set<StyleAutoControl>,
         rawPicture: PictureAdjustments,
         appliedPicture: PictureAdjustments,
-        normaliseSourceOn: Bool,
         countsForSuggestions: Bool
     ) {
         guard !controls.isEmpty else { return }
-        var baseline = personalAutoBaselines[asset] ?? PersonalAutoBaseline(
-            picture: rawPicture,
+        var plain = rawPicture.withoutAutoTweaks
+        for control in controls { plain[keyPath: control.keyPath] = rawPicture[keyPath: control.keyPath] }
+        if let earlier = personalAutoBaselines[asset], earlier.countsForSuggestions {
+            for control in StyleAutoControl.allCases where !controls.contains(control) {
+                plain[keyPath: control.keyPath] = earlier.picture[keyPath: control.keyPath]
+            }
+            plain.saturation = earlier.picture.saturation
+        }
+        personalAutoBaselines[asset] = PersonalAutoBaseline(
+            picture: plain,
             fromEnabling: countsForSuggestions,
-            countsForSuggestions: countsForSuggestions
+            countsForSuggestions: countsForSuggestions,
+            applied: appliedPicture
         )
-        for control in StyleAutoControl.allCases where controls.contains(control) {
-            baseline.picture[keyPath: control.keyPath] = rawPicture[keyPath: control.keyPath]
-        }
-        if !normaliseSourceOn {
-            baseline.sliderRecord.record(controls: controls, withoutBias: rawPicture, withBias: appliedPicture)
-        }
-        if countsForSuggestions { baseline.fromEnabling = true }
-        baseline.countsForSuggestions = countsForSuggestions
-        personalAutoBaselines[asset] = baseline
     }
 
-    /// Records the plain-Auto Picture baseline and slider-offset records after Enhance, Batch Enhance or Enhance on Open.
+    /// As `recordAutoAdjustPersonalAuto`, for the steps of an Enhance, Batch Enhance or Enhance on Open run that were kept.
     func recordEnhancePersonalAutoBaseline(
         result: EnhanceResult,
         acceptedOutcomes: [EnhanceOutcome],
@@ -863,17 +834,24 @@ extension Workspace {
             .filter { ($0.state == .applied || $0.state == .ok) && result.estimatedSteps.contains($0.step) }
             .map(\.step)
         let controls = Enhance.styleControls(for: acceptedSteps).intersection(result.estimatedControls)
-        guard !controls.isEmpty else { return }
-        let input = nextGrade.input.supported(for: asset)
-        let normaliseOn = nextGrade.autoMode.resolved(for: asset, input: input) != .off
+        var plain = nextGrade.picture
+        for control in controls { plain[keyPath: control.keyPath] = raw[keyPath: control.keyPath] }
         recordAutoAdjustPersonalAuto(
             asset: asset,
             controls: controls,
-            rawPicture: raw,
+            rawPicture: plain,
             appliedPicture: nextGrade.picture,
-            normaliseSourceOn: normaliseOn,
             countsForSuggestions: countsForSuggestions
         )
+    }
+
+    /// Switching an Enhance step off or on isn't the person's tweak, so it moves what later tweaks are measured from.
+    func personalAutoEnhanceStepSwitched(_ step: EnhanceStep, asset: URL, picture: PictureAdjustments) {
+        let plain = picture.withoutAutoTweaks
+        for control in Enhance.styleControls(for: [step]) {
+            personalAutoBaselines[asset]?.picture[keyPath: control.keyPath] = plain[keyPath: control.keyPath]
+        }
+        personalAutoBaselines[asset]?.applied = picture
     }
 
     // MARK: - Stage 2 Suggestions
@@ -912,11 +890,13 @@ extension Workspace {
         cancelPersonalAutoSuggestionDebounce()
     }
 
-    /// Stops `asset`'s current Auto result from counting toward suggestions until Auto runs again,
-    /// while leaving `sliderRecord` intact so the chip stays derived from the picture.
+    /// Forgets what Auto set on `asset`, after a reset or an edit from elsewhere replaced it. Nothing is then measured
+    /// from it until Auto runs again. With Normalise Source on, the selected file is measured from its sliders now.
     func personalAutoStopSuggestions(for asset: URL?) {
         guard let asset else { return }
-        personalAutoBaselines[asset]?.countsForSuggestions = false
+        personalAutoBaselines[asset] = asset == selection && personalAutoIsOn
+            ? PersonalAutoBaseline(picture: grade.picture.withoutAutoTweaks, fromEnabling: false, countsForSuggestions: false)
+            : nil
         if personalAutoPendingSuggestionAsset == asset {
             personalAutoPendingSuggestionAsset = nil
         }
@@ -974,16 +954,21 @@ extension Workspace {
 
     /// Removes evidence for any file whose edit was undone and stops its current Auto result from counting
     /// toward suggestions until Auto runs again.
-    func personalAutoDidUndo(affected: Set<URL>) {
+    func personalAutoDidUndo(affected: Set<URL>, selected: URL?, undonePicture: PictureAdjustments) {
         guard !affected.isEmpty else { return }
         for url in affected {
             personalAutoBaselines[url]?.countsForSuggestions = false
         }
+        // Undoing Auto itself leaves nothing to measure from. Undoing a later tweak keeps Auto's values.
+        if let selected, affected.contains(selected), let applied = personalAutoBaselines[selected]?.applied,
+           !AutoBias.controlsChanged(from: applied, to: undonePicture) {
+            personalAutoStopSuggestions(for: selected)
+        }
         if let pending = personalAutoPendingSuggestionAsset, affected.contains(pending) {
             personalAutoPendingSuggestionAsset = nil
         }
-        if let selection, affected.contains(selection) {
-            cancelPersonalAutoSuggestionDebounce()
+        if let selection, affected.contains(selection) { cancelPersonalAutoSuggestionDebounce() }
+        if let observed = personalAutoObservationAsset, affected.contains(observed) {
             personalAutoObservationTask?.cancel()
             personalAutoObservationTask = nil
         }
@@ -1001,8 +986,7 @@ extension Workspace {
     }
 
     /// Stops counting files whose covered Picture sliders were overwritten externally (paste, recipe, Automation,
-    /// linked looks, Batch Enhance), so those changes never count as manual post-Auto tweaks. What Auto left stays
-    /// known: Undo can put it back on the sliders.
+    /// linked looks, Batch Enhance), so those changes never count as manual post-Auto tweaks.
     func personalAutoExternalGradesApplied(_ changes: [EditHistoryChange]) {
         for change in changes where AutoBias.controlsChanged(from: change.before.picture, to: change.after.picture) {
             personalAutoStopSuggestions(for: change.media)
@@ -1023,7 +1007,8 @@ extension Workspace {
         let cachedCamera = cachedPersonalAutoCamera(for: context)
         personalAutoSuggestionRequest += 1
         let request = personalAutoSuggestionRequest
-        personalAutoObservationTask?.cancel()
+        if personalAutoObservationAsset == asset { personalAutoObservationTask?.cancel() }
+        personalAutoObservationAsset = asset
         let work = enqueueSuggestionStep(priority: .utility) { () async -> AutoBiasSuggestion? in
             guard !Task.isCancelled else { return nil }
             let read = await PersonalAutoReader.camera(for: asset, cached: cachedCamera)

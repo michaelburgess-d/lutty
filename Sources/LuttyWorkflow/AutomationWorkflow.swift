@@ -860,6 +860,8 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
                 state.grade = analyzed.after
                 return
             }
+            let previousMatch = state.grade.shotMatch
+            let previousShots = state.grade.shotGrades
             try step.apply(to: &state.grade, styles: styles, isVideo: isVideo, sourceDuration: sourceDuration)
             if let matchStep = step.shotMatch, matchStep.replayMode == .resolveWhenAvailable {
                 let capturedEngine = state.engine()
@@ -870,7 +872,9 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
                     referenceGrade: referenceGrade,
                     cache: shotMatchCache
                 )
-                state.grade.shotMatch = resolved.layer
+                // Without a match but with a reason, the file was left out, so it keeps what it had.
+                let skipped = resolved.layer == nil && resolved.warning != nil
+                state.grade.shotMatch = skipped ? previousMatch : resolved.layer
                 if let warning = resolved.warning { state.warn(warning) }
             }
             if let shotGrades = step.shotGradesForReplay, shotGrades.changesShotMatch {
@@ -879,6 +883,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
                     to: &state.grade,
                     source: source,
                     engine: { capturedEngine },
+                    previous: previousShots,
                     referenceGrade: referenceGrade,
                     cache: shotMatchCache
                 )

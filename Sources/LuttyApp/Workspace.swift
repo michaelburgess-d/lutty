@@ -1665,6 +1665,7 @@ final class Workspace: ObservableObject {
     var personalAutoObservationTask: Task<Void, Never>? {
         didSet { teardownBag.track("personalAutoObservation", task: personalAutoObservationTask) }
     }
+    var personalAutoObservationAsset: URL?
     var personalAutoSuggestionQueue: Task<Void, Never>?
     var personalAutoDismissedSuggestionKeys: Set<AutoBiasSuggestionKey> = []
     @Published var compareMode: String? {

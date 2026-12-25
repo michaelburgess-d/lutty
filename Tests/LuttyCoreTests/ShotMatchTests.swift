@@ -371,6 +371,19 @@ struct ShotMatchTests {
             }
             #expect(cast(try await match(sea, matched(nil), to: grass)) > 0.1)
 
+            // The limits hold on their own, and Strength can't push past them.
+            let grey = [ShotMatchSample(rgb: SIMD3(repeating: 0.2), skinWeight: 0)]
+            let limited = ShotMatcher.finalizeLightMatch(
+                rawExposureEV: -2, rawWarmth: 1, rawTint: 0.4, targetPostEVSamples: grey, referenceSamples: grey,
+                checkSceneMismatch: false).parameters
+            #expect(limited.exposureEV == -1.5 && limited.warmth == 0.6 && limited.tint == 0.15)
+            var strong = ShotMatchLayer(reference: ShotMatchReference(referenceMode: .light), parameters: limited, options: plain)
+            let atFull = strong.sceneReferredGains
+            strong.options.strength = 1.5
+            #expect(strong.sceneReferredGains == atFull)
+            strong.reference.referenceMode = .graded
+            #expect(strong.sceneReferredGains.x < atFull.x)
+
             // Styles loaded again after a relaunch are the same styles.
             var relaunched = grade
             relaunched.look = Cube(stock: .warm)

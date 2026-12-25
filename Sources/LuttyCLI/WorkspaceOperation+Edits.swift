@@ -258,15 +258,14 @@ extension WorkspaceOperation {
                     decision.stabilisation = result.after.stabilisation.enabled ? result.after.stabilisation : nil
                 }
             }
-            if decision.autoBias != result.after.autoBias {
-                decision.autoBias = result.after.autoBias
-            }
+            let appliedSteps = result.outcomes.filter { $0.state == .applied }.map(\.step)
+            var picture = decision.picture ?? PictureAdjustments()
+            picture.autoTweaks.copy(Enhance.styleControls(for: appliedSteps), from: result.after.picture.autoTweaks)
+            decision.picture = picture.isIdentity ? nil : picture
+            decision.autoBias = result.after.autoBias
             if !WorkspaceHistory.decisionsEqual(original, decision) {
-                let normaliseOn = item.grade.autoMode.resolved(
-                    for: source, input: item.grade.input.supported(for: source)
-                ) != .off
                 if !dryRun, let raw = result.unbiasedPicture {
-                    decision.recordAuto(controls: result.estimatedControls, plain: raw, normaliseSourceOn: normaliseOn)
+                    decision.recordAuto(controls: result.estimatedControls, plain: raw)
                 }
                 changed = true
                 next.decisions[file] = decision

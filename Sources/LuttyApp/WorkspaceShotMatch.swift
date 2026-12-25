@@ -746,9 +746,11 @@ extension Workspace {
             )
             guard self.shotMatchRuntime.skinAwareRequestID == requestID, !Task.isCancelled else { return }
             self.shotMatchState.isUpdatingSkinAware = false
-            guard self.selection == targetURL,
-                  case .success(let solved) = outcome,
-                  solved.skippedReason == nil else { return }
+            guard self.selection == targetURL, case .success(let solved) = outcome else { return }
+            if let reason = solved.skippedReason {
+                self.status = "Match Light kept the match as it was: \(reason)."
+                return
+            }
             // Preserve user's fine-tune offsets while updating computed parameters without stacking an extra undo entry.
             var next = self.grade
             if let targetShotID {
@@ -1400,9 +1402,11 @@ extension Workspace {
         if count == 1 {
             return "1 file left as before: \(reason)."
         }
-        let pluralReason = reason == ShotMatchLightLimits.differentSceneReason
-            ? "their scenes are too different"
-            : reason
+        let pluralReason = switch reason {
+        case ShotMatchLightLimits.differentSceneReason: "their scenes are too different"
+        case ShotMatchLightLimits.nothingToCompareReason: "they have nothing to compare"
+        default: reason
+        }
         return "\(count) files left as before: \(pluralReason)."
     }
 

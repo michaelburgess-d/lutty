@@ -865,6 +865,7 @@ extension ShotGrades {
             to grade: inout Grade,
             source: URL,
             engine: () -> GradeEngine,
+            previous: ShotGrades,
             referenceGrade: (@Sendable (URL) -> Grade?)? = nil,
             cache: AnalysisCache? = AnalysisCache.shared
         ) async throws -> [String] {
@@ -883,7 +884,9 @@ extension ShotGrades {
                     referenceGrade: referenceGrade,
                     cache: cache
                 )
-                grade.shotGrades.setShotMatch(resolved.layer, for: target.id)
+                // Without a match but with a reason, the shot was left out, so it keeps what it had.
+                let skipped = resolved.layer == nil && resolved.warning != nil
+                grade.shotGrades.setShotMatch(skipped ? previous.shotMatch(for: target.id) : resolved.layer, for: target.id)
                 if let warning = resolved.warning { warnings.append(warning) }
             }
             return warnings

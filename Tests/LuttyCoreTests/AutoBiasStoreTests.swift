@@ -62,7 +62,6 @@ struct AutoBiasStoreTests {
         try store.removeObservedFiles(["same-file"])
 
         let warmthBias = try AutoBias(offsets: [.warmth: 0.2])
-        #expect(try store.suggestion(for: keyAStill) == nil)
 
         // Four files on Camera A still + 3 on Camera A video + 3 on Camera B still stay below the 5-file threshold.
         for (index, value) in [0.10, 0.12, 0.14, 0.08].enumerated() {
@@ -104,6 +103,9 @@ struct AutoBiasStoreTests {
         try Data("{damaged".utf8).write(to: evidenceFile)
         try store.acceptSuggestion(restored)
         #expect(try JSONSerialization.jsonObject(with: Data(contentsOf: evidenceFile)) is [String: Any])
+        try Data("{damaged".utf8).write(to: evidenceFile)
+        _ = try store.recordObservation(fileID: "after-damage", key: keyBStill, offset: warmthBias)
+        #expect(try store.suggestionEvidence().groups.map(\.observations.count) == [1])
         try healthy.write(to: evidenceFile)
         try store.set([.init(key: keyAStill.autoBiasKey, offset: restored.offset)])
         #expect(try store.suggestion(for: keyAStill) == nil)

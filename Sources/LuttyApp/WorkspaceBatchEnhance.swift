@@ -343,7 +343,8 @@ extension Workspace {
             parts.append("Enhance changed nothing in the \(total) selected \(total == 1 ? "file" : "files").")
         } else {
             let steps = EnhanceStep.allCases.compactMap { step in applied[step].map { "\(step.barTitle) \($0)" } }
-            parts.append("Enhanced \(changes.count) of \(total) selected files (\(steps.joined(separator: ", "))). "
+            let made = steps.isEmpty ? "remembered tweaks" : steps.joined(separator: ", ")
+            parts.append("Enhanced \(changes.count) of \(total) selected files (\(made)). "
                 + "Undo restores them all.")
         }
         if unchanged > 0 { parts.append("\(unchanged) already looked fine or had those steps off.") }

@@ -480,6 +480,7 @@ extension Workspace {
             }
         }
         let currentSelection = selection
+        let originalPicture = grade.picture
         let originalTimeline = grade.timeline
         let originalTime = originalTimeline.sourceTime(at: playhead, sourceDuration: sourceDuration)
         applyingEditHistory = true
@@ -531,7 +532,9 @@ extension Workspace {
         }
         scheduleLibraryWrite()
         refreshActiveShotMatchStale()
-        if direction == .undo { personalAutoDidUndo(affected: Set(application.grades.keys)) }
+        if direction == .undo {
+            personalAutoDidUndo(affected: Set(application.grades.keys), selected: currentSelection, undonePicture: originalPicture)
+        }
         let actionTitle: String = if application.entries.count == 1 {
             formattedEditHistoryAction(for: application.entries[0])
         } else if application.entries.count > 1 {

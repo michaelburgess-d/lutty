@@ -5,7 +5,7 @@ public struct AutoBias: Codable, Equatable, Sendable {
     public enum Control: String, CaseIterable, Sendable {
         case exposure, contrast, brilliance, blackPoint, highlights, shadows, saturation, vibrance, warmth, tint
 
-        fileprivate var keyPath: WritableKeyPath<PictureAdjustments, Double> {
+        var keyPath: WritableKeyPath<PictureAdjustments, Double> {
             switch self {
             case .exposure: return \.exposure
             case .contrast: return \.contrast
@@ -20,7 +20,7 @@ public struct AutoBias: Codable, Equatable, Sendable {
             }
         }
 
-        fileprivate var range: ClosedRange<Double> { self == .exposure ? -4...4 : -1...1 }
+        var range: ClosedRange<Double> { self == .exposure ? -4...4 : -1...1 }
 
         fileprivate func accepts(_ offset: Double) -> Bool {
             let span = range.upperBound - range.lowerBound
@@ -48,13 +48,17 @@ public struct AutoBias: Codable, Equatable, Sendable {
         }))
     }
 
+    /// The sliders with this offset added. A tweak that Auto already put on a slider is taken off first, so whatever
+    /// order the edits came in, by hand, paste, recipe or Undo, each tweak counts once.
     public func applying(to picture: PictureAdjustments) -> PictureAdjustments {
         var result = picture
         for (control, offset) in offsets {
             let keyPath = control.keyPath
-            let base = PictureAdjustments.clamp(picture[keyPath: keyPath], to: control.range)
+            let slider = PictureAdjustments.clamp(picture[keyPath: keyPath], to: control.range)
+            let base = slider - (picture.autoTweaks.entries[control]?.amount ?? 0)
             result[keyPath: keyPath] = PictureAdjustments.clamp(base + offset, to: control.range)
         }
+        result.autoTweaks = AutoBiasSliderRecord()
         return result
     }
 
@@ -69,6 +73,7 @@ public struct AutoBias: Codable, Equatable, Sendable {
             let keyPath = control.keyPath
             result[keyPath: keyPath] = PictureAdjustments.clamp(baseline[keyPath: keyPath], to: control.range)
         }
+        result.autoTweaks = AutoBiasSliderRecord()
         return result
     }
 
@@ -113,7 +118,7 @@ public struct AutoBias: Codable, Equatable, Sendable {
     /// Decides where a saved Personal Auto offset lives so it is never counted twice.
     /// - Normalise Source on (`autoMode` resolves to anything but `.off`): the offset lives in `grade.autoBias` only
     ///   (`sliderBias == nil`). If the file has no `autoBias` yet, `itemBias` takes the saved offset for `controls`.
-    ///   If it already has one, `itemBias` keeps it unchanged.
+    ///   If it already has one, `itemBias` keeps its offsets and only gains saved ones for `controls` it lacks.
     /// - Normalise Source off: the offset goes into the sliders (`sliderBias`), and `grade.autoBias` is left alone.
     public static func placement(
         saved: AutoBias?,
@@ -126,10 +131,21 @@ public struct AutoBias: Codable, Equatable, Sendable {
         guard normaliseOn else {
             return Placement(sliderBias: saved?.filtered(to: controls), itemBias: grade.autoBias)
         }
-        if let existing = grade.autoBias {
-            return Placement(sliderBias: nil, itemBias: existing)
-        }
-        return Placement(sliderBias: nil, itemBias: saved?.filtered(to: controls))
+        let added = saved?.filtered(to: controls)
+        return Placement(sliderBias: nil, itemBias: grade.autoBias?.addingMissing(from: added) ?? added)
+    }
+
+    /// This offset plus `other`'s offsets for controls it doesn't have.
+    public func addingMissing(from other: AutoBias?) -> AutoBias {
+        guard let other else { return self }
+        return (try? AutoBias(offsets: offsets.merging(other.offsets) { mine, _ in mine })) ?? self
+    }
+
+    /// This offset without `controls`, or nil when nothing is left.
+    public func removing(_ controls: Set<StyleAutoControl>) -> AutoBias? {
+        let gone = Set(controls.map(Self.control(for:)))
+        let kept = offsets.filter { !gone.contains($0.key) }
+        return kept.isEmpty ? nil : try? AutoBias(offsets: kept)
     }
 
     /// Applies only the offsets belonging to `controls` (used by Auto Adjust and Enhance picture steps),
@@ -185,9 +201,9 @@ public struct AutoBias: Codable, Equatable, Sendable {
     }
 }
 
-/// What Auto Adjust or Enhance left on the Picture sliders when remembered tweaks shifted them while
-/// Normalise Source was off. A control counts as active only while its slider still holds `withBias`,
-/// so Undo, Redo, resets and manual edits derive active state directly from the picture.
+/// What remembered tweaks added to the Picture sliders when Auto Adjust or Enhance ran with Normalise Source off.
+/// It is part of `PictureAdjustments`, so Undo, paste, recipes, snapshots and saved projects carry it with the sliders.
+/// A control counts as active only while its slider still holds `withBias`.
 public struct AutoBiasSliderRecord: Codable, Equatable, Sendable {
     public struct Entry: Codable, Equatable, Sendable {
         public let withoutBias: Double
@@ -197,6 +213,9 @@ public struct AutoBiasSliderRecord: Codable, Equatable, Sendable {
             self.withoutBias = withoutBias
             self.withBias = withBias
         }
+
+        /// How much of the slider is the remembered tweak.
+        var amount: Double { withBias - withoutBias }
     }
 
     private static let matchTolerance = 1e-6
@@ -241,17 +260,12 @@ public struct AutoBiasSliderRecord: Codable, Equatable, Sendable {
         return try? AutoBias(offsets: offsets)
     }
 
-    /// Returns a copy of `picture` with active controls back at `withoutBias`. Controls the person moved since Auto ran
-    /// are left untouched. With `newHome`, only the controls it covers move: turning Normalise Source on puts the tweak
-    /// in `grade.autoBias`, and it must not stay on the slider as well.
-    public func removingActive(from picture: PictureAdjustments, movedTo newHome: AutoBias? = nil) -> PictureAdjustments {
-        guard let active = activeBias(in: picture) else { return picture }
-        var result = picture
-        for (control, entry) in entries where active.offsets[control] != nil {
-            if let newHome, newHome.offsets[control] == nil { continue }
-            result[keyPath: control.keyPath] = entry.withoutBias
+    /// Takes over `other`'s records for `controls`, as when those sliders are copied from another picture.
+    public mutating func copy(_ controls: Set<StyleAutoControl>, from other: AutoBiasSliderRecord) {
+        for styleControl in controls {
+            let control = AutoBias.control(for: styleControl)
+            entries[control] = other.entries[control]
         }
-        return result
     }
 
     public init(from decoder: Decoder) throws {

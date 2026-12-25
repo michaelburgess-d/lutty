@@ -32,13 +32,11 @@ extension WorkspaceOperation {
         }
         let current = state.decision(file)
         var restored = ProjectWorkspaceBridge.decision(from: snapshot.edit)
-        // Tweaks still on the restored sliders can be turned off, and aren't counted again by Normalise Source.
-        restored.autoBiasSliderRecord = current.autoBiasSliderRecord
         // A snapshot doesn't hold where the Picture controls stood when Auto was turned on.
         if restored.auto == current.auto {
             restored.autoBiasBaseline = current.autoBiasBaseline
         } else if restored.auto != AutoMode.off.rawValue {
-            restored.autoBiasBaseline = restored.picture ?? PictureAdjustments()
+            restored.autoBiasBaseline = (restored.picture ?? PictureAdjustments()).withoutAutoTweaks
         }
         restored.lookLink = LinkedLooks.linkAfterRestoring(restored.lookGrade(), over: current.lookGrade())
         guard !WorkspaceHistory.decisionsEqual(current, restored) else {

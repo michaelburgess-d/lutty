@@ -77,18 +77,15 @@ struct WorkspaceHistory: Codable {
     struct AutoState: Codable, Equatable {
         let auto: String
         let autoBiasBaseline: PictureAdjustments?
-        let autoBiasSliderRecord: AutoBiasSliderRecord?
 
         init(_ decision: Decision) {
             auto = decision.auto
             autoBiasBaseline = decision.autoBiasBaseline
-            autoBiasSliderRecord = decision.autoBiasSliderRecord
         }
 
         func apply(to decision: inout Decision) {
             decision.auto = auto
             decision.autoBiasBaseline = autoBiasBaseline
-            decision.autoBiasSliderRecord = autoBiasSliderRecord
         }
     }
 

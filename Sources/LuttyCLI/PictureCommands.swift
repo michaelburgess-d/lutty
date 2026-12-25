@@ -45,6 +45,10 @@ enum PictureCommands {
             let picture = id == "picture reset" ? PictureAdjustments() : try EditRecipe.updatingPicture(original, with: changes)
             if picture != original {
                 decision.picture = picture == PictureAdjustments() ? nil : picture
+                if id == "picture reset", decision.autoBiasBaseline != nil {
+                    // What Auto set is gone, so its values must not be remembered as the person's own.
+                    decision.autoBiasBaseline = decision.normalisesSource(file) ? picture : nil
+                }
                 next.decisions[file] = decision
                 updated = true
             }

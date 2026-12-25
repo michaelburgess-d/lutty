@@ -27,8 +27,33 @@ public struct PictureAdjustments: Codable, Equatable, Sendable {
     public var temporalNoiseReduction = false
     /// Synthetic optical-flow motion blur strength in `0...1` (`0.5` ≈ 180° shutter; video only).
     public var motionBlur = 0.0
+    /// The part of the sliders that remembered tweaks added, so it is never counted twice and can be taken off again.
+    public var autoTweaks = AutoBiasSliderRecord()
 
     public init() {}
+
+    /// The sliders without anything remembered tweaks added, keeping changes made by hand since.
+    public var withoutAutoTweaks: PictureAdjustments {
+        var copy = self
+        for (control, entry) in autoTweaks.entries {
+            copy[keyPath: control.keyPath] = Self.clamp(self[keyPath: control.keyPath] - entry.amount, to: control.range)
+        }
+        copy.autoTweaks = AutoBiasSliderRecord()
+        return copy
+    }
+
+    /// Returns the sliders still where Auto left them to their values without remembered tweaks. A slider the person
+    /// moved since is left alone.
+    public func turningOffAutoTweaks() -> PictureAdjustments {
+        guard let active = autoTweaks.activeBias(in: self) else { return self }
+        var copy = self
+        for control in active.offsets.keys {
+            guard let entry = autoTweaks.entries[control] else { continue }
+            copy[keyPath: control.keyPath] = entry.withoutBias
+            copy.autoTweaks.entries[control] = nil
+        }
+        return copy
+    }
 
     public var effectiveDepth: DepthAdjustments {
         depth ?? DepthAdjustments()
@@ -69,7 +94,7 @@ public struct PictureAdjustments: Codable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case exposure, contrast, brilliance, blackPoint, saturation, vibrance
         case highlights, shadows, warmth, tint, definition, noiseReduction, sharpness, vignette
-        case rgb, colours, curve, depth, temporalNoiseReduction, motionBlur
+        case rgb, colours, curve, depth, temporalNoiseReduction, motionBlur, autoTweaks
     }
 
     public init(from decoder: Decoder) throws {
@@ -94,6 +119,8 @@ public struct PictureAdjustments: Codable, Equatable, Sendable {
         depth = try values.decodeIfPresent(DepthAdjustments.self, forKey: .depth)?.normalized()
         temporalNoiseReduction = try values.decodeIfPresent(Bool.self, forKey: .temporalNoiseReduction) ?? false
         motionBlur = Self.clamp(try values.decodeIfPresent(Double.self, forKey: .motionBlur) ?? 0, to: 0...1)
+        // Damaged bookkeeping must not cost the person the edit itself.
+        autoTweaks = (try? values.decodeIfPresent(AutoBiasSliderRecord.self, forKey: .autoTweaks)) ?? AutoBiasSliderRecord()
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -126,6 +153,9 @@ public struct PictureAdjustments: Codable, Equatable, Sendable {
         }
         if temporalNoiseReduction {
             try values.encode(temporalNoiseReduction, forKey: .temporalNoiseReduction)
+        }
+        if !autoTweaks.isEmpty {
+            try values.encode(autoTweaks, forKey: .autoTweaks)
         }
         let normalizedMotionBlur = Self.clamp(motionBlur, to: 0...1)
         if normalizedMotionBlur != 0 {
@@ -188,6 +218,7 @@ public struct PictureAdjustments: Codable, Equatable, Sendable {
         shadows = 0
         blackPoint = 0
         curve = nil
+        autoTweaks.copy(StyleAutoControl.tone, from: AutoBiasSliderRecord())
     }
 
     public var hasColorAdjustments: Bool {
@@ -200,6 +231,7 @@ public struct PictureAdjustments: Codable, Equatable, Sendable {
         warmth = 0
         tint = 0
         colours = []
+        autoTweaks.copy(StyleAutoControl.temperature.union([.vibrance]), from: AutoBiasSliderRecord())
     }
 
     public func hasDetailAdjustments(includeVignette: Bool = true) -> Bool {

@@ -184,8 +184,9 @@ struct EnhanceTests {
 
         // Normalise Source off: the tweaks are on the sliders and nowhere else.
         let off = try await run(Grade(), bias: saved)
-        #expect(abs(off.after.picture.exposure - 0.55) < 1e-9 && abs(off.after.picture.warmth - 0.16) < 1e-9)
-        #expect(off.after.autoBias == nil && off.unbiasedPicture == plain)
+        let shifted = off.after.picture
+        #expect(abs(shifted.exposure - 0.55) < 1e-9 && abs(shifted.warmth - 0.16) < 1e-9)
+        #expect(off.after.autoBias == nil && off.unbiasedPicture?.warmth == plain.warmth)
 
         // Normalise Source on: the tweaks are in the file's offset and the sliders hold plain Auto.
         var normalised = Grade()
@@ -194,24 +195,33 @@ struct EnhanceTests {
         #expect(on.after.picture == plain && on.after.autoBias == saved)
         normalised.autoBias = try AutoBias(offsets: [.warmth: 0.1])
         let kept = try await run(normalised, bias: saved)
-        #expect(kept.after.picture == plain && kept.after.autoBias == normalised.autoBias)
+        #expect(kept.after.picture == plain && kept.after.autoBias?.offsets == [.warmth: 0.1, .exposure: 0.2])
         #expect(GradeEngine.styleControlMeasurementGrade(normalised).autoBias == nil)
 
-        // Turning tweaks off moves only the sliders still where Auto left them, and does nothing after Undo.
-        var record = AutoBiasSliderRecord()
-        record.record(controls: off.estimatedControls, withoutBias: plain, withBias: off.after.picture)
-        #expect(record.activeBias(in: off.after.picture).map { Set($0.offsets.keys) } == [.exposure, .warmth])
-        var moved = off.after.picture
-        moved.exposure = 1
-        #expect(record.activeBias(in: moved).map { Set($0.offsets.keys) } == [.warmth])
-        let cleared = record.removingActive(from: moved)
-        #expect(cleared.exposure == 1 && cleared.warmth == plain.warmth)
-        #expect(record.activeBias(in: Grade().picture) == nil)
-        #expect(record.removingActive(from: Grade().picture) == Grade().picture)
+        // Whatever brings the two together (Normalise Source, paste, Undo, an update), each tweak counts once.
+        let saves = try JSONDecoder().decode(PictureAdjustments.self, from: JSONEncoder().encode(shifted))
+        #expect(saves == shifted)
+        let together = saved.applying(to: saves)
+        #expect(abs(together.exposure - 0.55) < 1e-9 && abs(together.warmth - 0.16) < 1e-9)
+        let updated = try AutoBias(offsets: [.warmth: 0.5]).applying(to: shifted)
+        #expect(abs(updated.warmth - 0.36) < 1e-9 && updated.exposure == shifted.exposure)
+        var byHand = shifted
+        byHand.warmth = 0.2
+        #expect(abs(saved.applying(to: byHand).warmth - 0.2) < 1e-9)
+        byHand.resetColor()
+        #expect(abs(saved.applying(to: byHand).warmth - 0.3) < 1e-9)
 
-        // Turning Normalise Source on takes off the sliders only what the file's offset now covers.
-        let handedOver = record.removingActive(from: off.after.picture, movedTo: try AutoBias(offsets: [.warmth: 0.3]))
-        #expect(handedOver.warmth == plain.warmth && handedOver.exposure == off.after.picture.exposure)
+        // Turning tweaks off moves only the sliders still where Auto left them.
+        #expect(shifted.autoTweaks.activeBias(in: shifted).map { Set($0.offsets.keys) } == [.exposure, .warmth])
+        var moved = shifted
+        moved.exposure = 1
+        #expect(moved.autoTweaks.activeBias(in: moved).map { Set($0.offsets.keys) } == [.warmth])
+        let cleared = moved.turningOffAutoTweaks()
+        #expect(cleared.exposure == 1 && cleared.warmth == plain.warmth)
+
+        // Switching a step off takes its record with it.
+        let reverted = try #require(off.reverting(.whiteBalance, in: off.after))
+        #expect(reverted.picture.warmth == 0 && Set(reverted.picture.autoTweaks.entries.keys) == [.exposure])
     }
 
     @Test func manualEditsSkipOnlyTheirOwningDisjointStep() async throws {

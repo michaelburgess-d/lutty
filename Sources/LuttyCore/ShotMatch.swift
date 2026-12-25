@@ -619,6 +619,11 @@ public struct ShotMatchLayer: Codable, Equatable, Hashable, Sendable {
         return !hasTone && !hasColor
     }
 
+    /// The strength the render uses. Match Light stays inside its limits, so it never goes past 100%.
+    var renderStrength: Double {
+        reference.referenceMode == .light ? min(options.strength, 1) : options.strength
+    }
+
     /// Convenience inverse of `isIdentity`.
     public var isEffective: Bool { !isIdentity }
 
@@ -637,14 +642,14 @@ public struct ShotMatchLayer: Codable, Equatable, Hashable, Sendable {
         let eps = 1e-6
         let evGain: Float
         if options.toneStrength > 0 && abs(parameters.effectiveExposureEV) >= eps {
-            evGain = Float(exp2(parameters.effectiveExposureEV * options.toneStrength * options.strength))
+            evGain = Float(exp2(parameters.effectiveExposureEV * options.toneStrength * renderStrength))
         } else {
             evGain = 1
         }
         let wbGains: SIMD3<Float>
         if options.colorStrength > 0 && (abs(parameters.effectiveWarmth) >= eps || abs(parameters.effectiveTint) >= eps) {
             let fullWB = parameters.effectiveWhiteBalanceGains
-            let weight = Float(options.colorStrength * options.strength)
+            let weight = Float(options.colorStrength * renderStrength)
             wbGains = SIMD3(
                 pow(max(fullWB.x, 0.05), weight),
                 pow(max(fullWB.y, 0.05), weight),
@@ -711,6 +716,8 @@ public enum ShotMatchLightLimits {
 
     /// Shared reason reported by the app and CLI when Match Light leaves a file untouched.
     public static let differentSceneReason = "its scene is too different"
+    /// Reported when there is nothing to compare, such as an all-black or blown-out picture.
+    public static let nothingToCompareReason = "it has nothing to compare"
 }
 
 /// Full solver output including diagnostics (cache hit status, face counts, timing).

@@ -384,11 +384,13 @@ struct EditRecipe {
         base.colours = []
         base.curve = nil
         base.depth = nil
+        base.autoTweaks = AutoBiasSliderRecord()
         var result = try updating(base, with: updates, optional: ["temporalNoiseReduction", "motionBlur"])
         result.rgb = rgb
         result.colours = colours
         result.curve = curve
         result.depth = depth?.normalized()
+        result.autoTweaks = settings.autoTweaks
         guard result.hasValidBounds else {
             throw CLIError.usage("Picture adjustments are out of range (exposure -4...4; tone/color/RGB/selective amounts -1...1; detail/vignette/depth 0...1; haze tint -1...1).")
         }

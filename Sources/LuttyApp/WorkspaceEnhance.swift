@@ -536,8 +536,19 @@ extension Workspace {
             guard let receipt, let before = receipt.before[step] else { return }
             var next = grade
             for field in fields(of: step, in: receipt) { field.copy(&next, before) }
+            let controls = Enhance.styleControls(for: [step])
+            next.picture.autoTweaks.copy(controls, from: before.picture.autoTweaks)
+            // Tweaks this step added to the file's offset go with it. Ones the file already had stay.
+            let had = before.autoBias?.offsets ?? [:]
+            let got = receipt.after[step]?.autoBias?.offsets ?? [:]
+            let added = controls.filter { control in
+                let key = AutoBias.control(for: control)
+                return had[key] == nil && got[key] != nil
+            }
+            next.autoBias = next.autoBias?.removing(added)
             commitEnhanceEdit("Enhance \(step.barTitle) Off", scope: step.editScope, grade: next,
                               touchesFrame: step == .level, recording: .toggle(step, enabled: false))
+            personalAutoEnhanceStepSwitched(step, asset: asset, picture: grade.picture)
             // Saved after the edit, so the commit hook cannot read the restored values as a hand edit.
             saveEnhanceDeclined([step], to: true, for: asset)
             reportEnhance("\(step.barTitle) switched off.", notice: false)
@@ -547,8 +558,14 @@ extension Workspace {
             if let stored = receipt, let after = stored.after[step], !fields(of: step, in: stored).isEmpty {
                 var next = grade
                 for field in fields(of: step, in: stored) { field.copy(&next, after) }
+                let controls = Enhance.styleControls(for: [step])
+                next.picture.autoTweaks.copy(controls, from: after.picture.autoTweaks)
+                if personalAutoIsOn, let restored = after.autoBias?.filtered(to: controls) {
+                    next.autoBias = next.autoBias?.addingMissing(from: restored) ?? restored
+                }
                 commitEnhanceEdit("Enhance \(step.barTitle) On", scope: step.editScope, grade: next,
                                   touchesFrame: step == .level, recording: .toggle(step, enabled: true))
+                personalAutoEnhanceStepSwitched(step, asset: asset, picture: grade.picture)
                 reportEnhance("\(step.barTitle) switched on.", notice: false)
                 if asset == tutorials.run?.source { tutorials.perform(.enhanceResult) }
             } else {

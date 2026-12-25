@@ -2,16 +2,19 @@ import Foundation
 import LuttyCore
 
 extension Decision {
-    /// Keeps what plain Auto would have set for `controls`, and what remembered tweaks added to the sliders.
-    mutating func recordAuto(controls: Set<StyleAutoControl>, plain: PictureAdjustments, normaliseSourceOn: Bool) {
+    /// Whether Normalise Source is on for `file`.
+    func normalisesSource(_ file: String) -> Bool {
+        let source = URL(fileURLWithPath: file)
+        let input = InputProfile(rawValue: input)?.supported(for: source) ?? .display
+        return (AutoMode(rawValue: auto) ?? .folderDefault).resolved(for: source, input: input) != .off
+    }
+
+    /// Keeps what plain Auto would have set for `controls`, which Remember My Tweaks measures from.
+    mutating func recordAuto(controls: Set<StyleAutoControl>, plain: PictureAdjustments) {
         guard !controls.isEmpty else { return }
-        var baseline = autoBiasBaseline ?? plain
+        var baseline = autoBiasBaseline ?? plain.withoutAutoTweaks
         for control in controls { baseline[keyPath: control.keyPath] = plain[keyPath: control.keyPath] }
         autoBiasBaseline = baseline
-        guard !normaliseSourceOn else { return }
-        var record = autoBiasSliderRecord ?? AutoBiasSliderRecord()
-        record.record(controls: controls, withoutBias: plain, withBias: picture ?? PictureAdjustments())
-        autoBiasSliderRecord = record.isEmpty ? nil : record
     }
 }
 
@@ -57,12 +60,7 @@ enum AutoBiasCommands {
                 let entry = AutoBiasStore.resolve(entries, camera: camera, profile: input, kind: .init(source: source))
                 decision.autoBias = try entry?.resolvedOffset()
             }
-            if before == .off, let activeBias = decision.autoBias, let record = decision.autoBiasSliderRecord {
-                let stripped = record.removingActive(from: decision.picture ?? PictureAdjustments(), movedTo: activeBias)
-                decision.picture = stripped.isIdentity ? nil : stripped
-                decision.autoBiasSliderRecord = nil
-            }
-            decision.autoBiasBaseline = decision.picture ?? PictureAdjustments()
+            decision.autoBiasBaseline = (decision.picture ?? PictureAdjustments()).withoutAutoTweaks
         }
         decision.auto = mode
     }
@@ -134,7 +132,6 @@ enum AutoBiasCommands {
         let carriedPicture = AutoBias.resetControls(in: picture, to: baseline)
         decision.picture = carriedPicture.isIdentity ? nil : carriedPicture
         decision.autoBias = bias
-        decision.autoBiasSliderRecord = nil
         var next = state
         next.decisions[file] = decision
         return (try json(primary), next)
@@ -175,30 +172,16 @@ enum AutoBiasCommands {
     }
 
     /// Takes the remembered tweaks off one file, as Turn Off Remembered Tweaks for This File does. They stay remembered
-    /// for other files. When Normalise Source is off, returns only the sliders still holding what Auto left.
+    /// for other files. Only sliders still holding what Auto left move.
     static func clear(_ command: Invocation, state: WorkspaceState) throws -> (Any, WorkspaceState?) {
         let file = try state.item(command.arguments.first)
         var decision = state.decision(file)
-        let source = URL(fileURLWithPath: file)
-        let input = InputProfile(rawValue: decision.input)?.supported(for: source) ?? .display
-        let mode = (AutoMode(rawValue: decision.auto) ?? .folderDefault).resolved(for: source, input: input)
-        if mode != .off {
-            guard decision.autoBias != nil else { return (["file": file, "cleared": false], nil) }
-            decision.autoBias = nil
-            var next = state
-            next.decisions[file] = decision
-            return (["file": file, "cleared": true], next)
-        }
-        let currentPicture = decision.picture ?? PictureAdjustments()
-        guard let record = decision.autoBiasSliderRecord,
-              record.activeBias(in: currentPicture) != nil else {
-            return (["file": file, "cleared": false], nil)
-        }
-        let clearedPicture = record.removingActive(from: currentPicture)
-        guard clearedPicture != currentPicture else {
-            return (["file": file, "cleared": false], nil)
-        }
-        decision.picture = clearedPicture.isIdentity ? nil : clearedPicture
+        let picture = decision.picture ?? PictureAdjustments()
+        let plain = picture.turningOffAutoTweaks()
+        let clearsOffset = decision.normalisesSource(file) && decision.autoBias != nil
+        guard clearsOffset || plain != picture else { return (["file": file, "cleared": false], nil) }
+        if clearsOffset { decision.autoBias = nil }
+        decision.picture = plain.isIdentity ? nil : plain
         var next = state
         next.decisions[file] = decision
         return (["file": file, "cleared": true], next)

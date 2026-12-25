@@ -205,9 +205,11 @@ public struct StyleAutoEstimate: Codable, Equatable, Sendable {
         for control in StyleAutoControl.allCases where appliedControls.contains(control) {
             result[keyPath: control.keyPath] = adjustments[keyPath: control.keyPath]
         }
+        let plain = result
         if let autoBias, !autoBias.isEmpty {
             result = autoBias.applying(to: result, onlyControls: appliedControls)
         }
+        result.autoTweaks.record(controls: appliedControls, withoutBias: plain, withBias: result)
         return result
     }
 

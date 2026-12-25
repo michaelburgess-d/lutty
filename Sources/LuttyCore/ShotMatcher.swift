@@ -1312,7 +1312,7 @@ public struct ShotMatcher: Sendable {
         checkSceneMismatch: Bool = true
     ) -> LightMatchSolution {
         guard !targetPostEVSamples.isEmpty, !referenceSamples.isEmpty else {
-            return LightMatchSolution(parameters: .identity, skippedReason: nil)
+            return LightMatchSolution(parameters: .identity, skippedReason: ShotMatchLightLimits.nothingToCompareReason)
         }
         let exposureEV = clamp(rawExposureEV, to: -ShotMatchLightLimits.maxExposureEV...ShotMatchLightLimits.maxExposureEV)
         let warmth = clamp(rawWarmth, to: -ShotMatchLightLimits.maxWarmth...ShotMatchLightLimits.maxWarmth)
@@ -1462,7 +1462,8 @@ public struct ShotMatcher: Sendable {
         checkSceneMismatch: Bool = true
     ) -> LightMatchSolution {
         guard !targetSamples.isEmpty, !referenceSamples.isEmpty else {
-            return LightMatchSolution(parameters: .identity, skippedReason: nil)
+            return LightMatchSolution(parameters: .identity, skippedReason: referenceMode == .light
+                ? ShotMatchLightLimits.nothingToCompareReason : nil)
         }
 
         // Step A: Exposure EV (5%–95% trimmed log2 luminance excluding deep shadows < 0.005 and highlights > 0.92).

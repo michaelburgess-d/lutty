@@ -513,15 +513,21 @@ def personal_auto_camera_tags(cli, root):
     cli.call("history", "undo", "--scope", "styles")
     assert abs(cli.call("grade", "show")["picture"]["warmth"] - styled_warmth) < 0.001
 
-    # Turning Normalise Source on moves the tweak off the slider; one Undo puts it back
+    # Turning Normalise Source on leaves the slider alone, and turning tweaks off takes the tweak out of both places
     normalised = cli.call("grade", "auto", "auto")
     assert normalised["autoBias"] == {"warmth": 0.3, "contrast": -0.1}, normalised
-    assert abs(normalised.get("picture", {}).get("warmth", 0) - raw_warmth) < 0.001, normalised
+    assert abs(normalised["picture"]["warmth"] - styled_warmth) < 0.001, normalised
+    assert cli.call("auto", "bias", "clear")["cleared"] is True
+    both_off = cli.call("grade", "show")
+    assert "autoBias" not in both_off and abs(both_off.get("picture", {}).get("warmth", 0) - raw_warmth) < 0.001, both_off
+    cli.call("history", "undo", "--scope", "styles")
     cli.call("history", "undo", "--scope", "styles")
     undone = cli.call("grade", "show")
     assert "autoBias" not in undone and abs(undone["picture"]["warmth"] - styled_warmth) < 0.001, undone
 
     # With Normalise Source on, style auto and edit enhance keep the tweak in the file's offset only
+    cli.call("picture", "reset")
+    cli.call("auto", "bias", "save-from", expected=("E_USAGE", 2))
     cli.call("grade", "auto", "auto")
     cli.call("auto", "bias", "clear")
     styled = cli.call("style", "auto", "--controls", "warmth")["results"][0]
@@ -937,6 +943,14 @@ def shot_match(cli, root):
     other_scene = cli.call("grade", "match", "apply", "--reference", grass, "--reference-mode", "light")
     assert [row["reason"] for row in other_scene["skipped"]] == ["its scene is too different"], other_scene
     assert other_scene["results"][0]["skipped"] is True and digest(cli.workspace) == before
+    shade = root / "grass-in-shade.png"
+    make_png(shade, "0x1A520E")
+    cli.call("media", "add", shade)
+    cli.call("media", "select", shade)
+    same_scene = cli.call("grade", "match", "apply", "--reference", grass, "--reference-mode", "light")
+    assert not same_scene.get("skipped"), same_scene
+    matched_light = cli.call("grade", "show")["shotMatch"]["parameters"]
+    assert 0 < matched_light["exposureEV"] <= 1.5, matched_light
 
     cli.call("media", "select", hero)
     cli.call("look", "select", "warm")
