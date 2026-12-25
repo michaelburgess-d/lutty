@@ -1,5 +1,6 @@
 import Foundation
 import LuttyCore
+import LuttyFoundation
 import LuttyComposite
 import LuttyProject
 
@@ -1051,13 +1052,17 @@ struct WorkspaceHistory: Codable {
         mutating func relink(from old: String, to new: String) {
             switch kind {
             case .field(let field, var patches, let label):
-                for index in patches.indices where patches[index].file == old {
-                    patches[index].file = new
+                for index in patches.indices {
+                    if let moved = VirtualCopyKey.relinkedPath(for: patches[index].file, from: old, to: new) {
+                        patches[index].file = moved
+                    }
                 }
                 kind = .field(field, patches, label: label)
             case .compound(let scope, let label, var patches, let isFullReset, let removedLooks):
-                for index in patches.indices where patches[index].file == old {
-                    patches[index].file = new
+                for index in patches.indices {
+                    if let moved = VirtualCopyKey.relinkedPath(for: patches[index].file, from: old, to: new) {
+                        patches[index].file = moved
+                    }
                 }
                 kind = .compound(scope: scope, label: label, patches: patches,
                                  isFullReset: isFullReset, removedLooks: removedLooks)
@@ -1161,7 +1166,10 @@ struct WorkspaceHistory: Codable {
     var isEmpty: Bool { applied.isEmpty && undone.isEmpty }
 
     func references(_ file: String) -> Bool {
-        applied.contains { $0.files.contains(file) } || undone.contains { $0.files.contains(file) }
+        let isCopy = VirtualCopyKey.isCopy(file)
+        let matches: (String) -> Bool = { $0 == file || (!isCopy && VirtualCopyKey.sourcePath(of: $0) == file) }
+        return applied.contains { $0.files.contains(where: matches) }
+            || undone.contains { $0.files.contains(where: matches) }
     }
 
     mutating func relink(from old: String, to new: String) {
@@ -1616,10 +1624,7 @@ struct WorkspaceHistory: Codable {
             case .relink(let patches):
                 for patch in patches {
                     let (old, new) = direction == .undo ? (patch.to, patch.from) : (patch.from, patch.to)
-                    guard next.files.contains(old), !next.files.contains(new), !history.references(new),
-                          next.decisions[new] == nil, next.marks?[new] == nil, next.momentsByFile?[new] == nil,
-                          next.inheritedDefaults?[new] == nil, next.enhanceByFile?[new] == nil,
-                          next.postNotes?[new] == nil, next.editSnapshots?[new] == nil else {
+                    guard next.files.contains(old), !next.hasReference(to: new), !history.references(new) else {
                         throw CLIError.failed("E_HISTORY", "The files changed after they were relinked.")
                     }
                     if direction == .redo, !FileManager.default.isReadableFile(atPath: new) {

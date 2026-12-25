@@ -4,6 +4,7 @@ import Combine
 import Darwin
 import ImageIO
 import LuttyCore
+import LuttyFoundation
 import SwiftUI
 import UniformTypeIdentifiers
 import LuttyProject
@@ -422,12 +423,21 @@ extension Workspace {
         if resumeCrop { finishCrop() }
         defer { if resumeCrop, page == .picture { beginCrop() } }
         var history = editHistory
-        guard let application = history.perform(direction, scope: scope, through: target,
-                                                current: { resolvedGrade(for: $0) },
-                                                currentMoments: { clipMoments(for: $0) },
-                                                currentMark: { workflow.mark(for: $0) },
-                                                currentNotes: { postNotes(for: $0) },
-                                                currentSnapshots: { Self.encoded(snapshots(for: $0)) }) else {
+        guard let application = history.perform(
+            direction, scope: scope, through: target,
+            current: { url in
+                if let deleted = projectSession.deletedVirtualCopies[url] {
+                    var restored = savedGrade(deleted.edit, for: url)
+                    restored.layerStyles = importedLayerStyles
+                    return restored
+                }
+                return resolvedGrade(for: url)
+            },
+            currentMoments: { projectSession.deletedVirtualCopies[$0]?.moments?.moments ?? clipMoments(for: $0) },
+            currentMark: { projectSession.deletedVirtualCopies[$0]?.mark ?? workflow.mark(for: $0) },
+            currentNotes: { projectSession.deletedVirtualCopies[$0]?.postNotes ?? postNotes(for: $0) },
+            currentSnapshots: { Self.encoded(projectSession.deletedVirtualCopies[$0]?.edit.snapshots ?? snapshots(for: $0)) }
+        ) else {
             if let problem = editHistory.availability(direction, scope: scope, target: target).reason {
                 status = problem
                 luttyAnnounce(problem)
@@ -435,7 +445,7 @@ extension Workspace {
             return
         }
         let relinked = Set(application.relinks.flatMap { [$0.from, $0.to] })
-        let mixed = application.membership.contains { relinked.contains($0.media) }
+        let mixed = application.membership.contains { relinked.contains($0.media.mediaFile) }
             ? "A file was relinked and added or removed in these steps. Take them one at a time." : nil
         if let problem = mixed ?? historyMembershipProblem(application.membership)
             ?? historyRelinkProblem(application.relinks, direction) {
@@ -466,6 +476,13 @@ extension Workspace {
         applyingEditHistory = true
         defer { applyingEditHistory = false }
         let styles = currentStyles
+        // Returning copies need their edit row back before grades, marks or snapshots from the same jump write over it.
+        for change in application.membership where change.isAdded && !media.contains(change.media)
+            && VirtualCopyKey.isCopy(change.media.path) {
+            if (try? change.media.mediaFile.resourceValues(forKeys: [.contentModificationDateKey])) != nil {
+                saveReturnedVirtualCopy(change.media)
+            }
+        }
         for (url, recorded) in application.grades {
             // History holds looks as they were parsed then; a style file reloaded since renders its current revision.
             let decision = recorded.refreshingStyles(styles)

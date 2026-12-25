@@ -1,4 +1,5 @@
 import Foundation
+import LuttyFoundation
 
 public enum EditScope: String, CaseIterable, Identifiable, Sendable {
     case media, styles, picture, text, timeline, audio, batch
@@ -806,28 +807,30 @@ public struct EditHistory: Sendable {
     /// False when another step already names `replacement`, whose changes would be mixed up with these.
     private mutating func retarget(_ old: URL, to replacement: URL) -> Bool {
         guard old != replacement, !names(replacement) else { return false }
-        for index in transactions.indices where transactions[index].entry.media.contains(old) {
+        func moved(_ url: URL) -> URL? { VirtualCopyKey.relinkedURL(for: url, from: old, to: replacement) }
+        for index in transactions.indices where transactions[index].entry.media.contains(where: { moved($0) != nil }) {
             let previous = transactions[index]
             let patches = previous.patches.map { patch in
-                patch.media == old ? MediaPatch(
-                    media: replacement, deltas: patch.deltas, moments: patch.moments, mark: patch.mark,
+                guard let next = moved(patch.media) else { return patch }
+                return MediaPatch(
+                    media: next, deltas: patch.deltas, moments: patch.moments, mark: patch.mark,
                     notes: patch.notes, snapshots: patch.snapshots,
                     membership: patch.membership.map {
-                        .init(media: replacement, isAdded: $0.isAdded, position: $0.position)
-                    }, relink: patch.relink) : patch
+                        .init(media: next, isAdded: $0.isAdded, position: $0.position)
+                    }, relink: patch.relink)
             }
             var entry = previous.entry
             entry.media = patches.map(\.media)
-            var moved = Transaction(entry: entry, patches: patches, key: nil, gesture: nil, time: previous.time, order: previous.order)
-            moved.undoOrder = previous.undoOrder
-            transactions[index] = moved
+            var updated = Transaction(entry: entry, patches: patches, key: nil, gesture: nil, time: previous.time, order: previous.order)
+            updated.undoOrder = previous.undoOrder
+            transactions[index] = updated
         }
         // A file that made room is in the order too.
         for index in transactions.indices {
             guard let order = transactions[index].order else { continue }
             func following(_ list: [URL]) -> [URL] {
                 var seen: Set<URL> = []
-                return list.map { $0 == old ? replacement : $0 }.filter { seen.insert($0).inserted }
+                return list.map { moved($0) ?? $0 }.filter { seen.insert($0).inserted }
             }
             transactions[index].order = .init(media: following(order.media), before: following(order.before), after: following(order.after))
         }
@@ -835,7 +838,8 @@ public struct EditHistory: Sendable {
     }
 
     private func names(_ url: URL) -> Bool {
-        transactions.contains { $0.entry.media.contains(url) }
+        let isCopy = VirtualCopyKey.isCopy(url.path)
+        return transactions.contains { $0.entry.media.contains { $0 == url || (!isCopy && $0.mediaFile == url) } }
     }
 
     /// Why a step that relinks can't be applied: the file it goes back to has been changed since.
@@ -973,6 +977,17 @@ private struct Transaction: Sendable {
 
     func conflicts(with other: Self) -> Bool {
         if order != nil, other.order != nil { return true }
+        if patches.contains(where: { patch in
+            patch.relink != nil && other.patches.contains {
+                ($0.membership != nil || $0.relink != nil) && $0.media.mediaFile == patch.media
+            }
+        }) || other.patches.contains(where: { patch in
+            patch.relink != nil && patches.contains {
+                ($0.membership != nil || $0.relink != nil) && $0.media.mediaFile == patch.media
+            }
+        }) {
+            return true
+        }
         if patches.count > other.patches.count { return other.conflicts(with: self) }
         return patches.contains { patch in other.byMedia[patch.media].map(patch.conflicts(with:)) == true }
     }

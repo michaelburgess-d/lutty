@@ -4,6 +4,7 @@ import Combine
 import Darwin
 import ImageIO
 import LuttyCore
+import LuttyFoundation
 import SwiftUI
 import UniformTypeIdentifiers
 import LuttyComposite
@@ -722,7 +723,7 @@ extension Workspace {
             clipMotion: edit.clipMotion,
             videoFX: edit.videoFX,
             reelCover: edit.reelCover,
-            hasUnknownFields: !edit.unknownFields.isEmpty || edit.snapshots?.isEmpty == false
+            hasUnknownFields: !edit.unknownFields.isEmpty || edit.snapshots?.isEmpty == false || edit.virtualCopy != nil
         )
     }
 
@@ -1246,6 +1247,13 @@ extension Workspace {
     func hasSavedEdits(on url: URL, includingMark: Bool = true) -> Bool {
         let key = LibraryPathKey.normalizedFilePath(url.path)
         let effective = effectivePendingLibraryMutations
+        if !VirtualCopyKey.isCopy(key) {
+            let hasCopy = effective.upsertEdits.keys.contains { VirtualCopyKey.parts(of: $0)?.source == key }
+                || librarySlice.edits.keys.contains {
+                    VirtualCopyKey.parts(of: $0)?.source == key && !effective.deleteEdits.contains($0)
+                }
+            if hasCopy { return true }
+        }
         let edit = effective.upsertEdits[key] ?? (effective.deleteEdits.contains(key) ? nil : librarySlice.edits[key])
         let moments = effective.upsertMoments[key]?.moments ?? (effective.deleteMoments.contains(key) ? nil : librarySlice.momentsByFile[key]?.moments)
         let mark = effective.upsertMarks[key] ?? (effective.deleteMarks.contains(key) ? nil : (librarySlice.marks[key] ?? workflow.mark(for: url)))
@@ -1292,19 +1300,41 @@ extension Workspace {
     private func removeLibraryRecords(for missing: URL) {
         let standardized = missing.standardizedFileURL
         let key = LibraryPathKey.normalizedFilePath(standardized.path)
-        libraryBookmarkTasks.removeValue(forKey: key)?.task.cancel()
-        librarySlice.edits.removeValue(forKey: key)
-        librarySlice.momentsByFile.removeValue(forKey: key)
-        librarySlice.inheritedDefaults.removeValue(forKey: key)
-        if librarySlice.enhanceByFile.removeValue(forKey: key) != nil {
-            enhancePreferenceRevision += 1
+        let effective = effectivePendingLibraryMutations
+        var keys: Set<String> = [key]
+        for candidate in [
+            Array(librarySlice.edits.keys), Array(librarySlice.momentsByFile.keys),
+            Array(librarySlice.marks.keys), Array(librarySlice.enhanceByFile.keys),
+            Array(librarySlice.inheritedDefaults.keys), Array(librarySlice.postNotes.keys),
+            Array(librarySlice.cameraFacts.keys), Array(effective.upsertEdits.keys),
+            Array(effective.upsertMoments.keys), Array(effective.upsertMarks.keys),
+            Array(effective.upsertEnhance.keys), Array(effective.upsertInheritedDefaults.keys),
+            Array(effective.upsertPostNotes.keys), Array(effective.upsertCameraFacts.keys),
+        ].joined() where VirtualCopyKey.parts(of: candidate)?.source == key {
+            keys.insert(candidate)
         }
-        if librarySlice.postNotes.removeValue(forKey: key) != nil {
-            postNotesRevision += 1
+        for copy in projectSession.deletedVirtualCopies.keys where copy.mediaFile == standardized {
+            projectSession.deletedVirtualCopies.removeValue(forKey: copy)
         }
-        librarySlice.marks.removeValue(forKey: key)
-        librarySlice.cameraFacts.removeValue(forKey: key)
-        pendingLibraryMutations.removeAllRecords(forFilePath: key)
+        for targetKey in keys {
+            let targetURL = URL(fileURLWithPath: targetKey)
+            libraryBookmarkTasks.removeValue(forKey: targetKey)?.task.cancel()
+            librarySlice.edits.removeValue(forKey: targetKey)
+            librarySlice.momentsByFile.removeValue(forKey: targetKey)
+            librarySlice.inheritedDefaults.removeValue(forKey: targetKey)
+            if librarySlice.enhanceByFile.removeValue(forKey: targetKey) != nil {
+                enhancePreferenceRevision += 1
+            }
+            if librarySlice.postNotes.removeValue(forKey: targetKey) != nil {
+                postNotesRevision += 1
+            }
+            librarySlice.marks.removeValue(forKey: targetKey)
+            librarySlice.cameraFacts.removeValue(forKey: targetKey)
+            pendingLibraryMutations.removeAllRecords(forFilePath: targetKey)
+            decisions[targetURL] = nil
+            enhanceReceipts[targetURL] = nil
+            resetTextTokenMetadata(for: targetURL)
+        }
         workflow.replaceMarks(librarySlice.marks.isEmpty ? nil : librarySlice.marks)
         decisions[missing] = nil
         decisions[standardized] = nil

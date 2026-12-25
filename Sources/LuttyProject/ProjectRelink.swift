@@ -1,6 +1,7 @@
 import Foundation
 import LuttyComposite
 import LuttyCore
+import LuttyFoundation
 import LuttyUnify
 
 /// Why a file can't take the place of another, as a sentence for the person.
@@ -33,6 +34,9 @@ public enum ProjectRelink {
         var targets: Set<String> = []
         let sources = Set(moves.map { LibraryPathKey.normalizedFilePath($0.missing.path) })
         for move in moves {
+            if VirtualCopyKey.isCopy(move.missing.path) {
+                return "A virtual copy can’t be relinked on its own. Relink its file instead."
+            }
             guard let relink = LibraryRelink(from: move.missing, to: move.replacement),
                   MediaFiles.isMedia(move.replacement),
                   GradeEngine.isVideo(move.missing) == GradeEngine.isVideo(move.replacement) else { return kindProblem }
@@ -100,9 +104,11 @@ public enum ProjectRelink {
         for (relink, ref) in zip(relinks, refs) {
             relink.apply(to: &slice, pending: &batch, bookmark: ref.bookmarkData)
         }
-        let moved = Set(batch.upsertEdits.keys).union(batch.upsertMoments.keys).union(batch.upsertMarks.keys)
-            .union(batch.upsertPostNotes.keys).union(batch.upsertEnhance.keys)
-            .intersection(relinks.map(\.to)).count
+        let moved = Set(
+            Set(batch.upsertEdits.keys).union(batch.upsertMoments.keys).union(batch.upsertMarks.keys)
+                .union(batch.upsertPostNotes.keys).union(batch.upsertEnhance.keys)
+                .map(VirtualCopyKey.sourcePath)
+        ).intersection(relinks.map(\.to)).count
 
         try ProjectPackageStore.saveManifest(next.manifest, in: opened.packageURL)
         do {

@@ -532,7 +532,8 @@ extension Workspace {
     /// `includingWaiting` adds the project's files that were still on their way when an earlier scan was replaced by
     /// this one.
     private func looseFiles(opening folder: URL, recursive: Bool, includingWaiting: Bool) -> [URL] {
-        let tray = media + (includingWaiting ? projectSession.unresolvedMedia.loadingURLs : [])
+        let tray = media.filter { !VirtualCopyKey.isCopy($0.path) }
+            + (includingWaiting ? projectSession.unresolvedMedia.loadingURLs : [])
         let previous = currentFolder ?? projectSession.unresolvedMedia.folderURL
         // Scanning the same folder again only brings its own files up to date.
         if let previous, LibraryPathKey.normalizedFolderPath(previous.path) == LibraryPathKey.normalizedFolderPath(folder.path) {

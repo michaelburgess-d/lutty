@@ -99,7 +99,10 @@ extension Workspace {
                 result.refusals.append("\(move.replacement.lastPathComponent) has just changed. Try again.")
                 continue
             }
-            let own = saved.applying(unsaved) { $0 == relink.from || $0 == relink.to }
+            let own = saved.applying(unsaved) {
+                let source = VirtualCopyKey.sourcePath(of: $0)
+                return source == relink.from || source == relink.to
+            }
             if let problem = relinkProblem(relink, replacement: move.replacement, own: own) {
                 result.refusals.append(problem)
             } else {
@@ -154,7 +157,7 @@ extension Workspace {
 
     /// The file is in neither the tray nor the missing list any more.
     private func takeOut(_ file: URL) {
-        batchSelection.remove(file)
+        batchSelection = batchSelection.filter { $0.mediaFile != file }
         media.removeAll { $0.mediaFile == file }
         projectSession.unresolvedMedia.forget(file)
         missingFiles.removeAll { $0.standardizedFileURL == file }
@@ -182,7 +185,16 @@ extension Workspace {
         takeOut(move.missing)
         removedMedia.removeAll { $0 == move.replacement }
         if individuallyAddedFiles.remove(move.missing) != nil { individuallyAddedFiles.insert(move.replacement) }
-        guard !media.contains(move.replacement) else { return }
+        if let index = media.firstIndex(of: move.replacement) {
+            let copies = activeProject?.kind == .mediaEdit
+                ? virtualCopies(of: move.replacement).filter { !media.contains($0) }
+                : []
+            if !copies.isEmpty {
+                for copy in copies { mediaDates[copy] = mediaDates[move.replacement] }
+                media.insert(contentsOf: copies, at: index + 1)
+            }
+            return
+        }
         show(move.replacement, at: trayPosition(of: move.replacement))
         inspectCameraTags([move.replacement], refresh: true)
     }
@@ -214,9 +226,10 @@ extension Workspace {
 
     /// Whether anything has been done to `file` in this session.
     private func isEditedNow(_ file: URL) -> Bool {
-        decisions.keys.contains { $0.standardizedFileURL == file }
-            || editHistory.entries.contains { $0.media.contains(file) }
+        decisions.keys.contains { $0.mediaFile.standardizedFileURL == file }
+            || editHistory.entries.contains { $0.media.contains { $0.mediaFile == file } }
             || workflow.mark(for: file) != .unmarked
+            || virtualCopies(of: file).contains { workflow.mark(for: $0) != .unmarked }
     }
 
     /// The check for a file Lutty found again by itself.
@@ -248,12 +261,25 @@ extension Workspace {
         }
         for copy in virtualCopies(of: missing) {
             let moved = URL(fileURLWithPath: relink.pathRemap.newPath(for: copy.path) ?? copy.path)
-            libraryBookmarkTasks.removeValue(forKey: LibraryPathKey.normalizedFilePath(copy.path))?.task.cancel()
-            editHistory.relink(from: copy, to: moved)
+            let copyKey = LibraryPathKey.normalizedFilePath(copy.path)
+            let movedKey = LibraryPathKey.normalizedFilePath(moved.path)
+            libraryBookmarkTasks.removeValue(forKey: copyKey)?.task.cancel()
             decisions[moved] = decisions.removeValue(forKey: copy)
             let copyMark = workflow.mark(for: copy)
-            if copyMark != .unmarked { librarySlice.marks[LibraryPathKey.normalizedFilePath(copy.path)] = copyMark }
-            loadedLibraryFiles.insert(LibraryPathKey.normalizedFilePath(moved.path))
+            if copyMark != .unmarked { librarySlice.marks[copyKey] = copyMark }
+            if let name = librarySlice.edits[copyKey]?.virtualCopy?.name { VirtualCopyNames.set(name, for: movedKey) }
+            loadedLibraryFiles.insert(movedKey)
+        }
+        for (copy, saved) in projectSession.deletedVirtualCopies where copy.mediaFile == missing {
+            guard let moved = VirtualCopyKey.relinkedURL(for: copy, from: missing, to: replacement) else { continue }
+            projectSession.deletedVirtualCopies.removeValue(forKey: copy)
+            var updated = saved
+            updated.edit.bookmark = bookmark ?? (dropsOldBookmark ? nil : updated.edit.bookmark)
+            updated.moments?.bookmark = bookmark ?? (dropsOldBookmark ? nil : updated.moments?.bookmark)
+            projectSession.deletedVirtualCopies[moved] = updated
+            let movedKey = LibraryPathKey.normalizedFilePath(moved.path)
+            if let name = updated.edit.virtualCopy?.name { VirtualCopyNames.set(name, for: movedKey) }
+            loadedLibraryFiles.insert(movedKey)
         }
         editHistory.relink(from: missing, to: replacement)
         if let decision = decisions.removeValue(forKey: missing) {
@@ -376,6 +402,9 @@ extension Workspace {
         if !file.wasInTray {
             takeOut(replacement)
             if file.wasRemoved { removedMedia.append(replacement) }
+        } else {
+            batchSelection = batchSelection.filter { !(VirtualCopyKey.isCopy($0.path) && $0.mediaFile == replacement) }
+            media.removeAll { VirtualCopyKey.isCopy($0.path) && $0.mediaFile == replacement }
         }
         if !file.replacementWasIndividual { individuallyAddedFiles.remove(replacement) }
         if file.missingWasIndividual { individuallyAddedFiles.insert(missing) }

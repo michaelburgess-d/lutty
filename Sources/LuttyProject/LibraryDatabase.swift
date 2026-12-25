@@ -538,6 +538,7 @@ internal final class LibraryDatabase {
             let hasMark = try exists(table: "media_marks", filePath: key)
             let hasEnhance = try exists(table: "media_enhance_prefs", filePath: key)
             let hasPostNotes = try exists(table: "media_post_notes", filePath: key)
+            let hasVirtualCopies = try !virtualCopyPaths(of: { $0 == key }).isEmpty
             let inherited: LibrarySnapshot.FolderSettings? = try withStatement(
                 "SELECT settings_json FROM media_inherited_defaults WHERE file_path = ?1"
             ) { stmt in
@@ -554,7 +555,8 @@ internal final class LibraryDatabase {
                 hasMark: hasMark,
                 hasEnhance: hasEnhance,
                 inheritedDefaults: inherited,
-                hasPostNotes: hasPostNotes
+                hasPostNotes: hasPostNotes,
+                hasVirtualCopies: hasVirtualCopies
             )
         }
     }
@@ -1625,8 +1627,27 @@ internal final class LibraryDatabase {
         for (path, copy) in byPath {
             guard let parts = VirtualCopyKey.parts(of: path) else { continue }
             byPath[path] = nil
-            if byPath[parts.source] == nil {
-                byPath[parts.source] = LibraryTrackedFile(filePath: parts.source, edit: copy.edit, moments: copy.moments)
+            if var existing = byPath[parts.source] {
+                if existing.edit == nil {
+                    existing.edit = copy.edit
+                } else if let copyEdit = copy.edit {
+                    if existing.edit?.virtualCopy == nil { existing.edit?.virtualCopy = copyEdit.virtualCopy }
+                    if existing.edit?.bookmark == nil { existing.edit?.bookmark = copyEdit.bookmark }
+                }
+                existing.moments = existing.moments ?? copy.moments
+                existing.mark = existing.mark ?? copy.mark
+                existing.enhance = existing.enhance ?? copy.enhance
+                existing.postNotes = existing.postNotes ?? copy.postNotes
+                byPath[parts.source] = existing
+            } else {
+                byPath[parts.source] = LibraryTrackedFile(
+                    filePath: parts.source,
+                    edit: copy.edit,
+                    moments: copy.moments,
+                    mark: copy.mark,
+                    enhance: copy.enhance,
+                    postNotes: copy.postNotes
+                )
             }
         }
         return byPath.values.sorted { $0.filePath < $1.filePath }
