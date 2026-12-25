@@ -769,7 +769,7 @@ final class UnifyWorkspace: ObservableObject {
     }
 
     private func firstCut(of files: [URL], reelCount: Int) async throws -> UnifyEditForMeResult {
-        var options = options
+        var options = self.options
         options.draft = false
         let evidence = await editForMeEvidence?(files) ?? [:]
         try Task.checkCancellation()
