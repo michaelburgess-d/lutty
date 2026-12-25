@@ -525,6 +525,7 @@ final class CompositeWorkspace: ObservableObject {
         setCompareOriginal(false)
         var applied = 0
         let sources = project.sources
+        let projectID = project.id
         for _ in 0..<steps {
             guard let entry = history.undo(current: currentHistorySnapshot) else { break }
             if !undoLabelStack.isEmpty { undoLabelStack.removeLast() }
@@ -539,6 +540,7 @@ final class CompositeWorkspace: ObservableObject {
             applied += 1
         }
         guard applied > 0 else { return }
+        if project.id != projectID { resetDraftReviewState() }
         takeBackAutomationSteps()
         syncHistoryFlags()
         replan(notifyPersistence: true)
@@ -556,6 +558,7 @@ final class CompositeWorkspace: ObservableObject {
         setCompareOriginal(false)
         var applied = 0
         let sources = project.sources
+        let projectID = project.id
         for _ in 0..<steps {
             guard let entry = history.redo(current: currentHistorySnapshot) else { break }
             if !redoLabelStack.isEmpty { redoLabelStack.removeLast() }
@@ -570,6 +573,7 @@ final class CompositeWorkspace: ObservableObject {
             applied += 1
         }
         guard applied > 0 else { return }
+        if project.id != projectID { resetDraftReviewState() }
         while let step = undoneSteps.last, step.depth <= undoLabelStack.count {
             recordedSteps.append(undoneSteps.removeLast())
             onAutomationStep?(step.step)
