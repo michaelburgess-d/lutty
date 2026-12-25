@@ -300,6 +300,134 @@ struct TimelineEditsTests {
         var untouched = TimelineEdits()
         let cutToNothing = untouched.keepOnly(sourceRanges: [], sourceDuration: duration)
         #expect(!cutAgain && !cutToNothing && !untouched.hasEdits)
+
+        // Multi-range removal preserves unaffected gaps, speeds, shot volumes and rippleDelete preference,
+        // and rejects removing the last playable frame.
+        var transcriptTimeline = TimelineEdits()
+        let tMid = try #require(transcriptTimeline.split(at: seconds(4), sourceDuration: duration))
+        _ = try #require(transcriptTimeline.split(at: seconds(6), sourceDuration: duration))
+        transcriptTimeline.rippleDelete = false
+        #expect(transcriptTimeline.delete(segmentID: tMid, sourceDuration: duration.seconds))
+        let firstClipID = try #require(transcriptTimeline.segments(sourceDuration: duration).first?.id)
+        #expect(transcriptTimeline.setShotVolume(segmentID: firstClipID, gainDB: 2.5, sourceDuration: duration))
+        #expect(transcriptTimeline.remove(sourceRanges: [seconds(1)..<seconds(2), seconds(8)..<seconds(9)], sourceDuration: duration))
+        #expect(transcriptTimeline.rippleDelete == false)
+        let afterRemove = transcriptTimeline.segments(sourceDuration: duration)
+        #expect(afterRemove.contains(where: { $0.isGap && abs($0.sourceStart - 4) < 1e-6 && abs($0.sourceEnd - 6) < 1e-6 }))
+        #expect(afterRemove.filter { $0.kind == .clip && $0.sourceEnd <= 4 }.allSatisfy { $0.gainDB == 2.5 })
+        #expect(abs((afterRemove.last?.end ?? 0) - 18.0) < 1e-6)
+        var allRemoved = TimelineEdits()
+        #expect(!allRemoved.remove(sourceRanges: [seconds(0)..<duration], sourceDuration: duration))
+
+        // Transcript review & apply: fillers, pauses with activity evidence, selection snapping,
+        // transition blocking, estimated-boundary guard, and stale-basis rejection.
+        let clipDuration = seconds(8)
+        let snapper = TranscriptFrameSnapper.constantFrameRate(fps: 24, sourceDuration: clipDuration)
+        // 800 x 10ms bins: voiced (-15 dBFS) everywhere except quiet pause at 2.0..4.0s and loud-burst pause at 5.0..6.5s.
+        var bins = [Int16](repeating: -150, count: 800)
+        for i in 200..<400 { bins[i] = -600 }
+        for i in 500..<650 { bins[i] = -600 }
+        for i in 560..<566 { bins[i] = -200 } // 60 ms loud burst disqualifies the second pause.
+        let activity = TranscriptAudioActivity(binDurationMilliseconds: 10, startOffsetSeconds: 0, rmsDeciDBFS: bins)
+        func tok(_ id: String, _ text: String, _ s: Double, _ e: Double, _ conf: Double = 0.95) -> TranscriptToken {
+            TranscriptToken(
+                id: id,
+                text: text,
+                sourceRange: TranscriptTimeRange(start: RationalTimestamp(seconds(s)), end: RationalTimestamp(seconds(e))),
+                confidence: conf,
+                precision: .word
+            )
+        }
+        let doc = TranscriptDocument(
+            sourceFingerprintDigest: "abc",
+            audioTrackID: 1,
+            sourceDuration: RationalTimestamp(clipDuration),
+            language: "en-GB",
+            languageProvenance: "selected",
+            engine: "apple",
+            modelVersion: "test",
+            hasAudio: true,
+            tokens: [
+                tok("t0001", "We", 0.20, 0.55),
+                tok("t0002", "Um,", 0.70, 1.05),
+                tok("t0003", "left", 1.25, 1.90),
+                tok("t0004", "before", 4.10, 4.90),
+                tok("t0005", "sunrise.", 6.60, 7.20, 0.50),
+            ],
+            audioActivity: activity
+        )
+
+        let fillerReview = try TranscriptEditor.buildReview(
+            kind: .fillers, document: doc, timeline: TimelineEdits(), sourceDuration: clipDuration, snapper: snapper
+        )
+        #expect(fillerReview.fillerSuggestionsAvailable)
+        #expect(fillerReview.proposals.count == 1)
+        let fillerProposal = try #require(fillerReview.proposals.first)
+        #expect(fillerProposal.tokenIDs == ["t0002"] && fillerProposal.enabled && !fillerProposal.checked)
+        #expect(fillerProposal.sourceRange.start.seconds <= 0.70 + 1e-6 && fillerProposal.sourceRange.end.seconds >= 1.05 - 1e-6)
+
+        let frenchDoc = TranscriptDocument(
+            sourceFingerprintDigest: "abc", audioTrackID: 1, sourceDuration: RationalTimestamp(clipDuration),
+            language: "fr-FR", languageProvenance: "selected", engine: "apple", modelVersion: "test",
+            hasAudio: true, tokens: doc.tokens, audioActivity: activity
+        )
+        let frenchFillers = try TranscriptEditor.buildReview(
+            kind: .fillers, document: frenchDoc, timeline: TimelineEdits(), sourceDuration: clipDuration, snapper: snapper
+        )
+        #expect(!frenchFillers.fillerSuggestionsAvailable && frenchFillers.proposals.isEmpty)
+
+        let pauseReview = try TranscriptEditor.buildReview(
+            kind: .pauses, document: doc, timeline: TimelineEdits(), sourceDuration: clipDuration, snapper: snapper, minPause: 1.0
+        )
+        #expect(pauseReview.proposals.count == 1)
+        let pauseProposal = try #require(pauseReview.proposals.first)
+        #expect(pauseProposal.enabled && pauseProposal.checked)
+        // Retained 0.15 s at both ends of [1.90, 4.10) -> snapped inward within [2.05, 3.95).
+        #expect(pauseProposal.sourceRange.start.seconds >= 2.05 - 1e-6 && pauseProposal.sourceRange.end.seconds <= 3.95 + 1e-6)
+
+        // Low-confidence selection requires explicit estimated-boundary acknowledgement.
+        let lowConfReview = try TranscriptEditor.buildReview(
+            kind: .selection, document: doc, timeline: TimelineEdits(), sourceDuration: clipDuration, snapper: snapper,
+            fromTokenID: "t0005", throughTokenID: "t0005"
+        )
+        let lowConfProposal = try #require(lowConfReview.proposals.first)
+        #expect(lowConfProposal.requiresEstimatedAcknowledgement)
+        #expect(throws: LuttyError.self) {
+            _ = try TranscriptEditor.apply(
+                review: lowConfReview, proposalIDs: [lowConfProposal.id], acceptEstimated: false,
+                document: doc, timeline: TimelineEdits(), sourceDuration: clipDuration
+            )
+        }
+
+        // Apply filler cut and confirm surviving tokens reproject while stale review is rejected.
+        let applied = try TranscriptEditor.apply(
+            review: fillerReview, proposalIDs: [fillerProposal.id], acceptEstimated: false,
+            document: doc, timeline: TimelineEdits(), sourceDuration: clipDuration
+        )
+        #expect(applied.historyLabel == "Remove Filler Words")
+        #expect(applied.editedDuration < 8.0)
+        let projectedAfter = TranscriptEditor.projectTokens(
+            document: doc, segments: applied.timeline.segments(sourceDuration: clipDuration)
+        )
+        #expect(projectedAfter.first(where: { $0.id == "t0002" })?.isVisible == false)
+        let shiftedLeft = try #require(projectedAfter.first(where: { $0.id == "t0003" })?.editedRange)
+        #expect(shiftedLeft.start.seconds < 1.25)
+        #expect(throws: LuttyError.self) {
+            _ = try TranscriptEditor.apply(
+                review: pauseReview, proposalIDs: [pauseProposal.id], acceptEstimated: false,
+                document: doc, timeline: applied.timeline, sourceDuration: clipDuration
+            )
+        }
+
+        // A transition overlapping a proposed cut disables that proposal.
+        var withTransition = TimelineEdits()
+        let joinID = try #require(withTransition.split(at: seconds(1.0), sourceDuration: clipDuration))
+        withTransition.transitions = [TimelineTransition(incomingSectionID: joinID, kind: .dissolve, duration: 0.5)]
+        let blockedFillers = try TranscriptEditor.buildReview(
+            kind: .fillers, document: doc, timeline: withTransition, sourceDuration: clipDuration, snapper: snapper
+        )
+        #expect(blockedFillers.proposals.first?.enabled == false)
+        #expect(blockedFillers.proposals.first?.blockedReason == "Touches a transition.")
     }
 
     @Test func deleteActsOnWhateverIsSelected() {
