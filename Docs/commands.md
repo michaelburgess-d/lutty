@@ -282,11 +282,10 @@ Generated from `Command.all` in the `lutty-cli` contract. Run `Scripts/dev docs`
 ## media
 
 - `media add PATH...`
-- `media copy create [--name NAME] [--file PATH] [--from-snapshot NAME]`
 - `media clock list`
 - `media clock match REFERENCE OTHER`
 - `media clock reset`
-- `media copy create [--name NAME] [--file PATH]`
+- `media copy create [--name NAME] [--file PATH] [--from-snapshot NAME]`
 - `media copy delete --name NAME [--file PATH]`
 - `media copy list [--file PATH]`
 - `media copy rename --name NAME --to NEW_NAME [--file PATH]`
