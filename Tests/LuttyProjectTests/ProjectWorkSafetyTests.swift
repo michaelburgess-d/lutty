@@ -455,6 +455,27 @@ struct ProjectWorkSafetyTests {
             #expect(kept == "old")
             #expect(try names() == before)
 
+            // Even when the discarded copy cannot be deleted in place, putting the old project back still swaps it atomically.
+            let unremovable = try await ProjectPackageStore.saveAs(
+                from: new, sourceLibraryStore: nil, to: old, overwrite: true, keepsReplaced: true)
+            let replacedSidecar = try #require(unremovable.replacedPackageURL)
+            let lockedDir = old.appending(path: "locked", directoryHint: .isDirectory)
+            try Self.writeFile(lockedDir.appending(path: "file"))
+            try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: lockedDir.path)
+            defer {
+                try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: lockedDir.path)
+                try? FileManager.default.setAttributes(
+                    [.posixPermissions: 0o700], ofItemAtPath: replacedSidecar.appending(path: "locked").path)
+                try? FileManager.default.removeItem(at: replacedSidecar)
+            }
+            await ProjectPackageStore.discardCopy(unremovable)
+            let restored = try await look(at: old)
+            #expect(restored == "old")
+            try? FileManager.default.setAttributes(
+                [.posixPermissions: 0o700], ofItemAtPath: replacedSidecar.appending(path: "locked").path)
+            try? FileManager.default.removeItem(at: replacedSidecar)
+            #expect(try names() == before)
+
             var used = try await ProjectPackageStore.saveAs(
                 from: new, sourceLibraryStore: nil, to: old, overwrite: true, keepsReplaced: true)
             await used.libraryStore.checkpointAndClose()
