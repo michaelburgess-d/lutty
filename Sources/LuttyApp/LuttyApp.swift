@@ -719,6 +719,20 @@ private struct FileSaveMenuCommands: View {
                 .disabled(quickExportAvailability.isDisabled)
                 .help(quickExportAvailability.tooltip(whenEnabled: quickExportEnabledDetail))
 
+            let copyWhatsAppAvailability = ActionAvailability.firstBlocker([
+                loaded,
+                projectOpen,
+                .from(disabledReason: workspace.copyForWhatsAppUnavailableReason),
+            ])
+            Button("Copy for WhatsApp") {
+                workspace.copyForWhatsApp()
+            }
+            .menuShortcut(.copyForWhatsApp, in: settings.shortcuts)
+            .disabled(copyWhatsAppAvailability.isDisabled)
+            .help(copyWhatsAppAvailability.tooltip(
+                whenEnabled: "Export the current or selected files for WhatsApp and copy them to paste with ⌘V."
+            ))
+
             if hasActiveProject && projectKind == .composite {
                 let compositeBusy = workspace.loadedRecord?.composite.isExporting == true
                 let compositeFileAvailability = ActionAvailability.firstBlocker([
@@ -1255,7 +1269,7 @@ private struct RevertEditsMenuButton: View {
             .when(workspace.selection != nil, item: "Revert Edits", requirement: "select media first"),
             .when(workspace.selection.map { workspace.isEdited($0) } ?? false, disabledReason: "No edits to revert."),
         ])
-        let fileName = workspace.selection?.lastPathComponent ?? "this file"
+        let fileName = workspace.selection?.itemName ?? "this file"
         Button("Revert Edits", action: workspace.resetCurrentEdits)
             .menuShortcut(.resetEdits, in: settings.shortcuts)
             .disabled(availability.isDisabled)
@@ -1439,6 +1453,12 @@ struct UnifiedHistoryMenuCommands: View {
                   ? "Browse and step through the edit history for the current file."
                   : "Library is still loading.")
         RevertEditsMenuButton(workspace: workspace, settings: settings)
+        let copyProblem = workspace.virtualCopyProblem(workspace.selection)
+        Button(Workspace.createVirtualCopyLabel) {
+            if let file = workspace.selection { workspace.askForVirtualCopy(of: file) }
+        }
+            .disabled(copyProblem != nil)
+            .help(copyProblem ?? Workspace.createVirtualCopyDetail)
     }
 
     @ViewBuilder private var pair: some View {

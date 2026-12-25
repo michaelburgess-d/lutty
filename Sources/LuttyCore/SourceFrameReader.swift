@@ -2,6 +2,7 @@ import AVFoundation
 import CoreImage
 import CoreVideo
 import Foundation
+import LuttyFoundation
 
 /// Streams native video in presentation order. The proxy preserves source colour differences
 /// without applying a grade, a display transform, or a frame-rate conversion.
@@ -12,7 +13,7 @@ enum SourceFrameReader {
     static func read(_ source: URL, deadline: SuspendingClock.Instant, on queue: isolated MediaReaderQueue,
                      visit: (CMTime, [UInt8]) throws -> Void) async throws -> CMTime {
         try checkActive(until: deadline)
-        let asset = AVURLAsset(url: source, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+        let asset = AVURLAsset(url: source.mediaFile, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         guard let track = try await asset.loadTracks(withMediaType: .video).first else {
             throw LuttyError.message("Shot detection requires a native video track.")
         }

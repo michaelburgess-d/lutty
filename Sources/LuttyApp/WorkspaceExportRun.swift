@@ -71,7 +71,7 @@ extension Workspace {
     // MARK: Starting
 
     /// Queues what one press of Export made. More than one file becomes a group, so it is reported once.
-    func queueExportRun(_ pending: [AppExportJob], name: @autoclosure () -> String) {
+    func queueExportRun(_ pending: [AppExportJob], name: @autoclosure () -> String, clearOneTimeScope: Bool = true) {
         var run = pending.map { capturingExport($0) }
         if run.count > 1, run.allSatisfy({ $0.groupID == nil }) {
             let id = UUID()
@@ -86,9 +86,150 @@ extension Workspace {
         }
         exportJobs += run
         trackQueuedExports(run)
-        exportRunStarted()
+        if clearOneTimeScope {
+            exportRunStarted()
+        } else {
+            lastExportRun = nil
+        }
         scheduleExports()
         readExportFacts(for: run)
+    }
+
+    // MARK: Copy for WhatsApp
+
+    /// The files Copy for WhatsApp acts on when invoked from a menu, shortcut, or palette:
+    /// the current multi-selection in library order, or the current file on screen.
+    var copyForWhatsAppTargets: [URL] {
+        if !batchSelection.isEmpty {
+            return LibrarySelection.ordered(batchSelection, shown: visibleMedia, library: media)
+        }
+        return selection.map { [$0] } ?? []
+    }
+
+    var copyForWhatsAppUnavailableReason: String? {
+        copyForWhatsAppUnavailableReason(for: copyForWhatsAppTargets)
+    }
+
+    func copyForWhatsAppUnavailableReason(for targets: [URL]) -> String? {
+        if !loadedExamples { return "Library is still loading." }
+        if activeProject?.kind == .stream {
+            return "Live Stream projects present On Air rather than exporting files."
+        }
+        if collectionsActive { return "Not available in Collections." }
+        if targets.isEmpty { return "Select a photo or video first." }
+        return nil
+    }
+
+    /// Exports the current or selected files with the `whatsapp` preset through the ordinary export queue,
+    /// then copies the finished files to the clipboard without changing export settings or the edit history.
+    @discardableResult
+    func copyForWhatsApp(urls requestedURLs: [URL]? = nil) -> Bool {
+        let targets = requestedURLs ?? copyForWhatsAppTargets
+        if let reason = copyForWhatsAppUnavailableReason(for: targets) {
+            status = reason
+            return false
+        }
+        let requested = Set(targets.map(\.standardizedFileURL))
+        let activeWhatsAppSources = Set(
+            exportJobs
+                .filter { [.waiting, .rendering].contains($0.status) && $0.copyToClipboardAtChangeCount != nil }
+                .map { $0.source.standardizedFileURL }
+        )
+        if requested.isSubset(of: activeWhatsAppSources) {
+            status = targets.count == 1
+                ? "Already exporting \(targets[0].lastPathComponent) for WhatsApp."
+                : "Already exporting these files for WhatsApp."
+            return false
+        }
+        finishPendingRetouchCommits()
+        let preflightReport = modelPreflightReport(for: targets)
+        if preflightReport.isFullyBlocked {
+            status = preflightReport.headerSummary ?? "Missing required ML model."
+            return false
+        }
+        let eligibleSources: [URL] = if preflightReport.isPartiallyBlocked {
+            targets.filter { !preflightReport.blockedFileIDs.contains($0.standardizedFileURL.path) }
+        } else {
+            targets
+        }
+        guard !eligibleSources.isEmpty else {
+            status = preflightReport.headerSummary ?? "Missing required ML model."
+            return false
+        }
+
+        let changeCount = ExportSuccessCenter.shared.pasteboard.changeCount
+        let includeLocation = ExportTarget.whatsapp.defaultIncludeLocation
+        let filenameSlug = ProductionExport.presetFilenameSlug(ExportTarget.whatsapp.rawValue)
+        var pending: [AppExportJob] = []
+        var skipped: [String] = []
+        var names = ExportNames(reserving: reservedExportDestinations)
+        var preparedFolders: Set<URL> = []
+
+        for source in eligibleSources {
+            do {
+                let isVideo = GradeEngine.isVideo(source)
+                let directory = exportDirectory ?? defaultExportDirectory(for: source, batch: false)
+                var settings: [String: String] = includeLocation ? [:] : ["stripGPS": "true"]
+                if !isVideo, !exportIncludeMetadata {
+                    settings["includeMetadata"] = "false"
+                }
+                if isVideo, !exportAutoTrackMasks {
+                    settings["autoTrackMasks"] = "false"
+                }
+                let formats = try ProductionExport.outputExtensions(
+                    source: source,
+                    preset: ExportTarget.whatsapp.rawValue,
+                    settings: settings
+                )
+                guard !formats.isEmpty else {
+                    skipped.append("\(source.lastPathComponent) is incompatible with WhatsApp.")
+                    continue
+                }
+                if !preparedFolders.contains(directory) {
+                    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                    preparedFolders.insert(directory)
+                }
+                var decision = resolvedGrade(for: source)
+                if source != selection || loadedAutoKey != autoKey { decision.autoAdjustment = nil }
+                if decision.textOverlays.contains(where: { TextTokens.containsTokens($0.content) }) {
+                    decision.textTokenContext = textTokenContext(for: source)
+                }
+                for ext in formats {
+                    let stem = source.deletingPathExtension().lastPathComponent + "__" + filenameSlug
+                    let destination = names.allocate(directory.appending(path: "\(stem).\(ext)"))
+                    pending.append(AppExportJob(
+                        source: source,
+                        destination: destination,
+                        grade: decision,
+                        preset: .whatsapp,
+                        aspect: .keep,
+                        location: includeLocation,
+                        settings: settings,
+                        writeCaptionSidecar: false,
+                        copyToClipboardAtChangeCount: changeCount
+                    ))
+                }
+            } catch {
+                skipped.append("\(source.lastPathComponent) · \(FailureText.plainReason(for: error))")
+            }
+        }
+
+        guard !pending.isEmpty else {
+            status = skipped.first ?? "Select a photo or video first."
+            return false
+        }
+        queueExportRun(pending, name: exportRunName(pending), clearOneTimeScope: false)
+        if let first = skipped.first {
+            status = "Exporting \(pending.count) for WhatsApp. Skipped \(skipped.count). \(first)"
+        } else if preflightReport.isPartiallyBlocked {
+            let skippedCount = targets.count - eligibleSources.count
+            status = "Exporting \(eligibleSources.count) of \(targets.count) for WhatsApp — \(skippedCount) skipped (need model)"
+        } else {
+            status = pending.count == 1
+                ? "Exporting \(pending[0].destination.lastPathComponent) for WhatsApp…"
+                : "Exporting \(pending.count) files for WhatsApp…"
+        }
+        return true
     }
 
     /// `job` with everything it uses fixed now, so nothing done after Export is pressed changes it. Only what has to
@@ -253,7 +394,9 @@ extension Workspace {
         let done = jobs.filter { $0.status == .done }
         let outputs = done.flatMap { exportActivityShareableOutputs(for: $0) }
         let findingsCount = done.flatMap(\.deliveries).reduce(0) { $0 + $1.findingAlertCount }
+        let warnings = done.flatMap(\.warnings)
         let activityJobID = job.isCombinedGroup ? job.groupID : job.id
+        let copyChangeCount = jobs.compactMap(\.copyToClipboardAtChangeCount).first
         let report = ExportRunReport(
             outputs: outputs,
             done: job.carouselSplitOutputs.isEmpty ? done.count : outputs.count,
@@ -261,7 +404,8 @@ extension Workspace {
                 .init(file: $0.destination.lastPathComponent, reason: $0.error ?? "")
             },
             cancelled: jobs.count { $0.status == .cancelled },
-            findingsCount: findingsCount
+            findingsCount: findingsCount,
+            warnings: warnings
         )
         let result = ExportRunResult(
             report: report,
@@ -281,10 +425,51 @@ extension Workspace {
             : jobs.map(\.notes.caption)
         _ = didCompleteExportHandoff(
             outputs: outputs,
-            captionText: done.isEmpty ? nil : ExportRunReport.sharedCaption(Array(captions)),
+            captionText: (done.isEmpty || copyChangeCount != nil) ? nil : ExportRunReport.sharedCaption(Array(captions)),
+            copyCaption: copyChangeCount == nil,
             announceCompletion: false
         )
-        announceExportRun(result)
+        if let copyChangeCount {
+            announceCopyForWhatsAppRun(result, startedChangeCount: copyChangeCount)
+        } else {
+            announceExportRun(result)
+        }
+    }
+
+    private func announceCopyForWhatsAppRun(_ result: ExportRunResult, startedChangeCount: Int) {
+        let seeReport: (() -> Void)? = (result.findingsCount > 0 && result.activityJobID != nil) ? { [weak self] in
+            if let jobID = result.activityJobID {
+                self?.jobs.requestShowDeliveryReport(for: jobID)
+            }
+        } : nil
+        switch result.report.outcome {
+        case .done where !result.outputs.isEmpty:
+            if ExportSuccessCenter.shared.pasteboard.changeCount == startedChangeCount {
+                ExportSuccessCenter.shared.show(result, seeReport: seeReport)
+                _ = ExportSuccessCenter.shared.copyOutputs(result.outputs)
+                let headline = ExportSuccessCenter.shared.copyFeedback?.text ?? ""
+                let notice = ([headline] + result.report.warnings).filter { !$0.isEmpty }.joined(separator: " ")
+                lastCommandNotice = notice
+                status = notice
+            } else {
+                let readyDetail = result.outputs.count == 1
+                    ? "File is ready. Kept what you copied — click Copy to copy it."
+                    : "\(result.outputs.count) files are ready. Kept what you copied — click Copy to copy them."
+                ExportSuccessCenter.shared.show(result, detailOverride: readyDetail, seeReport: seeReport)
+                let notice = ([readyDetail] + result.report.warnings).joined(separator: " ")
+                lastCommandNotice = notice
+                status = notice
+            }
+        case .cancelled:
+            let title = "Copy for WhatsApp cancelled"
+            let detail = "Your clipboard was not changed."
+            ExportSuccessCenter.shared.show(result, titleOverride: title, detailOverride: detail)
+            let notice = "\(title). \(detail)"
+            lastCommandNotice = notice
+            status = notice
+        case .done, .partly, .failed:
+            announceExportRun(result)
+        }
     }
 
     private func announceExportRun(_ result: ExportRunResult) {
@@ -379,9 +564,9 @@ struct ExportRunResultRow: View {
         }
         let hasFault = activityJob?.deliveryHasFault ?? false
         let hasFindings: Bool = if let activityJob {
-            activityJob.deliveryHasFault || activityJob.deliveryWarningCount > 0
+            activityJob.deliveryHasFault || activityJob.deliveryWarningCount > 0 || !report.warnings.isEmpty
         } else {
-            result.findingsCount > 0
+            result.findingsCount > 0 || !report.warnings.isEmpty
         }
         let iconName: String = if report.outcome == .done && hasFault {
             "xmark.octagon.fill"
@@ -419,6 +604,13 @@ struct ExportRunResultRow: View {
                 Text(report.detail)
                     .font(LuttyTheme.secondaryFont)
                     .foregroundStyle(LuttyTheme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            }
+            ForEach(report.warnings, id: \.self) { warning in
+                Text(warning)
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(LuttyTheme.warning)
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
             }

@@ -84,6 +84,7 @@ def render_info_plist(version: str, build_number: str) -> str:
         "    <key>NSPhotoLibraryUsageDescription</key><string>Show your newest photos and clips on Lutty’s Camera page, copy the ones you choose, and save exports into a Photos album you name. Lutty never changes or deletes existing items.</string>\n"
         "    <key>NSCameraUsageDescription</key><string>Record camera video and preview your layout in Lutty’s Record tab.</string>\n"
         "    <key>NSMicrophoneUsageDescription</key><string>Record microphone audio in Lutty’s Record tab.</string>\n"
+        "    <key>NSSpeechRecognitionUsageDescription</key><string>Transcribe speech on this Mac so you can edit a video from its transcript.</string>\n"
         "    <key>NSLocalNetworkUsageDescription</key><string>Receive the photos your camera sends over Wi-Fi.</string>\n"
         "    <key>NSRemovableVolumesUsageDescription</key><string>Use your camera over USB, and import photos and clips from its memory card.</string>\n"
         "    <key>CFBundleDocumentTypes</key>\n"

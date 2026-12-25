@@ -35,6 +35,36 @@ struct AutomationCompositeTests {
 
     @Test func replayIsDeterministicAndSanitizesMissingSourceReferences() throws {
         let base = Self.sampleProject()
+
+        // A callout made on a recording this project doesn't have goes on its main picture.
+        let main = try #require(base.defaultFocusSourceID(at: 0))
+        let callout = CompositeAnnotation.makeDefault(
+            id: "note", kind: .highlight, anchor: .source(sourceID: "elsewhere"), startSeconds: 1
+        )
+        let called = AutomationCompositeStep(title: "Add Highlight", change: .annotations([callout])).applying(to: base)
+        #expect(called.annotations.map(\.anchor) == [.source(sourceID: main)])
+
+        // The improved draft replays exactly on the recordings it was measured in. Others keep their length and framing.
+        let voice = try #require(base.source(forID: "voice"))
+        let screen = try #require(base.source(forID: "screen"))
+        var two = base
+        two.sources.removeAll { $0.id == "camera" }
+        let measured = CompositeDraftProposal(
+            voices: [.init(recording: .init(voice), sound: 1.0...8.0)],
+            framing: .init(recording: .init(screen), region: CompositeRect(x: 0.1, y: 0.1, width: 0.7, height: 0.7))
+        )
+        let improved = CompositeDraft.apply(measured, to: two)
+        let made = try #require(measured.made(from: two, to: improved))
+        #expect(made.kinds == [.speechCleanup, .trimLeadingSilence, .trimTrailingSilence, .frameSharedContent])
+        let draft = try Self.saved([AutomationCompositeStep(title: "Improve Recording Draft", change: .improveDraft(made))])
+        #expect(draft.version == 20)
+        #expect(try draft.applyingComposite(to: two) == improved)
+        var other = two
+        for index in other.sources.indices { other.sources[index].path += ".other" }
+        #expect(CompositeDraft.changes(in: try draft.applyingComposite(to: other)).map(\.kind) == [.speechCleanup])
+        let off = try Self.saved([AutomationCompositeStep(title: "Turn Off", change: .turnOffDraft(made.kinds))])
+        #expect(try off.applyingComposite(to: improved) == two)
+
         let output = CompositeOutputSettings(
             width: 1280,
             height: 720,
@@ -118,6 +148,26 @@ struct AutomationCompositeTests {
         #expect(edited.scenes.first?.durationSeconds == 4)
         #expect(edited.scenes[1].startSeconds == shifted.scenes[1].startSeconds + 2)
         #expect(edited.sources.allSatisfy { abs($0.offsetSeconds - 4.0) < 1e-6 })
+
+        // A workflow recorded over an existing opening title card shifts a fresh recording instead of covering it,
+        // while a card recorded over the recording (openingShiftSeconds == nil) stays overlaid.
+        let recordedOpeningShift = AutomationCompositeStep.openingTitleCardOffset(in: shifted)
+        #expect(abs(recordedOpeningShift - 2.0) < 1e-6)
+        #expect(AutomationCompositeStep.openingTitleCardOffset(in: first) == 0)
+        let overExistingOpening = try Self.saved([
+            AutomationCompositeStep(
+                title: "Edit Existing Opening Card",
+                change: .scenes(scenes, layouts: [], openingShiftSeconds: recordedOpeningShift)
+            ),
+            AutomationCompositeStep(title: "Change Title Card Length", change: .titleCardLength(seconds: 4, atSeconds: 0)),
+        ])
+        let replayedOverFresh = try overExistingOpening.applyingComposite(to: base)
+        #expect(replayedOverFresh.scenes.first?.titleCard?.title == "Chapter 2")
+        #expect(replayedOverFresh.scenes.first?.durationSeconds == 4)
+        #expect(replayedOverFresh.sources.allSatisfy { abs($0.offsetSeconds - 4.0) < 1e-6 })
+        // Replaying onto a project that already has an opening title card adjusts by the difference, never double-shifting.
+        let replayedOverShifted = try overExistingOpening.applyingComposite(to: shifted)
+        #expect(replayedOverShifted.sources.allSatisfy { abs($0.offsetSeconds - 4.0) < 1e-6 })
     }
 
     @Test func layoutStudioStepsReplayOntoTheSceneTheyName() throws {

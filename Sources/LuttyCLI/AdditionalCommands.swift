@@ -1,5 +1,6 @@
 import Foundation
 import LuttyCore
+import LuttyFoundation
 
 enum AdditionalCommands {
     struct Defaults: Codable {
@@ -48,7 +49,8 @@ enum AdditionalCommands {
         if let marks = state.marks { referenced.formUnion(marks.keys) }
         if let enhance = state.enhanceByFile { referenced.formUnion(enhance.keys) }
         if let snapshots = state.editSnapshots { referenced.formUnion(snapshots.keys) }
-        return referenced.filter { !FileManager.default.fileExists(atPath: $0) }.sorted()
+        // A virtual copy is missing when its file is, and comes back with it.
+        return Set(referenced.map(VirtualCopyKey.sourcePath)).filter { !FileManager.default.fileExists(atPath: $0) }.sorted()
     }
 
     private static func allReferencedPaths(in state: WorkspaceState) -> Set<String> {
@@ -87,12 +89,14 @@ enum AdditionalCommands {
         let index = MissingMediaResolver.SampleIndex(samplesDirectory: defaultSamplesDirectory())
         let entries: [[String: Any]] = missingPaths(in: state).map { path in
             let url = URL(fileURLWithPath: path)
+            let copies = state.virtualCopyPaths(of: path)
             var item: [String: Any] = [
                 "path": path,
                 "name": url.lastPathComponent,
-                "hasEdits": state.decisions[path] != nil || !state.snapshots(for: path).isEmpty,
-                "hasMoments": !state.moments(for: path).moments.isEmpty,
-                "hasMark": state.mark(for: path) != .unmarked,
+                "hasEdits": state.decisions[path] != nil || !state.snapshots(for: path).isEmpty || !copies.isEmpty,
+                "hasMoments": !state.moments(for: path).moments.isEmpty
+                    || copies.contains { !state.moments(for: $0).moments.isEmpty },
+                "hasMark": state.mark(for: path) != .unmarked || copies.contains { state.mark(for: $0) != .unmarked },
             ]
             if let suggested = MissingMediaResolver.resolveRelocatedSample(missingPath: path, in: index) {
                 item["suggestedSample"] = suggested.path
@@ -104,14 +108,8 @@ enum AdditionalCommands {
 
     private static func mediaMissingRelink(_ command: Invocation, state: inout WorkspaceState) throws -> (Any, WorkspaceState?) {
         let rawOld = command.arguments[0]
-        let normalizedOld = WorkspaceState.mediaPath(rawOld)
-        let referenced = allReferencedPaths(in: state)
-        let old: String
-        if referenced.contains(normalizedOld) || state.history?.references(normalizedOld) == true {
-            old = normalizedOld
-        } else if referenced.contains(rawOld) || state.history?.references(rawOld) == true {
-            old = rawOld
-        } else {
+        let candidates = Array(allReferencedPaths(in: state)) + (state.history?.referencedPaths ?? [])
+        guard let old = CanonicalPath.match(rawOld, in: candidates) else {
             throw CLIError.failed("E_MEDIA", "Missing media item not found in workspace.")
         }
         guard !FileManager.default.fileExists(atPath: old) else {
@@ -169,41 +167,51 @@ enum AdditionalCommands {
         if all {
             targets = missing
         } else {
-            let normalized = WorkspaceState.mediaPath(rawPath!)
-            if missing.contains(normalized) {
-                targets = [normalized]
-            } else if missing.contains(rawPath!) {
-                targets = [rawPath!]
-            } else if FileManager.default.fileExists(atPath: normalized) || FileManager.default.fileExists(atPath: rawPath!) {
-                let existingPath = FileManager.default.fileExists(atPath: normalized) ? normalized : rawPath!
-                throw CLIError.failed("E_MEDIA", "\(existingPath) still exists on disk and cannot be dismissed as missing.")
+            if let matched = CanonicalPath.match(rawPath!, in: missing) {
+                targets = [matched]
             } else {
-                throw CLIError.failed("E_MEDIA", "Missing media item not found in workspace.")
+                let normalized = WorkspaceState.mediaPath(rawPath!)
+                if FileManager.default.fileExists(atPath: normalized) || FileManager.default.fileExists(atPath: rawPath!) {
+                    let existingPath = FileManager.default.fileExists(atPath: normalized) ? normalized : rawPath!
+                    throw CLIError.failed("E_MEDIA", "\(existingPath) still exists on disk and cannot be dismissed as missing.")
+                } else {
+                    throw CLIError.failed("E_MEDIA", "Missing media item not found in workspace.")
+                }
             }
         }
         for target in targets {
-            state.files.removeAll { $0 == target }
-            state.dropped.removeAll { $0 == target }
-            state.selected.removeAll { $0 == target }
-            if state.current == target { state.current = state.pictures.first }
-            state.decisions.removeValue(forKey: target)
-            state.history?.removeReferences(to: target)
-            state.inheritedDefaults?.removeValue(forKey: target)
-            state.momentsByFile?.removeValue(forKey: target)
-            state.enhanceByFile?.removeValue(forKey: target)
-            state.marks?.removeValue(forKey: target)
-            state.postNotes?.removeValue(forKey: target)
-            state.setSnapshots([], for: target)
-            state.cameraFacts?.removeValue(forKey: target)
-            if var orders = state.profileGridOrder {
-                for (folderKey, list) in orders {
-                    let filtered = list.filter { $0 != target }
-                    orders[folderKey] = filtered.isEmpty ? nil : filtered
-                }
-                state.profileGridOrder = orders.isEmpty ? nil : orders
-            }
-            state.cameraLogTags?.removeValue(forKey: target)
+            for copy in state.virtualCopyPaths(of: target) { forget(copy, in: &state) }
+            forget(target, in: &state)
         }
+        let remaining = missingPaths(in: state)
+        return (["dismissed": targets, "remaining": remaining], targets.isEmpty ? nil : state)
+    }
+
+    /// Takes `target` out of the workspace with everything saved for it.
+    static func forget(_ target: String, in state: inout WorkspaceState) {
+        state.files.removeAll { $0 == target }
+        state.dropped.removeAll { $0 == target }
+        state.selected.removeAll { $0 == target }
+        if state.current == target { state.current = state.pictures.first }
+        state.decisions.removeValue(forKey: target)
+        state.history?.removeReferences(to: target)
+        state.inheritedDefaults?.removeValue(forKey: target)
+        state.momentsByFile?.removeValue(forKey: target)
+        state.enhanceByFile?.removeValue(forKey: target)
+        state.marks?.removeValue(forKey: target)
+        state.postNotes?.removeValue(forKey: target)
+        state.setSnapshots([], for: target)
+        state.cameraFacts?.removeValue(forKey: target)
+        if var orders = state.profileGridOrder {
+            for (folderKey, list) in orders {
+                let filtered = list.filter { $0 != target }
+                orders[folderKey] = filtered.isEmpty ? nil : filtered
+            }
+            state.profileGridOrder = orders.isEmpty ? nil : orders
+        }
+        state.cameraLogTags?.removeValue(forKey: target)
+        state.virtualCopies?.removeValue(forKey: target)
+        if state.virtualCopies?.isEmpty == true { state.virtualCopies = nil }
         if state.history?.isEmpty == true { state.history = nil }
         if state.inheritedDefaults?.isEmpty == true { state.inheritedDefaults = nil }
         if state.momentsByFile?.isEmpty == true { state.momentsByFile = nil }
@@ -212,8 +220,6 @@ enum AdditionalCommands {
         if state.postNotes?.isEmpty == true { state.postNotes = nil }
         if state.cameraFacts?.isEmpty == true { state.cameraFacts = nil }
         if state.cameraLogTags?.isEmpty == true { state.cameraLogTags = nil }
-        let remaining = missingPaths(in: state)
-        return (["dismissed": targets, "remaining": remaining], targets.isEmpty ? nil : state)
     }
 
     static func recordFolder(in state: inout WorkspaceState) {
@@ -289,7 +295,10 @@ enum AdditionalCommands {
     }
 
     private static func relinkAsset(from old: String, to rawNew: String, in state: inout WorkspaceState) throws -> (Any, WorkspaceState?) {
-        let new = WorkspaceState.path(rawNew)
+        if VirtualCopyKey.isCopy(old) {
+            throw CLIError.failed("E_MEDIA", "A virtual copy can’t be relinked on its own. Relink its file instead.")
+        }
+        let new = WorkspaceState.mediaPath(rawNew)
         let url = URL(fileURLWithPath: new)
         guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
               FileManager.default.isReadableFile(atPath: new), MediaFiles.isMedia(url),
@@ -297,11 +306,17 @@ enum AdditionalCommands {
             throw CLIError.failed("E_MEDIA", "Use a readable replacement of the same media kind.")
         }
         let result = ["old": old, "new": new]
-        guard old != new else { return (result, nil) }
-        guard !state.files.contains(new), state.decisions[new] == nil, state.inheritedDefaults?[new] == nil,
-              state.momentsByFile?[new] == nil, state.enhanceByFile?[new] == nil,
-              state.marks?[new] == nil, state.postNotes?[new] == nil,
-              state.editSnapshots?[new] == nil,
+        guard !CanonicalPath.matches(old, new) else { return (result, nil) }
+        var taken = Set(state.files)
+        taken.formUnion(state.decisions.keys)
+        if let inherited = state.inheritedDefaults { taken.formUnion(inherited.keys) }
+        if let moments = state.momentsByFile { taken.formUnion(moments.keys) }
+        if let enhance = state.enhanceByFile { taken.formUnion(enhance.keys) }
+        if let marks = state.marks { taken.formUnion(marks.keys) }
+        if let notes = state.postNotes { taken.formUnion(notes.keys) }
+        if let snapshots = state.editSnapshots { taken.formUnion(snapshots.keys) }
+        if let historyPaths = state.history?.referencedPaths { taken.formUnion(historyPaths) }
+        guard CanonicalPath.match(new, in: taken) == nil, !state.hasReference(to: new),
               state.history?.references(new) != true else {
             throw CLIError.failed("E_MEDIA", "The replacement already has a workspace reference.")
         }
@@ -326,6 +341,7 @@ enum AdditionalCommands {
         if let mark = state.marks?.removeValue(forKey: old) { state.marks?[new] = mark }
         if let notes = state.postNotes?.removeValue(forKey: old) { state.postNotes?[new] = notes }
         if let snapshots = state.editSnapshots?.removeValue(forKey: old) { state.editSnapshots?[new] = snapshots }
+        if let copy = state.virtualCopies?.removeValue(forKey: old) { state.virtualCopies?[new] = copy }
         // With its stars known, the file is not new, so a mark that was cleared stays cleared.
         if let facts = state.cameraFacts?.removeValue(forKey: old) { state.cameraFacts?[new] = facts }
         if var orders = state.profileGridOrder {
@@ -339,6 +355,10 @@ enum AdditionalCommands {
         state.dropped = state.dropped.map { $0 == old ? new : $0 }
         state.selected = state.selected.map { $0 == old ? new : $0 }
         if state.current == old { state.current = new }
+        for copy in state.virtualCopyPaths(of: old) {
+            guard let id = VirtualCopyKey.parts(of: copy)?.id else { continue }
+            moveAsset(from: copy, to: VirtualCopyKey.path(copying: new, id: id), in: &state)
+        }
     }
 
     private static func debugInfo(_ command: Invocation, state: WorkspaceState) throws -> [String: String] {
@@ -351,7 +371,7 @@ enum AdditionalCommands {
             "macOS": "\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)",
             "workspace": [
                 "mediaCount": state.pictures.count,
-                "missingMediaCount": state.files.count { !manager.fileExists(atPath: $0) },
+                "missingMediaCount": state.files.count { !VirtualCopyKey.isCopy($0) && !manager.fileExists(atPath: $0) },
                 "selectionCount": state.selected.count,
                 "lookCount": state.looks.count,
                 "decisionCount": state.decisions.count,

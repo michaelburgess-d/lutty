@@ -139,7 +139,11 @@ extension WorkspaceOperation {
             try applyCarouselSplitOptions(to: &settings)
             let formats = try ProductionExport.outputExtensions(source: file, preset: preset.id, settings: settings)
             guard let ext = formats.first else { throw CLIError.usage("Choose a preset that supports this media.") }
-            let aspect = try command.choice(command["aspect"] ?? preset.aspectMode ?? "keep", from: ["keep", "set"], label: "aspect")
+            let aspect = try command.choice(
+                command["aspect"] ?? Self.defaultAspect(for: preset, isVideo: GradeEngine.isVideo(file), settings: settings),
+                from: ["keep", "set"],
+                label: "aspect"
+            )
             let plan = try await ProductionExport.plan(source: file, grade: grade, destination: URL(fileURLWithPath: output).appendingPathExtension(ext),
                                                        preset: preset.id, aspect: aspect, settings: settings)
             if (preset.id == "poster-frame" || preset.basePreset == "poster-frame") && GradeEngine.isVideo(file) {
@@ -225,6 +229,15 @@ extension WorkspaceOperation {
         try Self.throwIfMissingModels(report)
     }
 
+    private static func defaultAspect(for preset: Preset, isVideo: Bool, settings: [String: String]) -> String {
+        if let mode = preset.aspectMode { return mode }
+        if !isVideo, !preset.isUserPreset, settings["fill"] == nil, settings["fillColor"] == nil,
+           ExportPresetCatalog.defaultsToFillFrameForPhoto(preset.id) {
+            return "set"
+        }
+        return "keep"
+    }
+
     private func exportSettings() throws -> [String: Any] {
         guard let value = try BatchInput.jsonOption(command, name: "settings") else { return [:] }
         guard let settings = (try? JSONSerialization.jsonObject(with: Data(value.utf8))) as? [String: Any] else {
@@ -235,7 +248,7 @@ extension WorkspaceOperation {
 
     func exportPreflight() async throws -> [String: Any] {
         let preset = try Preset.named(command["preset"])
-        let aspect = try command.choice(command["aspect"] ?? preset.aspectMode ?? "keep", from: ["keep", "set"], label: "aspect")
+        let explicitAspect = try command["aspect"].map { try command.choice($0, from: ["keep", "set"], label: "aspect") }
         let explicitLocation = try command["location"].map { try command.choice($0, from: ["include", "omit"], label: "location") }
         var location = explicitLocation ?? preset.location
         if preset.id == "prototype", command["dpi"] != nil || command["metadata"] != nil || command["strip-gps"] != nil {
@@ -299,7 +312,7 @@ extension WorkspaceOperation {
             }
             let decision = state.decision(file)
             for ext in formats {
-                let stem = input.deletingPathExtension().lastPathComponent + "__" + ProductionExport.presetFilenameSlug(preset.id)
+                let stem = input.itemStem + "__" + ProductionExport.presetFilenameSlug(preset.id)
                 let output = names.allocate(destination.appending(path: "\(stem).\(ext)"))
                 if preset.id == "prototype" {
                     items.append([
@@ -312,12 +325,14 @@ extension WorkspaceOperation {
                     continue
                 }
                 do {
+                    let fileAspect = explicitAspect
+                        ?? Self.defaultAspect(for: preset, isVideo: GradeEngine.isVideo(input), settings: stringSettings)
                     let plan = try await ProductionExport.plan(
                         source: input,
                         grade: decision.grade(library: library),
                         destination: output,
                         preset: preset.id,
-                        aspect: aspect,
+                        aspect: fileAspect,
                         settings: stringSettings
                     )
                     warningCount += plan.preflight.filter { $0.severity == .warning }.count
@@ -381,6 +396,9 @@ extension WorkspaceOperation {
         if command["write-caption"] != nil && command["enqueue"] != nil {
             throw CLIError.usage("--write-caption cannot be combined with --enqueue.")
         }
+        if command["copy"] != nil && command["enqueue"] != nil {
+            throw CLIError.usage("--copy cannot be combined with --enqueue.")
+        }
         let requestedSet = command["set"]
         let requestedPresets = command.values("preset")
         if hasMixedBatchPresets {
@@ -407,6 +425,7 @@ extension WorkspaceOperation {
         let groupName: String?
         let preset: Preset
         let aspect: String
+        let singlePresetImplicitAspect: Bool
         let location: String
         let settings: [String: Any]
         let chosenDirectory: URL?
@@ -451,6 +470,7 @@ extension WorkspaceOperation {
                 groupName = savedExport.displayTitle
                 preset = members[0].preset
                 aspect = members[0].aspect
+                singlePresetImplicitAspect = false
                 location = members[0].location
                 settings = QuickExportValidation.jsonSettings(from: savedExport.settings)
                 stringSettings = savedExport.settings
@@ -464,6 +484,7 @@ extension WorkspaceOperation {
                     throw CLIError.failed("E_EXPORT", "The saved quick export aspect \(savedExport.aspect) is invalid.")
                 }
                 aspect = savedExport.aspect
+                singlePresetImplicitAspect = false
                 location = savedExport.location ? "include" : "omit"
                 settings = QuickExportValidation.jsonSettings(from: savedExport.settings)
                 stringSettings = savedExport.settings
@@ -551,6 +572,7 @@ extension WorkspaceOperation {
             groupName = exportSet.name
             preset = first.preset
             aspect = first.aspect
+            singlePresetImplicitAspect = false
             location = first.location
         } else if hasMixedBatchPresets {
             quickConfiguration = nil
@@ -568,7 +590,8 @@ extension WorkspaceOperation {
                 if resolved.id == "prototype", command["dpi"] != nil || command["metadata"] != nil || command["strip-gps"] != nil {
                     throw CLIError.usage("--dpi, --metadata, and --strip-gps require a production export preset.")
                 }
-                let memberAspect = explicitAspect ?? resolved.aspectMode ?? "keep"
+                let memberAspect = explicitAspect
+                    ?? Self.defaultAspect(for: resolved, isVideo: false, settings: baseSettings)
                 var memberLocation = explicitLocation ?? resolved.location
                 var memberSettings = baseSettings
                 try applyPhotoExportOptions(
@@ -630,6 +653,7 @@ extension WorkspaceOperation {
             groupName = nil
             preset = primary.preset
             aspect = primary.aspect
+            singlePresetImplicitAspect = false
             location = primary.location
             stringSettings = primary.settings
         } else if requestedPresets.count > 1 {
@@ -683,11 +707,14 @@ extension WorkspaceOperation {
             groupName = requestedPresets.joined(separator: " + ")
             preset = members[0].preset
             aspect = members[0].aspect
+            singlePresetImplicitAspect = false
             location = members[0].location
         } else {
             quickConfiguration = nil
             preset = try Preset.named(requestedPresets.first ?? (batch ? "custom" : nil))
-            aspect = try command.choice(command["aspect"] ?? preset.aspectMode ?? "keep", from: ["keep", "set"], label: "aspect")
+            let explicitAspect = try command["aspect"].map { try command.choice($0, from: ["keep", "set"], label: "aspect") }
+            singlePresetImplicitAspect = explicitAspect == nil && preset.aspectMode == nil && !preset.isUserPreset
+            aspect = explicitAspect ?? preset.aspectMode ?? "keep"
             let explicitLocation = try command["location"].map { try command.choice($0, from: ["include", "omit"], label: "location") }
             var resolvedLocation = explicitLocation ?? preset.location
             if preset.id == "prototype", command["dpi"] != nil || command["metadata"] != nil || command["strip-gps"] != nil {
@@ -820,8 +847,8 @@ extension WorkspaceOperation {
         for file in files {
             let input = URL(fileURLWithPath: file)
             var info = stat()
-            if batch, !MediaFiles.isMedia(input) || stat(file, &info) != 0 || (info.st_mode & S_IFMT) != S_IFREG
-                || !FileManager.default.isReadableFile(atPath: file) {
+            if batch, !MediaFiles.isMedia(input) || stat(input.mediaFile.path, &info) != 0 || (info.st_mode & S_IFMT) != S_IFREG
+                || !FileManager.default.isReadableFile(atPath: input.mediaFile.path) {
                 skipped.append(file)
                 if automation != nil {
                     workflowSkipped.append(["file": file, "error": "The source is unavailable or its format is unsupported."])
@@ -1033,7 +1060,7 @@ extension WorkspaceOperation {
                GradeEngine.isVideo(input),
                (preparedDecision.timeline?.hasRetimeEdits ?? false) == false {
                 let prepared = try? await MediaFormats.prepareVideoWithWarnings(input)
-                let asset = prepared?.makeAsset(preciseTiming: true) ?? AVURLAsset(url: input)
+                let asset = prepared?.makeAsset(preciseTiming: true) ?? AVURLAsset(url: input.mediaFile)
                 if let track = try? await asset.loadTracks(withMediaType: .video).first {
                     let fps = Double((try? await track.load(.nominalFrameRate)) ?? 0)
                     let minFrame = try? await track.load(.minFrameDuration)
@@ -1144,11 +1171,14 @@ extension WorkspaceOperation {
         for item in preparedItems {
             for outputSpec in item.outputs {
                 let outputDecision = outputSpec.decision ?? item.decision
+                let outputAspect = singlePresetImplicitAspect
+                    ? Self.defaultAspect(for: outputSpec.entry.preset, isVideo: GradeEngine.isVideo(item.input), settings: outputSpec.settings)
+                    : outputSpec.entry.aspect
                 if let planningError = outputSpec.planningError {
                     let fallbackExt = (GradeEngine.isVideo(item.input)
                         ? outputSpec.entry.preset.video.first
                         : outputSpec.entry.preset.still.first) ?? "out"
-                    let stem = item.input.deletingPathExtension().lastPathComponent + "__" + ProductionExport.presetFilenameSlug(outputSpec.entry.preset.id)
+                    let stem = item.input.itemStem + "__" + ProductionExport.presetFilenameSlug(outputSpec.entry.preset.id)
                     let output = names.allocate(item.destination.appending(path: "\(stem).\(fallbackExt)"))
                     jobs.append(.init(
                         file: item.file,
@@ -1157,7 +1187,7 @@ extension WorkspaceOperation {
                         error: planningError,
                         recipe: ExportRecipe(
                             preset: outputSpec.entry.preset.id,
-                            aspect: outputSpec.entry.aspect,
+                            aspect: outputAspect,
                             location: outputSpec.entry.location,
                             settings: outputSpec.settings,
                             decision: outputDecision,
@@ -1171,7 +1201,7 @@ extension WorkspaceOperation {
                 }
                 let splitCount = requestedCarouselSlides(in: outputSpec.settings)
                 if let splitCount, !GradeEngine.isVideo(item.input), let ext = outputSpec.formats.first {
-                    let stem = item.input.deletingPathExtension().lastPathComponent + "__" + ProductionExport.presetFilenameSlug(outputSpec.entry.preset.id)
+                    let stem = item.input.itemStem + "__" + ProductionExport.presetFilenameSlug(outputSpec.entry.preset.id)
                     let outputs = (1...splitCount).map { slideIndex in
                         names.allocateNumbered(in: item.destination, index: slideIndex, total: splitCount,
                                                stem: stem, ext: ext)
@@ -1183,7 +1213,7 @@ extension WorkspaceOperation {
                         status: "waiting",
                         recipe: ExportRecipe(
                             preset: outputSpec.entry.preset.id,
-                            aspect: outputSpec.entry.aspect,
+                            aspect: outputAspect,
                             location: outputSpec.entry.location,
                             settings: outputSpec.settings,
                             decision: outputDecision,
@@ -1197,7 +1227,7 @@ extension WorkspaceOperation {
                     continue
                 }
                 for ext in outputSpec.formats {
-                    let stem = item.input.deletingPathExtension().lastPathComponent + "__" + ProductionExport.presetFilenameSlug(outputSpec.entry.preset.id)
+                    let stem = item.input.itemStem + "__" + ProductionExport.presetFilenameSlug(outputSpec.entry.preset.id)
                     let output = names.allocate(item.destination.appending(path: "\(stem).\(ext)"))
                     jobs.append(.init(
                         file: item.file,
@@ -1205,7 +1235,7 @@ extension WorkspaceOperation {
                         status: "waiting",
                         recipe: ExportRecipe(
                             preset: outputSpec.entry.preset.id,
-                            aspect: outputSpec.entry.aspect,
+                            aspect: outputAspect,
                             location: outputSpec.entry.location,
                             settings: outputSpec.settings,
                             decision: outputDecision,
@@ -1218,6 +1248,7 @@ extension WorkspaceOperation {
                 }
             }
         }
+        let effectiveAspect = (singlePresetImplicitAspect ? jobs.first?.recipe?.aspect : nil) ?? aspect
         let allOutputs: [String] = jobs.flatMap { job in
             job.carouselSplitOutputs ?? [job.output]
         }
@@ -1267,7 +1298,7 @@ extension WorkspaceOperation {
                 } catch { details.append(["output": job.output, "error": error.localizedDescription]) }
             }
             var result: [String: Any] = ["preset": try json(preset), "jobs": try json(jobs), "outputs": allOutputs,
-                                         "aspect": aspect, "location": location,
+                                         "aspect": effectiveAspect, "location": location,
                                          "settings": QuickExportValidation.jsonSettings(from: stringSettings),
                                          "skipped": skipped, "details": details]
             if let mixedPhotoMember { result["photoPreset"] = try json(mixedPhotoMember.preset) }
@@ -1297,7 +1328,7 @@ extension WorkspaceOperation {
             throw CLIError.pending("export.settings")
         }
         var singleSplitMetadata: (split: [String: Any], warnings: [String])?
-        if jobs.count == 1, let splitJob = jobs.first, let splitOutputs = splitJob.carouselSplitOutputs,
+        if jobs.count == 1, let splitJob = jobs.first, splitJob.carouselSplitOutputs != nil,
            let decision = splitJob.recipe?.decision {
             let plan = try await ProductionExport.plan(
                 source: URL(fileURLWithPath: splitJob.file),
@@ -1308,17 +1339,17 @@ extension WorkspaceOperation {
                 settings: splitJob.recipe?.settings ?? stringSettings
             )
             if let split = plan.carouselSplit {
-                singleSplitMetadata = (try carouselSplitSummary(split, outputs: splitOutputs), plan.warnings)
+                singleSplitMetadata = (try carouselSplitSummary(split, outputs: []), plan.warnings)
             }
         }
         let folders = Set(jobs.filter { $0.status != "failed" }.flatMap { job in
             (job.carouselSplitOutputs ?? [job.output]).map { URL(fileURLWithPath: $0).deletingLastPathComponent() }
         })
         for folder in folders { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
-        state.jobs += jobs
         if !batch && !quickExport && jobs.contains(where: { $0.status != "failed" }) && jobs.allSatisfy({ $0.carouselSplitOutputs == nil }) {
+            let pendingLastExport: QuickExportConfiguration
             if isSetExport {
-                state.lastExport = QuickExportConfiguration(
+                pendingLastExport = QuickExportConfiguration(
                     preset: preset.id,
                     aspect: aspect,
                     location: location == "include",
@@ -1328,16 +1359,20 @@ extension WorkspaceOperation {
                     exportSetMembers: resolvedMembers.map(\.member)
                 )
             } else {
-                state.lastExport = QuickExportConfiguration(
+                pendingLastExport = QuickExportConfiguration(
                     preset: preset.id,
-                    aspect: aspect,
+                    aspect: effectiveAspect,
                     location: location == "include",
                     settings: stringSettings,
                     destination: chosenDirectory
                 )
             }
+            for index in jobs.indices where jobs[index].status != "failed" {
+                jobs[index].pendingLastExport = pendingLastExport
+            }
         }
-        var result: [String: Any] = ["jobs": try json(jobs), "outputs": allOutputs, "failures": initialFailures, "skipped": skipped]
+        state.jobs += jobs
+        var result: [String: Any] = ["jobs": try json(jobs), "outputs": [String](), "failures": initialFailures, "skipped": skipped]
         if let mixedPhotoMember { result["photoPreset"] = try json(mixedPhotoMember.preset) }
         if let mixedVideoMember { result["videoPreset"] = try json(mixedVideoMember.preset) }
         if let singleSplitMetadata {
@@ -1416,7 +1451,7 @@ extension WorkspaceOperation {
             throw CLIError.usage("carouselSlides must be between \(CarouselSplitPlan.slideRange.lowerBound) and \(CarouselSplitPlan.slideRange.upperBound).")
         }
 
-        let stem = input.deletingPathExtension().lastPathComponent
+        let stem = input.itemStem
         let defaultDir = input.deletingLastPathComponent()
             .appending(path: "export", directoryHint: .isDirectory)
             .appending(path: "\(stem)__carousel", directoryHint: .isDirectory)
@@ -1455,8 +1490,8 @@ extension WorkspaceOperation {
             ),
             carouselSplitOutputs: outputPaths
         )
-        let splitJSON = try carouselSplitSummary(split, outputs: outputPaths)
         if planning {
+            let splitJSON = try carouselSplitSummary(split, outputs: outputPaths)
             let result: [String: Any] = [
                 "preset": try json(preset),
                 "directory": directory.path,
@@ -1470,12 +1505,14 @@ extension WorkspaceOperation {
             return (result, nil)
         }
 
+        let splitJSON = try carouselSplitSummary(split, outputs: [])
+
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         state.jobs.append(job)
         let result: [String: Any] = [
             "preset": try json(preset),
             "directory": directory.path,
-            "outputs": outputPaths,
+            "outputs": [String](),
             "carouselSplit": splitJSON,
             "warnings": plan.warnings,
             "preflight": try json(plan.preflight),
@@ -1642,8 +1679,8 @@ extension WorkspaceOperation {
         for file in files {
             let input = URL(fileURLWithPath: file)
             var info = stat()
-            if !MediaFiles.isMedia(input) || stat(file, &info) != 0 || (info.st_mode & S_IFMT) != S_IFREG
-                || !FileManager.default.isReadableFile(atPath: file) {
+            if !MediaFiles.isMedia(input) || stat(input.mediaFile.path, &info) != 0 || (info.st_mode & S_IFMT) != S_IFREG
+                || !FileManager.default.isReadableFile(atPath: input.mediaFile.path) {
                 let reason = "The source is unavailable or its format is unsupported."
                 skippedEntries.append(["file": file, "reason": reason])
                 if automation != nil { workflowSkipped.append(["file": file, "error": reason]) }
@@ -1800,7 +1837,7 @@ extension WorkspaceOperation {
             "preset": frame.presetID,
             "directory": directory.path,
             "jobs": try json(jobs),
-            "outputs": jobs.map(\.output),
+            "outputs": planning ? jobs.map(\.output) : [String](),
             "skipped": skippedEntries,
             "warnings": carouselPlan.warnings,
             "preflight": try json(carouselPlan.preflight),

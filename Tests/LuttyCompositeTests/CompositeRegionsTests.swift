@@ -121,6 +121,15 @@ struct CompositeRegionsTests {
         #expect(tidyPlan.audioVoices[0].audioEdits.voiceMode == .isolate)
         #expect(tidyPlan.audioVoices[0].audioEdits.normalizeLoudness == true)
 
+        // A note fixed to the output moves with the scenes, and one in the trimmed start goes.
+        let noted = [(0.2, 0.6), (5.0, 7.0)].reduce(base) { project, span in
+            project.addingAnnotation(.makeDefault(id: "note-\(span.0)", kind: .highlight, anchor: .canvas,
+                                                  startSeconds: span.0, durationSeconds: span.1 - span.0))
+        }
+        let tidyNotes = CompositeRegions.applyCleanupPreset(.tidy, to: noted, silenceTrim: (start: 1.0, end: 9.0)).annotations
+        #expect(tidyNotes.map(\.id) == ["note-5.0"])
+        #expect(tidyNotes.first.map { abs($0.startSeconds - 4) < 1e-6 && abs($0.endSeconds - 6) < 1e-6 } == true)
+
         // 2. Presenter preset: inserts opening title card, uses presenter layout on screen+camera stretches,
         //    and falls back to camera layout (without duplicating camera into focus) on camera-only stretches.
         let presenter = CompositeRegions.applyCleanupPreset(.presenter, to: base)

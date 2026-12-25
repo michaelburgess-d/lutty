@@ -1389,6 +1389,19 @@
     },
     {
       "kind": "shortcutAction",
+      "id": "copyForWhatsApp",
+      "where": "Sources/LuttyCore/Shortcuts.swift:192",
+      "cli": [
+        "export run"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
       "id": "exportBatch",
       "where": "Sources/LuttyCore/Shortcuts.swift:115",
       "cli": [
@@ -4596,7 +4609,10 @@
         "automation validate",
         "composite layout slot set",
         "composite layout style apply",
-        "composite regions set"
+        "composite regions set",
+        "composite annotation add",
+        "composite annotation edit",
+        "composite annotation remove"
       ],
       "status": "covered",
       "history": "n/a",
@@ -6354,7 +6370,11 @@
         "composite layout style apply",
         "composite regions detect",
         "composite regions list",
-        "composite regions set"
+        "composite regions set",
+        "composite annotation list",
+        "composite annotation add",
+        "composite annotation edit",
+        "composite annotation remove"
       ],
       "status": "covered",
       "history": "n/a",
@@ -6963,6 +6983,43 @@
       "missing": "",
       "decision": "none",
       "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "CompositeWorkspace.startImmediateDraftPlaybackAndImprovement",
+      "where": "Sources/LuttyApp/Record/CompositeDraftWorkspace.swift",
+      "cli": [
+        "composite draft"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "CompositeWorkspace.turnOffDraftChange",
+      "where": "Sources/LuttyApp/Record/CompositeDraftWorkspace.swift",
+      "cli": [
+        "composite draft"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "CompositeWorkspace.toggleCompareOriginal",
+      "where": "Sources/LuttyApp/Record/CompositeDraftWorkspace.swift",
+      "cli": [],
+      "status": "none",
+      "history": "n/a",
+      "missing": "Temporary preview/listen comparison without draft improvements.",
+      "decision": "exempt",
+      "reason": "App-only temporary preview toggle that is never saved or exported; CLI inspects draft changes via composite draft --changes-only."
     },
     {
       "kind": "uiAction",
@@ -8022,6 +8079,21 @@
       "inCLIdoc": true
     },
     {
+      "id": "media copy list",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "media copy create",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "media copy delete",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
       "id": "media missing list",
       "inCapabilities": true,
       "inCLIdoc": true
@@ -8717,6 +8789,26 @@
       "inCLIdoc": true
     },
     {
+      "id": "transcript analyze",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "transcript show",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "transcript review",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "transcript apply",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
       "id": "audio show",
       "inCapabilities": true,
       "inCLIdoc": true
@@ -9327,7 +9419,32 @@
       "inCLIdoc": true
     },
     {
+      "id": "composite annotation list",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "composite annotation add",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "composite annotation edit",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "composite annotation remove",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
       "id": "composite new",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "composite draft",
       "inCapabilities": true,
       "inCLIdoc": true
     },

@@ -803,6 +803,7 @@ package extension ShortcutAction {
 
         // Delivery
         case .quickExport: ["instant export", "repeat export", "last preset"]
+        case .copyForWhatsApp: ["whatsapp", "copy", "chat", "send", "share", "paste", "export"]
         case .applyBatch: ["apply to selected", "batch apply", "run batch", "enhance batch"]
         case .exportBatch: ["export selection", "bulk render", "batch deliver"]
         case .exportCollection: ["collection", "contact sheet", "save collection", "pictures"]
