@@ -657,8 +657,16 @@ final class CompositeWorkspace: ObservableObject {
         commit(label, joining: key, mutate)
         guard project != before else { return }
         let used = Set(project.scenes.map(\.layoutID))
-        emitAutomationStep(label, change: .scenes(project.scenes, layouts: project.customLayouts.filter { used.contains($0.id) }),
-                           id: recordedEditID)
+        let openingShift = AutomationCompositeStep.openingTitleCardOffset(in: project)
+        emitAutomationStep(
+            label,
+            change: .scenes(
+                project.scenes,
+                layouts: project.customLayouts.filter { used.contains($0.id) },
+                openingShiftSeconds: openingShift > 0 ? openingShift : nil
+            ),
+            id: recordedEditID
+        )
     }
 
     /// Commits a change to timed teaching annotations, recording one Undo step and one `.annotations` Automation step.

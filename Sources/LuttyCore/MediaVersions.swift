@@ -117,7 +117,8 @@ public enum MediaVersions {
     public static func candidates(_ catalog: [URL: MediaMetadata]) -> [Stack] {
         var groups: [Capture: [Clip]] = [:]
         for (file, facts) in catalog {
-            guard file.isFileURL, MediaFormats.isVideo(file),
+            // A virtual copy uses the same file, so it is never a duplicate to reject.
+            guard file.isFileURL, MediaFormats.isVideo(file), !VirtualCopyKey.isCopy(file.path),
                   let captureDate = facts.captureDate, facts.captureTimeAssumesLocalZone != true,
                   captureDate.timeIntervalSinceReferenceDate.isFinite,
                   let make = knownCameraTag(facts.make), let model = knownCameraTag(facts.model),

@@ -114,7 +114,7 @@ enum TextCommands {
     private static func safeZoneCanvas(for file: String, decision: Decision) async -> CGRect {
         let fallback = CGRect(x: 0, y: 0, width: 1080, height: 1920)
         let url = URL(fileURLWithPath: file)
-        guard FileManager.default.isReadableFile(atPath: file) else { return fallback }
+        guard FileManager.default.isReadableFile(atPath: url.mediaFile.path) else { return fallback }
         let rawBounds: CGRect?
         if GradeEngine.isVideo(url) {
             if let probe = try? await MediaFormats.probe(url),
@@ -336,7 +336,7 @@ enum TextCommands {
         }
         return candidates.filter { path in
             let url = URL(fileURLWithPath: path)
-            if url.lastPathComponent.localizedCaseInsensitiveContains(searchQuery) { return true }
+            if url.itemName.localizedCaseInsensitiveContains(searchQuery) { return true }
             return MediaPlaces.Coordinate(catalog[url])
                 .flatMap { savedNames.nearestName(for: $0) }?
                 .localizedCaseInsensitiveContains(searchQuery) == true

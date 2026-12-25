@@ -225,7 +225,7 @@ extension Workspace {
                 }
                 guard let target,
                       let aspect = ExportAspect(rawValue: member.aspect) else {
-                    skipped.append("\(source.lastPathComponent) · Unknown preset \(member.preset).")
+                    skipped.append("\(source.itemName) · Unknown preset \(member.preset).")
                     continue
                 }
                 let presetTitle = savedUserPreset?.name ?? target.title
@@ -233,7 +233,7 @@ extension Workspace {
                     var settings = member.resolvedSettings(for: source)
                     let formats = try ProductionExport.outputExtensions(source: source, preset: member.preset, settings: settings)
                     guard !formats.isEmpty else {
-                        skipped.append("\(source.lastPathComponent) is incompatible with \(presetTitle).")
+                        skipped.append("\(source.itemName) is incompatible with \(presetTitle).")
                         continue
                     }
                     if !preparedFolders.contains(directory) {
@@ -252,7 +252,7 @@ extension Workspace {
                     let includeCover = !batch && target == .instagramReel && GradeEngine.isVideo(source) && exportReelCover
                     let writeSidecar = !batch && exportWriteCaptionSidecar
                     for ext in formats {
-                        let stem = source.deletingPathExtension().lastPathComponent + "__" + slug
+                        let stem = source.itemStem + "__" + slug
                         let destination = names.allocate(directory.appending(path: "\(stem).\(ext)"))
                         pending.append(AppExportJob(
                             source: source,
@@ -272,7 +272,7 @@ extension Workspace {
                         ))
                     }
                 } catch {
-                    skipped.append("\(source.lastPathComponent) · \(presetTitle) · \(FailureText.plainReason(for: error))")
+                    skipped.append("\(source.itemName) · \(presetTitle) · \(FailureText.plainReason(for: error))")
                 }
             }
         }
@@ -357,6 +357,10 @@ extension Workspace {
         }
         guard !retryIndices.isEmpty else { return }
         lastExportRun = nil
+        let refreshedChangeCount = ExportSuccessCenter.shared.pasteboard.changeCount
+        for index in exportJobs.indices where exportJobs[index].groupID == groupID && exportJobs[index].copyToClipboardAtChangeCount != nil {
+            exportJobs[index].copyToClipboardAtChangeCount = refreshedChangeCount
+        }
         var names = ExportNames(reserving: reservedExportDestinations)
         for index in retryIndices {
             let id = exportJobs[index].id

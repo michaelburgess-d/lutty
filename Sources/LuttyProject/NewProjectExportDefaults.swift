@@ -80,6 +80,8 @@ public extension ProjectExportConfiguration {
             configuration.mediaEdit.includeMetadata = saved.includeMetadata
             configuration.mediaEdit.stripGPS = !saved.includeLocation
             configuration.mediaEdit.dpi = saved.settings["dpi"].flatMap(Int.init)
+        } else if kind != .reel, ExportPresetCatalog.defaultsToFillFrameForPhoto(active.id) {
+            configuration.mediaEdit.aspect = "set"
         }
         return configuration
     }

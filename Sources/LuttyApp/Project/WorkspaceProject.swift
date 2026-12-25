@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import ImageIO
 import LuttyCore
+import LuttyFoundation
 import UniformTypeIdentifiers
 import LuttyUnify
 import LuttyComposite
@@ -493,6 +494,9 @@ extension Workspace {
             projectSession.unresolvedMedia.finishLoading(present: media)
             missingFiles = missingIncludingUnresolved(missingFiles)
             restoreProjectSelection(viewState: viewState, manifest: manifest, resolved: resolved)
+            if let batchState = opened.batchState {
+                restoreProjectBatchSelection(batchState, manifest: manifest, resolved: resolved)
+            }
         }
         if let linkedFolder = opened.resolvedLinkedFolder {
             openFolder(linkedFolder, opensProject: true) { [weak self] in
@@ -555,7 +559,7 @@ extension Workspace {
                 recordWorkspace.composite.loadSavedProject(synced)
             }
             if let recordState = opened.recordState {
-                recordWorkspace.applyProjectRecordState(recordState)
+                recordWorkspace.applyProjectRecordState((try? relinks.updated(recordState)) ?? recordState)
             }
         } else if let recordWorkspace = loadedRecord,
                   recordWorkspace.composite.project.name != activeDisplayName {
@@ -607,6 +611,7 @@ extension Workspace {
         let url = resolved.first(where: { $0.ref.id == selectedID })?.resolvedURL
             ?? manifest.mediaItems.first(where: { $0.id == selectedID })
                 .map { URL(fileURLWithPath: $0.absolutePath).standardizedFileURL }
+            ?? media.first { VirtualCopyKey.parts(of: $0.path)?.id == selectedID }
         guard let url, media.contains(url) else { return }
         select(url)
     }
@@ -655,7 +660,7 @@ extension Workspace {
         }
     }
 
-    private func applyProjectBatchState(
+    private func restoreProjectBatchSelection(
         _ state: ProjectBatchState,
         manifest: ProjectManifest,
         resolved: [ResolvedMediaRef]
@@ -668,7 +673,18 @@ extension Workspace {
         for ref in manifest.mediaItems where urlByID[ref.id] == nil {
             urlByID[ref.id] = URL(fileURLWithPath: ref.absolutePath).standardizedFileURL
         }
+        for copy in media {
+            if let id = VirtualCopyKey.parts(of: copy.path)?.id { urlByID[id] = copy }
+        }
         batchSelection = Set(state.selectedMediaIDs.compactMap { urlByID[$0] })
+    }
+
+    private func applyProjectBatchState(
+        _ state: ProjectBatchState,
+        manifest: ProjectManifest,
+        resolved: [ResolvedMediaRef]
+    ) {
+        restoreProjectBatchSelection(state, manifest: manifest, resolved: resolved)
         batchApplyKind = batchApplyKind(fromProjectValue: state.applyKind)
         workflow.selectedBatchRecipeID = state.selectedRecipeID
         automation.batchWorkflowID = state.selectedWorkflowID
@@ -1287,6 +1303,11 @@ extension Workspace {
             updated.manifest = sidecars.manifest
             projectSession.activeProject = updated
             projectSession.markUserMutation()
+            if newKind == .mediaEdit {
+                showHiddenVirtualCopies()
+            } else {
+                hideVirtualCopies()
+            }
             if newKind != .stream {
                 loadedRecord?.stream.goOffAirSynchronously()
             }
@@ -1437,7 +1458,7 @@ extension Workspace {
         guard !projectSession.isTransitioning, let project = projectSession.activeProject else { return }
         let selectedURLs: [URL]
         if let urls {
-            selectedURLs = urls
+            selectedURLs = VirtualCopyKey.mediaFiles(of: urls)
         } else if !batchSelection.isEmpty {
             selectedURLs = filesForNewProject(batchSelection, kind: kind)
         } else if let selection {
@@ -1500,8 +1521,9 @@ extension Workspace {
 
     /// An Edit project takes both files of a picture, and the others one file for each picture.
     private func filesForNewProject(_ chosen: Set<URL>, kind: ProjectKind) -> [URL] {
-        let files = kind == .mediaEdit ? picturePairs.covering(chosen) : chosen
-        return media.filter(files.contains)
+        let real = Set(chosen.map(\.mediaFile))
+        let files = kind == .mediaEdit ? picturePairs.covering(real) : real
+        return media.filter { !VirtualCopyKey.isCopy($0.path) && files.contains($0) }
     }
 
     /// Creates a new project of `kind` from the current Batch selection (or current file), copying
@@ -2179,6 +2201,9 @@ extension Workspace {
             if sidecars.composite == nil, let composite = loadedRecord?.composite.project, !composite.sources.isEmpty {
                 sidecars.composite = composite
             }
+            if sidecars.record == nil, let recordWorkspace = loadedRecord, recordWorkspace.recordStateForRelinkCheck != nil {
+                sidecars.record = recordWorkspace.snapshotProjectRecordState()
+            }
         }
         return sidecars
     }
@@ -2190,7 +2215,7 @@ extension Workspace {
             idByPath[LibraryPathKey.normalizedFilePath(ref.absolutePath)] = ref.id
         }
         let selectedIDs = batchSelection.compactMap {
-            idByPath[LibraryPathKey.normalizedFilePath($0.standardizedFileURL.path)]
+            VirtualCopyKey.parts(of: $0.path)?.id ?? idByPath[LibraryPathKey.normalizedFilePath($0.standardizedFileURL.path)]
         }
         return ProjectBatchState(
             selectedMediaIDs: selectedIDs,
@@ -2220,7 +2245,7 @@ extension Workspace {
         let individual = Set(individuallyAddedFiles.map { LibraryPathKey.normalizedFilePath($0.path) })
         let items = UnresolvedProjectMedia.list(
             existing: manifest.mediaItems,
-            present: media,
+            present: media.filter { !VirtualCopyKey.isCopy($0.path) },
             isKept: { unresolved.keeps($0) || missing.contains($0) },
             makeRef: {
                 preparedRefs[LibraryPathKey.normalizedFilePath($0.path)]
@@ -2245,6 +2270,7 @@ extension Workspace {
         // The saved selection is restored once the files are in.
         if !unresolved.isLoading {
             viewState.selectedMediaID = selection.flatMap { selected in
+                if let id = VirtualCopyKey.parts(of: selected.path)?.id { return id }
                 let key = LibraryPathKey.normalizedFilePath(selected.standardizedFileURL.path)
                 return items.first(where: { LibraryPathKey.normalizedFilePath($0.absolutePath) == key })?.id
             }
@@ -2288,6 +2314,7 @@ extension Workspace {
         newProjectExportPresetIDs = [:]
         isApplyingSavedExportPreset = true
         defer { isApplyingSavedExportPreset = false }
+        exportFramingIsAutomatic = false
         exportScope = switch settings.scope {
         case .current: .current
         case .selected: .selected
@@ -2309,12 +2336,20 @@ extension Workspace {
         batchVideoPresetID = settings.videoPresetID
         if settings.activePresetID.hasPrefix(UserExportPreset.idPrefix) {
             selectedUserExportPresetID = settings.activePresetID
-            if let base = selectedUserExportPreset.flatMap({ ExportTarget(rawValue: $0.basePreset) }) {
-                exportTarget = base
+            if let saved = selectedUserExportPreset {
+                exportMediaMode = saved.mediaKind
+                if let base = ExportTarget(rawValue: saved.basePreset) {
+                    exportTarget = base
+                }
             }
         } else if let active = ExportTarget(rawValue: settings.activePresetID) {
             selectedUserExportPresetID = nil
             exportTarget = active
+            if active.supports(.photo) && !active.supports(.video) {
+                exportMediaMode = .photo
+            } else if active.supports(.video) && !active.supports(.photo) {
+                exportMediaMode = .video
+            }
         }
         selectedExportSetID = settings.selectedExportSetID
         exportSetChosenDespiteMediaKind = false

@@ -1745,7 +1745,7 @@ private struct WorkflowMiniPreviewCard: View {
 
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 4) {
-                Text(selection.lastPathComponent)
+                Text(selection.itemName)
                     .font(LuttyTheme.microFont.weight(.semibold))
                     .foregroundStyle(LuttyTheme.primary)
                     .lineLimit(1)

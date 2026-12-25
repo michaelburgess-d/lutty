@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import LuttyCore
+import LuttyFoundation
 import SwiftUI
 import LuttyGeneration
 
@@ -159,10 +160,10 @@ struct GenerationReviewSheet: View {
                     Text("Files sent to OpenRouter").font(.callout.weight(.semibold))
                     ForEach(references, id: \.file) { reference in
                         if let frame = reference.videoFrame {
-                            Label("\(reference.file.lastPathComponent) · frame at \(frame.seconds.formatted(.number.precision(.fractionLength(2)))) s",
+                            Label("\(reference.file.itemName) · frame at \(frame.seconds.formatted(.number.precision(.fractionLength(2)))) s",
                                   systemImage: "viewfinder").lineLimit(2)
                         } else {
-                            Label(reference.file.lastPathComponent,
+                            Label(reference.file.itemName,
                                   systemImage: reference.role == .sourceVideo ? "film" : "paperclip").lineLimit(1)
                         }
                     }

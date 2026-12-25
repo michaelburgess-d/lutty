@@ -409,7 +409,7 @@ struct MediaPanel: View {
                             .font(LuttyTheme.captionFont.weight(.medium))
                             .foregroundStyle(LuttyTheme.accent)
                             .accessibilityHidden(true)
-                        Text("Similar to \(anchor.lastPathComponent)")
+                        Text("Similar to \(anchor.itemName)")
                             .font(LuttyTheme.secondaryFont.weight(.medium))
                             .foregroundStyle(LuttyTheme.primary)
                             .lineLimit(1)
@@ -687,9 +687,9 @@ struct MediaPanel: View {
             let removable = workspace.editPasteTargets
             let removeProblem = workspace.removeFromProjectProblem(removable)
             LuttyIconButton(
-                title: removable.count > 1 ? "Remove \(removable.count) Files from Project" : Workspace.removeFromProjectLabel,
+                title: removable.count > 1 ? "Remove \(removable.count) Files from Project" : Workspace.removeFromProjectLabel(removable.first),
                 systemImage: "minus.circle",
-                detail: removeProblem ?? "Originals and edits are kept, so adding a file again brings its edits back.",
+                detail: removeProblem ?? Workspace.removeFromProjectDetail(removable),
                 showsTitle: true
             ) {
                 workspace.removeFromProject(removable)

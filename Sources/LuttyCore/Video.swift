@@ -161,6 +161,33 @@ public extension GradeEngine {
         return duration
     }
 
+    /// Source-time span that carries picture frames, accounting for late-starting video tracks
+    /// (such as audio starting before video or an initial empty edit segment).
+    package static func videoPictureTimeRange(_ url: URL) async -> MaskTrackRange? {
+        guard let asset = try? await MediaFormats.prepareVideoAsset(url, preciseTiming: true) else { return nil }
+        return await videoPictureTimeRange(asset)
+    }
+
+    package static func videoPictureTimeRange(_ asset: AVURLAsset) async -> MaskTrackRange? {
+        guard let track = try? await asset.loadTracks(withMediaType: .video).first else { return nil }
+        guard let (duration, trackRange, segments) = try? await (
+            asset.load(.duration),
+            track.load(.timeRange),
+            track.load(.segments)
+        ) else { return nil }
+        let clipDuration = duration.isNumeric ? max(0, duration.seconds) : 0
+        guard clipDuration > 0 else { return nil }
+        let nonEmpty = segments.filter {
+            !$0.isEmpty && $0.timeMapping.target.start.isNumeric && $0.timeMapping.target.end.isNumeric
+        }
+        let start = nonEmpty.first.map { max(0, $0.timeMapping.target.start.seconds) }
+            ?? (trackRange.start.isNumeric ? max(0, trackRange.start.seconds) : 0)
+        let rawEnd = nonEmpty.last.map { max(start, $0.timeMapping.target.end.seconds) }
+            ?? (trackRange.end.isNumeric ? max(start, trackRange.end.seconds) : clipDuration)
+        let end = min(clipDuration, max(start, rawEnd))
+        return MaskTrackRange(start: start, end: end)
+    }
+
     func exportVideo(from source: URL, with grade: Grade, to destination: URL,
                      maximumDuration: Double = 3) async throws {
         _ = try await exportVideoVerified(from: source, with: grade, to: destination, maximumDuration: maximumDuration)

@@ -2,6 +2,7 @@ import AVFoundation
 import CoreImage
 import CoreMedia
 import Foundation
+import LuttyFoundation
 import ImageIO
 
 public enum PreviewMedia {
@@ -273,7 +274,7 @@ public enum PreviewMedia {
             do {
                 try await beforeRead?(source)
                 try Task.checkCancellation()
-                let asset = AVURLAsset(url: source)
+                let asset = AVURLAsset(url: source.mediaFile)
                 let tagged: InputProfile? = try await withTaskCancellationHandler {
                     try Task.checkCancellation()
                     guard let track = try await asset.loadTracks(withMediaType: .video).first else { return nil }
@@ -334,7 +335,7 @@ public enum PreviewMedia {
             return Poster(image: frame.image, time: frame.time)
         }
         guard GradeEngine.isStill(source),
-              let imageSource = CGImageSourceCreateWithURL(source as CFURL, nil) else {
+              let imageSource = CGImageSourceCreateWithURL(source.mediaFile as CFURL, nil) else {
             throw LuttyError.message("Could not open a preview for \(source.lastPathComponent).")
         }
         var options: [CFString: Any] = [

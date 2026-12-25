@@ -11,7 +11,7 @@ package struct SourceFingerprint: Hashable, Codable, Sendable {
 
     package init?(_ url: URL) {
         guard url.isFileURL else { return nil }
-        let resolved = url.resolvingSymlinksInPath().standardizedFileURL
+        let resolved = url.mediaFile.resolvingSymlinksInPath().standardizedFileURL
         guard let file = UnifyFileFingerprint.resolved(resolved) else { return nil }
         self.path = resolved.path
         self.file = file

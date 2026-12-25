@@ -21,7 +21,9 @@ import Testing
                                               preset: "instagram-feed", aspect: "set")
     #expect(keep.width == 1080 && keep.height == 1350)
     #expect(keep.crop == CGRect(x: 0, y: 0, width: 200, height: 100))
-    #expect(set.crop == CGRect(x: 60, y: 0, width: 80, height: 100))
+    // Nobody is in it, so the crop goes where the eye does. On a plain picture that is the middle, give or take a pixel.
+    #expect(set.crop.size == CGSize(width: 80, height: 100) && abs(set.crop.minX - 60) <= 2 && set.crop.minY == 0)
+    #expect(!set.croppedAroundPeople)
     try await ProductionExport.run(source: source, grade: grade, destination: jpeg, preset: "instagram-feed",
                                    aspect: "keep", includeLocation: false, settings: [:])
     let jpegProperties = try imageProperties(of: jpeg)
@@ -56,6 +58,118 @@ import Testing
     }
     #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).sorted()
             == ["feed.jpg", "master.tiff", "source.jpg"])
+
+    // Instagram fixed-frame photo presets default to Fill Frame and frame around people when uncropped.
+    for id in ["instagram-feed", "instagram-portrait", "instagram-square", "instagram-story"] {
+        #expect(ExportPresetCatalog.defaultsToFillFrameForPhoto(id), "\(id)")
+    }
+    for id in ["instagram-reel", "web-2048", "original", "print-4x6", "youtube-1080p", "user:custom"] {
+        #expect(!ExportPresetCatalog.defaultsToFillFrameForPhoto(id), "\(id)")
+    }
+
+    let edgeFace = CGRect(x: 0.06, y: 0.44, width: 0.08, height: 0.14)
+    let cues = FrameCues(faces: [edgeFace])
+    let head = try #require(cues.heads.first)
+    let subjects = CropSubjects(cues, geometry: PictureGeometry(), size: CGSize(width: 200, height: 100))
+
+    for preset in ["instagram-feed", "instagram-portrait", "instagram-square", "instagram-story"] {
+        let peoplePlan = try await ProductionExport.plan(source: source, grade: grade, destination: jpeg,
+                                                         preset: preset, aspect: "set", cropSubjects: subjects)
+        #expect(peoplePlan.croppedAroundPeople, "\(preset)")
+        #expect(!peoplePlan.padsPicture, "\(preset)")
+        #expect(peoplePlan.normalizedCrop.insetBy(dx: -1e-6, dy: -1e-6).contains(head), "\(preset) cut the head")
+        #expect(peoplePlan.crop.minX < 20, "\(preset) stayed at centre instead of shifting to the subject")
+    }
+
+    // A straightened photo whose rectangle is the default inscribed rectangle still gets the people crop.
+    var straightened = Grade()
+    straightened.geometry.straighten = 4
+    straightened.cropRectangle = straightened.normalizedCrop(for: CGSize(width: 200, height: 100))
+    let straightSubjects = CropSubjects(cues, geometry: straightened.geometry, size: CGSize(width: 200, height: 100))
+    let straightPlan = try await ProductionExport.plan(source: source, grade: straightened, destination: jpeg,
+                                                       preset: "instagram-feed", aspect: "set", cropSubjects: straightSubjects)
+    #expect(straightPlan.croppedAroundPeople)
+    #expect(!straightPlan.padsPicture)
+
+    // A named-ratio crop with no explicit rectangle still wins over the people crop.
+    var namedCrop = Grade()
+    namedCrop.crop = .square
+    let namedPlan = try await ProductionExport.plan(source: source, grade: namedCrop, destination: jpeg,
+                                                    preset: "instagram-feed", aspect: "set", cropSubjects: subjects)
+    #expect(!namedPlan.croppedAroundPeople)
+    #expect(namedPlan.crop == CGRect(x: 60, y: 0, width: 80, height: 100))
+
+    // A 0.3% shape difference between detection thumbnail and developed RAW still trims to cover the frame without bars.
+    let rawConfig = try ProductionExport.Configuration(source: source, preset: "instagram-feed", settings: [:])
+    let slightlyWider = CropSubjects(cues, geometry: PictureGeometry(), size: CGSize(width: 2006, height: 1000))
+    let driftPlan = try rawConfig.resolve(bounds: CGRect(x: 0, y: 0, width: 2000, height: 1000),
+                                          grade: grade, aspect: "set", ext: "jpg", cropSubjects: slightlyWider)
+    #expect(!driftPlan.padsPicture)
+    #expect(driftPlan.croppedAroundPeople)
+
+    // When the photo already matches the frame, nothing is cut off so it never claims "cropped around people".
+    let already4x5 = CropSubjects(cues, geometry: PictureGeometry(), size: CGSize(width: 800, height: 1000))
+    let sameShapePlan = try rawConfig.resolve(bounds: CGRect(x: 0, y: 0, width: 800, height: 1000),
+                                              grade: grade, aspect: "set", ext: "jpg", cropSubjects: already4x5)
+    #expect(!sameShapePlan.croppedAroundPeople)
+    #expect(!sameShapePlan.padsPicture)
+
+    // A chosen Fit Whole Picture survives switching to an Instagram photo preset until Reset turns automatic framing back on.
+    var framingState = ExportFramingState()
+    framingState.updateForPreset("instagram-feed", isVideo: false)
+    #expect(framingState.aspect == "set" && framingState.isAutomatic)
+    framingState.updateForPreset("youtube-1080p", isVideo: true)
+    #expect(framingState.aspect == "keep" && framingState.isAutomatic)
+    framingState.choose(aspect: "keep")
+    framingState.updateForPreset("instagram-feed", isVideo: false)
+    #expect(framingState.aspect == "keep" && !framingState.isAutomatic)
+    framingState.reset(for: "instagram-feed", isVideo: false)
+    #expect(framingState.aspect == "set" && framingState.isAutomatic)
+
+    // A saved crop variant for that shape still wins over the people crop.
+    var withVariant = Grade()
+    withVariant.cropVariants["4:5"] = CGRect(x: 0.6, y: 0, width: 0.4, height: 1)
+    let savedPlan = try await ProductionExport.plan(source: source, grade: withVariant, destination: jpeg,
+                                                    preset: "instagram-feed", aspect: "set", cropSubjects: subjects)
+    #expect(savedPlan.crop == CGRect(x: 120, y: 0, width: 80, height: 100))
+    #expect(!savedPlan.croppedAroundPeople)
+
+    // A manual crop still wins over the people crop, trimmed around its centre as before.
+    var withManual = Grade()
+    withManual.cropRectangle = CGRect(x: 0.5, y: 0, width: 0.5, height: 1)
+    let manualPlan = try await ProductionExport.plan(source: source, grade: withManual, destination: jpeg,
+                                                     preset: "instagram-feed", aspect: "set", cropSubjects: subjects)
+    #expect(manualPlan.crop == CGRect(x: 110, y: 0, width: 80, height: 100))
+    #expect(!manualPlan.croppedAroundPeople)
+
+    // Non-Instagram presets stay centre-trimmed.
+    let nonInstagramPlan = try await ProductionExport.plan(source: source, grade: grade, destination: jpeg,
+                                                           preset: "custom-photo", aspect: "set",
+                                                           settings: ["aspect": "4:5"], cropSubjects: subjects)
+    #expect(nonInstagramPlan.crop == CGRect(x: 60, y: 0, width: 80, height: 100))
+    #expect(!nonInstagramPlan.croppedAroundPeople)
+
+    // Explicit `keep` still keeps the whole picture with bars.
+    let keepPeople = try await ProductionExport.plan(source: source, grade: grade, destination: jpeg,
+                                                     preset: "instagram-feed", aspect: "keep", cropSubjects: subjects)
+    #expect(keepPeople.crop == CGRect(x: 0, y: 0, width: 200, height: 100))
+    #expect(keepPeople.padsPicture)
+    #expect(!keepPeople.croppedAroundPeople)
+
+    #expect(ExportSummary.framingNote(picture: 2, output: 0.8, crops: true, fill: .color, aroundPeople: true)?
+        .contains("around people") == true)
+
+    // A photo without people crops around centre/saliency and never claims "around people".
+    let emptySubjects = CropSubjects(FrameCues.none, geometry: PictureGeometry(), size: CGSize(width: 200, height: 100))
+    let noPeoplePlan = try await ProductionExport.plan(source: source, grade: grade, destination: jpeg,
+                                                       preset: "instagram-feed", aspect: "set", cropSubjects: emptySubjects)
+    #expect(!noPeoplePlan.croppedAroundPeople)
+    #expect(!noPeoplePlan.padsPicture)
+    #expect(noPeoplePlan.crop == CGRect(x: 60, y: 0, width: 80, height: 100))
+    let noPeopleNote = try #require(ExportSummary.framingNote(
+        picture: 2, output: 0.8, crops: true, fill: .color, aroundPeople: noPeoplePlan.croppedAroundPeople
+    ))
+    #expect(!noPeopleNote.contains("around people") && noPeopleNote.contains("Crops the edges"))
 }
 
 @Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func productionMovieExportKeepsAudioAndWholeTimeline() async throws {

@@ -207,6 +207,26 @@ struct AutomationCompositeTests {
             AutomationCompositeStep(title: "Reversed", change: .removePassage(startSeconds: 5.0, endSeconds: 2.0)),
         ])
         #expect(throws: LuttyError.self) { try badRange.validate() }
+
+        // A workflow recorded over an existing opening title card shifts a fresh recording instead of covering it,
+        // while a card recorded over the recording (openingShiftSeconds == nil) stays overlaid.
+        let recordedOpeningShift = AutomationCompositeStep.openingTitleCardOffset(in: shifted)
+        #expect(abs(recordedOpeningShift - 2.0) < 1e-6)
+        #expect(AutomationCompositeStep.openingTitleCardOffset(in: first) == 0)
+        let overExistingOpening = try Self.saved([
+            AutomationCompositeStep(
+                title: "Edit Existing Opening Card",
+                change: .scenes(scenes, layouts: [], openingShiftSeconds: recordedOpeningShift)
+            ),
+            AutomationCompositeStep(title: "Change Title Card Length", change: .titleCardLength(seconds: 4, atSeconds: 0)),
+        ])
+        let replayedOverFresh = try overExistingOpening.applyingComposite(to: base)
+        #expect(replayedOverFresh.scenes.first?.titleCard?.title == "Chapter 2")
+        #expect(replayedOverFresh.scenes.first?.durationSeconds == 4)
+        #expect(replayedOverFresh.sources.allSatisfy { abs($0.offsetSeconds - 4.0) < 1e-6 })
+        // Replaying onto a project that already has an opening title card adjusts by the difference, never double-shifting.
+        let replayedOverShifted = try overExistingOpening.applyingComposite(to: shifted)
+        #expect(replayedOverShifted.sources.allSatisfy { abs($0.offsetSeconds - 4.0) < 1e-6 })
     }
 
     @Test func layoutStudioStepsReplayOntoTheSceneTheyName() throws {
