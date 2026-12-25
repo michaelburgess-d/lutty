@@ -1,3 +1,4 @@
+import AppKit
 import LuttyCore
 import LuttyDesignSystem
 import LuttyProject
@@ -79,11 +80,59 @@ struct SnapshotsSection: View {
                 .buttonStyle(LuttyButtonStyle(compact: true))
                 .accessibilityLabel("Restore \(snapshot.name)")
                 .optionTooltip("Restore", detail: "Make this the file’s edit. Undo brings back the edit you have now.")
+            if workspace.activeProject?.kind == .mediaEdit {
+                let copyProblem = workspace.virtualCopyProblem(file)
+                Button { workspace.askForVirtualCopy(of: file, from: snapshot) } label: {
+                    Image(systemName: "plus.square.on.square")
+                }
+                .buttonStyle(LuttyButtonStyle(compact: true))
+                .accessibilityLabel("Create Virtual Copy from \(snapshot.name)")
+                .optionTooltip(
+                    Workspace.createVirtualCopyFromSnapshotLabel,
+                    detail: Workspace.createVirtualCopyFromSnapshotDetail
+                )
+                .luttyDisabled(reason: copyProblem, title: Workspace.createVirtualCopyFromSnapshotLabel)
+            }
             Button { report(workspace.deleteSnapshot(snapshot, of: file)) } label: { Image(systemName: "trash") }
                 .buttonStyle(LuttyButtonStyle(compact: true))
                 .accessibilityLabel("Delete \(snapshot.name)")
                 .optionTooltip("Delete Snapshot", detail: "Undo brings it back.")
         }
+        .luttyContextMenu { snapshotMenu(snapshot) }
+    }
+
+    private func snapshotMenu(_ snapshot: EditSnapshot) -> NSMenu {
+        let menu = LuttyNativeMenu.menu(title: snapshot.name)
+        LuttyNativeMenu.addItem(
+            to: menu,
+            title: "Restore",
+            symbol: "arrow.uturn.backward",
+            toolTip: "Make this the file’s edit. Undo brings back the edit you have now."
+        ) {
+            workspace.restoreSnapshot(snapshot, to: file)
+        }
+        if workspace.activeProject?.kind == .mediaEdit {
+            let copyProblem = workspace.virtualCopyProblem(file)
+            LuttyNativeMenu.addItem(
+                to: menu,
+                title: Workspace.createVirtualCopyFromSnapshotLabel,
+                symbol: "plus.square.on.square",
+                enabled: copyProblem == nil,
+                toolTip: copyProblem ?? Workspace.createVirtualCopyFromSnapshotDetail
+            ) {
+                workspace.askForVirtualCopy(of: file, from: snapshot)
+            }
+        }
+        LuttyNativeMenu.addSeparator(to: menu)
+        LuttyNativeMenu.addItem(
+            to: menu,
+            title: "Delete Snapshot",
+            symbol: "trash",
+            toolTip: "Undo brings it back."
+        ) {
+            report(workspace.deleteSnapshot(snapshot, of: file))
+        }
+        return menu
     }
 
     private func take() {

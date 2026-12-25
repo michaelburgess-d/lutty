@@ -158,6 +158,7 @@ Generated from `Command.all` in the `lutty-cli` contract. Run `Scripts/dev docs`
 - `export batch [DIRECTORY] [--preset ID]... [--photo-preset ID] [--video-preset ID] [--set NAME] [--scope SCOPE | --files-from PATH] [--recipe JSON | --recipe-file PATH | --workflow-file PATH | --workflow NAME_OR_ID] [--library PATH] [--groups LIST] [--settings JSON | --settings-file PATH] [--aspect keep|set] [--location include|omit] [--strip-gps] [--metadata include|omit] [--dpi N] [--conform-high-fps off|23.976|24|25|29.97|30] [--carousel] [--carousel-frame 4:5|3:4|1:1] [--number-prefix on|off] [--write-caption] [--dry-run | --enqueue]`
 - `export cancel JOB`
 - `export carousel [DIRECTORY] [--scope SCOPE | --files-from PATH] [--frame 4:5|3:4|1:1] [--preset ID] [--aspect keep|set] [--fill color|blur|matte] [--matte-width F] [--matte-color HEX] [--fill-color HEX] [--number-prefix on|off] [--location include|omit] [--settings JSON | --settings-file PATH] [--recipe JSON | --recipe-file PATH | --workflow-file PATH | --workflow NAME_OR_ID] [--library PATH] [--groups LIST] [--write-caption] [--dry-run | --enqueue]`
+- `export course MEDIA_FOLDER --id ID --title TITLE [--kind demo|screencast|face-to-camera|animation|audio|explainer|code-animation|terminal] [--lang LANG] [--poster SECONDS] [--alt TEXT] [--file PATH]`
 - `export formats`
 - `export frame OUTPUT [--time SECONDS] [--include-frame-fx]`
 - `export inspect FILE_OR_JOB [--full [--seconds N]]`
@@ -170,9 +171,9 @@ Generated from `Command.all` in the `lutty-cli` contract. Run `Scripts/dev docs`
 - `export presets save NAME --kind photo|video [--base-preset ID] [--aspect keep|set] [--location include|omit] [--strip-gps] [--metadata include|omit] [--dpi N] [--settings JSON]`
 - `export preview OUTPUT [--time SECONDS] [--duration SECONDS] [--preset ID] [--aspect keep|set] [--strip-gps] [--metadata include|omit] [--dpi N] [--settings JSON] [--carousel-slides N] [--carousel-align X]`
 - `export queue`
-- `export quick [--scope SCOPE] [--dry-run | --enqueue]`
+- `export quick [--file PATH] [--scope SCOPE] [--dry-run | --enqueue]`
 - `export retry JOB`
-- `export run [DIRECTORY] [--preset ID]... [--set NAME] [--scope SCOPE] [--aspect keep|set] [--location include|omit] [--strip-gps] [--metadata include|omit] [--dpi N] [--settings JSON] [--carousel-slides N] [--carousel-align X] [--export-cover] [--write-caption] [--copy] [--enqueue]`
+- `export run [DIRECTORY] [--file PATH] [--preset ID]... [--set NAME] [--scope SCOPE] [--aspect keep|set] [--location include|omit] [--strip-gps] [--metadata include|omit] [--dpi N] [--settings JSON] [--carousel-slides N] [--carousel-align X] [--export-cover] [--write-caption] [--copy] [--enqueue]`
 - `export sets list`
 - `export sets remove NAME`
 - `export sets save NAME --preset ID... [--aspect keep|set] [--location include|omit] [--settings JSON]`
@@ -256,12 +257,14 @@ Generated from `Command.all` in the `lutty-cli` contract. Run `Scripts/dev docs`
 ## media
 
 - `media add PATH...`
+- `media copy create [--name NAME] [--file PATH] [--from-snapshot NAME]`
 - `media clock list`
 - `media clock match REFERENCE OTHER`
 - `media clock reset`
 - `media copy create [--name NAME] [--file PATH]`
 - `media copy delete --name NAME [--file PATH]`
 - `media copy list [--file PATH]`
+- `media copy rename --name NAME --to NEW_NAME [--file PATH]`
 - `media cull analyze [--scope all|filtered|selection] [--force]`
 - `media cull auto-pick [--sensitivity tight|normal|loose] [--overwrite] [--dry-run]`
 - `media cull groups [--sensitivity tight|normal|loose]`
@@ -486,6 +489,7 @@ Generated from `Command.all` in the `lutty-cli` contract. Run `Scripts/dev docs`
 
 - `transcript analyze [--file PATH] [--language auto|BCP47] [--engine auto|apple] [--force]`
 - `transcript apply REVIEW_PATH --ids ID,ID [--file PATH] [--accept-estimated]`
+- `transcript export --format vtt|markdown --output PATH [--file PATH] [--overwrite]`
 - `transcript review fillers|pauses|selection [--file PATH] [--min-pause SEC] [--from ID] [--through ID]`
 - `transcript show [--file PATH] [--after TOKEN_ID] [--limit N]`
 

@@ -356,6 +356,7 @@ extension Workspace {
                 && job.grade != nil
         }
         guard !retryIndices.isEmpty else { return }
+        jobs.cancelFullDeliveryScan(for: groupID)
         lastExportRun = nil
         let refreshedChangeCount = ExportSuccessCenter.shared.pasteboard.changeCount
         for index in exportJobs.indices where exportJobs[index].groupID == groupID && exportJobs[index].copyToClipboardAtChangeCount != nil {
@@ -494,6 +495,9 @@ extension Workspace {
                 onDismiss: { [weak self] in
                     self?.exportJobs.removeAll {
                         $0.groupID == groupID && $0.status != .waiting && $0.status != .rendering
+                    }
+                    if self?.lastExportRun?.activityJobID == groupID {
+                        self?.lastExportRun = nil
                     }
                 }
             )

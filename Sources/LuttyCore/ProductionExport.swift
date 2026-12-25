@@ -196,14 +196,17 @@ public enum ProductionExport {
     /// instead of leaving the export looking frozen before encoding starts (Plan 15 C1).
     private final class AnalysisProgressForwarder: @unchecked Sendable {
         private let sink: (@Sendable (Progress) async -> Void)?
+        private let onActivity: (@Sendable () -> Void)?
         private let lock = NSLock()
         private var chain: Task<Void, Never>?
 
-        init(_ sink: (@Sendable (Progress) async -> Void)?) {
+        init(_ sink: (@Sendable (Progress) async -> Void)?, onActivity: (@Sendable () -> Void)? = nil) {
             self.sink = sink
+            self.onActivity = onActivity
         }
 
         func forward(_ update: AnalysisProgress) {
+            onActivity?()
             guard let sink, let fraction = update.fraction, fraction.isFinite else { return }
             let clamped = min(1, max(0, fraction))
             lock.lock()
@@ -971,8 +974,12 @@ public enum ProductionExport {
 
     package static func runVerified(source: URL, grade: Grade, destination: URL, preset: String, aspect: String,
                                     includeLocation: Bool, settings: [String: String],
+                                    includeVideoMetadata: Bool = true,
                                     onStaged: (@Sendable (URL) async -> Void)? = nil,
-                                    progress: (@Sendable (Progress) async -> Void)? = nil) async throws -> Published {
+                                    progress: (@Sendable (Progress) async -> Void)? = nil,
+                                    stallTimeout: Duration? = nil,
+                                    onActivity: (@Sendable (String) -> Void)? = nil) async throws -> Published {
+        onActivity?("preparing")
         try checkSource(source)
         let configuration = try Configuration(source: source, preset: preset, settings: settings)
         guard configuration.carouselSlides == nil else {
@@ -1000,11 +1007,13 @@ public enum ProductionExport {
         if configuration.isVideoSource, workingGrade.stabilisation.enabled {
             let analyzer = StabilisationAnalyzer.override ?? .shared
             if workingGrade.stabilisationSolution == nil {
+                onActivity?("motion analysis")
                 await progress?(.analysing(0))
                 let analysis = try await analyzer.analyze(
                     source: source,
                     includeRollingShutter: workingGrade.stabilisation.rollingShutter != .off,
                     progress: { fraction in
+                        onActivity?("motion analysis")
                         await progress?(.analysing(fraction))
                     }
                 )
@@ -1045,8 +1054,9 @@ public enum ProductionExport {
                 false
             }
             if !covered {
+                onActivity?("depth analysis")
                 await progress?(.analysing(0))
-                let progressForwarder = AnalysisProgressForwarder(progress)
+                let progressForwarder = AnalysisProgressForwarder(progress, onActivity: { onActivity?("depth analysis") })
                 let report = try await depthResolver.analyze(
                     source: source, grade: grade, scope: .clip,
                     onProgress: { progressForwarder.forward($0) }
@@ -1084,8 +1094,9 @@ public enum ProductionExport {
                 )
                 if untracked {
                     if configuration.autoTrackMasks {
+                        onActivity?("mask tracking")
                         await progress?(.analysing(0))
-                        let progressForwarder = AnalysisProgressForwarder(progress)
+                        let progressForwarder = AnalysisProgressForwarder(progress, onActivity: { onActivity?("mask tracking") })
                         let tracked = try await resolver.track(
                             config: config, source: source, grade: grade, scope: .clip,
                             onProgress: { progressForwarder.forward($0) }
@@ -1138,9 +1149,11 @@ public enum ProductionExport {
         var warnings: [String] = smartMaskWarnings
         var expected: DeliveryExpectation?
         if configuration.outputsVideo {
+            onActivity?("preparing")
             let retimed = grade.timeline.hasRetimeEdits
             let video = try await ExportVideoSource(source, timeline: grade.timeline, useNativeRetiming: retimed)
             let audioTrackCount = grade.audio.removed ? 0 : video.audio.count
+            onActivity?("measuring video complexity")
             let complexity = await configuration.contentComplexity(source: source, video: video, grade: grade)
             try Task.checkCancellation()
             let sourceIsHDR = ViewerSurface.isHighDynamicRange(sourceIsTaggedHDR: video.transfer.isHDR, input: grade.input)
@@ -1164,11 +1177,13 @@ public enum ProductionExport {
                     if cropDiffers || exportGrade.stabilisationSolution == nil {
                         if stabilisationTrack == nil {
                             let analyzer = StabilisationAnalyzer.override ?? .shared
+                            onActivity?("motion analysis")
                             await progress?(.analysing(0))
                             let analysis = try await analyzer.analyze(
                                 source: source,
                                 includeRollingShutter: exportGrade.stabilisation.rollingShutter != .off,
                                 progress: { fraction in
+                                    onActivity?("motion analysis")
                                     await progress?(.analysing(fraction))
                                 }
                             )
@@ -1197,27 +1212,35 @@ public enum ProductionExport {
                     let deliveries = try await video.audioDeliveries(for: plan, edits: exportGrade.audio)
                     if loudness.map({ !$0.matches(video.asset, edits: exportGrade.audio, deliveries: deliveries) }) ?? true {
                         let transitions = video.resolvedTransitions(for: exportGrade.timeline)
+                        onActivity?("preparing audio")
                         for track in video.audio {
                             _ = try await audioCalibration.boundaries(for: track, transitions: transitions,
-                                                                      levels: video.shotLevels)
+                                                                      levels: video.shotLevels,
+                                                                      recordProgress: { onActivity?("preparing audio") })
                         }
+                        onActivity?("loudness measurement")
                         loudness = try await AudioEditing.measureLoudness(
                             for: video.asset, edits: exportGrade.audio, deliveries: deliveries,
                             boundaryPlans: audioCalibration.boundaryPlans, transitions: transitions,
                             levels: video.shotLevels, tracks: video.audio,
-                            tapes: audioCalibration.tapes)
+                            tapes: audioCalibration.tapes,
+                            recordProgress: { onActivity?("loudness measurement") })
                     }
                 }
                 let effectiveVideoLocation = includeLocation && !plan.stripGPS
                 let write = try await video.write(
                     to: encodeDestination, in: folder, configuration: configuration, plan: plan,
                     grade: exportGrade, engine: engine, loudness: loudness, includeLocation: effectiveVideoLocation,
-                    audioCalibration: &audioCalibration, progress: progress)
+                    includeMetadata: includeVideoMetadata,
+                    audioCalibration: &audioCalibration, stallTimeout: stallTimeout ?? .seconds(45),
+                    usesExternalFinalizingWatchdog: stallTimeout != nil,
+                    progress: progress, onActivity: onActivity)
                 warnings = smartMaskWarnings + write.warnings
                 expected = .plan(plan, isVideo: true, audioTracks: write.audioTracks, segments: video.ownerSegments,
                                  transitions: video.resolvedTransitions(for: exportGrade.timeline),
                                  pictureEnd: video.videoEnd.seconds, audio: exportGrade.audio)
                 if let tools {
+                    onActivity?("MKV remuxing")
                     await progress?(.remuxing)
                     _ = try folder.verifiedFile(encodeDestination)
                     try folder.requireUnused(staging)
@@ -1236,6 +1259,7 @@ public enum ProductionExport {
                 let correction = min(0.84, Double(target) / Double(actual) * 0.88)
                 planningBytes = Int64(Double(budget) * correction)
                 try folder.discard(staging)
+                onActivity?("retrying")
                 await progress?(.retrying)
             }
         } else if configuration.isVideoSource {
@@ -1303,6 +1327,7 @@ public enum ProductionExport {
                     }
                 }
                 try folder.requireUnused(staging)
+                onActivity?("image encoding")
                 let posterSourceIsHDR = !frame.isGap && ViewerSurface.isHighDynamicRange(
                     sourceIsTaggedHDR: frame.hasHDRTransfer,
                     input: exportGrade.input
@@ -1329,9 +1354,11 @@ public enum ProductionExport {
                     imageScale *= min(0.88, sqrt(Double(target) / Double(actual) * 0.80))
                 }
                 try folder.discard(staging)
+                onActivity?("retrying")
                 await progress?(.retrying)
             }
         } else {
+            onActivity?("preparing")
             let image = try engine.openStill(source, lensCorrection: grade.geometry.rawLensCorrection, input: grade.input)
             let subjects: CropSubjects? = configuration.needsCropSubjects(grade: grade, aspect: aspect, bounds: image.extent)
                 ? await ExportSubjectsCache.shared.subjects(for: source, geometry: grade.geometry)
@@ -1345,6 +1372,7 @@ public enum ProductionExport {
                                                      imageScale: imageScale, qualityCap: qualityCap,
                                                      cropSubjects: subjects)
                 try folder.requireUnused(staging)
+                onActivity?("image encoding")
                 try autoreleasepool {
                     try writeStill(image, from: source, to: staging, plan: plan, grade: grade, engine: engine,
                                    includeLocation: includeLocation, reusing: &drawn)
@@ -1363,6 +1391,7 @@ public enum ProductionExport {
                     imageScale *= min(0.88, sqrt(Double(target) / Double(actual) * 0.80))
                 }
                 try folder.discard(staging)
+                onActivity?("retrying")
                 await progress?(.retrying)
             }
         }
@@ -1377,8 +1406,10 @@ public enum ProductionExport {
             warnings.append(sizeWarning)
         }
         try Task.checkCancellation()
+        onActivity?("file verification")
         let delivery = try await DeliveryRecord.beforeDelivery(
-            of: staging, expecting: expected ?? DeliveryExpectation(kind: configuration.outputsVideo ? .video : .still))
+            of: staging, expecting: expected ?? DeliveryExpectation(kind: configuration.outputsVideo ? .video : .still),
+            onProgress: { onActivity?("file verification") })
         if let onStaged {
             await onStaged(staging)
             try Task.checkCancellation()

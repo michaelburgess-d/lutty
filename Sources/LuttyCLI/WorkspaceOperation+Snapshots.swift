@@ -31,6 +31,22 @@ extension WorkspaceOperation {
             return (reply(state.snapshots(for: file)), state)
         }
         let current = state.decision(file)
+        let restored = restoredDecision(from: snapshot, for: file)
+        guard !WorkspaceHistory.decisionsEqual(current, restored) else {
+            return (try json(restored), nil)
+        }
+        // A different cut can end before the playhead.
+        if file == state.current, (current.timeline ?? TimelineEdits()) != (restored.timeline ?? TimelineEdits()) {
+            state.transport.time = 0
+            state.transport.playing = false
+        }
+        state.decisions[file] = restored
+        return (try json(restored), state)
+    }
+
+    /// The decision `file` gets when restoring `snapshot` over its current edit.
+    func restoredDecision(from snapshot: EditSnapshot, for file: String) -> Decision {
+        let current = state.decision(file)
         var restored = ProjectWorkspaceBridge.decision(from: snapshot.edit)
         // A snapshot doesn't hold where the Picture controls stood when Auto was turned on.
         if restored.auto == current.auto {
@@ -39,21 +55,12 @@ extension WorkspaceOperation {
             restored.autoBiasBaseline = (restored.picture ?? PictureAdjustments()).withoutAutoTweaks
         }
         restored.lookLink = LinkedLooks.linkAfterRestoring(restored.lookGrade(), over: current.lookGrade())
-        guard !WorkspaceHistory.decisionsEqual(current, restored) else {
-            return (try json(restored), nil)
-        }
-        // A different cut can end before the playhead.
         let cut = current.timeline ?? TimelineEdits()
         var restoredCut = restored.timeline ?? TimelineEdits()
         restoredCut.rippleDelete = cut.rippleDelete
         if restored.timeline != nil || !cut.rippleDelete {
             restored.timeline = restoredCut
         }
-        if file == state.current, cut != restoredCut {
-            state.transport.time = 0
-            state.transport.playing = false
-        }
-        state.decisions[file] = restored
-        return (try json(restored), state)
+        return restored
     }
 }
