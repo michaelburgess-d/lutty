@@ -1271,7 +1271,9 @@ extension Workspace {
                     frameRevision += 1
                     requestViewerRedraw()
                 }
-                report(error, doing: "open this file", unaffected: "Its edits are kept.", blocksViewing: true)
+                if !openFailedForMovedFile(url) {
+                    report(error, doing: "open this file", unaffected: "Its edits are kept.", blocksViewing: true)
+                }
                 outcome = "failed"
             } catch {}
             profile?.record("media.decode.end", trace: trace, since: trace, outcome: outcome)
@@ -1584,8 +1586,10 @@ extension Workspace {
                     matroskaOpenFailed = preparingMatroska
                     previewLoadFailed = true
                     invalidateSnappedShotSegments()
-                    report(error, doing: "open this file", unaffected: "Its edits are kept.", job: background,
-                           blocksViewing: true)
+                    if !openFailedForMovedFile(url, job: background) {
+                        report(error, doing: "open this file", unaffected: "Its edits are kept.", job: background,
+                               blocksViewing: true)
+                    }
                 }
             }
         }

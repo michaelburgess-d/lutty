@@ -360,6 +360,32 @@ struct ProjectWorkSafetyTests {
             #expect(slice.edits[otherKey]?.look == new[0].libraryKey)
             #expect(slice.edits[otherKey]?.snapshots?.first?.edit.look == new[0].libraryKey)
             #expect(pending.upsertEdits[otherKey]?.look == new[0].libraryKey)
+
+            // A file moved while its project is open keeps its edits there, and when it is moved back while it is closed.
+            let home = root.appending(path: "Media/sea.mov")
+            let away = root.appending(path: "Media/moved/sea.mov")
+            try Self.writeFile(home)
+            try FileManager.default.createDirectory(at: away.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let sea = root.appending(path: "Sea.luttyproj", directoryHint: .isDirectory)
+            var open = try await ProjectPackageStore.create(at: sea, manifest: ProjectManifest(
+                name: "Sea", kind: .mediaEdit,
+                mediaItems: ProjectPathResolver.makeMediaRefs(for: [home], packageURL: sea)))
+            try await open.libraryStore.saveMutations(.edit("film", for: home))
+            #expect(ProjectRelink.movedFiles([home], in: open.manifest, packageURL: sea).isEmpty)
+            try FileManager.default.moveItem(at: home, to: away)
+            let found = ProjectRelink.movedFiles([home], in: open.manifest, packageURL: sea)
+            #expect(found.map(\.replacement.libraryKey) == [away.libraryKey])
+            try await ProjectRelink.perform(found, in: &open)
+            #expect(open.manifest.mediaItems.map { URL(fileURLWithPath: $0.absolutePath).libraryKey } == [away.libraryKey])
+            let lookAway = try await open.libraryStore.look(of: away)
+            #expect(lookAway == "film")
+            await open.libraryStore.checkpointAndClose()
+            try FileManager.default.moveItem(at: away, to: home)
+            let reopened = try await ProjectPackageStore.open(at: sea)
+            #expect(reopened.resolvedMedia.map { $0.resolvedURL?.libraryKey } == [home.libraryKey])
+            let lookHome = try await reopened.libraryStore.look(of: home)
+            #expect(lookHome == "film")
+            await reopened.libraryStore.close()
         }
     }
 

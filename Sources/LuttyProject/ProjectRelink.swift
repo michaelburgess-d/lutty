@@ -52,6 +52,19 @@ public enum ProjectRelink {
         return nil
     }
 
+    /// Where the listed files that are gone from their places are now, for those the project can still find. A file in
+    /// the Trash was thrown away, not moved.
+    public static func movedFiles(_ gone: [URL], in manifest: ProjectManifest, packageURL: URL) -> [Move] {
+        let missing = Dictionary(gone.map { (LibraryPathKey.normalizedFilePath($0.path), $0) }) { first, _ in first }
+        let refs = manifest.mediaItems.filter { missing[LibraryPathKey.normalizedFilePath($0.absolutePath)] != nil }
+        return ProjectPathResolver.resolve(mediaRefs: refs, packageURL: packageURL).compactMap { item in
+            guard let old = missing[LibraryPathKey.normalizedFilePath(item.ref.absolutePath)],
+                  let new = item.resolvedURL, LibraryRelink(from: old, to: new) != nil,
+                  !new.pathComponents.contains(".Trash"), !new.pathComponents.contains(".Trashes") else { return nil }
+            return Move(missing: old, replacement: new)
+        }
+    }
+
     /// Why `replacement` can't be used because the project's Reel, Composite or Record setup uses it already.
     /// Undo could not tell the two files apart afterwards.
     public static func useProblem(

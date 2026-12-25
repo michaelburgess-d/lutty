@@ -399,6 +399,8 @@ extension Workspace {
         Task { @MainActor [weak self] in
             guard let self else { return }
             defer { self.checkingMissingFiles = false }
+            // The project's list, the tray and the edits have to move together, so this comes before the check of edits.
+            let (followed, gone) = await self.followMovedFiles(self.media.filter { !VirtualCopyKey.isCopy($0.path) })
             _ = await self.flushLibrary()
             let candidates: [LibraryTrackedFile]
             let plan: MissingReconciliationPlan
@@ -420,15 +422,20 @@ extension Workspace {
                 MissingMediaResolver.sampleSubpath(from: $0.path) != nil
             }
             self.addReturnedProjectFiles()
-            self.missingFiles = self.missingIncludingUnresolved(outcome.unresolved)
+            self.missingFiles = self.missingIncludingUnresolved(outcome.unresolved + gone.filter(self.media.contains))
             if outcome.changed {
                 self.scheduleLibraryWrite()
             }
             if !self.missingFiles.isEmpty {
                 LuttySectionRegistry.open("media.missing")
             }
-            if let collision = outcome.collision {
-                self.status = collision
+            if let problem = followed.refusals.first ?? outcome.collision {
+                self.status = problem
+            } else if self.missingFiles.isEmpty, !followed.relinked.isEmpty {
+                let count = followed.relinked.count
+                self.status = count == 1
+                    ? "Found \(followed.relinked[0].lastPathComponent) in its new place, with its edits."
+                    : "Found \(count) files in their new places, with their edits."
             } else {
                 self.status = Self.missingCheckStatusMessage(
                     missingCount: self.missingFiles.count,
@@ -667,7 +674,10 @@ extension Workspace {
             case .relink(let replacement):
                 let canonicalReplacement = replacement.standardizedFileURL
                 let targetKey = LibraryPathKey.normalizedFilePath(canonicalReplacement.path)
-                if let problem = relinkProblemLocal(
+                if media.contains(missing) {
+                    // Moving only the edits would leave the tray and the project naming a file without any.
+                    unresolved.append(missing)
+                } else if let problem = relinkProblemLocal(
                     missing,
                     to: canonicalReplacement,
                     targetPresence: plan.targetPresence[targetKey]
@@ -1288,8 +1298,11 @@ extension Workspace {
         guard missingFiles.contains(where: { $0 == missing || $0.standardizedFileURL == target }) else { return }
         missingFiles.removeAll { $0 == missing || $0.standardizedFileURL == target }
         sampleMissingFiles.removeAll { $0 == missing || $0.standardizedFileURL == target }
-        forgetUnresolved(missing)
-        removeLibraryRecords(for: missing)
+        guard !FileManager.default.fileExists(atPath: target.path) else {
+            status = "\(missing.lastPathComponent) is back, so its edits were kept."
+            return
+        }
+        removeMissing(missing)
         status = "Removed \(missing.lastPathComponent) from missing media."
         scheduleLibraryWrite()
     }
@@ -1297,17 +1310,30 @@ extension Workspace {
     /// Removes every missing file entry and its orphaned library records (plan 58).
     func clearMissingFiles() {
         guard !missingFiles.isEmpty else { return }
-        let removed = missingFiles
+        let removed = missingFiles.filter { !FileManager.default.fileExists(atPath: $0.path) }
         missingFiles.removeAll()
         sampleMissingFiles.removeAll()
-        for url in removed {
-            forgetUnresolved(url)
-            removeLibraryRecords(for: url)
+        guard !removed.isEmpty else {
+            status = "The missing files are back, so their edits were kept."
+            return
         }
+        for url in removed { removeMissing(url) }
         status = removed.count == 1
             ? "Removed \(removed[0].lastPathComponent) from missing media."
             : "Cleared \(removed.count) missing media items."
         scheduleLibraryWrite()
+    }
+
+    /// Removes a missing file and its edits, from the tray too when it went missing while the project was open.
+    private func removeMissing(_ missing: URL) {
+        let file = missing.standardizedFileURL
+        forgetUnresolved(missing)
+        if media.contains(file) {
+            if selection?.mediaFile == file { select(nil) }
+            takeOut(file)
+            scheduleProjectSidecarSave()
+        }
+        removeLibraryRecords(for: missing)
     }
 
     private func removeLibraryRecords(for missing: URL) {
