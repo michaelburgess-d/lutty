@@ -211,6 +211,9 @@ struct ExportVideoSource {
            !grade.audio.removed, !grade.audio.voiceReplacements.isEmpty {
             try VoiceReplacementMixer.validate(grade.audio.voiceReplacements)
         }
+        if !grade.pictureReplacements.isEmpty {
+            try await PictureReplacementRenderer.preload(grade.pictureReplacements)
+        }
         let retimedScale = try retimedOutputTimeScale(configuration: configuration, plan: plan)
         let isProRes = plan.codec.hasPrefix("prores")
         let decodeSettings = try await GradeEngine.videoPixelSettings(for: track, pixelFormat422: isProRes)

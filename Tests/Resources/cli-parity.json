@@ -8957,6 +8957,21 @@
       "inCLIdoc": true
     },
     {
+      "id": "picture replace list",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "picture replace set",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "picture replace remove",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
       "id": "view page",
       "inCapabilities": true,
       "inCLIdoc": true

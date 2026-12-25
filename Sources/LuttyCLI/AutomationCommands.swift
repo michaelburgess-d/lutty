@@ -853,6 +853,7 @@ extension Decision {
         timeline = grade.timeline == TimelineEdits() && original.timeline == nil ? nil : grade.timeline
         shotGrades = grade.shotGrades.isEmpty && original.shotGrades == nil ? nil : (grade.shotGrades.isEmpty ? nil : grade.shotGrades)
         audio = grade.audio.isNeutral && original.audio == nil ? nil : grade.audio
+        pictureReplacements = grade.pictureReplacements.isEmpty && original.pictureReplacements == nil ? nil : (grade.pictureReplacements.isEmpty ? nil : grade.pictureReplacements)
         reelCover = grade.reelCover
     }
 }

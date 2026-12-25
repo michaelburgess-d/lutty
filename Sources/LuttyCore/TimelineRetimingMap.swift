@@ -161,18 +161,35 @@ public struct TimelineRetimingMap: Sendable {
     /// advances by the trimmed amount so the remaining words stay aligned. Replacements whose footage has all gone
     /// are dropped.
     public func remap(_ replacements: [VoiceReplacement]) -> [VoiceReplacement] {
+        remapPassages(replacements, minimumDuration: VoiceReplacement.minimumDurationSeconds,
+                      start: \.start, end: \.end, sourceStart: \.sourceStart)
+    }
+
+    /// Moves picture replacements with the footage under them, advancing `sourceStart` when the leading edge is trimmed.
+    public func remap(_ replacements: [PictureReplacement]) -> [PictureReplacement] {
+        remapPassages(replacements, minimumDuration: PictureReplacement.minimumDurationSeconds,
+                      start: \.start, end: \.end, sourceStart: \.sourceStart)
+    }
+
+    private func remapPassages<Item>(
+        _ replacements: [Item],
+        minimumDuration: Double,
+        start: WritableKeyPath<Item, Double>,
+        end: WritableKeyPath<Item, Double>,
+        sourceStart: WritableKeyPath<Item, Double>
+    ) -> [Item] {
         guard !replacements.isEmpty, !pieces.isEmpty else { return replacements }
         return replacements.compactMap { item in
-            let from = max(0, item.start)
-            let to = max(from, item.end)
+            let from = max(0, item[keyPath: start])
+            let to = max(from, item[keyPath: end])
             if from >= oldDuration - Self.epsilon {
                 let delta = newDuration - oldDuration
                 let newStart = moved(from, to: from + delta)
                 let newEnd = moved(to, to: to + delta)
-                guard newEnd - newStart >= VoiceReplacement.minimumDurationSeconds else { return nil }
+                guard newEnd - newStart >= minimumDuration else { return nil }
                 var updated = item
-                updated.start = newStart
-                updated.end = newEnd
+                updated[keyPath: start] = newStart
+                updated[keyPath: end] = newEnd
                 return updated
             }
             guard let first = pieces.firstIndex(where: { $0.oldEnd > from + Self.epsilon }),
@@ -183,12 +200,12 @@ public struct TimelineRetimingMap: Sendable {
             let trimmedLead = max(0, clampedOldStart - from)
             let newStart = moved(from, to: holdStart(firstPiece.newTime(from)))
             let newEnd = moved(to, to: pieces[last].newTime(to))
-            guard newEnd - newStart >= VoiceReplacement.minimumDurationSeconds else { return nil }
+            guard newEnd - newStart >= minimumDuration else { return nil }
             var updated = item
-            updated.start = newStart
-            updated.end = newEnd
+            updated[keyPath: start] = newStart
+            updated[keyPath: end] = newEnd
             if trimmedLead > Self.epsilon {
-                updated.sourceStart = item.sourceStart + trimmedLead
+                updated[keyPath: sourceStart] = item[keyPath: sourceStart] + trimmedLead
             }
             return updated
         }
@@ -384,6 +401,7 @@ public extension Grade {
         if styleLayers.contains(where: { $0.isTimeRanged }) { return true }
         if retouch.contains(where: { $0.isTimed }) || retouchOperations.contains(where: { $0.isTimed }) { return true }
         if !audio.voiceReplacements.isEmpty { return true }
+        if !pictureReplacements.isEmpty { return true }
         if let reelCover, reelCover.sourceTimeSeconds == nil { return true }
         return clipMotion.hasKeyframes
     }
@@ -402,6 +420,7 @@ public extension Grade {
         retouch = map.remap(retouch)
         retouchOperations = map.remap(retouchOperations)
         audio.voiceReplacements = map.remap(audio.voiceReplacements)
+        pictureReplacements = map.remap(pictureReplacements)
         reelCover = reelCover.map { map.remap($0) }
     }
 }

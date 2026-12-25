@@ -2274,6 +2274,15 @@ final class Workspace: ObservableObject {
             }
         }
     }
+    /// In-progress screen replacement previewed in the Replace Screen sheet before Keep.
+    @Published var pictureReplacementPreview: PictureReplacement? = nil {
+        didSet {
+            if pictureReplacementPreview != oldValue {
+                preloadPictureReplacements()
+                viewerRedraw.send()
+            }
+        }
+    }
     weak var audioPlaybackItem: AVPlayerItem?
     var audioPlaybackTransitions: [ResolvedTransitionSpan] = []
     var retimedCarrier: RetimedPlaybackCarrier?
@@ -2609,7 +2618,11 @@ final class Workspace: ObservableObject {
                 oldValue.styleLayers != grade.styleLayers || oldValue.textOverlays != grade.textOverlays ||
                 oldValue.timeline != grade.timeline || oldValue.audio != grade.audio ||
                 oldValue.clipMotion != grade.clipMotion || oldValue.videoFX != grade.videoFX ||
+                oldValue.pictureReplacements != grade.pictureReplacements ||
                 oldValue.reelCover != grade.reelCover {
+                if oldValue.pictureReplacements != grade.pictureReplacements {
+                    preloadPictureReplacements()
+                }
                 if !switchingMedia, !applyingEditHistory, let selection {
                     let intent = editIntent.map { (label: $0.label, scope: $0.scope) } ?? labelEdit(from: oldValue)
                     let merge: String? = if let editIntent {
@@ -3347,6 +3360,7 @@ final class Workspace: ObservableObject {
             return grade.reelCover == nil ? ("Clear Reel Cover", .timeline) : ("Set Reel Cover", .timeline)
         }
         if original.audio != grade.audio { return ("Adjust Audio", .audio) }
+        if original.pictureReplacements != grade.pictureReplacements { return ("Replace Screen", .timeline) }
         if original.textOverlays != grade.textOverlays { return ("Edit Text Overlays", .text) }
         if original.geometry.normalized != grade.geometry.normalized {
             if original.geometry.straighten != grade.geometry.straighten { return ("Straighten", .picture) }

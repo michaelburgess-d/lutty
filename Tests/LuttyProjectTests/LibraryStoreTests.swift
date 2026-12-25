@@ -156,7 +156,9 @@ struct LibraryStoreTests {
             (named, LibraryCapability.editSnapshotsV1),
             (copied, LibraryCapability.virtualCopiesV1),
             (.init(audio: edit.audio), LibraryCapability.voiceReplacementsV1),
+            (.init(pictureReplacements: edit.pictureReplacements), LibraryCapability.pictureReplacementsV1),
             (.init(audio: AudioEdits()), nil),
+            (.init(pictureReplacements: []), nil),
             (.init(picture: neutralDepth), nil),
             (.init(retouchOperations: []), nil),
             (.init(stabilisation: StabilisationSettings()), nil),
@@ -707,6 +709,7 @@ struct LibraryStoreTests {
             stabilisation: StabilisationSettings(enabled: true),
             clipMotion: ClipMotion(preset: .punchIn),
             videoFX: [VideoFXSpan(kind: .zoomPulse)],
+            pictureReplacements: [PictureReplacement(start: 1.0, end: 2.0, sourcePath: "/Shoot/screen-take.mov", sourceStart: 0.2)],
             reelCover: ReelCover(timeSeconds: 2.5, sourceTimeSeconds: 3.25, gridOffset: -0.4),
             unknownFields: [
                 "futureBool": .bool(true), "futureInt": .int(42), "futureDouble": .double(3.25),

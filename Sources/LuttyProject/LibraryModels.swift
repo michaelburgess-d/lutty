@@ -101,6 +101,7 @@ public enum LibraryCapability: Sendable {
     public static let editSnapshotsV1 = "editSnapshots.v1"
     public static let virtualCopiesV1 = "virtualCopies.v1"
     public static let voiceReplacementsV1 = "voiceReplacements.v1"
+    public static let pictureReplacementsV1 = "pictureReplacements.v1"
 
     public static let supported: Set<String> = [
         smartMasksV1,
@@ -113,6 +114,7 @@ public enum LibraryCapability: Sendable {
         editSnapshotsV1,
         virtualCopiesV1,
         voiceReplacementsV1,
+        pictureReplacementsV1,
     ]
 
     /// Lists a library no longer keeps. One that still names them opens, and forgets them at its next save.
@@ -152,6 +154,9 @@ public enum LibraryCapability: Sendable {
         }
         if let audio = edit.audio, audio.hasVoiceReplacements {
             result.insert(voiceReplacementsV1)
+        }
+        if let replacements = edit.pictureReplacements, !replacements.isEmpty {
+            result.insert(pictureReplacementsV1)
         }
         return result
     }
@@ -296,6 +301,7 @@ public struct LibrarySnapshot: Sendable, Equatable {
         public var stabilisation: StabilisationSettings?
         public var clipMotion: ClipMotion?
         public var videoFX: [VideoFXSpan]?
+        public var pictureReplacements: [PictureReplacement]?
         public var reelCover: ReelCover?
         /// Named copies of earlier edits. Anything that saves a new edit for a file has to keep these.
         public var snapshots: [EditSnapshot]?
@@ -331,6 +337,7 @@ public struct LibrarySnapshot: Sendable, Equatable {
             stabilisation: StabilisationSettings? = nil,
             clipMotion: ClipMotion? = nil,
             videoFX: [VideoFXSpan]? = nil,
+            pictureReplacements: [PictureReplacement]? = nil,
             reelCover: ReelCover? = nil,
             unknownFields: [String: LibraryJSONValue] = [:]
         ) {
@@ -360,6 +367,7 @@ public struct LibrarySnapshot: Sendable, Equatable {
             self.stabilisation = stabilisation
             self.clipMotion = clipMotion
             self.videoFX = videoFX
+            self.pictureReplacements = pictureReplacements
             self.reelCover = reelCover
             self.unknownFields = unknownFields
         }
@@ -391,6 +399,7 @@ public struct LibrarySnapshot: Sendable, Equatable {
             case stabilisation
             case clipMotion
             case videoFX
+            case pictureReplacements
             case reelCover
             case snapshots
             case virtualCopy
@@ -426,6 +435,7 @@ public struct LibrarySnapshot: Sendable, Equatable {
             stabilisation = try container.decodeIfPresent(StabilisationSettings.self, forKey: .stabilisation)
             clipMotion = try container.decodeIfPresent(ClipMotion.self, forKey: .clipMotion)
             videoFX = try container.decodeIfPresent([VideoFXSpan].self, forKey: .videoFX)
+            pictureReplacements = try container.decodeIfPresent([PictureReplacement].self, forKey: .pictureReplacements)
             reelCover = try container.decodeIfPresent(ReelCover.self, forKey: .reelCover)
             snapshots = try container.decodeIfPresent([EditSnapshot].self, forKey: .snapshots)
             virtualCopy = try container.decodeIfPresent(VirtualCopy.self, forKey: .virtualCopy)
@@ -469,6 +479,9 @@ public struct LibrarySnapshot: Sendable, Equatable {
             }
             if let videoFX, !videoFX.isEmpty {
                 try container.encode(videoFX, forKey: .videoFX)
+            }
+            if let pictureReplacements, !pictureReplacements.isEmpty {
+                try container.encode(pictureReplacements, forKey: .pictureReplacements)
             }
             try container.encodeIfPresent(reelCover, forKey: .reelCover)
             try container.encodeIfPresent(snapshots, forKey: .snapshots)

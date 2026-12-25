@@ -105,7 +105,7 @@ extension Decision {
             customCropRatio: customCropRatio, cropVariants: cropVariants?.compactMapValues(rect), geometry: geometry, auto: auto,
             autoBias: autoBias, shotMatch: shotMatch, picture: picture, retouch: retouch, retouchOperations: retouchOperations,
             styleLayers: styleLayers, textOverlays: textOverlays, timeline: timeline, shotGrades: shotGrades, audio: audio,
-            rendering: rendering, stabilisation: stabilisation, clipMotion: clipMotion, videoFX: videoFX, reelCover: reelCover)
+            rendering: rendering, stabilisation: stabilisation, clipMotion: clipMotion, videoFX: videoFX, pictureReplacements: pictureReplacements, reelCover: reelCover)
     }
 }
 

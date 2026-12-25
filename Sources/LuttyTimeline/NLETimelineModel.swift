@@ -321,6 +321,7 @@ public struct NLEThumbnailRequest: Codable, Equatable, Hashable, Sendable {
     public let isFreeze: Bool
     public let freezeSourceTime: Double?
     public let cacheKey: String
+    public let pictureReplacements: [PictureReplacement]
 
     public init(
         sourceURL: URL?,
@@ -328,7 +329,8 @@ public struct NLEThumbnailRequest: Codable, Equatable, Hashable, Sendable {
         isStill: Bool = false,
         isFreeze: Bool = false,
         freezeSourceTime: Double? = nil,
-        cacheKey: String
+        cacheKey: String,
+        pictureReplacements: [PictureReplacement] = []
     ) {
         self.sourceURL = sourceURL
         self.sourceTimeRange = sourceTimeRange
@@ -336,6 +338,7 @@ public struct NLEThumbnailRequest: Codable, Equatable, Hashable, Sendable {
         self.isFreeze = isFreeze
         self.freezeSourceTime = freezeSourceTime.flatMap { $0.isFinite ? max(0, $0) : nil }
         self.cacheKey = cacheKey
+        self.pictureReplacements = pictureReplacements
     }
 }
 

@@ -425,6 +425,7 @@ struct ProjectWorkSafetyTests {
         let song = package.appending(path: "media/song.m4a")
         let take = package.appending(path: "takes/Take 1", directoryHint: .isDirectory)
         let voiceTake = package.appending(path: "takes/voice/take-1.wav")
+        let screenTake = package.appending(path: "takes/screen/screen-1.mov")
         let manifest = ProjectManifest(name: "Packed", kind: .reel, mediaItems: [
             ProjectMediaRef(packageRelativePath: "media/clip.mov", absolutePath: clip.libraryKey),
             ProjectMediaRef(packageRelativePath: "media/lost.mov",
@@ -435,12 +436,19 @@ struct ProjectWorkSafetyTests {
         try writeFile(song)
         try writeFile(take.appending(path: "camera.mov"))
         try writeFile(voiceTake)
+        try writeFile(screenTake)
         var clipAudio = AudioEdits()
         clipAudio.voiceReplacements = [
             VoiceReplacement(start: 0.5, end: 1.5, sourcePath: voiceTake.libraryKey, sourceStart: 0.1, gainDB: -1.0),
         ]
+        let clipScreens = [
+            PictureReplacement(start: 0.5, end: 1.5, sourcePath: screenTake.libraryKey, sourceStart: 0.1),
+        ]
         var clipBatch = LibraryMutationBatch()
-        clipBatch.setEdit(LibrarySnapshot.Edit(look: "film", audio: clipAudio), forFilePath: clip.path)
+        clipBatch.setEdit(
+            LibrarySnapshot.Edit(look: "film", audio: clipAudio, pictureReplacements: clipScreens),
+            forFilePath: clip.path
+        )
         try await opened.libraryStore.saveMutations(clipBatch)
 
         var options = UnifyOptions()
@@ -503,9 +511,11 @@ struct ProjectWorkSafetyTests {
             let movedClip = moved.appending(path: "media/clip.mov")
             let look = try await opened.libraryStore.look(of: movedClip)
             #expect(look == "film")
-            let movedVoice = try await opened.libraryStore.loadSnapshot()
-                .edits[movedClip.libraryKey]?.audio?.voiceReplacements.first?.sourcePath
+            let movedSnapshot = try await opened.libraryStore.loadSnapshot()
+            let movedVoice = movedSnapshot.edits[movedClip.libraryKey]?.audio?.voiceReplacements.first?.sourcePath
             #expect(movedVoice == moved.appending(path: "takes/voice/take-1.wav").libraryKey)
+            let movedScreen = movedSnapshot.edits[movedClip.libraryKey]?.pictureReplacements?.first?.sourcePath
+            #expect(movedScreen == moved.appending(path: "takes/screen/screen-1.mov").libraryKey)
             await opened.libraryStore.checkpointAndClose()
 
             // It was written, not only worked out, so a second open has nothing to move.
@@ -551,6 +561,8 @@ struct ProjectWorkSafetyTests {
             let copiedSnapshot = try await copy.libraryStore.loadSnapshot()
             let copiedVoice = copiedSnapshot.edits[copiedClip.libraryKey]?.audio?.voiceReplacements.first?.sourcePath
             #expect(copiedVoice == copyURL.appending(path: "takes/voice/take-1.wav").libraryKey)
+            let copiedScreen = copiedSnapshot.edits[copiedClip.libraryKey]?.pictureReplacements?.first?.sourcePath
+            #expect(copiedScreen == copyURL.appending(path: "takes/screen/screen-1.mov").libraryKey)
             // The file's virtual copy went too, and has no file of its own.
             let secondLook = copiedSnapshot.edits[VirtualCopyKey.path(copying: copiedClip.libraryKey, id: id)]?.look
             #expect(secondLook == "second")
@@ -741,9 +753,11 @@ struct ProjectWorkSafetyTests {
             let first = root.appending(path: "first.mov")
             let second = root.appending(path: "second.mov")
             let voice = root.appending(path: "voice.wav")
+            let screen = root.appending(path: "screen.mov")
             try Self.writeFile(first)
             try Self.writeFile(second)
             try Self.writeFile(voice)
+            try Self.writeFile(screen)
             let package = root.appending(path: "Project.luttyproj", directoryHint: .isDirectory)
             let opened = try await ProjectPackageStore.create(at: package, manifest: ProjectManifest(
                 name: "Project", kind: .mediaEdit, mediaItems: [first, second].map {
@@ -753,15 +767,19 @@ struct ProjectWorkSafetyTests {
             var edits = LibraryMutationBatch.edit("one", for: first)
             var secondAudio = AudioEdits()
             secondAudio.voiceReplacements = [VoiceReplacement(start: 0.5, end: 1.5, sourcePath: voice.libraryKey)]
-            edits.setEdit(LibrarySnapshot.Edit(look: "two", audio: secondAudio), forFilePath: second.path)
+            let secondScreens = [PictureReplacement(start: 0.5, end: 1.5, sourcePath: screen.libraryKey)]
+            edits.setEdit(
+                LibrarySnapshot.Edit(look: "two", audio: secondAudio, pictureReplacements: secondScreens),
+                forFilePath: second.path
+            )
             try await store.saveMutations(edits)
 
             let result = try await ProjectPackageStore.consolidateMedia(in: package, libraryStore: store)
-            #expect(result.copiedMediaCount == 3)
-            let consolidatedVoice = try await store.loadSnapshot()
-                .edits[package.appending(path: "media/second.mov").libraryKey]?
-                .audio?.voiceReplacements.first?.sourcePath
-            #expect(consolidatedVoice == package.appending(path: "media/voice.wav").libraryKey)
+            #expect(result.copiedMediaCount == 4)
+            let consolidatedEdit = try await store.loadSnapshot()
+                .edits[package.appending(path: "media/second.mov").libraryKey]
+            #expect(consolidatedEdit?.audio?.voiceReplacements.first?.sourcePath == package.appending(path: "media/voice.wav").libraryKey)
+            #expect(consolidatedEdit?.pictureReplacements?.first?.sourcePath == package.appending(path: "media/screen.mov").libraryKey)
             // Saved while the copies were being made, so still under the original file.
             try await store.saveMutations(.edit("newer", for: first))
             try await ProjectPackageStore.undoConsolidation(
@@ -774,9 +792,9 @@ struct ProjectWorkSafetyTests {
             let looks = [try await reopened.libraryStore.look(of: first),
                          try await reopened.libraryStore.look(of: second)]
             #expect(looks == ["newer", "two"])
-            let restoredVoice = try await reopened.libraryStore.loadSnapshot()
-                .edits[second.libraryKey]?.audio?.voiceReplacements.first?.sourcePath
-            #expect(restoredVoice == voice.libraryKey)
+            let restoredEdit = try await reopened.libraryStore.loadSnapshot().edits[second.libraryKey]
+            #expect(restoredEdit?.audio?.voiceReplacements.first?.sourcePath == voice.libraryKey)
+            #expect(restoredEdit?.pictureReplacements?.first?.sourcePath == screen.libraryKey)
             let copies = try FileManager.default.contentsOfDirectory(atPath: package.appending(path: "media").path)
             #expect(copies.isEmpty)
             await reopened.libraryStore.close()

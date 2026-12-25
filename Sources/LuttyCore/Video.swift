@@ -196,6 +196,9 @@ public extension GradeEngine {
     package func exportVideoVerified(from source: URL, with grade: Grade, to destination: URL,
                                      maximumDuration: Double = 3) async throws -> UnifyFileIdentity {
         try grade.timeline.requireUnretimedPlayback()
+        if !grade.pictureReplacements.isEmpty {
+            try await PictureReplacementRenderer.preload(grade.pictureReplacements)
+        }
         var exportGrade = grade
         if DepthResolver.gradeRequiresDepth(exportGrade) {
             let depthResolver = DepthResolver.override ?? .live

@@ -2119,24 +2119,26 @@ public enum ProjectPackageStore: Sendable {
         }.sorted().map { URL(fileURLWithPath: $0) }.filter { regularFileSizeIfPresent(at: $0) != nil }
     }
 
-    /// External files named by clip edits (such as voice replacements) outside `packageURL`, in a steady order.
+    /// External files named by clip edits (such as voice and screen replacements) outside `packageURL`, in a steady order.
     private static func filesNamedByEdits(in libraryStore: LibraryStore, packageURL: URL) async throws -> [URL] {
         let snapshot = try await libraryStore.loadSnapshot()
         var named: Set<String> = []
-        for edit in snapshot.edits.values {
+        func collect(from edit: LibrarySnapshot.Edit) {
             if let replacements = edit.audio?.voiceReplacements {
                 for replacement in replacements where replacement.sourcePath.hasPrefix("/") {
                     named.insert(replacement.sourcePath)
                 }
             }
-            if let snapshots = edit.snapshots {
-                for snap in snapshots {
-                    if let replacements = snap.edit.audio?.voiceReplacements {
-                        for replacement in replacements where replacement.sourcePath.hasPrefix("/") {
-                            named.insert(replacement.sourcePath)
-                        }
-                    }
+            if let replacements = edit.pictureReplacements {
+                for replacement in replacements where replacement.sourcePath.hasPrefix("/") {
+                    named.insert(replacement.sourcePath)
                 }
+            }
+        }
+        for edit in snapshot.edits.values {
+            collect(from: edit)
+            if let snapshots = edit.snapshots {
+                for snap in snapshots { collect(from: snap.edit) }
             }
         }
         let inside = LibraryPathKey.normalizedFolderPath(packageURL.path) + "/"

@@ -7,6 +7,7 @@ public extension Grade {
         var next = self
         next.shotMatch = shotMatch?.movingReference(newPath)
         next.shotGrades = shotGrades.movingReferences(newPath)
+        next.pictureReplacements = pictureReplacements.movingReferences(newPath)
         return next
     }
 }
@@ -216,6 +217,10 @@ public struct EditHistoryChange: Sendable {
                 }
             }
             return "Adjust Audio"
+        case .pictureReplacements:
+            if after.pictureReplacements.count > before.pictureReplacements.count { return "Replace Screen" }
+            if after.pictureReplacements.count < before.pictureReplacements.count { return "Remove Screen Replacement" }
+            return "Update Screen Replacement"
         case .text:
             if after.textOverlays.count > before.textOverlays.count { return "Add Text Overlay" }
             if after.textOverlays.count < before.textOverlays.count { return "Delete Text Overlay" }
@@ -1208,13 +1213,15 @@ private struct FieldDelta: Sendable {
         case let (.retouch(oldSpots, oldOperations), .retouch(newSpots, newOperations)):
             oldSpots.filter(\.isTimed) != newSpots.filter(\.isTimed)
                 || oldOperations.filter(\.isTimed) != newOperations.filter(\.isTimed)
+        case let (.pictureReplacements(old), .pictureReplacements(new)):
+            old != new
         default: false
         }
     }
 }
 
 private enum Field: CaseIterable, Sendable {
-    case input, auto, autoBias, match, styles, lookLink, picture, shotGrades, retouch, crop, stabilisation, clipMotion, videoFX, text, timeline, audio, reelCover
+    case input, auto, autoBias, match, styles, lookLink, picture, shotGrades, retouch, crop, stabilisation, clipMotion, videoFX, text, timeline, audio, pictureReplacements, reelCover
 
     var scope: EditScope {
         switch self {
@@ -1223,7 +1230,7 @@ private enum Field: CaseIterable, Sendable {
         case .input, .auto, .autoBias, .match, .styles, .lookLink, .picture, .shotGrades: .styles
         case .crop, .retouch: .picture
         case .text: .text
-        case .stabilisation, .clipMotion, .videoFX, .timeline, .reelCover: .timeline
+        case .stabilisation, .clipMotion, .videoFX, .timeline, .pictureReplacements, .reelCover: .timeline
         case .audio: .audio
         }
     }
@@ -1245,6 +1252,7 @@ private enum Field: CaseIterable, Sendable {
         case .videoFX: return .videoFX(grade.videoFX)
         case .text: return .text(grade.textOverlays)
         case .audio: return .audio(grade.audio)
+        case .pictureReplacements: return .pictureReplacements(grade.pictureReplacements)
         case .timeline:
             var timeline = grade.timeline
             timeline.rippleDelete = true
@@ -1271,6 +1279,7 @@ private enum Value: Sendable, Equatable {
     case text([TextOverlay])
     case timeline(TimelineEdits)
     case audio(AudioEdits)
+    case pictureReplacements([PictureReplacement])
     case reelCover(ReelCover?)
 
     private static func sameLook(_ lhs: Cube?, _ rhs: Cube?) -> Bool {
@@ -1299,6 +1308,7 @@ private enum Value: Sendable, Equatable {
         case let (.text(a), .text(b)): a == b
         case let (.timeline(a), .timeline(b)): a == b
         case let (.audio(a), .audio(b)): a == b
+        case let (.pictureReplacements(a), .pictureReplacements(b)): a == b
         case let (.reelCover(a), .reelCover(b)): a == b
         default: false
         }
@@ -1308,6 +1318,7 @@ private enum Value: Sendable, Equatable {
         switch self {
         case .match(let layer): .match(layer?.movingReference(newPath))
         case .shotGrades(let grades): .shotGrades(grades.movingReferences(newPath))
+        case .pictureReplacements(let items): .pictureReplacements(items.movingReferences(newPath))
         default: self
         }
     }
@@ -1352,6 +1363,7 @@ private enum Value: Sendable, Equatable {
         case .videoFX(let spans): grade.videoFX = spans
         case .text(let overlays): grade.textOverlays = overlays
         case .audio(let edits): grade.audio = edits
+        case .pictureReplacements(let items): grade.pictureReplacements = items
         case .timeline(var timeline):
             timeline.rippleDelete = grade.timeline.rippleDelete
             grade.timeline = timeline

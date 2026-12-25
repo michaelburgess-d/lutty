@@ -83,6 +83,11 @@ struct TimelineRetimingTests {
             VoiceReplacement(start: 2.5, end: 3.5, sourcePath: "/takes/b.wav"),
             VoiceReplacement(start: 4.5, end: 5.5, sourcePath: "/takes/c.wav", sourceStart: 0.25, gainDB: -1.5),
         ]
+        grade.pictureReplacements = [
+            PictureReplacement(start: 0.5, end: 1.5, sourcePath: "/takes/a.mov"),
+            PictureReplacement(start: 2.5, end: 3.5, sourcePath: "/takes/b.mov"),
+            PictureReplacement(start: 4.5, end: 5.5, sourcePath: "/takes/c.mov", sourceStart: 0.25),
+        ]
         return grade
     }
 
@@ -100,6 +105,7 @@ struct TimelineRetimingTests {
             #expect(after.styleLayers == before.styleLayers && after.reelCover == before.reelCover)
             #expect(after.retouch == before.retouch && after.retouchOperations == before.retouchOperations)
             #expect(after.audio.voiceReplacements == before.audio.voiceReplacements)
+            #expect(after.pictureReplacements == before.pictureReplacements)
             let gap = after.timeline.segments(sourceDuration: source).first { $0.isGap }
             after.timeline.rippleDelete = true
             let closed = after.deleteTimelineSegment(id: try #require(gap).id, sourceDuration: 6)
@@ -138,24 +144,49 @@ struct TimelineRetimingTests {
         expectTimes(after.audio.voiceReplacements[1].start, after.audio.voiceReplacements[1].end, (2.5, 3.5), "voice replacement C")
         #expect(near(after.audio.voiceReplacements[1].sourceStart, 0.25))
 
-        // Deleting the leading part of a replacement advances sourceStart so the remaining words stay aligned.
+        try #require(after.pictureReplacements.count == 2)
+        #expect(after.pictureReplacements[0] == before.pictureReplacements[0])
+        #expect(after.pictureReplacements[1].id == before.pictureReplacements[2].id)
+        expectTimes(after.pictureReplacements[1].start, after.pictureReplacements[1].end, (2.5, 3.5), "picture replacement C")
+        #expect(near(after.pictureReplacements[1].sourceStart, 0.25))
+
+        // Deleting the leading part of a replacement advances sourceStart so the remaining passage stays aligned.
         var trimmed = Grade()
         trimmed.timeline.rippleDelete = true
         _ = try #require(trimmed.timeline.split(at: 2.0, sourceDuration: 6.0))
         trimmed.audio.voiceReplacements = [VoiceReplacement(start: 1.0, end: 5.0, sourcePath: "/takes/long.wav", sourceStart: 0.2)]
+        trimmed.pictureReplacements = [PictureReplacement(start: 1.0, end: 5.0, sourcePath: "/takes/long.mov", sourceStart: 0.2)]
         let leadingShot = try shot(0, in: trimmed)
         #expect(trimmed.deleteTimelineSegment(id: leadingShot, sourceDuration: 6))
         try #require(trimmed.audio.voiceReplacements.count == 1)
         expectTimes(trimmed.audio.voiceReplacements[0].start, trimmed.audio.voiceReplacements[0].end, (0.0, 3.0), "trimmed voice")
         #expect(near(trimmed.audio.voiceReplacements[0].sourceStart, 1.2))
+        try #require(trimmed.pictureReplacements.count == 1)
+        expectTimes(trimmed.pictureReplacements[0].start, trimmed.pictureReplacements[0].end, (0.0, 3.0), "trimmed screen")
+        #expect(near(trimmed.pictureReplacements[0].sourceStart, 1.2))
 
-        // Copy Edits must never carry a voice replacement to a different file, nor wipe the target's own replacements.
+        // Overlapping picture replacements let the newer one win; fit reports length and black-bar notices.
+        var overlap = Grade()
+        overlap.setPictureReplacement(PictureReplacement(start: 1.0, end: 2.0, sourcePath: "/takes/old.mov"))
+        overlap.setPictureReplacement(PictureReplacement(start: 1.5, end: 2.5, sourcePath: "/takes/new.mov"))
+        #expect(overlap.pictureReplacements.map(\.sourcePath) == ["/takes/new.mov"])
+        let shortBoxed = PictureReplacement.Fit.evaluate(
+            sourceDuration: 0.5, rangeDuration: 1.0,
+            sourceSize: CGSize(width: 36, height: 36), clipSize: CGSize(width: 64, height: 36)
+        )
+        #expect(shortBoxed.addsBlackBars && shortBoxed.differenceSeconds < -0.4)
+        #expect(shortBoxed.notice?.contains("held") == true && shortBoxed.notice?.contains("Black bars") == true)
+
+        // Copy Edits must never carry a replacement to a different file, nor wipe the target's own replacements.
         let copied = try PortableEditRecipe(copyingEditsFrom: before, groups: [.audio])
         var target = Grade()
         let targetOwn = VoiceReplacement(start: 0.5, end: 1.0, sourcePath: "/takes/target.wav")
+        let targetScreen = PictureReplacement(start: 0.5, end: 1.0, sourcePath: "/takes/target.mov")
         target.audio.voiceReplacements = [targetOwn]
+        target.pictureReplacements = [targetScreen]
         let pasted = try copied.applying(to: target, groups: [.audio], availableStyles: [:])
         #expect(pasted.audio.voiceReplacements == [targetOwn])
+        #expect(pasted.pictureReplacements == [targetScreen])
 
         // A cover with no source frame moves with the clip. One with a source frame finds it without help.
         #expect(near(after.reelCover?.timeSeconds, 3))

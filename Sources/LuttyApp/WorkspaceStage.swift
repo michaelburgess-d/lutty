@@ -1,5 +1,6 @@
 import AppKit
 import LuttyCore
+import LuttyDesignSystem
 import SwiftUI
 import LuttyProject
 
@@ -122,7 +123,22 @@ struct WorkspaceStage: View {
         // corner handles. The preview's controls are below the canvas, not over it.
         .previewOverlays(workspace)
         .overlay(alignment: .top) {
-            SectionCompareBadge(workspace: workspace)
+            VStack(spacing: 8) {
+                SectionCompareBadge(workspace: workspace)
+                if !hideSingleOverlays, generationJob == nil, workspace.isVideo,
+                   let missing = workspace.activeMissingPictureReplacement {
+                    LuttyBanner(
+                        severity: .warning,
+                        message: "Replacement video “\(missing.sourceFileName)” is missing. Relink or remove it before exporting.",
+                        actionTitle: "Relink…",
+                        action: { workspace.relinkPictureReplacement(id: missing.id) },
+                        dismissal: .whileTrue("Clears once the replacement video is relinked or removed.")
+                    )
+                    .frame(maxWidth: 520)
+                    .padding(.top, 8)
+                    .padding(.horizontal, 16)
+                }
+            }
         }
     }
 

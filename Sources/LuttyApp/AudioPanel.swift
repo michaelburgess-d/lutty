@@ -11,6 +11,7 @@ struct AudioPanel: View {
     @StateObject private var matchTo = AudioMatchToController()
     @StateObject private var batchMatch = BatchAudioMatchController()
     @StateObject private var replaceVoice = ReplaceVoiceController()
+    @StateObject private var replaceScreen = ReplaceScreenController()
     @ObservedObject private var tutorials: GuidedTutorials
 
     @MainActor
@@ -159,12 +160,14 @@ struct AudioPanel: View {
                 .accessibilityIdentifier("lutty.audio.emptyState")
             } else if workspace.audioChannelCount > 0 {
                 if workspace.grade.audio.removed {
+                    replaceScreenSection
                     track
                 } else {
                     // Task-frequency order (UX-071): Loudness (starting section), Cleanup, Equaliser, Track, Match, Waveform.
                     // A palette jump to Audio Gain or Normalise Loudness opens Loudness ("audio.level") in `PaletteJumpModel.begin`.
                     levels
                     replaceVoiceSection
+                    replaceScreenSection
                     cleanup
                     equalizer
                     track
@@ -175,6 +178,7 @@ struct AudioPanel: View {
                     .accessibilityHint("View the source waveform and live post-processing output meters.")
                 }
             } else {
+                replaceScreenSection
                 LuttyDisclosure("Audio Track", id: "audio.track", systemImage: "hifispeaker") {
                     LuttyRowNote(workspace.audioLaneStatus, font: LuttyTheme.secondaryFont)
                 }
@@ -947,6 +951,112 @@ struct AudioPanel: View {
                 .accessibilityLabel("Remove voice replacement \(item.sourceFileName)")
                 .optionTooltip("Remove Replacement", detail: "Restore the original sound for this passage. ⌘Z undoes it.")
             }
+        }
+        .padding(8)
+        .background(LuttyTheme.surface, in: RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius))
+    }
+
+    // MARK: - Replace Screen
+
+    private var replaceScreenHeaderDetail: String? {
+        let count = workspace.grade.pictureReplacements.count
+        guard count > 0 else { return nil }
+        let missingCount = workspace.missingPictureReplacements.count
+        if missingCount > 0 {
+            return missingCount == 1 ? "1 missing" : "\(missingCount) missing"
+        }
+        return count == 1 ? "1 passage" : "\(count) passages"
+    }
+
+    private var replaceScreenSection: some View {
+        let replacements = workspace.grade.pictureReplacements
+        let missingIDs = Set(workspace.missingPictureReplacements.map(\.id))
+        return LuttyDisclosure(
+            "Replace Screen",
+            id: "audio.replaceScreen",
+            systemImage: "film",
+            detail: replaceScreenHeaderDetail
+        ) {
+            VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
+                if !missingIDs.isEmpty {
+                    LuttyBanner(
+                        severity: .warning,
+                        message: missingIDs.count == 1
+                            ? "A replacement video is missing. Relink or remove it before exporting."
+                            : "\(missingIDs.count) replacement videos are missing. Relink or remove them before exporting.",
+                        dismissal: .whileTrue("Clears once every replacement video is found or removed.")
+                    )
+                }
+
+                LuttyIconButton(
+                    title: "Replace Screen…",
+                    systemImage: "video.badge.plus",
+                    detail: "Replace the picture of a passage with a chosen video file while keeping the original sound.",
+                    showsTitle: true
+                ) {
+                    replaceScreen.open(workspace: workspace)
+                }
+                .accessibilityIdentifier("lutty.audio.replaceScreen")
+
+                if !replacements.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(replacements) { item in
+                            replaceScreenRow(item, isMissing: missingIDs.contains(item.id))
+                        }
+                    }
+                }
+            }
+        }
+        .resetAction(
+            title: "Clear Screen Replacements",
+            detail: "Remove all screen replacements on this clip. ⌘Z restores them.",
+            disabled: replacements.isEmpty
+        ) {
+            workspace.clearPictureReplacements()
+        }
+        .accessibilityHint("Replace the picture of one passage with another video file while keeping the clip’s sound.")
+        .sheet(isPresented: $replaceScreen.isPresented) {
+            ReplaceScreenSheet(workspace: workspace, controller: replaceScreen)
+        }
+    }
+
+    private func replaceScreenRow(_ item: PictureReplacement, isMissing: Bool) -> some View {
+        let rangeText = "\(Self.formatPassageTime(item.start)) – \(Self.formatPassageTime(item.end))"
+        return HStack(spacing: 6) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.sourceFileName)
+                    .font(LuttyTheme.secondaryFont.weight(.medium))
+                    .foregroundStyle(isMissing ? LuttyTheme.warning : LuttyTheme.primary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Text(isMissing ? "\(rangeText) · Missing file" : rangeText)
+                    .font(LuttyTheme.captionFont.monospacedDigit())
+                    .foregroundStyle(isMissing ? LuttyTheme.warning : LuttyTheme.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            if isMissing {
+                Button("Relink…") {
+                    workspace.relinkPictureReplacement(id: item.id)
+                }
+                .buttonStyle(LuttyButtonStyle(compact: true))
+                .accessibilityLabel("Relink missing replacement video \(item.sourceFileName)")
+                .optionTooltip("Relink File", detail: "Locate the missing replacement video file on disk.")
+            } else {
+                Button("Edit…") {
+                    replaceScreen.open(workspace: workspace, editing: item)
+                }
+                .buttonStyle(LuttyButtonStyle(compact: true))
+                .accessibilityLabel("Edit screen replacement \(item.sourceFileName)")
+                .optionTooltip("Edit Replacement", detail: "Adjust this replacement’s range or start offset.")
+            }
+
+            Button("Remove") {
+                workspace.removePictureReplacement(id: item.id)
+            }
+            .buttonStyle(LuttyButtonStyle(compact: true))
+            .accessibilityLabel("Remove screen replacement \(item.sourceFileName)")
+            .optionTooltip("Remove Replacement", detail: "Restore the original picture for this passage. ⌘Z undoes it.")
         }
         .padding(8)
         .background(LuttyTheme.surface, in: RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius))
