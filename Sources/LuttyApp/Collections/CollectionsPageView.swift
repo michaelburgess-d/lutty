@@ -97,18 +97,19 @@ struct CollectionsPageView: View {
             }
         } trailing: {
             if !collections.activePlacements.isEmpty {
+                let modes = collections.availableViewModes
                 LuttySegments(
                     title: "View",
                     selection: Binding(
                         get: { collections.viewMode },
                         set: { collections.setViewMode($0) }
                     ),
-                    choices: CollectionsController.ViewMode.allCases.map { LuttyChoice($0, $0.title) },
+                    choices: modes.map { LuttyChoice($0, $0.title) },
                     showsTitle: true,
                     symbol: { $0.symbol },
                     detail: { $0.detail }
                 )
-                .frame(width: 150)
+                .frame(width: modes.count > 2 ? 226 : 150)
                 .accessibilityIdentifier("lutty.collections.topStrip.viewMode")
             }
         }
@@ -121,6 +122,8 @@ struct CollectionsPageView: View {
         if let collection = collections.activeCollection {
             if collection.placements.isEmpty {
                 emptyCollectionState(collection)
+            } else if collections.viewMode == .proof {
+                CollectionsProofPreviewView(collections: collections, collection: collection)
             } else if collections.viewMode == .large {
                 CollectionsLargeView(collections: collections, collection: collection)
             } else {
