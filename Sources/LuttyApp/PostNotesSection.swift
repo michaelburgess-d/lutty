@@ -101,6 +101,7 @@ struct PostNotesSection: View {
                             .accessibilityLabel(isSocialPreset ? "Instagram caption" : "Caption")
                             .optionTooltip("Caption", detail: "The words to post with this file. Exporting can copy them for you.")
                     }
+                    .tutorialTarget(.copyCaption)
 
                     LuttyDisclosure(
                         "Alt Text",

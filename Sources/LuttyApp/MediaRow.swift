@@ -54,7 +54,7 @@ struct MediaRow: View {
         }
         .frame(maxHeight: .infinity)
         .overlay(alignment: .top) { LuttyDivider().allowsHitTesting(false) }
-        .background { Color.clear.tutorialTarget(selectStep) }
+        .background { Color.clear.tutorialTarget(trayStep) }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Media Tray, row")
         .onChange(of: workspace.searchFocusRequest, initial: true) { _, request in
@@ -76,7 +76,7 @@ struct MediaRow: View {
                         MediaRowTile(workspace: workspace, posters: workspace.posters, url: url,
                                      isExample: examples.contains(url), shown: shown, position: position,
                                      member: versions.member(for: url), size: Self.thumbnail,
-                                     guided: selectStep != nil && tutorials.isTutorialSample(url))
+                                     guided: trayStep != nil && tutorials.isTutorialSample(url))
                             .equatable()
                             .id(url)
                     }
@@ -95,15 +95,18 @@ struct MediaRow: View {
                 if let selection = workspace.selection { proxy.scrollTo(selection, anchor: .center) }
             }
             .onChange(of: tutorials.expected, initial: true) { _, _ in
-                guard selectStep != nil, let first = shown.first(where: { tutorials.isTutorialSample($0) }) else { return }
+                guard trayStep != nil, let first = shown.first(where: { tutorials.isTutorialSample($0) }) else { return }
                 proxy.scrollTo(first, anchor: .center)
             }
         }
     }
 
-    private var selectStep: TutorialTarget? {
-        if case .select(let count)? = tutorials.expected { return .select(count) }
-        return nil
+    private var trayStep: TutorialTarget? {
+        switch tutorials.expected {
+        case .select(let count)?: .select(count)
+        case .copyForWhatsApp?: .copyForWhatsApp
+        default: nil
+        }
     }
 
     private func steps(index: Int, shown: [URL]) -> some View {

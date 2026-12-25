@@ -35,6 +35,8 @@ enum ScenarioHelp {
         trimAndSend,
         snapAndSend,
         teachLive,
+        flyPickShare,
+        shareToPost,
     ]
 
     static func matching(_ topic: String) -> Example? {
@@ -330,6 +332,110 @@ enum ScenarioHelp {
             "lutty-cli stream help teams",
             "lutty-cli project init ./Class.luttyproj --kind stream --name \"Tuesday Class\"",
             "lutty-cli record plan --display 1 --folder ./Sessions --name \"Tuesday Class\"",
+        ]
+    )
+
+    static let flyPickShare = Example(
+        id: "fly-pick-share",
+        scenario: "S9",
+        title: "Fly, Pick, Share",
+        summary: "Copy a flight from a DJI drone or its card, trim it to the best part and export a WhatsApp-sized MP4.",
+        text: """
+        Fly, Pick, Share (S9) — copy a flight, trim it, add a look and export for WhatsApp
+        Run lutty-cli --json help fly-pick-share for machine-readable steps.
+
+        Equipment needed for steps 1 and 2: a DJI drone on a USB data cable, or its card in a reader.
+        With any video file on disk, start at step 3.
+
+        1. Find the drone and list the clips from its latest day
+          lutty-cli camera detect
+          lutty-cli camera card list --kind clip
+          The list covers the drone's own storage and its microSD card. .LRF previews are never listed.
+          For another day, add --date YYYY-MM-DD here and in step 2.
+
+        2. Copy the chosen clip (the original stays on the drone)
+          lutty-cli camera card pull ./flights DJI_0042.MP4
+          Replace DJI_0042.MP4 with a name from the list. If both storages hold that name, use its path.
+          Stars and Shot Marks are not on a drone, so --min-rating and --marked give E_CARD.
+
+        3. Create a project with the copied clip
+          lutty-cli project init ./Flight.luttyproj --kind edit
+          lutty-cli --project ./Flight.luttyproj media add ./flights/DJI_0042.MP4
+          lutty-cli --project ./Flight.luttyproj media select ./flights/DJI_0042.MP4
+
+        4. Trim to the best part, in seconds, then add a look
+          lutty-cli --project ./Flight.luttyproj timeline trim 0 --edge leading --delta 95
+          lutty-cli --project ./Flight.luttyproj timeline trim 0 --edge trailing --delta -140
+          lutty-cli --project ./Flight.luttyproj look select warm
+
+        5. Export for WhatsApp (location and serial number are left out)
+          lutty-cli --project ./Flight.luttyproj export run ./out --preset whatsapp --scope current
+
+        Notes
+          Do not stabilise a clip the drone steadied (RockSteady or HorizonSteady): it crops the picture
+          and can add wobble.
+          Hand over the exported file. The copied original still holds the location and serial number.
+          In the app, ⇧⌘E is Copy for WhatsApp; then press ⌘V in the chat.
+          Agents never delete from the drone or send files.
+        """,
+        commands: [
+            "lutty-cli camera detect",
+            "lutty-cli camera card list --kind clip",
+            "lutty-cli camera card pull ./flights DJI_0042.MP4",
+            "lutty-cli project init ./Flight.luttyproj --kind edit",
+            "lutty-cli --project ./Flight.luttyproj media add ./flights/DJI_0042.MP4",
+            "lutty-cli --project ./Flight.luttyproj media select ./flights/DJI_0042.MP4",
+            "lutty-cli --project ./Flight.luttyproj timeline trim 0 --edge leading --delta 95",
+            "lutty-cli --project ./Flight.luttyproj timeline trim 0 --edge trailing --delta -140",
+            "lutty-cli --project ./Flight.luttyproj look select warm",
+            "lutty-cli --project ./Flight.luttyproj export run ./out --preset whatsapp --scope current",
+        ]
+    )
+
+    static let shareToPost = Example(
+        id: "share-to-post",
+        scenario: "S3",
+        title: "Turn a Share into a Post",
+        summary: "Reopen the project behind a clip you sent, crop a virtual copy to 9:16, set a cover and caption and export a Reel.",
+        text: """
+        Turn a Share into a Post (S3) — new shape, cover and caption from an edit you already made
+        Run lutty-cli --json help share-to-post for machine-readable steps.
+
+        1. Open the project the clip was sent from, and keep that version unchanged
+          lutty-cli --project ./Clip.luttyproj media list
+          lutty-cli --project ./Clip.luttyproj media copy create --name Post --file ./clip.mov
+          lutty-cli --project ./Clip.luttyproj media select COPY_FILE
+          Replace COPY_FILE with the copy's file from the create reply. The copy starts with the same trim and look.
+
+        2. Crop to 9:16 and check it
+          lutty-cli --project ./Clip.luttyproj picture crop --aspect 9:16
+          To move the crop, use --rect X,Y,W,H. Look at the result before exporting.
+
+        3. Set the cover and the caption
+          lutty-cli --project ./Clip.luttyproj edit reel-cover --time 2.5
+          lutty-cli --project ./Clip.luttyproj notes set --caption "Saturday at the farm"
+
+        4. Export the Reel with its cover and caption beside it
+          lutty-cli --project ./Clip.luttyproj export run ./post --preset instagram-reel --scope current --export-cover --write-caption
+
+        Variants
+          Feed: picture crop --aspect 4:5, then --preset instagram-feed (photo or video).
+          Story: --preset instagram-story (photo or video, 9:16).
+          Leave out --export-cover for these: covers are for Reels.
+          Check a finished file with lutty-cli export inspect FILE.
+
+        Notes
+          Work from the original in the project, never from the smaller file that was sent.
+          Agents draft the caption for approval, and never post or send anything.
+        """,
+        commands: [
+            "lutty-cli --project ./Clip.luttyproj media list",
+            "lutty-cli --project ./Clip.luttyproj media copy create --name Post --file ./clip.mov",
+            "lutty-cli --project ./Clip.luttyproj media select COPY_FILE",
+            "lutty-cli --project ./Clip.luttyproj picture crop --aspect 9:16",
+            "lutty-cli --project ./Clip.luttyproj edit reel-cover --time 2.5",
+            "lutty-cli --project ./Clip.luttyproj notes set --caption \"Saturday at the farm\"",
+            "lutty-cli --project ./Clip.luttyproj export run ./post --preset instagram-reel --scope current --export-cover --write-caption",
         ]
     )
 }

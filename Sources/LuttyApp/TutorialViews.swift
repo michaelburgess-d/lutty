@@ -800,6 +800,14 @@ struct TutorialCoach: View {
             case .streamConnectApp: LuttySectionRegistry.open("record.stream.connect")
             case .streamDisplayPreset: LuttySectionRegistry.open("record.stream.display")
             case .streamLayout, .streamRecordToo: LuttySectionRegistry.open("record.stream")
+            case .reelCover:
+                LuttySectionRegistry.open("export.settings")
+                LuttySectionRegistry.open("export.settings.reelCover")
+                // Once the sections have opened, there is something to scroll to.
+                Task { tutorials.focusTarget() }
+            case .copyCaption:
+                LuttySectionRegistry.open("export.notes")
+                Task { tutorials.focusTarget() }
             default: break
             }
         }
@@ -1055,7 +1063,7 @@ struct TutorialCoach: View {
                     if run.step.target?.followsSource ?? true, let source = run.source, workspace.selection != source {
                         workspace.openExample(source)
                     }
-                    if run.step.target == .applyCrop, !workspace.cropEditing { workspace.setCropPreset(.square) }
+                    if run.step.target == .applyCrop, !workspace.cropEditing { workspace.beginCrop() }
                     tutorials.focusTarget()
                 }
             }

@@ -209,13 +209,19 @@ enum TutorialTarget: Hashable {
     case streamFocus
     /// Toggled Record while on air off air under Record › Stream › Layout & Recording.
     case streamRecordToo
+    /// Copy for WhatsApp on the tutorial's source. It has no button, so the Media Tray is marked, whose menu offers it.
+    case copyForWhatsApp
+    /// Made the frame at the playhead the Reel cover. Mark Use This Frame.
+    case reelCover
+    /// Copied the source's caption under Export › Post Notes. Mark the caption, which has to be written first.
+    case copyCaption
 
     var area: TutorialArea {
         switch self {
         // A section reached from a grouped title, such as Workflows under Batch, has no rail icon of its own.
         case .tab(let page): page.railPage == page ? .rail : .window
         case .play, .scrub, .split, .speed, .freeze, .select, .reelAdd, .trimStart, .trimEnd,
-             .streamSafeArea, .streamLayout, .streamFocus: .preview
+             .streamSafeArea, .streamLayout, .streamFocus, .copyForWhatsApp: .preview
         case .addMoment: .preview // VIDEO tutorials (round 2): Add Moment sits beside the timeline.
         case .pause: .window
         // MEDIA, PROJECTS & EXPORT tutorials: the project menu, the Project Hub and Enhance sit on the stage; the
@@ -268,8 +274,10 @@ enum TutorialTarget: Hashable {
         // MEDIA, PROJECTS & EXPORT tutorials: save panels, the Project Hub's kind cards and scrolling list, and
         // Enhance's popovers need the rest of the window.
         case .closeProject, .newProject, .saveProject, .openProject, .enhance, .enhanceResult: false
-        // Whole-job scenario tutorials: scrubbing before Q/W, edge drags, Show in Finder, and Stream off-air rehearsal keys need the window.
-        case .trimStart, .trimEnd, .revealExport,
+        // The crop is moved on the picture before it is applied.
+        case .applyCrop: false
+        // Whole-job scenario tutorials: scrubbing before Q/W or a cover, edge drags, typing, menus, Show in Finder, and Stream off-air rehearsal keys need the window.
+        case .trimStart, .trimEnd, .revealExport, .copyForWhatsApp, .reelCover, .copyCaption,
              .streamConnectApp, .streamDisplayPreset, .streamSafeArea, .streamLayout, .streamFocus, .streamRecordToo: false
         default: true
         }
@@ -278,7 +286,7 @@ enum TutorialTarget: Hashable {
     /// Steps that finish the tutorial only when their render is done, rather than when they are performed.
     var completesWithRender: Bool {
         switch self {
-        case .export, .batchExport, .reelExport: true
+        case .export, .batchExport, .reelExport, .copyForWhatsApp: true
         default: false
         }
     }
@@ -390,6 +398,9 @@ extension TutorialTarget {
         case .streamLayout: .init(.streamLayout)
         case .streamFocus: .init(.streamFocus)
         case .streamRecordToo: .init(.streamRecordToo)
+        case .copyForWhatsApp: .init(.copyForWhatsApp)
+        case .reelCover: .init(.reelCover)
+        case .copyCaption: .init(.copyCaption)
         }
     }
 
@@ -535,6 +546,9 @@ extension TutorialTarget {
         case .streamLayout: self = .streamLayout
         case .streamFocus: self = .streamFocus
         case .streamRecordToo: self = .streamRecordToo
+        case .copyForWhatsApp: self = .copyForWhatsApp
+        case .reelCover: self = .reelCover
+        case .copyCaption: self = .copyCaption
         }
     }
 }
@@ -873,8 +887,10 @@ final class GuidedTutorials: ObservableObject {
 
     // MARK: Completion
 
+    /// Export, or Copy for WhatsApp on its own step, queued `job`. The step waits for it.
     func exportQueued(_ job: AppExportJob) {
-        guard run?.step.target == .export, run?.source == job.source else { return }
+        let step: TutorialTarget = job.copyToClipboardAtChangeCount == nil ? .export : .copyForWhatsApp
+        guard run?.step.target == step, run?.source == job.source else { return }
         run?.pendingExports = [job.id]
         run?.exportFolder = nil
         run?.exportError = nil
@@ -935,7 +951,11 @@ final class GuidedTutorials: ObservableObject {
                 run?.pendingExports = remaining
             }
         case .failed, .cancelled:
-            let action = current.step.target == .batchExport ? "Click Export again" : "Click Export to try again"
+            let action = switch current.step.target {
+            case .batchExport: "Click Export again"
+            case .copyForWhatsApp: "Press ⇧⌘E to try again"
+            default: "Click Export to try again"
+            }
             exportFailed(job.error ?? (job.status == .cancelled ? "The export was cancelled. \(action)."
                 : "The export failed. Check the destination and try again."))
         case .waiting, .rendering:

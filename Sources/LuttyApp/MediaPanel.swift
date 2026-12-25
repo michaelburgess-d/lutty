@@ -551,6 +551,8 @@ struct MediaPanel: View {
                 }
                 TutorialStartLink(guide: .trimAndSend, workspace: workspace)
                 TutorialStartLink(guide: .snapAndSend, workspace: workspace)
+                TutorialStartLink(guide: .flyPickShare, workspace: workspace)
+                TutorialStartLink(guide: .shareToPost, workspace: workspace)
             }
         }
     }

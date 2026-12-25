@@ -928,13 +928,13 @@ def preview_and_tutorial(cli, root):
         # PICTURE tutorials (round 2)
         "adjust-photo", "custom-style", "straighten-lens",
         # Whole-job scenario tutorials
-        "trim-and-send", "snap-and-send", "teach-live"]
+        "trim-and-send", "snap-and-send", "teach-live", "fly-pick-share", "share-to-post"]
     fix_part = tutorial("list", "--group", "fix-part")["tutorials"]
     assert [g["id"] for g in fix_part] == ["smart-masks", "depth", "objectTracking", "touch-up", "local-brush"]
     record_stream = tutorial("list", "--group", "record-stream")["tutorials"]
     assert [g["id"] for g in record_stream] == ["teach-live"]
     checked = tutorial("check")
-    assert checked["ok"] and checked["checked"] == 33 and checked["problems"] == []
+    assert checked["ok"] and checked["checked"] == 35 and checked["problems"] == []
     guide = tutorial("show", "video")
     assert guide["stepCount"] == 14
     assert [step["action"] for step in guide["steps"]] == [
@@ -987,6 +987,14 @@ def preview_and_tutorial(cli, root):
             "tab:record", "stream-connect-app", "stream-display-preset", "stream-safe-area",
             "stream-layout", "stream-focus", "stream-record-too",
         ],
+        "fly-pick-share": [
+            "tab:media", "example:video", "trim-start", "trim-end", "tab:looks", "style:warm",
+            "tab:video-effects", "copy-for-whatsapp",
+        ],
+        "share-to-post": [
+            "tab:media", "example:video", "tab:picture", "crop:9:16", "apply-crop", "tab:export",
+            "preset:instagram-reel", "reel-cover", "copy-caption", "export", "reveal-export",
+        ],
     }
     for guide_id, expected_actions in expected_scenario_steps.items():
         shown = tutorial("show", guide_id)
@@ -1014,7 +1022,8 @@ def preview_and_tutorial(cli, root):
         assert partial["nextStep"]["action"] == expected_actions[2]
 
     examples_help = cli.call("help", "examples", without_workspace=True)
-    assert examples_help["topics"] == ["trim-and-send", "snap-and-send", "teach-live"]
+    assert examples_help["topics"] == [
+        "trim-and-send", "snap-and-send", "teach-live", "fly-pick-share", "share-to-post"]
     caps = cli.call("capabilities", without_workspace=True)
     ready_commands = {entry["command"]: entry for entry in caps["commands"] if entry["status"] == "ready"}
     max_verb_words = max(len(cmd.split()) for cmd in ready_commands)
@@ -1025,6 +1034,8 @@ def preview_and_tutorial(cli, root):
         ("trim-and-send", "S2", ("s2",)),
         ("snap-and-send", "S1", ("s1", "s1c")),
         ("teach-live", "S6", ("s6",)),
+        ("fly-pick-share", "S9", ("s9",)),
+        ("share-to-post", "S3", ("s3",)),
     ):
         scenario_help = cli.call("help", scenario_id, without_workspace=True)
         assert scenario_help["id"] == scenario_id and scenario_help["scenario"] == expected_scenario and scenario_help["commands"]
@@ -1072,7 +1083,7 @@ def preview_and_tutorial(cli, root):
             elif verb_id in ("stream sizes", "stream status", "stream help"):
                 cli.call(*matched_verb, *operands, without_workspace=True)
                 dry_run_checked += 1
-    assert dry_run_checked >= 7
+    assert dry_run_checked >= 8
     docs_out = root / "shortcuts-ref.md"
     generated = cli.call("docs", "generate", "shortcuts", docs_out, without_workspace=True)
     assert generated["kind"] == "shortcuts" and docs_out.exists() and docs_out.stat().st_size > 100

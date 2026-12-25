@@ -108,6 +108,7 @@ struct ReelCoverControls: View {
                     ) {
                         workspace.setReelCoverToPlayhead()
                     }
+                    .tutorialTarget(.reelCover)
                     LuttyIconButton(
                         title: "Jump to Cover",
                         systemImage: "arrow.uturn.left",
