@@ -25,7 +25,7 @@ Nothing here stops work. Agents carry on with what each row says happens meanwhi
 
 ## By hand in Lutty
 
-Ten spare minutes with any of these helps. The full lists are in [OPEN_ISSUES](Docs/OPEN_ISSUES.md) and [FOLLOWUPS](Plans/ux-overhaul/FOLLOWUPS.md).
+Ten spare minutes with any of these helps. The full list is in [OPEN_ISSUES](Docs/OPEN_ISSUES.md).
 
 - Drag things around in Style & Send, Collections and the timeline.
 - Turn on VoiceOver and try Cull, Style & Send and the shortcut guide.
