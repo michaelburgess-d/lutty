@@ -91,7 +91,83 @@ public extension FinishWords {
             case .reel: "a Reel"
             }
         }
+        return joined(things)
+    }
+
+    internal static func joined(_ things: [String]) -> String {
         guard things.count > 1, let last = things.last else { return things.first ?? "" }
         return things.dropLast().joined(separator: ", ") + " and " + last
+    }
+}
+
+/// What one press of Export came to: the files and slides from the export queue, and the Reel made beside them. The person
+/// is told once, when none of it is being made any more.
+public struct FinishReport: Equatable, Sendable {
+    public struct Count: Equatable, Sendable {
+        public var asked: Int
+        public var done: Int
+        /// Waiting or being made.
+        public var running: Int
+
+        public init(asked: Int = 0, done: Int = 0, running: Int = 0) {
+            self.asked = asked
+            self.done = done
+            self.running = running
+        }
+    }
+
+    public enum Reel: Equatable, Sendable {
+        case running, made, stopped
+        case failed(String)
+    }
+
+    public var files: Count
+    public var slides: Count
+    public var failures: [ExportRunReport.Failure]
+    /// Nil when none was asked for.
+    public var reel: Reel?
+
+    public init(files: Count = Count(), slides: Count = Count(), failures: [ExportRunReport.Failure] = [], reel: Reel? = nil) {
+        self.files = files
+        self.slides = slides
+        self.failures = failures
+        self.reel = reel
+    }
+
+    public var isRunning: Bool { files.running + slides.running > 0 || reel == .running }
+
+    /// Nil until everything has finished, failed or been stopped.
+    public var outcome: ExportRunReport.Outcome? {
+        guard !isRunning else { return nil }
+        if files.done == files.asked, slides.done == slides.asked, reel == nil || reel == .made { return .done }
+        if files.done + slides.done > 0 || reel == .made { return .partly }
+        if case .failed = reel { return .failed }
+        return failures.isEmpty ? .cancelled : .failed
+    }
+
+    /// What was made: "Exported 10 of 12 files, a carousel and a Reel".
+    public func title(_ noun: FinishNoun) -> String {
+        var things: [String] = []
+        if files.done > 0 { things.append((files.done < files.asked ? "\(files.done) of " : "") + noun.counted(files.asked)) }
+        if slides.done > 0 { things.append(slides.done < slides.asked ? "\(slides.done) of \(slides.asked) slides" : "a carousel") }
+        if reel == .made { things.append("a Reel") }
+        return things.isEmpty ? "Nothing was exported" : "Exported " + FinishWords.joined(things)
+    }
+
+    /// What was not made, and why. Empty when nothing is missing.
+    public var detail: String {
+        var parts: [String] = []
+        if let first = failures.first {
+            let reason = ExportRunReport.sentence(first.reason)
+            parts.append(failures.count == 1 ? "\(first.file) failed: \(reason)" : "\(failures.count) failed. The first was \(first.file): \(reason)")
+        }
+        let stopped = files.asked + slides.asked - files.done - slides.done - failures.count
+        if stopped > 0 { parts.append("\(stopped) \(stopped == 1 ? "file was" : "files were") stopped.") }
+        switch reel {
+        case .failed(let reason): parts.append("The Reel failed: \(ExportRunReport.sentence(reason))")
+        case .stopped: parts.append("The Reel was stopped.")
+        case .running, .made, nil: break
+        }
+        return parts.joined(separator: " ")
     }
 }

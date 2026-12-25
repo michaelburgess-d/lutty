@@ -38,9 +38,7 @@ struct FinishView: View {
 
     @ViewBuilder private var empty: some View {
         if finish.isReading {
-            DeskPanel(symbol: "star",
-                      title: workspace.libraryMarksLoaded ? "Reading capture times…" : "Reading your stars…",
-                      isWaiting: true,
+            DeskPanel(symbol: "star", title: "Reading your stars…", isWaiting: true,
                       lines: ["Your five-star photos and videos appear here."])
         } else {
             DeskPanel(symbol: "star", title: "No five-star photos or videos yet",
@@ -612,6 +610,12 @@ private struct FinishBar: View {
                 Button("Stop", action: finish.stopLightMatch).buttonStyle(LuttyButtonStyle())
                     .accessibilityLabel("Stop matching the light")
                     .accessibilityIdentifier("lutty.finish.matchLight.stop")
+            }
+            .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary).lineLimit(1)
+        } else if finish.isExportWaiting {
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.small).accessibilityHidden(true)
+                Text("Exports once the capture times are read…")
             }
             .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary).lineLimit(1)
         } else if let note = finish.note {

@@ -473,6 +473,8 @@ extension Workspace {
     }
 
     private func announceExportRun(_ result: ExportRunResult) {
+        // Style & Send makes a Reel from the same press, and tells about both together.
+        if FinishScreen.loaded?.takesNotice(for: result.jobIDs) == true { return }
         guard result.report.outcome != .cancelled else { return }
         lastCommandNotice = result.report.sentence
         let seeReport: (() -> Void)? = (result.findingsCount > 0 && result.activityJobID != nil) ? { [weak self] in

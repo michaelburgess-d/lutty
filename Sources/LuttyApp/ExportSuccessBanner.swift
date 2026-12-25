@@ -122,7 +122,7 @@ final class ExportSuccessCenter: ObservableObject {
         ))
     }
 
-    private func present(_ notice: ExportSuccessNotice) {
+    func present(_ notice: ExportSuccessNotice) {
         copyFeedback = nil
         current = notice
         expire(notice.id)

@@ -108,9 +108,33 @@ struct LibrarySelectionTests {
         func next(_ visible: Set<Int>, heavy: Bool = true) -> Int? {
             FinishQueue.next(needs, visible: visible, near: FinishQueue.near(visible, in: photos), heavy: heavy)?.id
         }
-        #expect(next([1, 2, 3]) == 3 && next([1, 2]) == 9 && next([5, 3]) == 5)
+        #expect(next([1, 2, 3]) == 3 && next([1, 2]) == 9 && next([5, 3]) == 3)
+        // An empty tile is developed before the ones after it have been looked at.
+        let blank: [FinishQueue.Need<Int>] = [.init(1, .exact, isBlank: true), .init(2, .quick)]
+        #expect(FinishQueue.next(blank, visible: [1, 2], near: [], heavy: true)?.id == 1)
         #expect(FinishQueue.next(Array(needs.prefix(2)), visible: [2], near: [], heavy: false) == nil)
         #expect(FinishQueue.next(Array(needs.prefix(2)), visible: [1, 2], near: [], heavy: true)?.id == 2)
+    }
+
+    /// Files and a Reel sent together are told about once, when both have ended.
+    @Test func oneNoticeTellsWhatWasExported() {
+        let made = FinishReport.Count(asked: 3, done: 3), none = FinishReport.Count(asked: 3)
+        let full = ExportRunReport.Failure(file: "a.jpg", reason: "The disk is full")
+        for (report, outcome): (FinishReport, ExportRunReport.Outcome?) in [
+            (.init(files: made, reel: .running), nil),
+            (.init(files: .init(asked: 3, done: 2, running: 1), reel: .made), nil),
+            (.init(files: made, slides: made, reel: .made), .done),
+            (.init(files: made, reel: .stopped), .partly),
+            (.init(files: none, reel: .made), .partly),
+            (.init(files: none, reel: .failed("It can’t be read.")), .failed),
+            (.init(files: none, reel: .stopped), .cancelled),
+        ] {
+            #expect(report.outcome == outcome, "\(report)")
+        }
+        // It names what was made and what was not.
+        let mixed = FinishReport(files: .init(asked: 3, done: 1), slides: made, failures: [full], reel: .failed("No shots"))
+        #expect(mixed.title(.photos) == "Exported 1 of 3 photos and a carousel")
+        #expect(mixed.detail == "a.jpg failed: The disk is full. 1 file was stopped. The Reel failed: No shots.")
     }
 
     @Test func commandsAndMarksActOnTheRightFiles() {
