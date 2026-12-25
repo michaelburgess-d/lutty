@@ -220,7 +220,9 @@ package struct ShotLevelGain {
                 // Outside the bounds the held frame doesn't move, so step to the bounds' edge.
                 let end = bounds.map { frame < $0.lowerBound ? $0.lowerBound
                     : frame >= $0.upperBound ? Int64.max : steady.end } ?? steady.end
-                let count = Int(min(Int64(frames - offset), end - frame))
+                // The last shot has no end, and a decoder's priming can start before zero.
+                let left = Int64(frames - offset)
+                let count = Int(end == .max ? left : min(left, end - frame))
                 if steady.gain != 1 { scale(offset..<(offset + count), steady.gain) }
                 offset += count
             } else {

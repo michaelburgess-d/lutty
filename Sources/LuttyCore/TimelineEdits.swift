@@ -266,7 +266,7 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
             self.audioMode = audioMode
             self.slowMotionMethod = slowMotionMethod
             self.isConformed = (disposition == .keep && ramp == nil) ? isConformed : false
-            self.gainDB = (disposition != .remove && gainDB.isFinite) ? TimelineEdits.clampShotVolume(gainDB) : 0
+            self.gainDB = (disposition == .keep && gainDB.isFinite) ? TimelineEdits.clampShotVolume(gainDB) : 0
             self.hold = nil
         }
 
@@ -302,7 +302,7 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
                let decodedConformed = try? fields.decode(Bool.self, forKey: .isConformed) {
                 isConformed = decodedConformed
             }
-            if let decodedGain = try? fields.decode(Double.self, forKey: .gainDB), decodedGain.isFinite {
+            if disposition == .keep, let decodedGain = try? fields.decode(Double.self, forKey: .gainDB), decodedGain.isFinite {
                 gainDB = TimelineEdits.clampShotVolume(decodedGain)
             }
             if let holdID = try? fields.decode(UUID.self, forKey: .holdID),
@@ -339,6 +339,7 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
             self.disposition = disposition
             if disposition != .keep {
                 isConformed = false
+                gainDB = 0
             }
             if disposition == .remove {
                 rate = nil
@@ -346,7 +347,6 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
                 hold = nil
                 audioMode = .keepPitch
                 slowMotionMethod = .automatic
-                gainDB = 0
             }
         }
 
@@ -471,7 +471,7 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
     }
 
     public var hasShotVolumes: Bool {
-        sections.contains { $0.disposition != .remove && $0.gainDB != 0 }
+        sections.contains { $0.disposition == .keep && $0.gainDB != 0 }
     }
 
     /// The same shots with every volume at 0 dB. A volume moves no shot, so this decides whether shots must be placed again.
@@ -1070,7 +1070,7 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
     }
 
     /// Sets the volume in dB on every visible clip shot that isn't Silent.
-    /// Passing `0` resets all non-removed sections, including Silent shots' stored values.
+    /// Passing `0` resets every shot, including Silent shots' stored values.
     @discardableResult
     public mutating func setAllShotVolumes(gainDB: Double, sourceDuration: CMTime) -> Bool {
         guard gainDB.isFinite else { return false }
@@ -1078,7 +1078,7 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
         let visibleClips = segments(sourceDuration: sourceDuration).filter { $0.kind == .clip }
         guard !visibleClips.isEmpty else { return false }
         if clamped == 0 {
-            for index in sections.indices where sections[index].disposition != .remove {
+            for index in sections.indices {
                 sections[index].gainDB = 0
             }
             return true
@@ -1988,7 +1988,7 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
                 inheritedGainDB = startingSections[levelOriginalIndex].gainDB
                 levelOriginalIndex += 1
             }
-            guard section.disposition != .remove, inheritedGainDB != section.gainDB else { return nil }
+            guard section.disposition == .keep, inheritedGainDB != section.gainDB else { return nil }
             let end = sections.indices.contains(index + 1) ? sections[index + 1].time() : nil
             return .init(start: .init(section.time()), end: end.map { .init($0) }, gainDB: section.gainDB)
         }
@@ -2171,7 +2171,7 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
                 try Task.checkCancellation()
                 let time = level.start.time
                 guard time.seconds < sourceDuration, let match = exactIndex(at: time),
-                      next.sections[match].disposition != .remove,
+                      next.sections[match].disposition == .keep,
                       matchesEnd(level.end?.time, after: match) else {
                     throw LuttyError.message("The recorded shot volume at \(time.seconds) s needs a matching playable source interval.")
                 }

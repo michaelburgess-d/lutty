@@ -1392,8 +1392,15 @@ final class MultiPreviewModel: ObservableObject {
                 guard !Task.isCancelled, cell.player?.currentItem === item, cell.audioEdits == edits,
                       cell.audioLevels == levels else { return }
                 cell.loudness = analysis
-                session.update(edits: edits, levels: levels, analysis: analysis)
+                if analysis == nil {
+                    session.updateWithoutLoudness(edits: edits, levels: levels)
+                } else {
+                    session.update(edits: edits, levels: levels, analysis: analysis)
+                }
             } catch {
+                if !Task.isCancelled, cell.player?.currentItem === item, cell.audioEdits == edits, cell.audioLevels == levels {
+                    cell.audioSession?.updateWithoutLoudness(edits: edits, levels: levels)
+                }
                 // Keep retimed carrier muted on failure and clear cached edits so a later toggle can retry.
                 if carrier != nil, cell.player?.currentItem === item {
                     cell.player?.isMuted = true

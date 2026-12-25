@@ -613,7 +613,8 @@ private final class ClipStream {
         }
         processor = edits.isNeutral && normalizedGain == 1 && !limits ? nil
             : AudioProcessor(edits: edits, rate: UnifyAudioMixer.rate, channels: 2,
-                             normalizedGain: normalizedGain, applyLimiter: limits)
+                             normalizedGain: normalizedGain, applyLimiter: limits,
+                             limitsAlways: clip.shotLevels.isActive)
         latency = processor?.latencyFrames ?? 0
     }
 

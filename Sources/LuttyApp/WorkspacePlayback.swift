@@ -250,9 +250,14 @@ extension Workspace {
                 guard !Task.isCancelled, player.currentItem === item else { return }
                 loudnessAnalysis = analysis
                 succeeded(doing: "measure this clip’s loudness")
-                session.update(edits: edits, levels: levels, analysis: analysis)
+                if analysis == nil {
+                    session.updateWithoutLoudness(edits: edits, levels: levels)
+                } else {
+                    session.update(edits: edits, levels: levels, analysis: analysis)
+                }
             } catch {
                 guard !Task.isCancelled, player.currentItem === item else { return }
+                if audioPlaybackItem === item { audioPlaybackSession?.updateWithoutLoudness(edits: edits, levels: levels) }
                 report(error, doing: "measure this clip’s loudness", unaffected: "It still plays, without Normalise Loudness.")
             }
         }

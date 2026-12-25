@@ -53,6 +53,13 @@ private func linear(_ volume: Double) -> Float { Float(pow(10, volume / 20)) }
     // With every shot that is heard at 0 dB nothing is scaled at all.
     #expect(!ShotLevels(segments: [segments[0], segments[3]]).isActive)
 
+    // An AAC decoder's priming starts before zero, and a clip's only shot has no end.
+    var primed = [Float](repeating: 1, count: 2_048)
+    var single = ShotLevelGain(ShotLevels(segments: [shot(0..<4_800, source: 0, volume: 12)]), rate: 48_000)
+    single.refresh(at: -1_024)
+    primed.withUnsafeMutableBufferPointer { single.apply(to: $0.baseAddress!, channels: 1, frames: 2_048, start: -1_024) }
+    #expect(primed.allSatisfy { $0 == linear(12) })
+
     // A sound that runs past its cut, in a dissolve, keeps its own shot's volume.
     let tail = played(ShotLevelGain(levels, rate: 48_000, bounds: 5_280..<9_600), blocks: [512])
     #expect(tail.allSatisfy { $0 == linear(12) })
@@ -137,6 +144,8 @@ struct ShotVolumeMediaTests {
             let steps: [Float] = (37_440..<39_360).map { abs(exported[$0] - exported[$0 - 1]) }
             let slope: Float = 2 * .pi * 1_000 / 48_000
             #expect((steps.max() ?? 1) < loud * slope * 1.02)
+            // Halfway through the ramp at the split. The tone is at zero there, so a hard step has no sharp edge.
+            #expect(abs(peak(exported[38_352..<38_448]) - (quiet + loud) / 2) < 0.01)
         default: break
         }
     }

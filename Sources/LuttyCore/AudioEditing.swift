@@ -220,12 +220,20 @@ public enum AudioEditing {
             normalized.withLock {
                 if !normalizes { $0 = nil } else if matching != nil { $0 = edits.loudnessSource }
             }
-            liveLevels.update(levels)
+            // The limiter first, so a raised shot never plays without it. Turned off, it stays on for a moment.
             for (trackID, tap) in taps {
                 let normalizedGain: Double? = normalizes ? matching?.gains[trackID] : 1.0
                 tap.update(edits: edits, gain: normalizedGain, hasLevels: levels.isActive)
             }
+            liveLevels.update(levels)
             return true
+        }
+
+        /// Plays without Normalise Loudness when measuring failed, so no gain from before the change stays.
+        package func updateWithoutLoudness(edits: AudioEdits, levels: ShotLevels) {
+            var edits = edits
+            edits.normalizeLoudness = false
+            update(edits: edits, levels: levels)
         }
 
         /// Returns the peak/RMS/limiting snapshot accumulated since the previous poll.
@@ -620,7 +628,7 @@ public enum AudioEditing {
         let range = try await track.load(.timeRange)
         let input = try RetimedAudioExportInput(asset: asset, track: track, segments: segments,
                                                 trackRange: range, sampleRate: format.sampleRate,
-                                                transitions: transitions)
+                                                transitions: transitions, levels: ShotLevels.none)
         return try await retimedWaveform(input, delivery: format, count: max(1, min(4_096, bins)),
                                         on: MediaReaderQueue("audio.retimed-waveform"))
     }

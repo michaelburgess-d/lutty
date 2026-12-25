@@ -137,7 +137,7 @@ struct TimelineEditsTests {
         #expect(vol.setAllShotVolumes(gainDB: 0, sourceDuration: cmDuration) == true)
         #expect(!vol.hasShotVolumes && vol.shotVolume(segmentID: firstID) == 0 && vol.shotVolume(segmentID: secondID) == 0)
 
-        // Gap keeps stored volume while reporting 0 on its segment; ripple delete and reset drop it.
+        // A deleted shot's volume goes with it, whether or not a gap is left; reset drops it too.
         #expect(vol.setShotVolume(segmentID: firstID, gainDB: 3.0, sourceDuration: cmDuration) == true)
         var gapVol = vol
         gapVol.rippleDelete = false
@@ -145,7 +145,12 @@ struct TimelineEditsTests {
         let gapSeg = try #require(gapVol.segments(sourceDuration: cmDuration).first { $0.isGap })
         #expect(gapSeg.gainDB == 0 && gapVol.shotVolume(segmentID: gapSeg.id) == nil)
         #expect(gapVol.setShotVolume(segmentID: gapSeg.id, gainDB: 1.0, sourceDuration: cmDuration) == false)
-        #expect(gapVol.hasShotVolumes && !gapVol.changesShotLevels)
+        #expect(!gapVol.hasShotVolumes && !gapVol.changesShotLevels)
+        let gapChange = try #require(gapVol.automationChange(from: vol, resetCuts: false))
+        #expect(!gapChange.usesShotVolumes)
+        var replayedGap = vol
+        try replayedGap.applyAutomationChange(gapChange, sourceDuration: sourceDuration)
+        #expect(!replayedGap.hasShotVolumes)
 
         var rippleVol = vol
         rippleVol.rippleDelete = true

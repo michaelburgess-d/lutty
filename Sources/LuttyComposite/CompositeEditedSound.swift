@@ -16,6 +16,11 @@ package struct CompositeEditedSound: @unchecked Sendable {
     /// Where the last sound ends on the edited clock.
     package let end: CMTime
 
+    /// Whether the picture's own player can't play these edits: it knows no transitions and no shot volumes.
+    package static func isNeeded(for timeMap: TimelineTimeMap) -> Bool {
+        !timeMap.transitions.isEmpty || ShotLevels(segments: timeMap.segments).isActive
+    }
+
     /// Nil when the file has no sound, or its edits leave none.
     package static func load(url: URL, timeMap: TimelineTimeMap, audioEdits: AudioEdits,
                              waitsForRenderer: Bool = false) async throws -> CompositeEditedSound? {

@@ -55,6 +55,7 @@ struct CompositeTransitionSoundMediaTests {
         let set = volumes.timeline.setShotVolume(segmentID: tail, gainDB: 12, sourceDuration: sourceDuration)
         #expect(set)
         let map = try #require(CompositeSourceEditOverrides.from(grade: volumes, sourceDuration: sourceDuration).timeMap)
+        #expect(CompositeEditedSound.isNeeded(for: map), "The preview must not play the picture's own sound")
         let raised = try await exportedSound(source, timeMap: map)
         let raisedSound = try #require(try await CompositeEditedSound.load(
             url: source, timeMap: map, audioEdits: AudioEdits(), waitsForRenderer: true))
