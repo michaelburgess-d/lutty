@@ -356,10 +356,11 @@ enum TranscriptCommands {
             throw CLIError.failed("E_OPERATION", "There is no transcript for this version of the video, so nothing was saved. Run transcript analyze first, and again whenever the file changes.")
         }
 
-        let timeline = state.decision(file).timeline ?? TimelineEdits()
+        let decision = state.decision(file)
         let text: String
         do {
-            text = try await format.text(for: url, document: doc, timeline: timeline)
+            text = try await format.text(for: url, document: doc, timeline: decision.timeline ?? TimelineEdits(),
+                                         audio: decision.audio ?? AudioEdits())
         } catch let error as LuttyError {
             throw CLIError.failed("E_OPERATION", "\(error.localizedDescription) Nothing was saved.")
         }

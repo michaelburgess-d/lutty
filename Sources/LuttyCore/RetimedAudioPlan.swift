@@ -84,6 +84,15 @@ package struct RetimedAudioPlan: Sendable {
         package let levelRange: Range<Int64>
         package fileprivate(set) var fadeIn: Fade?
         package fileprivate(set) var fadeOut: Fade?
+        /// The middle of each fade, where one sound takes over from the other.
+        fileprivate(set) var takesOver: Int64?
+        fileprivate(set) var handsOver: Int64?
+
+        /// The frames in which this is the sound that is heard, so that no two voices share one.
+        var heardFrames: Range<Int64> {
+            let start = max(run.editedFrames.lowerBound, takesOver ?? .min)
+            return start..<max(start, min(run.editedFrames.upperBound, handsOver ?? .max))
+        }
 
         package func gain(at frame: Int64) -> Float {
             var gain: Float = 1
@@ -181,6 +190,13 @@ package struct RetimedAudioPlan: Sendable {
         return result
     }
 
+    /// The runs with sound, in order, and the edited frames each is heard in. Sound that starts before its picture or
+    /// ends after it counts where it is heard.
+    var heard: [(run: Run, frames: Range<Int64>)] {
+        if let voices { return voices.map { (run: $0.run, frames: $0.heardFrames) } }
+        return runs.compactMap { $0.sourceFrames == nil ? nil : (run: $0, frames: $0.editedFrames) }
+    }
+
     /// One span of the timeline and the run that carries its sound, if it has any.
     private struct Shot {
         let span: Span
@@ -234,6 +250,7 @@ package struct RetimedAudioPlan: Sendable {
             let dip = Int64(Double(scale) * AudioEditing.boundaryFadeSeconds)
 
             if let index = outgoing.run, let run = voices[index]?.run {
+                voices[index]?.handsOver = join + offset
                 let isRamp = run.ramp != nil
                 voices[index]?.fadeOut = isRamp && window.end > join
                     ? Voice.Fade(start: max(0, min(window.start, join - dip)), end: join) : window
@@ -244,6 +261,7 @@ package struct RetimedAudioPlan: Sendable {
                 }
             }
             if let index = incoming.run, let run = voices[index]?.run {
+                voices[index]?.takesOver = join + offset
                 let isRamp = run.ramp != nil
                 voices[index]?.fadeIn = isRamp && window.start < join
                     ? Voice.Fade(start: join, end: max(window.end, join + dip)) : window
