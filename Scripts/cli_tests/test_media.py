@@ -1225,6 +1225,9 @@ def camera_stars(cli, root):
     assert cli.call("--project", day_proj, "media", "clock", "list", without_workspace=True)["offsets"] == {
         "sony|ilce-7cm2": 3600
     }
+    cli.call("--project", day_proj, "history", "undo", without_workspace=True)
+    assert cli.call("--project", day_proj, "media", "clock", "list", without_workspace=True)["count"] == 0
+    cli.call("--project", day_proj, "history", "redo", without_workspace=True)
     spawned_reel = root / "DayOutReel.luttyproj"
     cli.call("--project", day_proj, "project", "spawn", spawned_reel, "--kind", "reel", "--scope", "picked",
              without_workspace=True)

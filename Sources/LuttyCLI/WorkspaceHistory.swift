@@ -1256,6 +1256,8 @@ struct WorkspaceHistory: Codable {
             !patches.isEmpty || !removedLooks.isEmpty
         case .compositeProject(_, _, let patch):
             patch.projectFilePath == nil && patch.effectiveWorkspaceBefore != nil
+        case .cameraClocks:
+            true
         case .recordAttachments, .relink:
             false
         }
