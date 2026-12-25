@@ -421,9 +421,9 @@ final class CompositeWorkspace: ObservableObject {
 
     // Times are always the edited project's. Compare Original also plays the silence the draft cut from the start.
     var currentTime: Double {
-        let time = playback.currentTime
-        guard let cut = comparedStartCut, time > cut.at else { return time }
-        return max(cut.at, time - cut.seconds)
+        var time = playback.currentTime
+        if let cut = comparedStartCut, time > cut.at { time = max(cut.at, time - cut.seconds) }
+        return isComparingOriginal ? min(duration, time) : time
     }
     var duration: Double { isComparingOriginal ? plan?.duration.seconds ?? 0 : playback.duration }
     var isPlaying: Bool { playback.isPlaying }
@@ -3677,7 +3677,9 @@ final class CompositeWorkspace: ObservableObject {
             merged.hideIgnoredRegions = hideIgnored
             merged.audio = mergedAudio
             merged.scenes = combinedScenes
-            merged = merged.takingAnnotations(project.annotations)
+            // The draft's changes were made to the regions being replaced.
+            merged.appliedDraft = nil
+            merged = merged.takingAnnotations(project.annotations) { sourceIDMap[$0] }
             if !keepCustomName {
                 merged.name = rebuilt.name
             }

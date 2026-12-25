@@ -172,7 +172,9 @@ extension Workspace {
         let composite = record.composite
         let result: CompositeProject
         do {
-            result = try workflow.applyingComposite(to: composite.project)
+            result = try workflow.applyingComposite(
+                to: composite.project, sourceEdits: compositeSourceEdits(for: composite.project.sources, composite: composite)
+            )
         } catch {
             let failure = FailureText(doing: "apply the workflow to Composite", unaffected: "The project is unchanged.",
                                       error: error)

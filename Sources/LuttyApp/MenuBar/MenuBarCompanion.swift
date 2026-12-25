@@ -1037,9 +1037,7 @@ final class MenuBarCompanion: NSObject, ObservableObject, NSMenuDelegate, NSPopo
             let take = workspace.record.review?.takeDirectory
             Task { @MainActor [weak self, weak workspace] in
                 guard let self, let workspace else { return }
-                if !workspace.hasActiveProject {
-                    await workspace.createProject(kind: .composite)
-                }
+                guard await self.openCompositeProject(in: workspace) else { return }
                 if let take { workspace.record.openInComposite(take) }
                 workspace.openCompositeTab()
                 self.openLuttyWindow()

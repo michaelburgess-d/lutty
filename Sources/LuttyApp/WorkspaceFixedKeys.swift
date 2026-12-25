@@ -53,7 +53,7 @@ extension Workspace {
         guard let record = loadedRecord else { return nil }
         if page == .record, record.section == .capture, record.phase == .idle { return record.captureStudioAdapter() }
         let composite = record.composite
-        guard isCompositeActive, composite.hasContent, !composite.isPlaying, !composite.isEditingFocusRegion,
+        guard isCompositeActive, composite.hasContent, !composite.isPlaying, !composite.isComparingOriginal, !composite.isEditingFocusRegion,
               composite.titleTyping == nil else { return nil }
         return record.compositeStudioAdapter()
     }

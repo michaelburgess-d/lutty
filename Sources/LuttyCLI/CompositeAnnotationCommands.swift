@@ -70,6 +70,7 @@ extension CompositeCommands {
         if let rawColor = command["color"] {
             style.colorHex = try parseCLIHexColor(rawColor, option: "color", command: command, withHash: true)
         }
+        try checkStyleOptions(command, for: kind)
         if let rawStroke = command["stroke-width"] {
             style.strokeWidthFraction = try command.number(rawStroke, in: 0.001...0.25, label: "stroke-width")
         }
@@ -200,6 +201,7 @@ extension CompositeCommands {
         let nextColor = try command["color"].map {
             try parseCLIHexColor($0, option: "color", command: command, withHash: true)
         }
+        try checkStyleOptions(command, for: existing.kind)
         let nextStroke = try command["stroke-width"].map {
             try command.number($0, in: 0.001...0.25, label: "stroke-width")
         }
@@ -314,6 +316,15 @@ extension CompositeCommands {
     }
 
     // MARK: - Parsing & Formatting Helpers
+
+    private static func checkStyleOptions(_ command: Invocation, for kind: CompositeAnnotationKind) throws {
+        if command["fill-opacity"] != nil, kind != .highlight {
+            throw CLIError.usage("--fill-opacity is only valid for highlight annotations.")
+        }
+        if command["stroke-width"] != nil, kind == .step {
+            throw CLIError.usage("--stroke-width is not used by step annotations.")
+        }
+    }
 
     private static func checkAnnotationLength(from start: Double, to end: Double) throws {
         let shortest = CompositeAnnotation.minimumDurationSeconds

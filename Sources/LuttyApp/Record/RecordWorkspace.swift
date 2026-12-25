@@ -2841,6 +2841,15 @@ final class RecordWorkspace: ObservableObject {
 
     // MARK: Setup changes
 
+    /// The devices Lutty picked by itself become the person's choice once a take uses them, so a missing one is noticed.
+    private func rememberDevicesUsed() {
+        guard chosenSetup == nil else { return }
+        var preferences = LuttySettings.shared.record
+        if preferences.camera == nil, missingDevices[.camera] == nil { preferences.camera = cameraID }
+        if preferences.microphone == nil, missingDevices[.microphone] == nil { preferences.microphone = microphoneID }
+        if preferences != LuttySettings.shared.record { LuttySettings.shared.record = preferences }
+    }
+
     private func persistSettings() {
         var prefs = LuttySettings.shared.record
         // Quick Capture's own sources last for its recording, so the chosen ones stay in Settings.
@@ -3365,6 +3374,8 @@ final class RecordWorkspace: ObservableObject {
 
     /// A choice made in a picker. None may be chosen while the ID is already None, because the chosen device is missing.
     func chooseDevice(_ id: String?, for stream: RecordStreamKind) {
+        // The missing device is still listed. Picking it again can't bring it back.
+        if let id, id == missingDevices[stream]?.id { return }
         let wasMissing = missingDevices[stream] != nil
         missingDevices[stream] = nil
         switch stream {
@@ -4217,6 +4228,7 @@ final class RecordWorkspace: ObservableObject {
         reviewLoadTask = nil
         cleanupStorage.setTask(nil, forKey: "reviewLoad")
         LuttySettings.shared.markRecordUsed()
+        rememberDevicesUsed()
         startFailure = nil
         relaunchError = nil
         diskWarning = nil

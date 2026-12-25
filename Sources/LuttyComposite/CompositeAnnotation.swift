@@ -487,7 +487,7 @@ public struct CompositePlacedAnnotation: Equatable, Identifiable, Sendable {
 
     /// Whether it can be on screen at `masterSeconds`.
     public func covers(masterSeconds: Double) -> Bool {
-        isShown && masterSeconds >= startSeconds - 1e-3 && masterSeconds < endSeconds - 1e-3
+        isShown && masterSeconds >= startSeconds - 1e-3 && masterSeconds < endSeconds
     }
 }
 

@@ -1607,6 +1607,7 @@ final class CompositePlaybackEngine: ObservableObject {
         channelKeyBySourceID = [:]
         stillImages = [:]
         stillKeyBySourceID = [:]
+        visualSizes = [:]
         preloadedCardImages = [:]
         preloadedBorderImages = [:]
         preloadedPartImages = [:]

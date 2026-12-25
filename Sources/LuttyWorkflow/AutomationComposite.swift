@@ -383,7 +383,9 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
     }
 
     /// Replays this single step deterministically onto `project`.
-    public func applying(to project: CompositeProject) -> CompositeProject {
+    /// `sourceEdits` are the recordings' own edits from Video, which the improved draft works around.
+    public func applying(to project: CompositeProject,
+                         sourceEdits: [String: CompositeSourceEditOverrides] = [:]) -> CompositeProject {
         switch change {
         case let .layout(layoutID, atSeconds):
             guard project.layout(forID: layoutID) != nil else { return project }
@@ -579,7 +581,7 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             return project.takingAnnotations(annotations) { _ in main }
 
         case let .improveDraft(proposal):
-            return CompositeDraft.apply(proposal, to: project)
+            return CompositeDraft.apply(proposal, to: project, sourceEdits: sourceEdits)
         case let .turnOffDraft(kinds):
             return CompositeDraft.turningOff(kinds, in: project)
         }
@@ -588,9 +590,10 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
 
 public extension CompositeProject {
     /// Replays `steps` sequentially onto this Composite project, returning the resulting project.
-    func applying(_ steps: [AutomationCompositeStep]) -> CompositeProject {
+    func applying(_ steps: [AutomationCompositeStep],
+                  sourceEdits: [String: CompositeSourceEditOverrides] = [:]) -> CompositeProject {
         steps.reduce(self) { current, step in
-            step.applying(to: current)
+            step.applying(to: current, sourceEdits: sourceEdits)
         }
     }
 }
@@ -599,10 +602,11 @@ public extension AutomationWorkflow {
     var hasCompositeSteps: Bool { !composite.isEmpty }
 
     /// Validates this workflow and replays its Composite steps sequentially onto `project`.
-    func applyingComposite(to project: CompositeProject) throws -> CompositeProject {
+    func applyingComposite(to project: CompositeProject,
+                           sourceEdits: [String: CompositeSourceEditOverrides] = [:]) throws -> CompositeProject {
         try validate()
         try project.validate()
-        let result = project.applying(composite)
+        let result = project.applying(composite, sourceEdits: sourceEdits)
         try result.validate()
         return result
     }

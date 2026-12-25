@@ -371,10 +371,11 @@ public enum CompositeAnalysis {
         var isComplete = false
     }
 
-    /// The level of the first audio track in short windows, or `nil` when there is none to read.
+    /// The level of all the audio tracks together in short windows, or `nil` when there is none to read.
     private static func soundLevels(of asset: AVURLAsset, windowSeconds: Double) async throws -> SoundLevels? {
         try Task.checkCancellation()
-        guard let audioTrack = try await asset.loadTracks(withMediaType: .audio).first else { return nil }
+        let audioTracks = try await asset.loadTracks(withMediaType: .audio)
+        guard !audioTracks.isEmpty else { return nil }
         let duration = try await asset.load(.duration)
         guard duration.isNumeric, duration.seconds.isFinite, duration.seconds > 0 else { return nil }
 
@@ -390,7 +391,7 @@ public enum CompositeAnalysis {
             AVLinearPCMIsBigEndianKey: false,
             AVLinearPCMIsNonInterleaved: false,
         ]
-        let output = AVAssetReaderTrackOutput(track: audioTrack, outputSettings: settings)
+        let output = AVAssetReaderAudioMixOutput(audioTracks: audioTracks, audioSettings: settings)
         output.alwaysCopiesSampleData = false
         guard reader.canAdd(output) else { return nil }
         reader.add(output)
