@@ -355,6 +355,9 @@ struct WorkspaceState: Codable {
         var groupName: String? = nil
         /// Saved to `state.lastExport` when this job finishes, so failed or queued runs never overwrite it early.
         var pendingLastExport: QuickExportConfiguration? = nil
+        /// The project the export came from, for the Shared list.
+        var projectID: UUID? = nil
+        var projectPath: String? = nil
     }
 
     static func path(_ value: String) -> String { CanonicalPath.standardized(value) }

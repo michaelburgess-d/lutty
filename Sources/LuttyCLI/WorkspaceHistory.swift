@@ -596,7 +596,7 @@ struct WorkspaceHistory: Codable {
             case "shots grade set", "shots grade reset": self = .shotGrades
             case "grade match apply", "grade match set", "grade match remove": self = .shotMatch
             case "media moments add", "media moments set", "media moments remove": self = .moments
-            case "media mark", "media cull auto-pick", "media cull reject-flagged": self = .mark
+            case "media mark", "media cull auto-pick", "media cull suggest", "media cull reject-flagged": self = .mark
             case "edit reel-cover": self = .reelCover
             case "notes set", "notes clear": self = .notes
             case "edit snapshot create", "edit snapshot delete": self = .snapshots

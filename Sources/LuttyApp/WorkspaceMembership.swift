@@ -164,6 +164,7 @@ extension Workspace {
         }
         forgetVirtualCopies(files)
         media.removeAll(where: files.contains)
+        if unifyLoaded { unify.dropFromEditForMePool(files) }
         for file in files { projectSession.unresolvedMedia.forget(file) }
     }
 }

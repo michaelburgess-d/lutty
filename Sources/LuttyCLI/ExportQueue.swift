@@ -320,6 +320,10 @@ enum ExportQueue {
                                                        writing: staged, store: store)
             guard let output = started else { return next }
             let publication = Result { try ExportPublication.publish(staged, expected: output.identity, to: destination) }
+            if case .success(let identity) = publication,
+               ExportPublication.matches(ExportPublication.receipt(for: identity), at: destination) {
+                await SharedCommands.recordCompletedJob(job, outputs: [destination])
+            }
             return try finishPublication(job, output: output, publication: publication, at: destination, store: store)
         }
         return nil
@@ -533,6 +537,12 @@ enum ExportQueue {
             guard let output = started, case let .success(stagedSplit) = stagedResult else { return next }
             let publication = Result {
                 try ProductionExport.publishCarouselSplit(staged: stagedSplit.staged, to: outputs)
+            }
+            if case .success(let published) = publication,
+               let firstSlide = published.slides.first,
+               outputs.allSatisfy({ UnifyObservedFile.regularFile(at: $0).map { $0.size > 0 } ?? false }),
+               ExportPublication.matches(ExportPublication.receipt(for: firstSlide.identity), at: primary) {
+                await SharedCommands.recordCompletedJob(job, outputs: outputs)
             }
             return try finishCarouselSplitPublication(job, output: output, publication: publication,
                                                       outputs: outputs, store: store)

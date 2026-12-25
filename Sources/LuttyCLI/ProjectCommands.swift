@@ -461,14 +461,14 @@ enum ProjectCommands {
                 if opened.manifest.kind == .reel {
                     let addedPictures = addedURLs.filter { pictures.contains($0.path) }
                     var unify = opened.unifyState ?? ProjectUnifyState()
-                    let files = unify.commit.files + addedPictures
-                    var options = unify.commit.options
+                    let appended = unify.commit.appending(addedPictures)
+                    var options = appended.options
                     // The first media sets the shape of a new Reel, as it does in the app, unless someone picked one.
                     if !addedPictures.isEmpty, opened.unifyState == nil || unify.canvasFollowsMedia {
-                        options.canvas = await newReelState(files.map { UnifySource(url: $0) }).commit.options.canvas
+                        options.canvas = await newReelState(appended.files.map { UnifySource(url: $0) }).commit.options.canvas
                         unify.canvasFollowsMedia = false
                     }
-                    unify.commit = UnifyCommit(files: files, options: options)
+                    unify.commit = UnifyCommit(files: appended.files, options: options)
                     try ProjectPackageStore.saveUnifyState(unify, in: opened.packageURL)
                     opened.unifyState = unify
                 }
@@ -565,11 +565,11 @@ enum ProjectCommands {
 
                 if var unify = opened.unifyState {
                     let removedSet = Set(removedPaths)
-                    let filtered = unify.commit.files.filter {
-                        !removedSet.contains(LibraryPathKey.normalizedFilePath($0.path))
+                    let updated = unify.commit.filteringShots { _, url in
+                        !removedSet.contains(LibraryPathKey.normalizedFilePath(url.path))
                     }
-                    if filtered != unify.commit.files {
-                        unify.commit = UnifyCommit(files: filtered, options: unify.commit.options)
+                    if updated != unify.commit {
+                        unify.commit = updated
                         try ProjectPackageStore.saveUnifyState(unify, in: opened.packageURL)
                         opened.unifyState = unify
                     }
@@ -1124,13 +1124,15 @@ enum ProjectCommands {
                 throw CLIError.usage("Preset '\(spec.presetID)' writes multiple files; use --destination DIR instead of a single OUTPUT file.")
             }
 
-            var grade = try state.decision(spec.sourcePath).grade(library: libraryURLs)
+            let decision = state.decision(spec.sourcePath)
+            var grade = try decision.grade(library: libraryURLs)
             grade.textTokenContext = await TextCommands.tokenContext(
                 for: spec.sourcePath,
                 in: state,
                 overlays: grade.textOverlays
             )
 
+            var specOutputs: [URL] = []
             for ext in formats {
                 let targetURL: URL
                 if let explicitOutputFileURL {
@@ -1168,12 +1170,23 @@ enum ProjectCommands {
                 if settings.mode == .presets {
                     LastExportPresets.record(spec.presetID, kind: GradeEngine.isVideo(sourceURL) ? .video : .photo)
                 }
+                specOutputs.append(targetURL)
                 outputs.append([
                     "source": spec.sourcePath,
                     "output": targetURL.path,
                     "preset": spec.presetID,
                     "warnings": published.warnings,
                 ])
+            }
+            if !specOutputs.isEmpty {
+                await SharedCommands.recordProjectExport(
+                    source: sourceURL,
+                    outputs: specOutputs,
+                    decision: decision,
+                    presetID: spec.presetID,
+                    projectID: opened.manifest.id,
+                    projectPath: opened.packageURL.path
+                )
             }
         }
 
@@ -1216,7 +1229,7 @@ enum ProjectCommands {
         let libraryURLs = state.styleURLs
         let sources: [UnifySource] = try commit.files.map { fileURL in
             let grade = try state.decision(fileURL.path).grade(library: libraryURLs)
-            return UnifySource(url: fileURL, grade: grade)
+            return UnifySource(url: fileURL, grade: grade, moments: state.moments(for: fileURL.path))
         }
 
         let outputURL: URL
@@ -1527,7 +1540,7 @@ enum ProjectCommands {
             var hasFailedItems = missingAny
 
             if !missingAny {
-                let sources = commit.files.map { UnifySource(url: $0) }
+                let sources = await gradedSources(commit.files, in: opened)
                 let clocks = CameraClocks((try? await opened.libraryStore.loadGlobalState())?.cameraClocks)
                 if let prepared = try? await Unify.prepareCollectingIssues(sources, options: commit.options, cameraClocks: clocks) {
                     shotCount = prepared.plan.segments.count
@@ -1652,7 +1665,13 @@ enum ProjectCommands {
             return files.map { UnifySource(url: $0) }
         }
         let styles = state.styleURLs
-        return files.map { UnifySource(url: $0, grade: (try? state.decision($0.path).grade(library: styles)) ?? Grade()) }
+        return files.map {
+            UnifySource(
+                url: $0,
+                grade: (try? state.decision($0.path).grade(library: styles)) ?? Grade(),
+                moments: state.moments(for: $0.path)
+            )
+        }
     }
 
     private static func effectiveUnifyCommit(for opened: OpenedProjectPackage) -> UnifyCommit {
