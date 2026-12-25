@@ -415,7 +415,7 @@ enum UnifyCommands {
         return summary
     }
 
-    /// Items with ISO 8601 dates and without the raw audio activity envelope, which can be long.
+    /// Items with ISO 8601 dates and without the raw audio activity envelope or speech ranges, which can be long.
     static func items(_ items: [UnifyItem]) throws -> Any {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
@@ -423,6 +423,7 @@ enum UnifyCommands {
         return objects.map { item in
             var item = item
             item.removeValue(forKey: "activity")
+            item.removeValue(forKey: "speechRanges")
             if let rate = item["fps"] as? Double { item.merge(frameRate(rate)) { $1 } }
             return item
         }

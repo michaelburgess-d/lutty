@@ -106,7 +106,6 @@ extension Workspace {
         }
 
         let capturedTimeline = grade.timeline
-        let capturedRevision = navigationRevision
         let name = source.lastPathComponent
         let runtime = DialogueLevelRegistry.runtime(for: self)
         runtime.clear(cancelJob: true)
@@ -144,7 +143,6 @@ extension Workspace {
                                 request: request,
                                 source: source,
                                 capturedTimeline: capturedTimeline,
-                                capturedRevision: capturedRevision,
                                 name: name,
                                 completed: completed,
                                 total: total
@@ -164,8 +162,7 @@ extension Workspace {
                 outcome,
                 source: source,
                 fingerprint: fingerprint,
-                capturedTimeline: capturedTimeline,
-                capturedRevision: capturedRevision
+                capturedTimeline: capturedTimeline
             )
         }
         runtime.task = task
@@ -187,7 +184,6 @@ extension Workspace {
         request: UInt64,
         source: URL,
         capturedTimeline: TimelineEdits,
-        capturedRevision: Int,
         name: String,
         completed: Int,
         total: Int
@@ -195,10 +191,11 @@ extension Workspace {
         guard let runtime = DialogueLevelRegistry.existing(for: self),
               runtime.requestID == request,
               runtime.isRunning else { return }
-        if selection != source || grade.timeline != capturedTimeline || navigationRevision != capturedRevision {
+        if selection != source || grade.timeline != capturedTimeline {
             runtime.clear(cancelJob: true, detail: "Stopped because the clip or timeline changed.")
             teardownBag.track("dialogueLevelTask", task: nil)
             objectWillChange.send()
+            reportDialogueLevelOvertaken(source: source)
             return
         }
         runtime.completedShots = completed
@@ -215,8 +212,7 @@ extension Workspace {
         _ outcome: Result<DialogueLevelling.Result, Error>,
         source: URL,
         fingerprint: SourceFingerprint,
-        capturedTimeline: TimelineEdits,
-        capturedRevision: Int
+        capturedTimeline: TimelineEdits
     ) {
         let runtime = DialogueLevelRegistry.existing(for: self)
         let job = runtime?.delayedJob
@@ -256,12 +252,9 @@ extension Workspace {
         }
 
         guard selection == source,
-              grade.timeline == capturedTimeline,
-              navigationRevision == capturedRevision else {
+              grade.timeline == capturedTimeline else {
             job?.cancel(detail: "Stopped because the clip or timeline changed.")
-            if selection == source {
-                reportDialogueLevel("Dialogue wasn’t levelled because the timeline changed meanwhile. Try again.")
-            }
+            reportDialogueLevelOvertaken(source: source)
             return
         }
 
@@ -289,6 +282,12 @@ extension Workspace {
         edit("Level Dialogue", scope: .timeline, grade: next)
         job?.finish(detail: summary)
         reportDialogueLevel(summary)
+    }
+
+    /// Playing, scrubbing and picking a shot are fine while measuring; only an edit to the timeline stops it.
+    private func reportDialogueLevelOvertaken(source: URL) {
+        guard selection == source else { return }
+        reportDialogueLevel("Dialogue wasn’t levelled because the timeline changed meanwhile. Try again.")
     }
 
     private func reportDialogueLevel(_ message: String) {
