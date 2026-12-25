@@ -1402,6 +1402,19 @@
     },
     {
       "kind": "shortcutAction",
+      "id": "exportCollection",
+      "where": "Sources/LuttyCore/Shortcuts.swift:192",
+      "cli": [
+        "collection export"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
       "id": "applyBatch",
       "where": "Sources/LuttyCore/Shortcuts.swift:115",
       "cli": [

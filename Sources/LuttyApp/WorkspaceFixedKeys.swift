@@ -12,6 +12,10 @@ extension Workspace {
     /// Where fixed keys work now. A place is listed only when its keys would do something.
     var fixedKeyPlaces: Set<FixedKey.Place> {
         var places: Set<FixedKey.Place> = []
+        if collectionsActive {
+            places.insert(.collection)
+            return places
+        }
         if page == .touchUp, retouchEditing {
             places.insert(.retouch)
             if selectedRetouchOperation != nil || selectedRetouchSpot != nil { places.insert(.retouchSelection) }
@@ -107,6 +111,28 @@ extension Workspace {
             composite.updateDraftRegion(id: id, rect: CompositeWorkspace.clampedDraftRect(moved))
         case .regionDelete:
             if let composite = loadedRecord?.composite, let id = composite.selectedRegionID { composite.removeDraftRegion(id: id) }
+        case .collectionNavigate:
+            if let dir = Self.collectionDirection(for: chord.key) {
+                collections.navigate(dir, extending: false)
+            }
+        case .collectionExtendSelection:
+            if let dir = Self.collectionDirection(for: chord.key) {
+                collections.navigate(dir, extending: true)
+            }
+        case .collectionReorder:
+            if let dir = Self.collectionDirection(for: chord.key) {
+                collections.reorderByKeys(dir)
+            }
+        case .collectionToggleLarge:
+            collections.toggleLarge()
+        case .collectionRemove:
+            collections.removeSelected()
+        case .collectionRate:
+            if let digit = Int(chord.key) { collections.setRating(digit) }
+        case .collectionPreviousFrame:
+            collections.stepSelectedFrame(by: -1)
+        case .collectionNextFrame:
+            collections.stepSelectedFrame(by: 1)
         case .escape:
             let step = escapeStep
             // A style about to be previewed is dropped along with anything else.
@@ -150,6 +176,7 @@ extension Workspace {
         if semanticLoaded, semantic.similarAnchor != nil { return .clearSimilar }
         if page == .looks, stylesDrilledMaskID != nil { return .leaveMaskDetails }
         if cullActive { return cull.compareWithBest ? .leaveCompareWithBest : .leaveCull }
+        if collectionsActive { return collections.viewMode == .large ? .closeCollectionLarge : .leaveCollections }
         return nil
     }
 
@@ -186,6 +213,18 @@ extension Workspace {
         case .leaveMaskDetails: exitLocalMaskDrillIn()
         case .leaveCompareWithBest: toggleCompareWithBest()
         case .leaveCull: setCullMode(false)
+        case .closeCollectionLarge: collections.setViewMode(.grid)
+        case .leaveCollections: collections.close()
+        }
+    }
+
+    private static func collectionDirection(for key: String) -> CollectionsController.Direction? {
+        switch key {
+        case "left": .left
+        case "right": .right
+        case "up": .up
+        case "down": .down
+        default: nil
         }
     }
 
@@ -197,6 +236,7 @@ extension Workspace {
         return switch tabPage {
         case .media: policy.isVisible(.media)
         case .cull: policy.isVisible(.cull)
+        case .collections: policy.isVisible(.media) && supportsCollections
         case .look: policy.isVisible(.styles)
         case .touchUp, .frame: policy.isVisible(.picture)
         case .edit: policy.isVisible(.video)
@@ -240,12 +280,16 @@ extension Workspace {
         }
         switch tabPage {
         case .media:
+            if collectionsLoaded { collections.close() }
             setCullMode(false)
             if page != .media { page = .media }
             tutorials.perform(.tab(.media))
         case .cull:
+            if collectionsLoaded { collections.close() }
             if page != .media { page = .media }
             setCullMode(true)
+        case .collections:
+            collections.open()
         case .look: go(.looks)
         case .touchUp: go(.touchUp)
         case .frame: go(.picture)

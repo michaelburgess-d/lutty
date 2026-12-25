@@ -64,6 +64,12 @@ enum FrameCommands {
            if needed. Keep identity, clocks, group indices and source file unchanged.
           lutty-cli frames extract Film.mkv ./keepers --plan picks.json
 
+        4. Or gather picks and photos from several films into a book. The files must be in the project.
+          lutty-cli --project Book.luttyproj collection create "Autumn Book"
+          lutty-cli --project Book.luttyproj collection add "Autumn Book" Film.mkv --plan picks.json --picks 1,3
+          lutty-cli --project Book.luttyproj collection add "Autumn Book" cover.jpg --position 1
+          lutty-cli --project Book.luttyproj collection proof "Autumn Book" review.pdf --captions
+
         Other recipes
           lutty-cli frames extract Film.mp4 ./exact --at 62.125,00:02:03.500
           lutty-cli frames extract Film.mp4 ./consecutive --at 62.125 --count 12 --step-frames 1

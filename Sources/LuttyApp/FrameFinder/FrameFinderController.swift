@@ -2819,6 +2819,15 @@ final class FrameFinderController: ObservableObject {
             .replacingOccurrences(of: #"\.$"#, with: "", options: .regularExpression)
     }
 
+    func exportablePlanForCollection() -> FramePlan? {
+        buildExportablePlan()
+    }
+
+    func preparedGradeForCollection() -> Grade? {
+        guard let workspace, let source = activeSourceURL else { return nil }
+        return preparedGrade(for: source, workspace: workspace)
+    }
+
     private func preparedGrade(for source: URL, workspace: Workspace) -> Grade? {
         guard renderMode == .edited else { return nil }
         var decision = workspace.grade

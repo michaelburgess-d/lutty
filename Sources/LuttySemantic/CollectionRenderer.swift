@@ -19,7 +19,11 @@ extension CollectionSource {
     }
 
     package func requireReady() throws {
-        switch state() {
+        try requireReady(state())
+    }
+
+    func requireReady(_ state: CollectionSourceState) throws {
+        switch state {
         case .ready: return
         case .missing: throw LuttyError.message("\(name) can’t be found. Connect its disk or find it in Media.")
         case .changed: throw LuttyError.message("\(name) is not the file that was chosen. Restore it, or accept the new one.")
@@ -60,7 +64,7 @@ public enum CollectionIntake {
     public static func picks(_ film: URL, grade: Grade?, plan input: FramePlan,
                              picks ids: Set<Int>? = nil) async throws -> [CollectionAddition] {
         let plan = try FrameFinder.named(input, source: film)
-        if let ids, !ids.isSubset(of: plan.picks.map(\.id)) {
+        if let ids, ids.isEmpty || !ids.isSubset(of: plan.picks.map(\.id)) {
             throw LuttyError.message("Those frames are not in this saved selection.")
         }
         let decision = try await FrameFinder.resolveGrade(film, grade, edited: plan.options.edited)
@@ -72,12 +76,18 @@ public enum CollectionIntake {
         source.credit = plan.options.credit
         let timeline = try await VideoFrameTimeline.load(from: film)
         let duration = await timeline.duration
+        let retimed = plan.options.edited && decision.timeline.hasRetimeEdits
+            ? try await timeline.frameMap(for: decision.timeline) : nil
         return try await plan.picks.filter { ids?.contains($0.id) ?? true }.asyncMap { pick in
             // An edited pick's own timestamp is on the edited clock, so it is found again by its place in the film.
             let chosen = CMTime(value: pick.value, timescale: pick.timescale)
             guard let frame = try await timeline.nearestFrame(to: pick.source, within: 0..<duration, excluding: []),
                   plan.options.edited || frame == chosen else {
                 throw LuttyError.message("\(film.lastPathComponent) has no frame at \(FrameSearch.timecode(pick.source)).")
+            }
+            // A blended picture is no single frame of the film, so taking the nearest would give a different one.
+            if let retimed, try await timeline.resolvedTick(at: pick.time, map: retimed)?.source != frame {
+                throw LuttyError.message("A speed change blends the frame at \(FrameSearch.timecode(pick.time)) with another, so it can’t be kept in a collection.")
             }
             let cues = pick.groups.flatMap { plan.targets[$0].cueIDs }
             return CollectionAddition(source: source, placement: CollectionPlacement(
@@ -95,7 +105,8 @@ public enum CollectionIntake {
         try source.requireReady()
         let timeline = try await VideoFrameTimeline.load(from: source.url)
         let time = try await timeline.steppedTimestamp(from: CMTime(value: frame.value, timescale: frame.timescale), by: count)
-        return CollectionFrame(value: time.value, timescale: time.timescale)
+        return CollectionFrame(value: time.value, timescale: time.timescale,
+                               editedTime: frame.editedTime.map { $0 + time.seconds - frame.seconds })
     }
 
     /// Takes the file now at a source's path as the chosen one. For a film, every frame in use must be in it at exactly
@@ -147,6 +158,7 @@ public actor CollectionRenderer {
 
     private struct SessionKey: Hashable {
         let source: UUID
+        let path: String
         let revision: CollectionRevision
         let edited: Bool
     }
@@ -154,7 +166,8 @@ public actor CollectionRenderer {
     private let edits: Edits
     private let engine = GradeEngine(context: SharedCIContexts.working)
     private var sessions: [SessionKey: (session: FrameSession, credit: FrameCredit?)] = [:]
-    private var verified: Set<SessionKey> = []
+    /// The file as it was when last checked. Checking all of it again waits until its size or dates change.
+    private var verified: [SessionKey: UnifyFileFingerprint] = [:]
 
     public init(edits: @escaping Edits) {
         self.edits = edits
@@ -166,11 +179,14 @@ public actor CollectionRenderer {
         guard let source = collection.source(of: placement) else {
             throw LuttyError.message("That picture’s file is not in \(collection.name).")
         }
-        let key = SessionKey(source: source.id, revision: source.revision, edited: placement.showsEdits)
-        if !verified.contains(key) {
+        let key = SessionKey(source: source.id, path: source.path, revision: source.revision, edited: placement.showsEdits)
+        let file = UnifyFileFingerprint.resolved(source.url)
+        if file == nil || verified[key] != file {
+            sessions[key] = nil
             try source.requireReady()
-            verified.insert(key)
+            verified[key] = file
         }
+        if credited { try source.credit?.validate() }
         let looks = collection.looks(for: placement)
         guard source.kind == .film else {
             return try await photo(source, showsEdits: placement.showsEdits, looks: looks)
@@ -189,7 +205,7 @@ public actor CollectionRenderer {
     /// Forgets open files, for when a file or its edits changed.
     public func reset() {
         sessions = [:]
-        verified = []
+        verified = [:]
     }
 
     private func photo(_ source: CollectionSource, showsEdits: Bool,
@@ -203,19 +219,30 @@ public actor CollectionRenderer {
             grade.input = PreviewMedia.defaultInput(for: source.url, inherited: nil)
         }
         grade = try await engine.preparedGrade(for: source.url, with: grade)
-        let image = engine.render(
-            try engine.openStill(source.url, lensCorrection: grade.geometry.rawLensCorrection, input: grade.input),
-            with: grade)
         var options = FrameOptions()
         options.stillColour = "srgb"
         options.filmLook = looks.source
         options.bookLook = looks.collection
-        return try FrameTreatment(options, matchVideo: false).render(image)
+        let treatment = try FrameTreatment(options, matchVideo: false)
+        return try autoreleasepool {
+            try treatment.render(engine.render(
+                try engine.openStill(source.url, lensCorrection: grade.geometry.rawLensCorrection, input: grade.input),
+                with: grade))
+        }
     }
 
     private func session(_ source: CollectionSource, key: SessionKey, credit: FrameCredit?) async throws -> FrameSession {
         if let open = sessions[key], credit == nil || open.credit == credit { return open.session }
-        let grade = key.edited ? try await edits(source.url) ?? Grade() : nil
+        var grade: Grade?
+        if key.edited {
+            grade = try await edits(source.url)
+            if grade == nil {
+                await PreviewMedia.CameraLogTags.shared.inspect(source.url)
+                var unedited = Grade()
+                unedited.input = PreviewMedia.defaultInput(for: source.url, inherited: nil)
+                grade = unedited
+            }
+        }
         let decision = try await FrameFinder.resolveGrade(source.url, grade, edited: key.edited)
         let options = FrameOptions(count: 1, edited: key.edited, credit: credit)
         let plan = FramePlan(identity: try FrameFinder.identity(source.url, grade: decision), options: options,
@@ -234,17 +261,25 @@ public actor CollectionRenderer {
         let edits = session.grade.timeline
         if session.options.edited, edits.changesPlayback {
             let map = try await session.timeline.frameMap(for: edits)
-            let visible = map.editedTimes(forSourceTime: source).filter { $0 < map.editedDuration }
-            guard let shown = visible.min(by: { distance($0, to: frame) < distance($1, to: frame) }) else {
+            var visible = map.editedTimes(forSourceTime: source).filter { $0 < map.editedDuration }
+            // A freeze shows one frame for a while, so keep the moment that was chosen in it.
+            if let chosen = frame.editedTime.map({ CMTime(seconds: $0, preferredTimescale: 1_000_000_000) }),
+               map.segments.contains(where: {
+                   $0.kind == .freeze && $0.sourceStartTime == source && $0.startTime <= chosen && chosen < $0.endTime
+               }) {
+                visible.append(chosen)
+            }
+            guard !visible.isEmpty else {
                 throw LuttyError.message("This frame is cut from the edited video. Show the original, or choose another frame.")
             }
-            time = shown
+            visible.sort { distance($0, to: frame) < distance($1, to: frame) }
             if edits.hasRetimeEdits {
-                guard let tick = try await session.timeline.resolvedTick(at: shown.seconds, map: map),
-                      tick.source == source else {
-                    throw LuttyError.message("A speed change blends this frame with another. Show the original, or choose another frame.")
+                guard let tick = try await tick(showing: source, near: visible, in: map, of: session.timeline) else {
+                    throw LuttyError.message("A speed change skips this frame or blends it with another. Show the original, or choose another frame.")
                 }
-                time = tick.time
+                time = tick
+            } else {
+                time = visible[0]
             }
             guard map.activeTransition(atEditedTime: time) == nil else {
                 throw LuttyError.message("A transition mixes this frame with another. Show the original, or choose another frame.")
@@ -252,6 +287,18 @@ public actor CollectionRenderer {
         }
         return FramePick(id: 1, requested: time.seconds, time: time.seconds, source: source.seconds,
                          value: time.value, timescale: time.timescale, groups: [0])
+    }
+
+    /// The first output frame that shows exactly this source frame. The one starting before it can still show the last.
+    private func tick(showing source: CMTime, near times: [CMTime], in map: TimelineTimeMap,
+                      of timeline: VideoFrameTimeline) async throws -> CMTime? {
+        for shown in times {
+            if let tick = try await timeline.resolvedTick(at: shown.seconds, map: map), tick.source == source { return tick.time }
+            if let next = await timeline.retimedTime(from: shown.seconds, by: 1, end: map.editedDuration,
+                                                     frameDuration: map.conformedFrameRate?.frameDuration),
+               let tick = try await timeline.resolvedTick(at: next.seconds, map: map), tick.source == source { return tick.time }
+        }
+        return nil
     }
 
     private func distance(_ time: CMTime, to frame: CollectionFrame) -> Double {

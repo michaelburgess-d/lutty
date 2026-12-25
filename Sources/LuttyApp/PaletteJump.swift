@@ -532,9 +532,15 @@ struct PaletteHighlight: View {
 extension Workspace {
     /// Media's other sections are not in Cull's inspector, so going to one of them leaves Cull.
     func leaveCull(toShow sectionID: String) {
+        guard LuttySectionRegistry.page(for: sectionID) == .media else { return }
+        let inCollections = sectionID.hasPrefix("media.collections.")
+        if collectionsLoaded, collections.isOpen, !inCollections {
+            collections.close()
+        }
         let inCull = ["media.cull", "media.cull.options", "media.info", "media.info.technical", "media.missing"]
-        guard cull.isCullMode, LuttySectionRegistry.page(for: sectionID) == .media, !inCull.contains(sectionID) else { return }
-        setCullMode(false)
+        if cull.isCullMode, !inCull.contains(sectionID) {
+            setCullMode(false)
+        }
     }
 
     /// Opens the tab and inspector disclosure for a registered `LuttySectionRegistry` section ID

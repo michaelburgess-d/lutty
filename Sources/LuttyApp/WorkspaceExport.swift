@@ -1503,6 +1503,7 @@ extension Workspace {
         !exportTasks.isEmpty || exportJobs.contains { $0.status == .waiting }
             || (unifyLoaded && unify.hasActiveWork)
             || (loadedRecord?.composite.isExporting == true)
+            || (collectionsLoaded && collections.exporting)
     }
 
     /// Wait for every pending export, including its final status update, before replying to a quit request.

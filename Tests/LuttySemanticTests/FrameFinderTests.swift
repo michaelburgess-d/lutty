@@ -239,9 +239,16 @@ struct FrameFinderTests {
             let kept = CMTime(value: 1, timescale: 10)..<CMTime(value: 9, timescale: 10)
             let changed = cut.timeline.keepOnly(sourceRanges: [kept], sourceDuration: CMTime(value: 1, timescale: 1))
             try #require(changed)
-            for (name, grade) in [("source", nil), ("edited", cut)] as [(String, Grade?)] {
+            // At one and a half times the speed, an output frame can start after the film's own frame does.
+            var fast = Grade()
+            let second = CMTime(value: 1, timescale: 1)
+            let whole = try #require(fast.timeline.segments(sourceDuration: second).first).id
+            let rate = try #require(RationalRate(numerator: 3, denominator: 2))
+            let sped = fast.timeline.setSpeed(segmentID: whole, rate: rate, slowMotionMethod: .nearest, sourceDuration: second)
+            try #require(sped)
+            for (name, grade) in [("source", nil), ("edited", cut), ("fast", fast)] as [(String, Grade?)] {
                 // More frames than are encoded at once.
-                let targets = (0..<7).map { FrameTarget(time: 0.05 + Double($0) * 0.1) }
+                let targets = (0..<7).map { FrameTarget(time: 0.05 + Double($0) * (name == "fast" ? 0.09 : 0.1)) }
                 let plan = try await FrameFinder.plan(source: file, grade: grade, targets: targets,
                                                       options: FrameOptions(count: 1, edited: grade != nil))
                 try #require(plan.picks.count == 7)
@@ -277,7 +284,7 @@ struct FrameFinderTests {
                 let first = try await CollectionIntake.frames(file, at: [0], showsEdits: grade != nil)
                 let id = try #require(try collection.add(first).first)
                 let opening = try #require(collection.placements.first { $0.id == id })
-                if grade == nil {
+                if name != "edited" {
                     _ = try await renderer.image(opening, in: collection)
                 } else {
                     await #expect(throws: LuttyError.self) { _ = try await renderer.image(opening, in: collection) }

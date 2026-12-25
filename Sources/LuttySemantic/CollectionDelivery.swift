@@ -12,6 +12,8 @@ public struct CollectionExportOptions: Equatable, Sendable {
     public var contactSheet = true
     /// Leaves out pictures whose file is missing or changed. Otherwise one of them stops the export.
     public var skipsUnavailable = false
+    /// Pictures to leave out, each with the reason it can’t be drawn.
+    public var excluded: [UUID: String] = [:]
 
     public init() {}
 }
@@ -76,7 +78,12 @@ public enum CollectionDelivery {
         for index in written.pictures.indices {
             try Task.checkCancellation()
             guard let placement = placements[written.pictures[index].id] else { continue }
-            let image = try await renderer.image(placement, in: collection, credited: options.credited)
+            let image: CIImage
+            do {
+                image = try await renderer.image(placement, in: collection, credited: options.credited)
+            } catch let error as LuttyError {
+                throw LuttyError.message("Picture \(written.pictures[index].position): \(error.localizedDescription)")
+            }
             let file = directory.appending(path: written.pictures[index].filename)
             try autoreleasepool {
                 sheet?.draw(try engine.thumbnail(image, longEdge: 320), for: index)
@@ -90,20 +97,33 @@ public enum CollectionDelivery {
                 try engine.writeCapturedFrame(CIImage(cgImage: image), to: $0)
             })
         }
-        try requireUnchanged(collection, pictures: written.pictures)
+        try requireUnchanged(collection, pictures: written.pictures, credited: options.credited)
         try Task.checkCancellation()
-        for file in pending {
-            let verified = try file.folder.verifiedFile(file.staged)
-            _ = try ExportPublication.publish(file.staged, expected: verified.identity, to: file.output)
+        var published: [(file: URL, identity: UnifyFileIdentity)] = []
+        do {
+            for file in pending {
+                let verified = try file.folder.verifiedFile(file.staged)
+                published.append((file.output, try ExportPublication.publish(file.staged, expected: verified.identity, to: file.output)))
+            }
+        } catch {
+            // Leave no partial set, and touch only files this export made.
+            for made in published where UnifyFileIdentity.regularFile(at: made.file) == made.identity {
+                try? FileManager.default.removeItem(at: made.file)
+            }
+            throw error
         }
         return written
     }
 
     /// A file replaced while its pictures were drawn would leave a set made from two versions.
-    static func requireUnchanged(_ collection: MediaCollection, pictures: [CollectionExport.Picture]) throws {
+    static func requireUnchanged(_ collection: MediaCollection, pictures: [CollectionExport.Picture],
+                                 credited: Bool) throws {
         let drawn = Set(pictures.map(\.id))
         let used = Set(collection.placements.filter { drawn.contains($0.id) }.map(\.sourceID))
-        for source in collection.sources where used.contains(source.id) { try source.requireReady() }
+        for source in collection.sources where used.contains(source.id) {
+            try source.requireReady()
+            if credited { try source.credit?.validate() }
+        }
     }
 
     static func plan(_ collection: MediaCollection, options: CollectionExportOptions) throws -> CollectionExport {
@@ -111,12 +131,13 @@ public enum CollectionDelivery {
         let states = Dictionary(uniqueKeysWithValues: collection.sources.map { ($0.id, $0.state()) })
         for (index, placement) in collection.placements.enumerated() {
             guard let source = collection.source(of: placement) else { continue }
+            if let reason = options.excluded[placement.id] {
+                written.omitted.append(.init(position: index + 1, id: placement.id, source: source.name, reason: reason))
+                continue
+            }
             let state = states[source.id] ?? .missing
             guard state == .ready else {
-                guard options.skipsUnavailable else {
-                    try source.requireReady()
-                    continue
-                }
+                if !options.skipsUnavailable { try source.requireReady(state) }
                 written.omitted.append(.init(position: index + 1, id: placement.id, source: source.name, reason: state.rawValue))
                 continue
             }

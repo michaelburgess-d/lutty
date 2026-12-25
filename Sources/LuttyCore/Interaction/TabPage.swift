@@ -1,7 +1,7 @@
 /// The pages named at the top of a tab, in order. ⌃1, ⌃2 and ⌃3 open them, and each keeps its number when a project
 /// hides the others.
 public enum TabPage: String, CaseIterable, Codable, Hashable, Sendable {
-    case media, cull
+    case media, cull, collections
     case look, touchUp, frame
     case edit, effects, audio
     case capture, stream
@@ -16,7 +16,7 @@ public enum TabPage: String, CaseIterable, Codable, Hashable, Sendable {
     /// The pages beside `page`, which is a page's automation name. Empty for a tab with one page.
     public static func beside(_ page: String) -> [TabPage] {
         switch page {
-        case "media": [.media, .cull]
+        case "media": [.media, .cull, .collections]
         case "looks", "touchup", "picture": [.look, .touchUp, .frame]
         case "video", "video-effects", "audio": [.edit, .effects, .audio]
         case "record": [.capture, .stream]
@@ -41,7 +41,7 @@ public enum TabPage: String, CaseIterable, Codable, Hashable, Sendable {
         switch self {
         case .media, .look, .edit, .capture, .reel, .batch, .generate, .files, .help: .firstPage
         case .cull, .touchUp, .effects, .stream, .composite, .workflows, .cloudEdit, .carousel, .updates: .secondPage
-        case .frame, .audio, .sets: .thirdPage
+        case .collections, .frame, .audio, .sets: .thirdPage
         }
     }
 
@@ -49,6 +49,7 @@ public enum TabPage: String, CaseIterable, Codable, Hashable, Sendable {
         switch self {
         case .media: "Media"
         case .cull: "Cull"
+        case .collections: "Collections"
         case .look: "Look"
         case .touchUp: "TouchUp"
         case .frame: "Frame"

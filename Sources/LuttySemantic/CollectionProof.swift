@@ -77,9 +77,12 @@ extension CollectionDelivery {
             omitted: planned.omitted, lowResolution: [])
         if dryRun { return result }
 
-        let staging = StagingFolders()
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let staging = try ExportStaging(beside: file)
         defer { staging.finish() }
-        let pages = try ProofPages(options)
+        let staged = staging.url.appendingPathComponent("proof.pdf")
+        try staging.requireUnused(staged)
+        let pages = try ProofPages(options, at: staged)
         let placements = Dictionary(uniqueKeysWithValues: collection.placements.map { ($0.id, $0) })
         for (index, picture) in planned.pictures.enumerated() {
             try Task.checkCancellation()
@@ -90,12 +93,16 @@ extension CollectionDelivery {
             if resolution < 150 { result.lowResolution.append(picture.position) }
             await progress?(index + 1, planned.pictures.count)
         }
-        let data = pages.finish()
-        try requireUnchanged(collection, pictures: planned.pictures)
+        pages.finish()
+        // A full disk stops the PDF writer without an error, so read it back.
+        guard CGPDFDocument(staged as CFURL)?.numberOfPages == planned.pictures.count else {
+            throw LuttyError.message("The PDF can’t be saved. Check that the disk has space.")
+        }
+        try staging.recordWritten(staged)
+        try requireUnchanged(collection, pictures: planned.pictures, credited: options.credited)
         try Task.checkCancellation()
-        let staged = try staging.write(file, number: 0) { try data.write(to: $0, options: .withoutOverwriting) }
-        let verified = try staged.folder.verifiedFile(staged.staged)
-        _ = try ExportPublication.publish(staged.staged, expected: verified.identity, to: file)
+        let verified = try staging.verifiedFile(staged)
+        _ = try ExportPublication.publish(staged, expected: verified.identity, to: file)
         return result
     }
 }
@@ -104,13 +111,12 @@ private final class ProofPages {
     private static let resolution: CGFloat = 300
 
     private let context: CGContext
-    private let data = NSMutableData()
     private let engine = GradeEngine(context: SharedCIContexts.working)
     private let page: CGRect
     private let picture: CGRect
     private let margin: CGFloat
 
-    init(_ options: CollectionProofOptions) throws {
+    init(_ options: CollectionProofOptions, at file: URL) throws {
         page = CGRect(origin: .zero, size: options.pageSize)
         margin = CGFloat(options.margin) * 72 / 25.4
         var area = page.insetBy(dx: margin, dy: margin)
@@ -121,7 +127,7 @@ private final class ProofPages {
         }
         picture = area
         var box = page
-        guard let consumer = CGDataConsumer(data: data), let context = CGContext(consumer: consumer, mediaBox: &box, nil) else {
+        guard let context = CGContext(file as CFURL, mediaBox: &box, nil) else {
             throw LuttyError.message("The PDF can’t be made.")
         }
         self.context = context
@@ -145,9 +151,8 @@ private final class ProofPages {
         return Int((72 / scale).rounded())
     }
 
-    func finish() -> Data {
+    func finish() {
         context.closePDF()
-        return data as Data
     }
 
     /// The PDF keeps a JPEG as it is. Any other image is stored uncompressed, which makes a book gigabytes.

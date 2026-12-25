@@ -185,7 +185,7 @@ enum CollectionCommands {
     }
 
     private static func source(_ path: String, in collection: MediaCollection) throws -> CollectionSource {
-        let file = LibraryPathKey.normalizedFilePath(WorkspaceState.path(path))
+        let file = WorkspaceState.mediaPath(path)
         let named = collection.sources.filter { $0.name == path }
         guard let source = collection.sources.first(where: { $0.path == file }) ?? (named.count == 1 ? named[0] : nil) else {
             throw CLIError.failed("E_COLLECTION", "\(path) is not in \(collection.name).")
@@ -273,7 +273,7 @@ enum CollectionCommands {
             let plan: FramePlan
             do { plan = try JSONDecoder().decode(FramePlan.self, from: Data(contentsOf: URL(fileURLWithPath: WorkspaceState.path(path)))) }
             catch { throw CLIError.failed("E_MEDIA", "That saved selection can’t be read. \(error.localizedDescription)") }
-            let picks = try c["picks"].map { Set(try $0.split(separator: ",").map { try c.integer(String($0), in: 1...Int.max, label: "picks") }) }
+            let picks = try c["picks"].map { Set(try $0.components(separatedBy: ",").map { try c.integer($0, in: 1...Int.max, label: "picks") }) }
             let grade = plan.options.edited ? try await grade(files[0], in: snapshot.state) : nil
             additions = try await CollectionIntake.picks(files[0], grade: grade, plan: plan, picks: picks)
         } else {
@@ -323,8 +323,8 @@ enum CollectionCommands {
                     try source.requireReady()
                     guard let found = try await CollectionIntake.frames(source.url, at: [time]).first?.placement.frame else { continue }
                     next = found
+                    next.editedTime = frame.editedTime.map { $0 + next.seconds - frame.seconds }
                 }
-                next.editedTime = frame.editedTime.map { $0 + next.seconds - frame.seconds }
                 moved[placement.id] = (frame, next)
             }
         }
@@ -357,6 +357,7 @@ enum CollectionCommands {
         }
         let chosen = chooses ? try FrameCommands.layer(c, "") : nil
         if chosen?.style == "lut", chosen?.fingerprint == nil { throw CLIError.failed("E_MEDIA", "That LUT can’t be read.") }
+        if let lut = chosen?.lut { _ = try Cube(file: lut) }
         let strength = try c["strength"].map { try c.number($0, in: 0...1, label: "strength") }
         func next(_ current: FrameLook?) throws -> FrameLook? {
             if clears || chooses { return chosen }
@@ -425,7 +426,7 @@ enum CollectionCommands {
         let snapshot = try await read(project, c)
         let collection = try find(c.arguments[0], in: snapshot.collections)
         let directory = URL(fileURLWithPath: WorkspaceState.path(c.arguments[1]))
-        let grades = try await grades(collection, in: snapshot.state)
+        let grades = c["dry-run"] == nil ? try await grades(collection, in: snapshot.state) : [:]
         let renderer = CollectionRenderer { grades[$0.path] }
         let written = try await CollectionDelivery.export(collection, using: renderer, to: directory, options: options,
                                                            dryRun: c["dry-run"] != nil)
@@ -459,7 +460,7 @@ enum CollectionCommands {
         let snapshot = try await read(project, c)
         let collection = try find(c.arguments[0], in: snapshot.collections)
         let file = URL(fileURLWithPath: WorkspaceState.path(c.arguments[1]))
-        let grades = try await grades(collection, in: snapshot.state)
+        let grades = c["dry-run"] == nil ? try await grades(collection, in: snapshot.state) : [:]
         let renderer = CollectionRenderer { grades[$0.path] }
         let proof = try await CollectionDelivery.proof(collection, using: renderer, to: file, options: options,
                                                        dryRun: c["dry-run"] != nil)
@@ -474,7 +475,7 @@ enum CollectionCommands {
     private static func grades(_ collection: MediaCollection, in state: WorkspaceState) async throws -> [String: Grade] {
         let edited = Set(collection.placements.filter(\.showsEdits).map(\.sourceID))
         var grades: [String: Grade] = [:]
-        for source in collection.sources where edited.contains(source.id) {
+        for source in collection.sources where edited.contains(source.id) && source.state() == .ready {
             grades[source.path] = try await grade(source.url, in: state)
         }
         return grades
@@ -482,6 +483,7 @@ enum CollectionCommands {
 
     /// The project's edits for a file, as `frames extract --render edited` reads them.
     private static func grade(_ file: URL, in state: WorkspaceState) async throws -> Grade {
+        await PreviewMedia.CameraLogTags.shared.inspect(file)
         var grade = try state.decision(file.path).grade(library: state.styleURLs)
         grade.textTokenContext = await TextCommands.tokenContext(for: file.path, in: state, overlays: grade.textOverlays)
         return grade

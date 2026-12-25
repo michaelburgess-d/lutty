@@ -954,6 +954,14 @@ private struct GoMenuCommands: View {
                     .menuShortcut(destination.shortcut, in: settings.shortcuts)
                     .disabled(loaded.isDisabled)
                     .help(loaded.tooltip(whenEnabled: destination.railDetail(for: policy)))
+
+                    if destination == .media && workspace.supportsCollections {
+                        Button("Collections") {
+                            workspace.open(.collections)
+                        }
+                        .disabled(loaded.isDisabled)
+                        .help(loaded.tooltip(whenEnabled: "Open Collections on Media to build ordered sets of photos and film frames."))
+                    }
                 }
             }
         }
@@ -987,12 +995,16 @@ private struct MediaMenuCommands: View {
             .disabled(markAvailability.isDisabled)
             .help(markAvailability.tooltip(whenEnabled: "Give the current file or selection five stars."))
 
+            let rejectAvailability = ActionAvailability.firstBlocker([
+                markAvailability,
+                .when(!workspace.collectionsActive, disabledReason: "Reject isn’t used in Collections."),
+            ])
             Button(MenuShortcutHelper.singleKeyTitle("Reject", action: .markReject, in: settings.shortcuts)) {
                 workspace.markCurrent(.reject)
             }
             .menuShortcut(.markReject, in: settings.shortcuts)
-            .disabled(markAvailability.isDisabled)
-            .help(markAvailability.tooltip(whenEnabled: "Reject the current file or selection."))
+            .disabled(rejectAvailability.isDisabled)
+            .help(rejectAvailability.tooltip(whenEnabled: "Reject the current file or selection."))
 
             Button(MenuShortcutHelper.singleKeyTitle("Clear Stars", action: .clearMark, in: settings.shortcuts)) {
                 workspace.markCurrent(.unmarked)
@@ -1077,6 +1089,28 @@ private struct MediaMenuCommands: View {
             Button("Find Frames…", action: workspace.openFrameFinder)
                 .disabled(saveFrameAvailability.isDisabled)
                 .help(saveFrameAvailability.tooltip(whenEnabled: "Find still pictures in this video by what is said, by time or by moment, and export them."))
+
+            if workspace.supportsCollections {
+                let targets = Array(workspace.selectedTargets)
+                let addAvailability = ActionAvailability.firstBlocker([
+                    loaded,
+                    .when(!workspace.collectionsActive, disabledReason: "Select photos or a video in Media first."),
+                    .when(!targets.isEmpty, disabledReason: "Select a photo or video first."),
+                ])
+                Menu("Add to Collection") {
+                    CollectionAddMenuItems(
+                        collections: workspace.collections,
+                        onChooseExisting: { id in
+                            workspace.collections.addFromMedia(files: targets, to: id)
+                        },
+                        onNewCollection: {
+                            workspace.collections.promptNewCollection(pendingMedia: targets)
+                        }
+                    )
+                }
+                .disabled(addAvailability.isDisabled)
+                .help(addAvailability.tooltip(whenEnabled: "Add the selected photos or the shown video frame to a collection."))
+            }
 
             let enhanceAvailability = ActionAvailability.firstBlocker([
                 loaded,
@@ -1421,6 +1455,9 @@ struct UnifiedHistoryMenuCommands: View {
             case .workflowGraph:
                 UnifiedWorkflowGraphHistoryMenuItems(workspace: workspace, automation: workspace.automation,
                                                      undo: performUndo, redo: performRedo)
+            case .collections:
+                UnifiedCollectionsHistoryMenuItems(workspace: workspace, collections: workspace.collections,
+                                                   undo: performUndo, redo: performRedo)
             }
         }
     }
@@ -1567,6 +1604,25 @@ private struct UnifiedWorkflowGraphHistoryMenuItems: View {
             redoTitle: redoTitle ?? "Redo",
             canUndo: automation.canUndoGraph,
             canRedo: automation.canRedoGraph,
+            undo: undo, redo: redo)
+    }
+}
+
+private struct UnifiedCollectionsHistoryMenuItems: View {
+    let workspace: Workspace
+    @ObservedObject var collections: CollectionsController
+    let undo: () -> Void
+    let redo: () -> Void
+
+    var body: some View {
+        let _ = (collections.canUndo, collections.canRedo, collections.undoTitle, collections.redoTitle)
+        let undoTitle = workspace.formattedHistoryTitle(for: .undo, document: .collections)
+        let redoTitle = workspace.formattedHistoryTitle(for: .redo, document: .collections)
+        HistoryMenuPair(
+            undoTitle: undoTitle ?? "Undo",
+            redoTitle: redoTitle ?? "Redo",
+            canUndo: collections.canUndo,
+            canRedo: collections.canRedo,
             undo: undo, redo: redo)
     }
 }

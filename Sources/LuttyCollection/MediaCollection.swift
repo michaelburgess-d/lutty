@@ -170,6 +170,14 @@ public struct MediaCollection: Identifiable, Codable, Equatable, Sendable {
     @discardableResult
     public mutating func add(_ additions: [CollectionAddition], at index: Int? = nil,
                              repeats: Bool = false) throws -> [UUID] {
+        var updated = self
+        let added = try updated.insert(additions, at: index, repeats: repeats)
+        // Nothing changes when every picture was already here, or when one of them can't be added.
+        if !added.isEmpty { self = updated }
+        return added
+    }
+
+    private mutating func insert(_ additions: [CollectionAddition], at index: Int?, repeats: Bool) throws -> [UUID] {
         // The first pictures to arrive with one shared look give it to the whole collection.
         if placements.isEmpty, look == nil, let shared = additions.first?.placement.collectionLook,
            additions.allSatisfy({ $0.placement.collectionLook == shared }) {

@@ -9,6 +9,8 @@ public struct CollectionSearchResult: Codable, Equatable, Sendable {
         public enum Evidence: String, Codable, Sendable { case dialogue, picture }
 
         public var source: String
+        /// The file's path, for when two have the same name.
+        public var file: String
         public var evidence: Evidence
         /// The time to add a frame at. Nil for a photo.
         public var seconds: Double?
@@ -24,6 +26,8 @@ public struct CollectionSearchResult: Codable, Equatable, Sendable {
 
     public struct Coverage: Codable, Equatable, Sendable {
         public var source: String
+        /// The file's path, for when two have the same name.
+        public var file: String
         /// Subtitle files and streams that were read.
         public var tracks: [String]
         /// Seconds between the pictures looked at. Nil when none were.
@@ -52,17 +56,30 @@ public enum CollectionSearch {
 
         var vector: [Float]?
         var indexed: [String: SemanticIndexStore.StoredItem] = [:]
+        var pictureProblem = "no search model is installed."
         if let model, !ready.isEmpty {
-            _ = try await SemanticIndexer().index(urls: ready.map(\.url), model: model, store: store)
-            vector = try await model.embedQuery(query)
-            for item in try store.fetchAll(modelID: model.modelID, modelVersion: model.modelVersion) {
-                indexed[item.url.standardizedFileURL.path] = item
+            do {
+                _ = try await SemanticIndexer().index(urls: ready.map(\.url), model: model, store: store)
+                // By the file as it is now. A replaced film can still have its old pictures saved under the same path.
+                let wanted = Dictionary(ready.compactMap { source in
+                    (try? SemanticIndexStore.identityHash(for: source.url, modelID: model.modelID, modelVersion: model.modelVersion))
+                        .map { ($0, source.path) }
+                }, uniquingKeysWith: { first, _ in first })
+                for item in try store.fetchAll(modelID: model.modelID, modelVersion: model.modelVersion) {
+                    if let path = wanted[item.identityHash] { indexed[path] = item }
+                }
+                vector = try await model.embedQuery(query)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                // Subtitles can still be searched.
+                pictureProblem = error.localizedDescription
             }
         }
 
         for source in sources {
             try Task.checkCancellation()
-            var row = CollectionSearchResult.Coverage(source: source.name, tracks: [], problems: [])
+            var row = CollectionSearchResult.Coverage(source: source.name, file: source.path, tracks: [], problems: [])
             defer { coverage.append(row) }
             guard ready.contains(where: { $0.id == source.id }) else {
                 row.problems.append("The file is missing or changed.")
@@ -70,13 +87,14 @@ public enum CollectionSearch {
             }
             let placements = collection.placements.filter { $0.sourceID == source.id }
             if source.kind == .film {
-                for (label, load) in await subtitles(of: source, problems: &row.problems) {
+                for (label, offset, load) in try await subtitles(of: source, problems: &row.problems) {
                     do {
                         let document = try await load()
                         row.tracks.append(label)
                         dialogue += try FrameSearch.matches(document.cues, text: query, adjacent: true).map { hit in
-                            let start = hit.start ?? hit.time, end = hit.end ?? hit.time
-                            return .init(source: source.name, evidence: .dialogue, seconds: hit.time, start: start, end: end,
+                            let time = max(0, hit.time + offset)
+                            let start = (hit.start ?? hit.time) + offset, end = (hit.end ?? hit.time) + offset
+                            return .init(source: source.name, file: source.path, evidence: .dialogue, seconds: time, start: start, end: end,
                                          text: hit.label, track: label, isPlaced: placements.contains {
                                              $0.frame.map { (start...max(start, end)).contains($0.seconds) } ?? false
                                          })
@@ -90,17 +108,17 @@ public enum CollectionSearch {
                 if row.tracks.isEmpty, row.problems.isEmpty { row.problems.append("No subtitles.") }
             }
             guard let vector else {
-                row.problems.append("Pictures were not searched: no search model is installed.")
+                row.problems.append("Pictures were not searched: \(pictureProblem)")
                 continue
             }
-            guard let item = indexed[source.url.standardizedFileURL.path] else {
+            guard let item = indexed[source.path] else {
                 row.problems.append("Its pictures could not be read.")
                 continue
             }
             guard source.kind == .film else {
                 let score = SemanticRanking.cosineSimilarity(vector, item.meanEmbedding)
                 if score >= SemanticRanking.defaultThreshold {
-                    pictures.append(.init(source: source.name, evidence: .picture, score: Double(score), isPlaced: !placements.isEmpty))
+                    pictures.append(.init(source: source.name, file: source.path, evidence: .picture, score: Double(score), isPlaced: !placements.isEmpty))
                 }
                 continue
             }
@@ -108,7 +126,7 @@ public enum CollectionSearch {
             row.pictureInterval = interval
             pictures += best(item.frames.map { ($0.timeSeconds, SemanticRanking.cosineSimilarity(vector, $0.vector)) },
                              apart: interval * 1.5).map { hit in
-                .init(source: source.name, evidence: .picture, seconds: hit.time, score: Double(hit.score),
+                .init(source: source.name, file: source.path, evidence: .picture, seconds: hit.time, score: Double(hit.score),
                       isPlaced: placements.contains { $0.frame.map { abs($0.seconds - hit.time) <= interval / 2 } ?? false })
             }
         }
@@ -126,25 +144,43 @@ public enum CollectionSearch {
         return chosen
     }
 
-    private typealias Subtitles = (label: String, load: () async throws -> FrameSubtitles)
+    private typealias Subtitles = (label: String, offset: Double, load: () async throws -> FrameSubtitles)
 
     /// Subtitle files beside the film that share its name, then its own streams. The credit's choice is always read.
-    private static func subtitles(of source: CollectionSource, problems: inout [String]) async -> [Subtitles] {
+    private static func subtitles(of source: CollectionSource, problems: inout [String]) async throws -> [Subtitles] {
         let film = source.url
         let stem = film.deletingPathExtension().lastPathComponent.lowercased() + "."
-        var files = ((try? FileManager.default.contentsOfDirectory(
-            at: film.deletingLastPathComponent(), includingPropertiesForKeys: nil, options: .skipsHiddenFiles)) ?? [])
-            .filter { ["srt", "vtt"].contains($0.pathExtension.lowercased()) && $0.lastPathComponent.lowercased().hasPrefix(stem) }
-            .sorted { $0.lastPathComponent < $1.lastPathComponent }
-        if let sidecar = source.credit?.sidecar, !files.contains(where: { $0.path == sidecar.path }) { files.insert(sidecar, at: 0) }
-        var found: [Subtitles] = files.map { file in (file.lastPathComponent, { try await FrameSearch.load(file) }) }
+        let beside = (try? FileManager.default.contentsOfDirectory(
+            at: film.deletingLastPathComponent(), includingPropertiesForKeys: nil, options: .skipsHiddenFiles)) ?? []
+        // "Film.2.srt" belongs to "Film.2.mov" when there is one, not to "Film.mov".
+        let others = beside.filter(MediaFormats.isVideo)
+            .map { $0.deletingPathExtension().lastPathComponent.lowercased() + "." }
+            .filter { $0.count > stem.count && $0.hasPrefix(stem) }
+        var files = beside.filter { file in
+            let name = file.lastPathComponent.lowercased()
+            return ["srt", "vtt"].contains(file.pathExtension.lowercased()) && name.hasPrefix(stem)
+                && !others.contains(where: name.hasPrefix)
+        }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+        let credit = source.credit
+        let credited = credit?.sidecar.map { CanonicalPath.standardized($0.path) }
+        if let sidecar = credit?.sidecar, !files.contains(where: { CanonicalPath.standardized($0.path) == credited }) {
+            files.insert(sidecar, at: 0)
+        }
+        // The credit's own subtitles keep the shift they were given to match this film.
+        var found: [Subtitles] = files.map { file in
+            (file.lastPathComponent, CanonicalPath.standardized(file.path) == credited ? credit?.subtitleOffset ?? 0 : 0,
+             { try await FrameSearch.load(file) })
+        }
         do {
             for track in try await FrameSearch.tracks(film) {
-                found.append(("Stream \(track.id) (\(track.language))", { try await FrameSearch.load(film, track: track.id) }))
+                found.append(("Stream \(track.id) (\(track.language))", credit?.track == track.id ? credit?.subtitleOffset ?? 0 : 0,
+                              { try await FrameSearch.load(film, track: track.id) }))
             }
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
             // Without FFmpeg only the subtitle files can be read.
-            if found.isEmpty { problems.append(error.localizedDescription) }
+            problems.append("The film’s own subtitle streams were not searched: \(error.localizedDescription)")
         }
         return found
     }

@@ -325,7 +325,7 @@ package struct FrameSession: Sendable {
 extension GradeEngine {
     func thumbnail(_ image: CIImage, longEdge: Int) throws -> CGImage {
         let scale = min(1, CGFloat(max(1, longEdge)) / max(image.extent.width, image.extent.height))
-        let reduced = ExportDither.apply8Bit(image).transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        let reduced = ExportDither.apply8Bit(image.transformed(by: CGAffineTransform(scaleX: scale, y: scale)))
         guard let cg = context.createCGImage(reduced, from: reduced.extent, format: .RGBA8,
                                                     colorSpace: GradeEngine.sRGB) else {
             throw LuttyError.message("Unable to render a frame preview.")
