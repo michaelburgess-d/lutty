@@ -198,6 +198,12 @@ enum PaletteCommand: Sendable {
     case goToTime
     /// Runs a Media › Collections command.
     case collection(CollectionPaletteCommand)
+    /// Opens the transport Shot Volume popover for the target shot.
+    case setShotVolume
+    /// Copies the target shot's volume to every shot with sound.
+    case applyShotVolumeToAll
+    /// Resets every shot's volume to 0 dB, including Silent shots.
+    case resetAllShotVolumes
     /// Opens the Activity delivery report for the most recent completed export.
     case inspectLastExport
 }
@@ -644,14 +650,15 @@ extension Workspace {
             return [.openFolder, .importMedia, .importStyles, .fullScreenPreview, .openSegmentSpeed, .pasteEditsSpecial, .showHistory, .focusSearch,
                     .focusGenerationPrompt, .reviewGeneration, .commandPalette, .retouch, .openModels, .openCamera, .styleAndSend].contains(action)
         case .recentFolder, .control, .inspectorSection, .setting, .tutorial, .resumeTutorial, .helpTopic, .whatsNew,
-             .findFrames, .goToTime, .inspectLastExport:
+             .findFrames, .goToTime, .setShotVolume, .inspectLastExport:
             // A jump needs the palette gone to show the control, setting or help view it opens.
             return true
         case .collection(let command):
             return [.openCollections, .newCollection, .renameCollection, .addToCollection].contains(command)
         case .tab, .exportPreset, .userExportPreset, .textPreset, .unifyStyle, .media:
             return cropDraftNeedsConfirmation
-        case .style, .recipe, .shellLayout, .externalViewerDisplay, .recordSteps, .selectPicks:
+        case .style, .recipe, .shellLayout, .externalViewerDisplay, .recordSteps, .selectPicks,
+             .applyShotVolumeToAll, .resetAllShotVolumes:
             return false
         }
     }
@@ -864,6 +871,12 @@ extension Workspace {
             case .repeatPicture:
                 collections.repeatPlacement()
             }
+        case .setShotVolume:
+            openShotVolumePopover()
+        case .applyShotVolumeToAll:
+            applyShotVolumeToAll()
+        case .resetAllShotVolumes:
+            resetAllShotVolumes()
         case .inspectLastExport:
             inspectLastExport()
         }
@@ -1242,6 +1255,12 @@ extension Workspace {
                 guard collectionsActive, collections.currentPlacement != nil else { return "Select a picture in Collections first" }
                 return nil
             }
+        case .setShotVolume:
+            return shotVolumeDisabledReason()
+        case .applyShotVolumeToAll:
+            return applyShotVolumeToAllDisabledReason()
+        case .resetAllShotVolumes:
+            return resetAllShotVolumesDisabledReason
         case .inspectLastExport:
             return jobs.latestInspectableExportJobID == nil ? "Export a file first" : nil
         }
@@ -1494,6 +1513,36 @@ extension Workspace {
             )
             entries.append((entry, .collection(command)))
         }
+        let setShotVolumeEntry = PaletteEntry(
+            id: "action.setShotVolume",
+            kind: .action,
+            title: "Set Shot Volume…",
+            keywords: ["shot volume", "volume", "loudness", "gain", "db", "decibels", "audio", "level", "clip volume"],
+            suggestedAction: "Open",
+            disabledReason: paletteUnavailableReason(.setShotVolume)
+        )
+        entries.append((setShotVolumeEntry, .setShotVolume))
+
+        let applyShotVolumeToAllEntry = PaletteEntry(
+            id: "action.applyShotVolumeToAll",
+            kind: .action,
+            title: "Apply Shot Volume to All Shots",
+            keywords: ["apply shot volume", "all shots", "volume", "audio", "db", "decibels", "match volume"],
+            suggestedAction: "Run",
+            disabledReason: paletteUnavailableReason(.applyShotVolumeToAll)
+        )
+        entries.append((applyShotVolumeToAllEntry, .applyShotVolumeToAll))
+
+        let resetAllShotVolumesEntry = PaletteEntry(
+            id: "action.resetAllShotVolumes",
+            kind: .action,
+            title: "Reset All Shot Volumes",
+            keywords: ["reset shot volume", "reset all shot volumes", "clear volume", "zero db", "volume", "audio"],
+            suggestedAction: "Run",
+            disabledReason: paletteUnavailableReason(.resetAllShotVolumes)
+        )
+        entries.append((resetAllShotVolumesEntry, .resetAllShotVolumes))
+
         let inspectLastExportEntry = PaletteEntry(
             id: "action.inspectLastExport",
             kind: .action,

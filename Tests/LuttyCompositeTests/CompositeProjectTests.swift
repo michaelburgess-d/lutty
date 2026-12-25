@@ -229,7 +229,7 @@ struct CompositeProjectTests {
         try #require(project.source(forID: id)).offsetSeconds
     }
 
-    @Test func openingCardPushesEverythingAlong() throws {
+    @Test func titleCardsKeepEverythingElseInTime() throws {
         let opened = talk.insertingTitleCard(card, at: 0, durationSeconds: 3, sceneID: "card", shiftTimeline: true)
         try opened.validate()
         #expect(starts(opened) == ["card": 0, "scene-1": 3, "later": 13])
@@ -262,9 +262,11 @@ struct CompositeProjectTests {
         #expect(resumed.scenes.map(\.layoutID) == ["title-card", "presenter"])
         #expect(resumed.scenes[1].startSeconds == 3 && resumed.scenes[1].focusSourceID == "scr")
         #expect(try offset(resumed, "scr") == 3)
+
+        try checkCardInsideARecording()
     }
 
-    @Test func cardInsideARecordingKeepsEverythingElseInTime() throws {
+    private func checkCardInsideARecording() throws {
         // Over the recording, nothing else moves however long the card is.
         let covered = talk.insertingTitleCard(card, at: 10, durationSeconds: 2, sceneID: "card", shiftTimeline: false)
         let longer = covered.settingTitleCardSeconds(4, sceneID: "card")

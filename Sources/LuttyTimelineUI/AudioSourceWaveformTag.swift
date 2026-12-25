@@ -13,6 +13,6 @@ package struct AudioSourceWaveformTag: View {
             .padding(.vertical, 1)
             .background(LuttyTheme.canvas.opacity(0.75), in: RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
             .accessibilityLabel("Source waveform")
-            .optionTooltip("Source Waveform", detail: "Shows the original recording, before Gain, Normalise and Cleanup.")
+            .optionTooltip("Source Waveform", detail: "Shows the original recording, before Shot Volume, Gain, Normalise and Cleanup.")
     }
 }

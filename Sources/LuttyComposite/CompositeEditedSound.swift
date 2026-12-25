@@ -16,6 +16,11 @@ package struct CompositeEditedSound: @unchecked Sendable {
     /// Where the last sound ends on the edited clock.
     package let end: CMTime
 
+    /// Whether the picture's own player can't play these edits: it knows no transitions and no shot volumes.
+    package static func isNeeded(for timeMap: TimelineTimeMap) -> Bool {
+        !timeMap.transitions.isEmpty || ShotLevels(segments: timeMap.segments).isActive
+    }
+
     /// Nil when the file has no sound, or its edits leave none.
     package static func load(url: URL, timeMap: TimelineTimeMap, audioEdits: AudioEdits,
                              waitsForRenderer: Bool = false) async throws -> CompositeEditedSound? {
@@ -41,7 +46,7 @@ package struct CompositeEditedSound: @unchecked Sendable {
         var edits = audioEdits
         edits.normalizeLoudness = false
         guard let playback = try await AudioEditing.playbackSession(
-            for: sound.source, edits: edits, analysis: nil, waitsForRenderer: waitsForRenderer) else { return nil }
+            for: sound.source, edits: edits, levels: ShotLevels(segments: timeMap.segments), analysis: nil, waitsForRenderer: waitsForRenderer) else { return nil }
         try Task.checkCancellation()
         return CompositeEditedSound(composition: sound.composition, mix: playback.mix, session: playback.session, end: sound.end)
     }

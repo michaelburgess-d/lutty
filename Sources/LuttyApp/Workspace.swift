@@ -268,6 +268,7 @@ final class Workspace: ObservableObject {
     @Published var frameFinderOpen = false
     @Published var frameFinderContactSheet = false
     @Published var goToTimePresented = false
+    @Published var shotVolumePopoverPresented = false
     let layoutStore = LayoutStore(
         captureLayout: CommandLine.arguments.contains("--capture-receipt") ? LayoutPreferences.defaults : nil
     )
@@ -360,6 +361,7 @@ final class Workspace: ObservableObject {
             return
         }
         if collectionsLoaded { collections.close() }
+        if shotVolumePopoverPresented { shotVolumePopoverPresented = false }
         goToTimePresented = true
     }
     /// Active Settings subsection, mirrored from `WorkspaceView` so menu bar / palette section commands act on it.
@@ -791,6 +793,9 @@ final class Workspace: ObservableObject {
                 }
                 if goToTimePresented {
                     goToTimePresented = false
+                }
+                if shotVolumePopoverPresented {
+                    shotVolumePopoverPresented = false
                 }
             }
         }
@@ -2388,6 +2393,7 @@ final class Workspace: ObservableObject {
             TextPresetHoverPreviewHost.shared.cancel()
             TextInlineEditFocusBus.shared.clear()
             if surfaceLanesOverride != nil { surfaceLanesOverride = nil }
+            if shotVolumePopoverPresented { shotVolumePopoverPresented = false }
             if oldValue == .media && page != .media && mediaVisitManuallyHidTray {
                 mediaVisitManuallyHidTray = false
             }
@@ -2517,7 +2523,9 @@ final class Workspace: ObservableObject {
             if oldValue.textOverlays != grade.textOverlays, let selection {
                 ensureTextTokenMetadata(for: selection)
             }
-            if oldValue.audio != grade.audio, !switchingMedia, isVideo { refreshAudioMix() }
+            let shotVolumesChanged = oldValue.timeline != grade.timeline
+                && oldValue.timeline.withoutShotVolumes == grade.timeline.withoutShotVolumes
+            if (oldValue.audio != grade.audio || shotVolumesChanged), !switchingMedia, isVideo { refreshAudioMix() }
             if !switchingMedia, isRawStill, let selection {
                 if oldValue.geometry.rawLensCorrection != grade.geometry.rawLensCorrection,
                    stillLensCorrection != grade.geometry.rawLensCorrection {

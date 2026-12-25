@@ -6,6 +6,8 @@ This file lists what is still open. Delivered work is in [CHANGELOG.md](CHANGELO
 
 - **The export notice comes too early:** when files and a Reel are exported together, it appears once the files are done, before the Reel is.
 - **Key names:** a few in Style & Send still say Photo when the set has videos.
+- **New controls not tried in the app:** ordering, slide and Reel views, Match Light and several destinations have not been checked on screen or with 300 files.
+- **Holding ⌥←** refreshes the whole set once for every key repeat.
 - **Not tested:** sending, Stop, Retry, quitting while a Reel is being prepared and switching project have no automated test. Speed with a large set or 4K clips is unknown.
 
 ## Relinking and checked exports (Plan 99) · 25 December 2026

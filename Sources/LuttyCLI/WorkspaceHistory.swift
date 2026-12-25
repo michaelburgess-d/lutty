@@ -563,7 +563,7 @@ struct WorkspaceHistory: Codable {
                  "style layers move", "style layers remove",
                  "mask set", "mask click", "mask correct", "mask track", "mask duplicate-inverted", "mask track-brush", "mask clear": self = .styles
             case "audio set", "audio preset", "audio match": self = .audio
-            case "timeline split", "timeline speed", "timeline ramp", "timeline conform", "timeline freeze",
+            case "timeline split", "timeline speed", "timeline volume", "timeline ramp", "timeline conform", "timeline freeze",
                  "timeline trim", "timeline remove-cut", "timeline close-gap", "timeline delete", "timeline reset",
                  "timeline transition set", "timeline transition clear", "timeline audio-split set",
                  "shots split", "media moments keep-only":
@@ -844,7 +844,7 @@ struct WorkspaceHistory: Codable {
     }
 
     enum Kind {
-        case field(Field, [Patch])
+        case field(Field, [Patch], label: String? = nil)
         case compound(scope: EditScope, label: String, patches: [CompoundPatch],
                       isFullReset: Bool = false, removedLooks: [RemovedLook] = [])
         case compositeProject(scope: EditScope, label: String, patch: CompositeProjectPatch)
@@ -868,10 +868,10 @@ struct WorkspaceHistory: Codable {
             kind = .relink(relinkPatches)
         }
 
-        init(sequence: Int, command: String, field: Field, patches: [Patch]) {
+        init(sequence: Int, command: String, field: Field, patches: [Patch], label: String? = nil) {
             self.sequence = sequence
             self.command = command
-            kind = .field(field, patches)
+            kind = .field(field, patches, label: label)
         }
 
         init(sequence: Int, command: String, scope: EditScope, label: String, patches: [CompoundPatch],
@@ -921,7 +921,8 @@ struct WorkspaceHistory: Codable {
             } else {
                 let field = try container.decode(Field.self, forKey: .field)
                 let patches = try container.decode([Patch].self, forKey: .patches)
-                kind = .field(field, patches)
+                let label = try container.decodeIfPresent(String.self, forKey: .label)
+                kind = .field(field, patches, label: label)
             }
         }
 
@@ -930,9 +931,10 @@ struct WorkspaceHistory: Codable {
             try container.encode(sequence, forKey: .sequence)
             try container.encode(command, forKey: .command)
             switch kind {
-            case .field(let field, let patches):
+            case .field(let field, let patches, let label):
                 try container.encode(field, forKey: .field)
                 try container.encode(patches, forKey: .patches)
+                try container.encodeIfPresent(label, forKey: .label)
             case .compound(let scope, let label, let patches, let isFullReset, let removedLooks):
                 try container.encode(scope.rawValue, forKey: .scope)
                 try container.encode(label, forKey: .label)
@@ -954,7 +956,7 @@ struct WorkspaceHistory: Codable {
 
         var scope: EditScope {
             switch kind {
-            case .field(let field, _): field.scope
+            case .field(let field, _, _): field.scope
             case .compound(let scope, _, _, _, _): scope
             case .compositeProject(let scope, _, _): scope
             case .recordAttachments(let scope, _, _): scope
@@ -964,7 +966,7 @@ struct WorkspaceHistory: Codable {
 
         var files: [String] {
             switch kind {
-            case .field(_, let patches): patches.map(\.file)
+            case .field(_, let patches, _): patches.map(\.file)
             case .compound(_, _, let patches, _, _): patches.map(\.file)
             case .compositeProject, .recordAttachments, .relink: []
             }
@@ -976,7 +978,7 @@ struct WorkspaceHistory: Codable {
         }
 
         var isMark: Bool {
-            if case .field(.mark, _) = kind { return true }
+            if case .field(.mark, _, _) = kind { return true }
             return false
         }
 
@@ -989,7 +991,7 @@ struct WorkspaceHistory: Codable {
 
         private func restoredLookPaths(for file: String) -> Set<String> {
             switch kind {
-            case .field(.styles, let patches):
+            case .field(.styles, let patches, _):
                 guard let patch = patches.first(where: { $0.file == file }),
                       case .styles(let layers) = patch.before else { return [] }
                 return Set((layers ?? []).compactMap(\.styleKey))
@@ -1003,8 +1005,10 @@ struct WorkspaceHistory: Codable {
 
         var summary: [String: Any] {
             switch kind {
-            case .field(let field, let patches):
-                return ["sequence": sequence, "command": command, "scope": field.scope.rawValue, "files": patches.map(\.file)]
+            case .field(let field, let patches, let label):
+                var result: [String: Any] = ["sequence": sequence, "command": command, "scope": field.scope.rawValue, "files": patches.map(\.file)]
+                if let label { result["label"] = label }
+                return result
             case .compound(let scope, let label, let patches, _, _):
                 return ["sequence": sequence, "command": command, "label": label, "scope": scope.rawValue,
                         "files": patches.map(\.file)]
@@ -1034,11 +1038,11 @@ struct WorkspaceHistory: Codable {
 
         mutating func relink(from old: String, to new: String) {
             switch kind {
-            case .field(let field, var patches):
+            case .field(let field, var patches, let label):
                 for index in patches.indices where patches[index].file == old {
                     patches[index].file = new
                 }
-                kind = .field(field, patches)
+                kind = .field(field, patches, label: label)
             case .compound(let scope, let label, var patches, let isFullReset, let removedLooks):
                 for index in patches.indices where patches[index].file == old {
                     patches[index].file = new
@@ -1052,10 +1056,10 @@ struct WorkspaceHistory: Codable {
 
         mutating func removeReferences(to file: String) -> Bool {
             switch kind {
-            case .field(let field, var patches):
+            case .field(let field, var patches, let label):
                 patches.removeAll { $0.file == file }
                 guard !patches.isEmpty else { return false }
-                kind = .field(field, patches)
+                kind = .field(field, patches, label: label)
                 return true
             case .compound(let scope, let label, var patches, let isFullReset, let removedLooks):
                 patches.removeAll { $0.file == file }
@@ -1074,7 +1078,7 @@ struct WorkspaceHistory: Codable {
 
         func changesTimeline(for file: String) -> Bool {
             switch kind {
-            case .field(let field, let patches):
+            case .field(let field, let patches, _):
                 field == .timeline && patches.contains { $0.file == file }
             case .compound(_, _, let patches, _, _):
                 patches.contains { $0.file == file && $0.deltas.contains { $0.domain == .timeline } }
@@ -1085,7 +1089,7 @@ struct WorkspaceHistory: Codable {
 
         private func footprint(for file: String) -> FileFootprint? {
             switch kind {
-            case .field(let field, let patches):
+            case .field(let field, let patches, _):
                 guard let patch = patches.first(where: { $0.file == file }) else { return nil }
                 var domains = Set<DecisionDomain>()
                 if let domain = field.domain { domains.insert(domain) }
@@ -1183,7 +1187,7 @@ struct WorkspaceHistory: Codable {
 
     private static func conflictMessage(for later: Entry) -> String {
         switch later.kind {
-        case .field(let field, _):
+        case .field(let field, _, _):
             "The saved \(field.scope.title) values changed after this edit."
         case .compound(_, let label, _, _, _):
             "Undo “\(label)” first because it changes the same edits."
@@ -1306,6 +1310,17 @@ struct WorkspaceHistory: Codable {
             return "Apply \(name)"
         }
         return "Apply Workflow"
+    }
+
+    private static func timelineVolumeLabel(for command: Invocation) -> String {
+        let isAll = command.arguments.first?.lowercased() == "all"
+        let isReset = command.arguments.count >= 2 && (Double(command.arguments[1]).map { $0 == 0 } ?? false)
+        switch (isAll, isReset) {
+        case (true, true): return "Reset All Shot Volumes"
+        case (true, false): return "Set Volume of All Shots"
+        case (false, true): return "Reset Shot Volume"
+        case (false, false): return "Set Shot Volume"
+        }
     }
 
     private mutating func append(_ entry: Entry) {
@@ -1446,6 +1461,7 @@ struct WorkspaceHistory: Codable {
                     history.sequence = nextSequence
                     let label: String = switch id {
                     case "timeline speed": "Set Speed"
+                    case "timeline volume": Self.timelineVolumeLabel(for: command)
                     case "timeline ramp": "Set Speed Ramp"
                     case "timeline conform": "Conform Frame Rate"
                     case "timeline freeze": "Insert Freeze Frame"
@@ -1482,7 +1498,8 @@ struct WorkspaceHistory: Codable {
                 let (nextSequence, overflow) = history.sequence.addingReportingOverflow(1)
                 guard !overflow else { throw CLIError.failed("E_HISTORY", "Workspace edit history is out of sequence numbers.") }
                 history.sequence = nextSequence
-                history.append(Entry(sequence: history.sequence, command: id, field: field, patches: patches))
+                let fieldLabel = id == "timeline volume" ? Self.timelineVolumeLabel(for: command) : nil
+                history.append(Entry(sequence: history.sequence, command: id, field: field, patches: patches, label: fieldLabel))
                 after.history = history
                 return
             }
@@ -1593,7 +1610,7 @@ struct WorkspaceHistory: Codable {
                     for index in entries.indices { entries[index].relink(from: old, to: new) }
                 }
                 registered = Set(next.files)
-            case .field(let field, let patches):
+            case .field(let field, let patches, _):
                 for patch in patches {
                     guard registered.contains(patch.file) else {
                         throw CLIError.failed("E_HISTORY", "An item in this edit is outside the open workspace.")

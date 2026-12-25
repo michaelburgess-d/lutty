@@ -149,6 +149,7 @@ extension Workspace {
         if tutorials.expected != nil { return .leaveTutorial }
         if page == .touchUp, retouchEditing { return retouchEscapeStep }
         if goToTimePresented { return .closeGoToTime }
+        if shotVolumePopoverPresented { return .closeShotVolume }
         if frameFinderOpen { return .closeFrameFinder }
         if isWorkflowGraphCanvasActive { return .leaveWorkflowGraph }
         if isEditingTextOnCanvas { return .stopEditingText }
@@ -187,6 +188,7 @@ extension Workspace {
         case .retouchDiscardDrag, .retouchStopComparing, .retouchCancelSearch, .retouchCancelDust, .retouchDismissDust,
              .retouchDeselect, .leaveRetouch: stepBackInRetouch(step)
         case .closeGoToTime: goToTimePresented = false
+        case .closeShotVolume: shotVolumePopoverPresented = false
         case .closeFrameFinder: closeFrameFinder()
         case .leaveWorkflowGraph: _ = exitWorkflowGraphMode()
         case .stopEditingText:

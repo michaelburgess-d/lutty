@@ -605,7 +605,7 @@ final class FrameFXPreviewSession: ObservableObject {
     private func editSignature(for workspace: Workspace) -> String {
         let p = workspace.grade.picture
         let path = workspace.selection?.standardizedFileURL.path ?? ""
-        let timelineHash = (try? JSONEncoder().encode(workspace.grade.timeline)).map { $0.base64EncodedString() } ?? ""
+        let timelineHash = (try? JSONEncoder().encode(workspace.grade.timeline.withoutShotVolumes)).map { $0.base64EncodedString() } ?? ""
         let cropDesc = "\(workspace.grade.crop.rawValue)|\(workspace.grade.cropRectangle?.debugDescription ?? "")"
         let exportFX = workspace.page == .export
             ? "\(workspace.exportFrameProcessing.frameRateMode.rawValue)|\(workspace.exportFrameProcessing.targetFrameRate?.numerator ?? 0)|\(workspace.exportFrameProcessing.quality.rawValue)"

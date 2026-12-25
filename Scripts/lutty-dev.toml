@@ -13,6 +13,9 @@ sign_identity = "-"
 verify_sign_in_fast = false
 # Off: the Mac-wide build slots (lock.py) already limit parallel builds. Above 0, a busy Mac adds up to 60 s to every build.
 load_limit = 0
+# Debug builds share compiled code between worktrees, so a new worktree or a merge of main builds in seconds.
+# Kept near 5 GB. `LUTTY_COMPILE_CACHE=0` turns it off for one command, at the cost of a full rebuild.
+compile_cache = true
 
 [toolchain]
 clt_path = "/Library/Developer/CommandLineTools"

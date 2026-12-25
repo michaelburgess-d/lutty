@@ -3806,6 +3806,45 @@
     },
     {
       "kind": "workspaceMethod",
+      "id": "Workspace.setShotVolume",
+      "where": "Sources/LuttyApp/WorkspaceShotVolume.swift:90",
+      "cli": [
+        "timeline volume"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.applyShotVolumeToAll",
+      "where": "Sources/LuttyApp/WorkspaceShotVolume.swift:101",
+      "cli": [
+        "timeline volume"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.resetAllShotVolumes",
+      "where": "Sources/LuttyApp/WorkspaceShotVolume.swift:114",
+      "cli": [
+        "timeline volume"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
       "id": "Workspace.insertFreezeFrame",
       "where": "Sources/LuttyApp/WorkspaceTimelineRetime.swift:136",
       "cli": [
@@ -4280,6 +4319,7 @@
       "cli": [
         "timeline split",
         "timeline speed",
+        "timeline volume",
         "timeline ramp",
         "timeline conform",
         "timeline freeze",
@@ -4920,6 +4960,7 @@
         "timeline list",
         "timeline split",
         "timeline speed",
+        "timeline volume",
         "timeline ramp",
         "timeline conform",
         "timeline freeze",
@@ -8510,6 +8551,11 @@
     },
     {
       "id": "timeline speed",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "timeline volume",
       "inCapabilities": true,
       "inCLIdoc": true
     },

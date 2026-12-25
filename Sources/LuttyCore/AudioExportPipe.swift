@@ -365,13 +365,16 @@ struct AudioCalibrationCache {
 
     mutating func boundaries(
         for track: AVAssetTrack,
-        transitions: [ResolvedTransitionSpan]
+        transitions: [ResolvedTransitionSpan],
+        levels: ShotLevels
     ) async throws -> AudioEditing.BoundaryPlan {
-        // Transitions shape the fades, so a plan made without them can't stand in for one made with them.
-        if let existing = boundaryPlans[track.trackID], boundaryTransitions[track.trackID] == transitions {
+        // Transitions shape the fades and levels scale them, so a plan made without either can't stand in for one
+        // made with it.
+        if let existing = boundaryPlans[track.trackID], existing.levels == levels,
+           boundaryTransitions[track.trackID] == transitions {
             return existing
         }
-        let plan = try await AudioEditing.boundaryPlan(for: track, transitions: transitions)
+        let plan = try await AudioEditing.boundaryPlan(for: track, transitions: transitions, levels: levels)
         boundaryPlans[track.trackID] = plan
         boundaryTransitions[track.trackID] = transitions
         return plan
