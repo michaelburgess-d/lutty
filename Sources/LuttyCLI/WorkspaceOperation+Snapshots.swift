@@ -30,12 +30,22 @@ extension WorkspaceOperation {
             state.setSnapshots(saved.filter { $0.id != snapshot.id }, for: file)
             return (reply(state.snapshots(for: file)), state)
         }
-        let restored = ProjectWorkspaceBridge.decision(from: snapshot.edit)
-        guard !WorkspaceHistory.decisionsEqual(state.decision(file), restored) else {
+        let current = state.decision(file)
+        var restored = ProjectWorkspaceBridge.decision(from: snapshot.edit)
+        // A snapshot doesn't hold where the Picture controls stood when Auto was turned on.
+        if restored.auto == current.auto {
+            restored.autoBiasBaseline = current.autoBiasBaseline
+        } else if restored.auto != AutoMode.off.rawValue {
+            restored.autoBiasBaseline = restored.picture ?? PictureAdjustments()
+        }
+        guard !WorkspaceHistory.decisionsEqual(current, restored) else {
             return (try json(restored), nil)
         }
         // A different cut can end before the playhead.
-        if file == state.current, state.decision(file).timeline != restored.timeline {
+        let cut = current.timeline ?? TimelineEdits()
+        var restoredCut = restored.timeline ?? TimelineEdits()
+        restoredCut.rippleDelete = cut.rippleDelete
+        if file == state.current, cut != restoredCut {
             state.transport.time = 0
             state.transport.playing = false
         }

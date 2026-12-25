@@ -525,6 +525,8 @@ def edit_snapshots(cli, root):
     cli.call("picture", "set", '{"warmth":0.1,"contrast":0.2}')
     cli.call("edit", "snapshot", "restore", "--name", "First")
     assert cli.call("picture", "show")["picture"]["contrast"] == 0
+    # Restoring what is already there changes nothing, so there is still one step to undo.
+    cli.call("edit", "snapshot", "restore", "--name", "First")
     cli.call("history", "undo")
     assert cli.call("picture", "show")["picture"]["contrast"] == 0.2
     cli.call("edit", "snapshot", "delete", "--name", "First")

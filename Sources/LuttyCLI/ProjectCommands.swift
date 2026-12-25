@@ -688,7 +688,7 @@ enum ProjectCommands {
                 for path in snapshot.styles {
                     appendStylePath(path)
                 }
-                for edit in snapshot.edits.values {
+                for edit in snapshot.edits.values.flatMap({ [$0] + ($0.snapshots ?? []).map(\.edit) }) {
                     appendStylePath(edit.look)
                     appendStylePath(edit.technical)
                     for layer in edit.styleLayers ?? [] {

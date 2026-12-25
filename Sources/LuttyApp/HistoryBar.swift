@@ -175,7 +175,7 @@ struct HistoryStatusItem: View {
             } else {
                 if let currentMedia {
                     SnapshotsSection(workspace: workspace, file: currentMedia)
-                    Divider()
+                    LuttyDivider()
                 }
                 clipEditHistoryContent
             }

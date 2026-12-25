@@ -28,7 +28,12 @@ public extension [EditSnapshot] {
         guard named(name) == nil else {
             throw LuttyError.message("This file already has a snapshot called “\(name)”.")
         }
-        return [EditSnapshot(name: name, edit: edit)] + self
+        let all = [EditSnapshot(name: name, edit: edit)] + self
+        // They are saved in one row with the file's edit. A row that is too large would stop the whole project saving.
+        guard try JSONEncoder().encode(all).count <= LibraryDatabase.maximumPayloadBytes / 2 else {
+            throw LuttyError.message("This file’s snapshots take up too much room. Delete one you don’t need, then try again.")
+        }
+        return all
     }
 
     func named(_ name: String) -> EditSnapshot? {

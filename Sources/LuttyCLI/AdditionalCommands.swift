@@ -90,7 +90,7 @@ enum AdditionalCommands {
             var item: [String: Any] = [
                 "path": path,
                 "name": url.lastPathComponent,
-                "hasEdits": state.decisions[path] != nil,
+                "hasEdits": state.decisions[path] != nil || !state.snapshots(for: path).isEmpty,
                 "hasMoments": !state.moments(for: path).moments.isEmpty,
                 "hasMark": state.mark(for: path) != .unmarked,
             ]

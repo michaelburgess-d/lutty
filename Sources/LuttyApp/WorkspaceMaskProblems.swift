@@ -53,7 +53,9 @@ extension Workspace {
     func noMaskProblemReason(on layerID: UUID) -> String? {
         if smartMaskSession.trackingProgress[layerID] != nil { return "Wait for tracking to finish." }
         guard selectedStyleLayer == layerID else { return "Select this layer first." }
-        guard let coverage = smartMaskTimelineCoverage else { return "Track this mask first." }
+        guard displayedStyleLayer(withID: layerID)?.mask == .smart else { return "Only smart masks are checked for gaps." }
+        guard let coverage = smartMaskTimelineCoverage else { return "Turn on Follow Motion for this mask first." }
+        if let key = maskGapsKey, smartMaskSession.maskGaps?.key != key { return "Still checking this mask for gaps." }
         return coverage.lostSpans.isEmpty ? "The tracked part of this mask has no gaps." : nil
     }
 
@@ -75,7 +77,11 @@ extension Workspace {
         } else {
             seekToSmartMaskTime(time)
             LuttySectionRegistry.open("styles.mask")
-            status = "\(count)The mask finds \(kind.nothingFound) here, so the layer isn’t applied. Brush it in to fix that."
+            // Paint shows in every frame, and a mask of clicks takes none.
+            let fix = kind == .click
+                ? "If it should be here, select it again on the picture."
+                : "If that’s wrong, paint it in with + Add. The paint shows through the whole clip."
+            status = "\(count)The mask finds \(kind.nothingFound) here, so the layer isn’t applied. \(fix)"
         }
         luttyAnnounce(status)
     }
@@ -109,6 +115,11 @@ struct SmartMaskCoverageLane<Fallback: View>: View {
                     workspace.showMaskProblem(layerID: coverage.layerID, at: editedTime)
                 }
             )
+            .accessibilityActions {
+                if !coverage.lostSpans.isEmpty {
+                    Button("Next Mask Problem") { workspace.goToNextMaskProblem() }
+                }
+            }
         } else {
             fallback
         }

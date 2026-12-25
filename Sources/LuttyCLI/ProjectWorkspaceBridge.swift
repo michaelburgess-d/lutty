@@ -911,6 +911,9 @@ enum ProjectWorkspaceBridge {
                     before = try await hydrateWorkspaceState(from: opened)
                     update.compositeProject = before.state.compositeProject
                     update.recordAttachments = before.state.recordAttachments
+                    // An edit can name other files, such as the one its colours were matched to.
+                    update.decisions = before.state.decisions
+                    update.editSnapshots = before.state.editSnapshots
                 }
                 try await persistWorkspaceState(
                     update, previous: before.state, previousSnapshot: before.snapshot, into: &opened)
