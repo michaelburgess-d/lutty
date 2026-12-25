@@ -65,4 +65,5 @@ The Mac has 8 cores and 16 GB. `Scripts/dev` lets two builds or test runs go at 
 1. Commit on your branch as each batch works. Never push, and never touch `main` or another worktree.
 2. At a milestone: review done, `git merge main` into your branch, app builds, focused tests and `Scripts/dev check` pass.
 3. Send the coordinator thread one message: `READY TO MERGE: <branch> @ <sha>`, what a person can now do, the commands you ran and their results, choices you made, tests swapped, lines for `CHANGELOG.md`, `OPEN_ISSUES.md` and other shared docs, and anything unverified. Update only your own plan files yourself.
-4. **Start the next item straight away.** Don't wait for the merge. The coordinator merges that commit and tells you only if something broke or `main` moved in a way that matters to you.
+4. **Nothing is tested twice.** If your commit contains the current `main` and your checks ran on it, the coordinator takes it as it is and runs only parity and the CLI smoke tier. Otherwise, if it merges without conflicts and touches separate code, the coordinator builds once and runs a few tests where the two meet. So merge `main` just before your final checks.
+5. **Start the next item straight away.** Don't wait for the merge. The coordinator merges that commit and tells you only if something broke or `main` moved in a way that matters to you.
