@@ -1,3 +1,4 @@
+#if os(macOS)
 import CoreServices
 import Foundation
 
@@ -397,3 +398,4 @@ public enum SpotlightMetadataReader {
         return trimmed
     }
 }
+#endif
