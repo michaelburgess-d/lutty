@@ -17,6 +17,9 @@ Generated from `Command.all` in the `lutty-cli` contract. Run `Scripts/dev docs`
 - `audio preset NAME [--channel both|left|right] [--scope SCOPE]`
 - `audio presets`
 - `audio profile [--file PATH | --scope SCOPE] [--track SPEC] [--no-cache]`
+- `audio replace list [--file PATH]`
+- `audio replace remove [ID] [--start SECONDS] [--end SECONDS] [--all] [--file PATH] [--dry-run]`
+- `audio replace set --start SECONDS --end SECONDS --source PATH [--source-start SECONDS] [--gain DB] [--file PATH] [--dry-run]`
 - `audio set JSON [--scope SCOPE]`
 - `audio show [--file PATH]`
 - `audio waveform [--file PATH] [--bins COUNT]`
@@ -165,6 +168,15 @@ Generated from `Command.all` in the `lutty-cli` contract. Run `Scripts/dev docs`
 ## docs
 
 - `docs generate shortcuts|settings|commands [OUTPUT]`
+
+## draft
+
+- `draft create NAME --asked TEXT [--kind edit|reel|composite|stream] [--decided TEXT] [--ready true|false] [--folder DIR] [--media PATH]... [--media-mode referenced|managed]`
+- `draft discard DRAFT [--confirm]`
+- `draft keep DRAFT`
+- `draft list`
+- `draft undo [PATH]`
+- `draft update DRAFT [--asked TEXT] [--decided TEXT] [--ready true|false]`
 
 ## edit
 
@@ -368,6 +380,9 @@ Generated from `Command.all` in the `lutty-cli` contract. Run `Scripts/dev docs`
 - `picture lens [--vignetting on|off] [--fringing on|off] [--raw on|off] [--scope SCOPE]`
 - `picture nudge EDGE [--dx PIXELS] [--dy PIXELS]`
 - `picture perspective [--vertical DEGREES] [--horizontal DEGREES] [--focal MM] [--scope SCOPE]`
+- `picture replace list [--file PATH]`
+- `picture replace remove [ID] [--start SECONDS] [--end SECONDS] [--all] [--file PATH] [--dry-run]`
+- `picture replace set --start SECONDS --end SECONDS --source PATH [--source-start SECONDS] [--file PATH] [--dry-run]`
 - `picture reset [--file PATH | --scope SCOPE] [--dry-run]`
 - `picture retouch add --x X --y Y --radius R [--mode heal|clone] [--feather F] [--opacity O] [--source-x X --source-y Y] [--start S] [--end E] [--file PATH]`
 - `picture retouch add-brush --tool dodge|burn|sponge|smooth|sharpen|blur|clarity|red-eye --points JSON [--range shadows|midtones|highlights] [--polarity saturate|desaturate] [--strength S] [--radius R] [--hardness H] [--spacing S] [--opacity O] [--flow F] [--protect-tones true|false] [--start S] [--end E] [--file PATH]`

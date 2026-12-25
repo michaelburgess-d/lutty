@@ -2180,17 +2180,26 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
             } else {
                 TimelineEdits.syncShotGrades(&grade.shotGrades, from: previousTimeline, to: grade.timeline)
             }
-            if leavesTimedItems != true, isVideo, let sourceDuration {
+            if isVideo, let sourceDuration {
                 // Times this step recorded are already the ones for the edited clip.
+                // Picture and voice replacements always move with their content.
                 var moved = grade
-                moved.keepTimedItemsInStep(from: previousTimeline, sourceDuration: TimelineEdits.roundedTime(sourceDuration))
-                if text == nil { grade.textOverlays = moved.textOverlays }
-                if videoFX == nil { grade.videoFX = moved.videoFX }
-                if clipMotion == nil { grade.clipMotion = moved.clipMotion }
-                if styles == nil { grade.styleLayers = moved.styleLayers }
-                if retouch == nil { grade.retouch = moved.retouch }
-                if retouchOperations == nil { grade.retouchOperations = moved.retouchOperations }
-                if reelCover == nil { grade.reelCover = moved.reelCover }
+                moved.keepTimedItemsInStep(
+                    from: previousTimeline,
+                    sourceDuration: TimelineEdits.roundedTime(sourceDuration),
+                    includeOverlays: leavesTimedItems != true
+                )
+                if leavesTimedItems != true {
+                    if text == nil { grade.textOverlays = moved.textOverlays }
+                    if videoFX == nil { grade.videoFX = moved.videoFX }
+                    if clipMotion == nil { grade.clipMotion = moved.clipMotion }
+                    if styles == nil { grade.styleLayers = moved.styleLayers }
+                    if retouch == nil { grade.retouch = moved.retouch }
+                    if retouchOperations == nil { grade.retouchOperations = moved.retouchOperations }
+                    if reelCover == nil { grade.reelCover = moved.reelCover }
+                }
+                grade.audio.voiceReplacements = moved.audio.voiceReplacements
+                grade.pictureReplacements = moved.pictureReplacements
             }
             grade.stabilisationSolution = nil
         }

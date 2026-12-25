@@ -233,6 +233,8 @@ class CLI:
             LUTTY_GENERATION_DIR=str(base / "generation"),
             LUTTY_PREFERENCES_DIR=str(base / "preferences"),
             LUTTY_STATE_DIR=str(base / "state"),
+            LUTTY_PROJECTS_DIR=str(base / "projects"),
+            LUTTY_TRASH_DIR=str(base / "trash"),
             XDG_CONFIG_HOME=str(base / "xdg-config"),
             XDG_CACHE_HOME=str(base / "xdg-cache"),
         )

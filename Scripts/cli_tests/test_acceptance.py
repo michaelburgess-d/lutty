@@ -1612,7 +1612,8 @@ def workflow_frame_capture(cli, root):
     cli.call("timeline", "delete", end)
     last = root / "last.png"
     result = cli.call("export", "frame", last, "--time", 1)
-    assert (result["width"], result["height"], result["time"]) == (90, 90, 1)
+    # The last frame of a 24 fps, 1 s timeline starts at 23/24 s, and that is the time reported.
+    assert (result["width"], result["height"]) == (90, 90) and abs(result["time"] - 23 / 24) < 0.001, result
     pixels = rgb_frame(last)
     assert pixels[0] > 180 and pixels[2] < 35
     cli.call("export", "frame", last, "--time", 1, expected=("E_EXISTS", 1))

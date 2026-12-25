@@ -1082,7 +1082,7 @@ package struct AudioProcessor {
     package mutating func update(edits newEdits: AudioEdits, normalizedGain newNormalizedGain: Double = 1,
                                  limitsAlways newLimitsAlways: Bool? = nil) {
         let newLimitsAlways = newLimitsAlways.map { $0 && limiter != nil } ?? limitsAlways
-        if !edits.isNeutral || normalizedGain != 1 || (limitsAlways && !newLimitsAlways) {
+        if edits.hasProcessorEdits || normalizedGain != 1 || (limitsAlways && !newLimitsAlways) {
             // Keep detecting peaks while the filters and gains ramp back to neutral.
             limiterTransitionFrames = Int((0.4 * rate).rounded())
         }
@@ -1174,7 +1174,7 @@ package struct AudioProcessor {
         }
 
         limiter?.beginBlock()
-        let limiterEngaged = limitsAlways || !edits.isNeutral || normalizedGain != 1 || limiterTransitionFrames > 0
+        let limiterEngaged = limitsAlways || edits.hasProcessorEdits || normalizedGain != 1 || limiterTransitionFrames > 0
         limiterTransitionFrames = max(0, limiterTransitionFrames - frames)
 
         var leftPeak: Float = 0

@@ -29,6 +29,7 @@ struct ExportVideoSource {
 
     private let retimedSegments: [TimelineSegment]?
     let ownerSegments: [TimelineSegment]
+    let timeline: TimelineEdits
     let originalDuration: CMTime
     private let originalVideoRange: CMTimeRange
     private let originalVideoGaps: [CMTimeRange]
@@ -94,6 +95,7 @@ struct ExportVideoSource {
         self.prepared = prepared
         self.retimedSegments = retimedSegments
         self.ownerSegments = snappedSegments
+        self.timeline = timeline
         self.originalDuration = originalDuration
         self.originalVideoRange = originalTimes
         self.originalVideoGaps = if useNativeRetiming {
@@ -129,6 +131,11 @@ struct ExportVideoSource {
     func audioPlans(for plan: ProductionExport.Plan, edits: AudioEdits,
                     truncated: Bool = false) async throws -> [CMPersistentTrackID: AudioTrackPlan] {
         guard plan.audioMode != .none else { return [:] }
+        if !edits.removed, !edits.voiceReplacements.isEmpty {
+            try await VoiceReplacementMixer.validate(
+                edits.voiceReplacements, forClip: original.url, timeline: timeline, audioRemoved: edits.removed
+            )
+        }
         guard retimedSegments == nil || !truncated else {
             throw LuttyError.message("Truncation is unavailable for retimed audio export.")
         }
@@ -208,6 +215,12 @@ struct ExportVideoSource {
                onActivity: (@Sendable (String) -> Void)? = nil) async throws -> (audioTracks: Int, warnings: [String]) {
         let end = exportEnd(configuration: configuration)
         let truncated = end < duration
+        if configuration.id != "prototype", plan.audioMode != .none,
+           !grade.audio.removed, !grade.audio.voiceReplacements.isEmpty {
+            try await VoiceReplacementMixer.validate(
+                grade.audio.voiceReplacements, forClip: original.url, timeline: grade.timeline, audioRemoved: grade.audio.removed
+            )
+        }
         let retimedScale = try retimedOutputTimeScale(configuration: configuration, plan: plan)
         let isProRes = plan.codec.hasPrefix("prores")
         let decodeSettings = try await GradeEngine.videoPixelSettings(for: track, pixelFormat422: isProRes)
@@ -284,6 +297,9 @@ struct ExportVideoSource {
         var warnings: [String] = []
         if configuration.id != "prototype", plan.audioMode != .none {
             let plans = try await audioPlans(for: plan, edits: grade.audio, truncated: truncated)
+            let voiceReplacementSources = (!grade.audio.silencesTrack && !grade.audio.voiceReplacements.isEmpty)
+                ? try await VoiceReplacementMixer.load(grade.audio.voiceReplacements)
+                : []
             let tapes = audioCalibration.tapes
             let allAudioTracks = precomputedAudio != nil ? (try await asset.loadTracks(withMediaType: .audio)) : []
             let audioOrdinalByTrackID = Dictionary(
@@ -310,7 +326,8 @@ struct ExportVideoSource {
                     guard input.plan.runs.contains(where: { $0.sourceFrames != nil }) else { continue }
                     retimedInput = input
                     boundaries = .empty
-                    route = try AudioPipe.setup(retimed: input, plan: trackPlan, writer: writer, timeRange: range)
+                    route = try AudioPipe.setup(retimed: input, plan: trackPlan, writer: writer, timeRange: range,
+                                                voiceReplacements: voiceReplacementSources)
                     let audioKey = trackOrdinal.map {
                         ProductionExport.ClipExportReference.AudioKey(
                             ordinal: $0, deliveryKey: delivery.key, aacBitrate: delivery.aac?.bitrate
@@ -325,6 +342,7 @@ struct ExportVideoSource {
                     } else {
                         onActivity?("loudness measurement")
                         gain = try await AudioEditing.gain(for: input, edits: grade.audio, delivery: delivery, tapes: tapes,
+                                                           voiceReplacements: voiceReplacementSources,
                                                            recordProgress: { onActivity?("loudness measurement") })
                         usedPrecomputedGain = false
                     }
@@ -342,7 +360,9 @@ struct ExportVideoSource {
                     let audioReader = try AVAssetReader(asset: asset)
                     if let range { audioReader.timeRange = range }
                     route = try AudioPipe.setup(track: audioTrack, plan: trackPlan, boundaries: boundaries,
-                                                reader: audioReader, writer: writer)
+                                                reader: audioReader, writer: writer,
+                                                voiceReplacements: voiceReplacementSources,
+                                                clipDuration: end)
                     if let delivery = route.plan.processedDelivery {
                         let audioKey = trackOrdinal.map {
                             ProductionExport.ClipExportReference.AudioKey(
@@ -359,7 +379,8 @@ struct ExportVideoSource {
                             onActivity?("loudness measurement")
                             gain = try await AudioEditing.gain(for: audioTrack, asset: asset, edits: grade.audio,
                                                                analysis: loudness, delivery: delivery, boundaries: boundaries,
-                                                               tapes: tapes, recordProgress: { onActivity?("loudness measurement") })
+                                                               tapes: tapes, voiceReplacements: voiceReplacementSources,
+                                                               recordProgress: { onActivity?("loudness measurement") })
                             usedPrecomputedGain = false
                         }
                     } else {
@@ -375,7 +396,8 @@ struct ExportVideoSource {
                         let result = try await AudioCodecCeiling.calibrate(
                             trackPlan, retimed: retimedInput, edits: grade.audio, gain: gain,
                             timeRange: range, in: staging, stallTimeout: stallTimeout, tapes: tapes,
-                            preserveLoudnessGain: usedPrecomputedGain, onProgress: { onActivity?("audio calibration") })
+                            preserveLoudnessGain: usedPrecomputedGain, voiceReplacements: voiceReplacementSources,
+                            onProgress: { onActivity?("audio calibration") })
                         calibrated = .init(plan: result.plan, gain: result.gain,
                                            loudnessShortfallLU: result.loudnessShortfallLU)
                     } else {
@@ -385,7 +407,8 @@ struct ExportVideoSource {
                             let result = try await AudioCodecCeiling.calibrate(
                                 trackPlan, track: audioTrack, asset: asset, edits: grade.audio, gain: gain,
                                 timeRange: range, boundaries: boundaries, in: staging, stallTimeout: stallTimeout,
-                                tapes: tapes, preserveLoudnessGain: usedPrecomputedGain, onProgress: { onActivity?("audio calibration") })
+                                tapes: tapes, preserveLoudnessGain: usedPrecomputedGain, voiceReplacements: voiceReplacementSources,
+                                onProgress: { onActivity?("audio calibration") })
                             return .init(plan: result.plan, gain: result.gain,
                                          loudnessShortfallLU: result.loudnessShortfallLU)
                         }
@@ -1001,6 +1024,8 @@ struct ExportVideoSource {
             transitionSamplers.outgoing.stop()
             transitionSamplers.incoming.stop()
         }
+        let isReplacedFrame = grade.activePictureReplacement(at: time.seconds) != nil
+        let skipSpatialNR = temporalApplied && !isReplacedFrame
         let rendered: CIImage
         if let transitionTimeMap, let transitionSamplers, let active = activeTransition {
             let branches = transitionTimeMap.samples(atEditedTime: time)
@@ -1035,7 +1060,7 @@ struct ExportVideoSource {
                                                    pictureOwner: pictureOwner,
                                                    sourceTime: sourceTime,
                                                    sourceIsHDR: sourceIsHDR,
-                                                   skipSpatialNoiseReduction: temporalApplied,
+                                                   skipSpatialNoiseReduction: skipSpatialNR,
                                                    clipDuration: duration.seconds,
                                                    enhanceGraded: srEnhance)
             }
@@ -1045,10 +1070,11 @@ struct ExportVideoSource {
                                                pictureOwner: pixels == nil ? nil : pictureOwner,
                                                sourceTime: pixels == nil ? nil : sourceTime,
                                                sourceIsHDR: sourceIsHDR,
-                                               skipSpatialNoiseReduction: temporalApplied,
+                                               skipSpatialNoiseReduction: skipSpatialNR,
                                                clipDuration: duration.seconds,
                                                enhanceGraded: srEnhance)
         }
+        try grade.pictureReplacementSession?.checkFailure()
         let quantized: CIImage
         switch plan.dynamicRange {
         case .hlg:

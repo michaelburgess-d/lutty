@@ -9,6 +9,8 @@ struct WorkspaceOperation {
     var shotMatchWarm: ShotMatchCacheWarmResult? = nil
     /// What the project recorded about its files, by path. A workspace file records nothing.
     var mediaFingerprints: [String: UnifyFileFingerprint] = [:]
+    /// The project package URL when invoked through `--project`; nil for plain `--workspace`.
+    var projectPackageURL: URL? = nil
 
     var id: String { command.command.id }
     var args: [String] { command.arguments }
@@ -77,6 +79,12 @@ struct WorkspaceOperation {
         }
         if id == "audio profile" || (id == "audio match" && command["dry-run"] != nil) {
             return try await AudioMatchCommands.run(command, state: state)
+        }
+        if id == "audio replace list" || (["audio replace set", "audio replace remove"].contains(id) && command["dry-run"] != nil) {
+            return try await VoiceReplacementCommands.run(command, state: state, projectPackageURL: projectPackageURL)
+        }
+        if id == "picture replace list" || (["picture replace set", "picture replace remove"].contains(id) && command["dry-run"] != nil) {
+            return try await PictureReplacementCommands.run(command, state: state)
         }
         if id == "grade match show" || (id.hasPrefix("grade match ") && command["dry-run"] != nil) {
             return try await shotMatch()
@@ -385,6 +393,10 @@ struct WorkspaceOperation {
             return try await editAudio()
         case "audio profile", "audio match":
             return try await AudioMatchCommands.run(command, state: state)
+        case "audio replace list", "audio replace set", "audio replace remove":
+            return try await VoiceReplacementCommands.run(command, state: state, projectPackageURL: projectPackageURL)
+        case "picture replace list", "picture replace set", "picture replace remove":
+            return try await PictureReplacementCommands.run(command, state: state)
         case "picture auto-frame":
             let file = try state.item(command["file"])
             var decision = state.decision(file)
@@ -459,9 +471,12 @@ struct WorkspaceOperation {
             var grade = try state.decision(source.path).grade(library: state.styleURLs)
             grade.textTokenContext = await TextCommands.tokenContext(for: source.path, in: state, overlays: grade.textOverlays)
             if command["include-frame-fx"] != nil {
+                let replacementSession = try await PictureReplacementRenderer.openForExport(of: grade, clipURL: source)
+                defer { replacementSession?.close() }
                 grade = try await render.prepare(grade, source: source.path)
+                grade.pictureReplacementSession = replacementSession
                 let renderer = FrameFXPreviewRenderer()
-                let cmTime = CMTime(seconds: cursor, preferredTimescale: 60_000)
+                let cmTime = CMTime(seconds: cursor, preferredTimescale: TimelineEdits.timeScale)
                 let fxFrame = try await renderer.renderPausedFrame(
                     source: source,
                     grade: grade,
@@ -478,6 +493,7 @@ struct WorkspaceOperation {
                     sourceTime: fxFrame.isGap ? nil : fxFrame.sourceTime,
                     skipSpatialNoiseReduction: fxFrame.temporalApplied
                 )
+                try replacementSession?.checkFailure()
                 try Render.withNewOutput(output) { try render.engine.writeCapturedFrame(rendered, to: output) }
                 var result = render.stillResult(rendered, file: output.path, time: fxFrame.editedTime.seconds)
                 result["includeFrameFx"] = true

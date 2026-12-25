@@ -963,7 +963,8 @@ def export_sets(cli, root):
     assert late_export["failures"] == 0, late_export
     late_preview_rgb = sample_center_rgb(late_preview_path)
     late_export_rgb = sample_center_rgb(Path(late_export["jobs"][0]["output"]))
-    assert abs(late_preview["time"] - 1.2) < 0.01, late_preview
+    # The reported time is that of the frame shown, the last one at or before 1.2 s.
+    assert abs(late_preview["time"] - 28 / 24) < 0.01, late_preview
     assert late_preview_rgb[2] > 160 and late_preview_rgb[0] < 90, f"expected blue t=1.2 preview, got {late_preview_rgb}"
     assert late_export_rgb[2] > 160 and late_export_rgb[0] < 90, f"expected blue t=1.2 export, got {late_export_rgb}"
 

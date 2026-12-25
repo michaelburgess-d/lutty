@@ -30,6 +30,7 @@ final class AudioStageTape: Sendable {
         /// The settings of the stages the topology has, and nil for the others.
         let noiseReduction: Double?
         let voiceMode: AudioEdits.VoiceMode?
+        let voiceReplacements: [VoiceReplacement]
 
         enum Edit: Equatable {
             /// The track as its composition plays it. A nil range reads all of it.
@@ -53,12 +54,14 @@ final class AudioStageTape: Sendable {
             topology = engines.topology(for: edits, channels: delivery.sourceChannels)
             noiseReduction = topology.neuralDenoise ? edits.noiseReduction : nil
             voiceMode = topology.voiceIsolation ? edits.voiceMode : nil
+            voiceReplacements = edits.voiceReplacements
         }
 
         static func == (a: Self, b: Self) -> Bool {
             a.track === b.track && a.edit == b.edit && a.sampleRate == b.sampleRate
                 && a.sourceChannels == b.sourceChannels && a.sourceLayout == b.sourceLayout && a.topology == b.topology
                 && a.noiseReduction == b.noiseReduction && a.voiceMode == b.voiceMode
+                && a.voiceReplacements == b.voiceReplacements
         }
     }
 

@@ -239,7 +239,7 @@ extension Workspace {
         }
         guard media.contains(originalURL) else {
             presentSharedMessage(
-                "Lutty couldn’t open ‘\(originalURL.lastPathComponent)’ in this project.",
+                "Lutty couldn’t open ‘\(originalURL.itemName)’ in this project.",
                 doing: Self.openingSharedItem
             )
             return
@@ -274,7 +274,7 @@ extension Workspace {
         }
         guard media.contains(originalURL) else {
             presentSharedMessage(
-                "Lutty couldn’t open ‘\(originalURL.lastPathComponent)’.",
+                "Lutty couldn’t open ‘\(originalURL.itemName)’.",
                 doing: Self.openingSharedItem
             )
             return
@@ -318,7 +318,7 @@ extension Workspace {
     private func handleReadOnlySharedOpen(originalURL: URL, edit: LibrarySnapshot.Edit) {
         guard media.contains(originalURL) else {
             presentSharedMessage(
-                "This project is read-only, so ‘\(originalURL.lastPathComponent)’ couldn’t be added to it.",
+                "This project is read-only, so ‘\(originalURL.itemName)’ couldn’t be added to it.",
                 doing: Self.openingSharedItem
             )
             return

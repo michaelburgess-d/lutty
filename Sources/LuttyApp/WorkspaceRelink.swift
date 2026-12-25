@@ -173,7 +173,7 @@ extension Workspace {
             if let found = result.relinked.first {
                 if let job { jobs.finish(job, state: .cancelled) }
                 succeeded(doing: "open this file")
-                status = "\(file.lastPathComponent) was moved. Its edits are now with \(found.path)."
+                status = "\(file.itemName) was moved. Its edits are now with \(found.path)."
                 luttyAnnounce(status)
                 return
             }
@@ -184,7 +184,7 @@ extension Workspace {
             }
             let reason = result.refusals.first ?? (VolumeSpace.isUnmountedVolumePath(file)
                 ? "Its disk isn’t connected."
-                : "\(file.lastPathComponent) was moved, renamed or deleted.")
+                : "\(file.itemName) was moved, renamed or deleted.")
             let find = LuttyRemedy("Find File…", detail: "Choose where this file is now.") { [weak self] in
                 self?.relink(file)
             }
@@ -201,11 +201,11 @@ extension Workspace {
         guard !isMissing(missing) else { return relink(missing) }
         guard saveEnabled else { return }
         let types: [UTType] = source.isStillImage ? [.image] : source.role.isAudioOnly ? [.audio, .movie] : [.movie]
-        let title = "Find \(missing.lastPathComponent)"
+        let title = "Find \(missing.itemName)"
         guard let file = FileDialogService.chooseFile(
             allowedContentTypes: types, title: title, message: title, prompt: "Relink") else { return }
         composite.replaceMissingFile(of: source, with: file)
-        status = "Relinked \(missing.lastPathComponent)."
+        status = "Relinked \(missing.itemName)."
         luttyAnnounce(status)
     }
 
@@ -426,7 +426,7 @@ extension Workspace {
         guard !holdsProjectSidecarSaves else { return "Wait until the media has been copied into the project." }
         for change in relinks {
             guard let relink = LibraryRelink(from: change.from, to: change.to) else { continue }
-            let name = change.to.lastPathComponent
+            let name = change.to.itemName
             if direction == .undo {
                 if media.contains(change.to) || removedMedia.contains(change.to) {
                     return "\(name) is back, so relinking it can’t be undone."

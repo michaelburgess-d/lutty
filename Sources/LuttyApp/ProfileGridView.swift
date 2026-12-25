@@ -289,7 +289,7 @@ private struct ProfileGridTile: View {
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(url.lastPathComponent)
+        .accessibilityLabel(url.itemName)
         .accessibilityValue(isVideo ? (hasReelCover ? "Video, Reel Cover set" : "Video") : "Photo")
         .accessibilityAddTraits(isCurrent ? .isSelected : [])
         .accessibilityIdentifier("lutty.stage.profileGrid.tile")

@@ -509,7 +509,7 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             let progress: Double? = job.metadata?["progress"].flatMap(Double.init)
                 ?? (normalizedStatus == "done" ? 1.0 : nil)
             let name = job.groupName ?? job.recipe.map { "Export (\($0.preset))" } ?? "Export"
-            let scope = URL(fileURLWithPath: job.file).lastPathComponent
+            let scope = URL(fileURLWithPath: job.file).itemName
             return .init(
                 id: job.id,
                 name: name,
@@ -550,7 +550,7 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             jobRows.append(.init(
                 id: job.id.uuidString,
                 name: job.title,
-                scope: job.sourceURL.lastPathComponent,
+                scope: job.sourceURL.itemName,
                 state: rowState,
                 pauseReason: job.pauseReason?.cliSlug,
                 progress: job.progress?.fraction,

@@ -139,11 +139,22 @@ extension Unify {
                                           progress: progress)
             return UnifyExportOutcome(result: result, replaced: false, requested: destination)
         }
-        let protected = sources.map(\.url) + [options.audio.soundtrack].compactMap { $0 }
+        let replacementFiles = sources.flatMap { source in
+            source.grade.pictureReplacements.map(\.sourceURL)
+                + source.grade.audio.voiceReplacements.map(\.sourceURL)
+        }
+        let protected = sources.map(\.url) + replacementFiles + [options.audio.soundtrack].compactMap { $0 }
         if let input = protected.first(where: {
             $0.standardizedFileURL == destination.standardizedFileURL || UnifyFileIdentity.resolved($0) == authorized
         }) {
-            throw LuttyError.message("\(destination.lastPathComponent) is \(input == options.audio.soundtrack ? "the soundtrack" : "one of the selected inputs") and cannot be replaced.")
+            let role = if input == options.audio.soundtrack {
+                "the soundtrack"
+            } else if replacementFiles.contains(input) {
+                "a replacement file used by this reel"
+            } else {
+                "one of the selected inputs"
+            }
+            throw LuttyError.message("\(destination.lastPathComponent) is \(role) and cannot be replaced.")
         }
         guard destination.pathExtension.lowercased() == "mp4" else {
             throw LuttyError.message("Reels are written as .mp4 files.")

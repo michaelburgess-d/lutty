@@ -28,13 +28,15 @@ public enum TranscriptFile: String, Sendable {
             }
         }
         return try text(title: title ?? source.itemStem, document: document, segments: map.segments,
-                        transitions: map.transitions, audioRange: audioRange)
+                        transitions: map.transitions, audioRange: audioRange,
+                        voiceReplacements: audio.voiceReplacements)
     }
 
     /// `transitions` are the ones resolved on `segments`. `audioRange` is the sound the source has, which limits how
     /// far sound can run past a cut. Without it, the sound is as long as the source.
     public func text(title: String, document: TranscriptDocument, segments: [TimelineSegment],
-                     transitions: [ResolvedTransitionSpan] = [], audioRange: CMTimeRange? = nil) throws -> String {
+                     transitions: [ResolvedTransitionSpan] = [], audioRange: CMTimeRange? = nil,
+                     voiceReplacements: [VoiceReplacement] = []) throws -> String {
         guard document.hasAudio else { throw LuttyError.message("This video has no sound.") }
         guard !document.tokens.isEmpty else { throw LuttyError.message("No speech was found in this video.") }
         guard !segments.isEmpty else { throw LuttyError.message("The length of this video couldn’t be read.") }
@@ -45,6 +47,18 @@ public enum TranscriptFile: String, Sendable {
         let words = try Self.heardWords(document, plan: plan)
         guard !words.isEmpty else {
             throw LuttyError.message("None of the transcribed words can be heard in the edited video.")
+        }
+        if !voiceReplacements.isEmpty {
+            let overlaps = words.contains { word in
+                let ws = Double(word.start) / 1_000.0
+                let we = Double(word.end) / 1_000.0
+                return voiceReplacements.contains { $0.start < we && ws < $0.end }
+            }
+            if overlaps {
+                throw LuttyError.message(
+                    "A replaced voice overlaps transcribed words, so captions and transcripts would still show the old words. Export the video first, then transcribe that exported file."
+                )
+            }
         }
         switch self {
         case .vtt: return Self.webVTT(Self.cues(words, videoEnd: Self.milliseconds(plan.totalFrames, plan)))

@@ -70,7 +70,7 @@ struct PostNotesSection: View {
 
                 VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
                     if showsMultiScopeNote, let currentFile = workspace.selection {
-                        LuttyRowNote("Notes are saved per file. Editing notes for \(currentFile.lastPathComponent).")
+                        LuttyRowNote("Notes are saved per file. Editing notes for \(currentFile.itemName).")
                             .accessibilityIdentifier("lutty.export.postNotes.perFileNote")
                     }
 

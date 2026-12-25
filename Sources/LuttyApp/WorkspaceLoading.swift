@@ -1563,7 +1563,7 @@ extension Workspace {
                 if readsFrameTimes { startFrameTimeline(for: url) }
                 if preparingMatroska {
                     status = prepared.warnings.isEmpty
-                        ? missingStyleWarning(for: grade) ?? url.lastPathComponent
+                        ? missingStyleWarning(for: grade) ?? url.itemName
                         : prepared.warnings.joined(separator: " ")
                 }
                 if let background { jobs.finish(background, detail: prepared.warnings.first) }

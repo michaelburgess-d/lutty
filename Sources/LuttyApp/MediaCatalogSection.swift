@@ -1030,7 +1030,7 @@ enum MediaSectionTitle {
             } ?? String(format: "%04d-%02d-%02d", day.year, day.month, day.day)
             return (dayTitle, MediaPlaces.groupPlaceLabel(for: group.items, savedNames: savedNames))
         case .event(let first):
-            let span = eventTitle(group.items, currentZone: currentZone) ?? "From \(first.lastPathComponent)"
+            let span = eventTitle(group.items, currentZone: currentZone) ?? "From \(first.itemName)"
             return (span, MediaPlaces.groupPlaceLabel(for: group.items, savedNames: savedNames))
         case .camera(let make, let model):
             return (MediaInfoFormatting.cameraText(make: make, model: model) ?? "Unknown Camera", nil)

@@ -661,7 +661,7 @@ public enum ProductionExport {
             let cursor = min(max(0, targetTime), timeline.duration)
             let frame = try await timeline.frameWithTimestamp(at: cursor, input: grade.input)
             let owner = ShotFrameOwner.sectionID(at: frame.time, in: segments, mode: .point)
-            return (frame.image, cursor, frame.time, false, owner, timeline.hasHDRTransfer)
+            return (frame.image, frame.time.seconds, frame.time, false, owner, timeline.hasHDRTransfer)
         }
         guard let end = segments.last?.endTime else {
             throw LuttyError.message("The video has no playable frame.")
@@ -711,13 +711,16 @@ public enum ProductionExport {
             }
             let frame = try await timeline.frameWithTimestamp(at: sourceTime, input: grade.input)
             let owner: UUID
+            let ownerSeg: TimelineSegment
             if frame.time < seg.sourceStartTime, segIndex > 0, !segments[segIndex - 1].isGap,
                segments[segIndex - 1].sourceEndTime == seg.sourceStartTime {
-                owner = segments[segIndex - 1].sectionID
+                ownerSeg = segments[segIndex - 1]
+                owner = ownerSeg.sectionID
             } else {
+                ownerSeg = seg
                 owner = seg.sectionID
             }
-            return (frame.image, cursorSeconds, frame.time, false, owner, timeline.hasHDRTransfer)
+            return (frame.image, ownerSeg.editedTime(forSourceTime: frame.time).seconds, frame.time, false, owner, timeline.hasHDRTransfer)
         }
         let first = try await timeline.frame(at: 0, input: grade.input)
         let black = CIImage(color: .black).cropped(to: first.image.extent)
@@ -738,6 +741,11 @@ public enum ProductionExport {
         let ext = try configuration.checkDestination(destination)
         try checkAspect(aspect)
         guard grade.audio.isValid else { throw LuttyError.message("Audio adjustments are out of range.") }
+        if configuration.isVideoSource, configuration.outputsVideo, !grade.audio.removed, !grade.audio.voiceReplacements.isEmpty {
+            try await VoiceReplacementMixer.validate(
+                grade.audio.voiceReplacements, forClip: source, timeline: grade.timeline, audioRemoved: grade.audio.removed
+            )
+        }
         let sourceGrade = grade
         let incomingSolution = grade.stabilisationSolution
         var grade = resolvingLoudness(PlanInputs(grade).grade, preset: preset)
@@ -1019,6 +1027,11 @@ public enum ProductionExport {
         let ext = try configuration.checkDestination(destination)
         try checkAspect(aspect)
         guard grade.audio.isValid else { throw LuttyError.message("Audio adjustments are out of range.") }
+        if configuration.isVideoSource, configuration.outputsVideo, !grade.audio.removed, !grade.audio.voiceReplacements.isEmpty {
+            try await VoiceReplacementMixer.validate(
+                grade.audio.voiceReplacements, forClip: source, timeline: grade.timeline, audioRemoved: grade.audio.removed
+            )
+        }
         try configuration.checkRetimedDelivery(grade.timeline, ext: ext)
         switch UnifyPathState.at(destination) {
         case .missing: break
@@ -1034,6 +1047,10 @@ public enum ProductionExport {
         let engine = GradeEngine(context: configuration.outputsVideo
             ? GradeEngine.overlappedContext() : SharedCIContexts.working)
         var workingGrade = grade
+        let replacementSession = configuration.isVideoSource
+            ? try await PictureReplacementRenderer.openForExport(of: workingGrade, clipURL: source) : nil
+        defer { replacementSession?.close() }
+        workingGrade.pictureReplacementSession = replacementSession
         let preserveStabilisation = clipReference?.preserveStabilisationSolution == true && workingGrade.stabilisationSolution != nil
         var stabilisationTrack: StabilisationMotionTrack?
         if configuration.isVideoSource, workingGrade.stabilisation.enabled, !preserveStabilisation {
@@ -1760,7 +1777,7 @@ public enum ProductionExport {
     /// Resamples `image` to exactly fill its fitted rectangle, with Lanczos when shrinking. The
     /// picture's edge pixels are extended before resampling, so its border keeps full strength
     /// instead of fading into the fill.
-    fileprivate static func fitted(_ image: CIImage, in rect: CGRect) -> CIImage? {
+    package static func fitted(_ image: CIImage, in rect: CGRect) -> CIImage? {
         let extent = image.extent
         guard !extent.isInfinite, let target = fittedRect(for: extent.size, in: rect) else { return nil }
         let scaleX = target.width / extent.width
