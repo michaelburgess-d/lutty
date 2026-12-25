@@ -18,6 +18,9 @@ extension Workspace {
             }
             return places
         }
+        if clipsActive {
+            return places
+        }
         if page == .touchUp, retouchEditing {
             places.insert(.retouch)
             if selectedRetouchOperation != nil || selectedRetouchSpot != nil { places.insert(.retouchSelection) }
@@ -309,14 +312,17 @@ extension Workspace {
         switch tabPage {
         case .media:
             if collectionsLoaded { collections.close() }
+            if clipsLoaded { clips.close() }
             setCullMode(false)
             if page != .media { page = .media }
             tutorials.perform(.tab(.media))
         case .cull:
             if collectionsLoaded { collections.close() }
+            if clipsLoaded { clips.close() }
             if page != .media { page = .media }
             setCullMode(true)
         case .collections:
+            if clipsLoaded { clips.close() }
             collections.open()
         case .look: go(.looks)
         case .touchUp: go(.touchUp)

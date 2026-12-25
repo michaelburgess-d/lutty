@@ -161,8 +161,10 @@ extension FailureText {
 
 extension DeskDestination {
     /// The delivery as `FailureText` names it. Nil: some of the pictures got there and some did not.
-    func doing(count: Int?) -> String {
-        let what = count.map { $0 > 1 ? "the pictures" : "the picture" } ?? "every picture"
+    func doing(count: Int?, isClip: Bool = false) -> String {
+        let singular = isClip ? "the clip" : "the picture"
+        let plural = isClip ? "the clips" : "the pictures"
+        let what = count.map { $0 > 1 ? plural : singular } ?? (isClip ? "every clip" : "every picture")
         return switch self {
         case .whatsApp, .whatsAppHD, .instagramPost, .instagramStory: "copy \(what)"
         case .share: "share \(what)"

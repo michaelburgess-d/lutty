@@ -673,6 +673,8 @@ def virtual_copies(cli, root):
 
     # The copy is still the current file for the next command, so an edit can't land on the original by mistake.
     assert call("picture", "show")["picture"]["exposure"] == -2
+    # The status bar names the copy as people know it, never by its internal path.
+    assert call("view", "layout", "--width", 840, "--height", 700)["infoArea"]["identity"]["fileName"] == "IMG_0001.png · Dark"
     # Every file on show, where a new project exports only the current one.
     config = json.loads((project / "export.json").read_text())
     config["mediaEdit"]["scope"] = "shown"
@@ -887,3 +889,138 @@ def edit_snapshots(cli, root):
     assert strengths() == [0.25, 0.25]
     cli.call("edit", "snapshot", "restore", "--name", "Half", "--file", photo)
     assert strengths() == [0.5, 0.25] and cli.call("look", "links") == []
+
+
+@scenario(name="drafts_lifecycle", tier="smoke", needs_samples=False, needs_ffmpeg=False, tags=("project", "drafts"), legacy_suite="prototype")
+def drafts_lifecycle(cli, root):
+    """Agent drafts lifecycle in isolated temporary projects, cache, state, and Trash folders."""
+    projects_dir, trash_dir, cache_dir, state_dir = root / "projects", root / "trash", root / "previews", root / "state"
+    drafts_dir = projects_dir / "Drafts"
+    env = {"LUTTY_PROJECTS_DIR": str(projects_dir), "LUTTY_TRASH_DIR": str(trash_dir),
+           "LUTTY_CACHE_DIR": str(cache_dir), "LUTTY_STATE_DIR": str(state_dir)}
+
+    def dcall(*args, expected=None):
+        return cli.call(*args, expected=expected, without_workspace=True, env_overrides=env)
+
+    def snap(pkg: Path) -> dict[str, bytes]:
+        return {str(p.relative_to(pkg)): p.read_bytes() for p in sorted(pkg.rglob("*")) if p.is_file()}
+
+    originals = root / "originals"
+    originals.mkdir()
+    photo_a, photo_b = originals / "sunset.png", originals / "managed.png"
+    tiny_png(photo_a, width=64, height=36, rgb=(80, 100, 120))
+    tiny_png(photo_b, width=48, height=32, rgb=(150, 90, 70))
+    orig_a_bytes, orig_b_bytes = photo_a.read_bytes(), photo_b.read_bytes()
+
+    # Empty list must not create Drafts/.
+    assert dcall("draft", "list")["drafts"] == [] and not drafts_dir.exists()
+
+    # Create a draft with media and an empty stream draft, capture picture before edits, then edit and mark ready.
+    created = dcall("draft", "create", "Sunset Post", "--asked", "Square warm version for Instagram", "--media", photo_a)
+    draft_path = Path(created["path"])
+    assert created["kind"] == "edit" and created["ready"] is False and draft_path.parent.resolve() == drafts_dir.resolve()
+    assert (draft_path / "project.json").is_file() and (draft_path / "draft.json").is_file()
+    assert dcall("draft", "create", "Live Setup", "--kind", "stream", "--asked", "Check layout")["kind"] == "stream"
+
+    before = {r["name"]: r for r in dcall("draft", "list")["drafts"]}
+    pic_before = Path(before["Sunset Post"]["picture"])
+    assert image_size(pic_before) == {"width": 64, "height": 36} and not str(pic_before.resolve()).startswith(str(draft_path.resolve()))
+    assert before["Live Setup"]["picture"] is None
+
+    _pcall(cli, draft_path, "picture", "set", '{"exposure":1.4,"warmth":0.35}', env_overrides=env)
+    _pcall(cli, draft_path, "picture", "crop", "--aspect", "1:1", env_overrides=env)
+    updated = dcall("draft", "update", "Sunset Post", "--decided", "Cropped 1:1 and lifted exposure", "--ready", "true")
+    assert updated["ready"] is True and "Cropped 1:1" in updated["decided"]
+
+    # Damaged draft beside good drafts: shown with its problem without hiding others or mutating packages.
+    damaged = drafts_dir / "Broken.luttyproj"
+    damaged.mkdir()
+    (damaged / "project.json").write_text("{not valid json")
+    (damaged / "draft.json").write_text("{broken")
+
+    before_list_snap = snap(draft_path)
+    listed = {r["name"]: r for r in dcall("draft", "list")["drafts"]}
+    assert snap(draft_path) == before_list_snap, "draft list must not change any project"
+    assert set(listed) == {"Sunset Post", "Live Setup", "Broken"}
+    sunset = listed["Sunset Post"]
+    pic_after = Path(sunset["picture"])
+    assert sunset["ready"] is True and sunset["problem"] is None and not (draft_path / "thumbnail.jpg").exists()
+    assert str(pic_after.resolve()).startswith(str((cache_dir / "Drafts").resolve()))
+    assert image_size(pic_after) == {"width": 36, "height": 36} and pic_after.read_bytes() != pic_before.read_bytes()
+    assert listed["Broken"]["problem"] and listed["Broken"]["picture"] is None
+
+    # Save As excludes draft.json; stray draft.json outside Drafts is ignored and refused (including by draft undo).
+    saved_as = root / "SavedCopy.luttyproj"
+    _pcall(cli, draft_path, "project", "save-as", saved_as, env_overrides=env)
+    assert not (saved_as / "draft.json").exists()
+    (saved_as / "draft.json").write_text(json.dumps({"asked": "stray", "decided": "", "ready": True}))
+    assert all(Path(r["path"]).resolve() != saved_as.resolve() for r in dcall("draft", "list")["drafts"])
+    for verb in ("update", "keep", "discard", "undo"):
+        args = (verb, saved_as, "--ready", "false") if verb == "update" else (verb, saved_as)
+        dcall("draft", *args, expected=("E_PROJECT", 1))
+    assert saved_as.is_dir()
+
+    # Locked draft is refused for update, keep, and discard; read-only list still succeeds without a problem.
+    with (draft_path / ".project.lock").open("a+b") as lock_file:
+        fcntl.flock(lock_file, fcntl.LOCK_EX)
+        dcall("draft", "update", draft_path, "--ready", "false", expected=("E_PROJECT_LOCKED", 1))
+        dcall("draft", "keep", draft_path, expected=("E_PROJECT_LOCKED", 1))
+        dcall("draft", "discard", draft_path, expected=("E_PROJECT_LOCKED", 1))
+        listed_locked = {r["name"]: r for r in dcall("draft", "list")["drafts"]}
+        assert len(listed_locked) == 3 and listed_locked["Sunset Post"]["problem"] is None
+
+    # Keep with a taken name picks a free name without replacing the existing project; edits, links, recents, and undo work.
+    existing = projects_dir / "Sunset Post.luttyproj"
+    dcall("project", "init", existing, "--kind", "edit", "--name", "Sunset Post")
+    existing_snap = snap(existing)
+    dcall("draft", "undo", existing, expected=("E_PROJECT", 1))
+    assert existing.is_dir()
+
+    kept = dcall("draft", "keep", "Sunset Post")
+    kept_path = Path(kept["path"])
+    assert kept["renamedForCollision"] is True and kept_path != existing and kept_path.parent.resolve() == projects_dir.resolve()
+    assert not draft_path.exists() and not (kept_path / "draft.json").exists() and snap(existing) == existing_snap
+    recent_file = state_dir / "recent-projects.json"
+    assert cli_path(kept_path) in [e["packagePath"] for e in json.loads(recent_file.read_text())["entries"]]
+    assert _pcall(cli, kept_path, "project", "media", "status", env_overrides=env)["missingCount"] == 0
+    assert abs(_pcall(cli, kept_path, "picture", "show", "--file", photo_a, env_overrides=env)["picture"]["exposure"] - 1.4) < 1e-6
+
+    undone_keep = dcall(*kept["undoCommand"])
+    assert undone_keep["undone"] is True and Path(undone_keep["path"]).resolve() == draft_path.resolve()
+    assert not kept_path.exists() and json.loads((draft_path / "draft.json").read_text())["ready"] is True
+    assert cli_path(kept_path) not in [e["packagePath"] for e in json.loads(recent_file.read_text())["entries"]]
+
+    # Managed draft: edits and media survive keep, undo of keep, discard --confirm, and undo of discard.
+    managed_path = Path(dcall("draft", "create", "Managed Clip", "--asked", "Keep copy", "--media", photo_b, "--media-mode", "managed")["path"])
+    _pcall(cli, managed_path, "picture", "set", '{"exposure":0.75}', env_overrides=env)
+
+    def assert_managed_intact(pkg: Path):
+        assert _pcall(cli, pkg, "project", "media", "status", env_overrides=env)["missingCount"] == 0
+        assert abs(_pcall(cli, pkg, "picture", "show", env_overrides=env)["picture"]["exposure"] - 0.75) < 1e-6
+
+    kept_m = dcall("draft", "keep", managed_path)
+    kept_m_path = Path(kept_m["path"])
+    assert not managed_path.exists() and not (kept_m_path / "draft.json").exists()
+    assert_managed_intact(kept_m_path)
+    assert Path(dcall(*kept_m["undoCommand"])["path"]).resolve() == managed_path.resolve()
+    assert not kept_m_path.exists() and (managed_path / "draft.json").is_file()
+    assert_managed_intact(managed_path)
+
+    dcall("draft", "discard", managed_path, expected=("E_PROJECT", 1))
+    assert managed_path.is_dir() and not trash_dir.exists()
+    discarded_m = dcall("draft", "discard", managed_path, "--confirm")
+    trash_m = Path(discarded_m["trashPath"])
+    assert len(discarded_m["containedMediaPaths"]) == 1 and trash_m.parent.resolve() == trash_dir.resolve()
+    assert not managed_path.exists() and (trash_m / "draft.json").is_file()
+    assert Path(dcall(*discarded_m["undoCommand"])["path"]).resolve() == managed_path.resolve()
+    assert not trash_m.exists() and (managed_path / "draft.json").is_file()
+    assert_managed_intact(managed_path)
+
+    discarded_ref = dcall("draft", "discard", draft_path)
+    trash_ref = Path(discarded_ref["trashPath"])
+    assert discarded_ref["containedMediaPaths"] == [] and not draft_path.exists() and trash_ref.parent.resolve() == trash_dir.resolve()
+    assert Path(dcall("draft", "undo")["path"]).resolve() == draft_path.resolve()
+    assert not trash_ref.exists() and (draft_path / "draft.json").is_file()
+
+    # Originals outside packages are unchanged byte-for-byte.
+    assert photo_a.read_bytes() == orig_a_bytes and photo_b.read_bytes() == orig_b_bytes

@@ -53,10 +53,23 @@ struct TranscriptInspectorSection: View {
             } else {
                 VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
                     headerControls
+                    if let problem = transcript.setupProblem {
+                        LuttyBanner(
+                            severity: .warning,
+                            title: problem.setting == .dictation ? "Turn On Dictation" : "Allow Speech Recognition",
+                            message: problem.message,
+                            actionTitle: "Open Settings",
+                            action: { if let url = problem.settingsURL { NSWorkspace.shared.open(url) } },
+                            dismissal: .dismiss { transcript.setupProblem = nil }
+                        )
+                        .accessibilityIdentifier("lutty.text.transcript.setupProblem")
+                    }
                     if transcript.isTranscribing {
                         progressRow
                     } else if let document = transcript.currentDocument {
                         readyContent(document)
+                    } else if let reason = transcript.transcribeDisabledReason {
+                        LuttyRowNote(reason, font: LuttyTheme.captionFont)
                     } else {
                         LuttyRowNote(
                             "Transcribe speech on this Mac to select mistakes and cut picture and sound together.",
@@ -117,6 +130,7 @@ struct TranscriptInspectorSection: View {
                 transcript.transcribeCurrent(force: hasDocument)
             }
             .disabled(transcript.isTranscribing)
+            .luttyDisabled(reason: transcript.transcribeDisabledReason, title: "Transcribe")
             .accessibilityIdentifier("lutty.text.transcript.transcribe")
         }
     }

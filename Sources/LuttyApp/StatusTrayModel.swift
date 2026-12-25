@@ -413,7 +413,7 @@ extension Workspace {
         } else if cullActive {
             status = cullReviewProgressSummary
         } else {
-            status = selection?.lastPathComponent ?? ""
+            status = selection?.itemName ?? ""
         }
     }
 
@@ -428,7 +428,7 @@ extension Workspace {
         preview.inspectorShown = regions.showsInspector
         let hasCompositeReturn = compositeReturn.isActive || loadedRecord?.composite.activeEditorReturnContext != nil
         preview.compositeReturnLabel = (!isCompositeActive && hasCompositeReturn)
-            ? (compositeReturn.returnLabel ?? loadedRecord?.composite.activeEditorReturnContext?.sourceURL.lastPathComponent ?? "Composite") : nil
+            ? (compositeReturn.returnLabel ?? loadedRecord?.composite.activeEditorReturnContext?.sourceURL.itemName ?? "Composite") : nil
 
         // Left zone (`OA-1`, `OA-2`): Inspector first, then Timeline, then Media (without file-count trivia).
         var leftToggles = statusToggles(for: regions).map { toggle -> TrayToggleState in
@@ -548,6 +548,15 @@ extension Workspace {
                 muted: false,
                 tooltipPrefix: "Collection: "
             )
+        } else if clipsActive {
+            let count = clips.activeClips.count
+            info.identity = InfoIdentity(
+                fileName: clips.filmURL?.lastPathComponent ?? "Clip Sequence",
+                detail: "\(count) \(count == 1 ? "clip" : "clips")",
+                isEdited: false,
+                muted: false,
+                tooltipPrefix: "Clip Sequence: "
+            )
         } else if page == .record {
             info.identity = InfoIdentity(
                 fileName: loadedRecord?.statusTrayIdleIdentity ?? "Record · Capture · Take 1",
@@ -557,7 +566,7 @@ extension Workspace {
             )
         } else if let url = selection {
             info.identity = InfoIdentity(
-                fileName: url.lastPathComponent,
+                fileName: url.itemName,
                 detail: isReferenceTab ? nil : currentIdentityDetail(for: url),
                 isEdited: isEdited(url),
                 muted: isReferenceTab
@@ -577,20 +586,27 @@ extension Workspace {
 
         info.recoveryMessages = recovery
 
-        if !isReelSurface && !isCompositeSurface && !collectionsActive, let selection {
+        if !isReelSurface && !isCompositeSurface && !collectionsActive && !clipsActive, let selection {
             let line = EditSummaryGenerator.editsLine(for: editSummaryInput(for: selection))
             info.applied = line.visibleSegments.map {
                 InfoAppliedSegment(title: $0.title, sectionID: $0.sectionID)
             }
         }
 
-        let shownCount = trayMedia.count
-        let scope = InfoScope(
-            selectedCount: batchSelection.count,
-            shownCount: (libraryFiltersActive || shownCount != pictures.count) ? shownCount : nil,
-            totalCount: pictures.count,
-            filtered: libraryFiltersActive
-        )
+        let scope: InfoScope
+        if collectionsActive {
+            scope = InfoScope(selectedCount: collections.selectedPlacementIDs.count)
+        } else if clipsActive {
+            scope = InfoScope()
+        } else {
+            let shownCount = trayMedia.count
+            scope = InfoScope(
+                selectedCount: batchSelection.count,
+                shownCount: (libraryFiltersActive || shownCount != pictures.count) ? shownCount : nil,
+                totalCount: pictures.count,
+                filtered: libraryFiltersActive
+            )
+        }
         info.scope = scope.isEmpty ? nil : scope
 
         info.mode = currentCanvasToolMode
@@ -606,6 +622,17 @@ extension Workspace {
     // MARK: Private builders
 
     private var currentLastCommandState: LastCommandState {
+        if clipsActive {
+            let undoTitle = formattedClipsHistoryTitle(for: .undo)
+            let redoTitle = formattedClipsHistoryTitle(for: .redo)
+            return LastCommandState(
+                undoTitle: undoTitle,
+                redoTitle: redoTitle,
+                readout: Self.commandReadout(fromUndoTitle: undoTitle, notice: lastCommandNotice),
+                undoDetail: undoTitle.map { "\($0)." } ?? "No clip sequence change to undo.",
+                redoDetail: redoTitle.map { "\($0)." } ?? "No clip sequence change to redo."
+            )
+        }
         let activeDoc = historyDocument
         let undoTitle = formattedHistoryTitle(for: .undo, document: activeDoc)
         let redoTitle = formattedHistoryTitle(for: .redo, document: activeDoc)
@@ -691,7 +718,7 @@ extension Workspace {
         let normalized = entry.label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if normalized == "reset edits" || normalized == "revert edits" {
             if entry.media.count == 1 {
-                return "Reverted edits on \(entry.media[0].lastPathComponent) — Undo restores"
+                return "Reverted edits on \(entry.media[0].itemName) — Undo restores"
             }
             return "Reverted edits — Undo restores"
         }
@@ -791,7 +818,7 @@ extension Workspace {
         }
         if automation.isRecording, let summary = automation.recordingInfoSummary {
             let detail: String = if let asset = automation.recordingAsset {
-                "Recording steps for \(asset.lastPathComponent). Click to pause recording."
+                "Recording steps for \(asset.itemName). Click to pause recording."
             } else if automation.recordingUnify {
                 "Recording Reel steps. Click to pause recording."
             } else {

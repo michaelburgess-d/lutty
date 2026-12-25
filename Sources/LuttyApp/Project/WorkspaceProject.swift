@@ -3,6 +3,7 @@ import Foundation
 import ImageIO
 import LuttyCore
 import LuttyFoundation
+import SwiftUI
 import UniformTypeIdentifiers
 import LuttyUnify
 import LuttyComposite
@@ -26,18 +27,26 @@ extension Workspace {
         }
     }
 
-    /// Refreshes Project Hub lists: recent projects, shared items and recoverable scratch projects.
+    /// Refreshes Project Hub lists: drafts, recent projects, shared items and recoverable scratch projects.
     func refreshProjectHubState() async {
+        projectSession.hubRefreshToken &+= 1
+        let refreshToken = projectSession.hubRefreshToken
         let declinedBeforeScan = DeclinedProjects.ids
         async let recents = RecentProjectsStore.shared.resolvedEntries()
         async let shared = SharedHistoryStore.shared.resolvedEntries()
         async let sharedCopies = SharedHistoryStore.shared.totalCopiesBytes()
         async let scratch = ScratchProjectManager.discoverRecoverableScratchProjects()
-        projectSession.recentProjects = await recents
-        projectSession.sharedItems = await shared
-        projectSession.sharedCopiesBytes = await sharedCopies
-        let scratchProjects = await scratch
+        async let drafts = Task.detached(priority: .userInitiated) { await ProjectDraftStore.list() }.value
+        let (loadedRecents, scratchProjects, loadedDrafts, loadedShared, copiesBytes) =
+            await (recents, scratch, drafts, shared, sharedCopies)
+        guard projectSession.hubRefreshToken == refreshToken else { return }
+        projectSession.recentProjects = loadedRecents
+        projectSession.sharedItems = loadedShared
+        projectSession.sharedCopiesBytes = copiesBytes
         projectSession.recoverableScratchProjects = scratchProjects
+        luttyWithAnimation(.easeInOut(duration: 0.16)) {
+            projectSession.drafts = loadedDrafts
+        }
         // The scan runs off the main thread, so a project declined meanwhile may be missing from it. Keep that one.
         DeclinedProjects.keep(only: scratchProjects.map(\.id) + DeclinedProjects.ids.subtracting(declinedBeforeScan))
     }
@@ -384,7 +393,8 @@ extension Workspace {
                     let editWord = opened.remappedEditCount == 1 ? "edit" : "edits"
                     status = "Relinked \(opened.remappedEditCount) saved \(editWord) to media in its new location."
                 }
-                if !scratch && !readOnly, let current = projectSession.activeProject {
+                let isDraft = ProjectDraftStore.isInDraftsDirectory(standardized)
+                if !scratch && !readOnly && !isDraft, let current = projectSession.activeProject {
                     _ = try? await RecentProjectsStore.shared.recordOpen(
                         manifest: current.manifest,
                         packageURL: current.packageURL)
@@ -451,6 +461,9 @@ extension Workspace {
                 globalLoadError = error
             }
         }
+        pictureReplacementPreloadTask?.cancel()
+        pictureReplacementPreloadTask = nil
+        previewPictureReplacements.close()
         projectSidecarSaveTask?.cancel()
         projectSidecarSaveTask = nil
         ProjectSidecarWriter.shared.waitForPendingWrites()
@@ -583,6 +596,9 @@ extension Workspace {
         if let savedCollections = opened.collections {
             sliceURLs += savedCollections.files
         }
+        if let savedClips = opened.clips {
+            sliceURLs += savedClips.files
+        }
         if !sliceURLs.isEmpty {
             await loadLibrarySlice(forFiles: sliceURLs)
         }
@@ -626,6 +642,16 @@ extension Workspace {
         if opened.collections != nil || collectionsLoaded || savedCollectionsOpen {
             let remappedCollections = opened.collections.map { (try? relinks.updated($0)) ?? $0 }
             collections.loadFromProject(remappedCollections, viewState: viewState, projectKind: manifest.kind)
+        }
+        let savedClipsOpen: Bool = if case .bool(let flag) = viewState.unknownFields["clipsOpen"] { flag } else { false }
+        if opened.clips != nil || clipsLoaded || savedClipsOpen {
+            let remappedClips = opened.clips.map { (try? relinks.updated($0)) ?? $0 }
+            clips.loadFromProject(
+                remappedClips,
+                viewState: viewState,
+                projectKind: manifest.kind,
+                relinks: opened.pathRemap.followed(by: relinks)
+            )
         }
         applyProjectViewState(viewState, kind: manifest.kind)
         automation.clampRunScope(for: activeTabPolicy)
@@ -846,7 +872,7 @@ extension Workspace {
         let record = loadedRecord
         return ProjectRunningWork(
             isFinishingRecording: record?.phase == .finalising,
-            isRecording: record?.blocksQuit == true || record?.isRecording == true,
+            isRecording: record?.blocksQuit == true || record?.isRecording == true || isRecordingVoiceTake,
             isOnAir: record?.stream.isOnAir == true,
             isExporting: hasPendingExports,
             isLoadingMedia: isAddingFiles || projectSession.startingMedia == projectSession.mountID,
@@ -1151,6 +1177,7 @@ extension Workspace {
                 do {
                     var reopened = try await ProjectPackageStore.open(at: project.packageURL)
                     reopened.pathRemap = result.pathRemap.followed(by: reopened.pathRemap)
+                    reopened.remappedEditCount += result.pathRemap.files.count
                     try await continueEditing(in: reopened, from: project.packageURL,
                                               reason: "Loading the copied media. You can edit again in a moment.")
                 } catch {
@@ -1315,10 +1342,7 @@ extension Workspace {
         }) {
             return firstMedia.deletingLastPathComponent().deletingLastPathComponent()
         }
-        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
-                .appending(path: "Documents", directoryHint: .isDirectory)
-        return documents.appending(path: "Lutty Projects", directoryHint: .isDirectory)
+        return ProjectDraftStore.defaultProjectsDirectory()
     }
 
     private func makeScratchPackageURL() -> URL {
@@ -1371,6 +1395,9 @@ extension Workspace {
             }
             if collectionsLoaded, ![.mediaEdit, .reel].contains(newKind) {
                 collections.close()
+            }
+            if clipsLoaded, ![.mediaEdit, .reel].contains(newKind) {
+                clips.close()
             }
             configureWorkspaceForKind(newKind)
             if newKind == .reel, unify.options == UnifyOptions() { unify.beginNewReel() }
@@ -1726,6 +1753,9 @@ extension Workspace {
     }
 
     private func confirmStoppingLiveWork(quitting: Bool) -> Bool {
+        if isRecordingVoiceTake,
+           let question = LiveWorkQuestion(action: quitting ? .quit : .closeProject, recording: .running, isOnAir: false),
+           !question.confirm() { return false }
         let live = loadedRecord ?? RecordWorkspace.loaded
         guard let question = live?.liveWorkQuestion(before: quitting ? .quit : .closeProject) else { return true }
         return question.confirm()
@@ -1733,6 +1763,7 @@ extension Workspace {
 
     private func confirmCancellingExports(quitting: Bool) -> Bool {
         let collectionsExporting = collectionsLoaded && collections.exporting
+        let clipsExporting = clipsLoaded && clips.exporting
         guard hasPendingExports || RecordWorkspace.loaded?.composite.isExporting == true else { return true }
         let alert = NSAlert()
         alert.alertStyle = .warning
@@ -1744,6 +1775,7 @@ extension Workspace {
         let exporting = exportJobs.contains { [.waiting, .rendering].contains($0.status) }
             || loadedUnify?.hasActiveExportWork == true
             || collectionsExporting
+            || clipsExporting
             || FinishScreen.loaded?.hasPendingReel == true
             || RecordWorkspace.loaded?.composite.isExporting == true
         if draft && !exporting {
@@ -1803,6 +1835,9 @@ extension Workspace {
     }
 
     private func stopLiveWork(goesOffAir: Bool) async {
+        if isRecordingVoiceTake {
+            await stopVoiceTakeForClose?()
+        }
         guard let live = loadedRecord ?? RecordWorkspace.loaded else { return }
         if goesOffAir, live.stream.isOnAir { live.stream.goOffAir() }
         if live.blocksQuit { await live.finishForQuit() }
@@ -1812,6 +1847,7 @@ extension Workspace {
     func cancelExportsAndWait() async {
         await cancelAllExports()
         if collectionsLoaded { await collections.cancelExportAndWait() }
+        if clipsLoaded { await clips.cancelExportAndWait() }
         guard let composite = RecordWorkspace.loaded?.composite, composite.isExporting else { return }
         composite.cancelExport()
         // It clears itself once the writer has stopped.
@@ -2044,6 +2080,9 @@ extension Workspace {
         if collectionsLoaded {
             collections.resetForProjectSwitch()
         }
+        if clipsLoaded {
+            clips.resetForProjectSwitch()
+        }
         goToTimePresented = false
         shotVolumePopoverPresented = false
         ProjectSidecarWriter.shared.waitForPendingWrites()
@@ -2250,6 +2289,9 @@ extension Workspace {
         if collectionsLoaded, let saved = collections.sidecarForSave {
             sidecars.collections = saved
         }
+        if clipsLoaded, let saved = clips.sidecarForSave {
+            sidecars.clips = saved
+        }
         if !projectSession.relinks.isEmpty {
             if sidecars.unify == nil, unifyLoaded, !unify.selection.isEmpty {
                 sidecars.unify = ProjectUnifyState(commit: unify.commit, canvasFollowsMedia: unify.canvasFollowsMedia)
@@ -2339,6 +2381,9 @@ extension Workspace {
         viewState.recordSection = loadedRecord?.section.rawValue
         if collectionsLoaded {
             collections.persistViewState(into: &viewState)
+        }
+        if clipsLoaded {
+            clips.persistViewState(into: &viewState)
         }
         manifest.viewState = viewState
         project.manifest = manifest
@@ -2538,6 +2583,84 @@ extension Workspace {
             } catch {
                 presentProjectError(error, doing: "clear the recent projects")
             }
+        }
+    }
+
+    // MARK: - Drafts
+
+    /// Moves a draft into the projects folder, removes `draft.json`, adds it to recent projects, and offers Undo.
+    func keepDraft(_ draft: ProjectDraftSummary) async {
+        await runDraftAction(doing: "keep the draft", expectedURL: draft.packageURL, unaffected: "The draft is still in Drafts.") {
+            let kept = try await Task.detached(priority: .userInitiated) { try await ProjectDraftStore.keep(at: draft.packageURL) }.value
+            succeeded(doing: "keep the draft")
+            let keptFile = kept.destinationURL.deletingPathExtension().lastPathComponent
+            status = kept.renamedForCollision ? "Kept ‘\(kept.name)’ as ‘\(keptFile)’." : "Kept ‘\(kept.name)’."
+            ProjectUndoNotices.shared.show("Kept ‘\(kept.name)’", systemImage: "checkmark.circle") { [weak self] in
+                self?.putDraftBack(name: kept.name, at: kept.destinationURL, unaffected: "It is still in your projects folder.") {
+                    _ = try await ProjectDraftStore.undoKeep(kept)
+                }
+            }
+        }
+    }
+
+    /// Moves a draft to the Trash (never deletes permanently), confirming first if it holds media inside the package.
+    func discardDraft(_ draft: ProjectDraftSummary) async {
+        let packageURL = draft.packageURL
+        let (contained, isLocked) = await Task.detached(priority: .userInitiated) {
+            (ProjectDraftStore.containedMediaPaths(in: packageURL), ProjectPackageStore.isLockedExclusively(at: packageURL))
+        }.value
+        var confirmed = false
+        if !contained.isEmpty && !isLocked {
+            let count = contained.count
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "Discard ‘\(draft.name)’?"
+            alert.informativeText = "This draft holds \(count) media \(count == 1 ? "file" : "files") inside the package, "
+                + "which may be the only copy. Moving it to the Trash moves \(count == 1 ? "that copy" : "those copies") too. "
+                + "Original photos and videos outside the package aren’t affected. You can undo this or put the draft back from the Trash."
+            let cancelButton = alert.addButton(withTitle: "Cancel")
+            let discardButton = alert.addButton(withTitle: "Move to Trash")
+            discardButton.hasDestructiveAction = true
+            guard alert.runModal(escapeChooses: cancelButton) == .alertSecondButtonReturn else { return }
+            confirmed = true
+        }
+        let allowMedia = confirmed
+        await runDraftAction(doing: "discard the draft", expectedURL: packageURL, unaffected: "The draft is still in Drafts.") {
+            let discarded = try await Task.detached(priority: .userInitiated) {
+                try await ProjectDraftStore.discard(at: packageURL, allowContainedMedia: allowMedia)
+            }.value
+            succeeded(doing: "discard the draft")
+            status = "Moved ‘\(discarded.name)’ to the Trash."
+            ProjectUndoNotices.shared.show("Moved ‘\(discarded.name)’ to the Trash", systemImage: "trash") { [weak self] in
+                self?.putDraftBack(name: discarded.name, at: discarded.trashURL, unaffected: "It is still in the Trash.") {
+                    _ = try await ProjectDraftStore.undoDiscard(discarded)
+                }
+            }
+        }
+    }
+
+    private func putDraftBack(name: String, at expectedURL: URL, unaffected: String,
+                              restore: @escaping @Sendable () async throws -> Void) {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            await runDraftAction(doing: "put the draft back", expectedURL: expectedURL, unaffected: unaffected) {
+                try await Task.detached(priority: .userInitiated) { try await restore() }.value
+                succeeded(doing: "put the draft back")
+                status = "Put ‘\(name)’ back in Drafts."
+            }
+        }
+    }
+
+    private func runDraftAction(doing: String, expectedURL: URL, unaffected: String,
+                                _ action: @MainActor () async throws -> Void) async {
+        await withProjectTransition {
+            do {
+                try await action()
+            } catch {
+                let stillThere = await Task.detached(priority: .userInitiated) { FileStatIdentity.stat(at: expectedURL) != nil }.value
+                presentProjectError(error, doing: doing, unaffected: stillThere ? unaffected : nil)
+            }
+            await refreshProjectHubState()
         }
     }
 

@@ -166,21 +166,24 @@ struct EnhancePresentation {
         grade: Grade,
         source: URL?,
         declined: Set<EnhanceStep>,
-        loudnessTarget: AudioEdits.LoudnessTarget
+        loudnessTarget: AudioEdits.LoudnessTarget,
+        cameraStabilisation: CameraStabilisation? = nil
     ) -> [EnhanceOutcomeLine] {
+        let offered = EnhanceStep.offered(forVideo: video)
         let known: [EnhanceOutcome]
         if let source {
             let options = Enhance.Options(
-                steps: chosenSteps,
+                steps: offered,
                 declined: declined,
-                automaticLoudnessTarget: loudnessTarget
+                automaticLoudnessTarget: loudnessTarget,
+                cameraStabilisation: cameraStabilisation
             )
             known = Enhance.status(for: grade, source: source, options: options)
         } else {
             known = []
         }
         return Enhance.planLines(
-            offered: EnhanceStep.offered(forVideo: video),
+            offered: offered,
             chosen: chosenSteps,
             video: video,
             loudnessTarget: loudnessTarget,
@@ -276,13 +279,20 @@ extension Workspace {
         if hasPriorHistory && !EnhanceFrontDoorStore.hasSeen(video: video) {
             EnhanceFrontDoorStore.markSeen(video: video)
         }
+        let droneStabilisation: CameraStabilisation? = selection.flatMap { url in
+            if url == stabilisationSession.source {
+                return stabilisationSession.cameraStabilisation
+            }
+            return CameraStabilisation.cached(for: url) ?? nil
+        }
         let outcomeLines = EnhancePresentation.buildOutcomeLines(
             video: video,
             chosenSteps: chosen,
             grade: grade,
             source: selection,
             declined: declined,
-            loudnessTarget: previewLoudnessTarget
+            loudnessTarget: previewLoudnessTarget,
+            cameraStabilisation: droneStabilisation
         )
         return EnhancePresentation(
             unavailableReason: enhanceUnavailableReason,

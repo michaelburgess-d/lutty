@@ -661,7 +661,7 @@ public enum ProductionExport {
             let cursor = min(max(0, targetTime), timeline.duration)
             let frame = try await timeline.frameWithTimestamp(at: cursor, input: grade.input)
             let owner = ShotFrameOwner.sectionID(at: frame.time, in: segments, mode: .point)
-            return (frame.image, cursor, frame.time, false, owner, timeline.hasHDRTransfer)
+            return (frame.image, frame.time.seconds, frame.time, false, owner, timeline.hasHDRTransfer)
         }
         guard let end = segments.last?.endTime else {
             throw LuttyError.message("The video has no playable frame.")
@@ -711,13 +711,16 @@ public enum ProductionExport {
             }
             let frame = try await timeline.frameWithTimestamp(at: sourceTime, input: grade.input)
             let owner: UUID
+            let ownerSeg: TimelineSegment
             if frame.time < seg.sourceStartTime, segIndex > 0, !segments[segIndex - 1].isGap,
                segments[segIndex - 1].sourceEndTime == seg.sourceStartTime {
-                owner = segments[segIndex - 1].sectionID
+                ownerSeg = segments[segIndex - 1]
+                owner = ownerSeg.sectionID
             } else {
+                ownerSeg = seg
                 owner = seg.sectionID
             }
-            return (frame.image, cursorSeconds, frame.time, false, owner, timeline.hasHDRTransfer)
+            return (frame.image, ownerSeg.editedTime(forSourceTime: frame.time).seconds, frame.time, false, owner, timeline.hasHDRTransfer)
         }
         let first = try await timeline.frame(at: 0, input: grade.input)
         let black = CIImage(color: .black).cropped(to: first.image.extent)
@@ -738,6 +741,11 @@ public enum ProductionExport {
         let ext = try configuration.checkDestination(destination)
         try checkAspect(aspect)
         guard grade.audio.isValid else { throw LuttyError.message("Audio adjustments are out of range.") }
+        if configuration.isVideoSource, configuration.outputsVideo, !grade.audio.removed, !grade.audio.voiceReplacements.isEmpty {
+            try await VoiceReplacementMixer.validate(
+                grade.audio.voiceReplacements, forClip: source, timeline: grade.timeline, audioRemoved: grade.audio.removed
+            )
+        }
         let sourceGrade = grade
         let incomingSolution = grade.stabilisationSolution
         var grade = resolvingLoudness(PlanInputs(grade).grade, preset: preset)
@@ -972,6 +980,23 @@ public enum ProductionExport {
         package let delivery: DeliveryRecord
     }
 
+    /// Full-film loudness/AAC calibration and stabilisation lock passed by `ClipExport` so short clips match the full film.
+    struct ClipExportReference: Sendable {
+        struct AudioKey: Hashable, Sendable {
+            var ordinal: Int
+            var deliveryKey: AudioDeliveryFormat.Key
+            var aacBitrate: Int?
+        }
+
+        struct AudioValues: Sendable {
+            var gain: Double
+            var calibratedLimiterCeilingDB: Double?
+        }
+
+        var audio: [AudioKey: AudioValues] = [:]
+        var preserveStabilisationSolution: Bool = false
+    }
+
     package static func runVerified(source: URL, grade: Grade, destination: URL, preset: String, aspect: String,
                                     includeLocation: Bool, settings: [String: String],
                                     includeVideoMetadata: Bool = true,
@@ -979,6 +1004,20 @@ public enum ProductionExport {
                                     progress: (@Sendable (Progress) async -> Void)? = nil,
                                     stallTimeout: Duration? = nil,
                                     onActivity: (@Sendable (String) -> Void)? = nil) async throws -> Published {
+        try await runVerified(source: source, grade: grade, destination: destination, preset: preset, aspect: aspect,
+                              includeLocation: includeLocation, settings: settings, clipReference: nil,
+                              includeVideoMetadata: includeVideoMetadata, onStaged: onStaged, progress: progress,
+                              stallTimeout: stallTimeout, onActivity: onActivity)
+    }
+
+    static func runVerified(source: URL, grade: Grade, destination: URL, preset: String, aspect: String,
+                            includeLocation: Bool, settings: [String: String],
+                            clipReference: ClipExportReference?,
+                            includeVideoMetadata: Bool = true,
+                            onStaged: (@Sendable (URL) async -> Void)? = nil,
+                            progress: (@Sendable (Progress) async -> Void)? = nil,
+                            stallTimeout: Duration? = nil,
+                            onActivity: (@Sendable (String) -> Void)? = nil) async throws -> Published {
         onActivity?("preparing")
         try checkSource(source)
         let configuration = try Configuration(source: source, preset: preset, settings: settings)
@@ -988,6 +1027,11 @@ public enum ProductionExport {
         let ext = try configuration.checkDestination(destination)
         try checkAspect(aspect)
         guard grade.audio.isValid else { throw LuttyError.message("Audio adjustments are out of range.") }
+        if configuration.isVideoSource, configuration.outputsVideo, !grade.audio.removed, !grade.audio.voiceReplacements.isEmpty {
+            try await VoiceReplacementMixer.validate(
+                grade.audio.voiceReplacements, forClip: source, timeline: grade.timeline, audioRemoved: grade.audio.removed
+            )
+        }
         try configuration.checkRetimedDelivery(grade.timeline, ext: ext)
         switch UnifyPathState.at(destination) {
         case .missing: break
@@ -1003,8 +1047,13 @@ public enum ProductionExport {
         let engine = GradeEngine(context: configuration.outputsVideo
             ? GradeEngine.overlappedContext() : SharedCIContexts.working)
         var workingGrade = grade
+        let replacementSession = configuration.isVideoSource
+            ? try await PictureReplacementRenderer.openForExport(of: workingGrade, clipURL: source) : nil
+        defer { replacementSession?.close() }
+        workingGrade.pictureReplacementSession = replacementSession
+        let preserveStabilisation = clipReference?.preserveStabilisationSolution == true && workingGrade.stabilisationSolution != nil
         var stabilisationTrack: StabilisationMotionTrack?
-        if configuration.isVideoSource, workingGrade.stabilisation.enabled {
+        if configuration.isVideoSource, workingGrade.stabilisation.enabled, !preserveStabilisation {
             let analyzer = StabilisationAnalyzer.override ?? .shared
             if workingGrade.stabilisationSolution == nil {
                 onActivity?("motion analysis")
@@ -1171,7 +1220,7 @@ public enum ProductionExport {
                                                      stabilisationTrack: stabilisationTrack,
                                                      onStabilisationSolved: { planSolution = $0 })
                 var exportGrade = grade
-                if exportGrade.stabilisation.enabled {
+                if exportGrade.stabilisation.enabled, !preserveStabilisation {
                     let gradeNormCrop = exportGrade.normalizedCrop(for: video.bounds.size)
                     let cropDiffers = !Self.normalizedCropMatches(plan.normalizedCrop, gradeNormCrop)
                     if cropDiffers || exportGrade.stabilisationSolution == nil {
@@ -1210,7 +1259,24 @@ public enum ProductionExport {
                     // Measure in each track's delivered rate, layout and ceiling; a low-rate AAC retry
                     // lowers the ceiling, which changes the normalisation gain.
                     let deliveries = try await video.audioDeliveries(for: plan, edits: exportGrade.audio)
-                    if loudness.map({ !$0.matches(video.asset, edits: exportGrade.audio, deliveries: deliveries) }) ?? true {
+                    let precomputedCoversAll: Bool
+                    if let precomputed = clipReference?.audio, !precomputed.isEmpty, !deliveries.isEmpty {
+                        let allAudioTracks = try await video.asset.loadTracks(withMediaType: .audio)
+                        let ordinalByID = Dictionary(
+                            uniqueKeysWithValues: allAudioTracks.enumerated().map { ($0.element.trackID, $0.offset) }
+                        )
+                        precomputedCoversAll = deliveries.allSatisfy { trackID, delivery in
+                            guard let ordinal = ordinalByID[trackID] else { return false }
+                            let key = ClipExportReference.AudioKey(
+                                ordinal: ordinal, deliveryKey: delivery.key, aacBitrate: delivery.aac?.bitrate
+                            )
+                            return precomputed[key] != nil
+                        }
+                    } else {
+                        precomputedCoversAll = false
+                    }
+                    if !precomputedCoversAll,
+                       loudness.map({ !$0.matches(video.asset, edits: exportGrade.audio, deliveries: deliveries) }) ?? true {
                         let transitions = video.resolvedTransitions(for: exportGrade.timeline)
                         onActivity?("preparing audio")
                         for track in video.audio {
@@ -1233,6 +1299,7 @@ public enum ProductionExport {
                     grade: exportGrade, engine: engine, loudness: loudness, includeLocation: effectiveVideoLocation,
                     includeMetadata: includeVideoMetadata,
                     audioCalibration: &audioCalibration, stallTimeout: stallTimeout ?? .seconds(45),
+                    precomputedAudio: clipReference?.audio.isEmpty == false ? clipReference?.audio : nil,
                     usesExternalFinalizingWatchdog: stallTimeout != nil,
                     progress: progress, onActivity: onActivity)
                 warnings = smartMaskWarnings + write.warnings
@@ -1710,7 +1777,7 @@ public enum ProductionExport {
     /// Resamples `image` to exactly fill its fitted rectangle, with Lanczos when shrinking. The
     /// picture's edge pixels are extended before resampling, so its border keeps full strength
     /// instead of fading into the fill.
-    fileprivate static func fitted(_ image: CIImage, in rect: CGRect) -> CIImage? {
+    package static func fitted(_ image: CIImage, in rect: CGRect) -> CIImage? {
         let extent = image.extent
         guard !extent.isInfinite, let target = fittedRect(for: extent.size, in: rect) else { return nil }
         let scaleX = target.width / extent.width

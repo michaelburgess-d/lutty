@@ -7,10 +7,9 @@ This file lists what is still open. Delivered work is in [CHANGELOG.md](CHANGELO
 All are described in [what to fix first](../Plans/scenarios/investigation.md), with the evidence. Each line goes when its fix reaches `main`.
 
 - **Don't share a tidied class recording.** With Hide Others on, learners' faces and names can still appear full size. Being fixed on `stream/recording`.
-- **Cutting a break out of a class** can leave minutes of black picture, reported as a success. Being fixed on `stream/recording`.
-- **Cutting one file of a take** puts camera and screen out of step, without a warning. Being fixed on `stream/recording`.
+- **Cutting one file of a take** still puts camera and screen out of step, now with a warning. Use Remove Passage, which cuts every file of the take.
 - **An export that stops making progress in the app** never ends by itself while Lutty measures its loudness. Queued command-line exports are retried once, then fail, except with `--export-cover` or when a network disk hangs while the finished file is moved. A stuck analysis can hold up later analysis in the same worker.
-- **Drone clips:** Lutty offers to stabilise clips the drone already steadied, which makes them worse. Silent clips are marked down when finding Moments. Originals dragged out of Media still hold the location and serial number.
+- **Drone clips:** Originals dragged out of Media still hold the location and serial number.
 - **Style & Send waits for the capture times** before it shows any tiles. The fix is written on the Shoot stream, not built yet.
 
 ## Lutty Snap for iPhone (Plan 190) · 25 December 2026
@@ -118,6 +117,25 @@ None of this has been seen in the open app.
 - **Very large photos** are decoded in full to check them, on the shared thread pool.
 - **Reports** are lost when Lutty quits.
 - **Needs a person:** Escape in the Activity popover, quitting and then cancelling, read-only projects, and originals on a disconnected disk.
+
+## Replacing a passage and Drafts (Plan 167) · 25 December 2026
+
+- **Replace Screen:** a replacement video moved in Finder isn't followed; use Relink. A replaced range left over a gap has no special handling.
+- **Replace Voice:** Audio Match and Level Dialogue still measure the old words. Captions over a replaced passage are refused: export the video, then transcribe that file. Reel and Composite exports refuse these clips: export the clip first.
+- **Replace Voice recording:** if the microphone is unplugged or the disk fills during a take, Lutty says so but deletes the unfinished take. Pressing Stop can drop the last moment of a take. Both are next on Protect's list.
+- **Replace Screen, Replace Voice and Drafts** haven't been tried in the running app, including recording.
+
+## Clip Sequences, DJI drones and guides · 25 December 2026
+
+- **Clips from a film with Replace Screen or Replace Voice:** exporting one is untested.
+- **Avata 2:** not checked with a real drone, by cable (internal storage and microSD) or card reader. The location notice doesn't appear for its clips, whose position is in the `djmd` track.
+- **Trim & Send and similar guides** probably get stuck if Media was left in Cull. Collections' next set has the fix.
+- **Dragging clips out** needs a manual check.
+- **A Sony left on USB with its card in a reader** can make a card command wait up to 12 seconds. `--card` avoids it.
+- **Clip edges:** transitions near a clip's edge get shorter. Clips in differing audio formats may differ slightly in loudness.
+- **Title cards** may overlap the film's own opening text. Their preview shows stabilisation only if the film is already analysed.
+- **Suggest Titles** can end a sentence early at an abbreviation such as "Plan B."
+- **Clip keys** aren't in the `?` guide.
 
 ## Shortcut guide (Plan 189) · 23 December 2026
 

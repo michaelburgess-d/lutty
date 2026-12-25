@@ -38,7 +38,8 @@ extension Workspace {
             reel: activeProject?.kind == .reel && unifyLoaded ? unify.selection : [],
             composite: activeProject?.kind == .composite
                 ? (loadedRecord?.composite.project).map { compositeSourceURLs(from: [$0]) } ?? [] : [],
-            collections: collectionsLoaded && supportsCollections ? collections.usedFiles : [])
+            collections: collectionsLoaded && supportsCollections ? collections.usedFiles : [],
+            clips: clipsLoaded && supportsClips ? clips.usedFiles : [])
     }
 
     func removeFromProject(_ files: Set<URL>) {
@@ -61,7 +62,7 @@ extension Workspace {
             luttyAnnounce(status)
             return
         }
-        let name = shown.count == 1 ? shown[0].lastPathComponent : "\(shown.count) files"
+        let name = shown.count == 1 ? shown[0].itemName : "\(shown.count) files"
         status = "Removed \(name) from the project. The \(changes.count == 1 ? "original and its" : "originals and their") "
             + "edits are kept."
         luttyAnnounce(status)
@@ -164,6 +165,7 @@ extension Workspace {
         }
         forgetVirtualCopies(files)
         media.removeAll(where: files.contains)
+        if clipsLoaded { clips.purgeRemovedMedia(files) }
         if unifyLoaded { unify.dropFromEditForMePool(files) }
         for file in files { projectSession.unresolvedMedia.forget(file) }
     }

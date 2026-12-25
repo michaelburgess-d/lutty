@@ -109,20 +109,40 @@ lutty-cli --project Book.luttyproj collection export "Autumn Book" ./book --cont
 
 - Names are case-insensitive and unique per project. `collection show` reports each file as `ready`, `missing`, or `changed`.
 - `collection add` appends (or inserts at `--position N`), skips pictures already present (`alreadyThere`) unless `--repeat` is passed, and defaults photos to project edits and film frames to original unless `--edits` overrides (a saved plan keeps its own choice).
-- `PICTURE` is a 1-based position or an ID from `collection show`. Pinned pictures keep their position when others move. Notes are never exported.
+- `PICTURE` is a 1-based position or an ID from `collection show`. Pinned pictures keep their position when others move. `collection set --focus X,Y|centre` is the part of a picture to keep when a proof page is filled (0 to 1 from the top left). Notes are never exported.
 - `collection look` applies a whole-collection look; `--source` sets a per-file look underneath; `--picture` overrides specific pictures on `--layer film|collection`. `--strength` alone adjusts the current look; `--clear` returns to the shared look or none.
 - `collection source` switches all of a file's pictures between edited and original (`--edits`), sets a film's credit (`--title`), or accepts a replaced film (`--accept`, only when every chosen frame stays at the exact same timestamp).
-- `collection search` searches sibling and embedded subtitles (and pictures when a search model is installed), returning `seconds` for `collection add --at` and `coverage` (tracks read, sampling interval, and unsearched items).
+- `collection search` searches sibling and embedded subtitles, words shown on screen (skip with `--no-text`), and pictures when a search model is installed, returning `seconds` for `collection add --at` (none for photos) and `coverage` (tracks read, `textInterval`, `pictureInterval`, and unsearched items).
 - `collection undo`/`redo` persist with the project.
 - `collection export` writes numbered full-size stills without overwriting; missing or changed files stop export unless `--skip-missing` is set (listed in `omitted`).
-- `collection proof` writes a review PDF (not print-ready), one picture per page, defaulting to A4 landscape with 15 mm margins (`--captions` adds page number, filename, and time); `lowResolution` flags pictures under 150 ppi.
+- `collection page` saves how the PDF proof is laid out (paper, orientation, one picture, pairs or a contact sheet, whole or filled, margin, captions, credits). `collection proof` writes that review PDF (not print-ready; at first A4 landscape, 15 mm margins, one whole picture per page); the same options change one run only. `lowResolution` flags pages with a picture under 150 ppi, and `lowResolutionPictures` names them.
+- `collection style` keeps named page styles outside any project, with page setup and credit type but never file names, titles, dialogue, or notes. `style apply` is one undo step; a missing font stops it unless `--font` names an installed one. `LUTTY_PAGE_STYLES_PATH` or `LUTTY_PAGE_STYLES_DIR` moves the styles.
+
+## Clip sequences
+
+A clip sequence turns one long video in a Photo & Video or Reel project into numbered short clips. It is saved in the project and never changes the video. Every command requires `--project`.
+
+```sh
+lutty-cli --project Lesson.luttyproj clips find Lesson.mp4 --split silence --lead-in 0.4 --lead-out 0.4 --min-length 2 --short merge
+lutty-cli --project Lesson.luttyproj clips set Lesson.mp4 1 --title "Introduction" --start 0.5 --end 18
+lutty-cli --project Lesson.luttyproj clips export Lesson.mp4 ./clips --name "{index:02} - {title}" --dry-run
+```
+
+- A clip is named by its position from 1 or its ID. Times are seconds in the original video. `clips merge` joins a clip to the next only when they follow each other in the video.
+- `clips undo`/`redo` cover every clip change in the project and persist with it.
+- `clips titles` gives each clip without a typed title one from its first sentence, from a saved transcript, then subtitles. It never transcribes; with neither it fails `E_NO_SPEECH`. `noSpeech` lists clips in which nothing is said, and `clips show` marks these titles `titleSuggested`.
+- `clips options` saves the name pattern, shapes, captions and title card; the same options on `clips export` apply to that run only.
+- `--title-card on` opens each titled clip with its title for 2.5 s (half the clip if under 5 s) without changing length, sound or captions. `--title-style` takes `opening-title` (default), `editorial-title`, `chapter-title`, `black-card` or `color-card`.
+- `clips export` uses the video's own grade, cuts, speed changes, text and sound, writes an `.srt` beside each video with captions on, and never replaces files. Names can use `{index}`, `{index:02}`, `{title}`, `{source}`, and `{shape}`; with several shapes and no `{shape}`, names end in the shape. A shape the preset can't make is a `problem` and the others go ahead; a `note` says when `original` gets bars.
+- `clips chapters` prints or writes a chapter list for the whole edited film, starting at `0:00`, and warns about fewer than three chapters, chapters under 10 seconds, and clips that start in the same second (only the first is kept).
+- `clips contents` lists or writes a CSV of the included clips: number, title, start, end, length, and the file names of a first export into an empty folder. It never overwrites.
 
 ## Media, culling, moments, and search
 
 - **Workspace & folders:** `media open` replaces the previous folder's files while keeping files added individually (`media add`/`drop`). Opening a folder with `workspace defaults --enhance on` runs Enhance on newly opened items; `workspace defaults --analyze on|off` (stored per folder, excluded from per-file `inheritedDefaults`) runs unlocked cache-backed metadata, cull, and moment signal analysis on `media open`/`add`/`drop` without network calls or model downloads, emitting `"analysis"` in JSON (`newlyAnalyzedCount: 0` when cached).
 - **RAW + JPEG pairs:** A RAW and its camera JPEG/HEIF count as one picture named by the RAW (`pair` names the sibling; marks cover both). `media pair both` splits them; `media pair one` rejoins them. A JPEG with its own edits stays listed separately.
 - **Stars & marks:** `media list` reports `stars` (5 for a pick, otherwise camera stars) and `cameraStars`. Camera stars are read once when a photo enters the workspace (5 stars makes it a pick); clearing a mark later is remembered without modifying the file. `media mark 5` aliases `pick`. `media select --clear` clears selection while keeping the current file.
-- **Info & metadata:** `media info` reports container, tracks, decoder availability, conversion warnings, flags (which leave user marks untouched), oriented dimensions, transfer, audio tracks, camera make/model, coordinates, saved `place`, byte size, `fileCreated`, `captured` (UTC ISO 8601), `utcOffset` (seconds), and `captureTimeAssumesLocalZone` (true when a zone-less timestamp used local time).
+- **Info & metadata:** `media info` reports container, tracks, decoder availability, conversion warnings, flags (which leave user marks untouched), oriented dimensions, transfer, audio tracks, camera make/model, coordinates, saved `place`, byte size, `fileCreated`, `captured` (UTC ISO 8601), `utcOffset` (seconds), `captureTimeAssumesLocalZone` (true when a zone-less timestamp used local time), and `cameraStabilisation` when the camera already steadied the clip (`picture stabilize` then adds a `note`, and `edit enhance` leaves stabilisation off).
 - **Listing & filtering:** `media list` runs lock-free on a workspace snapshot and applies its flags only to the current call (unlike `media filter`, which saves workspace filter state); all filter flags must match before grouping, and items with unknown metadata fail filters on that field. Sort rules: `captured` oldest first (undated last); `duration`/`size` largest first; `score`/`burst`/`interest`/`moments` (cached lock-free, no decoding) highest first (missing/zero last); `stars` highest first. `--group` returns a `groups` array (title, item count, duration, items); `--group day` uses stored capture offset when present. `--search` also matches saved place names (never raw coordinates) offline. Duration bounds (`--min-seconds`, `--max-seconds`) are inclusive. Flags: `too-short` (< 1 s), `duplicate` (non-keeper version-stack duplicates), `accidental` (blurry/utility from Cull).
 - **Places:** Plain `media places` is lock-free with zero disk or network I/O, grouping located items into 2 km clusters. `--resolve` sends only cluster centres rounded to 3 decimal places, paces lookups, and saves names. Passing both `--resolve` and `--clear` fails lock-free with `E_USAGE`.
 - **Clip versions:** `media versions` groups native videos with matching camera make, model, and UTC capture second; within 0.1 s of the longest clip, earliest `fileCreated` wins `keeper`. Plain, `--confirm`, and `--dry-run` are lock-free and write nothing. `--confirm` uses primary non-spatial audio (ShazamKit custom catalogue with 50 ms RMS cross-correlation fallback) plus three-frame 64×36 visual checks. `--reject-duplicates` marks confirmed duplicates `reject` (skipping already-marked items unless `--overwrite`) in `.media` history; `--record-trim-moments` appends deduplicated `.trim` moments on the keeper in `.timeline` history. Combining both fails with `E_USAGE`. Use `Scripts/probes/media_versions.py` to inspect real folders.
@@ -200,6 +220,11 @@ lutty-cli --project Book.luttyproj collection export "Autumn Book" ./book --cont
 - **Shots:** `shots detect` works without a workspace and caches in `shots.heuristic` (`--no-cache` bypasses). `shots split` snaps to nearby frames, skips existing cuts and non-playing times, and preserves edited clock, rates, and holds. `shots grade` indices are 1-based; deltas add to the whole clip's Picture values (`null`/`0` clears one control; `reset` leaves Shot Match alone).
 - **Transitions, motion & FX:** J/L `--audio-split` runs `-3.0…+3.0` s in linear light. Clip Motion edge-clamp concatenates into `FrameTransformStack`.
 - **Audio:** `audio waveform` uses edited time (retimed PCM; holds and gaps are flat). Normalized `loudnessTarget`: `social` (−14 LUFS), `podcast` (−16 LUFS), `broadcast` (−23 LUFS), or `automatic`/`null` (Social for YouTube/Instagram/WhatsApp, Podcast elsewhere). `audio preset clearer-speech` normalizes, isolates voice, and applies speech EQ (rejects `--channel`); task presets include `voice`, `lessboomy` (legacy `lessBoomy`), `brighter`, `warmer`, and `flat`, and `audio show` reports `eqPresetID` when active bands match. Audio cleanup runs locally. EQ bands (`bassDB`, `lowMidDB`, `midDB`, `highMidDB`, `trebleDB`) apply to both channels unless overridden in `leftEQ`/`rightEQ` (`null` inherits); `highPassHz` is `20–200` Hz or `null`. `audio profile` and `audio match --dry-run` are lock-free and measure edited sound including transitions, speed changes, and Silent shots. Ambiguous multi-track clips fail closed until `--track` specifies a track ID or JSON `{pathOrBasename: trackID}` map. `--keep-reference` requires `--reference` (enforced automatically when the reference is outside `--scope`). Applying `audio match` revalidates source revisions and snapshots before committing one `audio` history entry (no-op leaves history unchanged).
+
+### Replacing a passage
+
+- `picture replace list|set|remove` replaces the picture of a passage on an SDR clip and keeps its sound, length, crop, looks and text. `--start` and `--end` snap to frames. It refuses HDR, missing or unreadable videos, and ranges that overlap a transition.
+- `audio replace list|set|remove` replaces the sound of a passage on a mono or stereo clip with one audio track. Nothing outside the range changes. It refuses ranges touching transitions, J/L cuts, gaps, frozen frames or changed speed. `--project` copies the file into the package; `--workspace` leaves it in place.
 
 ## Viewer, transport, shortcuts, settings, and UI automation
 
@@ -286,7 +311,7 @@ Uses `OPENROUTER_API_KEY` by default and shares Lutty's local job ledger and spe
 
 ## Camera
 
-Works with a Sony A7C II (`ILCE-7CM2`) over USB (Setup › USB › USB Connection Mode: **Remote Shoot** enables all commands; **Mass Storage** enables `camera detect` and `camera latest`). Run `camera help` for setting names.
+Works with a Sony A7C II (`ILCE-7CM2`) over USB (Setup › USB › USB Connection Mode: **Remote Shoot** enables all commands; **Mass Storage** enables `camera detect`, `camera latest` and `camera card`). A DJI drone on a cable, and a Sony or DJI card in a reader, work with the same three. Run `camera help` for setting names.
 
 ```sh
 lutty-cli --json camera detect
@@ -297,7 +322,9 @@ lutty-cli camera receive ~/Pictures/Arrivals --seconds 3600
 ```
 
 - Lutty restores every camera setting it changed on exit except those reporting `"kept": true` (`camera set`, `camera looks …`, `camera receive setup`/`off`). No command deletes files or formats a card. Every command except `camera receive DIR` accepts `--timeout SECONDS` (default `20`, range `0.1–600`).
-- `camera detect` lists connected cameras without opening them. `camera status` never prints the serial number. `camera live` frames already have the camera's look (don't apply a log LUT). `camera shoot --watch` collects shutter-button shots; `--no-focus` switches to manual focus temporarily. `camera focus` uses `0–1` coordinates from the top left.
+- `camera detect` lists connected cameras, drones and cards without opening them, with the mounted `volumes` of each.
+- `camera card` reads a camera in Remote Shoot first, then a mounted card; `--card VOLUME` names one when there are several. A filter the card can't answer, such as stars on a drone, gives `E_CARD`. A drone's `.LRF` previews are never listed. When two storages hold the same file name, select it by its `path`.
+- `camera status` never prints the serial number. `camera live` frames already have the camera's look (don't apply a log LUT). `camera shoot --watch` collects shutter-button shots; `--no-focus` switches to manual focus temporarily. `camera focus` uses `0–1` coordinates from the top left.
 - Lutty marks (`camera card mark`) live on this Mac, override camera stars without touching the card (`camera` resets to card stars), and count as `5` (pick) or `0` (reject/cleared) for `--min-rating`.
 - `camera latest` picks the newest photos (`--starred` the newest five-star ones, or `E_NO_PHOTO` when there are none; `chosen` reports which; `--new` skips previously delivered), excludes rejects, and strips location, serial number, and owner name.
 - `camera looks bake` lists un-bakeable effects (such as vignette) in `leftOut`; the monitor look changes the camera screen and live view while S-Log3 recordings stay S-Log3.
@@ -468,14 +495,25 @@ dist/lutty-cli project validate ~/Projects/Autumn.luttyproj
 
 Undo and redo steps are saved in the project's `cli-history.json` (100 steps, 4 MiB; the oldest go first). They belong to that project only: Save As leaves them behind, and renaming the package, changing its kind, removing media, relinking, consolidating, or files being found in a new place clears them. If the same edit was changed in Lutty since, `history undo` refuses with `E_HISTORY`. Relinks, Record attachments and Composite steps that write another file aren't kept.
 
+## Drafts
+
+Drafts are ordinary `.luttyproj` packages in `<Lutty Projects>/Drafts/` (or `$LUTTY_PROJECTS_DIR/Drafts/`). Each has a `draft.json` saying what was asked, what was decided and whether it is ready. Edit one with the usual `--project PATH.luttyproj` commands. `project save-as` leaves `draft.json` out.
+
+- `draft create NAME --asked TEXT` creates a draft. `--kind` is `edit` unless you set it. `--media-mode managed` copies the media into the package.
+- `draft list` lists every draft without changing any. It gives a preview picture path, `busy: true` when another program is writing to the draft, and `problem` for a damaged one.
+- `draft update DRAFT` changes what was asked or decided, or whether the draft is ready.
+- `draft keep DRAFT` moves it into `<Lutty Projects>/` under a free name and adds it to recent projects.
+- `draft discard DRAFT` moves it to the Trash. If it holds media that may be the only copy, it refuses without `--confirm`.
+- `draft undo [PATH]` puts the last kept or discarded draft, or the one at `PATH`, back into `Drafts/`.
+
 ## Tutorials, updates, and generated docs
 
 These commands run without a workspace or visible app window:
 
-- `tutorial list` filters by Help › By Job groups (`start-here`, `photos`, `video`, `fix-part`, `many-files`, `automate`, `record-stream`). `tutorial show` returns numbered steps, action IDs, estimated duration, next suggested guide, completion recap, and bundled `samples` base names. `tutorial verify` reads a JSON array of action IDs (such as count steps `select:2`/`reel-add:3`) or `"skipped"`; only the expected next action (or `"skipped"`) advances the sequence, returning completed/skipped/ignored counts, next step, and completion status (send the final `export` event after output is ready). `tutorial check` validates actions, pages, and bundled `samples` metadata.
+- `tutorial list` filters by Help › By Job groups (`start-here`, `whole-jobs`, `photos`, `video`, `fix-part`, `many-files`, `automate`). `tutorial show` returns numbered steps, action IDs, estimated duration, next suggested guide, completion recap, and bundled `samples` base names. `tutorial verify` reads a JSON array of action IDs (such as count steps `select:2`/`reel-add:3`) or `"skipped"`; only the expected next action (or `"skipped"`) advances the sequence, returning completed/skipped/ignored counts, next step, and completion status (send the final `export` event after output is ready). `tutorial check` validates actions, pages, and bundled `samples` metadata.
 - `updates list` and `updates show VERSION` (`latest`, `vX.Y.Z`, `X.Y.Z`, or `unreleased`) read `Docs/CHANGELOG.md`.
 - `docs generate shortcuts|settings|commands [OUTPUT]` renders Markdown from `ShortcutAction`, `SettingsRegistry`, or `Command.all` (writing `OUTPUT` or returning inline `markdown` JSON). Run `Scripts/dev docs` to regenerate [commands.md](commands.md) and settle any merge conflict in it.
-- `help examples` prints worked commands for whole jobs. Name one to see only that: `help trim-and-send`, `help snap-and-send` or `help teach-live`.
+- `help examples` prints worked commands for whole jobs. Name one to see only that: `help trim-and-send`, `help snap-and-send`, `help teach-live`, `help fly-pick-share` or `help share-to-post`.
 
 ## Tests
 

@@ -790,6 +790,14 @@ extension Workspace {
             status = srBlocker.detail
             return false
         }
+        if let voiceBlocker = exportVoiceReplacementBlocker {
+            status = voiceBlocker.detail
+            return false
+        }
+        if let screenBlocker = exportPictureReplacementBlocker {
+            status = screenBlocker.detail
+            return false
+        }
         guard let selection else { return false }
         let tutorialSource: URL?
         let tutorialBatch = tutorials.exportsSelectedSamples
@@ -1535,6 +1543,7 @@ extension Workspace {
             || FinishScreen.loaded?.hasPendingReel == true
             || (loadedRecord?.composite.isExporting == true)
             || (collectionsLoaded && collections.exporting)
+            || (clipsLoaded && clips.exporting)
     }
 
     /// Wait for every pending export, including its final status update, before replying to a quit request.
@@ -2165,6 +2174,12 @@ extension Workspace {
         }
         if let srBlocker = exportSuperResolutionBlocker {
             return srBlocker
+        }
+        if let voiceBlocker = exportVoiceReplacementBlocker {
+            return voiceBlocker
+        }
+        if let screenBlocker = exportPictureReplacementBlocker {
+            return screenBlocker
         }
         return nil
     }

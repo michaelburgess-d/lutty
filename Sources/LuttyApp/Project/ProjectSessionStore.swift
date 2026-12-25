@@ -85,6 +85,8 @@ final class ProjectSessionStore {
     var activeLibraryStore: LibraryStore? = nil
     var lockHandle: ProjectPackageLockHandle? = nil
     var recentProjects: [ResolvedRecentProject] = []
+    var drafts: [ProjectDraftSummary] = []
+    var hubRefreshToken: UInt64 = 0
     var sharedItems: [ResolvedSharedItem] = []
     var sharedCopiesBytes: Int64 = 0
     var sharedScrollToken: UUID? = nil

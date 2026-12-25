@@ -154,17 +154,21 @@ public enum Enhance {
         public var automaticLoudnessTarget: AudioEdits.LoudnessTarget
         public var styleAutoMethod: StyleAutoMethod
         public var autoBias: AutoBias?
+        /// Known in-camera stabilisation for `source`, when already read.
+        public var cameraStabilisation: CameraStabilisation?
 
         public init(steps: [EnhanceStep] = EnhanceStep.allCases,
                     declined: Set<EnhanceStep> = [],
                     automaticLoudnessTarget: AudioEdits.LoudnessTarget = .podcast,
                     styleAutoMethod: StyleAutoMethod = .standard,
-                    autoBias: AutoBias? = nil) {
+                    autoBias: AutoBias? = nil,
+                    cameraStabilisation: CameraStabilisation? = nil) {
             self.steps = steps
             self.declined = declined
             self.automaticLoudnessTarget = automaticLoudnessTarget
             self.styleAutoMethod = styleAutoMethod
             self.autoBias = autoBias
+            self.cameraStabilisation = cameraStabilisation
         }
 
         fileprivate var orderedSteps: [EnhanceStep] {
@@ -184,6 +188,9 @@ public enum Enhance {
         public var frameAdvice: @Sendable (URL, Grade, AutoFrameMode) async throws -> FrameAdvice
         public var measureLoudness: @Sendable (URL, TimelineEdits, AudioEdits) async throws -> LoudnessMeasurement
         public var hasAudioTrack: @Sendable (URL, TimelineEdits) async throws -> Bool
+        /// A `Bool` on purpose: as an `async` closure returning `CameraStabilisation?`, calling it aborted in Swift 6.4
+        /// debug builds ("freed pointer was not the last allocation").
+        public var isSteadiedInCamera: @Sendable (URL) async throws -> Bool
 
         public init(
             estimateStyleControls: @escaping @Sendable (URL, Grade, StyleAutoMethod) async throws -> StyleAutoEstimate = { _, _, method in
@@ -192,7 +199,8 @@ public enum Enhance {
             },
             frameAdvice: @escaping @Sendable (URL, Grade, AutoFrameMode) async throws -> FrameAdvice,
             measureLoudness: @escaping @Sendable (URL, TimelineEdits, AudioEdits) async throws -> LoudnessMeasurement,
-            hasAudioTrack: (@Sendable (URL, TimelineEdits) async throws -> Bool)? = nil
+            hasAudioTrack: (@Sendable (URL, TimelineEdits) async throws -> Bool)? = nil,
+            isSteadiedInCamera: @escaping @Sendable (URL) async throws -> Bool = { await CameraStabilisation.read($0) != nil }
         ) {
             self.estimateStyleControls = estimateStyleControls
             self.frameAdvice = frameAdvice
@@ -202,6 +210,7 @@ public enum Enhance {
                 if case .noAudio = result { return false }
                 return true
             }
+            self.isSteadiedInCamera = isSteadiedInCamera
         }
 
         public static func live(engine: GradeEngine) -> Self {
@@ -286,10 +295,17 @@ public enum Enhance {
 
         return orderedSteps.map { step in
             guard chosenSet.contains(step) else {
+                let summary: String = if step == .stabilise,
+                                         let outcome = knownByStep[step],
+                                         outcome.state == .unavailable {
+                    normaliseSummarySpelling(outcome.summary)
+                } else {
+                    offSummary(for: step)
+                }
                 return PlanLine(
                     step: step,
                     title: step.displayName,
-                    summary: offSummary(for: step),
+                    summary: summary,
                     isEnabled: false
                 )
             }
@@ -603,6 +619,20 @@ public enum Enhance {
         return Proposal(grade: next, outcome: .init(.clarity, .applied, "Added subtle clarity and detail."))
     }
 
+    private static func proposeStabilisation(grade: Grade, source: URL, analyzers: Analyzers) async throws -> Proposal {
+        let isSteadied = try await analyzers.isSteadiedInCamera(source)
+        try Task.checkCancellation()
+        guard !isSteadied else {
+            return Proposal(grade: grade,
+                            outcome: .init(.stabilise, .unavailable, CameraStabilisation.alreadyStabilisedNotice))
+        }
+        var next = grade
+        next.stabilisation.enabled = true
+        next.stabilisation.mode = .smooth
+        next.stabilisation.strength = StabilisationSettings.defaultStrength
+        return Proposal(grade: next, outcome: .init(.stabilise, .applied, "Turned on smooth video stabilisation."))
+    }
+
     private static func proposeNonPictureStep(
         _ step: EnhanceStep,
         grade: Grade,
@@ -663,10 +693,7 @@ public enum Enhance {
                 return Proposal(grade: next, outcome: .init(step, .applied, "Enabled background noise reduction and 80 Hz rumble filter."))
 
             case .stabilise:
-                next.stabilisation.enabled = true
-                next.stabilisation.mode = .smooth
-                next.stabilisation.strength = StabilisationSettings.defaultStrength
-                return Proposal(grade: next, outcome: .init(step, .applied, "Turned on smooth video stabilisation."))
+                return try await proposeStabilisation(grade: grade, source: source, analyzers: analyzers)
 
             case .tone, .whiteBalance, .vibrance, .clarity:
                 return Proposal(grade: grade, outcome: .init(step, .ok, noChangeSummary(for: step)))
@@ -762,6 +789,9 @@ public enum Enhance {
         case .stabilise:
             if grade.stabilisation.enabled {
                 return .init(step, .ok, "Video stabilisation is already on.")
+            }
+            if options.cameraStabilisation != nil {
+                return .init(step, .unavailable, CameraStabilisation.alreadyStabilisedNotice)
             }
         }
         if options.declined.contains(step) {

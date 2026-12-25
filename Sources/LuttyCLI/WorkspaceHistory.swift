@@ -162,7 +162,7 @@ struct WorkspaceHistory: Codable {
     }
 
     fileprivate enum DecisionDomain: String, CaseIterable, Hashable, Codable {
-        case input, auto, autoBias, styles, lookLink, picture, shotGrades, shotMatch, retouch, crop, stabilisation, clipMotion, videoFX, text, timeline, audio, reelCover
+        case input, auto, autoBias, styles, lookLink, picture, shotGrades, shotMatch, retouch, crop, stabilisation, clipMotion, videoFX, text, timeline, audio, pictureReplacements, reelCover
 
         static func normalizedTimeline(_ timeline: TimelineEdits?) -> TimelineEdits {
             var value = timeline ?? TimelineEdits()
@@ -205,6 +205,8 @@ struct WorkspaceHistory: Codable {
                 Self.normalizedTimeline(lhs.timeline) == Self.normalizedTimeline(rhs.timeline)
             case .audio:
                 (lhs.audio ?? AudioEdits()) == (rhs.audio ?? AudioEdits())
+            case .pictureReplacements:
+                (lhs.pictureReplacements ?? []) == (rhs.pictureReplacements ?? [])
             case .reelCover:
                 lhs.reelCover == rhs.reelCover
             }
@@ -229,6 +231,7 @@ struct WorkspaceHistory: Codable {
             case .text: .text(before: before.textOverlays, after: after.textOverlays)
             case .timeline: .timeline(before: before.timeline, after: after.timeline)
             case .audio: .audio(before: before.audio, after: after.audio)
+            case .pictureReplacements: .pictureReplacements(before: before.pictureReplacements, after: after.pictureReplacements)
             case .reelCover: .reelCover(before: before.reelCover, after: after.reelCover)
             }
         }
@@ -251,6 +254,7 @@ struct WorkspaceHistory: Codable {
         case text(before: [TextOverlay]?, after: [TextOverlay]?)
         case timeline(before: TimelineEdits?, after: TimelineEdits?)
         case audio(before: AudioEdits?, after: AudioEdits?)
+        case pictureReplacements(before: [PictureReplacement]?, after: [PictureReplacement]?)
         case reelCover(before: ReelCover?, after: ReelCover?)
 
         private enum CodingKeys: String, CodingKey {
@@ -275,6 +279,7 @@ struct WorkspaceHistory: Codable {
             case .text: .text
             case .timeline: .timeline
             case .audio: .audio
+            case .pictureReplacements: .pictureReplacements
             case .reelCover: .reelCover
             }
         }
@@ -295,6 +300,10 @@ struct WorkspaceHistory: Codable {
             case .retouch(let before, let after):
                 WorkspaceHistory.timedItemsChanged(before.spots, after.spots) { $0.isTimed }
                     || WorkspaceHistory.timedItemsChanged(before.operations, after.operations) { $0.isTimed }
+            case .audio(let before, let after):
+                (before?.voiceReplacements ?? []) != (after?.voiceReplacements ?? [])
+            case .pictureReplacements(let before, let after):
+                (before ?? []) != (after ?? [])
             default: false
             }
         }
@@ -349,6 +358,8 @@ struct WorkspaceHistory: Codable {
                     DecisionDomain.normalizedTimeline(direction == .undo ? after : before)
             case .audio(let before, let after):
                 (decision.audio ?? AudioEdits()) == ((direction == .undo ? after : before) ?? AudioEdits())
+            case .pictureReplacements(let before, let after):
+                (decision.pictureReplacements ?? []) == ((direction == .undo ? after : before) ?? [])
             case .reelCover(let before, let after):
                 decision.reelCover == (direction == .undo ? after : before)
             }
@@ -372,6 +383,7 @@ struct WorkspaceHistory: Codable {
             case .text(let before, let after): decision.textOverlays = direction == .undo ? before : after
             case .timeline(let before, let after): decision.timeline = direction == .undo ? before : after
             case .audio(let before, let after): decision.audio = direction == .undo ? before : after
+            case .pictureReplacements(let before, let after): decision.pictureReplacements = direction == .undo ? before : after
             case .reelCover(let before, let after): decision.reelCover = direction == .undo ? before : after
             }
         }
@@ -428,6 +440,9 @@ struct WorkspaceHistory: Codable {
             case .audio:
                 self = .audio(before: try container.decodeIfPresent(AudioEdits.self, forKey: .before),
                               after: try container.decodeIfPresent(AudioEdits.self, forKey: .after))
+            case .pictureReplacements:
+                self = .pictureReplacements(before: try container.decodeIfPresent([PictureReplacement].self, forKey: .before),
+                                            after: try container.decodeIfPresent([PictureReplacement].self, forKey: .after))
             case .reelCover:
                 self = .reelCover(before: try container.decodeIfPresent(ReelCover.self, forKey: .before),
                                   after: try container.decodeIfPresent(ReelCover.self, forKey: .after))
@@ -486,9 +501,24 @@ struct WorkspaceHistory: Codable {
             case .audio(let before, let after):
                 try container.encodeIfPresent(before, forKey: .before)
                 try container.encodeIfPresent(after, forKey: .after)
+            case .pictureReplacements(let before, let after):
+                try container.encodeIfPresent(before, forKey: .before)
+                try container.encodeIfPresent(after, forKey: .after)
             case .reelCover(let before, let after):
                 try container.encodeIfPresent(before, forKey: .before)
                 try container.encodeIfPresent(after, forKey: .after)
+            }
+        }
+
+        func relinked(from old: String, to new: String) -> Self {
+            switch self {
+            case .pictureReplacements(let b, let a):
+                .pictureReplacements(before: WorkspaceHistory.relinkPictureReplacements(b, from: old, to: new),
+                                     after: WorkspaceHistory.relinkPictureReplacements(a, from: old, to: new))
+            case .audio(let b, let a):
+                .audio(before: WorkspaceHistory.relinkAudio(b, from: old, to: new),
+                       after: WorkspaceHistory.relinkAudio(a, from: old, to: new))
+            default: self
             }
         }
     }
@@ -534,7 +564,7 @@ struct WorkspaceHistory: Codable {
     }
 
     enum Field: String, Codable {
-        case picture, retouch, crop, stabilisation, clipMotion, videoFX, text, styles, audio, timeline, shotGrades, shotMatch, moments, mark, reelCover, notes, snapshots
+        case picture, retouch, crop, stabilisation, clipMotion, videoFX, text, styles, audio, timeline, shotGrades, shotMatch, moments, mark, pictureReplacements, reelCover, notes, snapshots
 
         var scope: EditScope {
             switch self {
@@ -542,7 +572,7 @@ struct WorkspaceHistory: Codable {
             case .retouch, .crop, .stabilisation: .picture
             case .text: .text
             case .audio: .audio
-            case .clipMotion, .videoFX, .timeline, .moments, .reelCover: .timeline
+            case .clipMotion, .videoFX, .timeline, .moments, .pictureReplacements, .reelCover: .timeline
             case .mark, .notes, .snapshots: .media
             }
         }
@@ -561,6 +591,7 @@ struct WorkspaceHistory: Codable {
             case .timeline: .timeline
             case .shotGrades: .shotGrades
             case .shotMatch: .shotMatch
+            case .pictureReplacements: .pictureReplacements
             case .reelCover: .reelCover
             case .moments, .mark, .notes, .snapshots: nil
             }
@@ -579,6 +610,7 @@ struct WorkspaceHistory: Codable {
                  "picture lens", "picture swap-orientation", "picture variant", "picture geometry":
                 self = .crop
             case "picture stabilize": self = .stabilisation
+            case "picture replace set", "picture replace remove": self = .pictureReplacements
             case "motion preset", "motion keyframe set", "motion keyframe clear", "motion edge-clamp", "motion clear":
                 self = .clipMotion
             case "fx add", "fx set", "fx remove", "fx clear":
@@ -587,7 +619,7 @@ struct WorkspaceHistory: Codable {
             case "style layers add", "style layers add-adjustment", "style layers set",
                  "style layers move", "style layers remove",
                  "mask set", "mask click", "mask correct", "mask track", "mask duplicate-inverted", "mask track-brush", "mask clear": self = .styles
-            case "audio set", "audio preset", "audio match": self = .audio
+            case "audio set", "audio preset", "audio match", "audio replace set", "audio replace remove": self = .audio
             case "timeline split", "timeline speed", "timeline volume", "timeline level-dialogue", "timeline ramp", "timeline conform", "timeline freeze",
                  "timeline trim", "timeline remove-cut", "timeline close-gap", "timeline delete", "timeline reset",
                  "timeline transition set", "timeline transition clear", "timeline audio-split set",
@@ -624,6 +656,7 @@ struct WorkspaceHistory: Codable {
             case .shotMatch: .shotMatch(decision.shotMatch)
             case .moments: .moments(state.moments(for: file))
             case .mark: .mark(state.mark(for: file))
+            case .pictureReplacements: .pictureReplacements(decision.pictureReplacements)
             case .reelCover: .reelCover(decision.reelCover)
             case .notes: .notes(state.postNotes(for: file))
             case .snapshots: .snapshots(state.snapshots(for: file))
@@ -646,6 +679,7 @@ struct WorkspaceHistory: Codable {
         case shotMatch(ShotMatchLayer?)
         case moments(ClipMoments)
         case mark(MediaMark)
+        case pictureReplacements([PictureReplacement]?)
         case reelCover(ReelCover?)
         case notes(PostNotes)
         case snapshots([EditSnapshot])
@@ -696,6 +730,9 @@ struct WorkspaceHistory: Codable {
             case .mark(let a):
                 if case .mark(let b) = rhs { return a == b }
                 return false
+            case .pictureReplacements(let a):
+                if case .pictureReplacements(let b) = rhs { return (a ?? []) == (b ?? []) }
+                return false
             case .reelCover(let a):
                 if case .reelCover(let b) = rhs { return a == b }
                 return false
@@ -726,6 +763,7 @@ struct WorkspaceHistory: Codable {
                 if let companionShotGrades { decision.shotGrades = companionShotGrades }
             case .shotGrades(let shotGrades): decision.shotGrades = shotGrades
             case .shotMatch(let shotMatch): decision.shotMatch = shotMatch
+            case .pictureReplacements(let replacements): decision.pictureReplacements = replacements
             case .reelCover(let reelCover): decision.reelCover = reelCover
             case .moments(let moments):
                 state.setMoments(moments, for: file)
@@ -751,6 +789,15 @@ struct WorkspaceHistory: Codable {
                 state.decisions[file] = decision
             }
         }
+
+        func relinked(from old: String, to new: String) -> Self {
+            switch self {
+            case .pictureReplacements(let items): .pictureReplacements(WorkspaceHistory.relinkPictureReplacements(items, from: old, to: new))
+            case .audio(let audio): .audio(WorkspaceHistory.relinkAudio(audio, from: old, to: new))
+            case .snapshots(let snaps): .snapshots(WorkspaceHistory.relinkSnapshots(snaps, from: old, to: new))
+            default: self
+            }
+        }
     }
 
     struct CompanionShotGrades: Codable, Equatable {
@@ -760,15 +807,15 @@ struct WorkspaceHistory: Codable {
 
     struct Patch: Codable {
         var file: String
-        let before: Value
-        let after: Value
+        var before: Value
+        var after: Value
         let hadDecision: Bool
         var companionShotGrades: CompanionShotGrades? = nil
     }
 
     struct CompoundPatch: Codable {
         var file: String
-        let deltas: [DomainDelta]
+        var deltas: [DomainDelta]
         let hadDecision: Bool
         var beforeMoments: ClipMoments? = nil
         var afterMoments: ClipMoments? = nil
@@ -1106,6 +1153,8 @@ struct WorkspaceHistory: Codable {
                     if let moved = VirtualCopyKey.relinkedPath(for: patches[index].file, from: old, to: new) {
                         patches[index].file = moved
                     }
+                    patches[index].before = patches[index].before.relinked(from: old, to: new)
+                    patches[index].after = patches[index].after.relinked(from: old, to: new)
                 }
                 kind = .field(field, patches, label: label)
             case .compound(let scope, let label, var patches, let isFullReset, let removedLooks):
@@ -1113,6 +1162,7 @@ struct WorkspaceHistory: Codable {
                     if let moved = VirtualCopyKey.relinkedPath(for: patches[index].file, from: old, to: new) {
                         patches[index].file = moved
                     }
+                    patches[index].deltas = patches[index].deltas.map { $0.relinked(from: old, to: new) }
                 }
                 kind = .compound(scope: scope, label: label, patches: patches,
                                  isFullReset: isFullReset, removedLooks: removedLooks)
@@ -1175,6 +1225,10 @@ struct WorkspaceHistory: Codable {
                 case let (.retouch(before), .retouch(after)):
                     WorkspaceHistory.timedItemsChanged(before?.spots, after?.spots) { $0.isTimed }
                         || WorkspaceHistory.timedItemsChanged(before?.operations, after?.operations) { $0.isTimed }
+                case let (.audio(before), .audio(after)):
+                    (before?.voiceReplacements ?? []) != (after?.voiceReplacements ?? [])
+                case let (.pictureReplacements(before), .pictureReplacements(after)):
+                    (before ?? []) != (after ?? [])
                 default: false
                 }
                 return FileFootprint(domains: domains, touchesMoments: field == .moments,
@@ -1232,6 +1286,32 @@ struct WorkspaceHistory: Codable {
     mutating func relink(from old: String, to new: String) {
         for index in applied.indices { applied[index].relink(from: old, to: new) }
         for index in undone.indices { undone[index].relink(from: old, to: new) }
+    }
+
+    static func relinkPictureReplacements(_ items: [PictureReplacement]?, from old: String, to new: String) -> [PictureReplacement]? {
+        guard let items, !items.isEmpty else { return items }
+        let (o, n) = (LibraryPathKey.normalizedFilePath(old), LibraryPathKey.normalizedFilePath(new))
+        return items.movingReferences { LibraryPathKey.normalizedFilePath($0) == o ? n : nil }
+    }
+
+    static func relinkAudio(_ audio: AudioEdits?, from old: String, to new: String) -> AudioEdits? {
+        guard var audio, !audio.voiceReplacements.isEmpty else { return audio }
+        let (o, n) = (LibraryPathKey.normalizedFilePath(old), LibraryPathKey.normalizedFilePath(new))
+        audio.voiceReplacements = audio.voiceReplacements.map {
+            guard LibraryPathKey.normalizedFilePath($0.sourcePath) == o else { return $0 }
+            var c = $0; c.sourcePath = n; return c
+        }
+        return audio
+    }
+
+    static func relinkSnapshots(_ snapshots: [EditSnapshot], from old: String, to new: String) -> [EditSnapshot] {
+        snapshots.map { snap in
+            var e = snap.edit
+            let (p, a) = (relinkPictureReplacements(e.pictureReplacements, from: old, to: new), relinkAudio(e.audio, from: old, to: new))
+            guard p != e.pictureReplacements || a != e.audio else { return snap }
+            e.pictureReplacements = p; e.audio = a
+            return snap.withEdit(e)
+        }
     }
 
     mutating func removeReferences(to file: String) {

@@ -39,7 +39,7 @@ public enum CollectionIntake {
         try requireOwnEdits(file, showsEdits: showsEdits)
         let file = file.mediaFile
         guard MediaFormats.isStill(file) else {
-            throw LuttyError.message("\(file.lastPathComponent) is not a photo.")
+            throw LuttyError.message("\(file.itemName) is not a photo.")
         }
         let source = CollectionSource(path: path(file), kind: .photo, revision: try CollectionRevision.of(file))
         return CollectionAddition(source: source, placement: CollectionPlacement(sourceID: source.id, showsEdits: showsEdits))
@@ -54,7 +54,7 @@ public enum CollectionIntake {
         return try await times.asyncMap { time in
             guard (0..<duration).contains(time),
                   let frame = try await timeline.nearestFrame(to: time, within: 0..<duration, excluding: []) else {
-                throw LuttyError.message("\(film.lastPathComponent) has no frame at \(FrameSearch.timecode(max(0, time))).")
+                throw LuttyError.message("\(film.itemName) has no frame at \(FrameSearch.timecode(max(0, time))).")
             }
             return CollectionAddition(source: source, placement: CollectionPlacement(
                 sourceID: source.id, frame: CollectionFrame(value: frame.value, timescale: frame.timescale),
@@ -87,7 +87,7 @@ public enum CollectionIntake {
             let chosen = CMTime(value: pick.value, timescale: pick.timescale)
             guard let frame = try await timeline.nearestFrame(to: pick.source, within: 0..<duration, excluding: []),
                   plan.options.edited || frame == chosen else {
-                throw LuttyError.message("\(film.lastPathComponent) has no frame at \(FrameSearch.timecode(pick.source)).")
+                throw LuttyError.message("\(film.itemName) has no frame at \(FrameSearch.timecode(pick.source)).")
             }
             // A blended picture is no single frame of the film, so taking the nearest would give a different one.
             if let retimed, try await timeline.resolvedTick(at: pick.time, map: retimed)?.source != frame {
@@ -142,7 +142,7 @@ public enum CollectionIntake {
 
     private static func filmSource(_ film: URL) throws -> CollectionSource {
         let film = film.mediaFile
-        guard MediaFormats.isVideo(film) else { throw LuttyError.message("\(film.lastPathComponent) is not a video.") }
+        guard MediaFormats.isVideo(film) else { throw LuttyError.message("\(film.itemName) is not a video.") }
         return CollectionSource(path: path(film), kind: .film, revision: try CollectionRevision.of(film))
     }
 
@@ -188,6 +188,19 @@ public actor CollectionRenderer {
     /// The picture at full size. `credited` adds the film's title and subtitles after both looks.
     public func image(_ placement: CollectionPlacement, in collection: MediaCollection,
                       credited: Bool = false) async throws -> CIImage {
+        try await proofImage(placement, in: collection, credited: credited).image
+    }
+
+    /// Renders a picture for a proof slot. When `fillSize` is non-nil, crops around the placement's focal point
+    /// before drawing any credits so credits are never cut off. Also returns the full-resolution size after
+    /// any crop (and before any `maxLongEdge` downscaling) for effective PPI calculation.
+    public func proofImage(
+        _ placement: CollectionPlacement,
+        in collection: MediaCollection,
+        credited: Bool = false,
+        fillSize: CGSize? = nil,
+        maxLongEdge: Int? = nil
+    ) async throws -> (image: CIImage, fullSize: CGSize) {
         guard let source = collection.source(of: placement) else {
             throw LuttyError.message("That picture’s file is not in \(collection.name).")
         }
@@ -200,15 +213,36 @@ public actor CollectionRenderer {
         }
         if credited { try source.credit?.validate() }
         let looks = collection.looks(for: placement)
+        let focal = placement.focalPoint ?? .centre
+        let prepare: @Sendable (CIImage) -> (image: CIImage, fullSize: CGSize) = { image in
+            let cropped: CIImage
+            let fullSize: CGSize
+            if let fillSize {
+                let result = CollectionProofPageLayout.cropForFill(image, slotSize: fillSize, focalPoint: focal)
+                cropped = result.image
+                fullSize = result.fullSize
+            } else {
+                cropped = image
+                fullSize = image.extent.size
+            }
+            let sized = maxLongEdge.map { CollectionProofPageLayout.downscaleIfNeeded(cropped, maxLongEdge: $0) } ?? cropped
+            return (sized, fullSize)
+        }
         guard source.kind == .film else {
-            return try await photo(source, showsEdits: placement.showsEdits, looks: looks)
+            let still = try await photo(source, showsEdits: placement.showsEdits, looks: looks)
+            return prepare(still)
         }
         guard let frame = placement.frame else { throw LuttyError.message("That picture has no frame time.") }
         let session = try await session(source, key: key, credit: credited ? source.credit : nil)
         let pick = try await pick(frame, in: session)
         // An open film may still have a credit that has since been taken away.
-        return try await session.image(pick, film: looks.source, book: looks.collection,
-                                       credited: credited && source.credit != nil)
+        return try await session.proofImage(
+            pick,
+            film: looks.source,
+            book: looks.collection,
+            credited: credited && source.credit != nil,
+            prepare: prepare
+        )
     }
 
     public func thumbnail(_ placement: CollectionPlacement, in collection: MediaCollection,

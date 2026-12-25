@@ -537,6 +537,10 @@ extension Workspace {
         if collectionsLoaded, collections.isOpen, !inCollections {
             collections.close()
         }
+        let inClips = sectionID.hasPrefix("media.clips.")
+        if clipsLoaded, clips.isOpen, !inClips {
+            clips.close()
+        }
         let inCull = ["media.cull", "media.cull.options", "media.info", "media.info.technical", "media.missing"]
         if cull.isCullMode, !inCull.contains(sectionID) {
             setCullMode(false)

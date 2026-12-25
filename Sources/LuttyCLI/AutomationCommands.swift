@@ -731,7 +731,7 @@ enum AutomationCommands {
             catch {
                 if !preview {
                     throw CLIError.failed("E_AUTOMATION",
-                        "\(URL(fileURLWithPath: file).lastPathComponent): \(error.localizedDescription)")
+                        "\(URL(fileURLWithPath: file).itemName): \(error.localizedDescription)")
                 }
                 rows.append(["file": file, "compatible": false, "error": error.localizedDescription])
             }
@@ -797,7 +797,7 @@ enum AutomationCommands {
                 guard let earlier = sourceRevisions[file] else { continue }
                 if UnifyFileFingerprint.resolved(URL(fileURLWithPath: file)) != earlier {
                     throw CLIError.failed("E_AUTOMATION",
-                        "\(URL(fileURLWithPath: file).lastPathComponent): The source changed while the workflow was running.")
+                        "\(URL(fileURLWithPath: file).itemName): The source changed while the workflow was running.")
                 }
             }
         }
@@ -853,6 +853,7 @@ extension Decision {
         timeline = grade.timeline == TimelineEdits() && original.timeline == nil ? nil : grade.timeline
         shotGrades = grade.shotGrades.isEmpty && original.shotGrades == nil ? nil : (grade.shotGrades.isEmpty ? nil : grade.shotGrades)
         audio = grade.audio.isNeutral && original.audio == nil ? nil : grade.audio
+        pictureReplacements = grade.pictureReplacements.isEmpty && original.pictureReplacements == nil ? nil : (grade.pictureReplacements.isEmpty ? nil : grade.pictureReplacements)
         reelCover = grade.reelCover
     }
 }

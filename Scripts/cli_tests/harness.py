@@ -224,6 +224,8 @@ class CLI:
             LUTTY_EXPORT_SETS_DIR=str(base / "export-sets"),
             LUTTY_EXPORT_PRESETS_DIR=str(base / "export-presets"),
             LUTTY_EXPORT_PRESETS_PATH=str(base / "ExportPresets.json"),
+            LUTTY_PAGE_STYLES_DIR=str(base / "page-styles"),
+            LUTTY_PAGE_STYLES_PATH=str(base / "CollectionPageStyles.json"),
             LUTTY_CUSTOM_STYLES_DIR=str(base / "custom-styles"),
             LUTTY_RECIPES_DIR=str(base / "recipes"),
             LUTTY_SEMANTIC_INDEX_DIR=str(base / "semantic-index"),
@@ -233,6 +235,8 @@ class CLI:
             LUTTY_GENERATION_DIR=str(base / "generation"),
             LUTTY_PREFERENCES_DIR=str(base / "preferences"),
             LUTTY_STATE_DIR=str(base / "state"),
+            LUTTY_PROJECTS_DIR=str(base / "projects"),
+            LUTTY_TRASH_DIR=str(base / "trash"),
             XDG_CONFIG_HOME=str(base / "xdg-config"),
             XDG_CACHE_HOME=str(base / "xdg-cache"),
         )

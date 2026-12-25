@@ -11,6 +11,7 @@ private extension ProjectSidecars {
         merged.record = record ?? older.record
         merged.batch = batch ?? older.batch
         merged.collections = collections ?? older.collections
+        merged.clips = clips ?? older.clips
         return merged
     }
 }

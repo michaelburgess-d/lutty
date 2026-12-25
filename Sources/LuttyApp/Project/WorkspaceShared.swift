@@ -392,7 +392,7 @@ extension Workspace {
         }
         guard media.contains(originalURL) else {
             presentSharedMessage(
-                Self.sentence("Lutty couldn’t open ‘\(originalURL.lastPathComponent)’ in this project.",
+                Self.sentence("Lutty couldn’t open ‘\(originalURL.itemName)’ in this project.",
                               then: opened.restoredNotice),
                 doing: Self.openingSharedItem
             )
@@ -436,7 +436,7 @@ extension Workspace {
         }
         guard media.contains(originalURL) else {
             presentSharedMessage(
-                Self.sentence("Lutty couldn’t open ‘\(originalURL.lastPathComponent)’.", then: notice),
+                Self.sentence("Lutty couldn’t open ‘\(originalURL.itemName)’.", then: notice),
                 doing: Self.openingSharedItem
             )
             return
@@ -488,7 +488,7 @@ extension Workspace {
     ) {
         guard media.contains(originalURL) else {
             presentSharedMessage(
-                Self.sentence("This project is read-only, so ‘\(originalURL.lastPathComponent)’ couldn’t be added to it.",
+                Self.sentence("This project is read-only, so ‘\(originalURL.itemName)’ couldn’t be added to it.",
                               then: notice),
                 doing: Self.openingSharedItem
             )

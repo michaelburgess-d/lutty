@@ -67,11 +67,14 @@ struct PickView: View {
     }
 
     @ViewBuilder private var emptyCard: some View {
-        if desk.source == .camera { emptyCamera } else { emptyLibrary }
+        switch desk.source {
+        case .camera: emptyCamera
+        case .photos, .iPhone: emptyLibrary
+        }
     }
 
     @ViewBuilder private var emptyLibrary: some View {
-        let name = desk.source == .photos ? "Photos" : "the iPhone"
+        let name = desk.capabilities.subject
         switch desk.listing {
         case .reading:
             DeskPanel(symbol: "photo.on.rectangle.angled", title: "Reading \(name)…", isWaiting: true, lines: ["The newest pictures come first."])
@@ -85,7 +88,7 @@ struct PickView: View {
                     "Allow Full Access for Lutty in System Settings, under Privacy & Security › Photos, then try again.",
                 ], actionTitle: "Open Privacy Settings", action: desk.openPhotosSettings, others: [.init("Try Again", desk.tryAgain)])
             } else {
-                DeskPanel(symbol: "photo.on.rectangle.angled", title: "No pictures \(desk.source.place)", lines: [
+                DeskPanel(symbol: "photo.on.rectangle.angled", title: "No pictures \(desk.capabilities.place)", lines: [
                     desk.source == .photos ? "Screenshots and screen recordings are left out."
                         : "Photos that are only in iCloud are not on the iPhone. Choose Photos for those.",
                 ])
@@ -94,9 +97,11 @@ struct PickView: View {
     }
 
     @ViewBuilder private var emptyCamera: some View {
+        let target = desk.capabilities.hasConnectionHelp ? "the card" : desk.capabilities.subject
         switch desk.listing {
         case .reading:
-            DeskPanel(symbol: "sdcard", title: "Reading the card…", isWaiting: true, lines: ["The newest pictures come first."])
+            DeskPanel(symbol: "sdcard", title: "Reading \(target)…", isWaiting: true,
+                      lines: [desk.capabilities.hasConnectionHelp ? "The newest pictures come first." : "The newest clips come first."])
         case .failed, .ready:
             if desk.shoot.status?.hasCard == false {
                 DeskPanel(symbol: "sdcard", title: "No card in the camera", lines: ["Put a card in. Its pictures appear here."])
@@ -104,11 +109,16 @@ struct PickView: View {
                 DeskPanel(symbol: "wifi", title: "The camera sends its photos instead", lines: [reason],
                           actionTitle: "Start Receiving", action: desk.startReceiving, others: [.init("Turn Off", receiver.turnOff)])
             } else if case .failed(let reason) = desk.listing {
-                DeskPanel(symbol: "exclamationmark.triangle", title: "Lutty cannot read the card", lines: [reason],
+                DeskPanel(symbol: "exclamationmark.triangle", title: "Lutty cannot read \(target)", lines: [reason],
                           actionTitle: "Try Again", action: desk.readAgain)
             } else if desk.isMounted {
-                DeskPanel(symbol: "photo.on.rectangle.angled", title: "No pictures on this card",
-                          lines: ["Take some photos, then connect the camera again."])
+                if desk.capabilities.hasConnectionHelp {
+                    DeskPanel(symbol: "photo.on.rectangle.angled", title: "No pictures on this card",
+                              lines: ["Take some photos, then connect the camera again."])
+                } else {
+                    DeskPanel(symbol: "video", title: "No clips \(desk.capabilities.place)",
+                              lines: ["Record a flight, then connect \(desk.capabilities.subject) again."])
+                }
             } else {
                 DeskPanel(symbol: "photo.on.rectangle.angled", title: "No pictures yet",
                           lines: ["Take a photo and it appears here."])
@@ -152,7 +162,7 @@ struct PickView: View {
                                 .accessibilityIdentifier("lutty.camera.showReview")
                         }
                         Button("Show All") { desk.choose(.all) }.buttonStyle(LuttyButtonStyle())
-                            .optionTooltip("Show All", detail: "Everything \(desk.source.place).", key: ControlKey.camera(.pile(.all)))
+                            .optionTooltip("Show All", detail: "Everything \(desk.capabilities.place).", key: ControlKey.camera(.pile(.all)))
                             .accessibilityIdentifier("lutty.camera.showAll")
                     }
                 }
@@ -194,7 +204,7 @@ struct PickView: View {
                 case .pick: Text("★★★★★").foregroundStyle(LuttyTheme.accent).accessibilityLabel("Five stars")
                 case .reject: Text("Rejected").foregroundStyle(LuttyTheme.warning)
                 case .unmarked:
-                    if (1...4).contains(item.rating) {
+                    if desk.capabilities.hasCameraStars, (1...4).contains(item.rating) {
                         Text(String(repeating: "★", count: item.rating)).accessibilityLabel("\(item.rating) stars from the camera")
                     }
                 }
@@ -202,7 +212,11 @@ struct PickView: View {
                 if let problem = desk.roll.scores[item.id]?.problem { Text(problem).foregroundStyle(LuttyTheme.warning) }
                 if item.hasRAW { Text(item.hasJPEG ? "RAW + JPEG" : "RAW") }
                 if item.kind == .clip {
-                    Text(desk.shown.seconds.map { "Clip \(DeskReadout.recordingTime(Int($0.rounded())))" } ?? "Clip")
+                    let duration = (desk.shown.seconds ?? item.durationSeconds).flatMap { seconds -> String? in
+                        guard seconds.isFinite, seconds >= 0, seconds <= 365 * 86_400 else { return nil }
+                        return "Clip \(DeskReadout.recordingTime(Int(seconds.rounded())))"
+                    }
+                    Text(duration ?? "Clip")
                 }
                 if item.isSLog3 { Text("S-Log3") }
                 if desk.roll.done.contains(item.id) { Text("Done").foregroundStyle(LuttyTheme.success) }
@@ -246,7 +260,7 @@ struct PickView: View {
     @ViewBuilder private var stageNote: some View {
         switch desk.shown.stage {
         case .slow:
-            note(desk.source == .camera ? "Still getting this picture from the camera…" : "Still getting this picture…", isWaiting: true)
+            note(desk.capabilities.hasConnectionHelp ? "Still getting this picture from the camera…" : "Still getting this picture…", isWaiting: true)
         case .quick where desk.shown.isInCloud:
             note("Small preview only. The full \(desk.current?.kind == .clip ? "clip" : "photo") is in iCloud, and is downloaded when you use it.")
         case .quick where desk.current?.kind == .photo && desk.current?.hasJPEG == false && desk.current?.canOpen == true:
@@ -255,7 +269,7 @@ struct PickView: View {
             note("Preview only. Import copies the RAW file.")
         case .quick where desk.current?.kind == .clip && desk.source == .iPhone:
             note("A small preview. Import brings the full clip.")
-        case .quick where desk.current?.kind == .clip && desk.source == .camera:
+        case .quick where desk.current?.kind == .clip && desk.capabilities.canShoot && !desk.isMounted:
             note("The camera only shows clips this small. Import brings the full clip.")
         case .failed(let reason):
             note(desk.shown.image == nil ? reason : "Small preview only. \(reason)", symbol: "exclamationmark.triangle")
@@ -347,7 +361,8 @@ private struct DeskFilmstrip: View {
 
     private func tile(_ item: RollItem, count: Int) -> some View {
         let id = item.id
-        return DeskFilmTile(item: item, mark: desk.roll.mark(item), count: count, isCurrent: id == desk.selection.current,
+        return DeskFilmTile(item: item, mark: desk.roll.mark(item), showsCameraStars: desk.capabilities.hasCameraStars,
+                            count: count, isCurrent: id == desk.selection.current,
                             isSelected: desk.selection.range.contains(id), isDone: desk.roll.done.contains(id),
                             store: desk.tiles, tile: desk.tiles.tile(id), click: { desk.click(id, modifiers: $0) },
                             openBurst: { desk.openBurst(id) })
@@ -373,7 +388,7 @@ private struct DeskFilmstrip: View {
             LuttyNativeMenu.addItem(to: menu, title: "Show All \(count) of This Burst", symbol: "square.stack") { desk.openBurst(item.id) }
         }
         LuttyNativeMenu.addItem(to: menu, title: "Mark as Seen", symbol: "eye",
-                                toolTip: "Take it out of To Review. Nothing changes \(desk.source.place).") { desk.markSeen(item.id) }
+                                toolTip: "Take it out of To Review. Nothing changes \(desk.capabilities.place).") { desk.markSeen(item.id) }
         return menu
     }
 }
@@ -447,8 +462,7 @@ struct DeskBar<Extra: View>: View {
             extra()
             Spacer(minLength: 4)
             if let progress = handover.progress, progress.isWaiting {
-                Text(progress.isPhone ? "The iPhone is disconnected. The rest follows when it is back."
-                     : "The camera is disconnected. The rest follows when it is back.")
+                Text("\(progress.capabilities.sentenceSubject) is disconnected. The rest follows when it is back.")
                     .font(LuttyTheme.secondaryFont).lineLimit(2).multilineTextAlignment(.trailing)
                     .accessibilityIdentifier("lutty.camera.waiting")
             }
@@ -470,14 +484,15 @@ struct DeskBar<Extra: View>: View {
 
     /// Quiet once pictures have five stars, and then for the picture in view.
     private var quickButton: some View {
+        let active = desk.primaryDestination
         let isMain = desk.screen == .shoot || (handover.progress == nil && !desk.isStyling)
-        return LuttySplitButton(title: desk.destination.title(count: desk.targetCount), systemImage: desk.destination.symbol,
+        return LuttySplitButton(title: active.title(count: desk.targetCount), systemImage: active.symbol,
                                 prominent: isMain,
-                                detail: desk.destination.detail + (isMain ? "" : " This is for the picture in view, or the selected ones."),
+                                detail: active.detail + (isMain ? "" : " This is for the picture in view, or the selected ones."),
                                 menuTitle: "Other Destinations", menuDetail: "The one you use last becomes this button.",
                                 actionIdentifier: "lutty.camera.deliver", menuIdentifier: "lutty.camera.destinations",
-                                key: ControlKey.camera(isMain ? .main : .deliver(desk.destination)),
-                                action: { desk.deliver(desk.destination) }) {
+                                key: ControlKey.camera(isMain ? .main : .deliver(active)),
+                                action: { desk.deliver(active) }) {
             ForEach(DeskDestination.allCases) { destination in
                 if destination == .share || destination == .importFiles { Divider() }
                 Button { desk.deliver(destination) } label: {
@@ -486,7 +501,7 @@ struct DeskBar<Extra: View>: View {
             }
         }
         .fixedSize()
-        .luttyDisabled(reason: undeliverable, title: desk.destination.title(count: max(1, desk.targetCount)))
+        .luttyDisabled(reason: undeliverable, title: active.title(count: max(1, desk.targetCount)))
         .background(DeskShareAnchor(desk: desk))
     }
 

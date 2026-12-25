@@ -57,6 +57,13 @@ struct ProjectHubView: View {
                 VStack(alignment: .center, spacing: LuttyTheme.sectionSpacing) {
                     ProjectHubHeaderView(wordmark: Self.wordmark)
                     ProjectHubBannersSection(workspace: workspace, settings: settings, session: session)
+                    if !session.drafts.isEmpty {
+                        ProjectHubDraftsSection(
+                            workspace: workspace,
+                            drafts: session.drafts,
+                            isBusy: session.isTransitioning
+                        )
+                    }
                     if !session.recentProjects.isEmpty {
                         continueSection(session: session)
                     }
@@ -96,10 +103,11 @@ struct ProjectHubView: View {
                 .frame(maxWidth: 860)
                 .padding(.horizontal, LuttyTheme.paneInset)
                 .padding(.vertical, 28)
-                // Centred when there's little to show; pictures of recent projects or shared items start at the top.
+                // Centred when there's little to show; drafts, recent projects or shared items start at the top.
                 .frame(
                     maxWidth: .infinity, minHeight: hub.size.height,
-                    alignment: (session.recentProjects.isEmpty && session.sharedItems.isEmpty) ? .center : .top)
+                    alignment: (session.recentProjects.isEmpty && session.drafts.isEmpty
+                        && session.sharedItems.isEmpty) ? .center : .top)
             }
             .onChange(of: session.sharedScrollToken) { _, token in
                 guard token != nil else { return }
@@ -107,6 +115,9 @@ struct ProjectHubView: View {
             } } }
         }
         .undoNoticeBanner(ProjectUndoNotices.shared)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { await workspace.refreshProjectHubState() }
+        }
         .dropDestination(for: URL.self) { urls, _ in
             workspace.dropFiles(urls)
         } isTargeted: { targeted in
@@ -222,10 +233,7 @@ struct ProjectHubView: View {
     // MARK: - Actions
 
     private func createAndSaveProject(kind: ProjectKind, consolidateMedia: Bool) {
-        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
-                .appending(path: "Documents", directoryHint: .isDirectory)
-        let defaultDir = documents.appending(path: "Lutty Projects", directoryHint: .isDirectory)
+        let defaultDir = ProjectDraftStore.defaultProjectsDirectory()
         try? FileManager.default.createDirectory(at: defaultDir, withIntermediateDirectories: true)
 
         let projectType = UTType(filenameExtension: ProjectPackageLayout.fileExtension) ?? .package
@@ -596,6 +604,155 @@ private struct ProjectHubPrimaryActionsRow: View {
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("lutty.project.hub.actions")
+    }
+}
+
+// MARK: - Drafts
+
+@MainActor
+private struct ProjectHubDraftsSection: View {
+    @ObservedObject var workspace: Workspace
+    let drafts: [ProjectDraftSummary]
+    let isBusy: Bool
+
+    var body: some View {
+        let readyCount = drafts.count(where: { $0.ready && !$0.isDamaged })
+        VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
+            HStack(spacing: LuttyTheme.rowSpacing) {
+                Text("Drafts")
+                    .font(LuttyTheme.sectionFont)
+                    .foregroundStyle(LuttyTheme.primary)
+                    .accessibilityAddTraits(.isHeader)
+                Text(readyCount == 0 ? "\(drafts.count) waiting" : "\(readyCount) of \(drafts.count) ready")
+                    .font(LuttyTheme.captionFont.monospacedDigit())
+                    .foregroundStyle(LuttyTheme.secondary)
+                Spacer(minLength: 8)
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(drafts) { draft in
+                    DraftProjectRow(
+                        draft: draft,
+                        relativeModified: ProjectHubView.relativeDateString(draft.modifiedAt),
+                        isBusy: isBusy,
+                        onOpen: { Task { await workspace.openProject(at: draft.packageURL) } },
+                        onKeep: { Task { await workspace.keepDraft(draft) } },
+                        onDiscard: { Task { await workspace.discardDraft(draft) } }
+                    )
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Drafts")
+        .accessibilityIdentifier("lutty.project.hub.drafts")
+    }
+}
+
+@MainActor
+private struct DraftProjectRow: View {
+    let draft: ProjectDraftSummary
+    let relativeModified: String
+    let isBusy: Bool
+    let onOpen: () -> Void
+    let onKeep: () -> Void
+    let onDiscard: () -> Void
+
+    @StateObject private var picture = RecentProjectPicture()
+
+    var body: some View {
+        let disabledReason = draft.problem.map { "This draft can’t be opened: \($0)" }
+        let kind = draft.kind ?? .mediaEdit
+        LuttyListRow(horizontalPadding: 10, verticalPadding: 8) {
+            HStack(alignment: .center, spacing: 12) {
+                ZStack {
+                    if let image = picture.image {
+                        Image(nsImage: image).resizable().scaledToFill()
+                    } else {
+                        kind.accentColor.opacity(0.14)
+                        Image(systemName: draft.isDamaged ? "exclamationmark.triangle" : kind.symbolName)
+                            .font(LuttyTheme.sectionFont)
+                            .foregroundStyle(draft.isDamaged ? LuttyTheme.warning : kind.accentColor)
+                    }
+                }
+                .frame(width: 84, height: 54)
+                .clipShape(RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius))
+                .accessibilityHidden(true)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 8) {
+                        Text(draft.name)
+                            .font(LuttyTheme.secondaryFont.weight(.semibold))
+                            .foregroundStyle(LuttyTheme.primary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        statusPill
+                    }
+                    HStack(spacing: 5) {
+                        if let kind = draft.kind {
+                            Text(kind.displayName)
+                            LuttyMiddleDot()
+                        }
+                        Text(relativeModified)
+                    }
+                    .font(LuttyTheme.captionFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .lineLimit(1)
+
+                    if let problem = draft.problem {
+                        Text(problem).font(LuttyTheme.captionFont).foregroundStyle(LuttyTheme.warning).lineLimit(2)
+                    } else {
+                        if !draft.asked.isEmpty {
+                            Text("Asked: \(draft.asked)").font(LuttyTheme.captionFont).foregroundStyle(LuttyTheme.secondary).lineLimit(2)
+                        }
+                        if !draft.decided.isEmpty {
+                            Text("Decided: \(draft.decided)").font(LuttyTheme.captionFont).foregroundStyle(LuttyTheme.muted).lineLimit(2)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                HStack(spacing: 6) {
+                    draftButton("Open", id: "open", detail: "Open ‘\(draft.name)’ to review or adjust its edits.",
+                                disabledReason: disabledReason, action: onOpen)
+                    draftButton("Keep", id: "keep", detail: "Move ‘\(draft.name)’ into your projects folder and add it to Continue.",
+                                disabledReason: disabledReason, action: onKeep)
+                    draftButton("Discard", id: "discard",
+                                detail: "Move ‘\(draft.name)’ to the Trash. Original photos and videos outside the package aren’t affected.",
+                                disabledReason: nil, action: onDiscard)
+                }
+                .fixedSize()
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("lutty.project.hub.draft.\(draft.name)")
+        .task(id: draft.pictureURL) { await picture.load(draft.pictureURL) }
+    }
+
+    private func draftButton(
+        _ title: String, id: String, detail: String, disabledReason: String?, action: @escaping () -> Void
+    ) -> some View {
+        Button(title, action: action)
+            .buttonStyle(LuttyButtonStyle(compact: true))
+            .disabled(isBusy)
+            .accessibilityLabel("\(title) draft \(draft.name)")
+            .accessibilityIdentifier("lutty.project.hub.draft.\(id).\(draft.name)")
+            .optionTooltip(title, detail: detail)
+            .luttyDisabled(reason: disabledReason, title: title)
+    }
+
+    private var statusPill: some View {
+        let label = draft.isDamaged ? "Needs attention" : (draft.isBusy ? "Busy" : (draft.ready ? "Ready" : "Not ready"))
+        let symbol = draft.isDamaged ? "exclamationmark.triangle" : (draft.isBusy ? "clock" : (draft.ready ? "checkmark.circle.fill" : "clock"))
+        let tint: Color = draft.isDamaged ? LuttyTheme.warning : (!draft.isBusy && draft.ready ? LuttyTheme.success : LuttyTheme.secondary)
+        let fill: Color = draft.isDamaged ? LuttyTheme.warning.opacity(0.16)
+            : (!draft.isBusy && draft.ready ? LuttyTheme.success.opacity(0.16) : LuttyTheme.elevated)
+        return HStack(spacing: 4) {
+            Image(systemName: symbol).font(LuttyTheme.microFont.weight(.medium)).foregroundStyle(tint).accessibilityHidden(true)
+            Text(label).font(LuttyTheme.microFont.weight(.medium)).foregroundStyle(LuttyTheme.primary)
+        }
+        .padding(.horizontal, 7).padding(.vertical, 2)
+        .background(Capsule().fill(fill))
+        .fixedSize()
     }
 }
 

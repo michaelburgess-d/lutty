@@ -68,6 +68,7 @@ from .test_automation_gen import (
     preview_and_tutorial,
 )
 from .test_camera import camera_capture, camera_card_and_looks, camera_desk, camera_receive, camera_settings, photos_and_iphone
+from .test_clips import clips
 from .test_collections import collections
 from .test_contract import (
     cli_parity,
@@ -119,7 +120,7 @@ from .test_media import (
     media_preview_layout,
     media_versions,
 )
-from .test_project import project_lifecycle, project_relink_folder
+from .test_project import drafts_lifecycle, project_lifecycle, project_relink_folder
 from .test_record_composite import (
     composite_cli,
     composite_regions_cli,
@@ -141,7 +142,7 @@ from .test_timeline_audio import (
 refresh_dependency_sets()
 
 PROTOTYPE = [
-    contract, frames_help, frames_delivery, collections, media, concurrent, grade_and_view, batch_apply, transport, exports, bundled_examples,
+    contract, frames_help, frames_delivery, collections, clips, media, concurrent, grade_and_view, batch_apply, transport, exports, bundled_examples,
     generation_contract, audio_editing, audio_match, shot_match, preview_and_tutorial, media_preview_layout,
     custom_layout, cleanup_quotes, hardening, command_palette, analyse_on_open, manual_moments,
     automation_moments, auto_moments, speed_ramps_conform, one_press_enhance, personal_auto_preferences,
@@ -150,7 +151,7 @@ PROTOTYPE = [
     photo_export_presets, cull, camera_stars, record_cli, record_tray_integration, composite_cli, composite_regions_cli,
     record_layout_studio_cli, stream_cli, models_store, text_tokens, smart_masks, depth_effects, settings,
     instagram_workflow, instagram_carousel, instagram_grid_cover_notes, adjustment_brushes, updates_cli,
-    media_missing, stabilization, retouch_brushes, nle_timeline, project_lifecycle, project_relink_folder,
+    media_missing, stabilization, retouch_brushes, nle_timeline, project_lifecycle, project_relink_folder, drafts_lifecycle,
 ]
 
 __all__ = [

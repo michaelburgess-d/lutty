@@ -2,6 +2,8 @@
 
 **NEXT.** Select a sentence or range in a lesson. Choose **Voice only**, **Screen only** or **Both**. Play context, count in, record a new take, compare the joins and choose Keep, Retry or Cancel. Offer an ordinary voiceover in a gap as well. No multi-clip editor required.
 
+**Voice only, first version written on 25 December 2026.** In Audio, choose a passage, record a take or choose a sound file, listen to it in place, then Keep, Retry or Cancel. A take that doesn't fit says by how much and never changes speed. `lutty-cli audio replace` does the same with an existing file. Not built: replacing the screen, a count-in, matching the level or room tone of the speech around it, and an explicit ripple.
+
 ## Cut once, reuse the work
 
 - Start with voiceover and replacement narration. Check the microphone, prevent monitor feedback, retain a little room tone, offer short fades and match neighbouring speech level using [21](21-clear-speech-NEXT.md). Keep the original available until explicit acceptance.

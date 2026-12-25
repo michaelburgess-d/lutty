@@ -279,7 +279,11 @@ enum CourseClipExport {
 
     private static func ensureSafeTargets(_ targets: [URL], source: URL, state: WorkspaceState) throws {
         var protectedPaths: Set<String> = [], protectedIDs: [(Int64, UInt64)] = []
-        let sources = [source.path] + state.files + state.looks.map(\.path) + (state.compositeProject?.sources.map(\.path) ?? [])
+        let replacements = state.decisions.values.flatMap { decision in
+            (decision.pictureReplacements ?? []).map(\.sourcePath)
+                + (decision.audio?.voiceReplacements ?? []).map(\.sourcePath)
+        }
+        let sources = [source.path] + state.files + replacements + state.looks.map(\.path) + (state.compositeProject?.sources.map(\.path) ?? [])
         for raw in sources where !raw.isEmpty {
             let url = URL(fileURLWithPath: VirtualCopyKey.sourcePath(of: raw))
             protectedPaths.insert(pathKey(url))

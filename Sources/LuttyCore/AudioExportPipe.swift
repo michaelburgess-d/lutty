@@ -233,7 +233,9 @@ final class AudioPipe {
     }
 
     static func setup(track: AVAssetTrack, plan: AudioTrackPlan, boundaries: AudioEditing.BoundaryPlan,
-                      reader: AVAssetReader, writer: AVAssetWriter) throws -> Setup {
+                      reader: AVAssetReader, writer: AVAssetWriter,
+                      voiceReplacements: [VoiceReplacementMixer.LoadedSource] = [],
+                      clipDuration: CMTime? = nil) throws -> Setup {
         if plan.passthrough {
             let passOutput = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
             passOutput.alwaysCopiesSampleData = false
@@ -271,19 +273,35 @@ final class AudioPipe {
         writer.add(input)
         let range = reader.timeRange
         let readsAll = range.start == .zero && range.duration == .positiveInfinity
-        return Setup(input: input, plan: plan, source: AssetReaderAudioSource(reader: reader, output: output),
+        var source: AudioSampleSource = AssetReaderAudioSource(reader: reader, output: output)
+        if plan.processes, !voiceReplacements.isEmpty {
+            let endTime = clipDuration ?? (range.duration.isNumeric && range.duration != .positiveInfinity ? range.end : nil)
+            let endFrame = endTime.flatMap { AudioExportRenderer.frameIndex(of: $0, rate: delivery.sampleRate) }
+            let mixer = try VoiceReplacementMixer.prepare(voiceReplacements, rate: delivery.sampleRate,
+                                                          channels: delivery.sourceChannels,
+                                                          clipEndFrame: endFrame)
+            source = try VoiceReplacementSampleSource(inner: source, mixer: mixer, delivery: delivery)
+        }
+        return Setup(input: input, plan: plan, source: source,
                      monitor: monitor,
                      content: (track: track, edit: AudioStageTape.Key.Edit.track(range: readsAll ? nil : range,
                                                                                  boundaries: boundaries)))
     }
 
     static func setup(retimed: RetimedAudioExportInput, plan: AudioTrackPlan, writer: AVAssetWriter,
-                      timeRange: CMTimeRange? = nil) throws -> Setup {
+                      timeRange: CMTimeRange? = nil,
+                      voiceReplacements: [VoiceReplacementMixer.LoadedSource] = []) throws -> Setup {
         try retimed.requireFullRange(timeRange)
         guard let delivery = plan.processedDelivery else {
             throw LuttyError.message("Retimed audio export requires a processed delivery.")
         }
-        let source = try retimed.makeSource(delivery: delivery)
+        var source: AudioSampleSource = try retimed.makeSource(delivery: delivery)
+        if !voiceReplacements.isEmpty {
+            let mixer = try VoiceReplacementMixer.prepare(voiceReplacements, rate: delivery.sampleRate,
+                                                          channels: delivery.sourceChannels,
+                                                          clipEndFrame: retimed.plan.totalFrames)
+            source = try VoiceReplacementSampleSource(inner: source, mixer: mixer, delivery: delivery)
+        }
         let input = try encodingInput(for: plan, writer: writer)
         writer.add(input)
         return Setup(input: input, plan: plan, source: source, monitor: nil,
@@ -307,9 +325,11 @@ final class AudioPipe {
         var plan = setup.plan
         plan.delivery.limiterCeilingDB = limiterCeilingDB
         self.plan = plan
+        let limits = plan.delivery.aac != nil || edits.hasProcessorEdits || gain != 1 || plan.hasBoundaryFades
         let renderer: AudioExportRenderer? = if let delivery = plan.processedDelivery {
             try AudioEditing.passRenderer(
                 edits: edits, gain: gain, delivery: delivery, channelLabels: AudioEditing.channelLabels(for: plan.format),
+                limits: limits,
                 key: setup.content.map { AudioStageTape.Key(track: $0.track, edit: $0.edit, edits: edits, delivery: delivery) },
                 tapes: tapes, records: recordsTape)
         } else { nil }
@@ -435,8 +455,9 @@ enum AudioCodecCeiling {
     static let loudnessSlopeRange = 0.5...1.5
 
     private enum Source: @unchecked Sendable {
-        case track(asset: AVAsset, track: AVAssetTrack, timeRange: CMTimeRange?, boundaries: AudioEditing.BoundaryPlan)
-        case retimed(RetimedAudioExportInput)
+        case track(asset: AVAsset, track: AVAssetTrack, timeRange: CMTimeRange?, boundaries: AudioEditing.BoundaryPlan,
+                   voiceReplacements: [VoiceReplacementMixer.LoadedSource])
+        case retimed(RetimedAudioExportInput, voiceReplacements: [VoiceReplacementMixer.LoadedSource])
     }
 
     /// Returns `plan` with its limiter ceiling lowered, and `gain` trimmed if needed, so the encoded
@@ -447,34 +468,54 @@ enum AudioCodecCeiling {
                           gain: Double, timeRange: CMTimeRange?, boundaries: AudioEditing.BoundaryPlan,
                           in staging: ExportStaging, stallTimeout: Duration,
                           tapes: AudioStageTapes? = nil,
+                          preserveLoudnessGain: Bool = false,
+                          voiceReplacements: [VoiceReplacementMixer.LoadedSource]? = nil,
                           onProgress: (@Sendable () -> Void)? = nil) async throws
         -> (plan: AudioTrackPlan, gain: Double, loudnessShortfallLU: Double?) {
-        try await calibrate(plan, source: .track(asset: asset, track: track, timeRange: timeRange, boundaries: boundaries),
-                            edits: edits, gain: gain, in: staging, stallTimeout: stallTimeout,
-                            tapes: tapes ?? AudioStageTapes(), onProgress: onProgress)
+        let replacements = if let voiceReplacements { voiceReplacements }
+            else if !edits.voiceReplacements.isEmpty && !edits.silencesTrack { try await VoiceReplacementMixer.load(edits.voiceReplacements) }
+            else { [VoiceReplacementMixer.LoadedSource]() }
+        return try await calibrate(
+            plan,
+            source: .track(asset: asset, track: track, timeRange: timeRange, boundaries: boundaries,
+                           voiceReplacements: replacements),
+            edits: edits, gain: gain, in: staging, stallTimeout: stallTimeout,
+            tapes: tapes ?? AudioStageTapes(),
+            preserveLoudnessGain: preserveLoudnessGain, onProgress: onProgress)
     }
 
     static func calibrate(_ plan: AudioTrackPlan, retimed: RetimedAudioExportInput, edits: AudioEdits,
                           gain: Double, timeRange: CMTimeRange? = nil, in staging: ExportStaging,
                           stallTimeout: Duration, tapes: AudioStageTapes? = nil,
+                          preserveLoudnessGain: Bool = false,
+                          voiceReplacements: [VoiceReplacementMixer.LoadedSource]? = nil,
                           onProgress: (@Sendable () -> Void)? = nil) async throws
         -> (plan: AudioTrackPlan, gain: Double, loudnessShortfallLU: Double?) {
         try retimed.requireFullRange(timeRange)
         guard plan.processedDelivery != nil else {
             throw LuttyError.message("Retimed audio export requires a processed delivery.")
         }
-        return try await calibrate(plan, source: .retimed(retimed), edits: edits, gain: gain, in: staging,
+        let replacements = if let voiceReplacements { voiceReplacements }
+            else if !edits.voiceReplacements.isEmpty && !edits.silencesTrack { try await VoiceReplacementMixer.load(edits.voiceReplacements) }
+            else { [VoiceReplacementMixer.LoadedSource]() }
+        return try await calibrate(plan, source: .retimed(retimed, voiceReplacements: replacements),
+                                   edits: edits, gain: gain, in: staging,
                                    stallTimeout: stallTimeout, tapes: tapes ?? AudioStageTapes(),
-                                   onProgress: onProgress)
+                                   preserveLoudnessGain: preserveLoudnessGain, onProgress: onProgress)
     }
 
     private static func calibrate(_ plan: AudioTrackPlan, source: Source, edits: AudioEdits, gain: Double,
                                   in staging: ExportStaging, stallTimeout: Duration, tapes: AudioStageTapes,
+                                  preserveLoudnessGain: Bool,
                                   onProgress: (@Sendable () -> Void)? = nil) async throws
         -> (plan: AudioTrackPlan, gain: Double, loudnessShortfallLU: Double?) {
         guard plan.verifiesAAC else { return (plan, gain, nil) }
-        let reference = try await loudnessReference(plan, source: source, edits: edits, gain: gain,
-                                                    stallTimeout: stallTimeout, tapes: tapes, onProgress: onProgress)
+        let reference: Double? = if preserveLoudnessGain {
+            nil
+        } else {
+            try await loudnessReference(plan, source: source, edits: edits, gain: gain,
+                                        stallTimeout: stallTimeout, tapes: tapes, onProgress: onProgress)
+        }
         var shortfall: Double?
         let chosen = try await selectCandidate(delivery: plan.delivery, gain: gain, referenceLUFS: reference,
                                                loudnessShortfall: { shortfall = $0 }) { candidate, _ in
@@ -528,21 +569,21 @@ enum AudioCodecCeiling {
         guard edits.normalizeLoudness, !edits.silencesTrack else { return nil }
         let target = edits.resolvedLoudnessTarget.lufs
         guard edits.gainDB != 0 else { return target }
-        if case let .track(_, _, timeRange, _) = source, timeRange != nil { return target + edits.gainDB }
+        if case let .track(_, _, timeRange, _, _) = source, timeRange != nil { return target + edits.gainDB }
         var delivery = plan.delivery
         delivery.limiterCeilingDB = delivery.ceilingDB
         let pcm = delivery
         return try await AudioReadback.run(timeout: stallTimeout, phase: "measuring the AAC loudness reference",
                                            onProgress: onProgress) { state in
             switch source {
-            case let .track(asset, track, _, boundaries):
+            case let .track(asset, track, _, boundaries, voiceReplacements):
                 return try await AudioEditing.deliveredLoudnessLUFS(
                     of: track, asset: asset, edits: edits, gain: gain, delivery: pcm, boundaries: boundaries,
-                    tapes: tapes, recordProgress: { state.recordProgress() })
-            case let .retimed(input):
+                    tapes: tapes, voiceReplacements: voiceReplacements, recordProgress: { state.recordProgress() })
+            case let .retimed(input, voiceReplacements):
                 return try await AudioEditing.deliveredLoudnessLUFS(
                     of: input, edits: edits, gain: gain, delivery: pcm, tapes: tapes,
-                    recordProgress: { state.recordProgress() })
+                    voiceReplacements: voiceReplacements, recordProgress: { state.recordProgress() })
             }
         }
     }
@@ -649,6 +690,16 @@ enum AudioCodecCeiling {
                                          tapes: AudioStageTapes,
                                          onProgress: (@Sendable () -> Void)? = nil) async throws -> (truePeakDB: Double, integratedLUFS: Double?) {
         let scratch = try AudioCalibrationScratch(in: staging)
+        let trackClipDuration: CMTime?
+        if case let .track(asset, _, timeRange, _, _) = source {
+            trackClipDuration = if let timeRange, timeRange.duration.isNumeric && timeRange.duration != .positiveInfinity {
+                timeRange.end
+            } else {
+                try? await asset.load(.duration)
+            }
+        } else {
+            trackClipDuration = nil
+        }
         // AVFoundation objects and the immutable plan cross to this worker as a unit.
         let setup = UncheckedBox {
             let writer = try AVAssetWriter(outputURL: scratch.file, fileType: .m4a)
@@ -656,13 +707,16 @@ enum AudioCodecCeiling {
             let route: AudioPipe.Setup
             let editedEnd: CMTime?
             switch source {
-            case let .track(asset, track, timeRange, boundaries):
+            case let .track(asset, track, timeRange, boundaries, voiceReplacements):
                 let reader = try AVAssetReader(asset: asset)
                 if let timeRange { reader.timeRange = timeRange }
-                route = try AudioPipe.setup(track: track, plan: plan, boundaries: boundaries, reader: reader, writer: writer)
+                route = try AudioPipe.setup(track: track, plan: plan, boundaries: boundaries, reader: reader,
+                                            writer: writer, voiceReplacements: voiceReplacements,
+                                            clipDuration: trackClipDuration)
                 editedEnd = nil
-            case let .retimed(input):
-                route = try AudioPipe.setup(retimed: input, plan: plan, writer: writer)
+            case let .retimed(input, voiceReplacements):
+                route = try AudioPipe.setup(retimed: input, plan: plan, writer: writer,
+                                            voiceReplacements: voiceReplacements)
                 editedEnd = input.duration
             }
             let pipe = try AudioPipe(route, edits: edits, gain: gain, limiterCeilingDB: plan.delivery.limiterCeilingDB,

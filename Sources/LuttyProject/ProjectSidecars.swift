@@ -1,6 +1,7 @@
 import Foundation
 import LuttyCollection
 import LuttyComposite
+import LuttyCore
 
 /// Everything one project save writes, captured as values. A nil sidecar is left as it is on disk.
 public struct ProjectSidecars: Sendable {
@@ -11,6 +12,7 @@ public struct ProjectSidecars: Sendable {
     public var record: ProjectRecordState?
     public var batch: ProjectBatchState?
     public var collections: ProjectCollections?
+    public var clips: ProjectClipSequences?
 
     public init(manifest: ProjectManifest, exportConfiguration: ProjectExportConfiguration) {
         self.manifest = manifest
@@ -38,6 +40,7 @@ public struct ProjectSidecars: Sendable {
         if let record { try ProjectPackageStore.saveRecordState(record, in: packageURL) }
         if let batch { try ProjectPackageStore.saveBatchState(batch, in: packageURL) }
         if let collections { try ProjectPackageStore.saveCollections(collections, in: packageURL) }
+        if let clips { try ProjectPackageStore.saveClipSequences(clips, in: packageURL) }
     }
 }
 
@@ -60,6 +63,7 @@ extension OpenedProjectPackage {
         next.recordState = live.record ?? recordState
         next.batchState = live.batch ?? batchState
         next.collections = live.collections ?? collections
+        next.clips = live.clips ?? clips
         next.manifest.removedMedia = live.manifest.removedMedia
         // Paths already pointing into the copy are left alone, so this is safe for parts that came from the copy.
         try pathRemap.apply(to: &next)
@@ -68,6 +72,7 @@ extension OpenedProjectPackage {
         next.manifest.kind = live.manifest.kind
         next.manifest.tabOverrides = live.manifest.tabOverrides
         next.manifest.viewState = live.manifest.viewState
+        pathRemap.apply(to: &next.manifest.viewState)
         next.manifest.includesExamples = live.manifest.includesExamples
         next.manifest.modifiedAt = max(live.manifest.modifiedAt, manifest.modifiedAt)
         if live.manifest.linkedFolder?.absolutePath != manifest.linkedFolder?.absolutePath {
@@ -116,6 +121,9 @@ extension OpenedProjectPackage {
         if let composite = live.composite, try pathRemap.updated(composite) != nil { return true }
         if let state = live.record, try pathRemap.updated(state) != nil { return true }
         if let state = live.collections, try pathRemap.updated(state) != nil { return true }
+        if let state = live.clips, try pathRemap.updated(state) != nil { return true }
+        if case .string(let path) = live.manifest.viewState.unknownFields["clipsFilmPath"],
+           pathRemap.newPath(for: path) != nil { return true }
         return false
     }
 
@@ -127,6 +135,7 @@ extension OpenedProjectPackage {
         sidecars.record = recordState
         sidecars.batch = batchState
         sidecars.collections = collections
+        sidecars.clips = clips
         return sidecars
     }
 }

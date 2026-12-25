@@ -401,7 +401,12 @@ private struct EnhanceStepRow: View {
         case .off: text = "Off for this file"
         case .edited: text = "Changed since Enhance"
         case .kept: text = "Your crop draft was kept. Apply or cancel it, then press Enhance again."
-        case nil where hasResults: text = runsStep ? "Not run on this file yet" : "Not run. Choose it in Settings."
+        case nil where hasResults:
+            if line.step == .stabilise, line.summary == CameraStabilisation.alreadyStabilisedNotice {
+                text = line.summary
+            } else {
+                text = runsStep ? "Not run on this file yet" : "Not run. Choose it in Settings."
+            }
         case nil: text = line.summary
         }
         return text.prefix(1).uppercased() + text.dropFirst()
