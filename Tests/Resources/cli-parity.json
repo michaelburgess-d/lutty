@@ -7970,6 +7970,21 @@
       "inCLIdoc": true
     },
     {
+      "id": "media clock match",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "media clock list",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "media clock reset",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
       "id": "media versions",
       "inCapabilities": true,
       "inCLIdoc": true
