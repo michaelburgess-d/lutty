@@ -3,6 +3,7 @@ import AVFoundation
 import CoreGraphics
 import CoreImage
 import Foundation
+import LuttyFoundation
 import ImageIO
 import os
 import Vision
@@ -645,7 +646,7 @@ public actor CullAnalyzer {
         // The metadata read overlaps the decode.
         async let captureDate = resolveCaptureDate(for: url)
 
-        guard FileManager.default.fileExists(atPath: url.path) else {
+        guard FileManager.default.fileExists(atPath: url.mediaFile.path) else {
             return .failed(captureDate: await captureDate, reason: "File not found.")
         }
 
@@ -710,7 +711,7 @@ public actor CullAnalyzer {
         context: CIContext
     ) -> CGImage? {
         // RAW fallback via CIRAWFilter at reduced scale (long edge up to 1024 px).
-        if let rawFilter = CIRAWFilter(imageURL: url) {
+        if let rawFilter = CIRAWFilter(imageURL: url.mediaFile) {
             let nativeSize = rawFilter.nativeSize
             let nativeLongEdge = max(nativeSize.width, nativeSize.height)
             if nativeLongEdge > existingLongEdge + 1 {
@@ -726,7 +727,7 @@ public actor CullAnalyzer {
         }
 
         // Non-RAW fallback: check if the full image is larger than the tiny embedded thumbnail.
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        guard let source = CGImageSourceCreateWithURL(url.mediaFile as CFURL, nil) else { return nil }
         let index = CGImageSourceGetPrimaryImageIndex(source)
         let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any]
         let fullW = (properties?[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue ?? 0

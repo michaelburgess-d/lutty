@@ -55,7 +55,7 @@ package actor NLEFilmstripCache {
         let generator: AVAssetImageGenerator
 
         init(url: URL, maxSize: CGSize) {
-            let asset = AVURLAsset(url: url)
+            let asset = AVURLAsset(url: url.mediaFile)
             let gen = AVAssetImageGenerator(asset: asset)
             gen.appliesPreferredTrackTransform = true
             gen.maximumSize = maxSize

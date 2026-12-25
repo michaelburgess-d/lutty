@@ -388,6 +388,13 @@ struct ProjectWorkSafetyTests {
             let package = root.appending(path: "Old.luttyproj", directoryHint: .isDirectory)
             try await Self.makePackagedProject(at: package)
             let source = try await ProjectPackageStore.open(at: package)
+            let id = UUID()
+            var second = LibrarySnapshot.Edit(look: "second")
+            second.virtualCopy = try VirtualCopy(name: "Second", taken: [])
+            var batch = LibraryMutationBatch()
+            batch.setEdit(second, forFilePath: VirtualCopyKey.path(
+                copying: package.appending(path: "media/clip.mov").libraryKey, id: id))
+            try await source.libraryStore.saveMutations(batch)
             let copyURL = root.appending(path: "Copy.luttyproj", directoryHint: .isDirectory)
             let copiedClip = copyURL.appending(path: "media/clip.mov")
             var copy = try await ProjectPackageStore.saveAs(
@@ -407,6 +414,10 @@ struct ProjectWorkSafetyTests {
             try FileManager.default.removeItem(at: package)
             let look = try await copy.libraryStore.look(of: copiedClip)
             #expect(look == "film")
+            // The file's virtual copy went too, and has no file of its own.
+            let secondLook = try await copy.libraryStore.loadSnapshot()
+                .edits[VirtualCopyKey.path(copying: copiedClip.libraryKey, id: id)]?.look
+            #expect(secondLook == "second")
             await copy.libraryStore.close()
         }
     }

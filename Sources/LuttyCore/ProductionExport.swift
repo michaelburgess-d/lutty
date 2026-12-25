@@ -2,6 +2,7 @@ import AVFoundation
 import CoreImage
 import Darwin
 import Foundation
+import LuttyFoundation
 
 public struct FrameRate: Codable, Equatable, Hashable, Sendable {
     public let numerator: Int
@@ -927,7 +928,7 @@ public enum ProductionExport {
 
     /// A file that has gone reads as an empty picture further on, which would blame its crop.
     static func checkSource(_ source: URL) throws {
-        guard source.isFileURL, !FileManager.default.fileExists(atPath: source.path) else { return }
+        guard source.isFileURL, !FileManager.default.fileExists(atPath: source.mediaFile.path) else { return }
         throw LuttyError.message("The original file is missing.")
     }
 

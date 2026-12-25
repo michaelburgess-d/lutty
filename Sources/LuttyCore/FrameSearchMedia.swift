@@ -145,7 +145,7 @@ private extension FrameSearch {
         guard url.isFileURL else {
             throw LuttyError.message("Choose a local \(kind) file.")
         }
-        let resolved = url.standardizedFileURL.resolvingSymlinksInPath()
+        let resolved = url.mediaFile.standardizedFileURL.resolvingSymlinksInPath()
         let values: URLResourceValues
         do {
             values = try resolved.resourceValues(forKeys: [.isRegularFileKey, .isReadableKey, .fileSizeKey])

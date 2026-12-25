@@ -1,5 +1,6 @@
 import Foundation
 import LuttyCore
+import LuttyFoundation
 
 /// One missing file whose saved work moves to the file that replaces it. The app and its tests share this, so nothing
 /// saved for a file is left behind when it is relinked.
@@ -47,13 +48,24 @@ public struct LibraryRelink: Equatable, Sendable {
         return own != LibrarySnapshot.FolderSettings() && own != defaults
     }
 
-    /// Moves everything saved for the missing file to the replacement, both as it is shown and as it will be written.
-    /// `slice` must hold the missing file's records.
+    /// Moves everything saved for the missing file and its virtual copies to the replacement, both as it is shown and as
+    /// it will be written. `slice` must hold the missing file's records and the copies'.
     /// - Parameters:
     ///   - bookmark: how to find the replacement again if it moves.
     ///   - dropsOldBookmark: true when no bookmark is better than the one saved, which finds the other file.
     public func apply(to slice: inout LibraryFolderSlice, pending: inout LibraryMutationBatch, bookmark: Data?,
                       dropsOldBookmark: Bool = false) {
+        move(from, to: to, in: &slice, pending: &pending, bookmark: bookmark, dropsOldBookmark: dropsOldBookmark)
+        // A virtual copy goes where its file goes.
+        for copy in slice.edits.keys {
+            guard let parts = VirtualCopyKey.parts(of: copy), parts.source == from else { continue }
+            move(copy, to: VirtualCopyKey.path(copying: to, id: parts.id), in: &slice, pending: &pending,
+                 bookmark: bookmark, dropsOldBookmark: dropsOldBookmark)
+        }
+    }
+
+    private func move(_ from: String, to: String, in slice: inout LibraryFolderSlice,
+                      pending: inout LibraryMutationBatch, bookmark: Data?, dropsOldBookmark: Bool) {
         let edit = slice.edits.removeValue(forKey: from)
         pending.removeEdit(forFilePath: from)
         if var edit {
@@ -104,10 +116,10 @@ public struct LibraryRelink: Equatable, Sendable {
     /// The profile grid's order with the replacement in the missing file's place, or nil when no grid shows it.
     public func updated(profileGridOrder orders: [String: [String]]) -> [String: [String]]? {
         var next = orders
-        for (folder, list) in orders where list.contains(where: { LibraryPathKey.normalizedFilePath($0) == from }) {
+        for (folder, list) in orders where list.contains(where: { pathRemap.newPath(for: $0) != nil }) {
             var seen: Set<String> = []
             next[folder] = list
-                .map { LibraryPathKey.normalizedFilePath($0) == from ? to : $0 }
+                .map { pathRemap.newPath(for: $0) ?? $0 }
                 .filter { seen.insert(LibraryPathKey.normalizedFilePath($0)).inserted }
         }
         return next == orders ? nil : next

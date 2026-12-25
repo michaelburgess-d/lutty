@@ -1,0 +1,38 @@
+import Foundation
+
+/// The path that stands for a virtual copy: its file's path with `::lutty-vc=<uuid>` before the extension, so that
+/// `/Shoot/A.jpg` has copies such as `/Shoot/A::lutty-vc=….jpg`. Nothing is ever at that path. Whatever opens the file
+/// uses `sourcePath`; whatever keeps something for the item, such as its edit or mark, uses the path as it is. The folder
+/// and the extension stay right either way.
+public enum VirtualCopyKey {
+    private static let marker = "::lutty-vc="
+
+    public static func path(copying source: String, id: UUID) -> String {
+        let name = source.lastIndex(of: "/").map(source.index(after:)) ?? source.startIndex
+        let dot = source.lastIndex(of: ".").flatMap { $0 > name ? $0 : nil } ?? source.endIndex
+        return "\(source[..<dot])\(marker)\(id.uuidString.lowercased())\(source[dot...])"
+    }
+
+    /// Nil for a real file, including one whose name only looks a little like a copy's.
+    public static func parts(of path: String) -> (source: String, id: UUID)? {
+        guard let found = path.range(of: marker, options: .backwards),
+              let end = path.index(found.upperBound, offsetBy: 36, limitedBy: path.endIndex),
+              let id = UUID(uuidString: String(path[found.upperBound..<end])) else { return nil }
+        let source = "\(path[..<found.lowerBound])\(path[end...])"
+        return self.path(copying: source, id: id) == path ? (source, id) : nil
+    }
+
+    public static func isCopy(_ path: String) -> Bool { parts(of: path) != nil }
+
+    /// The file on disk that `path` stands for, which is `path` itself unless it is a copy's.
+    public static func sourcePath(of path: String) -> String { parts(of: path)?.source ?? path }
+
+}
+
+public extension URL {
+    /// The file on disk to open for this item, which is the item itself unless it is a virtual copy.
+    var mediaFile: URL {
+        guard isFileURL, let copy = VirtualCopyKey.parts(of: path) else { return self }
+        return URL(fileURLWithPath: copy.source)
+    }
+}

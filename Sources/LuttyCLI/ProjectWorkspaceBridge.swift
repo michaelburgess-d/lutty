@@ -77,6 +77,19 @@ enum ProjectWorkspaceBridge {
         "export sets remove",
     ]
 
+    /// Composite commands that leave a project as it is, so they need no lock.
+    static let readOnlyCompositeCommands: Set<String> = [
+        "composite plan", "composite frame", "composite run", "composite layout inspect",
+        "composite regions detect", "composite regions list",
+    ]
+
+    static let workspaceOnlyExportCommands: Set<String> = [
+        "export wait",
+        "export cancel",
+        "export retry",
+        "export queue",
+    ]
+
     /// Enforces per-kind project guardrails identically to the app, throwing `E_PROJECT_KIND_MISMATCH`
     /// when a command targets a deliverable domain that does not belong to `manifest.kind`.
     static func validateCommandKind(_ commandID: String, for manifest: ProjectManifest) throws {
@@ -441,6 +454,7 @@ enum ProjectWorkspaceBridge {
             let key = LibraryPathKey.normalizedFilePath(entry.key)
             var edit = libraryEdit(from: entry.value, preserving: previousEdits[key])
             edit.snapshots = savedSnapshots[key]
+            edit.virtualCopy = previousEdits[key]?.virtualCopy
             return (key: key, edit: edit, isChanged: previousEdits[key] != edit)
         }
         var nextEdits: [String: (edit: LibrarySnapshot.Edit, isChanged: Bool)] = [:]
@@ -775,9 +789,8 @@ enum ProjectWorkspaceBridge {
             if id == "composite layouts" || id == "composite layout style list" {
                 return try await CompositeCommands.run(command, workspace: nil)
             }
-            let onlyReads = ["composite plan", "composite frame", "composite run", "composite layout inspect",
-                             "composite regions detect", "composite regions list"].contains(id)
-            return try await runWithTempWorkspace(projectPath: projectPath, commandID: id, mutating: !onlyReads) { tempPath in
+            let mutating = !readOnlyCompositeCommands.contains(id)
+            return try await runWithTempWorkspace(projectPath: projectPath, commandID: id, mutating: mutating) { tempPath in
                 try await CompositeCommands.run(command, workspace: tempPath)
             }
         }
@@ -822,7 +835,7 @@ enum ProjectWorkspaceBridge {
         if id == "media places", command["resolve"] != nil, command["clear"] != nil {
             throw CLIError.usage("Use either --resolve or --clear, not both.")
         }
-        if id == "export wait" || id == "export cancel" || id == "export retry" || id == "export queue" {
+        if workspaceOnlyExportCommands.contains(id) {
             throw CLIError.usage("Background export queue commands require --workspace FILE. Use `project export` with --project.")
         }
 
@@ -962,7 +975,7 @@ enum ProjectWorkspaceBridge {
         return Dictionary(recorded, uniquingKeysWith: { first, _ in first })
     }
 
-    private static func isReadOnlyForProject(_ command: Invocation) -> Bool {
+    static func isReadOnlyForProject(_ command: Invocation) -> Bool {
         if LuttyCLI.isReadOnlySnapshot(command) { return true }
         let id = command.command.id
         let batchExport = id == "export batch" || id == "automation run"

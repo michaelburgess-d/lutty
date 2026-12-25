@@ -38,10 +38,52 @@ def contract(cli, root):
     ), commands["audio match"]
 
     help_env = cli.env()
+    plain_help = subprocess.run(
+        [cli.binary, "help"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        env=help_env,
+    )
+    assert plain_help.returncode == 0 and "Usage: lutty-cli" in plain_help.stdout, (
+        plain_help.returncode, plain_help.stdout, plain_help.stderr
+    )
+
+    help_all = cli.call("help", "--all", without_workspace=True)
+    help_entries = help_all["commands"]
+    assert [entry["id"] for entry in help_entries] == [entry["command"] for entry in inventory["commands"]]
+    error_codes = help_all["errorCodes"]
+    assert isinstance(error_codes, list) and error_codes == sorted(set(error_codes)), error_codes
+    assert all(isinstance(code, str) and code.startswith("E_") for code in error_codes), error_codes
+    assert {"E_USAGE", "E_WORKSPACE", "E_PROJECT_LOCKED", "E_PROJECT_KIND_MISMATCH", "E_NOT_IMPLEMENTED"} <= set(error_codes)
+
+    sources = ROOT / "Sources"
+    used = {code for file in sources.rglob("*.swift") if file.name != "CommandInventory.swift"
+            for code in re.findall(r'"(E_[A-Z_]+)"', file.read_text())}
+    assert set(error_codes) == used, set(error_codes) ^ used
+
+    help_by_id = {entry["id"]: entry for entry in help_entries}
+    valid_project_kinds = {"edit", "reel", "composite", "stream"}
+    for entry in help_entries:
+        args_spec = entry["arguments"]
+        assert isinstance(args_spec["min"], int) and isinstance(args_spec["max"], int)
+        assert 0 <= args_spec["min"] <= args_spec["max"], entry
+        assert entry["changes"] in {"none", "edits", "depends"}, entry
+        assert isinstance(entry["dryRun"], bool), entry
+        assert set(entry["projectKinds"]) <= valid_project_kinds, entry
+        assert entry["usage"] == entry["id"] or entry["usage"].startswith(entry["id"] + " "), entry
+        opt_names = [opt["name"] for opt in entry["options"]]
+        assert opt_names == sorted(opt_names), entry
+        for opt in entry["options"]:
+            assert isinstance(opt["takesValue"], bool) and isinstance(opt["repeatable"], bool), opt
+            if "values" in opt:
+                assert opt["takesValue"] is True and isinstance(opt["values"], list) and len(opt["values"]) >= 2, opt
 
     def check_help(entry):
+        usage_words = entry["usage"].split()[:len(entry["id"].split())]
+        assert usage_words == entry["id"].split(), entry
         result = subprocess.run(
-            [cli.binary, *entry["command"].split(), "--help"],
+            [cli.binary, *usage_words, "--help"],
             capture_output=True,
             text=True,
             timeout=30,
@@ -50,9 +92,54 @@ def contract(cli, root):
         assert result.returncode == 0 and result.stdout.strip() == entry["usage"], (
             entry, result.returncode, result.stdout, result.stderr
         )
+        single = subprocess.run(
+            [cli.binary, "--json", "help", *usage_words],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            env=help_env,
+        )
+        assert single.returncode == 0, (entry, single.returncode, single.stdout, single.stderr)
+        envelope = json.loads(single.stdout)
+        assert envelope["version"] == 1 and envelope["ok"] is True and envelope["result"] == entry, (entry, envelope)
 
     with ThreadPoolExecutor(max_workers=8) as pool:
-        list(pool.map(check_help, inventory["commands"]))
+        list(pool.map(check_help, help_entries))
+
+    look_apply = cli.call("help", "look", "apply", without_workspace=True)
+    assert look_apply == {
+        "id": "look apply",
+        "usage": "look apply [--scope current|selection|filtered] [--include-input] [--dry-run]",
+        "status": "ready",
+        "arguments": {"min": 0, "max": 0},
+        "options": [
+            {"name": "dry-run", "takesValue": False, "repeatable": False},
+            {"name": "include-input", "takesValue": False, "repeatable": False},
+            {
+                "name": "scope",
+                "takesValue": True,
+                "repeatable": False,
+                "values": ["current", "selection", "filtered"],
+            },
+        ],
+        "changes": "edits",
+        "dryRun": True,
+        "projectKinds": ["edit", "reel", "composite", "stream"],
+    }, look_apply
+
+    mask_status = cli.call("help", "mask", "status", without_workspace=True)
+    assert mask_status["changes"] == "none" and mask_status["dryRun"] is False, mask_status
+    assert help_by_id["picture set"]["changes"] == "edits" and help_by_id["picture set"]["dryRun"] is True
+    assert help_by_id["media places"]["changes"] == "depends"
+    assert help_by_id["unify plan"]["projectKinds"] == ["reel"] and help_by_id["unify plan"]["changes"] == "none"
+    assert help_by_id["export run"]["projectKinds"] == ["edit", "reel", "composite"]
+    mask_set_opts = {opt["name"]: opt for opt in help_by_id["mask set"]["options"]}
+    assert mask_set_opts["point"]["repeatable"] is True and "subject" in mask_set_opts["kind"]["values"]
+
+    frames_guide = cli.call("help", "frames", without_workspace=True)
+    assert "guide" in frames_guide and "commands" in frames_guide, frames_guide
+    cli.call("help", "no", "such", "command", expected=("E_USAGE", 2), without_workspace=True)
+    cli.call("help", "mask", "status", "extra", expected=("E_USAGE", 2), without_workspace=True)
 
     cli.call("media", "open", expected=("E_USAGE", 2))
     cli.call("workspace", "status", expected=("E_WORKSPACE", 1))
