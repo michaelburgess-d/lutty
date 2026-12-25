@@ -29,7 +29,7 @@ struct ExportVideoSource {
 
     private let retimedSegments: [TimelineSegment]?
     let ownerSegments: [TimelineSegment]
-    private let originalDuration: CMTime
+    let originalDuration: CMTime
     private let originalVideoRange: CMTimeRange
     private let originalVideoGaps: [CMTimeRange]
     /// Keeps the prepared MKV remux in use for this export.

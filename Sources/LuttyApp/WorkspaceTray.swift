@@ -1081,29 +1081,23 @@ private struct WorkspaceTrayTimelineStack: View {
                 overscanPoints: 256
             )
             ZStack(alignment: .topLeading) {
-                if let coverage = workspace.smartMaskTimelineCoverage {
-                    SmartMaskTimelineCoverageBar(
-                        coverage: coverage,
-                        width: contentWidth,
-                        scale: scale,
-                        layerName: workspace.displayedStyleLayer(withID: coverage.layerID)?.name,
-                        windowStartX: window.startX,
-                        windowWidth: window.width,
-                        onSeekTime: { editedTime, promptTrack in
-                            workspace.seekToSmartMaskTime(editedTime, promptTrack: promptTrack)
-                        },
-                        onLostSpanClick: coverage.lostSpans.isEmpty ? nil : { editedTime in
-                            workspace.showMaskProblem(layerID: coverage.layerID, at: editedTime)
-                        }
-                    )
-                } else if let depthCoverage = workspace.depthTimelineCoverage, !depthCoverage.spans.isEmpty {
-                    DepthTimelineCoverageBar(
-                        coverage: depthCoverage,
-                        width: contentWidth,
-                        scale: scale,
-                        windowStartX: window.startX,
-                        windowWidth: window.width
-                    )
+                SmartMaskCoverageLane(
+                    workspace: workspace,
+                    session: workspace.smartMaskSession,
+                    width: contentWidth,
+                    scale: scale,
+                    windowStartX: window.startX,
+                    windowWidth: window.width
+                ) {
+                    if let depthCoverage = workspace.depthTimelineCoverage, !depthCoverage.spans.isEmpty {
+                        DepthTimelineCoverageBar(
+                            coverage: depthCoverage,
+                            width: contentWidth,
+                            scale: scale,
+                            windowStartX: window.startX,
+                            windowWidth: window.width
+                        )
+                    }
                 }
                 if let depthCoverage = workspace.depthTimelineCoverage, !depthCoverage.keyframes.isEmpty {
                     DepthFocusKeyframeMarkers(
@@ -1117,7 +1111,6 @@ private struct WorkspaceTrayTimelineStack: View {
                     )
                 }
             }
-            .task(id: workspace.maskGapsKey) { await workspace.findMaskGaps() }
         }
     }
 

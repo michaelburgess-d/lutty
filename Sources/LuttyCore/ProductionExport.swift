@@ -781,7 +781,7 @@ public enum ProductionExport {
                 : nil
             try Task.checkCancellation()
             let smartMaskPlanWarnings = configuration.outputsVideo ? await smartMaskPlanWarnings(
-                source: source, grade: sourceGrade, duration: video.duration.seconds, configuration: configuration
+                source: source, grade: sourceGrade, duration: video.originalDuration.seconds, configuration: configuration
             ) : []
             let sourceIsHDR = ViewerSurface.isHighDynamicRange(sourceIsTaggedHDR: video.transfer.isHDR, input: grade.input)
             let result = try configuration.resolve(bounds: video.bounds, grade: grade, aspect: aspect, ext: ext,
@@ -804,16 +804,7 @@ public enum ProductionExport {
         return try configuration.resolve(bounds: image.extent, grade: grade, aspect: aspect, ext: ext)
     }
 
-    /// The segments that show the clip with this mask. Those the user excluded with "Continue Without Mask" never
-    /// require tracked coverage.
-    private static func maskedSegments(of grade: Grade, config: SmartMaskConfig, duration: Double?) -> [TimelineSegment] {
-        guard let duration, duration.isFinite, duration > 0 else { return [] }
-        let excluded = Set(config.excludedSegments)
-        return grade.timeline.segments(sourceDuration: duration).filter {
-            !$0.isGap && !excluded.contains($0.id) && !excluded.contains($0.sectionID)
-        }
-    }
-
+    /// Whether the edit shows frames that still need tracking. Shots the user excluded with "Continue Without Mask" don't.
     private static func hasUntrackedSmartMaskSegments(
         config: SmartMaskConfig,
         source: URL,
@@ -823,8 +814,10 @@ public enum ProductionExport {
         existingTrack: MaskTrackHandle?
     ) async -> Bool {
         guard duration.isFinite, duration > 0 else { return existingTrack == nil }
-        let segments = maskedSegments(of: grade, config: config, duration: duration)
-        guard !segments.isEmpty else { return false }
+        let shown = grade.timeline
+            .timeMap(sourceDuration: CMTime(seconds: duration, preferredTimescale: TimelineEdits.timeScale))
+            .shownSourceRanges(excluding: config.excludedSegments)
+        guard !shown.isEmpty else { return false }
         let track: MaskTrackHandle?
         if let existingTrack {
             track = existingTrack
@@ -832,13 +825,7 @@ public enum ProductionExport {
             track = await resolver.cachedTrack(for: config, source: source, grade: grade)
         }
         guard let track else { return true }
-        let coveredByTrack = segments.allSatisfy { seg in
-            if seg.isFreeze {
-                return track.covers(sourceSeconds: seg.sourceStart)
-            }
-            return track.covers(rangeStart: seg.sourceStart, rangeEnd: seg.sourceEnd)
-        }
-        if coveredByTrack { return false }
+        if shown.allSatisfy({ track.covers(rangeStart: $0.start, rangeEnd: $0.end) }) { return false }
         guard config.kind == .object,
               let sidecar = await resolver.objectTrackSidecar(for: config, source: source, grade: grade),
               !sidecar.lostRanges.isEmpty else {
@@ -858,11 +845,8 @@ public enum ProductionExport {
                 merged.append(interval)
             }
         }
-        return !segments.allSatisfy { seg in
-            if seg.isFreeze {
-                return merged.contains { $0.start <= seg.sourceStart && $0.end >= seg.sourceStart }
-            }
-            return merged.contains { $0.start <= seg.sourceStart && $0.end >= seg.sourceEnd }
+        return !shown.allSatisfy { range in
+            merged.contains { $0.start <= range.start && $0.end >= range.end }
         }
     }
 
@@ -921,10 +905,12 @@ public enum ProductionExport {
                 } else {
                     warnings.append("Layer \(index + 1) \(config.kind.title) smart mask has untracked segments; export will hold the single-frame mask.")
                 }
-            } else if layer.strokes.isEmpty {
+            } else {
                 var track = grade.smartMattes.matte(for: config)?.track
                 if track == nil { track = await resolver.cachedTrack(for: config, source: source, grade: grade) }
-                if let track, let warning = MaskCoverage(track: track, config: config, timeline: grade.timeline, duration: duration)
+                let lost = await resolver.objectTrackSidecar(for: config, source: source, grade: grade)?.lostRanges ?? []
+                if let track, let warning = MaskCoverage(layer: layer, track: track, lost: lost, timeline: grade.timeline,
+                                                         duration: duration)?
                     .warning(layer: index + 1, kind: config.kind) { warnings.append(warning) }
             }
         }
@@ -1106,12 +1092,14 @@ public enum ProductionExport {
                 }
             }
             let matte = grade.smartMattes.matte(for: config)
-            let coverage = checksTrack && layer.strokes.isEmpty ? matte?.track.map {
-                MaskCoverage(track: $0, config: config, timeline: grade.timeline,
-                             duration: videoDurationForMasks ?? matte?.sourceDuration?.seconds ?? 0)
-            } : nil
-            if matte == nil || matte?.isEmpty == true || coverage?.isEmpty == true {
-                smartMaskWarnings.append("Layer \(index + 1) \(config.kind.title) mask found no \(config.kind.rawValue); the layer is not applied.")
+            var coverage: MaskCoverage?
+            if checksTrack, let track = matte?.track {
+                let lost = await resolver.objectTrackSidecar(for: config, source: source, grade: grade)?.lostRanges ?? []
+                coverage = MaskCoverage(layer: layer, track: track, lost: lost, timeline: grade.timeline,
+                                        duration: videoDurationForMasks ?? matte?.sourceDuration?.seconds ?? 0)
+            }
+            if matte == nil || (matte?.isEmpty == true && !layer.strokesFillEmptyMask) {
+                smartMaskWarnings.append(MaskCoverage.emptyWarning(layer: index + 1, kind: config.kind))
             } else if let warning = coverage?.warning(layer: index + 1, kind: config.kind) {
                 smartMaskWarnings.append(warning)
             }

@@ -265,6 +265,7 @@ private struct WorkspaceSmartMaskTaskWatcher: View {
     var body: some View {
         Color.clear
             .task(id: workspace.smartMaskTaskKey) { await workspace.refreshSmartMattes() }
+            .task(id: workspace.maskGapsKey) { await workspace.findMaskGaps() }
     }
 }
 

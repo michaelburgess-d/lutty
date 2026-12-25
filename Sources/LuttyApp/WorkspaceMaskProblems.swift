@@ -1,13 +1,16 @@
 import Foundation
 import LuttyCore
+import SwiftUI
 
 /// What decides where a tracked mask finds nothing. The places are worked out again when any of it changes.
 struct MaskGapsKey: Equatable {
     let layerID: UUID
-    let config: SmartMaskConfig
+    let excluded: [UUID]
     let track: MaskTrackHandle
     let timeline: TimelineEdits
     let sourceDuration: Double
+    let shownFrom: Double?
+    let shownUntil: Double?
 }
 
 /// The places in the edited clip where the selected layer's tracked mask finds nothing, so the layer isn't applied.
@@ -18,14 +21,14 @@ struct MaskGaps {
 
 @MainActor
 extension Workspace {
-    /// Strokes are drawn even where nothing is found, so a mask with any has no gaps to show.
+    /// An object's lost places are already in its track, so only the other kinds of mask are searched.
     var maskGapsKey: MaskGapsKey? {
         guard isVideo, sourceDuration > 0, let id = selectedStyleLayer,
               let layer = grade.styleLayers.first(where: { $0.id == id }),
-              layer.mask == .smart, layer.strokes.isEmpty, let config = layer.smartMask, config.kind != .object,
+              layer.needsMaskInEveryFrame, let config = layer.smartMask, config.kind != .object,
               let track = grade.smartMattes.matte(for: config)?.track else { return nil }
-        return MaskGapsKey(layerID: id, config: config, track: track, timeline: grade.timeline,
-                           sourceDuration: sourceDuration)
+        return MaskGapsKey(layerID: id, excluded: config.excludedSegments, track: track, timeline: grade.timeline,
+                           sourceDuration: sourceDuration, shownFrom: layer.startTime, shownUntil: layer.endTime)
     }
 
     func findMaskGaps() async {
@@ -37,25 +40,30 @@ extension Workspace {
         // Dragging a cut changes the timeline many times a second.
         try? await Task.sleep(for: .milliseconds(250))
         guard !Task.isCancelled else { return }
-        let ranges = await Task.detached(priority: .utility) {
-            MaskCoverage(track: key.track, config: key.config, timeline: key.timeline, duration: key.sourceDuration,
-                         countsUntracked: false).missing
-        }.value
+        let search = Task.detached(priority: .utility) {
+            MaskCoverage(track: key.track, excluded: key.excluded, shown: (key.shownFrom, key.shownUntil),
+                         timeline: key.timeline, duration: key.sourceDuration).missing
+        }
+        let ranges = await withTaskCancellationHandler { await search.value } onCancel: { search.cancel() }
         guard !Task.isCancelled, maskGapsKey == key else { return }
         smartMaskSession.maskGaps = MaskGaps(key: key, ranges: ranges)
     }
 
-    /// Whether `layerID` is selected and has places where its mask finds nothing.
-    func hasMaskProblems(on layerID: UUID) -> Bool {
-        guard selectedStyleLayer == layerID, let coverage = smartMaskTimelineCoverage else { return false }
-        return !coverage.lostSpans.isEmpty
+    /// Why Next Mask Problem has nowhere to go for `layerID`, or nil when it has.
+    func noMaskProblemReason(on layerID: UUID) -> String? {
+        if smartMaskSession.trackingProgress[layerID] != nil { return "Wait for tracking to finish." }
+        guard selectedStyleLayer == layerID else { return "Select this layer first." }
+        guard let coverage = smartMaskTimelineCoverage else { return "Track this mask first." }
+        return coverage.lostSpans.isEmpty ? "The tracked part of this mask has no gaps." : nil
     }
 
     /// Moves to the next place where the selected mask finds nothing, starting again from the first after the last.
     func goToNextMaskProblem() {
         guard let coverage = smartMaskTimelineCoverage else { return }
         let places = coverage.lostSpans.sorted { $0.start < $1.start }
-        guard let index = places.firstIndex(where: { $0.start > playhead + 0.02 }) ?? places.indices.first else { return }
+        // The playhead can stop on the frame just before the place it was sent to.
+        let frame = videoFrameRate > 0 ? 1 / videoFrameRate : 1.0 / 30
+        guard let index = places.firstIndex(where: { $0.start > playhead + max(0.02, 1.5 * frame) }) ?? places.indices.first else { return }
         showMaskProblem(layerID: coverage.layerID, at: places[index].start, count: "\(index + 1) of \(places.count). ")
     }
 
@@ -67,8 +75,42 @@ extension Workspace {
         } else {
             seekToSmartMaskTime(time)
             LuttySectionRegistry.open("styles.mask")
-            status = "\(count)The mask finds no \(kind.rawValue) here, so the layer isn’t applied. Brush it in to fix that."
+            status = "\(count)The mask finds \(kind.nothingFound) here, so the layer isn’t applied. Brush it in to fix that."
         }
         luttyAnnounce(status)
+    }
+}
+
+/// The bar over the clip that shows how much of the selected mask is tracked. It has its own view because the places where
+/// the mask finds nothing arrive after the timeline is drawn.
+struct SmartMaskCoverageLane<Fallback: View>: View {
+    @ObservedObject var workspace: Workspace
+    @ObservedObject var session: SmartMaskSession
+    let width: CGFloat
+    let scale: CGFloat
+    let windowStartX: CGFloat
+    let windowWidth: CGFloat
+    /// Shown when no tracked mask is selected.
+    @ViewBuilder let fallback: Fallback
+
+    var body: some View {
+        if let coverage = workspace.smartMaskTimelineCoverage {
+            SmartMaskTimelineCoverageBar(
+                coverage: coverage,
+                width: width,
+                scale: scale,
+                layerName: workspace.displayedStyleLayer(withID: coverage.layerID)?.name,
+                windowStartX: windowStartX,
+                windowWidth: windowWidth,
+                onSeekTime: { editedTime, promptTrack in
+                    workspace.seekToSmartMaskTime(editedTime, promptTrack: promptTrack)
+                },
+                onLostSpanClick: coverage.lostSpans.isEmpty ? nil : { editedTime in
+                    workspace.showMaskProblem(layerID: coverage.layerID, at: editedTime)
+                }
+            )
+        } else {
+            fallback
+        }
     }
 }
