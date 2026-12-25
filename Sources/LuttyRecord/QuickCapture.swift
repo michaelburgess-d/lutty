@@ -194,12 +194,16 @@ public struct QuickCaptureResolution: Equatable, Sendable {
 /// Actionable failure returned when Quick Capture cannot resolve a valid source set or plan.
 public enum QuickCaptureFailure: Error, Equatable, Sendable, LocalizedError {
     case noSourcesAvailable(String)
+    /// Some of the sources used last time aren't there. Nothing starts, because a lesson without its sound or screen
+    /// can't be put right afterwards.
+    case sourceMissing([QuickCaptureGap])
     case permissionRequired(String)
     case invalidPlan(String)
 
     public var errorDescription: String? {
         switch self {
         case let .noSourcesAvailable(message): message
+        case let .sourceMissing(gaps): gaps.map(\.message).joined(separator: "; ")
         case let .permissionRequired(message): message
         case let .invalidPlan(message): message
         }
@@ -435,16 +439,10 @@ public enum QuickCaptureResolver {
                 resolvedSettings.separateVoiceFile = false
             }
 
-            if resolvedSettings.cameraDeviceID == nil
-                && resolvedSettings.microphoneDeviceID == nil
-                && resolvedSettings.screen == nil {
-                if !permissionReasons.isEmpty && permissionReasons.count == gaps.count {
-                    return .failure(.permissionRequired(permissionReasons.joined(separator: "; ")))
-                }
-                let reason = gaps.isEmpty
-                    ? "No saved capture sources are currently available"
-                    : gaps.map(\.message).joined(separator: "; ")
-                return .failure(.noSourcesAvailable(reason))
+            if !gaps.isEmpty {
+                return .failure(permissionReasons.count == gaps.count
+                    ? .permissionRequired(permissionReasons.joined(separator: "; "))
+                    : .sourceMissing(gaps))
             }
 
         case .desktop:
@@ -471,6 +469,10 @@ public enum QuickCaptureResolver {
                 )
                 resolvedMicrophone = mic
                 resolvedSettings.microphoneDeviceID = mic?.id
+                if mic == nil, let savedID = trimmedNonEmpty(savedSettings.microphoneDeviceID) {
+                    gaps.append(QuickCaptureGap(stream: .microphone, requestedID: savedID,
+                                                message: "Saved microphone '\(savedID)' is unavailable"))
+                }
             } else {
                 resolvedSettings.microphoneDeviceID = nil
             }
@@ -512,6 +514,10 @@ public enum QuickCaptureResolver {
                 )
                 resolvedMicrophone = mic
                 resolvedSettings.microphoneDeviceID = mic?.id
+                if mic == nil, let savedID = trimmedNonEmpty(savedSettings.microphoneDeviceID) {
+                    gaps.append(QuickCaptureGap(stream: .microphone, requestedID: savedID,
+                                                message: "Saved microphone '\(savedID)' is unavailable"))
+                }
             } else {
                 resolvedSettings.microphoneDeviceID = nil
             }
@@ -572,6 +578,11 @@ public enum QuickCaptureResolver {
                     resolvedWindow = matched.window
                     resolvedApplication = matched.application
                     screenPixelSize = matched.pixelSize
+                } else if let missing = savedSettings.screen, environment.permissions.screen != .notDetermined {
+                    // Never the whole desktop in place of the window or display someone chose.
+                    resolvedSettings.screen = nil
+                    let id = screenChoiceID(missing)
+                    gaps.append(QuickCaptureGap(stream: .screen, requestedID: id, message: "Saved screen '\(id)' is unavailable"))
                 } else if let mainDisplay = environment.screenTargets.displays.first(where: \.isMain)
                     ?? environment.screenTargets.displays.first {
                     resolvedDisplay = mainDisplay
@@ -713,13 +724,13 @@ public enum QuickCaptureResolver {
         return trimmed
     }
 
+    /// The saved device, or the default when none was saved. A saved one that isn't there is never swapped for another.
     private static func preferredConnectedDevice(
         savedID: String?,
         connected: [RecordCaptureDeviceDescriptor]
     ) -> RecordCaptureDeviceDescriptor? {
-        if let savedID = trimmedNonEmpty(savedID),
-           let saved = connected.first(where: { $0.id == savedID }) {
-            return saved
+        if let savedID = trimmedNonEmpty(savedID) {
+            return connected.first(where: { $0.id == savedID })
         }
         return connected.first(where: \.isDefault) ?? connected.first
     }

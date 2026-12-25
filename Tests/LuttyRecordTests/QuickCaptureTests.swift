@@ -116,8 +116,8 @@ struct QuickCaptureTests {
         )
     }
 
-    @Test("The last setup records with what is still plugged in, and never swaps in another device")
-    func lastModeDropsUnpluggedCameraWithGapAndNeverSilentlySubstitutes() throws {
+    @Test("The last setup records only with everything it chose, and never swaps in another device, window or screen")
+    func chosenSourcesAreFoundAgainOrNothingRecords() throws {
         let saved = RecordPlanSettings(
             cameraDeviceID: externalCamera.id,
             microphoneDeviceID: usbMic.id,
@@ -143,31 +143,52 @@ struct QuickCaptureTests {
         // The saved camera is gone and another one is connected.
         let noCamera = environment(cameras: [builtInCamera], microphones: [builtInMic, usbMic],
                                    displays: [mainDisplay, secondaryDisplay])
-        let resolution = try QuickCaptureResolver.resolve(mode: .last, savedSettings: saved, environment: noCamera).get()
-        #expect(resolution.camera == nil)
-        #expect(resolution.settings.cameraDeviceID == nil)
-        #expect(resolution.screenDisplay == secondaryDisplay)
-        #expect(resolution.microphone == usbMic)
-        #expect(resolution.gaps.map(\.stream) == [.camera])
-        #expect(resolution.gaps.map(\.requestedID) == [externalCamera.id])
-        #expect(resolution.plan.files.map(\.kind) == [.screen, .microphone])
-        let availability = QuickCaptureResolver.availability(mode: .last, savedSettings: saved, environment: noCamera)
-        #expect(availability.isAvailable)
-        #expect(availability.disabledReason == nil)
-        #expect(availability.gaps == resolution.gaps)
+        guard case let .failure(failure) = QuickCaptureResolver.resolve(mode: .last, savedSettings: saved, environment: noCamera),
+              case let .sourceMissing(gaps) = failure else {
+            Issue.record("Expected the missing camera to stop the recording")
+            return
+        }
+        #expect(gaps.map(\.stream) == [.camera])
+        #expect(gaps.map(\.requestedID) == [externalCamera.id])
+        let shown = CaptureStartFailure.quickCapture(
+            failure, mode: .last, permissions: QuickCapturePermissions(), names: [externalCamera.id: "Sony ZV-E10"])
+        #expect(shown == CaptureStartFailure(message: "Sony ZV-E10 isn’t connected.", nextStep: .chooseSources))
+
+        // The other modes don't swap a chosen microphone, or a chosen window for the whole desktop, either.
+        var closedWindow = saved
+        closedWindow.screen = .window(id: 999)
+        let builtInOnly = environment(cameras: [externalCamera], microphones: [builtInMic], displays: [mainDisplay],
+                                      windows: [safariWindow])
+        let all = try QuickCaptureResolver.resolve(mode: .all, savedSettings: closedWindow, environment: builtInOnly).get()
+        #expect(all.settings.screen == nil && all.settings.microphoneDeviceID == nil && all.camera == externalCamera)
+        #expect(all.gaps.map(\.requestedID) == ["window:999", usbMic.id])
+        let desktop = try QuickCaptureResolver.resolve(mode: .desktop, savedSettings: saved, environment: builtInOnly).get()
+        #expect(desktop.microphone == nil && desktop.gaps.map(\.requestedID) == [usbMic.id])
+
+        // A window keeps its number only within its own app. Otherwise one window with its title is the same window.
+        func reopened(_ id: CGWindowID, title: String = "Documentation") -> RecordScreenWindowDescriptor {
+            RecordScreenWindowDescriptor(windowID: id, title: title, ownerBundleIdentifier: "com.apple.Safari")
+        }
+        func find(_ id: CGWindowID, _ windows: [RecordScreenWindowDescriptor]) -> CGWindowID? {
+            ChosenWindow.find(id, ownerBundleIdentifier: "com.apple.Safari", title: "Documentation", in: windows)
+        }
+        #expect(find(402, [terminalWindow, reopened(402, title: "Another page")]) == 402)
+        #expect(find(401, [terminalWindow, safariWindow]) == 402)
+        #expect(find(401, [terminalWindow]) == nil)
+        #expect(find(7, [reopened(8), reopened(9)]) == nil)
 
         // Nothing saved is left, so nothing records, although other devices are connected.
         let nothingLeft = environment(cameras: [builtInCamera], microphones: [builtInMic], displays: [mainDisplay])
-        guard case let .failure(.noSourcesAvailable(message)) = QuickCaptureResolver.resolve(
+        guard case let .failure(.sourceMissing(everythingMissing)) = QuickCaptureResolver.resolve(
             mode: .last, savedSettings: saved, environment: nothingLeft
         ) else {
             Issue.record("Expected no sources to be available")
             return
         }
-        #expect(!message.isEmpty)
+        #expect(everythingMissing.map(\.stream) == [.camera, .microphone, .screen])
         let unavailable = QuickCaptureResolver.availability(mode: .last, savedSettings: saved, environment: nothingLeft)
         #expect(!unavailable.isAvailable)
-        #expect(unavailable.disabledReason == message)
+        #expect(unavailable.disabledReason?.isEmpty == false)
         #expect(unavailable.summary == nil)
     }
 

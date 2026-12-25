@@ -93,7 +93,8 @@ public struct CaptureStartFailure: Equatable, Sendable {
     public static func quickCapture(
         _ failure: QuickCaptureFailure,
         mode: QuickCaptureMode,
-        permissions: QuickCapturePermissions
+        permissions: QuickCapturePermissions,
+        names: [String: String] = [:]
     ) -> CaptureStartFailure {
         switch failure {
         case .permissionRequired:
@@ -107,6 +108,11 @@ public struct CaptureStartFailure: Equatable, Sendable {
             }
             return CaptureStartFailure(message: message,
                                        nextStep: mode == .frontmostWindow ? .tryAgain : .chooseSources)
+        case .sourceMissing(let gaps):
+            let messages = gaps.map { gap in
+                MissingSourceText.message(gap.stream, requestedID: gap.requestedID, name: gap.requestedID.flatMap { names[$0] })
+            }
+            return CaptureStartFailure(message: messages.joined(separator: " "), nextStep: .chooseSources)
         case .invalidPlan(let reason):
             return CaptureStartFailure(message: reason, nextStep: .chooseSources)
         }

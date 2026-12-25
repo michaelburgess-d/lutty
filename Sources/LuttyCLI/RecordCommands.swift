@@ -1218,6 +1218,8 @@ enum RecordCommands {
                 throw CLIError.failed("E_PERMISSION", message)
             case let .noSourcesAvailable(message):
                 throw CLIError.failed("E_DEVICE", message)
+            case .sourceMissing:
+                throw CLIError.failed("E_DEVICE", failure.localizedDescription)
             case let .invalidPlan(message):
                 throw CLIError.usage(message)
             }

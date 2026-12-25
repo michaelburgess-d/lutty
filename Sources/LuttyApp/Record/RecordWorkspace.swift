@@ -439,6 +439,9 @@ struct RecordBlockingReason: Equatable, Sendable {
 struct RecordRecentScreenTarget: Codable, Equatable, Identifiable, Sendable {
     let savedValue: String
     let title: String
+    /// The window's app and title, to find it again when macOS gives it another number.
+    var windowOwner: String?
+    var windowTitle: String?
 
     var id: String { savedValue }
     var selection: RecordScreenSelection { RecordScreenSelection(saved: savedValue) }
@@ -887,8 +890,14 @@ final class RecordWorkspace: ObservableObject {
         }
     }
     @Published private(set) var recentScreenTargets: [RecordRecentScreenTarget] = []
+    /// The screen, window or app someone chose that isn't there now, as it is saved. `screen` is None meanwhile, and
+    /// nothing records until it returns or they choose again.
+    @Published private(set) var missingScreen: String?
+    private var resolvingScreen = false
     @Published var screen = RecordScreenSelection.none {
         didSet {
+            let choseAgain = missingScreen != nil && !resolvingScreen
+            if choseAgain { missingScreen = nil }
             if screen != .picker {
                 if pickerScreenFilter != nil { pickerScreenFilter = nil }
                 if pickerScreenError != nil { pickerScreenError = nil }
@@ -897,7 +906,7 @@ final class RecordWorkspace: ObservableObject {
                 recordRecentScreenIfPersistent(screen)
                 autoMatchLayoutIfNeeded()
             }
-            setupChanged(screen != oldValue)
+            setupChanged(screen != oldValue || choseAgain)
         }
     }
     @Published var systemAudio = false { didSet { setupChanged(systemAudio != oldValue) } }
@@ -1717,10 +1726,12 @@ final class RecordWorkspace: ObservableObject {
         guard selection != .none, selection != .picker else { return }
         let saved = selection.saved
         guard saved != RecordPreferences.none else { return }
-        let title = screenDisplayLabel
-        recentScreenTargets = RecordDevicePreferenceStore.recordRecentScreen(
-            RecordRecentScreenTarget(savedValue: saved, title: title)
-        )
+        var target = RecordRecentScreenTarget(savedValue: saved, title: screenDisplayLabel)
+        if case .window(let id) = selection, let window = screenTargets?.window(withID: id) {
+            target.windowOwner = window.ownerBundleIdentifier
+            target.windowTitle = window.title
+        }
+        recentScreenTargets = RecordDevicePreferenceStore.recordRecentScreen(target)
     }
 
     /// Idle identity string for the info area under UXP-6 (Batch 2 hook for `StatusTrayModel`).
@@ -1760,6 +1771,13 @@ final class RecordWorkspace: ObservableObject {
                 message: "Finishing take recovery…",
                 targetSectionID: "record.recording",
                 targetSectionName: "Record"
+            )
+        }
+        if let missingScreenMessage {
+            return RecordBlockingReason(
+                message: "\(missingScreenMessage) Choose a screen or None",
+                targetSectionID: "record.sources",
+                targetSectionName: "Sources"
             )
         }
         if !hasAnySource {
@@ -1863,6 +1881,7 @@ final class RecordWorkspace: ObservableObject {
         default: return "A recording is already in progress"
         }
         if recoveringTakePath != nil { return "Finishing take recovery…" }
+        if let missingScreenMessage { return missingScreenMessage }
         if !hasAnySource { return "Choose a camera, microphone or screen" }
         if let blocked = requiredStreams.first(where: { [.denied, .restricted].contains(permission($0)) }) {
             return "Allow \(Self.streamName(blocked).lowercased()) access in Permissions"
@@ -2828,7 +2847,7 @@ final class RecordWorkspace: ObservableObject {
         // A missing device's stand-in is never saved over the person's choice.
         prefs.camera = deviceSubstitutions[.camera]?.wantedID ?? cameraID ?? RecordPreferences.none
         prefs.microphone = deviceSubstitutions[.microphone]?.wantedID ?? microphoneID ?? RecordPreferences.none
-        prefs.screen = screen.saved
+        prefs.screen = missingScreen ?? screen.saved
         prefs.systemAudio = systemAudio
         prefs.separateVoiceFile = separateVoiceFile
         prefs.cameraCodec = cameraCodec.rawValue
@@ -3374,10 +3393,9 @@ final class RecordWorkspace: ObservableObject {
         guard screen != .none else { return nil }
         do {
             let found = try await SystemRecordScreenTargetDiscovery().discoverTargets()
-            let chosen = screen
             receiveScreenTargets(found, resetMissing: false)
-            guard Self.contains(chosen, in: screenTargets) else {
-                let what = switch chosen {
+            guard present(screen) != nil else {
+                let what = switch screen {
                 case .display: "display"
                 case .window: "window"
                 case .application: "app"
@@ -3436,11 +3454,22 @@ final class RecordWorkspace: ObservableObject {
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         screenTargets = RecordScreenShareableTargets(displays: found.displays, windows: windows, applications: apps)
         loadingScreenTargets = false
-        // A saved window from an earlier launch is gone; a display that is not connected or an app that is not
-        // running reads as None.
-        if resetMissing, phase == .idle || phase == .review, !Self.contains(screen, in: screenTargets) {
+        // A window that closed, a display that is not connected or an app that is not running reads as None until it
+        // is back. It stays the person's choice, and Record says that it is missing.
+        let wanted = missingScreen.map { RecordScreenSelection(saved: $0) } ?? screen
+        let found = present(wanted)
+        if found == nil, resetMissing, phase == .idle || phase == .review {
+            resolvingScreen = true
+            missingScreen = wanted.saved
             screen = .none
+            resolvingScreen = false
         } else {
+            if let found, found != screen || missingScreen != nil {
+                resolvingScreen = true
+                missingScreen = nil
+                screen = found
+                resolvingScreen = false
+            }
             if case .application(let bundle, displayID: let id) = screen,
                let id, screenTargets?.display(withID: id) == nil {
                 screen = .application(bundle, displayID: preferredDisplayID(forApplication: bundle))
@@ -3449,6 +3478,32 @@ final class RecordWorkspace: ObservableObject {
                 refreshPlan()
             }
         }
+    }
+
+    /// The selection as it is now: a window may have a new number. Nil when it isn't there.
+    private func present(_ selection: RecordScreenSelection) -> RecordScreenSelection? {
+        guard case .window(let id) = selection else {
+            return Self.contains(selection, in: screenTargets) ? selection : nil
+        }
+        let known = recentScreenTargets.first { $0.savedValue == selection.saved }
+        return ChosenWindow.find(id, ownerBundleIdentifier: known?.windowOwner, title: known?.windowTitle,
+                                 in: screenTargets?.windows ?? []).map(RecordScreenSelection.window)
+    }
+
+    /// For example "“Keynote — Lesson” isn’t open."
+    var missingScreenMessage: String? {
+        guard let missingScreen else { return nil }
+        return MissingSourceText.message(.screen, requestedID: missingScreen, name: sourceNames[missingScreen])
+    }
+
+    /// Names for the sources in a message, by device ID or by screen as the setup and Quick Capture write it.
+    private var sourceNames: [String: String] {
+        var names = RecordDevicePreferenceStore.deviceNames
+        for recent in recentScreenTargets {
+            names[recent.savedValue] = recent.title
+            if case .application(let bundle, _) = recent.selection { names["application:\(bundle)"] = recent.title }
+        }
+        return names
     }
 
     /// Asks for one stream's permission, or opens System Settings when it was refused before.
@@ -4012,9 +4067,23 @@ final class RecordWorkspace: ObservableObject {
     ) -> QuickCaptureAvailability {
         QuickCaptureResolver.availability(
             mode: mode,
-            savedSettings: currentPlanSettingsSnapshot(),
+            savedSettings: mode == .last ? chosenSettings() : quickCaptureSettings(),
             environment: quickCaptureEnvironment(frontmostWindowID: frontmostWindowID)
         )
+    }
+
+    /// The sources someone chose, including any that aren't there now.
+    private func chosenSettings() -> RecordPlanSettings {
+        var settings = quickCaptureSettings()
+        settings.cameraDeviceID = deviceSubstitutions[.camera]?.wantedID ?? settings.cameraDeviceID
+        settings.microphoneDeviceID = deviceSubstitutions[.microphone]?.wantedID ?? settings.microphoneDeviceID
+        return settings
+    }
+
+    private func quickCaptureSettings() -> RecordPlanSettings {
+        var settings = currentPlanSettingsSnapshot()
+        if let missingScreen { settings.screen = RecordScreenSelection(saved: missingScreen).choice }
+        return settings
     }
 
     private func ensureQuickCaptureEnvironmentLoaded() async {
@@ -4041,9 +4110,15 @@ final class RecordWorkspace: ObservableObject {
         lastStartRequest = .quickCapture(mode, frontmostWindowID)
         changedSourcesNotice = nil
         await ensureQuickCaptureEnvironmentLoaded()
+        // A screen shared through Choose Screen… belongs to this session, so only the setup knows it.
+        if mode == .last, screen == .picker, pickerScreenFilter != nil, deviceSubstitutions.isEmpty {
+            lastCaptureWasQuickCapture = true
+            startRecordingFlow(skipCountdown: !LuttySettings.shared.menuBarCountdown)
+            return
+        }
         let result = QuickCaptureResolver.resolve(
             mode: mode,
-            savedSettings: currentPlanSettingsSnapshot(),
+            savedSettings: mode == .last ? chosenSettings() : quickCaptureSettings(),
             environment: quickCaptureEnvironment(frontmostWindowID: frontmostWindowID)
         )
         switch result {
@@ -4052,7 +4127,8 @@ final class RecordWorkspace: ObservableObject {
                 failure, mode: mode,
                 permissions: QuickCapturePermissions(camera: permission(.camera),
                                                      microphone: permission(.microphone),
-                                                     screen: permission(.screen))))
+                                                     screen: permission(.screen)),
+                names: sourceNames))
         case .success(let resolution):
             let resolved = resolution.settings
             let prevLoading = loadingSetup
