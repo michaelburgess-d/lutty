@@ -24,6 +24,10 @@ struct LuttyCLI {
                 try await ExportQueue.run(workspace)
                 return
             }
+            if args.count == 1, args.first == PhotosPermission.option {
+                await PhotosPermission.answer()
+                return
+            }
             while let argument = args.first {
                 if argument == "--json" {
                     forceJSON = true
@@ -235,6 +239,9 @@ struct LuttyCLI {
         }
         if command.command.id.hasPrefix("camera ") {
             return try await CameraCommands.run(command, workspace: workspace)
+        }
+        if command.command.id.hasPrefix("photos ") {
+            return try await PhotosCommands.run(command)
         }
         if command.command.id.hasPrefix("settings ") {
             return try SettingsCommands.run(command)
@@ -552,7 +559,7 @@ struct LuttyCLI {
     static func isGlobalOnlyCommand(_ id: String) -> Bool {
         if id.hasPrefix("settings ") || id.hasPrefix("export sets ") || id.hasPrefix("export presets ")
             || id.hasPrefix("models ") || id.hasPrefix("analysis ") || id.hasPrefix("shortcuts ")
-            || id.hasPrefix("tutorial ") || id.hasPrefix("updates ") {
+            || id.hasPrefix("tutorial ") || id.hasPrefix("updates ") || id.hasPrefix("photos ") {
             return true
         }
         switch id {

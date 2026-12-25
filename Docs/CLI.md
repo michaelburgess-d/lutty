@@ -522,7 +522,7 @@ Choose the mode on the camera under Setup › USB › USB Connection Mode. **Rem
 ```sh
 # Is a camera connected, and in which mode?
 lutty-cli --json camera detect
-# The newest five-star photo with a look, sized for WhatsApp
+# The newest photo with a look, sized for WhatsApp
 lutty-cli camera latest ~/Desktop --look warm
 # Copy today's five-star photos and check every byte
 lutty-cli camera card pull ~/Pictures/Selects --date 2026-12-22 --min-rating 5
@@ -542,13 +542,13 @@ Lutty puts every setting it changed back when a command ends. The exceptions say
 | Clips | `camera record [DIR] --seconds S [--log on\|off]` |
 | Focus | `camera focus [X Y] [--frame FILE.jpg]`, with X and Y from 0 to 1 and the origin at the top left |
 | Card | `camera card days`, `camera card list`, `camera card mark pick\|5\|reject\|unmarked\|camera NAME...` and `camera card pull DIR [NAME...]`, filtered with `--date`, `--from`, `--to`, `--kind`, `--min-rating`, `--protected`, `--marked` and `--limit`. `camera card thumbnail NAME FILE.jpg [--large]` saves one small picture. |
-| Newest photo | `camera latest DIR [--card VOLUME] [--look … \| --recipe-file …] [--target whatsapp\|whatsapp-hd\|instagram-feed\|instagram-story\|full-size] [--count N] [--new] [--newest] [--raw]` |
+| Newest photo | `camera latest DIR [--card VOLUME \| --from photos\|iphone] [--look … \| --recipe-file …] [--target whatsapp\|whatsapp-hd\|instagram-feed\|instagram-story\|full-size] [--count N] [--new] [--starred] [--raw]` |
 | Looks in the camera | `camera looks list`, `camera looks send FILE.cube`, `camera looks bake DIR`, `camera looks monitor SLOT` and `camera looks remove SLOT` |
 | Wireless | `camera receive setup`, `camera receive DIR --seconds S`, `camera receive status` and `camera receive off` |
 
 Marks from the Camera page, or from `camera card mark`, are kept on this Mac and win over the camera's stars. Nothing is written to the card, and `camera` forgets the choice. For `--min-rating`, five stars given in Lutty count as 5, and a reject or cleared stars as 0. `camera card list` shows such a choice as `mark`. `camera latest` counts those stars, leaves rejects out, and gives each photo's `mark`.
 
-`camera latest` takes the newest five-star photos first and the newest photo of any kind when there is none. `chosen` in the result says which. `--new` skips photos it has already delivered, and `--newest` ignores stars. The finished files hold no location, serial number or owner name.
+`camera latest` takes the newest photos that are not rejected. `--starred` takes the newest five-star photos instead, and gives `E_NO_PHOTO` when there are none. `chosen` in the result says which. `--new` skips photos it has already delivered. The finished files hold no location, serial number or owner name.
 
 `camera looks bake` turns a look or recipe into a table the camera can show. Effects a table cannot hold, such as a vignette, are listed in `leftOut`. The look then changes the camera's screen and live view. A recorded S-Log3 clip stays S-Log3.
 
@@ -565,6 +565,33 @@ Marks from the Camera page, or from `camera card mark`, are kept on this Mac and
 Errors specific to these commands: `E_NO_CAMERA`, `E_CAMERA_BUSY`, `E_DISCONNECTED`, `E_CAMERA_SETTING`, `E_CAMERA_IGNORED`, `E_SHUTTER`, `E_RECORDING`, `E_CARD`, `E_LOOK`, `E_CAMERA`, `E_NO_PHOTO`, `E_NOT_SET_UP`, `E_NETWORK` and `E_PORT`.
 
 For tests without a camera, set `LUTTY_CAMERA` to `simulated`, `simulated:/folder`, `simulated-storage:/path`, `simulated-streaming`, `simulated-transfer`, `simulated-blocked` or `simulated-none`. Any other value means that no camera is connected.
+
+### Photos and iPhone
+
+`photos …` lists and copies the newest photos and clips from Apple Photos, or from an iPhone on a cable. It never changes, stars or deletes an original.
+
+```sh
+lutty-cli photos list --kind photo --count 10
+lutty-cli photos fetch ~/Pictures/Selects --new --count 5
+lutty-cli camera latest ~/Desktop --from iphone --look warm
+```
+
+| Area | Commands |
+|---|---|
+| List | `photos list [--from photos\|iphone] [--kind photo\|clip\|any] [--count N] [--since YYYY-MM-DD] [--new]` gives each item's ID, name, kind, time and whether it is new. For Photos, `inCloud` says that the file must be downloaded first. |
+| Copy | `photos fetch DIR [--from photos\|iphone] [--kind photo\|clip\|any] [--count N] [--since YYYY-MM-DD] [--new] [--id ID]...` copies the newest item, or the ones named by `--id`. `--new` skips what Lutty has already delivered or copied. |
+
+Photos gives the edited version of a photo and the still of a Live Photo. Screenshots, screen recordings and hidden items are left out. Over a cable, a HEIC screenshot cannot be recognised.
+
+macOS gives access to Photos to the app that started the command, such as the terminal. If that app gives no reason for reading Photos, macOS refuses and the command ends with `E_PHOTOS_ACCESS`. Use `--from iphone`, or choose Photos on the Camera page.
+
+Without a terminal, these commands never wait for the permission question: until access has been given, they end at once with `E_PHOTOS_ACCESS`. If macOS shares only selected photos, `photos list` says `"access": "limited"`.
+
+`camera latest --from photos|iphone` uses the HEIC or JPEG beside a RAW file from another maker, such as ProRAW DNG. If there is only such a RAW file, it stops before copying. `photos fetch` copies it.
+
+Errors specific to these commands: `E_PHOTOS_ACCESS`, `E_PHOTOS`, `E_NO_IPHONE`, `E_IPHONE_LOCKED` and `E_IPHONE`. They can also give `E_NO_PHOTO` and `E_DISCONNECTED`.
+
+With any `LUTTY_CAMERA` value, a made-up roll stands in for Photos and the iPhone. `LUTTY_PHOTOS=refused` makes Photos refuse access and the iPhone locked.
 
 ### Saved automation workflows
 

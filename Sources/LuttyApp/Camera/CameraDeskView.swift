@@ -9,7 +9,7 @@ struct CameraDeskView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            DeskTopBar(desk: desk, shoot: desk.shoot)
+            DeskTopBar(desk: desk, shoot: desk.shoot, handover: desk.handover)
             DeskContent(desk: desk, receiver: desk.receiver).frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(LuttyTheme.canvas.ignoresSafeArea())
@@ -31,6 +31,8 @@ private struct DeskContent: View {
     var body: some View {
         if let page = receiver.page {
             ReceivePage(desk: desk, receiver: receiver, page: page)
+        } else if desk.library != .ready {
+            LibraryPanel(desk: desk)
         } else {
             screen
         }
@@ -74,6 +76,38 @@ private struct DeskContent: View {
     }
 }
 
+/// What Photos or the iPhone needs before there is anything to show.
+private struct LibraryPanel: View {
+    @ObservedObject var desk: CameraDesk
+
+    var body: some View {
+        switch desk.library {
+        case .ready: EmptyView()
+        case .asking:
+            DeskPanel(symbol: "photo.on.rectangle.angled", title: "Allow Lutty to read Photos", isWaiting: true, lines: [
+                "macOS is asking. Lutty needs full access to show your newest photos and clips here.",
+                "It copies the ones you choose. It never changes or deletes them.",
+            ])
+        case .refused:
+            let hasProject = desk.workspace.hasActiveProject
+            DeskPanel(symbol: "lock", title: "Lutty cannot read Photos", lines: [
+                "Turn on Photos for Lutty in System Settings, under Privacy & Security, then open Lutty again.",
+                hasProject ? "Or import single photos into your project below. That needs no permission."
+                    : "Or open a project and use Import from Photos… there. That needs no permission.",
+            ], actionTitle: "Open Privacy Settings", action: desk.openPhotosSettings, others: [.init("Try Again", desk.tryAgain)]) {
+                if hasProject { PhotosImportControl(workspace: desk.workspace) { EmptyView() }.fixedSize() }
+            }
+        case .waiting(let problem):
+            DeskPanel(symbol: "iphone", title: problem == .phoneLocked ? "Unlock your iPhone and tap Trust" : "Connect your iPhone", isWaiting: true,
+                      lines: [
+                          "Plug it in with a cable that carries data, unlock it and tap Trust if it asks.",
+                          "Photos that are only in iCloud are not on the iPhone. Choose Photos for those.",
+                      ], footnote: "Lutty is looking. This screen changes by itself.",
+                      others: [.init("Choose Photos", { desk.choose(.photos) })])
+        }
+    }
+}
+
 /// What to do while no camera is there, or while macOS keeps one back.
 private struct ConnectPanel: View {
     @ObservedObject var desk: CameraDesk
@@ -94,15 +128,20 @@ private struct ConnectPanel: View {
                 "Put the camera and this Mac on the same Wi-Fi or hotspot, then start.",
                 "Each photo you take appears here by itself.",
                 "Or connect the camera with a USB cable.",
-            ], actionTitle: "Start Receiving", action: desk.startReceiving)
+            ], actionTitle: "Start Receiving", action: desk.startReceiving, others: otherSources)
         } else {
             DeskPanel(symbol: "cable.connector", title: "Connect your camera", isWaiting: true, lines: [
                 "Switch the camera on and plug it in with a USB cable that carries data.",
                 "On the camera, choose Remote Shoot to shoot and pick, or Mass Storage to pick only.",
                 "You can also put its card in a reader.",
                 "To get photos over Wi-Fi without a cable, connect once in Remote Shoot and choose Receive over Wi-Fi.",
-            ], footnote: "Lutty is looking. This screen changes by itself.")
+            ], footnote: "Lutty is looking. This screen changes by itself.", others: otherSources)
         }
+    }
+
+    /// Without a camera, the newest pictures may be in Photos or on a phone.
+    private var otherSources: [DeskChoice] {
+        [.init("Choose Photos", { desk.choose(.photos) }), .init("Choose iPhone", { desk.choose(.iPhone) })]
     }
 }
 
@@ -111,6 +150,7 @@ private struct ConnectPanel: View {
 private struct DeskTopBar: View {
     @ObservedObject var desk: CameraDesk
     @ObservedObject var shoot: DeskShoot
+    @ObservedObject var handover: DeskHandover
 
     var body: some View {
         HStack(spacing: 12) {
@@ -124,15 +164,19 @@ private struct DeskTopBar: View {
                               })
                     .frame(width: 150)
                     .accessibilityIdentifier("lutty.camera.screens")
-            } else {
-                Text("Camera").font(LuttyTheme.sectionFont)
             }
+            LuttySegments(title: "Pictures From", selection: Binding(get: { desk.source }, set: { desk.choose($0) }),
+                          choices: CameraDesk.Source.allCases.map { LuttyChoice($0, $0.rawValue) }, showsTitle: true,
+                          detail: sourceDetail)
+                .frame(width: 210)
+                .luttyDisabled(reason: desk.sourceLock, title: "Pictures From")
+                .accessibilityIdentifier("lutty.camera.source")
             status
             Spacer(minLength: 8)
             ReceiveControl(desk: desk, receiver: desk.receiver)
-            if desk.screen == .pick, !desk.roll.items.isEmpty { piles }
+            if desk.screen == .pick, desk.library == .ready, !desk.roll.items.isEmpty { piles }
             LuttyCloseButton(label: "Leave Camera",
-                             detail: "Go back to Lutty. The camera's settings go back too.",
+                             detail: desk.source == .camera ? "Go back to Lutty. The camera's settings go back too." : "Go back to Lutty.",
                              accessibilityIdentifier: "lutty.camera.leave", key: ControlKey.camera(.leave), action: desk.leave)
         }
         .padding(.horizontal, 14)
@@ -214,11 +258,20 @@ private struct DeskTopBar: View {
         .fixedSize()
     }
 
+    private func sourceDetail(_ source: CameraDesk.Source) -> String {
+        switch source {
+        case .camera: "A connected Sony camera or its memory card."
+        case .photos: "The newest photos and clips in Apple Photos."
+        case .iPhone: "Photos and clips on an iPhone connected by cable."
+        }
+    }
+
     private func tooltip(_ pile: PickPile) -> String {
         switch pile {
-        case .picks: "Pictures with five stars, from the camera or from Lutty. New ones come first."
+        case .picks: desk.source == .camera ? "Pictures with five stars, from the camera or from Lutty. New ones come first."
+            : "Pictures you gave five stars in Lutty. New ones come first."
         case .review: "Not decided yet. Each burst is one picture, the best of it, and the blurred ones come last."
-        case .all: "Everything on the card."
+        case .all: desk.source == .photos ? "The newest \(CameraDesk.photosLimit) photos and clips in Photos." : "Everything \(desk.source.place)."
         }
     }
 }
