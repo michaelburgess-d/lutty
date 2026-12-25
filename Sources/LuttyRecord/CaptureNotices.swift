@@ -144,7 +144,14 @@ extension CaptureText {
 public enum ChangedSourcesText {
     public static let title = "Recording without a source"
 
-    public static func message(skipped: [RecordStreamKind]) -> String? { CaptureText.skipped(skipped) }
+    public static func message(_ gaps: [QuickCaptureGap]) -> String? {
+        let isUnchosen = gaps.contains { $0.message == QuickCaptureGap.noScreenChosen }
+        let messages = [
+            CaptureText.skipped(gaps.filter { $0.message != QuickCaptureGap.noScreenChosen }.map(\.stream)),
+            isUnchosen ? "Screen isn’t being recorded: none is chosen in Record." : nil,
+        ].compactMap { $0 }
+        return messages.isEmpty ? nil : messages.joined(separator: " ")
+    }
 }
 
 public enum CaptureDeviceResolver {

@@ -1051,7 +1051,8 @@ extension Workspace {
             workflow.lastExport = QuickExportConfiguration(preset: effectivePresetID, aspect: aspect.rawValue,
                 location: location, settings: firstJob.settings, destination: overrideDirectory,
                 stillSettings: exportSettings(video: false, includeCarouselSplit: false),
-                videoSettings: exportSettings(video: true, includeCarouselSplit: false))
+                videoSettings: exportSettings(video: true, includeCarouselSplit: false),
+                requestedAt: Date().timeIntervalSinceReferenceDate)
         }
         if let tutorialSource, let job = pending.first(where: { $0.source == tutorialSource }) {
             tutorials.exportQueued(job)
@@ -1490,6 +1491,7 @@ extension Workspace {
     func retryExport(_ id: UUID) {
         guard let index = exportJobs.firstIndex(where: { $0.id == id }),
               [.failed, .cancelled].contains(exportJobs[index].status), exportJobs[index].grade != nil else { return }
+        exportJobs[index].requestedAt = Date().timeIntervalSinceReferenceDate
         var names = ExportNames(reserving: reservedExportDestinations)
         if !exportJobs[index].carouselSplitOutputs.isEmpty {
             let previousFolder = exportJobs[index].groupDirectory ?? exportJobs[index].destination.deletingLastPathComponent()
@@ -1617,7 +1619,8 @@ extension Workspace {
                    completedJob.carouselSplitOutputs.isEmpty, !isCaptureSession {
                     LastExportPresets.record(
                         completedJob.effectivePresetID,
-                        kind: GradeEngine.isVideo(completedJob.source) ? .video : .photo)
+                        kind: GradeEngine.isVideo(completedJob.source) ? .video : .photo,
+                        requestedAt: completedJob.requestedAt)
                 }
                 if !isCaptureSession {
                     let outputs = completedJob.carouselSplitOutputs.isEmpty

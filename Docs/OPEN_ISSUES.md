@@ -71,10 +71,6 @@ None of this has been seen in the open app.
 - **Not tried on real hardware:** losing a camera or screen on air, changing displays, sleep and wake. By hand: attach slides in a new Live Stream project and press ⌘W, which should ask to save; on air, unplug the camera and plug it in; on air, sleep and wake the Mac.
 - **Callouts** don't show in Composite thumbnails, which also show the original while comparing. One exactly at the trim start stays put when the trim is turned off. Selecting a scene doesn't clear a selected callout.
 - **Remove Passage** can't cut a part that crosses a gap or freeze frame made in Video. It hasn't been looked at in the open app, and where the Level Dialogue button appears has no automated test.
-- **All Sources** with Screen set to None records the main display.
-- **Attached slides** aren't cleared when switching projects.
-- **A missing overlay picture** still counts as ready in Stream, and makes it redraw every frame.
-- **`lutty-cli --workflow --workspace`** doesn't pass Video edits to the draft step. Fixed with the take cutting still to come.
 
 ## Level Dialogue, ducking and Composite sound (Plans 21 and 141) · 25 December 2026
 
@@ -102,11 +98,9 @@ None of this has been seen in the open app.
 - **Relinking many files at once** reads every edit once per file, so it is slow in a large project.
 - **Collections** can't show a virtual copy's edits. They refuse it and say so.
 - **Takes recorded as separate files:** ordinary timeline cuts still put one file out of step with the others. Transcript cuts refuse, unless the file was copied out of its take's folder.
-- **Two exports at once** can leave the older one's preset as the one Quick Export repeats.
 - **Undoing Unlink Look** links the files again even if their looks have since been changed separately.
 - **Export reports** are lost when Lutty closes. Reel and Composite exports have no Show Last Export Report, their banner doesn't mention warnings (Activity does), and a Composite exported to the same file again shows no message.
-- **The "To check" badge** disappears on the Project Hub. In full-screen preview, See Report opens only after leaving it.
-- **A file that failed its check and wasn't saved:** the message can still say to play it, and a batch in Activity doesn't name the file.
+- **See Report** opens only after leaving full-screen preview.
 - **`lutty-cli --project X export inspect JOB`** can't find the job; give it the file. Reel, Composite and cover exports leave the check out of their JSON.
 - **Slow or sleeping disks** can pause the Export tab, which looks for its files while drawing.
 - **A queued export of a virtual copy with `{name}` text** uses the new name if the copy is renamed before it renders.

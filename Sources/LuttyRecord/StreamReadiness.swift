@@ -53,6 +53,8 @@ public struct StreamReadiness: Equatable, Sendable {
         public var layoutShowsScreenOrContent: Bool
         /// The layout draws a picture of its own: a background file, a title card or added text and images.
         public var hasOwnPicture: Bool
+        /// The file name of a picture placed on the layout that is gone, so people wouldn't see it.
+        public var missingPicture: String?
         /// Why the chosen output can't open. `nil` when it can.
         public var outputProblem: String?
         /// Words the message for what people see now, not what they would see.
@@ -65,6 +67,7 @@ public struct StreamReadiness: Equatable, Sendable {
             layoutShowsCamera: Bool = true,
             layoutShowsScreenOrContent: Bool = true,
             hasOwnPicture: Bool = false,
+            missingPicture: String? = nil,
             outputProblem: String? = nil,
             isOnAir: Bool = false
         ) {
@@ -74,6 +77,7 @@ public struct StreamReadiness: Equatable, Sendable {
             self.layoutShowsCamera = layoutShowsCamera
             self.layoutShowsScreenOrContent = layoutShowsScreenOrContent
             self.hasOwnPicture = hasOwnPicture
+            self.missingPicture = missingPicture
             self.outputProblem = outputProblem
             self.isOnAir = isOnAir
         }
@@ -119,6 +123,10 @@ public struct StreamReadiness: Equatable, Sendable {
                        fix: screenFix(input.screen)))
         }
 
+        if let picture = input.missingPicture {
+            items.append(Item(title: "Picture", value: "\(picture) is missing", isReady: false, fix: .chooseLayout))
+        }
+
         let cameraShows = input.layoutShowsCamera && input.camera.isReady
         let screenShows = input.layoutShowsScreenOrContent && (input.screen.isReady || input.hasContent)
 
@@ -131,6 +139,11 @@ public struct StreamReadiness: Equatable, Sendable {
         // A layout made only of a background or title card is a deliberate choice, so nothing is missing from it.
         guard let missing = items.first(where: { !$0.isReady }) else {
             return StreamReadiness(level: .ready, message: nil, fix: nil, items: items)
+        }
+        if missing.title == "Picture", let picture = input.missingPicture {
+            return StreamReadiness(level: .partial,
+                                   message: "\(picture) is missing, so people \(input.isOnAir ? "don’t" : "won’t") see it.",
+                                   fix: missing.fix, items: items)
         }
         let message = "\(problem(missing.title, camera: input.camera, screen: input.screen)) "
             + "People \(input.isOnAir ? "see" : "will see") \(shown(camera: cameraShows, screen: input.screen.isReady && screenShows, content: contentFillsScreen && screenShows)) only."

@@ -1273,6 +1273,8 @@ enum ProjectWorkspaceBridge {
         into opened: inout OpenedProjectPackage
     ) throws {
         var nextExport = opened.exportConfiguration
+        // Another command may have finished a newer export in this project meanwhile.
+        guard !QuickExportConfiguration.isOutdated(lastExport.requestedAt, by: nextExport.lastExport?.requestedAt) else { return }
         nextExport.lastExport = lastExport
         nextExport.mediaEdit.activePresetID = lastExport.preset
         if let def = ExportPresetCatalog.definition(for: lastExport.preset) {
