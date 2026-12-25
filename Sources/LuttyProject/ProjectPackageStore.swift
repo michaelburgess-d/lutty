@@ -484,6 +484,9 @@ public enum ProjectPackageStore: Sendable {
             await libraryStore.readFollowing(remap)
         } else {
             if !remap.isEmpty {
+                // Its steps name files where they used to be.
+                try? removeRegularFileNoFollowIfPresent(
+                    at: standardizedPackage.appending(path: ProjectPackageLayout.cliHistoryFileName))
                 do {
                     remappedEditCount = try await remap.apply(to: libraryStore)
                 } catch {

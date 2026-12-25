@@ -271,6 +271,22 @@ def project_lifecycle(cli, root):
         restored = _pcall(cli, edit_proj, "grade", "show", "--file", linked_photo)
         assert restored["look"] == "warm" and abs(restored["strength"] - 0.75) < 1e-6, restored
 
+    # The app has since joined one of them to another group, so undoing the link is refused
+    other_link = "AAAAAAAA-0000-4000-8000-000000000001"
+    conn = sqlite3.connect(edit_proj / "edits.sqlite")
+    try:
+        moved = conn.execute(
+            "UPDATE media_edits SET edit_json = replace(edit_json, ?, ?) WHERE file_path LIKE ? AND instr(edit_json, ?)",
+            (linked["id"], other_link, f"%/{photo_c.name}", linked["id"])).rowcount
+        conn.commit()
+        assert moved == 1, (moved, linked)
+        refusal = _pcall(cli, edit_proj, "history", "undo", expected=("E_HISTORY", 1))
+        assert "changed after this edit" in refusal.lower(), refusal
+        [(saved,)] = conn.execute("SELECT count(*) FROM media_edits WHERE instr(edit_json, ?)", (other_link,))
+        assert saved == 1, "Undo replaced a link made since"
+    finally:
+        conn.close()
+
     # 5. project save-as (leaves CLI history behind) & project spawn --kind reel
     assert (edit_proj / "cli-history.json").is_file()
     cloned_proj = root / "Editorial Cloned.luttyproj"
