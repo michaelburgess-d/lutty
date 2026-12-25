@@ -90,7 +90,7 @@ public enum RollFile: Sendable {
     case all
 }
 
-/// The pictures on a card, however the card is reached. Nothing here can change the card.
+/// The pictures on a card, however the card is reached, or those in Photos or on an iPhone. Nothing here can change them.
 public protocol CameraRoll: Sendable {
     /// Newest first. Yields the latest day quickly, then older days, each time as the complete list so far.
     func items() -> AsyncThrowingStream<[RollItem], any Error>
@@ -108,10 +108,13 @@ public protocol CameraRoll: Sendable {
     func fetchAhead(_ item: RollItem, keeping: Set<RollItem.ID>) async throws -> Bool
     /// The best file of an item when it can be read where it is, without waiting for a copy. Only for reading at once.
     func inPlace(_ item: RollItem) async -> URL?
+    /// Its files are only in iCloud. They are downloaded once the person uses the item, and not just to look at it.
+    func needsDownload(_ item: RollItem) async -> Bool
 }
 
 public extension CameraRoll {
     func inPlace(_ item: RollItem) async -> URL? { nil }
+    func needsDownload(_ item: RollItem) async -> Bool { false }
     func preview(_ item: RollItem, _ size: RollPreview) async throws -> Data { try await preview(item, size, .now) }
     /// Pictures that are on this Mac already need no fetching.
     func fetchAhead(_ item: RollItem, keeping: Set<RollItem.ID>) async throws -> Bool { true }

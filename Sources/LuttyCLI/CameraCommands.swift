@@ -592,6 +592,7 @@ enum CameraCommands {
         let suffix = notRestored.isEmpty ? "" : " Not put back on the camera: \(notRestored.joined(separator: ", "))."
         if error is CancellationError { return .failed("E_CANCELLED", "Stopped." + (suffix.isEmpty ? " Camera settings were put back." : suffix)) }
         if let error = error as? CLIError { return error }
+        if let error = error as? PhotosError { return PhotosCommands.failure(error) }
         if let error = error as? ReceiverError { return .failed("E_IO", error.localizedDescription + suffix) }
         guard let error = error as? CameraError else { return .failed("E_IO", error.localizedDescription + suffix) }
         let code = switch error {
@@ -793,11 +794,14 @@ enum CameraCommands {
           lutty-cli camera latest ./share --look warm
           lutty-cli camera latest ./share --target instagram-feed --count 3 --new
           lutty-cli camera latest ./share --card /Volumes/Untitled --saved "My look" --raw
+          lutty-cli camera latest ./share --from photos --look warm
           It takes the newest five-star photo, or the newest photo if none has five stars,
           applies the look and writes a finished sRGB JPEG. --newest ignores the stars.
           Five stars given on the Camera page of the app count too, and rejects are left out.
           It works with the camera in Remote Shoot mode, in Mass Storage mode, and with a
           card in a reader. --card names a volume or folder when there are several.
+          --from photos takes the photo from Apple Photos, and --from iphone from an
+          iPhone on a cable. photos list and photos fetch show and copy them unfinished.
           --target whatsapp (default, 1600 px), whatsapp-hd (4096), instagram-feed (4:5),
           instagram-story (9:16) or full-size. Nothing is enlarged. Instagram crops follow
           the face or subject, unless the recipe has a crop of its own.

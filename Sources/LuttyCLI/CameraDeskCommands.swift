@@ -2,14 +2,14 @@ import Foundation
 import LuttyCamera
 import LuttyCore
 
-/// The camera commands that go from a connected camera or card to a finished file: detect, latest and looks bake.
+/// The camera commands that go from a connected camera or card, or from Photos or an iPhone, to a finished file: detect, latest and looks bake.
 extension CameraCommands {
     private static let lookOptions = "[--look LOOK] [--strength NUMBER] [--recipe-file PATH | --saved NAME_OR_ID]"
     private static let lookValues = ["look", "strength", "recipe-file", "saved"]
 
     static let latestCommand = Command(
-        "camera latest DIR [--card VOLUME] \(lookOptions) [--auto default|auto|color|tone|off] [--target whatsapp|whatsapp-hd|instagram-feed|instagram-story|full-size] [--count N] [--new] [--newest] [--raw]",
-        1...1, values: common + lookValues + ["card", "auto", "target", "count"], flags: ["new", "newest", "raw"])
+        "camera latest DIR [--card VOLUME | --from photos|iphone] \(lookOptions) [--auto default|auto|color|tone|off] [--target whatsapp|whatsapp-hd|instagram-feed|instagram-story|full-size] [--count N] [--new] [--newest] [--raw]",
+        1...1, values: common + lookValues + ["card", "from", "auto", "target", "count"], flags: ["new", "newest", "raw"])
 
     static let bakeCommand = Command(
         "camera looks bake DIR \(lookOptions) [--name NAME] [--points 17|33] [--input cine|sgamut3] [--send [--slot 1-16] [--replace]] [--dry-run]",
@@ -72,7 +72,8 @@ extension CameraCommands {
         var which: RollFile
 
         /// Stops listing as soon as the answer cannot change: lists arrive newest first.
-        func fetch(from roll: some CameraRoll) async throws -> (photos: [Fetched], reason: String, listing: Double) {
+        func fetch(from roll: some CameraRoll, called words: (subject: String, place: String) = ("The card", "on the card"))
+            async throws -> (photos: [Fetched], reason: String, listing: Double) {
             let start = ContinuousClock.now
             var photos: [RollItem] = [], starred: [RollItem] = []
             // Stars given and pictures rejected in Lutty count as they do on the Camera page.
@@ -89,8 +90,8 @@ extension CameraCommands {
             }
             let chosen = (starred.isEmpty ? photos : starred).prefix(count)
             guard !chosen.isEmpty else {
-                throw CLIError.failed("E_NO_PHOTO", onlyNew ? "Every photo on the card was already delivered or rejected."
-                    : "The card has no photos, or all of them were rejected.")
+                throw CLIError.failed("E_NO_PHOTO", onlyNew ? "Every photo \(words.place) was already delivered or rejected."
+                    : "\(words.subject) has no photos, or all of them were rejected.")
             }
             let listing = CameraCommands.seconds(.now - start)
             var fetched: [Fetched] = []
@@ -117,7 +118,13 @@ extension CameraCommands {
 
         let source: String, notRestored: [String]
         let found: (photos: [Fetched], reason: String, listing: Double)
-        if let volume = try await cardVolume(c) {
+        if let name = c["from"] {
+            guard c["card"] == nil else { throw CLIError.usage("Use --card or --from, not both.") }
+            let from = try PhotosCommands.source(name, c)
+            source = from.rawValue
+            notRestored = []
+            do { found = try await choice.fetch(from: try await PhotosCommands.roll(from), called: from.words) } catch { throw failure(error) }
+        } else if let volume = try await cardVolume(c) {
             source = "card"
             notRestored = []
             do { found = try await choice.fetch(from: VolumeRoll(volume: volume)) } catch { throw failure(error) }

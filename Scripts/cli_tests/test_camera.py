@@ -269,3 +269,52 @@ def camera_receive(cli, root):
     assert "set receiving up again" in call(folder, "--seconds", "1", expected=("E_NETWORK", 1))
     assert call("status", kind="simulated-none")["addressIsCurrent"] is False
     assert call("off")["sending"] is False and not saved.exists()
+
+
+@scenario(name="photos-and-iphone", tier="full", tags=("camera",))
+def photos_and_iphone(cli, root):
+    """A made-up roll stands in for Apple Photos and for an iPhone: three photos and a clip, the oldest only in iCloud."""
+    def photos(*args, expected=None, access="allowed"):
+        return cli.call("photos", *args, without_workspace=True, expected=expected,
+                        env_overrides={"LUTTY_CAMERA": "simulated-none", "LUTTY_PHOTOS": access})
+
+    def names(*args):
+        return [row["name"] for row in photos("list", *args)["items"]]
+
+    # Newest first, and by kind and day.
+    rows = photos("list")["items"]
+    assert [row["name"] for row in rows] == ["IMG_2004", "IMG_2003", "IMG_2002", "IMG_2001"], rows
+    assert [row["kind"] for row in rows] == ["photo", "clip", "photo", "photo"], rows
+    assert [row["inCloud"] for row in rows] == [False, False, False, True] and all(row["new"] for row in rows), rows
+    assert names("--kind", "clip") == ["IMG_2003"]
+    assert names("--kind", "photo", "--count", "2") == ["IMG_2004", "IMG_2002"]
+    day = rows[0]["taken"][:10]
+    assert len(names("--since", day)) == 4 and names("--since", "2099-01-01") == []
+    photos("list", "--since", "yesterday", expected=("E_USAGE", 2))
+
+    # A fetched photo is no longer new, whether it is seen in Photos or on the iPhone.
+    folder = root / "photos"
+    first = photos("fetch", folder)["items"][0]
+    assert first["name"] == "IMG_2004" and not first["downloaded"], first
+    assert open(first["files"][0], "rb").read().startswith(b"\xff\xd8"), first
+    assert names("--new") == names("--from", "iphone", "--new") == ["IMG_2003", "IMG_2002", "IMG_2001"]
+    assert photos("fetch", folder, "--new", "--kind", "photo")["items"][0]["name"] == "IMG_2002"
+    # One by its ID, which has to be downloaded first. The same again makes no second copy.
+    for _ in range(2):
+        cloud = photos("fetch", folder, "--id", rows[3]["id"])["items"][0]
+        assert cloud["name"] == "IMG_2001" and cloud["downloaded"], cloud
+    assert sorted(path.name for path in folder.iterdir()) == ["IMG_2001.JPG", "IMG_2002.JPG", "IMG_2004.JPG"]
+    photos("fetch", folder, "--id", "IMG_9999-1", expected=("E_NO_PHOTO", 1))
+    photos("fetch", folder, "--id", rows[3]["id"], "--new", expected=("E_USAGE", 2))
+    photos("fetch", folder, "--new", "--kind", "photo", expected=("E_NO_PHOTO", 1))
+
+    # Finished with a look. The Sony commands are not involved.
+    share = root / "share"
+    latest = camera(cli, "latest", share, "--from", "iphone", "--look", "warm", kind="simulated-none")
+    assert (latest["source"], latest["files"][0]["name"]) == ("iphone", "IMG_2004"), latest
+    assert open(latest["files"][0]["file"], "rb").read().startswith(b"\xff\xd8"), latest
+    camera(cli, "latest", share, "--from", "photos", "--card", root, expected=("E_USAGE", 2), kind="simulated-none")
+
+    # Photos that may not be read, and a locked iPhone.
+    assert "Privacy & Security" in photos("list", expected=("E_PHOTOS_ACCESS", 1), access="refused")
+    assert "Unlock" in photos("list", "--from", "iphone", expected=("E_IPHONE_LOCKED", 1), access="refused")

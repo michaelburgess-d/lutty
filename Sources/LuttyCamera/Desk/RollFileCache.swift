@@ -51,18 +51,18 @@ public final class RollFileCache: Sendable {
         return root.appending(path: name, directoryHint: .isDirectory)
     }
 
-    /// The cached file, if it is complete.
-    func existing(_ item: RollItem.ID, name: String, size: UInt64) -> URL? {
+    /// The cached file, if it is complete. Without a `size`, a file that has its name is complete.
+    func existing(_ item: RollItem.ID, name: String, size: UInt64?) -> URL? {
         let url = folder(item).appending(path: name)
         var info = stat()
         guard lstat(url.path(percentEncoded: false), &info) == 0, info.st_mode & S_IFMT == S_IFREG,
-              UInt64(info.st_size) == size else { return nil }
+              size == nil || size == UInt64(info.st_size) else { return nil }
         try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: folder(item).path(percentEncoded: false))
         return url
     }
 
     /// The cached file, fetched by `fetch` into the folder it is given if needed. Requests for one file share one fetch.
-    func file(_ item: RollItem.ID, name: String, size: UInt64, priority: TaskPriority = .userInitiated,
+    func file(_ item: RollItem.ID, name: String, size: UInt64?, priority: TaskPriority = .userInitiated,
               fetch: @escaping @Sendable (URL) async throws -> URL) async throws -> URL {
         if let known = existing(item, name: name, size: size) { return known }
         return try await flights.run(key: "\(item)/\(name)", priority: priority) { [self] in

@@ -15,6 +15,9 @@ import UniformTypeIdentifiers
 ///     simulated-transfer        a camera in MTP mode
 ///     simulated-blocked         a camera on USB that macOS does not let Lutty use
 ///     simulated-none            nothing connected
+///
+/// Any value also puts made-up pictures in place of Apple Photos and of an iPhone, those from the same folder if there is
+/// one. `LUTTY_PHOTOS=refused` then stands for Photos that Lutty may not read, and for a locked iPhone.
 public struct CameraHardware: Sendable {
     public let watcher: any CameraWatching
     public let connector: any CameraConnector
@@ -23,6 +26,8 @@ public struct CameraHardware: Sendable {
     /// Before macOS hands over a camera it asks once whether Lutty may use removable volumes. Until the person
     /// answers, and after a refusal, it lists no camera and gives no reason. The bus still shows it.
     public let cameraOnUSB: @Sendable () -> String?
+    /// Apple Photos and an iPhone on a cable.
+    public let photos: PhotoSources
 
     public static let current = CameraHardware(environment: ProcessInfo.processInfo.environment)
 
@@ -31,6 +36,7 @@ public struct CameraHardware: Sendable {
             connector = ImageCaptureConnector.shared
             watcher = CameraWatcher(connector: .shared)
             cameraOnUSB = Self.findOnUSB
+            photos = .real
             return
         }
         let parts = value.split(separator: ":", maxSplits: 1).map(String.init)
@@ -46,6 +52,9 @@ public struct CameraHardware: Sendable {
             watcher = SimulatedWatcher(link)
         }
         cameraOnUSB = { value == "simulated-blocked" ? "Sony A7C II" : nil }
+        photos = .pretend(isRefused: environment["LUTTY_PHOTOS"] == "refused") {
+            folder.map(SimulatedCamera.stock) ?? SimulatedCamera.phoneStock()
+        }
         connector = SimulatedConnector(SimulatedCamera(isPlugged: link == .remote) {
             folder.map(SimulatedCamera.stock) ?? SimulatedCamera.demoStock()
         })
@@ -105,6 +114,20 @@ extension SimulatedCamera {
         return [entry("DSC90001", 1, [.jpeg, .raw]) { $0.rating = 5; $0.isProtected = true },
                 entry("DSC90002", 2, [.jpeg]),
                 entry("C9001", 3, [.movie]) { $0.isSLog3 = true; $0.hasShotMarks = true }]
+    }
+
+    /// Three photos and a clip, as an iPhone names them. The clip has the right size only.
+    static func phoneStock() -> [Stock] {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "lutty-simulated-iphone-\(getpid())", directoryHint: .isDirectory)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return (1...4).map { number in
+            let name = "IMG_200\(number)", isClip = number == 3
+            let taken = CameraClock(milliseconds: 1_797_900_000_000 + UInt64(number) * 60_000)
+            let url = folder.appending(path: "\(name).\(isClip ? "MOV" : "JPG")")
+            if isClip { try? Data(count: 400_000).write(to: url) } else { demoPhoto(taken, to: url) }
+            let item = RollItem(id: RollItem.id(name: name, taken: taken), name: name, kind: isClip ? .clip : .photo, taken: taken, hasJPEG: !isClip)
+            return Stock(item: item, files: [(kind: isClip ? .movie : .jpeg, url: url)])
+        }
     }
 
     /// A small landscape of plain shapes, with the tags a camera writes.
