@@ -301,7 +301,13 @@ enum AdditionalCommands {
               state.history?.references(new) != true else {
             throw CLIError.failed("E_MEDIA", "The replacement already has a workspace reference.")
         }
+        moveAsset(from: old, to: new, in: &state)
+        return (result, state)
+    }
 
+    /// Gives `new` everything the workspace holds for `old`, and its place in the list of files.
+    static func moveAsset(from old: String, to new: String, in state: inout WorkspaceState) {
+        let url = URL(fileURLWithPath: new)
         var defaults = state.inheritedDefaults?.removeValue(forKey: old) ?? Defaults()
         if GradeEngine.isVideo(url), defaults.input == nil {
             // Keep the input the old file defaulted to (its camera tag, stored even while it is missing).
@@ -328,7 +334,6 @@ enum AdditionalCommands {
         state.dropped = state.dropped.map { $0 == old ? new : $0 }
         state.selected = state.selected.map { $0 == old ? new : $0 }
         if state.current == old { state.current = new }
-        return (result, state)
     }
 
     private static func debugInfo(_ command: Invocation, state: WorkspaceState) throws -> [String: String] {

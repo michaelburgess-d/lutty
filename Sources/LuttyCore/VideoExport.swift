@@ -28,7 +28,7 @@ struct ExportVideoSource {
     let transfer: VideoTransfer
 
     private let retimedSegments: [TimelineSegment]?
-    private let ownerSegments: [TimelineSegment]
+    let ownerSegments: [TimelineSegment]
     private let originalDuration: CMTime
     private let originalVideoRange: CMTimeRange
     private let originalVideoGaps: [CMTimeRange]

@@ -921,6 +921,11 @@ public enum ProductionExport {
                 } else {
                     warnings.append("Layer \(index + 1) \(config.kind.title) smart mask has untracked segments; export will hold the single-frame mask.")
                 }
+            } else if layer.strokes.isEmpty {
+                var track = grade.smartMattes.matte(for: config)?.track
+                if track == nil { track = await resolver.cachedTrack(for: config, source: source, grade: grade) }
+                if let track, let warning = MaskCoverage(track: track, config: config, timeline: grade.timeline, duration: duration)
+                    .warning(layer: index + 1, kind: config.kind) { warnings.append(warning) }
             }
         }
         return warnings
@@ -943,6 +948,8 @@ public enum ProductionExport {
     package struct Published: Sendable {
         package let identity: UnifyFileIdentity
         package let warnings: [String]
+        /// The check of the finished file. It still applies to the file once that has been moved into place.
+        package let delivery: DeliveryRecord
     }
 
     package static func runVerified(source: URL, grade: Grade, destination: URL, preset: String, aspect: String,
@@ -1099,17 +1106,18 @@ public enum ProductionExport {
                 }
             }
             let matte = grade.smartMattes.matte(for: config)
-            let findsNothing = checksTrack && layer.strokes.isEmpty && matte?.track.map { track in
-                let shown = maskedSegments(of: grade, config: config, duration: videoDurationForMasks ?? matte?.sourceDuration?.seconds)
-                return !shown.isEmpty && !track.findsAnything(in: shown.map {
-                    min($0.sourceStart, $0.sourceEnd)...max($0.sourceStart, $0.sourceEnd)
-                })
-            } == true
-            if matte == nil || matte?.isEmpty == true || findsNothing {
+            let coverage = checksTrack && layer.strokes.isEmpty ? matte?.track.map {
+                MaskCoverage(track: $0, config: config, timeline: grade.timeline,
+                             duration: videoDurationForMasks ?? matte?.sourceDuration?.seconds ?? 0)
+            } : nil
+            if matte == nil || matte?.isEmpty == true || coverage?.isEmpty == true {
                 smartMaskWarnings.append("Layer \(index + 1) \(config.kind.title) mask found no \(config.kind.rawValue); the layer is not applied.")
+            } else if let warning = coverage?.warning(layer: index + 1, kind: config.kind) {
+                smartMaskWarnings.append(warning)
             }
         }
         var warnings: [String] = smartMaskWarnings
+        var expected: DeliveryExpectation?
         if configuration.outputsVideo {
             let retimed = grade.timeline.hasRetimeEdits
             let video = try await ExportVideoSource(source, timeline: grade.timeline, useNativeRetiming: retimed)
@@ -1187,6 +1195,9 @@ public enum ProductionExport {
                     grade: exportGrade, engine: engine, loudness: loudness, includeLocation: effectiveVideoLocation,
                     audioCalibration: &audioCalibration, progress: progress)
                 warnings = smartMaskWarnings + write.warnings
+                expected = .plan(plan, isVideo: true, audioTracks: write.audioTracks, segments: video.ownerSegments,
+                                 transitions: video.resolvedTransitions(for: exportGrade.timeline),
+                                 pictureEnd: video.videoEnd.seconds, audio: exportGrade.audio)
                 if let tools {
                     await progress?(.remuxing)
                     _ = try folder.verifiedFile(encodeDestination)
@@ -1286,6 +1297,7 @@ public enum ProductionExport {
                                    sourceIsHDR: posterSourceIsHDR, reusing: &drawn)
                 }
                 try folder.recordWritten(staging)
+                expected = .plan(plan, isVideo: false)
                 guard let target = plan.targetBytes else { break }
                 let actual = try folder.verifiedFile(staging).size
                 guard actual > target else { break }
@@ -1315,6 +1327,7 @@ public enum ProductionExport {
                                    includeLocation: includeLocation, reusing: &drawn)
                 }
                 try folder.recordWritten(staging)
+                expected = .plan(plan, isVideo: false)
                 guard let target = plan.targetBytes else { break }
                 let actual = try folder.verifiedFile(staging).size
                 guard actual > target else { break }
@@ -1332,12 +1345,14 @@ public enum ProductionExport {
         }
         let encoded = try folder.verifiedFile(staging)
         try Task.checkCancellation()
+        let delivery = try await DeliveryRecord.beforeDelivery(
+            of: staging, expecting: expected ?? DeliveryExpectation(kind: configuration.outputsVideo ? .video : .still))
         if let onStaged {
             await onStaged(staging)
             try Task.checkCancellation()
         }
         let identity = try ExportPublication.publish(staging, expected: encoded.identity, to: destination)
-        return Published(identity: identity, warnings: warnings)
+        return Published(identity: identity, warnings: warnings, delivery: delivery.published(at: destination))
     }
 
     private static func outputSize(_ url: URL) throws -> Int64 {

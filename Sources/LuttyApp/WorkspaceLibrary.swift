@@ -256,7 +256,7 @@ extension Workspace {
         return compositeSourceURLs(from: [active])
     }
 
-    private func mergeSliceWithPendingOverlay(_ loaded: LibraryFolderSlice, keys: Set<String>) {
+    func mergeSliceWithPendingOverlay(_ loaded: LibraryFolderSlice, keys: Set<String>) {
         let previousPostNotes = librarySlice.postNotes
         let effective = effectivePendingLibraryMutations
         let overlaid = loaded.applying(effective) { keys.contains($0) }
@@ -433,7 +433,6 @@ extension Workspace {
         })
     }
 
-    /// The person removed this missing file, or its edits now belong to `replacement`.
     /// Files just added to the tray that were listed as missing have come back. Left on that list, Remove would delete
     /// the edits of a file that is there.
     func forgetMissing(_ added: [URL]) {
@@ -448,7 +447,8 @@ extension Workspace {
         sampleMissingFiles.removeAll { back.contains($0.standardizedFileURL) }
     }
 
-    private func forgetUnresolved(_ missing: URL, relinkedTo replacement: URL? = nil) {
+    /// The person removed this missing file, or its edits now belong to `replacement`.
+    func forgetUnresolved(_ missing: URL, relinkedTo replacement: URL? = nil) {
         guard projectSession.unresolvedMedia.keeps(missing.path) else { return }
         projectSession.unresolvedMedia.forget(missing)
         if let replacement, !media.contains(replacement) { add([replacement]) }
@@ -1144,16 +1144,14 @@ extension Workspace {
         guard panel.runModal() == .OK, let replacement = panel.url?.standardizedFileURL else { return }
         Task { @MainActor [weak self] in
             guard let self else { return }
-            switch await completeRelink(missing, to: replacement) {
-            case .relinked:
-                scheduleLibraryWrite()
-                add([replacement], completion: { [weak self] in
-                    self?.select(replacement)
-                })
-            case .refused(let reason):
+            let result = await relinkFiles([.init(missing: missing, replacement: replacement)])
+            if let relinked = result.relinked.first {
+                succeeded(doing: "relink the file")
+                select(relinked)
+                status = "Relinked \(missing.lastPathComponent)."
+                luttyAnnounce(status)
+            } else if let reason = result.refusals.first {
                 report(FailureText(doing: "relink the file", unaffected: "Its saved edits are unchanged.", reason: reason))
-            case .reported, .notMissing:
-                break
             }
         }
     }
@@ -1218,118 +1216,19 @@ extension Workspace {
         guard !matches.isEmpty else { return }
         Task { @MainActor [weak self] in
             guard let self else { return }
-            var relinked: [URL] = []
-            var refusals: [String] = []
-            for match in matches {
-                switch await completeRelink(match.missing, to: match.replacement) {
-                case .relinked: relinked.append(match.replacement)
-                case .refused(let reason): refusals.append(reason)
-                case .reported, .notMissing: break
-                }
-            }
-            let left = MissingFolderSearch.refusalNote(refusals)
-            guard !relinked.isEmpty else {
-                if !refusals.isEmpty {
+            let result = await relinkFiles(matches.map { .init(missing: $0.missing, replacement: $0.replacement) })
+            let left = MissingFolderSearch.refusalNote(result.refusals)
+            guard !result.relinked.isEmpty else {
+                if !result.refusals.isEmpty {
                     report(FailureText(doing: "relink the files", unaffected: "Their saved edits are unchanged.", reason: left))
                 }
                 return
             }
             succeeded(doing: "relink the files")
-            let message = "Relinked \(relinked.count) \(relinked.count == 1 ? "file" : "files")."
-                + (left.isEmpty ? "" : " " + left)
-            scheduleLibraryWrite()
-            add(relinked, completion: { [weak self] in
-                self?.status = message
-                luttyAnnounce(message)
-            })
+            let count = result.relinked.count
+            status = "Relinked \(count) \(count == 1 ? "file" : "files")." + (left.isEmpty ? "" : " " + left)
+            luttyAnnounce(status)
         }
-    }
-
-    private enum RelinkOutcome {
-        case relinked
-        /// Why the replacement can't be used, as a sentence.
-        case refused(String)
-        /// It failed, and the person has been told.
-        case reported
-        /// The file was found or removed meanwhile, or the project can't be saved.
-        case notMissing
-    }
-
-    /// Moves a missing file's edits, moments and marks to `replacement`. The caller saves the library, adds the file
-    /// and says why a replacement was refused.
-    private func completeRelink(_ missing: URL, to replacement: URL) async -> RelinkOutcome {
-        guard saveEnabled else { return .notMissing }
-        let canonicalMissing = missing.standardizedFileURL
-        let canonicalReplacement = replacement.standardizedFileURL
-        guard MediaFiles.isMedia(canonicalReplacement),
-              GradeEngine.isVideo(canonicalMissing) == GradeEngine.isVideo(canonicalReplacement),
-              canonicalMissing != canonicalReplacement else {
-            return .refused(Self.relinkKindProblem)
-        }
-
-        let missingKey = LibraryPathKey.normalizedFilePath(canonicalMissing.path)
-        let targetKey = LibraryPathKey.normalizedFilePath(canonicalReplacement.path)
-        func stillMissing() -> Bool {
-            missingFiles.contains { $0 == missing || $0.standardizedFileURL == canonicalMissing }
-        }
-        guard stillMissing() else { return .notMissing }
-
-        let initialSourceSlice: LibraryFolderSlice
-        let initialTargetPresence: LibraryFileRecordPresence
-        do {
-            initialSourceSlice = try await activeLibraryStore.loadFiles([missingKey])
-            initialTargetPresence = try await activeLibraryStore.hasRecords(for: targetKey)
-        } catch {
-            report(error, doing: "relink the file", unaffected: "Its saved edits are unchanged.")
-            return .reported
-        }
-        guard saveEnabled, stillMissing() else { return .notMissing }
-
-        let initialSourceOverlaid = initialSourceSlice.applying(effectivePendingLibraryMutations) { $0 == missingKey }
-        if let problem = relinkProblemLocal(
-            canonicalMissing,
-            to: canonicalReplacement,
-            targetPresence: initialTargetPresence,
-            sourceDefaultsOverride: .some(initialSourceOverlaid.inheritedDefaults[missingKey])
-        ) {
-            return .refused(problem)
-        }
-
-        let bookmark = await Task.detached(priority: .utility) {
-            try? canonicalReplacement.bookmarkData(options: .minimalBookmark)
-        }.value
-        guard saveEnabled, stillMissing() else { return .notMissing }
-
-        let freshSourceSlice: LibraryFolderSlice
-        let freshTargetPresence: LibraryFileRecordPresence
-        do {
-            freshSourceSlice = try await activeLibraryStore.loadFiles([missingKey])
-            freshTargetPresence = try await activeLibraryStore.hasRecords(for: targetKey)
-        } catch {
-            report(error, doing: "relink the file", unaffected: "Its saved edits are unchanged.")
-            return .reported
-        }
-        guard saveEnabled, stillMissing() else { return .notMissing }
-
-        let freshSourceOverlaid = freshSourceSlice.applying(effectivePendingLibraryMutations) { $0 == missingKey }
-        if let problem = relinkProblemLocal(
-            canonicalMissing,
-            to: canonicalReplacement,
-            targetPresence: freshTargetPresence,
-            sourceDefaultsOverride: .some(freshSourceOverlaid.inheritedDefaults[missingKey])
-        ) {
-            return .refused(problem)
-        }
-
-        mergeSliceWithPendingOverlay(freshSourceSlice, keys: [missingKey])
-        loadedLibraryFiles.insert(missingKey)
-
-        applyRelink(canonicalMissing, to: canonicalReplacement, bookmark: bookmark)
-        forgetUnresolved(canonicalMissing)
-        missingFiles.removeAll { $0 == missing || $0.standardizedFileURL == canonicalMissing }
-        sampleMissingFiles.removeAll { $0 == missing || $0.standardizedFileURL == canonicalMissing }
-        succeeded(doing: "relink the file")
-        return .relinked
     }
 
     /// Whether a missing media entry has user-modified edits, moments, marks, enhance preferences, or post notes.
@@ -1403,83 +1302,6 @@ extension Workspace {
         resetTextTokenMetadata(for: missing)
     }
 
-    private static let relinkKindProblem = "Choose a different file of the same kind."
-
-    func relinkProblemLocal(
-        _ missing: URL,
-        to replacement: URL,
-        targetPresence: LibraryFileRecordPresence? = nil,
-        sourceDefaultsOverride: LibrarySnapshot.FolderSettings?? = nil
-    ) -> String? {
-        let canonicalMissing = missing.standardizedFileURL
-        let canonicalReplacement = replacement.standardizedFileURL
-        guard MediaFiles.isMedia(canonicalReplacement),
-              GradeEngine.isVideo(canonicalMissing) == GradeEngine.isVideo(canonicalReplacement),
-              canonicalMissing != canonicalReplacement else {
-            return Self.relinkKindProblem
-        }
-        guard let relink = LibraryRelink(from: canonicalMissing, to: canonicalReplacement) else {
-            return Self.relinkKindProblem
-        }
-        let sourceDefaults: LibrarySnapshot.FolderSettings? = if let sourceDefaultsOverride {
-            sourceDefaultsOverride
-        } else {
-            librarySlice.inheritedDefaults[relink.from]
-        }
-        guard !relink.replacementHasOwnWork(in: librarySlice, pending: effectivePendingLibraryMutations,
-                                            saved: targetPresence, movingDefaults: sourceDefaults),
-              !decisions.keys.contains(where: { $0.standardizedFileURL == canonicalReplacement }),
-              !editHistory.entries.contains(where: { $0.media.contains(canonicalReplacement) }),
-              workflow.mark(for: canonicalReplacement) == .unmarked else {
-            return "\(canonicalReplacement.lastPathComponent) already has edits or marks of its own, so it can’t replace a missing file."
-        }
-        return nil
-    }
-
-    private func applyRelink(_ missing: URL, to replacement: URL, bookmark: Data?) {
-        let canonicalMissing = missing.standardizedFileURL
-        let canonicalReplacement = replacement.standardizedFileURL
-        guard let relink = LibraryRelink(from: canonicalMissing, to: canonicalReplacement) else { return }
-        libraryBookmarkTasks.removeValue(forKey: relink.from)?.task.cancel()
-        libraryBookmarkTasks.removeValue(forKey: relink.to)?.task.cancel()
-        if selection == canonicalReplacement {
-            select(nil)
-            decisions[canonicalReplacement] = nil
-        } else if selection == canonicalMissing {
-            select(nil)
-        }
-        editHistory.relink(from: canonicalMissing, to: canonicalReplacement)
-        if let decision = decisions.removeValue(forKey: canonicalMissing) {
-            decisions[canonicalReplacement] = decision
-        }
-        let movesEnhance = librarySlice.enhanceByFile[relink.from] != nil
-        let movesNotes = librarySlice.postNotes[relink.from] != nil
-        let movesFacts = librarySlice.cameraFacts[relink.from] != nil
-        let mark = workflow.mark(for: canonicalMissing)
-        if mark != .unmarked { librarySlice.marks[relink.from] = mark }
-        relink.apply(to: &librarySlice, pending: &pendingLibraryMutations, bookmark: bookmark)
-        loadedLibraryFiles.insert(relink.to)
-        if movesEnhance { enhancePreferenceRevision += 1 }
-        if movesNotes { postNotesRevision += 1 }
-        if movesFacts { picturesChanged() }
-        workflow.replaceMarks(librarySlice.marks.isEmpty ? nil : librarySlice.marks)
-        if let orders = libraryGlobal.profileGridOrder, let moved = relink.updated(profileGridOrder: orders) {
-            libraryGlobal.profileGridOrder = moved
-            pendingLibraryMutations.profileGridOrder = .some(moved)
-            profileGridOrderRevision += 1
-        }
-        enhanceReceipts[canonicalMissing] = nil
-        resetTextTokenMetadata(for: canonicalMissing)
-        resetTextTokenMetadata(for: canonicalReplacement)
-        relinkCompositions(relink.pathRemap)
-    }
-
-    /// Points the project's Reel and Composite at the new files, along with the steps to undo in them.
-    private func relinkCompositions(_ moves: ProjectPathRemap) {
-        projectSession.relinks = projectSession.relinks.followed(by: moves)
-        if unifyLoaded { unify.relink(moves) }
-        loadedRecord?.composite.relink(moves)
-    }
 }
 
 /// One Locate Folder… search: the folder, what was found once the search ends, and what the person has ticked.

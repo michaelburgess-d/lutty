@@ -837,22 +837,35 @@ struct WorkspaceHistory: Codable {
         let after: WorkspaceState.RecordAttachmentsState
     }
 
+    /// A missing file and the one that took its place, by the names they had then.
+    struct RelinkPatch: Codable, Equatable {
+        let from: String
+        let to: String
+    }
+
     enum Kind {
         case field(Field, [Patch], label: String? = nil)
         case compound(scope: EditScope, label: String, patches: [CompoundPatch],
                       isFullReset: Bool = false, removedLooks: [RemovedLook] = [])
         case compositeProject(scope: EditScope, label: String, patch: CompositeProjectPatch)
         case recordAttachments(scope: EditScope, label: String, patch: RecordAttachmentsPatch)
+        case relink([RelinkPatch])
     }
 
     struct Entry: Codable {
-        let sequence: Int
+        fileprivate(set) var sequence: Int
         let command: String
         var kind: Kind
 
         private enum CodingKeys: String, CodingKey {
             case sequence, command, field, patches, scope, label, compoundPatches, isFullReset, removedLooks
-            case compositeProjectPatch, recordAttachmentsPatch
+            case compositeProjectPatch, recordAttachmentsPatch, relinkPatches
+        }
+
+        init(sequence: Int, command: String, relinkPatches: [RelinkPatch]) {
+            self.sequence = sequence
+            self.command = command
+            kind = .relink(relinkPatches)
         }
 
         init(sequence: Int, command: String, field: Field, patches: [Patch], label: String? = nil) {
@@ -890,6 +903,8 @@ struct WorkspaceHistory: Codable {
                 let scope = rawScope.flatMap(EditScope.init(rawValue:)) ?? .media
                 let label = try container.decodeIfPresent(String.self, forKey: .label) ?? command
                 kind = .compositeProject(scope: scope, label: label, patch: compositePatch)
+            } else if let relinks = try container.decodeIfPresent([RelinkPatch].self, forKey: .relinkPatches) {
+                kind = .relink(relinks)
             } else if let attachmentsPatch = try container.decodeIfPresent(RecordAttachmentsPatch.self, forKey: .recordAttachmentsPatch) {
                 let rawScope = try container.decodeIfPresent(String.self, forKey: .scope)
                 let scope = rawScope.flatMap(EditScope.init(rawValue:)) ?? .media
@@ -934,6 +949,8 @@ struct WorkspaceHistory: Codable {
                 try container.encode(scope.rawValue, forKey: .scope)
                 try container.encode(label, forKey: .label)
                 try container.encode(patch, forKey: .recordAttachmentsPatch)
+            case .relink(let patches):
+                try container.encode(patches, forKey: .relinkPatches)
             }
         }
 
@@ -943,6 +960,7 @@ struct WorkspaceHistory: Codable {
             case .compound(let scope, _, _, _, _): scope
             case .compositeProject(let scope, _, _): scope
             case .recordAttachments(let scope, _, _): scope
+            case .relink: .media
             }
         }
 
@@ -950,7 +968,7 @@ struct WorkspaceHistory: Codable {
             switch kind {
             case .field(_, let patches, _): patches.map(\.file)
             case .compound(_, _, let patches, _, _): patches.map(\.file)
-            case .compositeProject, .recordAttachments: []
+            case .compositeProject, .recordAttachments, .relink: []
             }
         }
 
@@ -977,7 +995,7 @@ struct WorkspaceHistory: Codable {
                 guard let patch = patches.first(where: { $0.file == file }),
                       case .styles(let layers) = patch.before else { return [] }
                 return Set((layers ?? []).compactMap(\.styleKey))
-            case .field, .compositeProject, .recordAttachments:
+            case .field, .compositeProject, .recordAttachments, .relink:
                 return []
             case .compound(_, _, let patches, _, _):
                 guard let patch = patches.first(where: { $0.file == file }) else { return [] }
@@ -1009,8 +1027,14 @@ struct WorkspaceHistory: Codable {
             case .recordAttachments(let scope, let label, _):
                 return ["sequence": sequence, "command": command, "label": label, "scope": scope.rawValue,
                         "files": [] as [String]]
+            case .relink(let patches):
+                return ["sequence": sequence, "command": command, "label": relinkLabel(patches.count),
+                        "scope": EditScope.media.rawValue, "files": patches.map(\.to),
+                        "relinked": patches.map { ["old": $0.from, "new": $0.to] }]
             }
         }
+
+        private func relinkLabel(_ count: Int) -> String { count == 1 ? "Relink File" : "Relink \(count) Files" }
 
         mutating func relink(from old: String, to new: String) {
             switch kind {
@@ -1025,7 +1049,7 @@ struct WorkspaceHistory: Codable {
                 }
                 kind = .compound(scope: scope, label: label, patches: patches,
                                  isFullReset: isFullReset, removedLooks: removedLooks)
-            case .compositeProject, .recordAttachments:
+            case .compositeProject, .recordAttachments, .relink:
                 break
             }
         }
@@ -1045,6 +1069,10 @@ struct WorkspaceHistory: Codable {
                 return true
             case .compositeProject, .recordAttachments:
                 return true
+            case .relink(var patches):
+                patches.removeAll { $0.from == file || $0.to == file }
+                kind = .relink(patches)
+                return !patches.isEmpty
             }
         }
 
@@ -1054,7 +1082,7 @@ struct WorkspaceHistory: Codable {
                 field == .timeline && patches.contains { $0.file == file }
             case .compound(_, _, let patches, _, _):
                 patches.contains { $0.file == file && $0.deltas.contains { $0.domain == .timeline } }
-            case .compositeProject, .recordAttachments:
+            case .compositeProject, .recordAttachments, .relink:
                 false
             }
         }
@@ -1094,7 +1122,7 @@ struct WorkspaceHistory: Codable {
                                      touchesMarks: false, touchesNotes: false,
                                      changesTimedItems: changesTimedItems,
                                      isFullReset: isFullReset)
-            case .compositeProject, .recordAttachments:
+            case .compositeProject, .recordAttachments, .relink:
                 return nil
             }
         }
@@ -1167,6 +1195,8 @@ struct WorkspaceHistory: Codable {
             "Undo “\(label)” first because it changes the same Composite project."
         case .recordAttachments(_, let label, _):
             "Undo “\(label)” first because it changes the same Record attachments."
+        case .relink:
+            "Undo the relink first because it changes the same files."
         }
     }
 
@@ -1353,11 +1383,41 @@ struct WorkspaceHistory: Codable {
         state.history = history
     }
 
+    /// The files a command relinked, from its result.
+    static func relinkedFiles(_ id: String, output: Any) -> [RelinkPatch] {
+        let moves: [[String: String]] = switch id {
+        case "workspace relink", "media missing relink": (output as? [String: String]).map { [$0] } ?? []
+        case "media missing relink-folder": (output as? [String: Any])?["relinked"] as? [[String: String]] ?? []
+        default: []
+        }
+        return moves.compactMap { move in
+            guard let old = move["old"], let new = move["new"], old != new else { return nil }
+            return RelinkPatch(from: old, to: new)
+        }
+    }
+
     static func recording(command: Invocation, output: Any, before: WorkspaceState, after: inout WorkspaceState) throws {
         let id = command.command.id
         // Relink and dismiss already migrated or pruned references while the workspace was locked.
-        if id == "workspace relink" || id == "media missing relink" || id == "media missing relink-folder"
-            || id == "media missing dismiss" || command["dry-run"] != nil { return }
+        if id == "media missing dismiss" || command["dry-run"] != nil { return }
+        if ["workspace relink", "media missing relink", "media missing relink-folder"].contains(id) {
+            let relinked = relinkedFiles(id, output: output)
+            guard !relinked.isEmpty else { return }
+            var history = after.history ?? WorkspaceHistory()
+            history.sequence += 1
+            // Steps waiting for Redo follow the files too, so they stay. Redone, they come after the relink. One that
+            // relinked a file can't, and nor can those made after it, which come before it here.
+            let lastRelink = history.undone.lastIndex { if case .relink = $0.kind { true } else { false } }
+            var undone = Array(history.undone.suffix(from: lastRelink.map { $0 + 1 } ?? 0))
+            history.append(Entry(sequence: history.sequence, command: id, relinkPatches: relinked))
+            for index in undone.indices.reversed() {
+                history.sequence += 1
+                undone[index].sequence = history.sequence
+            }
+            history.undone = undone
+            after.history = history
+            return
+        }
         before.seedCameraLogTags()
 
         let resolvedField: Field? = if id == "media versions" {
@@ -1499,7 +1559,7 @@ struct WorkspaceHistory: Codable {
         if action == "history list" { return (history.listing, nil) }
 
         let direction: EditDirection = action == "history undo" ? .undo : .redo
-        let entries: [Entry]
+        var entries: [Entry]
         if direction == .undo {
             let scope = try command["scope"].map { raw in
                 guard let scope = EditScope(rawValue: raw) else { throw CLIError.usage("Choose a valid edit scope.") }
@@ -1521,7 +1581,7 @@ struct WorkspaceHistory: Codable {
         guard !entries.isEmpty else { throw CLIError.failed("E_HISTORY", "Nothing to \(direction.title.lowercased()).") }
 
         var next = state
-        let registered = Set(state.files)
+        var registered = Set(state.files)
         let sequences = Set(entries.map(\.sequence))
         enum PendingCompositeFileState {
             case exists(CompositeProject)
@@ -1529,8 +1589,27 @@ struct WorkspaceHistory: Codable {
         }
         var simulatedCompositeFiles: [String: PendingCompositeFileState] = [:]
         var pendingCompositeFileOrder: [String] = []
-        for entry in entries {
+        // Relinking renames files, so the steps after it in this list have to follow.
+        for position in entries.indices {
+            let entry = entries[position]
             switch entry.kind {
+            case .relink(let patches):
+                for patch in patches {
+                    let (old, new) = direction == .undo ? (patch.to, patch.from) : (patch.from, patch.to)
+                    guard next.files.contains(old), !next.files.contains(new), !history.references(new),
+                          next.decisions[new] == nil, next.marks?[new] == nil, next.momentsByFile?[new] == nil,
+                          next.inheritedDefaults?[new] == nil, next.enhanceByFile?[new] == nil,
+                          next.postNotes?[new] == nil else {
+                        throw CLIError.failed("E_HISTORY", "The files changed after they were relinked.")
+                    }
+                    if direction == .redo, !FileManager.default.isReadableFile(atPath: new) {
+                        throw CLIError.failed("E_HISTORY", "\(new) isn’t where it was.")
+                    }
+                    AdditionalCommands.moveAsset(from: old, to: new, in: &next)
+                    history.relink(from: old, to: new)
+                    for index in entries.indices { entries[index].relink(from: old, to: new) }
+                }
+                registered = Set(next.files)
             case .field(let field, let patches, _):
                 for patch in patches {
                     guard registered.contains(patch.file) else {

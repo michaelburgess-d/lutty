@@ -78,6 +78,11 @@ enum MaskCommands {
                     "model": cached.map { $0.modelID as Any } ?? NSNull(),
                     "sourceTime": (cached?.frameTime ?? config.sourceTime).map { $0 as Any } ?? NSNull(),
                 ]
+                if let track, let duration = try? await GradeEngine.videoInfo(source).duration {
+                    // In seconds of the edited clip: where the export has no mask to use.
+                    let gaps = MaskCoverage(track: track, config: config, timeline: grade.timeline, duration: duration)
+                    result["missing"] = gaps.missing.map { ["start": $0.start, "end": $0.end] }
+                }
                 if let depthRange = config.depthRange {
                     result["depthRange"] = try json(depthRange)
                 }

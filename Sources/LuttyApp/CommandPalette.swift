@@ -152,6 +152,8 @@ enum PaletteCommand: Sendable {
     case applyShotVolumeToAll
     /// Resets every shot's volume to 0 dB, including Silent shots.
     case resetAllShotVolumes
+    /// Opens the Activity delivery report for the most recent completed export.
+    case inspectLastExport
 }
 
 struct PaletteMediaSource: Equatable, Sendable {
@@ -596,7 +598,7 @@ extension Workspace {
             return [.openFolder, .importMedia, .importStyles, .fullScreenPreview, .openSegmentSpeed, .pasteEditsSpecial, .showHistory, .focusSearch,
                     .focusGenerationPrompt, .reviewGeneration, .commandPalette, .retouch, .openModels, .openCamera, .styleAndSend].contains(action)
         case .recentFolder, .control, .inspectorSection, .setting, .tutorial, .resumeTutorial, .helpTopic, .whatsNew,
-             .findFrames, .goToTime, .setShotVolume:
+             .findFrames, .goToTime, .setShotVolume, .inspectLastExport:
             // A jump needs the palette gone to show the control, setting or help view it opens.
             return true
         case .tab, .exportPreset, .userExportPreset, .textPreset, .unifyStyle, .media:
@@ -795,6 +797,8 @@ extension Workspace {
             applyShotVolumeToAll()
         case .resetAllShotVolumes:
             resetAllShotVolumes()
+        case .inspectLastExport:
+            inspectLastExport()
         }
         return nil
     }
@@ -1154,6 +1158,8 @@ extension Workspace {
             return applyShotVolumeToAllDisabledReason()
         case .resetAllShotVolumes:
             return resetAllShotVolumesDisabledReason
+        case .inspectLastExport:
+            return jobs.latestInspectableExportJobID == nil ? "Export a file first" : nil
         }
     }
 
@@ -1422,6 +1428,19 @@ extension Workspace {
             disabledReason: paletteUnavailableReason(.resetAllShotVolumes)
         )
         entries.append((resetAllShotVolumesEntry, .resetAllShotVolumes))
+
+        let inspectLastExportEntry = PaletteEntry(
+            id: "action.inspectLastExport",
+            kind: .action,
+            title: "Inspect Last Export",
+            keywords: [
+                "inspect last export", "inspect", "check export", "delivery report", "see report",
+                "verify export", "fault", "activity",
+            ],
+            suggestedAction: "Open",
+            disabledReason: paletteUnavailableReason(.inspectLastExport)
+        )
+        entries.append((inspectLastExportEntry, .inspectLastExport))
 
         externalViewer.refreshDisplays()
         let secondaryDisplays = externalViewer.availableSecondaryDisplays

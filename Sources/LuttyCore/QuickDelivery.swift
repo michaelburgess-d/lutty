@@ -58,6 +58,7 @@ public enum QuickDelivery {
         try staging.requireUnused(staged)
         try encode(picture, tags: tags(of: source), quality: target.quality, to: staged)
         try staging.recordWritten(staged)
+        _ = try await DeliveryRecord.beforeDelivery(of: staged, expecting: DeliveryExpectation(kind: .still, container: "jpeg"))
         for number in 1...9_999 {
             let file = folder.appending(path: number == 1 ? "\(stem).jpg" : "\(stem) (\(number)).jpg")
             if case .present = UnifyPathState.at(file) { continue }
