@@ -47,6 +47,7 @@ Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet u
 - **Snapshots** — Keep a named copy of a photo or video's edit in History, and go back to it whenever you like.
 - **Read an open project** — `lutty-cli` can now read a project while it is open in Lutty, as it was last saved.
 - **Workflows record Composite** — Scene and title card edits are now recorded, and Undo takes a recorded step back.
+- **Lutty Snap for iPhone** — Written and building, but not yet tried on a phone.
 
 ## v2.2.0 — 2026-12-23
 
