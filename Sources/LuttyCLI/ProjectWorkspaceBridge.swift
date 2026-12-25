@@ -77,6 +77,13 @@ enum ProjectWorkspaceBridge {
         "export sets remove",
     ]
 
+    static let workspaceOnlyExportCommands: Set<String> = [
+        "export wait",
+        "export cancel",
+        "export retry",
+        "export queue",
+    ]
+
     /// Enforces per-kind project guardrails identically to the app, throwing `E_PROJECT_KIND_MISMATCH`
     /// when a command targets a deliverable domain that does not belong to `manifest.kind`.
     static func validateCommandKind(_ commandID: String, for manifest: ProjectManifest) throws {
@@ -822,7 +829,7 @@ enum ProjectWorkspaceBridge {
         if id == "media places", command["resolve"] != nil, command["clear"] != nil {
             throw CLIError.usage("Use either --resolve or --clear, not both.")
         }
-        if id == "export wait" || id == "export cancel" || id == "export retry" || id == "export queue" {
+        if workspaceOnlyExportCommands.contains(id) {
             throw CLIError.usage("Background export queue commands require --workspace FILE. Use `project export` with --project.")
         }
 
@@ -962,7 +969,7 @@ enum ProjectWorkspaceBridge {
         return Dictionary(recorded, uniquingKeysWith: { first, _ in first })
     }
 
-    private static func isReadOnlyForProject(_ command: Invocation) -> Bool {
+    static func isReadOnlyForProject(_ command: Invocation) -> Bool {
         if LuttyCLI.isReadOnlySnapshot(command) { return true }
         let id = command.command.id
         let batchExport = id == "export batch" || id == "automation run"

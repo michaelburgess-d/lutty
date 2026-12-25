@@ -55,6 +55,18 @@ struct LuttyCLI {
                 else { print(FrameCommands.help) }
                 return
             }
+            if args.first == "help" {
+                let query = args.dropFirst()
+                if query == ["--all"] {
+                    try emit(["ok": true, "result": CommandInventory.allPayload()])
+                    return
+                }
+                guard let spec = CommandInventory.match(query) else {
+                    throw CLIError.usage("Unknown command. Run lutty-cli help.")
+                }
+                try emit(["ok": true, "result": CommandInventory.entry(for: spec)])
+                return
+            }
             if args == ["capabilities"] {
                 try emit(["ok": true, "result": ["commands": Command.all.map {
                     ["command": $0.id, "status": $0.status, "usage": $0.usage]
@@ -120,6 +132,7 @@ struct LuttyCLI {
         Usage: lutty-cli [--json] [--project PATH.luttyproj | --workspace FILE] COMMAND
         Find Frames — run lutty-cli help frames for subtitle search, smart picks, still extraction, styles and LUTs.
         Use capabilities for the versioned command and preset inventory.
+        Use help COMMAND or help --all for machine-readable command details.
         State commands require --project PATH.luttyproj or an explicit --workspace FILE.
 
         \(commands)
@@ -506,7 +519,7 @@ struct LuttyCLI {
         "shots grade reset",
     ]
 
-    private static func isGlobalOnlyCommand(_ id: String) -> Bool {
+    static func isGlobalOnlyCommand(_ id: String) -> Bool {
         if id.hasPrefix("settings ") || id.hasPrefix("export sets ") || id.hasPrefix("export presets ")
             || id.hasPrefix("models ") || id.hasPrefix("analysis ") || id.hasPrefix("shortcuts ")
             || id.hasPrefix("tutorial ") || id.hasPrefix("updates ") {
