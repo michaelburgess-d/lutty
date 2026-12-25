@@ -2,24 +2,25 @@ import Foundation
 
 public enum TutorialGroup: String, CaseIterable, Identifiable, Codable, Sendable {
     case startHere = "start-here"
+    /// From arriving with a file to sending it: what most people come for, so it leads By Job.
+    case wholeJobs = "whole-jobs"
     case photos = "photos"
     case video = "video"
     case fixPart = "fix-part"
     case manyFiles = "many-files"
     case automate = "automate"
-    case recordAndStream = "record-stream"
 
     public var id: Self { self }
 
     public var title: String {
         switch self {
         case .startHere: "Start Here"
+        case .wholeJobs: "Whole Jobs"
         case .photos: "Photos"
         case .video: "Video"
         case .fixPart: "Fix Part of a Picture"
         case .manyFiles: "Many Files"
         case .automate: "Automate"
-        case .recordAndStream: "Record & Stream"
         }
     }
 
@@ -56,8 +57,8 @@ public enum TutorialGroup: String, CaseIterable, Identifiable, Codable, Sendable
             return .manyFiles
         case "automation", "workflows", "workflow":
             return .automate
-        case "record-stream", "record-and-stream", "record", "stream", "teach", "live", "zoom", "teams":
-            return .recordAndStream
+        case "jobs", "job", "whole-job", "send", "share", "stream", "teach", "live", "zoom", "teams":
+            return .wholeJobs
         default:
             return nil
         }
@@ -584,11 +585,8 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         // PICTURE tutorials (round 2)
         case .adjustPhoto, .customStyle, .straightenLens: .photos
         // Whole-job scenario tutorials
-        case .trimAndSend: .video
-        case .snapAndSend: .photos
-        case .teachLive: .recordAndStream
-        case .flyPickShare, .shareToPost: .video
-        case .dayOutToPost, .oneVideoManyClips: .manyFiles
+        case .trimAndSend, .snapAndSend, .teachLive, .flyPickShare, .shareToPost,
+             .dayOutToPost, .oneVideoManyClips: .wholeJobs
         }
     }
 
@@ -711,7 +709,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .teachLive: "Your Stream setup is ready and kept. When you are ready to rehearse or teach, choose your camera and screen under Sources, press Go On Air, share \"Lutty Stream\" in Zoom or Teams, and leave Zoom’s \"Optimize for video clip\" off. Open Full Help for live keys and the 15-minute rehearsal."
         case .flyPickShare: "You trimmed a clip to its best part, coloured it and copied a WhatsApp-sized MP4 with ⇧⌘E. Press ⌘V in the chat to send it. With a real drone, press ⇧⌘K, choose a flight and press ↩ to open it in Lutty. Open Full Help for drone settings, cards and what to check."
         case .shareToPost: "You gave a clip a 9:16 crop, chose its cover, copied its caption and exported a Reel, all from the original file. For your iPhone, use Share… for AirDrop, or Save to Photos in Activity. Open Full Help for keeping the WhatsApp version as it was, feed posts and Stories."
-        case .dayOutToPost: "You reviewed a set in Cull, gave it Warm, matched the other shots in Batch, ordered the slides and exported a 4:5 carousel folder with location left out. For a faster route on your own shoot, click Style N Photos in Cull to open Style & Send (M matches light, ⌥← and ⌥→ reorder, 1/2/3 switches Files, Carousel and Reel). Copy files from Finder and press ⌘V in WhatsApp, or use Save to Photos. Open Full Help for Sony, iPhone and Reel options."
+        case .dayOutToPost: "You reviewed a set in Cull, gave it Warm, matched the other shots in Batch, ordered the slides and exported a 4:5 carousel folder with location left out. For a faster route on your own shoot, click Style N Photos in Cull to open Style & Send (M matches light, ⌥← and ⌥→ reorder, 1, 2 and 3 turn Files, Carousel and Reel on or off). Copy files from Finder and press ⌘V in WhatsApp, or use Save to Photos. Open Full Help for Sony, iPhone and Reel options."
         case .oneVideoManyClips: "You trimmed a clip with Q and W, built a Reel from three clips, chose Highlights, reordered the shots, swapped one clip, set its transition and sound, previewed it and exported one MP4. Copy the finished file from Finder and press ⌘V in WhatsApp, or save it to Photos. For faster highlights on a long clip, try Moments (M, then Keep Only Moments) before adding it. Open Full Help for music, Beat Sync and vertical Reels."
         }
     }
@@ -786,7 +784,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         .init(.init(.style, StockLook.richContrast.rawValue), on: "looks", "Apply Rich Contrast", "Click Rich Contrast once. The preview updates as the style is applied."),
         .init(.init(.tab, "picture"), "Open Frame", "Click Styles in the rail, then Frame, to open Edit Crop and aspect presets."),
         .init(.init(.crop, FrameCrop.square.rawValue), on: "picture", "Choose a square crop", "Click Square to set a 1:1 frame."),
-        .init(.init(.applyCrop), on: "picture", "Apply the crop", "Click Apply Crop to keep the new framing."),
+        .init(.init(.applyCrop), on: "picture", "Apply the crop", "Click Edit Crop (or press C) to move the crop, then Apply Crop to keep it."),
         .init(.init(.tab, "export"), "Open Export", "Click Export in the sidebar to choose how to save your copy."),
         .init(.init(.preset, "instagram-feed"), on: "export", "Choose a photo preset", "Click Feed 4:5 for a shareable JPEG."),
         .init(.init(.exportScope), on: "export", "Export only the sample", "Open Files at the top of Export and choose Current file."),
@@ -1151,7 +1149,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
 
     private static let teachLiveSteps: [TutorialStep] = [
         .init(.init(.tab, "record"), "Open Stream", "This is your own setup — what you choose here is kept. Click Stream in the rail (or press ⌘5). This guide never goes on air or starts a recording on its own, and needs no camera or microphone."),
-        .init(.init(.streamConnectApp), on: "record", "Choose your meeting app", "Under Connect to…, choose Zoom, Microsoft Teams, Google Meet or Slack huddles (or re-choose your current one / click Skip Step to keep it). In Zoom, leave \"Optimize for video clip\" off when sharing code or a screen — turn it on only for a full-screen video clip."),
+        .init(.init(.streamConnectApp), on: "record", "Choose your meeting app", "This is your own setup, and what you choose is kept. This guide never goes on air or records. Under Connect to…, choose Zoom, Microsoft Teams, Google Meet or Slack huddles (or re-choose your current one / click Skip Step to keep it). In Zoom, leave \"Optimize for video clip\" off when sharing code or a screen — turn it on only for a full-screen video clip."),
         .init(.init(.streamDisplayPreset), on: "record", "Check Output Display", "Under Output Display, choose Full HD (1920×1080) or HD (1280×720) — or re-choose your current preset / click Skip Step to keep it. Full HD keeps 14-point code readable in Screen layout (use about 18-point beside a camera). Automatic (Virtual Display) falls back to a second monitor or Output Window."),
         .init(.init(.streamSafeArea), on: "record", "Check the Safe Area guide", "Click Safe Area in the top strip (or toggle Show safe-area guide) to preview 5% and 10% margins so faces and code stay clear of meeting buttons — or click Skip Step if you already like how it’s set. Preview-only; never sent on air."),
         .init(.init(.streamLayout), on: "record", "Check your layouts", "Press 1–9 (or open Layout in the top strip) to try Presenter (1), Side by Side (3) and Screen (4) — or re-choose your current layout / click Skip Step to keep it. While live in another app, live keys ⌃⌥1–9 switch layouts without leaving your editor."),
@@ -1213,7 +1211,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         .init(.init(.reelTransition), on: "unify", "Set the transition", "Under Transitions and Motion, choose a Transition (such as Dissolve or Cut) or drag Transition length."),
         .init(.init(.reelAudio), on: "unify", "Check the sound", "Under Audio, set Original sound (Keep or Mute), turn on Normalise loudness, adjust Noise reduction or choose a Soundtrack."),
         .init(.init(.reelDraft), on: "unify", "Play the preview", "Press Space (or click Play) to watch and hear the Reel from start to finish before exporting."),
-        .init(.init(.reelExport), on: "unify", "Export the Reel", "Click Export Reel (or press ⌘↩) and save your MP4. The tutorial finishes when the file is ready.")
+        .init(.init(.reelExport), on: "unify", "Export the Reel", "Click Export Reel (or press ⌘E) to render your MP4. The tutorial finishes when the file is ready.")
     ]
 
     /// Counts a matching event once and leaves unrelated events untouched. Count-valued steps (`select`, `reel-add`)

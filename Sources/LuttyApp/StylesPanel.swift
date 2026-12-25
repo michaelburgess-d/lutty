@@ -278,6 +278,10 @@ struct StylesPanel: View {
             LuttySectionRegistry.open("styles.controls.color")
         case .adjustMatchStrength:
             LuttySectionRegistry.open("styles.controls")
+        case .style, .stackLook:
+            if workspace.styleCollection != nil {
+                workspace.styleCollection = nil
+            }
         case .applyCustomStyle:
             if let collection = workspace.styleCollection, collection != .custom {
                 workspace.styleCollection = nil

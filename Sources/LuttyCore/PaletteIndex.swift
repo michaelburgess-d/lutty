@@ -361,7 +361,7 @@ public struct HelpTopic: Identifiable, Hashable, Sendable {
                 ),
                 Section(
                     heading: "Quickest route — Style & Send",
-                    body: "In Media, press ⌥C for Cull. Press P (or 5) for five stars, X to reject, and 1, 2 or 3 to switch between Five Stars, To Review and All. Use Five Stars for the Best of Each Burst and Reject Blurred and Screenshots in the inspector to clear obvious duds. Click Style N Photos to open Style & Send: choose a look, press M for Match Light so every shot fits the one you styled, drag or press ⌥← and ⌥→ to order slides (slide 01 is the cover), press 2 for Carousel (or 1 for Files, 3 for a Reel), then press ↩ to export. Location is left out by default."
+                    body: "In Media, press ⌥C for Cull. Press P (or 5) for five stars, X to reject, and 1, 2 or 3 to switch between Five Stars, To Review and All. Use Five Stars for the Best of Each Burst and Reject Blurred and Screenshots in the inspector to clear obvious duds. Click Style N Photos to open Style & Send: choose a look, press M for Match Light so every shot fits the one you styled, drag or press ⌥← and ⌥→ to order slides (slide 01 is the cover), press 1, 2 or 3 to turn Files, Carousel or Reel on or off, then press ↩ to export. Location is left out by default."
                 ),
                 Section(
                     heading: "In the main editor (and mixed carousels)",
@@ -369,7 +369,7 @@ public struct HelpTopic: Identifiable, Hashable, Sendable {
                 ),
                 Section(
                     heading: "Making a Reel from the day out",
-                    body: "To turn the same picks into a short video instead of (or as well as) a carousel, press 3 for Reel in Style & Send, or start a Reel project from the Project Hub and add your five-star shots. Choose a template such as Highlights or Memories, check transitions and sound, and click Export Reel. See One Video from Many Clips for the full Reel walkthrough."
+                    body: "To turn the same picks into a short video instead of (or as well as) a carousel, press 3 in Style & Send to turn Reel on, or start a Reel project from the Project Hub and add your five-star shots. Choose a template such as Highlights or Memories, check transitions and sound, and click Export Reel. See One Video from Many Clips for the full Reel walkthrough."
                 ),
                 Section(
                     heading: "Sending and posting",
@@ -377,7 +377,7 @@ public struct HelpTopic: Identifiable, Hashable, Sendable {
                 ),
                 Section(
                     heading: "If something goes wrong",
-                    body: "Carousel export says it needs two or more files? Open Files at the top of Export and choose Selected files or Five Stars. Different shapes getting cropped? Under Carousel › When shapes differ, choose Fit whole picture, Blurred backdrop or Matte colour so nothing important is cut off. Shot Match left a file unchanged? Two very different scenes are skipped rather than forced; style that one by hand or press ⌘Z to undo."
+                    body: "Carousel export says it needs two or more files? Open Files at the top of Export and choose Selected files or Five-star files. Different shapes getting cropped? Under Carousel › When shapes differ, choose Fit whole picture, Blurred backdrop or Matte colour so nothing important is cut off. Shot Match left a file unchanged? Two very different scenes are skipped rather than forced; style that one by hand or press ⌘Z to undo."
                 ),
                 Section(
                     heading: "What agents can do",
@@ -397,7 +397,7 @@ public struct HelpTopic: Identifiable, Hashable, Sendable {
             sections: [
                 Section(
                     heading: "Quickest route",
-                    body: "Start a Reel project from the Project Hub (or open Media with ⌘1 to trim clips first). On any clip, click the ruler where the good part starts and press Q, then where it ends and press W — trims carry straight into the Reel. Press ⌘6 for Reel and click clips in the Media Tray in the order you want (or press ⌥⌘A for Add All Shown). Pick a template such as Highlights or Memories. Drag shots on the Reel timeline (or click Earlier / Later) to change the order. To swap a clip, select it on the timeline, press ⌫ (or click Remove) — the file on disk is never deleted — then click another clip in the Media Tray. Set Transition and Audio in the inspector, press Space to preview, then click Export Reel (⌘↩)."
+                    body: "Start a Reel project from the Project Hub (or open Media with ⌘1 to trim clips first). On any clip, click the ruler where the good part starts and press Q, then where it ends and press W — trims carry straight into the Reel. Press ⌘6 for Reel and click clips in the Media Tray in the order you want (or press ⌥⌘A for Add All Shown). Pick a template such as Highlights or Memories. Drag shots on the Reel timeline (or click Earlier / Later) to change the order. To swap a clip, select it on the timeline, press ⌫ (or click Remove) — the file on disk is never deleted — then click another clip in the Media Tray. Set Transition and Audio in the inspector, press Space to preview, then click Export Reel (or press ⌘E)."
                 ),
                 Section(
                     heading: "Choosing the best part of each clip",
@@ -417,7 +417,7 @@ public struct HelpTopic: Identifiable, Hashable, Sendable {
                 ),
                 Section(
                     heading: "If something goes wrong",
-                    body: "A clip is refused because of a speed change? Reels cannot play retimed clips yet: undo the speed change in Video › Edit, or export that clip first and add the exported file. Shots won’t drag to reorder? Under Pacing › Order, switch from Capture date or Shuffle back to As selected. Different shapes leaving bars? Open Export (⌘9) › Format and switch Fit between Fill (crop to fit) and Fit (show the whole picture). Press ⌘Z inside Reel to undo any change."
+                    body: "A clip is refused because of a speed change? Reels cannot play retimed clips yet: undo the speed change in Video › Edit, or export that clip first and add the exported file. Shots won’t drag to reorder? Under Pacing › Order, switch from Capture date or Shuffle back to As selected. Different shapes leaving bars? Open Export (⌘9) › Reel Format and switch Framing between Blurred backdrop, Fill and crop, and Black bars. Press ⌘Z inside Reel to undo any change."
                 ),
                 Section(
                     heading: "What agents can do",

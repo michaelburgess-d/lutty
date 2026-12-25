@@ -93,7 +93,7 @@ struct SonyMP4 {
             }
             for child in udtaBoxes where child.type == "\u{A9}cmt" {
                 if let bytes = try source.prefix(of: child.payload, count: limit),
-                   let text = Self.quickTimeComment(bytes, payloadCount: child.payload.count) {
+                   let text = Self.quickTimeComment(bytes, payloadCount: Int64(child.payload.count)) {
                     return text
                 }
             }

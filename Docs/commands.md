@@ -7,8 +7,8 @@ Generated from `Command.all` in the `lutty-cli` contract. Run `Scripts/dev docs`
 ## analysis
 
 - `analysis clear [--feature FEATURE]`
-- `analysis resume [JOB_ID] [--all] [--reason low-power-mode|thermal|playing|user]`
-- `analysis run-now [JOB_ID] [--all] [--reason low-power-mode|thermal|playing|user]`
+- `analysis resume [JOB_ID] [--all] [--reason low-power-mode|thermal|memory-pressure|playing|user]`
+- `analysis run-now [JOB_ID] [--all] [--reason low-power-mode|thermal|memory-pressure|playing|user]`
 - `analysis status [--feature FEATURE]`
 
 ## audio
@@ -60,7 +60,7 @@ Generated from `Command.all` in the `lutty-cli` contract. Run `Scripts/dev docs`
 - `camera detect`
 - `camera focus [X Y] [--frame FILE.jpg]`
 - `camera help`
-- `camera latest DIR [--card VOLUME] [--look LOOK] [--strength NUMBER] [--recipe-file PATH | --saved NAME_OR_ID] [--auto default|auto|color|tone|off] [--target whatsapp|whatsapp-hd|instagram-feed|instagram-story|full-size] [--count N] [--new] [--newest] [--raw]`
+- `camera latest DIR [--card VOLUME | --from photos|iphone] [--look LOOK] [--strength NUMBER] [--recipe-file PATH | --saved NAME_OR_ID] [--auto default|auto|color|tone|off] [--target whatsapp|whatsapp-hd|instagram-feed|instagram-story|full-size] [--count N] [--new] [--starred] [--raw]`
 - `camera live [DIR] [--frames N | --seconds S] [--mode photo|movie] [--set NAME=VALUE]...`
 - `camera looks bake DIR [--look LOOK] [--strength NUMBER] [--recipe-file PATH | --saved NAME_OR_ID] [--name NAME] [--points 17|33] [--input cine|sgamut3] [--send [--slot 1-16] [--replace]] [--dry-run]`
 - `camera looks list`
@@ -99,7 +99,12 @@ Generated from `Command.all` in the `lutty-cli` contract. Run `Scripts/dev docs`
 
 ## composite
 
+- `composite annotation add PROJECT.json --kind highlight|arrow|step [--id ID] [--anchor source|canvas] [--source ID] [--start SECONDS] [--end SECONDS | --duration SECONDS] [--rect X,Y,W,H] [--from X,Y] [--to X,Y] [--text TEXT] [--fade-in SECONDS] [--fade-out SECONDS] [--color HEX] [--stroke-width N] [--fill-opacity N] [--emit-workflow PATH]`
+- `composite annotation edit PROJECT.json ID [--anchor source|canvas] [--source ID] [--start SECONDS] [--end SECONDS | --duration SECONDS] [--rect X,Y,W,H] [--from X,Y] [--to X,Y] [--text TEXT | --clear-text] [--fade-in SECONDS] [--fade-out SECONDS] [--color HEX] [--stroke-width N] [--fill-opacity N] [--emit-workflow PATH]`
+- `composite annotation list PROJECT.json`
+- `composite annotation remove PROJECT.json ID [--emit-workflow PATH]`
 - `composite audio PROJECT.json [--primary-voice ID] [--music-duck-db DB] [--fade-in SECONDS] [--fade-out SECONDS] [--ceiling-db DB]`
+- `composite draft PROJECT.json [--session FOLDER | --recording PATH [--samples N]] [--disable CHANGES] [--changes-only] [--emit-workflow PATH] [--force]`
 - `composite frame OUTPUT.png PROJECT.json [--time SECONDS] [--workflow WORKFLOW [--saved] [--library PATH]] [--force]`
 - `composite layout inspect TARGET [--scene ID] [--layout ID] [--aspect landscape|portrait|square]`
 - `composite layout order TARGET PART_ID front|forward|backward|back [--scene ID] [--layout ID] [--aspect landscape|portrait|square] [--emit-workflow PATH]`
@@ -116,7 +121,7 @@ Generated from `Command.all` in the `lutty-cli` contract. Run `Scripts/dev docs`
 - `composite regions list PROJECT.json`
 - `composite regions set PROJECT.json ID [--x X --y Y --width W --height H] [--role screen|camera|content|ignore] [--start S --end S] [--clear-time-range] [--presenter true|false] [--label TEXT] [--hide-others blur|cover|off] [--preset tidy|presenter|screen-only|talking-head] [--remove] [--emit-workflow PATH]`
 - `composite run OUTPUT.mp4 PROJECT.json [--workflow WORKFLOW [--saved] [--library PATH]] [--force]`
-- `composite scene PROJECT.json --action add|update|set|remove|cut|focus|title-card|cut-redo [--id ID] [--time SECONDS] [--duration SECONDS] [--layout ID] [--focus ID] [--secondary ID | --content ID] [--focus-region X,Y,W,H|clear] [--name NAME] [--transition cut|crossfade] [--transition-seconds SECONDS] [--title TEXT] [--subtitle TEXT] [--speaker TEXT] [--date TEXT] [--background-hex HEX [--background-bottom-hex HEX] | --background-image PATH | --background-source ID] [--ripple] [--redo-id ID]`
+- `composite scene PROJECT.json --action add|update|set|remove|cut|focus|title-card|cut-redo|remove-range [--id ID] [--time SECONDS] [--duration SECONDS] [--start SECONDS --end SECONDS] [--layout ID] [--focus ID] [--secondary ID | --content ID] [--focus-region X,Y,W,H|clear] [--name NAME] [--transition cut|crossfade] [--transition-seconds SECONDS] [--title TEXT] [--subtitle TEXT] [--speaker TEXT] [--date TEXT] [--background-hex HEX [--background-bottom-hex HEX] | --background-image PATH | --background-source ID] [--ripple] [--redo-id ID] [--emit-workflow PATH]`
 - `composite source PROJECT.json --action add|update|remove [--id ID] [--path PATH] [--role ROLE] [--label LABEL] [--offset SECONDS] [--gain GAIN] [--mute true|false] [--input-profile PROFILE]`
 - `composite sources add-selection [PROJECT.json] [--project PROJECT.json] [--fit-layout]`
 
@@ -167,7 +172,7 @@ Generated from `Command.all` in the `lutty-cli` contract. Run `Scripts/dev docs`
 - `export queue`
 - `export quick [--scope SCOPE] [--dry-run | --enqueue]`
 - `export retry JOB`
-- `export run [DIRECTORY] [--preset ID]... [--set NAME] [--scope SCOPE] [--aspect keep|set] [--location include|omit] [--strip-gps] [--metadata include|omit] [--dpi N] [--settings JSON] [--carousel-slides N] [--carousel-align X] [--export-cover] [--write-caption] [--enqueue]`
+- `export run [DIRECTORY] [--preset ID]... [--set NAME] [--scope SCOPE] [--aspect keep|set] [--location include|omit] [--strip-gps] [--metadata include|omit] [--dpi N] [--settings JSON] [--carousel-slides N] [--carousel-align X] [--export-cover] [--write-caption] [--copy] [--enqueue]`
 - `export sets list`
 - `export sets remove NAME`
 - `export sets save NAME --preset ID... [--aspect keep|set] [--location include|omit] [--settings JSON]`
@@ -222,7 +227,7 @@ Generated from `Command.all` in the `lutty-cli` contract. Run `Scripts/dev docs`
 
 ## look
 
-- `look apply [--scope current|selection|filtered] [--include-input] [--dry-run]`
+- `look apply [--scope current|selection|filtered|picked|all] [--include-input] [--dry-run]`
 - `look compare creative|normalized OUTPUT [--time SECONDS]`
 - `look import PATH... [--role creative|input] [--gamut PROFILE]`
 - `look inspect LOOK`
@@ -251,6 +256,9 @@ Generated from `Command.all` in the `lutty-cli` contract. Run `Scripts/dev docs`
 ## media
 
 - `media add PATH...`
+- `media copy create [--name NAME] [--file PATH]`
+- `media copy delete --name NAME [--file PATH]`
+- `media copy list [--file PATH]`
 - `media cull analyze [--scope all|filtered|selection] [--force]`
 - `media cull auto-pick [--sensitivity tight|normal|loose] [--overwrite] [--dry-run]`
 - `media cull groups [--sensitivity tight|normal|loose]`
@@ -307,6 +315,11 @@ Generated from `Command.all` in the `lutty-cli` contract. Run `Scripts/dev docs`
 ## palette
 
 - `palette search QUERY [--limit N]`
+
+## photos
+
+- `photos fetch DIR [--from photos|iphone] [--kind photo|clip|any] [--count N] [--since YYYY-MM-DD] [--new] [--id ID]...`
+- `photos list [--from photos|iphone] [--kind photo|clip|any] [--count N] [--since YYYY-MM-DD] [--new]`
 
 ## picture
 
@@ -456,6 +469,13 @@ Generated from `Command.all` in the `lutty-cli` contract. Run `Scripts/dev docs`
 - `timeline transition set SECTION_OR_CUT_INDEX --kind dissolve|dip-black|dip-white|slide|wipe|whip-blur|zoom-cut|flash|film-burn [--duration SECONDS] [--direction left|right|up|down] [--feather N] [--audio-crossfade SECONDS] [--audio-split SECONDS]`
 - `timeline trim ID|INDEX --edge leading|trailing --delta SECONDS [--keep-gap] [--retime-overlays]`
 - `timeline volume ID|INDEX|all DB`
+
+## transcript
+
+- `transcript analyze [--file PATH] [--language auto|BCP47] [--engine auto|apple] [--force]`
+- `transcript apply REVIEW_PATH --ids ID,ID [--file PATH] [--accept-estimated]`
+- `transcript review fillers|pauses|selection [--file PATH] [--min-pause SEC] [--from ID] [--through ID]`
+- `transcript show [--file PATH] [--after TOKEN_ID] [--limit N]`
 
 ## transport
 

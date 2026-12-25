@@ -239,7 +239,7 @@ enum TutorialTarget: Hashable {
         // MEDIA, PROJECTS & EXPORT tutorials: the project menu, the Project Hub and Enhance sit on the stage; the
         // Export deliverable switcher is a grouped page's title.
         case .closeProject, .newProject, .saveProject, .openProject, .enhance, .enhanceResult: .preview
-        case .exportSets, .exportCarousel: .window
+        case .exportSets, .exportCarousel, .cullEnter: .window
         default: .inspector
         }
     }
@@ -640,6 +640,11 @@ final class GuidedTutorials: ObservableObject {
         var exportError: String?
         /// Titles of steps skipped during this run (`UX-128`).
         var skippedSteps: [String] = []
+        var skippedIndices: Set<Int> = []
+        /// The first step the person had to do: later than 0 after resuming, or when the first page was open already.
+        var firstIndex = 0
+        /// True when it carried on from an earlier run. What was done or skipped then isn't known.
+        var isResumed = false
         /// True when Unify already had files at step 1 and the user is choosing Start Fresh vs Use My Reel (`UX-287`).
         var pendingReelChoice: Bool = false
         /// True when the user's open workflow draft was stashed for this tutorial (`UX-287`).
@@ -674,11 +679,32 @@ final class GuidedTutorials: ObservableObject {
         let output: URL?
         /// Titles of steps the user skipped during the run (`UX-128`).
         let skippedStepTitles: [String]
+        /// Titles of the steps the person did in this run.
+        let doneStepTitles: [String]
+        let isResumed: Bool
 
-        init(guide: TutorialGuide, output: URL?, skippedStepTitles: [String] = []) {
-            self.guide = guide
+        init(_ run: Run, output: URL?) {
+            guide = run.guide
             self.output = output
-            self.skippedStepTitles = skippedStepTitles
+            skippedStepTitles = run.skippedSteps
+            doneStepTitles = run.steps.indices.filter { $0 >= run.firstIndex && !run.skippedIndices.contains($0) }
+                .map { run.steps[$0].title }
+            isResumed = run.isResumed
+        }
+
+        /// Every step was done, so the guide's own recap is true.
+        var isWhole: Bool { skippedStepTitles.isEmpty && !isResumed }
+
+        var headline: String {
+            isWhole ? "Well done. You finished \(guide.title)." : "You reached the end of \(guide.title)."
+        }
+
+        var symbol: String { isWhole ? "checkmark.circle.fill" : "flag.fill" }
+
+        var summary: String {
+            if isWhole { return guide.recap }
+            if doneStepTitles.isEmpty { return "You skipped every step. Start it again from Help when you want to practise." }
+            return "\(isResumed ? "Since you resumed, you did" : "You did"): \(doneStepTitles.joined(separator: ", "))."
         }
 
         var outputIsFolder: Bool { output?.hasDirectoryPath ?? false }
@@ -740,6 +766,8 @@ final class GuidedTutorials: ObservableObject {
         guard !steps.isEmpty else { return }
         let clamped = min(max(0, stepIndex), steps.count - 1)
         var restored = Run(guide: guide, steps: steps, index: clamped)
+        restored.firstIndex = clamped
+        restored.isResumed = clamped > 0
         for priorIndex in 0..<clamped {
             let prior = steps[priorIndex]
             let resolved = Self.resolve(prior, in: examples)
@@ -771,6 +799,7 @@ final class GuidedTutorials: ObservableObject {
     func skipStep() {
         guard var current = run, !current.isWaiting else { return }
         current.skippedSteps.append(current.step.title)
+        current.skippedIndices.insert(current.index)
         current.pendingReelChoice = false
         current.reelSwapBaseline = nil
         current.reelSwapRemoved = false
@@ -786,6 +815,7 @@ final class GuidedTutorials: ObservableObject {
            current.index + 1 < current.steps.count,
            current.steps[current.index + 1].action.kind == .revealExport {
             current.skippedSteps.append(current.steps[current.index + 1].title)
+            current.skippedIndices.insert(current.index + 1)
             current.index += 1
         }
         if current.index >= current.steps.count - 1 {
@@ -795,6 +825,14 @@ final class GuidedTutorials: ObservableObject {
             current.index += 1
             run = current
         }
+    }
+
+    /// Starts at the second step when the page the first one asks for is already open.
+    func passOverFirstStep() {
+        guard var current = run, current.index == 0, current.steps.count > 1 else { return }
+        current.index = 1
+        current.firstIndex = 1
+        run = current
     }
 
     func setPendingReelChoice(_ pending: Bool) {
@@ -917,10 +955,12 @@ final class GuidedTutorials: ObservableObject {
             let baseline = current.reelSwapBaseline ?? now
             let removed = current.reelSwapRemoved || !baseline.isSubset(of: now)
             let added = !now.subtracting(baseline).isEmpty
-            current.reelSwapBaseline = baseline
-            current.reelSwapRemoved = removed
-            run = current
-            if removed, !now.isEmpty, added || count(in: now) > 0 {
+            if current.reelSwapBaseline != baseline || current.reelSwapRemoved != removed {
+                current.reelSwapBaseline = baseline
+                current.reelSwapRemoved = removed
+                run = current
+            }
+            if removed, added, !now.isEmpty {
                 perform(.reelSwap)
             }
         default:
@@ -1039,11 +1079,12 @@ final class GuidedTutorials: ObservableObject {
 
     private func complete(output: URL?) {
         guard let current = run else { return }
-        let result = Completion(guide: current.guide, output: output, skippedStepTitles: current.skippedSteps)
+        let result = Completion(current, output: output)
         completion = result
         inPlaceCompletion = result
         self.run = nil
-        LuttySettings.shared.markTutorialCompleted(current.guide.rawValue)
+        // Skipping to the end is not practice, so Help shows no tick for it.
+        if !result.doneStepTitles.isEmpty { LuttySettings.shared.markTutorialCompleted(current.guide.rawValue) }
         LuttySettings.shared.clearResumeTutorial()
         onRunEnded?(current.guide, .completed, current.source, current.stashedWorkflowDraft, current.stashedUnifyReel)
     }
@@ -1104,6 +1145,8 @@ extension Workspace {
            current.kind == targetKind {
             return true
         }
+        let before = projectSession.activeProject?.manifest.id
+        let remembered = (url: tutorials.previousProjectURLBeforeTutorial, name: tutorials.previousProjectNameBeforeTutorial)
         if let current = projectSession.activeProject, !current.isScratch {
             tutorials.recordPreviousProjectBeforeTutorial(
                 url: current.packageURL,
@@ -1112,7 +1155,13 @@ extension Workspace {
         }
         // It closes the open project itself, so nothing else can open in between and be taken for the practice one.
         guard let practice = await createProject(kind: targetKind, name: "Tutorial · \(guide.title)"),
-              projectSession.activeProject?.manifest.id == practice else { return false }
+              projectSession.activeProject?.manifest.id == practice else {
+            // After Cancel the same project is still open, so there is nothing to offer a way back to.
+            if let before, projectSession.activeProject?.manifest.id == before {
+                tutorials.recordPreviousProjectBeforeTutorial(url: remembered.url, displayName: remembered.name)
+            }
+            return false
+        }
         tutorials.markTutorialScratchProjectActive(true, projectID: practice)
         return true
     }
@@ -1160,6 +1209,7 @@ extension Workspace {
     func beginIsolatedTutorial(_ guide: TutorialGuide) async {
         guard await prepareTutorialProjectIfNeeded(for: guide) else { return }
         beginTutorial(guide)
+        if guide == .teachLive, page == .record, record.section == .stream { tutorials.passOverFirstStep() }
     }
 
     /// Cancels the active tutorial and closes its practice project.

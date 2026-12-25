@@ -114,10 +114,14 @@ extension Workspace {
         clearSelectionOnSelectStep: Bool
     ) -> [URL] {
         ensureBundledExampleSamplesLoaded()
+        if collectionsLoaded { collections.close() }
+        if clipsLoaded { clips.close() }
+        setCullMode(false)
         let names = Set(guide.steps.filter { $0.action.kind != .example }.flatMap(\.samples))
         let samples = examples.filter { names.contains($0.deletingPathExtension().lastPathComponent) }
         let kinds = Set(guide.steps.map(\.action.kind))
-        if clearSelectionOnSelectStep, kinds.contains(.select) { clearSelection() }
+        // Copy for WhatsApp takes the whole selection, so one left from an earlier guide would be copied instead.
+        if clearSelectionOnSelectStep, kinds.contains(.select) || kinds.contains(.copyForWhatsApp) { clearSelection() }
         // Select, Add and Copy for WhatsApp steps mark the media selector, so a hidden one shows.
         // Steps whose control is in the inspector need it on screen, so a hidden inspector shows. Split at Playhead and
         // the ruler are in the lanes, so collapsed lanes expand. One layout change.
@@ -134,7 +138,7 @@ extension Workspace {
         if !kinds.contains(.exportScope) && !kinds.contains(.select) && !kinds.contains(.batchExport) {
             exportScope = .current
         }
-        if kinds.contains(.batchPreset) || kinds.contains(.batchExport) {
+        if kinds.contains(.batchPreset) || kinds.contains(.batchExport) || kinds.contains(.preset) {
             batchExportMode = .files
         }
         if kinds.contains(.exportCarousel) {
@@ -143,6 +147,16 @@ extension Workspace {
             carouselDeliveryModeOverride = nil
             batchTargetScope = .selected
             batchMatchSubMode = .colour
+            if isPracticeProject {
+                if stashedTutorialCarouselExport == nil {
+                    stashedTutorialCarouselExport = (batchCarouselOptions, exportLocation)
+                }
+                batchCarouselOptions = CarouselBatchOptions()
+                exportLocation = false
+            }
+        }
+        if kinds.contains(.reelReorder), unifyLoaded, isPracticeProject || unify.selection.isEmpty {
+            unify.options.order = .given
         }
         return samples
     }

@@ -132,10 +132,12 @@ extension Workspace {
 
     /// Marks `urls` as one undo step and says how many changed.
     func markFiles(_ mark: MediaMark, urls: Set<URL>) {
+        guard libraryMarksLoaded, !urls.isEmpty else { return }
         let changed = urls.count { workflow.mark(for: $0) != mark }
-        guard markMedia(mark, urls: urls) else { return }
+        if markMedia(mark, urls: urls) {
+            reportWorkflowStatus(LibrarySelection.markStatus(mark, changed: changed))
+        }
         tutorials.perform(.mark(mark))
-        reportWorkflowStatus(LibrarySelection.markStatus(mark, changed: changed))
     }
 
     /// Copies the usual edit groups of the file on screen onto the rest of the selection, leaving the clipboard alone.

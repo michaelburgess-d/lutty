@@ -1,5 +1,6 @@
 @preconcurrency import AVFoundation
 import CoreGraphics
+import CoreImage
 import CoreMedia
 import Darwin
 import Foundation
@@ -21,6 +22,10 @@ public struct PlannedClip: Codable, Equatable, Identifiable, Sendable {
     public var captionsFile: URL?
     /// Note when captions are enabled but no `.srt` will be written for this clip (e.g. no spoken words).
     public var captionsNote: String?
+    /// True when this file opens with its title on a card.
+    public var titleCard: Bool
+    /// Why there is no card, when the sequence asks for one.
+    public var titleCardNote: String?
     /// Non-blocking note about this output (e.g. when Original is letterboxed inside a fixed-shape preset).
     public var note: String?
     /// Why it can't be exported, such as being cut out of the edited film or a preset that cannot make this shape.
@@ -30,7 +35,7 @@ public struct PlannedClip: Codable, Equatable, Identifiable, Sendable {
     public var planKey: String { "\(id.uuidString)-\(shape.rawValue)" }
 
     private enum CodingKeys: String, CodingKey {
-        case id, index, title, shape, start, end, duration, file, captionsFile, captionsNote, note, problem
+        case id, index, title, shape, start, end, duration, file, captionsFile, captionsNote, titleCard, titleCardNote, note, problem
     }
 
     public init(
@@ -44,6 +49,8 @@ public struct PlannedClip: Codable, Equatable, Identifiable, Sendable {
         file: URL,
         captionsFile: URL? = nil,
         captionsNote: String? = nil,
+        titleCard: Bool = false,
+        titleCardNote: String? = nil,
         note: String? = nil,
         problem: String? = nil
     ) {
@@ -57,6 +64,8 @@ public struct PlannedClip: Codable, Equatable, Identifiable, Sendable {
         self.file = file
         self.captionsFile = captionsFile
         self.captionsNote = captionsNote
+        self.titleCard = titleCard
+        self.titleCardNote = titleCardNote
         self.note = note
         self.problem = problem
     }
@@ -73,9 +82,19 @@ public struct PlannedClip: Codable, Equatable, Identifiable, Sendable {
         file = try container.decode(URL.self, forKey: .file)
         captionsFile = try container.decodeIfPresent(URL.self, forKey: .captionsFile)
         captionsNote = try container.decodeIfPresent(String.self, forKey: .captionsNote)
+        titleCard = try container.decodeIfPresent(Bool.self, forKey: .titleCard) ?? false
+        titleCardNote = try container.decodeIfPresent(String.self, forKey: .titleCardNote)
         note = try container.decodeIfPresent(String.self, forKey: .note)
         problem = try container.decodeIfPresent(String.self, forKey: .problem)
     }
+}
+
+/// One clip's opening frame with its title card, as it will export in one shape.
+public struct ClipCardPreview: Identifiable, Sendable {
+    public let shape: ClipShape
+    public let image: CGImage
+
+    public var id: ClipShape { shape }
 }
 
 public struct ClipExportOptions: Sendable {
@@ -602,37 +621,9 @@ public enum ClipExport {
             for item in readyItems where seenShapes.insert(item.planned.shape).inserted {
                 try Task.checkCancellation()
                 guard let repGrade = item.grade else { continue }
-                var shapeFullGrade = fullGrade
-                shapeFullGrade.crop = repGrade.crop
-                shapeFullGrade.customCropRatio = repGrade.customCropRatio
-                shapeFullGrade.cropRectangle = repGrade.cropRectangle
-
-                let config = try ProductionExport.Configuration(source: film, preset: options.preset, settings: item.settings)
-                let ext = try config.checkDestination(item.planned.file)
-                // Only crop geometry is needed here; leave planningBytes nil so per-clip size caps never fail on the full film.
-                let shapePlan = try config.resolve(
-                    bounds: extent,
-                    grade: shapeFullGrade,
-                    aspect: item.aspect,
-                    ext: ext,
-                    duration: max(0.01, analysis.track.sourceDuration.seconds),
-                    fps: sourceFPS,
-                    audioTrackCount: 0,
-                    planningBytes: nil,
-                    sourceWarnings: [],
-                    frameDuration: nil,
-                    contentComplexity: nil,
-                    sourceIsHDR: false
-                )
-                var solveGrade = shapeFullGrade
-                solveGrade.crop = .original
-                solveGrade.cropRectangle = shapePlan.normalizedCrop
-                reference.stabilisationByShape[item.planned.shape] = StabilisationSolver.solve(
-                    track: analysis.track,
-                    settings: solveGrade.stabilisation,
-                    grade: solveGrade,
-                    timeMap: fullTimeMap,
-                    sourceExtent: extent
+                reference.stabilisationByShape[item.planned.shape] = try stabilisation(
+                    film: film, fullGrade: fullGrade, shapeGrade: repGrade, item: item, options: options,
+                    track: analysis.track, timeMap: fullTimeMap, extent: extent, sourceFPS: sourceFPS
                 )
             }
         }
@@ -640,10 +631,122 @@ public enum ClipExport {
         return reference
     }
 
+    /// Solves stabilisation over the whole film, framed as one shape's clips are.
+    private static func stabilisation(
+        film: URL, fullGrade: Grade, shapeGrade: Grade, item: PreparedClip, options: ClipExportOptions,
+        track: StabilisationMotionTrack, timeMap: TimelineTimeMap?, extent: CGRect, sourceFPS: Double?
+    ) throws -> StabilisationSolution {
+        var solveGrade = fullGrade
+        solveGrade.crop = shapeGrade.crop
+        solveGrade.customCropRatio = shapeGrade.customCropRatio
+        solveGrade.cropRectangle = shapeGrade.cropRectangle
+        let shapePlan = try resolvedPlan(
+            film: film, grade: solveGrade, aspect: item.aspect, settings: item.settings, options: options,
+            file: item.planned.file, bounds: extent, duration: track.sourceDuration.seconds, fps: sourceFPS
+        )
+        solveGrade.crop = .original
+        solveGrade.cropRectangle = shapePlan.normalizedCrop
+        return StabilisationSolver.solve(
+            track: track,
+            settings: solveGrade.stabilisation,
+            grade: solveGrade,
+            timeMap: timeMap,
+            sourceExtent: extent
+        )
+    }
+
+    // MARK: - Title Card Preview
+
+    /// One clip's opening as it will export, with its title card, in each shape that can be exported. Empty when the
+    /// clip gets no card. Stabilisation shows only once the film has been analysed for it.
+    public static func cardPreviews(_ sequence: ClipSequence, clip: UUID, grade: Grade, options: ClipExportOptions,
+                                    longEdge: Int = 480) async throws -> [ClipCardPreview] {
+        guard sequence.titleCard else { return [] }
+        var sequence = sequence
+        sequence.captions = false
+        let batch = try await prepare(
+            sequence, grade: grade, to: FileManager.default.temporaryDirectory, options: options, only: clip
+        )
+        let film = URL(fileURLWithPath: sequence.path)
+        let items = batch.items.filter { $0.planned.titleCard && $0.planned.problem == nil }
+        guard !items.isEmpty, let bounds = batch.sourceBounds else { return [] }
+
+        var track: StabilisationMotionTrack?
+        var timeMap: TimelineTimeMap?
+        if grade.stabilisation.enabled {
+            let analyzer = StabilisationAnalyzer.override ?? .shared
+            track = await analyzer.cachedTrack(
+                for: film, includeRollingShutter: grade.stabilisation.rollingShutter != .off
+            )
+            if let track, grade.timeline.hasEdits {
+                timeMap = grade.timeline.timeMap(sourceDuration: track.sourceDuration.cmTime)
+            }
+        }
+
+        let engine = GradeEngine()
+        var previews: [ClipCardPreview] = []
+        for item in items {
+            try Task.checkCancellation()
+            guard var clipGrade = item.grade else { continue }
+            if let track {
+                clipGrade.stabilisationSolution = try stabilisation(
+                    film: film, fullGrade: grade, shapeGrade: clipGrade, item: item, options: options,
+                    track: track, timeMap: timeMap, extent: bounds, sourceFPS: batch.sourceFPS
+                )
+            } else {
+                clipGrade.stabilisation.enabled = false
+            }
+            let duration = item.planned.duration
+            let frame = try await engine.editedVideoFrameWithHDR(
+                from: film, at: ClipTitleCard.length(inClipOf: duration) / 2, with: clipGrade
+            )
+            let decision: Grade
+            if frame.isGap {
+                decision = MultiPreviewCell.gapGrade(clipGrade)
+            } else {
+                decision = try await engine.preparedGrade(for: film, with: clipGrade)
+            }
+            let sourceIsHDR = ViewerSurface.isHighDynamicRange(sourceIsTaggedHDR: frame.hasHDRTransfer, input: decision.input)
+            let plan = try resolvedPlan(
+                film: film, grade: clipGrade, aspect: item.aspect, settings: item.settings, options: options,
+                file: item.planned.file, bounds: bounds, duration: duration, fps: batch.sourceFPS, sourceIsHDR: sourceIsHDR
+            )
+            let scale = min(1, Double(longEdge) / Double(max(plan.width, plan.height)))
+            let size = CGSize(width: max(1, (Double(plan.width) * scale).rounded()),
+                              height: max(1, (Double(plan.height) * scale).rounded()))
+            let rendered = ProductionExport.render(
+                frame.image,
+                plan: plan,
+                grade: decision,
+                engine: engine,
+                opaque: true,
+                time: frame.time,
+                pictureUnavailable: frame.isGap,
+                size: size,
+                pictureOwner: frame.isGap ? nil : frame.pictureOwner,
+                sourceTime: frame.isGap ? .invalid : frame.sourceTime,
+                sourceIsHDR: sourceIsHDR,
+                clipDuration: duration
+            )
+            let mapped = StillGamutMapping.apply(plan.viewingTransform.apply(to: rendered), to: .sRGB)
+            guard let picture = engine.context.createCGImage(
+                ExportDither.apply8Bit(mapped, in: StillColorSpace.sRGB.cgColorSpace, seed: 0),
+                from: CGRect(origin: .zero, size: size),
+                format: .RGBA8,
+                colorSpace: StillColorSpace.sRGB.cgColorSpace
+            ) else {
+                throw LuttyError.message("Could not show the title card.")
+            }
+            previews.append(ClipCardPreview(shape: item.planned.shape, image: picture))
+        }
+        return previews
+    }
+
     // MARK: - Planning & Grade Isolation
 
+    /// `only` prepares one clip, included or not, to preview it.
     private static func prepare(_ sequence: ClipSequence, grade: Grade, to folder: URL,
-                                options: ClipExportOptions) async throws -> PreparedBatch {
+                                options: ClipExportOptions, only: UUID? = nil) async throws -> PreparedBatch {
         try Task.checkCancellation()
         let film = URL(fileURLWithPath: sequence.path)
         guard film.isFileURL, FileManager.default.fileExists(atPath: film.path) else {
@@ -721,8 +824,9 @@ public enum ClipExport {
         var names = OutputNameAllocator()
         var prepared: [PreparedClip] = []
         let included: [(number: Int, clip: SequenceClip)] = sequence.clips.enumerated().compactMap { offset, clip in
-            clip.isIncluded ? (offset + 1, clip) : nil
+            (only.map { $0 == clip.id } ?? clip.isIncluded) ? (offset + 1, clip) : nil
         }
+        var cardFrames: [ClipShape: CGSize] = [:]
         prepared.reserveCapacity(included.count * shapes.count)
 
         for (offset, entry) in included.enumerated() {
@@ -753,7 +857,7 @@ public enum ClipExport {
                     let changed = clipGrade.timeline.keepOnly(
                         sourceRanges: [startTime..<endTime],
                         sourceDuration: sourceDuration,
-                        preservingGaps: true
+                        keepsGaps: true
                     )
                     let alreadyMatchesClip = oldSegments.allSatisfy { segment in
                         if segment.isFreeze {
@@ -861,15 +965,27 @@ public enum ClipExport {
                 let wantsSRT = rowProblem == nil && clipSRT != nil
                 let allocated = names.allocate(in: targetFolder, stem: stem, videoExt: ext, withSRT: wantsSRT)
 
-                let finalGrade: Grade?
+                var finalGrade: Grade?
+                var hasCard = false
                 if rowProblem == nil, let baseClipGrade {
-                    if cropToShape {
-                        finalGrade = applyShapeCrop(shape, to: baseClipGrade, bounds: sourceBounds)
-                    } else {
-                        finalGrade = baseClipGrade
+                    var shapedGrade = cropToShape
+                        ? applyShapeCrop(shape, to: baseClipGrade, bounds: sourceBounds)
+                        : baseClipGrade
+                    if sequence.titleCard, clip.hasTitle {
+                        // Every clip in one shape has the same frame.
+                        let frame = cardFrames[shape] ?? outputFrame(
+                            film: film, grade: shapedGrade, aspect: aspect, settings: settings, options: options,
+                            file: allocated.video, bounds: sourceBounds, duration: exportedDuration, fps: sourceFPS
+                        )
+                        cardFrames[shape] = frame
+                        if let card = ClipTitleCard.overlay(
+                            title: clip.title, style: sequence.titleStyle, clipDuration: exportedDuration, frame: frame
+                        ) {
+                            shapedGrade.textOverlays.append(card)
+                            hasCard = true
+                        }
                     }
-                } else {
-                    finalGrade = nil
+                    finalGrade = shapedGrade
                 }
 
                 prepared.append(PreparedClip(
@@ -884,6 +1000,9 @@ public enum ClipExport {
                         file: allocated.video,
                         captionsFile: allocated.srt,
                         captionsNote: rowProblem == nil ? clipCaptionsNote : nil,
+                        titleCard: hasCard,
+                        titleCardNote: sequence.titleCard && rowProblem == nil && !hasCard
+                            ? ClipTitleCard.missingTitleNote : nil,
                         note: rowNote,
                         problem: rowProblem
                     ),
@@ -896,6 +1015,41 @@ public enum ClipExport {
         }
 
         return PreparedBatch(items: prepared, sourceBounds: sourceBounds, sourceFPS: sourceFPS)
+    }
+
+    /// The picture size one clip exports at, for laying out its title card.
+    private static func outputFrame(
+        film: URL, grade: Grade, aspect: String, settings: [String: String], options: ClipExportOptions,
+        file: URL, bounds: CGRect?, duration: Double, fps: Double?
+    ) -> CGSize {
+        let bounds = bounds ?? CGRect(x: 0, y: 0, width: 1920, height: 1080)
+        let plan = try? resolvedPlan(
+            film: film, grade: grade, aspect: aspect, settings: settings, options: options,
+            file: file, bounds: bounds, duration: duration, fps: fps
+        )
+        return plan.map { CGSize(width: $0.width, height: $0.height) } ?? grade.cropBounds(in: bounds).size
+    }
+
+    /// The export plan for a picture alone. Size limits need the sound too, so they are left out.
+    private static func resolvedPlan(
+        film: URL, grade: Grade, aspect: String, settings: [String: String], options: ClipExportOptions,
+        file: URL, bounds: CGRect, duration: Double, fps: Double?, sourceIsHDR: Bool = false
+    ) throws -> ProductionExport.Plan {
+        let config = try ProductionExport.Configuration(source: film, preset: options.preset, settings: settings)
+        return try config.resolve(
+            bounds: bounds,
+            grade: grade,
+            aspect: aspect,
+            ext: config.checkDestination(file),
+            duration: max(0.01, duration),
+            fps: fps,
+            audioTrackCount: 0,
+            planningBytes: nil,
+            sourceWarnings: [],
+            frameDuration: nil,
+            contentComplexity: nil,
+            sourceIsHDR: sourceIsHDR
+        )
     }
 
     private static func editedSpan(of sourceRange: Range<CMTime>, in segments: [TimelineSegment]) -> (start: Double, end: Double)? {

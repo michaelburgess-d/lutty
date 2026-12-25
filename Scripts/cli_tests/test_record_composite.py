@@ -1452,6 +1452,89 @@ def composite_cli(cli, root):
     ws_plan = cli.call("composite", "plan", proj_path)
     assert ws_plan["workspaceApplied"] is True, ws_plan
     assert "screen" in ws_plan["appliedSourceEdits"], ws_plan
+    assert ws_plan["warnings"] == [], ws_plan
+
+    # 6b. Remove Passage across a camera-and-screen take keeps both in step, emits replayable workflow, and undoes cleanly
+    take_proj = root / "take-cut.composite.json"
+    cli.call(
+        "composite", "new", take_proj,
+        "--camera", cam_clip,
+        "--screen", screen_clip,
+        "--layout", "side-by-side",
+        "--width", "64",
+        "--height", "36",
+        "--fps", "24",
+        "--name", "Take Cut",
+        without_workspace=True,
+    )
+    cli.call(
+        "composite", "scene", take_proj,
+        "--action", "cut",
+        "--time", "1.2",
+        "--layout", "presenter",
+        without_workspace=True,
+    )
+    before_cut_plan = cli.call("composite", "plan", take_proj)
+    assert before_cut_plan["warnings"] == [], before_cut_plan
+    cut_wf = root / "remove-passage-wf.json"
+    removed_passage = cli.call(
+        "composite", "scene", take_proj,
+        "--action", "remove-range",
+        "--start", "0.4",
+        "--end", "0.8",
+        "--emit-workflow", cut_wf,
+    )
+    assert removed_passage["historyRecorded"] is True, removed_passage
+    assert Path(removed_passage["workflowPath"]).is_file(), removed_passage
+    for src in removed_passage["project"]["sources"]:
+        ranges = src.get("removedRanges", [])
+        assert len(ranges) == 1 and abs(ranges[0]["startSeconds"] - 0.4) < 1e-3 and abs(ranges[0]["endSeconds"] - 0.8) < 1e-3, src
+
+    after_cut_plan = cli.call("composite", "plan", take_proj)
+    assert after_cut_plan["warnings"] == [], after_cut_plan
+    assert abs(after_cut_plan["durationSeconds"] - (before_cut_plan["durationSeconds"] - 0.4)) < 0.05, (before_cut_plan, after_cut_plan)
+    assert len(after_cut_plan["scenes"]) == 2, after_cut_plan["scenes"]
+    post_cut_scene = after_cut_plan["scenes"][1]
+    assert abs(post_cut_scene["startSeconds"] - 0.8) < 1e-3, post_cut_scene
+    slots_by_id = {slot["sourceID"]: slot for slot in post_cut_scene["slots"] if slot.get("sourceID")}
+    cam_src_start = slots_by_id["camera"]["sourceTimeRange"]["startSeconds"]
+    scr_src_start = slots_by_id["screen"]["sourceTimeRange"]["startSeconds"]
+    assert abs(cam_src_start - 1.2) < 1e-2 and abs(scr_src_start - 1.2) < 1e-2, slots_by_id
+    assert abs(cam_src_start - scr_src_start) < 1e-4, slots_by_id
+
+    # Invalid remove-range calls fail cleanly without changing the project.
+    before_bad_cut = take_proj.read_bytes()
+    cli.call("composite", "scene", take_proj, "--action", "remove-range", "--start", "0.8", "--end", "0.4",
+             expected=("E_USAGE", 2))
+    cli.call("composite", "scene", take_proj, "--action", "remove-range", "--start", "0.0", "--end", "10.0",
+             expected=("E_COMPOSITE", 1))
+    assert take_proj.read_bytes() == before_bad_cut
+
+    # Undo puts back the removed passage on disk and in the plan.
+    cli.call("history", "undo")
+    undone_plan = cli.call("composite", "plan", take_proj)
+    assert abs(undone_plan["durationSeconds"] - before_cut_plan["durationSeconds"]) < 1e-3, (before_cut_plan, undone_plan)
+    undone_project = json.loads(take_proj.read_text())
+    assert all(not src.get("removedRanges") for src in undone_project["sources"]), undone_project
+
+    # Replaying the emitted workflow onto the restored project produces the same cut plan.
+    replayed_cut_plan = cli.call("composite", "plan", take_proj, "--workflow", cut_wf)
+    assert abs(replayed_cut_plan["durationSeconds"] - after_cut_plan["durationSeconds"]) < 1e-3, replayed_cut_plan
+    replayed_slots = {slot["sourceID"]: slot for slot in replayed_cut_plan["scenes"][1]["slots"] if slot.get("sourceID")}
+    assert abs(replayed_slots["camera"]["sourceTimeRange"]["startSeconds"] - 1.2) < 1e-2, replayed_slots
+    assert abs(replayed_slots["screen"]["sourceTimeRange"]["startSeconds"] - 1.2) < 1e-2, replayed_slots
+
+    # Cutting only Camera in Video triggers the mismatch warning in composite plan; undoing clears it.
+    cli.call("media", "add", cam_clip)
+    cli.call("media", "select", cam_clip)
+    cli.call("timeline", "trim", "0", "--edge", "leading", "--delta", "0.2")
+    mismatch_plan = cli.call("composite", "plan", take_proj)
+    assert mismatch_plan["warnings"] == [
+        "Camera and Screen were cut differently in Video, so they may be out of step. Undo those cuts, then use Remove Passage here."
+    ], mismatch_plan
+    cli.call("history", "undo")
+    cleared_plan = cli.call("composite", "plan", take_proj)
+    assert cleared_plan["warnings"] == [], cleared_plan
 
     # Also test Automation v12 Composite workflow replay via composite plan --workflow
     wf_path = root / "composite-wf.json"

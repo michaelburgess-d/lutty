@@ -326,8 +326,9 @@ extension Workspace {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             succeeded(doing: "create the export folder")
         } catch {
-            report(error, doing: "create the export folder", unaffected: "Nothing was exported.")
-            if tutorialBatch { tutorials.exportFailed(status) }
+            let failure = FailureText(doing: "create the export folder", unaffected: "Nothing was exported.", error: error)
+            report(failure)
+            if tutorialBatch { tutorials.exportFailed(failure.text) }
             return false
         }
 

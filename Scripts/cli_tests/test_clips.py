@@ -1,6 +1,7 @@
 """Turning one video into a numbered sequence of short clips, from silence detection to export."""
 
 from array import array
+import csv
 import json
 import math
 from pathlib import Path
@@ -49,6 +50,174 @@ def _video_dimensions(movie_path: Path) -> tuple[int, int]:
     video_streams = [s for s in probed["streams"] if s.get("codec_type") == "video"]
     assert video_streams, probed
     return int(video_streams[0]["width"]), int(video_streams[0]["height"])
+
+
+def _frame(movie_path: Path, seconds: float) -> tuple[bytes, int, int]:
+    """One decoded frame as RGB bytes, with its width and height."""
+    width, height = _video_dimensions(movie_path)
+    pixels = subprocess.run(
+        [
+            "ffmpeg", "-v", "error", "-ss", f"{seconds:.3f}", "-i", str(movie_path),
+            "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
+        ],
+        check=True,
+        capture_output=True,
+        timeout=30,
+    ).stdout
+    assert len(pixels) == width * height * 3, (len(pixels), width, height, movie_path)
+    return pixels, width, height
+
+
+def _changed_pixels(first: Path, second: Path, seconds: float) -> tuple[list[tuple[int, int]], int, int]:
+    """Places where two films clearly differ at one time, as (x, y) from the top left."""
+    a, width, height = _frame(first, seconds)
+    b, other_width, other_height = _frame(second, seconds)
+    assert (width, height) == (other_width, other_height), (first, second)
+    changed = [
+        (i % width, i // width)
+        for i in range(width * height)
+        if max(abs(a[i * 3 + c] - b[i * 3 + c]) for c in range(3)) > 40
+    ]
+    return changed, width, height
+
+
+def _check_titles_and_cards(cli, root):
+    """Titles suggested from what is said, the title card, and the contents file."""
+    folder = root / "titles"
+    folder.mkdir()
+    film = folder / "Light.mp4"
+    project = folder / "Light.luttyproj"
+    subprocess.run(
+        [
+            "ffmpeg", "-v", "error", "-y",
+            "-f", "lavfi", "-i", "color=c=0x305070:s=320x180:r=24:d=6.0",
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=6.0",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k",
+            "-shortest", "-threads", "1", str(film),
+        ],
+        check=True,
+        timeout=30,
+    )
+    subtitles = folder / "Light.srt"
+    subtitles.write_text(
+        "1\n00:00:00,200 --> 00:00:02,200\n<i>Um, so today we look at how light falls</i>\non a face from one side.\n\n"
+        "2\n00:00:02,600 --> 00:00:04,400\nNow, move the lamp closer.\n",
+        encoding="utf-8",
+    )
+    cli.call("project", "init", project, "--kind", "edit", without_workspace=True)
+    _pcall(cli, project, "project", "media", "add", film)
+
+    def call(*args, **kwargs):
+        return _pcall(cli, project, "clips", *args, **kwargs)
+
+    def titles_now():
+        return [clip["title"] for clip in call("show", film)["clips"]]
+
+    call("add", film, "--start", "0", "--end", "2.4")
+    call("add", film, "--start", "2.4", "--end", "4.8", "--title", "Soft light")
+    call("add", film, "--start", "4.8", "--end", "5.9")
+
+    # A dry run only says what it would do. The real one fills empty titles, keeps the typed one, and is one Undo step.
+    from_speech = "Today we look at how light falls on a face from…"
+    tried = call("titles", film, "--dry-run")
+    assert tried["source"] == "subtitles" and tried["dryRun"] is True and tried["changed"] is False, tried
+    assert [item["title"] for item in tried["suggested"]] == [from_speech], tried
+    assert tried["noSpeech"] == [3], tried
+    assert titles_now() == ["", "Soft light", ""]
+
+    named = call("titles", film)
+    assert named["changed"] is True and titles_now() == [from_speech, "Soft light", ""], named
+    assert [clip["titleSuggested"] for clip in named["clips"]] == [True, False, False], named
+    assert call("undo")["undone"] == "Suggest Titles"
+    assert titles_now() == ["", "Soft light", ""]
+    call("redo")
+
+    # A saved transcript comes before the subtitles. It replaces a suggested title but not a typed one.
+    fixture = folder / "transcript.json"
+    fixture.write_text(json.dumps({
+        "language": "en-GB",
+        "tokens": [
+            {"text": "Okay", "startSeconds": 0.2, "endSeconds": 0.5, "confidence": 0.96},
+            {"text": "light", "startSeconds": 0.6, "endSeconds": 0.9, "confidence": 0.96},
+            {"text": "matters.", "startSeconds": 1.0, "endSeconds": 1.4, "confidence": 0.96},
+            {"text": "Closer.", "startSeconds": 3.0, "endSeconds": 3.4, "confidence": 0.96},
+        ],
+    }))
+    spoken = {"LUTTY_TRANSCRIPT_FIXTURE": str(fixture)}
+    _pcall(cli, project, "transcript", "analyze", "--file", film, "--language", "en-GB", env_overrides=spoken)
+    renamed = call("titles", film, env_overrides=spoken)
+    assert renamed["source"] == "transcript", renamed
+    assert titles_now() == ["Light matters", "Soft light", ""], renamed
+
+    # With neither, it says so and changes nothing.
+    subtitles.rename(folder / "elsewhere.srt")
+    call("titles", film, expected=("E_NO_SPEECH", 1))
+    assert titles_now() == ["Light matters", "Soft light", ""]
+
+    # The title card is off until asked for, is saved in the project, and can be undone.
+    assert call("options", film)["titleCard"] is False
+    saved = call("options", film, "--title-card", "on", "--title-style", "editorial-title")
+    assert saved["titleCard"] is True and saved["titleStyle"] == "editorial-title", saved
+    call("undo")
+    shown = call("show", film)
+    assert shown["titleCard"] is False and shown["titleStyle"] == "opening-title", shown
+    call("redo")
+    assert call("show", film)["titleCard"] is True
+    call("options", film, "--title-style", "lower-third", expected=("E_USAGE", 2))
+
+    # The card shows for the first 1.2 s of a 2.4 s clip, then goes. The clip is the same length with and without it.
+    with_card = call("export", film, folder / "with", "--title-style", "opening-title")
+    without = call("export", film, folder / "without", "--title-card", "off")
+    assert with_card["count"] == without["count"] == 3 and with_card["failed"] == without["failed"] == [], with_card
+    assert [row.get("titleCard", False) for row in with_card["saved"]] == [True, True, False], with_card
+    assert "titleCardNote" in with_card["saved"][2] and "titleCardNote" not in with_card["saved"][0], with_card
+    assert all("titleCard" not in row and "titleCardNote" not in row for row in without["saved"]), without
+    carded, plain = (Path(result["saved"][0]["file"]) for result in (with_card, without))
+    assert len(_changed_pixels(carded, plain, 0.0)[0]) > 100
+    assert len(_changed_pixels(carded, plain, 1.0)[0]) > 100
+    assert _changed_pixels(carded, plain, 1.4)[0] == []
+
+    # The second clip starts in the middle of the film. Its card is timed from its own start.
+    later = [Path(result["saved"][1]["file"]) for result in (with_card, without)]
+    assert len(_changed_pixels(*later, 0.0)[0]) > 100
+    assert len(_changed_pixels(*later, 1.0)[0]) > 100
+    assert _changed_pixels(*later, 1.4)[0] == []
+    lengths = [float(ffprobe_movie(path)["format"]["duration"]) for path in (carded, plain)]
+    assert abs(lengths[0] - lengths[1]) < 0.01, lengths
+
+    # A clip without a title gets no card.
+    untitled = [Path(result["saved"][2]["file"]) for result in (with_card, without)]
+    assert _changed_pixels(*untitled, 0.1)[0] == []
+
+    # A very long title in 9:16 wraps, and stays inside the part of the frame that a Reel leaves clear.
+    call("set", film, 1, "--title", "How soft light from one side shows the shape of a face, and why moving the lamp "
+         "a little closer makes the shadows gentler than turning it down")
+    call("set", film, 3, "--title", "{always}")
+    tall_card = call("export", film, folder / "tall", "--shape", "9x16", "--title-style", "opening-title")
+    tall_plain = call("export", film, folder / "tall-plain", "--shape", "9x16", "--title-card", "off")
+    marks, width, height = _changed_pixels(
+        Path(tall_card["saved"][0]["file"]), Path(tall_plain["saved"][0]["file"]), 0.3
+    )
+    assert height > width and len(marks) > 200, (width, height, len(marks))
+    columns, rows = [x for x, _ in marks], [y for _, y in marks]
+    assert min(columns) >= width * 0.13 and max(columns) <= width * 0.87, (width, min(columns), max(columns))
+    assert min(rows) >= height * 0.12 and max(rows) <= height * 0.80, (height, min(rows), max(rows))
+    assert max(rows) - min(rows) > height * 0.15, "The title should wrap over several lines."
+
+    # A title is drawn as typed. Read as a token, this one would draw nothing.
+    braces = [Path(result["saved"][2]["file"]) for result in (tall_card, tall_plain)]
+    assert len(_changed_pixels(*braces, 0.1)[0]) > 20
+
+    # The contents file has a row for each clip, and is never written over.
+    call("set", film, 1, "--title", "Light, from \"one side\"")
+    table = folder / "contents.csv"
+    written = call("contents", film, table)
+    assert written["count"] == 3 and written["output"] == cli_path(table), written
+    with table.open(encoding="utf-8-sig", newline="") as handle:
+        lines = list(csv.DictReader(handle))
+    assert [line["Title"] for line in lines] == ["Light, from \"one side\"", "Soft light", "{always}"], lines
+    assert lines[1]["Start"] == "00:00:02.400" and lines[1]["Files"] == "02 - Soft light.mp4", lines
+    call("contents", film, table, expected=("E_EXISTS", 1))
 
 
 @scenario(name="clips", tier="full", needs_samples=False, needs_ffmpeg=True, serial=True, tags=("project", "export"))
@@ -327,3 +496,5 @@ def clips(cli, root):
     saved_clips = json.loads((project / "clips.json").read_text())
     assert saved_clips["schemaVersion"] == 1
     assert saved_clips["items"] == [] and saved_clips["undoSteps"] == [] and saved_clips["redoSteps"] == [], saved_clips
+
+    _check_titles_and_cards(cli, root)

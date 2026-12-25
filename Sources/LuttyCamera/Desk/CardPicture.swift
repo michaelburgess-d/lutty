@@ -508,9 +508,9 @@ enum CardPreview {
     /// Preview for a clip: embedded JPEG (`covr`) inside the MP4, else the companion `.LRF` (its `covr` or a frame),
     /// else a bounded frame of the video. A damaged or half-written clip fails cleanly without hanging.
     static func screen(clip url: URL, fallback lrf: URL? = nil, timeout: Duration = .seconds(5)) async throws -> Data {
-        if let cover = try await offThread({ MP4Header.cover(in: try CardFileReader(url)) }) { return cover }
+        if let cover = try await offThread(.userInitiated, { MP4Header.cover(in: try CardFileReader(url)) }) { return cover }
         if let lrf {
-            if let cover = try await offThread({ (try? CardFileReader(lrf)).flatMap(MP4Header.cover(in:)) }) { return cover }
+            if let cover = try await offThread(.userInitiated, { (try? CardFileReader(lrf)).flatMap(MP4Header.cover(in:)) }) { return cover }
             if let frame = try? await videoFrame(of: lrf, timeout: timeout) { return frame }
             try Task.checkCancellation()
         }

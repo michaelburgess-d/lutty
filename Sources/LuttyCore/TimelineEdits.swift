@@ -1363,10 +1363,11 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
 
     /// Keeps only the specified source-time ranges within currently visible `.clip` footage,
     /// marking every non-retained span `.remove` (ripple-deleted) while preserving existing speed rates.
-    /// Pass `preservingGaps: true` to keep `.gap` spans (and their holds) that overlap `sourceRanges` instead of ripple-deleting them.
+    /// `keepsGaps` keeps gaps, with their holds, wherever they overlap `sourceRanges`, instead of closing them.
     /// Returns `false` if no retained range overlaps visible footage or the resulting timeline is unchanged.
     @discardableResult
-    public mutating func keepOnly(sourceRanges: [Range<CMTime>], sourceDuration: CMTime, preservingGaps: Bool = false) -> Bool {
+    public mutating func keepOnly(sourceRanges: [Range<CMTime>], sourceDuration: CMTime, keepsGaps: Bool = false,
+                                  makeID: () -> UUID = { UUID() }) -> Bool {
         guard TimelineTimeMath.isTimelineTime(sourceDuration), sourceDuration > .zero else { return false }
         let clamped: [Range<CMTime>] = sourceRanges.compactMap { range in
             guard TimelineTimeMath.isTimelineTime(range.lowerBound),
@@ -1410,7 +1411,7 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
             let start = index == 0 ? .zero : min(section.time(), sourceDuration)
             let nextStart = index + 1 < sections.count ? min(sections[index + 1].time(), sourceDuration) : sourceDuration
             guard start < nextStart else { continue }
-            let keepAsGap = preservingGaps && section.disposition == .gap
+            let keepAsGap = keepsGaps && section.disposition == .gap
             guard section.disposition == .keep || keepAsGap else {
                 rawPieces.append(SpanPiece(start: start, end: nextStart, disposition: .remove,
                                            rate: nil, ramp: nil, audioMode: .keepPitch, slowMotionMethod: .automatic,
@@ -1524,8 +1525,8 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
             } else if let reuse = piece.reuseID, usedIDs.insert(reuse).inserted {
                 id = reuse
             } else {
-                var fresh = UUID()
-                while !usedIDs.insert(fresh).inserted { fresh = UUID() }
+                var fresh = makeID()
+                while !usedIDs.insert(fresh).inserted { fresh = makeID() }
                 id = fresh
             }
             var built = Section(id: id, start: piece.start.seconds, startTime: piece.start,
@@ -1536,7 +1537,7 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
                                 slowMotionMethod: piece.disposition == .keep ? piece.slowMotionMethod : .automatic,
                                 isConformed: piece.disposition == .keep ? piece.isConformed : false,
                                 gainDB: piece.disposition == .keep ? piece.gainDB : 0)
-            if (piece.disposition == .keep || (preservingGaps && piece.disposition == .gap)),
+            if (piece.disposition == .keep || (keepsGaps && piece.disposition == .gap)),
                let hold = piece.hold, usedIDs.insert(hold.id).inserted {
                 built.hold = hold
             }

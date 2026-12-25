@@ -124,6 +124,9 @@ public struct CompositeSourceRegion: Codable, Equatable, Hashable, Sendable {
         }
     }
 
+    /// Whether this region covers only part of its recording.
+    public var isTimeBounded: Bool { startSeconds != nil || endSeconds != nil }
+
     /// Returns `true` when `timeSeconds` falls inside `[startSeconds ?? 0, endSeconds ?? +inf)`.
     public func covers(timeSeconds: Double) -> Bool {
         guard timeSeconds.isFinite, timeSeconds >= 0 else { return false }
@@ -218,6 +221,33 @@ public struct CompositeIgnoreRegion: Codable, Equatable, Hashable, Identifiable,
     }
 }
 
+/// Part of a recording left out of a Composite, in the recording's own seconds.
+public struct CompositeRemovedRange: Codable, Equatable, Hashable, Sendable {
+    public var startSeconds: Double
+    public var endSeconds: Double
+
+    public init(startSeconds: Double, endSeconds: Double) {
+        self.startSeconds = startSeconds
+        self.endSeconds = endSeconds
+    }
+}
+
+public extension CompositeSource {
+    /// How much `removedRanges` takes out between two native times.
+    func removedSeconds(from start: Double, to end: Double) -> Double {
+        removedRanges.reduce(0) { $0 + max(0, min(end, $1.endSeconds) - max(start, $1.startSeconds)) }
+    }
+
+    /// How long this source plays in the project, given its file's full length.
+    func playedSeconds(ofDuration duration: Double) -> Double {
+        guard !isStillImage, duration > 0 else { return max(0, duration) }
+        var start = min(duration, max(0, trimStartSeconds ?? 0))
+        var end = min(duration, trimEndSeconds ?? duration)
+        if end <= start { (start, end) = (0, duration) }
+        return end - start - removedSeconds(from: start, to: end)
+    }
+}
+
 /// One media file (video, still image, or audio) participating in a `CompositeProject`.
 public struct CompositeSource: Codable, Equatable, Hashable, Identifiable, Sendable {
     public var id: String
@@ -247,6 +277,9 @@ public struct CompositeSource: Codable, Equatable, Hashable, Identifiable, Senda
     public var trimStartSeconds: Double?
     /// Optional source trim end in native seconds (e.g. trailing silence trim from `Tidy` preset).
     public var trimEndSeconds: Double?
+    /// Parts of the recording cut out of this project, in native seconds, in order and apart.
+    /// The recording's own cuts in Video still apply.
+    public var removedRanges: [CompositeRemovedRange]
     /// Optional embedded per-source audio cleanup edits (e.g. voice isolation / loudness from `Tidy` preset).
     public var audioEdits: AudioEdits?
 
@@ -267,6 +300,7 @@ public struct CompositeSource: Codable, Equatable, Hashable, Identifiable, Senda
         region: CompositeSourceRegion? = nil,
         trimStartSeconds: Double? = nil,
         trimEndSeconds: Double? = nil,
+        removedRanges: [CompositeRemovedRange] = [],
         audioEdits: AudioEdits? = nil
     ) {
         self.id = id
@@ -285,6 +319,7 @@ public struct CompositeSource: Codable, Equatable, Hashable, Identifiable, Senda
         self.region = region
         self.trimStartSeconds = trimStartSeconds
         self.trimEndSeconds = trimEndSeconds
+        self.removedRanges = removedRanges
         self.audioEdits = audioEdits
     }
 
@@ -305,6 +340,7 @@ public struct CompositeSource: Codable, Equatable, Hashable, Identifiable, Senda
         case region
         case trimStartSeconds
         case trimEndSeconds
+        case removedRanges
         case audioEdits
     }
 
@@ -326,6 +362,7 @@ public struct CompositeSource: Codable, Equatable, Hashable, Identifiable, Senda
         self.region = try container.decodeIfPresent(CompositeSourceRegion.self, forKey: .region)
         self.trimStartSeconds = try container.decodeIfPresent(Double.self, forKey: .trimStartSeconds)
         self.trimEndSeconds = try container.decodeIfPresent(Double.self, forKey: .trimEndSeconds)
+        self.removedRanges = try container.decodeIfPresent([CompositeRemovedRange].self, forKey: .removedRanges) ?? []
         self.audioEdits = try container.decodeIfPresent(AudioEdits.self, forKey: .audioEdits)
     }
 
@@ -347,6 +384,7 @@ public struct CompositeSource: Codable, Equatable, Hashable, Identifiable, Senda
         try container.encodeIfPresent(region, forKey: .region)
         try container.encodeIfPresent(trimStartSeconds, forKey: .trimStartSeconds)
         try container.encodeIfPresent(trimEndSeconds, forKey: .trimEndSeconds)
+        if !removedRanges.isEmpty { try container.encode(removedRanges, forKey: .removedRanges) }
         try container.encodeIfPresent(audioEdits, forKey: .audioEdits)
     }
 
@@ -367,6 +405,7 @@ public struct CompositeSource: Codable, Equatable, Hashable, Identifiable, Senda
         hasher.combine(region)
         hasher.combine(trimStartSeconds)
         hasher.combine(trimEndSeconds)
+        hasher.combine(removedRanges)
         if let audioEdits {
             hasher.combine(true)
             hasher.combine(audioEdits.muted)
@@ -1006,6 +1045,16 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
                         "Source '\(source.id)' trimEndSeconds must be finite and positive."
                     )
                 }
+            }
+            var removedUpTo = 0.0
+            for removed in source.removedRanges {
+                guard removed.startSeconds.isFinite, removed.endSeconds.isFinite,
+                      removed.startSeconds >= removedUpTo, removed.endSeconds > removed.startSeconds else {
+                    throw CompositeProjectError.validationFailed(
+                        "Source '\(source.id)' removedRanges must be in order, apart and start before they end."
+                    )
+                }
+                removedUpTo = removed.endSeconds
             }
             if let trimStart = source.trimStartSeconds, let trimEnd = source.trimEndSeconds {
                 guard trimStart < trimEnd else {
@@ -2186,14 +2235,24 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
         return "\(base)-\(n)"
     }
 
-    /// Converts a master-timeline timestamp to source-native seconds accounting for `offsetSeconds` and `trimStartSeconds`.
+    /// Converts a master-timeline timestamp to source-native seconds accounting for its offset, trim and removed ranges.
     public static func nativeTime(for source: CompositeSource, atMasterSeconds masterSeconds: Double) -> Double {
-        (masterSeconds - source.offsetSeconds) + (source.trimStartSeconds ?? 0)
+        let trimStart = source.trimStartSeconds ?? 0
+        var native = (masterSeconds - source.offsetSeconds) + trimStart
+        for removed in source.removedRanges where removed.endSeconds > trimStart {
+            let start = max(trimStart, removed.startSeconds)
+            guard native >= start - 1e-9 else { break }
+            native += removed.endSeconds - start
+        }
+        return native
     }
 
-    /// Converts a source-native timestamp back to master-timeline seconds accounting for `trimStartSeconds` and `offsetSeconds`.
+    /// Converts a source-native timestamp back to master-timeline seconds accounting for its offset, trim and removed ranges.
+    /// A moment that was removed gives the time of the cut.
     public static func masterTime(for source: CompositeSource, atNativeSeconds nativeSeconds: Double) -> Double {
-        (nativeSeconds - (source.trimStartSeconds ?? 0)) + source.offsetSeconds
+        let trimStart = source.trimStartSeconds ?? 0
+        return (nativeSeconds - trimStart) + source.offsetSeconds
+            - source.removedSeconds(from: trimStart, to: nativeSeconds)
     }
 
     internal func isSourceActive(_ source: CompositeSource, at timeSeconds: Double?) -> Bool {

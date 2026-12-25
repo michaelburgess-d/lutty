@@ -488,9 +488,11 @@ enum ScenarioHelp {
           4:5 Feed supports both photos and short videos in the same carousel.
 
         Variants
-          Reel from the same picks: lutty-cli --project ./DayOut.luttyproj unify run ./post/day-out.mp4 --scope picked --style highlights
+          Reel from the same five-star shots (spawn a Reel project first, then render):
+            lutty-cli --project ./DayOut.luttyproj project spawn ./DayOutReel.luttyproj --kind reel --scope picked
+            lutty-cli --project ./DayOutReel.luttyproj unify run ./post/day-out.mp4 --scope all --style highlights
           WhatsApp copy of one file: lutty-cli --project ./DayOut.luttyproj export run ./share --preset whatsapp --scope current --copy
-          In the app, click Style N Photos in Cull for Style & Send (M Match Light, ⌥←/⌥→ reorder, 1/2/3 Files/Carousel/Reel, ↩ Export).
+          In the app, click Style N Photos in Cull for Style & Send (M Match Light, ⌥←/⌥→ reorder, 1/2/3 turn Files, Carousel and Reel on or off, ↩ Export).
           Agents never delete originals, empty cards or post on your behalf.
         """,
         commands: [

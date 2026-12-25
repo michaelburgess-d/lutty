@@ -209,6 +209,10 @@ enum PaletteCommand: Sendable {
     case resetAllShotVolumes
     /// Levels speech loudness across shots by setting per-shot volumes.
     case levelDialogue
+    /// Marks the start of a Composite passage to remove at the playhead.
+    case compositeMarkPassageStart
+    /// Removes the marked passage from every recording in Composite.
+    case compositeRemovePassage
     /// Runs a Media › Collections command.
     case collection(CollectionPaletteCommand)
     /// Opens Media › Clip Sequence for the selected video.
@@ -667,7 +671,8 @@ extension Workspace {
         case .tab, .exportPreset, .userExportPreset, .textPreset, .unifyStyle, .media:
             return cropDraftNeedsConfirmation
         case .style, .recipe, .shellLayout, .externalViewerDisplay, .recordSteps, .selectPicks, .linkLook, .unlinkLook,
-             .applyShotVolumeToAll, .resetAllShotVolumes, .levelDialogue:
+             .applyShotVolumeToAll, .resetAllShotVolumes, .levelDialogue,
+             .compositeMarkPassageStart, .compositeRemovePassage:
             return false
         }
     }
@@ -872,6 +877,10 @@ extension Workspace {
             resetAllShotVolumes()
         case .levelDialogue:
             levelDialogue()
+        case .compositeMarkPassageStart:
+            record.composite.markPassageStart()
+        case .compositeRemovePassage:
+            record.composite.removeMarkedPassage()
         case .collection(let command):
             switch command {
             case .openCollections:
@@ -1273,6 +1282,12 @@ extension Workspace {
             return resetAllShotVolumesDisabledReason
         case .levelDialogue:
             return levelDialogueDisabledReason
+        case .compositeMarkPassageStart:
+            guard isCompositeActive else { return "Only in Composite." }
+            return record.composite.markPassageStartDisabledReason()
+        case .compositeRemovePassage:
+            guard isCompositeActive else { return "Only in Composite." }
+            return record.composite.removePassageDisabledReason()
         case .collection(let command):
             if !hasActiveProject { return "Open or start a project first" }
             if !supportsCollections { return "Collections need a Photo & Video or Reel project" }
@@ -1617,6 +1632,26 @@ extension Workspace {
             disabledReason: paletteUnavailableReason(.levelDialogue)
         )
         entries.append((levelDialogueEntry, .levelDialogue))
+
+        let markPassageEntry = PaletteEntry(
+            id: "action.compositeMarkPassageStart",
+            kind: .action,
+            title: "Mark Passage Start",
+            keywords: ["composite", "mark", "start", "passage", "cut", "remove", "range"],
+            suggestedAction: "Run",
+            disabledReason: paletteUnavailableReason(.compositeMarkPassageStart)
+        )
+        entries.append((markPassageEntry, .compositeMarkPassageStart))
+
+        let removePassageEntry = PaletteEntry(
+            id: "action.compositeRemovePassage",
+            kind: .action,
+            title: "Remove Passage",
+            keywords: ["composite", "remove passage", "cut", "delete", "range", "take", "trim"],
+            suggestedAction: "Run",
+            disabledReason: paletteUnavailableReason(.compositeRemovePassage)
+        )
+        entries.append((removePassageEntry, .compositeRemovePassage))
 
         for command in CollectionPaletteCommand.allCases {
             let entry = PaletteEntry(

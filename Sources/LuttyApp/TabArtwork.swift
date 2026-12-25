@@ -65,6 +65,7 @@ struct LuttyPaneMasthead: View {
                 current: nil as TabPage?, fit: mastheadFit, accent: tabAccent,
                 currentValue: "Current page"
             ) { if let target = $0 { workspace.open(target) } }
+                .tutorialTarget(tutorialTarget)
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel(page.railPage.railLabel + " sections")
                 .accessibilityIdentifier("lutty.sections." + page.railPage.automationName)

@@ -932,8 +932,10 @@ def preview_and_tutorial(cli, root):
         "day-out-to-post", "one-video-many-clips"]
     fix_part = tutorial("list", "--group", "fix-part")["tutorials"]
     assert [g["id"] for g in fix_part] == ["smart-masks", "depth", "objectTracking", "touch-up", "local-brush"]
-    record_stream = tutorial("list", "--group", "record-stream")["tutorials"]
-    assert [g["id"] for g in record_stream] == ["teach-live"]
+    whole_jobs = tutorial("list", "--group", "whole-jobs")["tutorials"]
+    assert [g["id"] for g in whole_jobs] == [
+        "trim-and-send", "snap-and-send", "teach-live", "fly-pick-share", "share-to-post",
+        "day-out-to-post", "one-video-many-clips"]
     checked = tutorial("check")
     assert checked["ok"] and checked["checked"] == 37 and checked["problems"] == []
     guide = tutorial("show", "video")
