@@ -14,21 +14,22 @@ struct CompositeAnnotationsOverlay: View {
     let canvasSize: CGSize
     var interactive: Bool = true
 
-    @MainActor
-    private final class DragState: ObservableObject {
-        @Published var activeID: String?
-        @Published var startAnnotation: CompositeAnnotation?
-        @Published var activeHandle: CompositeResizeHandle?
-        @Published var activeEndpoint: ArrowEndpoint?
-        @Published var isMoving = false
+    private enum Part: Equatable {
+        case body, arrowStart, arrowEnd
+        case handle(CompositeResizeHandle)
     }
 
-    private enum ArrowEndpoint: Equatable {
-        case start
-        case end
+    @MainActor
+    private final class DragState: ObservableObject {
+        var part: Part?
+        var start: CompositeAnnotation?
+        /// Where the drag that Escape ended began. The rest of that drag does nothing.
+        var cancelledFrom: CGPoint?
+        var location: CGPoint?
     }
 
     @StateObject private var drag = DragState()
+    @GestureState private var isPressed = false
 
     var body: some View {
         let items = composite.annotationCanvasItems(at: playback.currentTime, displaySize: canvasSize)
@@ -38,14 +39,16 @@ struct CompositeAnnotationsOverlay: View {
             }
         }
         .frame(width: canvasSize.width, height: canvasSize.height, alignment: .topLeading)
-        .onExitCommand {
-            if drag.activeID != nil {
-                resetDrag()
-                composite.cancelPreviewedAnnotation()
-            } else if composite.selectedAnnotationID != nil {
-                composite.selectAnnotation(nil)
-            }
+        // Escape deselects the callout and puts it back.
+        .onChange(of: composite.selectedAnnotationID) { _, selected in
+            guard let start = drag.start, start.id != selected else { return }
+            drag.cancelledFrom = drag.location
+            cancelDrag()
         }
+        .onChange(of: isPressed) { _, pressed in
+            if !pressed { cancelDrag() }
+        }
+        .onDisappear { cancelDrag() }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("lutty.composite.annotations.overlay")
     }
@@ -119,29 +122,9 @@ struct CompositeAnnotationsOverlay: View {
                 composite.selectAnnotation(annotation.id)
             }
             .gesture(
-                DragGesture(minimumDistance: 2)
-                    .onChanged { value in
-                        guard interactive else { return }
-                        if !drag.isMoving || drag.activeID != annotation.id {
-                            composite.selectAnnotation(annotation.id)
-                            drag.isMoving = true
-                            drag.activeID = annotation.id
-                            drag.startAnnotation = annotation
-                        }
-                        guard let start = drag.startAnnotation else { return }
-                        let delta = normalizedDelta(from: value.translation, item: item)
-                        composite.previewAnnotation(id: annotation.id) { current in
-                            current = start
-                            CompositeWorkspace.translateAnnotation(&current, dx: delta.dx, dy: delta.dy)
-                        }
-                    }
-                    .onEnded { _ in
-                        guard drag.isMoving, drag.activeID == annotation.id else { return }
-                        resetDrag()
-                        composite.commitPreviewedAnnotation(label: "Move \(annotation.kind.title)")
-                    }
+                moveGesture(item)
             )
-            .accessibilityLabel(annotation.displayTitle())
+            .accessibilityLabel(item.placed.displayTitle)
             .accessibilityValue(isSelected ? "Selected" : "Annotation")
             .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
 
@@ -150,37 +133,16 @@ struct CompositeAnnotationsOverlay: View {
                     rect: hitRect,
                     tint: LuttyTheme.accent,
                     onDragChanged: { handle, value in
-                        if drag.activeHandle != handle || drag.activeID != annotation.id {
-                            drag.activeID = annotation.id
-                            drag.activeHandle = handle
-                            drag.startAnnotation = annotation
-                        }
-                        guard let start = drag.startAnnotation else { return }
-                        let delta = normalizedDelta(from: value.translation, item: item)
-                        let lockAspect = annotation.kind == .step || NSEvent.modifierFlags.contains(.shift)
-                        let resized = CompositeLayoutGeometry.resize(
-                            frame: start.rect,
-                            handle: handle,
-                            deltaX: delta.dx,
-                            deltaY: delta.dy,
-                            canvasSize: item.logicalCanvasSize,
-                            lockAspect: lockAspect,
-                            symmetricAroundCenter: NSEvent.modifierFlags.contains(.option)
+                        guard let start = dragStart(annotation, part: .handle(handle), value: value) else { return }
+                        let resized = resizedRect(
+                            start, item: item, handle: handle, by: value.translation,
+                            lockAspect: annotation.kind == .step || NSEvent.modifierFlags.contains(.shift),
+                            symmetric: NSEvent.modifierFlags.contains(.option)
                         )
-                        composite.previewAnnotation(id: annotation.id) { current in
-                            current.rect = CompositeAnnotation.clampedRect(resized)
-                        }
+                        composite.previewAnnotation(id: annotation.id) { $0.rect = resized }
                     },
-                    onDragEnded: { _, _ in
-                        guard drag.activeID == annotation.id else { return }
-                        resetDrag()
-                        composite.commitPreviewedAnnotation(label: "Resize \(annotation.kind.title)")
-                    },
-                    onDragCancelled: {
-                        guard drag.activeHandle != nil else { return }
-                        resetDrag()
-                        composite.cancelPreviewedAnnotation()
-                    },
+                    onDragEnded: { _, _ in commitDrag(label: "Resize \(annotation.kind.title)") },
+                    onDragCancelled: { cancelDrag() },
                     sizeText: "\(Int((annotation.rect.width * 100).rounded()))% wide, \(Int((annotation.rect.height * 100).rounded()))% high",
                     onNudgeEditing: { editing in
                         if !editing {
@@ -188,21 +150,12 @@ struct CompositeAnnotationsOverlay: View {
                         }
                     },
                     onNudge: { handle, right, down in
-                        let step = normalizedDelta(
-                            from: CGSize(width: CGFloat(right), height: CGFloat(down)),
-                            item: item
+                        let resized = resizedRect(
+                            annotation, item: item, handle: handle,
+                            by: CGSize(width: CGFloat(right), height: CGFloat(down)),
+                            lockAspect: annotation.kind == .step, symmetric: false
                         )
-                        let resized = CompositeLayoutGeometry.resize(
-                            frame: annotation.rect,
-                            handle: handle,
-                            deltaX: step.dx,
-                            deltaY: step.dy,
-                            canvasSize: item.logicalCanvasSize,
-                            lockAspect: annotation.kind == .step
-                        )
-                        composite.previewAnnotation(id: annotation.id) { current in
-                            current.rect = CompositeAnnotation.clampedRect(resized)
-                        }
+                        composite.previewAnnotation(id: annotation.id) { $0.rect = resized }
                     }
                 )
             }
@@ -246,41 +199,21 @@ struct CompositeAnnotationsOverlay: View {
                 composite.selectAnnotation(annotation.id)
             }
             .gesture(
-                DragGesture(minimumDistance: 2)
-                    .onChanged { value in
-                        guard interactive else { return }
-                        if !drag.isMoving || drag.activeID != annotation.id {
-                            composite.selectAnnotation(annotation.id)
-                            drag.isMoving = true
-                            drag.activeID = annotation.id
-                            drag.startAnnotation = annotation
-                        }
-                        guard let start = drag.startAnnotation else { return }
-                        let delta = normalizedDelta(from: value.translation, item: item)
-                        composite.previewAnnotation(id: annotation.id) { current in
-                            current = start
-                            CompositeWorkspace.translateAnnotation(&current, dx: delta.dx, dy: delta.dy)
-                        }
-                    }
-                    .onEnded { _ in
-                        guard drag.isMoving, drag.activeID == annotation.id else { return }
-                        resetDrag()
-                        composite.commitPreviewedAnnotation(label: "Move Arrow")
-                    }
+                moveGesture(item)
             )
-            .accessibilityLabel(annotation.displayTitle())
+            .accessibilityLabel(item.placed.displayTitle)
             .accessibilityValue(isSelected ? "Selected" : "Arrow annotation")
             .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
 
             if interactive && isSelected {
                 arrowEndpointHandle(
-                    endpoint: .start,
+                    endpoint: .arrowStart,
                     point: startPt,
                     item: item,
                     title: "Arrow tail"
                 )
                 arrowEndpointHandle(
-                    endpoint: .end,
+                    endpoint: .arrowEnd,
                     point: endPt,
                     item: item,
                     title: "Arrow tip"
@@ -290,13 +223,13 @@ struct CompositeAnnotationsOverlay: View {
     }
 
     private func arrowEndpointHandle(
-        endpoint: ArrowEndpoint,
+        endpoint: Part,
         point: CGPoint,
         item: CompositeAnnotationCanvasItem,
         title: String
     ) -> some View {
         let annotation = item.annotation
-        let coord = endpoint == .start ? annotation.effectiveArrowStart : annotation.effectiveArrowEnd
+        let coord = endpoint == .arrowStart ? annotation.effectiveArrowStart : annotation.effectiveArrowEnd
         let readout = "\(Int((coord.x * 100).rounded()))%, \(Int((coord.y * 100).rounded()))%"
         return Circle()
             .fill(LuttyTheme.primary)
@@ -318,50 +251,59 @@ struct CompositeAnnotationsOverlay: View {
                         from: CGSize(width: CGFloat(right), height: CGFloat(down)),
                         item: item
                     )
-                    composite.previewAnnotation(id: annotation.id) { current in
-                        if endpoint == .start {
-                            let s = current.effectiveArrowStart
-                            current.arrowStart = CompositePoint(x: s.x + delta.dx, y: s.y + delta.dy).clampedToUnit()
-                        } else {
-                            let e = current.effectiveArrowEnd
-                            current.arrowEnd = CompositePoint(x: e.x + delta.dx, y: e.y + delta.dy).clampedToUnit()
-                        }
-                    }
+                    moveEndpoint(endpoint, of: annotation, by: delta)
                 }
             )
             .position(point)
             .gesture(
                 DragGesture(minimumDistance: 1)
+                    .updating($isPressed) { _, pressed, _ in pressed = true }
                     .onChanged { value in
-                        if drag.activeEndpoint != endpoint || drag.activeID != annotation.id {
-                            drag.activeID = annotation.id
-                            drag.activeEndpoint = endpoint
-                            drag.startAnnotation = annotation
-                        }
-                        guard let start = drag.startAnnotation else { return }
-                        let delta = normalizedDelta(from: value.translation, item: item)
-                        composite.previewAnnotation(id: annotation.id) { current in
-                            if endpoint == .start {
-                                let base = start.effectiveArrowStart
-                                current.arrowStart = CompositePoint(
-                                    x: base.x + delta.dx,
-                                    y: base.y + delta.dy
-                                ).clampedToUnit()
-                            } else {
-                                let base = start.effectiveArrowEnd
-                                current.arrowEnd = CompositePoint(
-                                    x: base.x + delta.dx,
-                                    y: base.y + delta.dy
-                                ).clampedToUnit()
-                            }
-                        }
+                        guard let start = dragStart(annotation, part: endpoint, value: value) else { return }
+                        moveEndpoint(endpoint, of: start, by: normalizedDelta(from: value.translation, item: item))
                     }
-                    .onEnded { _ in
-                        guard drag.activeID == annotation.id else { return }
-                        resetDrag()
-                        composite.commitPreviewedAnnotation(label: "Resize Arrow")
-                    }
+                    .onEnded { _ in commitDrag(label: "Resize Arrow") }
             )
+    }
+
+    private func moveEndpoint(_ endpoint: Part, of start: CompositeAnnotation, by delta: (dx: Double, dy: Double)) {
+        let from = endpoint == .arrowStart ? start.effectiveArrowStart : start.effectiveArrowEnd
+        let to = CompositePoint(x: from.x + delta.dx, y: from.y + delta.dy).clampedToUnit()
+        composite.previewAnnotation(id: start.id) { current in
+            if endpoint == .arrowStart { current.arrowStart = to } else { current.arrowEnd = to }
+        }
+    }
+
+    private func moveGesture(_ item: CompositeAnnotationCanvasItem) -> some Gesture {
+        DragGesture(minimumDistance: 2)
+            .updating($isPressed) { _, pressed, _ in pressed = true }
+            .onChanged { value in
+                guard let start = dragStart(item.annotation, part: .body, value: value) else { return }
+                let delta = normalizedDelta(from: value.translation, item: item)
+                composite.previewAnnotation(id: start.id) { current in
+                    current = start
+                    CompositeWorkspace.translateAnnotation(&current, dx: delta.dx, dy: delta.dy)
+                }
+            }
+            .onEnded { _ in commitDrag(label: "Move \(item.annotation.kind.title)") }
+    }
+
+    /// The rectangle after dragging `handle`, in the callout's own space. In a mirrored slot the handle on the right of
+    /// the screen is the picture's left edge.
+    private func resizedRect(
+        _ start: CompositeAnnotation, item: CompositeAnnotationCanvasItem, handle: CompositeResizeHandle,
+        by translation: CGSize, lockAspect: Bool, symmetric: Bool
+    ) -> CompositeRect {
+        let delta = normalizedDelta(from: translation, item: item)
+        return CompositeAnnotation.clampedRect(CompositeLayoutGeometry.resize(
+            frame: start.rect,
+            handle: item.slotPlacement?.isMirrored == true ? handle.mirrored : handle,
+            deltaX: delta.dx,
+            deltaY: delta.dy,
+            canvasSize: item.slotPlacement?.rawSourceExtent.size ?? item.logicalCanvasSize,
+            lockAspect: lockAspect,
+            symmetricAroundCenter: symmetric
+        ))
     }
 
     /// Converts a drag translation in display points into normalized delta in the annotation's own anchor space.
@@ -386,11 +328,44 @@ struct CompositeAnnotationsOverlay: View {
         )
     }
 
-    private func resetDrag() {
-        drag.activeID = nil
-        drag.startAnnotation = nil
-        drag.activeHandle = nil
-        drag.activeEndpoint = nil
-        drag.isMoving = false
+    /// The callout as it was when this drag began, or `nil` once Escape has ended the drag.
+    private func dragStart(_ annotation: CompositeAnnotation, part: Part, value: DragGesture.Value) -> CompositeAnnotation? {
+        guard interactive, value.startLocation != drag.cancelledFrom else { return nil }
+        if drag.start?.id != annotation.id || drag.part != part {
+            composite.selectAnnotation(annotation.id)
+            drag.start = annotation
+            drag.part = part
+            drag.location = value.startLocation
+            drag.cancelledFrom = nil
+        }
+        return drag.start
+    }
+
+    private func commitDrag(label: String) {
+        guard drag.start != nil else { return }
+        drag.start = nil
+        drag.part = nil
+        composite.commitPreviewedAnnotation(label: label)
+    }
+
+    private func cancelDrag() {
+        guard drag.start != nil else { return }
+        drag.start = nil
+        drag.part = nil
+        composite.cancelPreviewedAnnotation()
+    }
+}
+
+private extension CompositeResizeHandle {
+    var mirrored: CompositeResizeHandle {
+        switch self {
+        case .topLeft: .topRight
+        case .topRight: .topLeft
+        case .left: .right
+        case .right: .left
+        case .bottomLeft: .bottomRight
+        case .bottomRight: .bottomLeft
+        case .top, .bottom: self
+        }
     }
 }

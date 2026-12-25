@@ -657,6 +657,11 @@ final class CompositeWorkspace: ObservableObject {
         replan(notifyPersistence: false)
     }
 
+    /// Puts back the project from before a drag, for a commit that plans again straight away.
+    func restoreAnnotationBaseline(_ baseline: CompositeProject) {
+        project = baseline
+    }
+
     private func syncHistoryFlags() {
         canUndo = history.canUndo
         canRedo = history.canRedo
@@ -1180,6 +1185,7 @@ final class CompositeWorkspace: ObservableObject {
         guard (try? saved.validate()) != nil else { return }
         cancelRegionEditing()
         resetDraftReviewState()
+        annotationDragBaselineProject = nil
         pause()
         loadedProjectDirectory = nil
         history.clear()
@@ -1202,8 +1208,10 @@ final class CompositeWorkspace: ObservableObject {
         }
         func movedSnapshot(_ snapshot: HistorySnapshot) -> HistorySnapshot {
             HistorySnapshot(project: moved(snapshot.project), selectedSceneID: snapshot.selectedSceneID,
-                            selectedSourceID: snapshot.selectedSourceID)
+                            selectedSourceID: snapshot.selectedSourceID,
+                            selectedAnnotationID: snapshot.selectedAnnotationID)
         }
+        annotationDragBaselineProject = annotationDragBaselineProject.map(moved)
         history.updateSnapshots(movedSnapshot)
         titleTypingStart?.history.updateSnapshots(movedSnapshot)
         offsetDragBaselineProject = offsetDragBaselineProject.map(moved)
@@ -2592,6 +2600,7 @@ final class CompositeWorkspace: ObservableObject {
             let loaded = try CompositeProject.load(from: url)
             cancelRegionEditing()
             pause()
+            annotationDragBaselineProject = nil
             loadedProjectDirectory = url.deletingLastPathComponent().standardizedFileURL
             commit("Open Composite Project") { $0 = loaded }
             selectedSceneID = loaded.scenes.first?.id
@@ -3645,6 +3654,7 @@ final class CompositeWorkspace: ObservableObject {
             merged.hideIgnoredRegions = hideIgnored
             merged.audio = mergedAudio
             merged.scenes = combinedScenes
+            merged = merged.takingAnnotations(project.annotations)
             if !keepCustomName {
                 merged.name = rebuilt.name
             }
@@ -3655,6 +3665,7 @@ final class CompositeWorkspace: ObservableObject {
             rebuilt.marks = project.marks
             rebuilt.redoMarkers = project.redoMarkers
             rebuilt.sourceSessionDirectory = project.sourceSessionDirectory
+            rebuilt = rebuilt.takingAnnotations(project.annotations)
         }
 
         // Seed known natural size immediately so resolution warnings are accurate before async probing completes.
@@ -3698,6 +3709,10 @@ final class CompositeWorkspace: ObservableObject {
         let regionCount = project.sources.filter { $0.region != nil }.count
         let stretchCount = sanitizedStretches.count
         notice = "Using \(regionCount) \(regionCount == 1 ? "region" : "regions") across \(stretchCount) \(stretchCount == 1 ? "stretch" : "stretches")."
+        let removedCallouts = before.annotations.count - project.annotations.count
+        if removedCallouts > 0 {
+            notice = (notice ?? "") + " \(removedCallouts) \(removedCallouts == 1 ? "callout" : "callouts") on the old picture \(removedCallouts == 1 ? "was" : "were") removed."
+        }
     }
 
     /// Applies one of the four Plan 81 single-recording clean-up presets as one Undoable + Automation step.

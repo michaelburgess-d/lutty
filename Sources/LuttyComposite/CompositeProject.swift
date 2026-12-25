@@ -1242,7 +1242,7 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
         }
 
         // Timed teaching annotations
-        try validateAnnotations(validSourceIDs: sourceIDs)
+        try Self.validateAnnotations(annotations, validSourceIDs: sourceIDs)
     }
 
     package static func isValidNormalizedRect(_ rect: CompositeRect) -> Bool {
@@ -1357,10 +1357,7 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
         }
         copy.audio.sourceLevels.removeValue(forKey: id)
         copy.audio.sourceMuted.removeValue(forKey: id)
-        if copy.annotations.contains(where: { $0.anchor.sourceID == id }) {
-            copy.annotations.removeAll { $0.anchor.sourceID == id }
-            copy = copy.renumberingStepAnnotations()
-        }
+        copy.annotations.removeAll { $0.anchor.sourceID == id }
         return copy
     }
 
@@ -1605,7 +1602,6 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
                 copy.annotations[idx].startSeconds += duration
                 copy.annotations[idx].endSeconds += duration
             }
-            copy = copy.renumberingStepAnnotations()
             // If a scene started strictly before `t` and spanned across `t`, split it around the card.
             if let spanningIdx = copy.scenes.lastIndex(where: { $0.startSeconds < t - epsilon }) {
                 let spanning = copy.scenes[spanningIdx]
@@ -1769,7 +1765,6 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
                 moved.endSeconds = max(moved.startSeconds + CompositeAnnotation.minimumDurationSeconds, annotation.endSeconds - cutTime)
                 return moved
             }
-            copy = copy.renumberingStepAnnotations()
         }
 
         return copy

@@ -8,7 +8,7 @@ struct CompositeAnnotationsPanelContent: View {
     @ObservedObject var composite: CompositeWorkspace
 
     var body: some View {
-        let ordered = composite.annotationsOrderedByTime
+        let ordered = composite.placedAnnotations
         let pausedReason = composite.isPlaying ? "Pause playback to place a callout at the playhead." : nil
 
         VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
@@ -51,11 +51,11 @@ struct CompositeAnnotationsPanelContent: View {
                 LuttyRowNote("Pause on a moment and add a Highlight, Arrow, or Step to explain what’s on screen.")
             } else {
                 VStack(alignment: .leading, spacing: 4) {
-                    ForEach(ordered) { annotation in
+                    ForEach(ordered) { placed in
                         CompositeAnnotationListRow(
                             composite: composite,
-                            annotation: annotation,
-                            isSelected: composite.selectedAnnotationID == annotation.id
+                            placed: placed,
+                            isSelected: composite.selectedAnnotationID == placed.id
                         )
                     }
                 }
@@ -64,9 +64,8 @@ struct CompositeAnnotationsPanelContent: View {
                 .accessibilityIdentifier("lutty.composite.annotations.list")
             }
 
-            if let selected = composite.selectedAnnotation {
-                LuttyDivider()
-                CompositeAnnotationInspectorEditor(composite: composite, annotation: selected)
+            if let selected = ordered.first(where: { $0.id == composite.selectedAnnotationID }) {
+                CompositeAnnotationInspectorEditor(composite: composite, placed: selected)
             }
         }
     }
@@ -75,17 +74,19 @@ struct CompositeAnnotationsPanelContent: View {
 /// One keyboard- and VoiceOver-accessible row in the time-ordered annotations list.
 private struct CompositeAnnotationListRow: View {
     @ObservedObject var composite: CompositeWorkspace
-    let annotation: CompositeAnnotation
+    let placed: CompositePlacedAnnotation
     let isSelected: Bool
+
+    private var annotation: CompositeAnnotation { placed.annotation }
 
     @FocusState private var isFocused: Bool
 
     var body: some View {
-        let masterStart = composite.project.masterStartSeconds(for: annotation)
-        let masterEnd = composite.project.masterEndSeconds(for: annotation)
-        let rangeText = "\(LuttyTimeFormat.tenths(max(0, masterStart))) – \(LuttyTimeFormat.tenths(max(0, masterEnd)))"
+        let rangeText = placed.isShown
+            ? "\(LuttyTimeFormat.tenths(placed.startSeconds)) – \(LuttyTimeFormat.tenths(placed.endSeconds))"
+            : "Cut from the video"
         let anchorText = anchorSummary
-        let title = annotation.displayTitle()
+        let title = placed.displayTitle
 
         HStack(spacing: 6) {
             Button {
@@ -113,6 +114,7 @@ private struct CompositeAnnotationListRow: View {
             .buttonStyle(.plain)
             .focusable()
             .focused($isFocused)
+            .luttyOwnsKeys([.space, .returnKey, .delete], focused: isFocused)
             .focusEffectDisabled()
             .luttyFocusRing(isFocused, cornerRadius: LuttyTheme.fieldCornerRadius)
             .onKeyPress(.return) {
@@ -135,7 +137,9 @@ private struct CompositeAnnotationListRow: View {
             }
             .optionTooltip(
                 title,
-                detail: "Select this callout and jump the playhead to \(LuttyTimeFormat.tenths(max(0, masterStart)))."
+                detail: placed.isShown
+                    ? "Select this callout and jump the playhead to \(LuttyTimeFormat.tenths(placed.startSeconds))."
+                    : "This callout’s part of the recording is cut. Change its start time to show it."
             )
 
             LuttyIconButton(
@@ -155,7 +159,7 @@ private struct CompositeAnnotationListRow: View {
 
     @ViewBuilder
     private var leadingBadge: some View {
-        if annotation.kind == .step, let number = annotation.stepNumber {
+        if let number = placed.stepNumber {
             Text("\(number)")
                 .font(LuttyTheme.microFont.weight(.bold).monospacedDigit())
                 .foregroundStyle(LuttyTheme.primary)
@@ -187,7 +191,9 @@ private struct CompositeAnnotationListRow: View {
 /// Detail controls for the currently selected teaching annotation.
 private struct CompositeAnnotationInspectorEditor: View {
     @ObservedObject var composite: CompositeWorkspace
-    let annotation: CompositeAnnotation
+    let placed: CompositePlacedAnnotation
+
+    private var annotation: CompositeAnnotation { placed.annotation }
 
     @Environment(\.self) private var environment
 
@@ -204,11 +210,12 @@ private struct CompositeAnnotationInspectorEditor: View {
             LuttyChoice($0.id, CompositeWorkspace.displayLabel(for: $0))
         } + [LuttyChoice("__canvas__", "Canvas (Fixed)")]
 
-        let maxStart = max(10.0, composite.duration)
-        let maxDuration = max(10.0, min(60.0, max(composite.duration, annotation.durationSeconds + 5.0)))
+        let maxStart = max(10.0, composite.duration, placed.startSeconds)
+        let length = placed.isShown ? placed.endSeconds - placed.startSeconds : annotation.durationSeconds
+        let maxDuration = max(10.0, min(60.0, max(composite.duration, length + 5.0)))
 
         VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
-            if annotation.kind == .step, let number = annotation.stepNumber {
+            if let number = placed.stepNumber {
                 LuttyValueRow("Step", value: "#\(number)")
                 LuttyRowNote("Step numbers follow time order automatically.")
             }
@@ -255,19 +262,12 @@ private struct CompositeAnnotationInspectorEditor: View {
             LuttySlider(
                 title: "Start",
                 value: Binding(
-                    get: { annotation.startSeconds },
-                    set: { nextStart in
-                        let clamped = max(0, nextStart)
-                        let currentDuration = max(CompositeAnnotation.minimumDurationSeconds, annotation.durationSeconds)
-                        composite.previewAnnotation(id: annotation.id) { item in
-                            item.startSeconds = clamped
-                            item.endSeconds = clamped + currentDuration
-                        }
-                    }
+                    get: { placed.startSeconds },
+                    set: { composite.previewAnnotationTiming(id: annotation.id, start: $0) }
                 ),
                 range: 0...maxStart,
                 step: 0.1,
-                readout: LuttyTimeFormat.tenths(annotation.startSeconds),
+                readout: LuttyTimeFormat.tenths(placed.startSeconds),
                 onEditingChanged: { editing in
                     if !editing {
                         composite.commitPreviewedAnnotation(label: "Move \(annotation.kind.title) Timing")
@@ -278,17 +278,12 @@ private struct CompositeAnnotationInspectorEditor: View {
             LuttySlider(
                 title: "Duration",
                 value: Binding(
-                    get: { annotation.durationSeconds },
-                    set: { nextDuration in
-                        let clamped = max(CompositeAnnotation.minimumDurationSeconds, nextDuration)
-                        composite.previewAnnotation(id: annotation.id) { item in
-                            item.endSeconds = item.startSeconds + clamped
-                        }
-                    }
+                    get: { length },
+                    set: { composite.previewAnnotationTiming(id: annotation.id, end: placed.startSeconds + $0) }
                 ),
                 range: CompositeAnnotation.minimumDurationSeconds...maxDuration,
                 step: 0.1,
-                readout: String(format: "%.1f s", annotation.durationSeconds),
+                readout: String(format: "%.1f s", length),
                 resetTo: CompositeAnnotation.defaultDurationSeconds,
                 onEditingChanged: { editing in
                     if !editing {

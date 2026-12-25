@@ -6,15 +6,15 @@ import LuttyCore
 
 /// One annotation projected into display-point coordinates on the Composite stage overlay.
 struct CompositeAnnotationCanvasItem: Identifiable {
-    let annotation: CompositeAnnotation
+    let placed: CompositePlacedAnnotation
     let displayRect: CGRect
     let displayArrowStart: CGPoint?
     let displayArrowEnd: CGPoint?
-    let displayClipRect: CGRect
     let logicalCanvasSize: CGSize
     let slotPlacement: CompositeSlotPlacement?
 
-    var id: String { annotation.id }
+    var annotation: CompositeAnnotation { placed.annotation }
+    var id: String { placed.id }
 }
 
 extension CompositeWorkspace {
@@ -23,8 +23,40 @@ extension CompositeWorkspace {
         return project.annotation(forID: selectedAnnotationID)
     }
 
-    var annotationsOrderedByTime: [CompositeAnnotation] {
-        project.annotationsOrderedByTime
+    /// The callouts in time order, where the timeline shows them.
+    var placedAnnotations: [CompositePlacedAnnotation] {
+        plan?.annotations ?? project.placedAnnotations()
+    }
+
+    func placedAnnotation(forID id: String) -> CompositePlacedAnnotation? {
+        placedAnnotations.first { $0.id == id }
+    }
+
+    var selectedAnnotationIsVisible: Bool {
+        selectedAnnotationID.flatMap(placedAnnotation(forID:))?.covers(masterSeconds: currentTime) == true
+    }
+
+    /// Moves or trims a callout during a drag. Times are on the master timeline. A move, with no end, keeps its length.
+    func previewAnnotationTiming(id: String, start: Double? = nil, end: Double? = nil) {
+        guard let annotation = project.annotation(forID: id) else { return }
+        func own(_ seconds: Double) -> Double {
+            let value = project.anchorSeconds(for: annotation.anchor, atMasterSeconds: max(0, seconds), clock: plan?.clock)
+            return (value * 1000).rounded() / 1000
+        }
+        let shortest = CompositeAnnotation.minimumDurationSeconds
+        previewAnnotation(id: id) { item in
+            switch (start, end) {
+            case let (start?, nil):
+                item.startSeconds = own(start)
+                item.endSeconds = item.startSeconds + max(shortest, annotation.durationSeconds)
+            case let (nil, end?):
+                item.endSeconds = max(annotation.startSeconds + shortest, own(end))
+            case let (start?, _?):
+                item.startSeconds = max(0, min(annotation.endSeconds - shortest, own(start)))
+            case (nil, nil):
+                break
+            }
+        }
     }
 
     /// Selects an annotation on the canvas/list and optionally moves the playhead so it is visible.
@@ -36,9 +68,9 @@ extension CompositeWorkspace {
         if id != nil {
             selectedStudioPartID = nil
         }
-        guard seekToVisible, let id, let annotation = project.annotation(forID: id) else { return }
-        let start = max(0, project.masterStartSeconds(for: annotation))
-        let end = max(start, project.masterEndSeconds(for: annotation))
+        guard seekToVisible, let id, let placed = placedAnnotation(forID: id), placed.isShown else { return }
+        let start = placed.startSeconds
+        let end = placed.endSeconds
         if currentTime < start - 1e-3 || currentTime >= end - 1e-3 {
             let clamped = duration > 0 ? min(max(0, start), max(0, duration - 1e-3)) : start
             seek(to: clamped)
@@ -89,13 +121,12 @@ extension CompositeWorkspace {
     /// Deletes one annotation and renumbers remaining Step annotations in the same Undo step.
     func deleteAnnotation(id: String) {
         guard let existing = project.annotation(forID: id) else { return }
-        let ordered = annotationsOrderedByTime
-        let previousIndex = ordered.firstIndex(where: { $0.id == id })
+        let previousIndex = placedAnnotations.firstIndex(where: { $0.id == id })
         commitAnnotations("Delete \(existing.kind.title)") { proj in
             proj = proj.removingAnnotation(id: id)
         }
         if selectedAnnotationID == id {
-            let remaining = annotationsOrderedByTime
+            let remaining = placedAnnotations
             if let previousIndex, !remaining.isEmpty {
                 selectedAnnotationID = remaining[min(previousIndex, remaining.count - 1)].id
             } else {
@@ -128,7 +159,8 @@ extension CompositeWorkspace {
         annotationDragBaselineProject = nil
         guard project != baseline else { return }
         let current = project
-        applyPreviewedAnnotationProject(baseline)
+        // The commit plans again, so only the stored project needs to go back.
+        restoreAnnotationBaseline(baseline)
         commitAnnotations(label) { proj in
             proj = current
         }
@@ -209,20 +241,15 @@ extension CompositeWorkspace {
         }
 
         // 2. Convert timing via master timeline so the annotation stays at the same moment.
-        let masterStart = max(0, project.masterStartSeconds(for: existing))
-        let durationSec = max(CompositeAnnotation.minimumDurationSeconds, existing.durationSeconds)
-        let newStart: Double
-        switch nextAnchor {
-        case .canvas:
-            newStart = masterStart
-        case let .source(newSourceID):
-            if let src = project.source(forID: newSourceID) {
-                newStart = max(0, CompositeProject.nativeTime(for: src, atMasterSeconds: masterStart))
-            } else {
-                newStart = masterStart
-            }
-        }
-        let newEnd = newStart + durationSec
+        let placed = placedAnnotation(forID: id)
+        let isShown = placed?.isShown == true
+        let masterStart = placed?.startSeconds ?? existing.startSeconds
+        let masterEnd = isShown ? placed!.endSeconds : masterStart + existing.durationSeconds
+        let newStart = project.anchorSeconds(for: nextAnchor, atMasterSeconds: masterStart, clock: plan?.clock)
+        let newEnd = max(
+            newStart + CompositeAnnotation.minimumDurationSeconds,
+            project.anchorSeconds(for: nextAnchor, atMasterSeconds: masterEnd, clock: plan?.clock)
+        )
 
         // 3. Project geometry into destination anchor coordinate space.
         let newRect: CompositeRect
@@ -313,12 +340,15 @@ extension CompositeWorkspace {
         )
 
         var items: [CompositeAnnotationCanvasItem] = []
-        for annotation in renderContext.annotations {
+        for placed in renderContext.annotations {
+            let annotation = placed.annotation
             switch annotation.anchor {
             case let .source(sourceID):
-                guard let matched = renderContext.slotBindings.first(where: { $0.value.sourceID == sourceID }),
-                      let sourceTime = matched.value.sourceTimeSeconds,
-                      let placement = placementsByRole[matched.key] else {
+                guard let role = Self.slotOrder.first(where: {
+                          renderContext.slotBindings[$0]?.sourceID == sourceID && placementsByRole[$0] != nil
+                      }),
+                      let sourceTime = renderContext.slotBindings[role]?.sourceTimeSeconds,
+                      let placement = placementsByRole[role] else {
                     continue
                 }
                 let alpha = annotation.opacity(at: sourceTime, frameDurationSeconds: renderContext.frameDurationSeconds)
@@ -328,18 +358,11 @@ extension CompositeWorkspace {
                     forSourceTopLeft: annotation.rect,
                     canvasHeight: logicalSize.height
                 )
-                let clipTopLeft = PictureFit.flipped(placement.targetRect, height: logicalSize.height)
                 let displayRect = CGRect(
                     x: logicalRect.minX * scaleX,
                     y: logicalRect.minY * scaleY,
                     width: logicalRect.width * scaleX,
                     height: logicalRect.height * scaleY
-                )
-                let displayClip = CGRect(
-                    x: clipTopLeft.minX * scaleX,
-                    y: clipTopLeft.minY * scaleY,
-                    width: clipTopLeft.width * scaleX,
-                    height: clipTopLeft.height * scaleY
                 )
                 let displayStart: CGPoint?
                 let displayEnd: CGPoint?
@@ -360,11 +383,10 @@ extension CompositeWorkspace {
                 }
 
                 items.append(CompositeAnnotationCanvasItem(
-                    annotation: annotation,
+                    placed: placed,
                     displayRect: displayRect,
                     displayArrowStart: displayStart,
                     displayArrowEnd: displayEnd,
-                    displayClipRect: displayClip,
                     logicalCanvasSize: logicalSize,
                     slotPlacement: placement
                 ))
@@ -393,11 +415,10 @@ extension CompositeWorkspace {
                     displayEnd = nil
                 }
                 items.append(CompositeAnnotationCanvasItem(
-                    annotation: annotation,
+                    placed: placed,
                     displayRect: displayRect,
                     displayArrowStart: displayStart,
                     displayArrowEnd: displayEnd,
-                    displayClipRect: CGRect(origin: .zero, size: displaySize),
                     logicalCanvasSize: logicalSize,
                     slotPlacement: nil
                 ))
@@ -436,11 +457,13 @@ extension CompositeWorkspace {
 
     // MARK: - Private Projection Helpers
 
+    /// A source in two slots is drawn in both. The first of these gets the handles.
+    private static let slotOrder: [CompositeSlotRole] = [.focus, .secondary, .camera, .background]
+
     private func defaultAnnotationAnchorAndStart(at masterTimeSeconds: Double) -> (CompositeAnnotationAnchor, Double) {
         let masterCMTime = TimelineEdits.roundedTime(masterTimeSeconds)
         if let plan, let frameState = plan.frameState(at: masterCMTime) {
-            let preferredRoles: [CompositeSlotRole] = [.focus, .secondary, .camera, .background]
-            for role in preferredRoles {
+            for role in Self.slotOrder {
                 guard let sample = frameState.slotSamples[role],
                       !sample.sampleTime.isHeld,
                       let source = project.source(forID: sample.sourceID) else {
@@ -480,7 +503,7 @@ extension CompositeWorkspace {
             slotSamples: frameState.slotSamples,
             logicalCanvasSize: logicalCanvasSize
         )
-        for (role, sample) in frameState.slotSamples where sample.sourceID == sourceID {
+        for role in Self.slotOrder where frameState.slotSamples[role]?.sourceID == sourceID {
             if let placement = placements[role] {
                 return placement
             }
@@ -506,7 +529,9 @@ extension CompositeWorkspace {
             }
             let baseSize = sourceSizes[source.id] ?? logicalCanvasSize
             let effectiveSize: CGSize
-            if let region = source.region {
+            if let drawn = playback.visualSizes[source.id] {
+                effectiveSize = drawn
+            } else if let region = source.region {
                 effectiveSize = CGSize(
                     width: max(1, baseSize.width * CGFloat(region.rect.width)),
                     height: max(1, baseSize.height * CGFloat(region.rect.height))

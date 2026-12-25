@@ -126,7 +126,7 @@ struct CompositeRenderTests {
             style: CompositeAnnotationStyle(colorHex: "#FFFF00", strokeWidthFraction: 0.03, fillOpacity: 1.0)
         )
         let activeContext = CompositeAnnotationRenderContext(
-            annotations: [highlight],
+            annotations: [CompositePlacedAnnotation(highlight)],
             masterTimeSeconds: 0.5,
             slotBindings: [.focus: .init(sourceID: "scr", sourceTimeSeconds: 0.5)],
             frameDurationSeconds: 1.0 / 30.0
@@ -189,7 +189,7 @@ struct CompositeRenderTests {
 
         // Hidden when source is not bound in the scene; empty annotations render identically to nil.
         let hiddenContext = CompositeAnnotationRenderContext(
-            annotations: [highlight],
+            annotations: [CompositePlacedAnnotation(highlight)],
             masterTimeSeconds: 0.5,
             slotBindings: [:],
             frameDurationSeconds: 1.0 / 30.0
@@ -210,6 +210,37 @@ struct CompositeRenderTests {
             engine: engine
         )
         #expect(hiddenClean == baselineClean)
+
+        // A half-size preview draws a callout at half its size, small text included.
+        let labelled = CompositeAnnotationRenderContext(
+            annotations: [
+                CompositePlacedAnnotation(CompositeAnnotation(
+                    id: "step", kind: .step, anchor: .canvas, startSeconds: 0, endSeconds: 2,
+                    rect: CompositeRect(x: 0.2, y: 0.4, width: 0.1, height: 0.2), label: "Open Settings",
+                    fadeInSeconds: 0, fadeOutSeconds: 0
+                ), stepNumber: 1),
+            ],
+            masterTimeSeconds: 0.5,
+            slotBindings: [:]
+        )
+        /// The box around everything drawn, as shares of the picture.
+        func drawnBox(width: Double, height: Double) -> CGRect {
+            let size = CGRect(x: 0, y: 0, width: width, height: height)
+            let pixels = RenderedPixels(
+                CompositeRenderer.compose(layout: unborderedLayout, sources: [:], canvas: size, annotationContext: labelled),
+                canvas: size, engine: engine
+            ).all
+            var box = CGRect.null
+            for (index, pixel) in pixels.enumerated() where pixel.r + pixel.g + pixel.b > 45 {
+                box = box.union(CGRect(x: index % Int(width), y: index / Int(width), width: 1, height: 1))
+            }
+            return CGRect(x: box.minX / width, y: box.minY / height, width: box.width / width, height: box.height / height)
+        }
+        let full = drawnBox(width: 1280, height: 720)
+        let half = drawnBox(width: 640, height: 360)
+        #expect(full.width > 0.15)
+        #expect(abs(full.minX - half.minX) < 0.005 && abs(full.width - half.width) < 0.008, "\(full) \(half)")
+        #expect(abs(full.minY - half.minY) < 0.008 && abs(full.height - half.height) < 0.012, "\(full) \(half)")
     }
 
     @Test func titleCardDrawsItsBackgroundTokensAndAlignment() throws {

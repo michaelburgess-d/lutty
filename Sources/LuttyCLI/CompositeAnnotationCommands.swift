@@ -8,8 +8,7 @@ extension CompositeCommands {
 
     static func annotationList(_ command: Invocation) throws -> [String: Any] {
         let (project, url) = try loadProject(at: command.arguments[0])
-        let ordered = project.renumberingStepAnnotations().annotationsOrderedByTime
-        let items = try ordered.map { try annotationPayload($0, in: project) }
+        let items = try project.placedAnnotations().map(annotationPayload)
         return [
             "path": url.path,
             "count": items.count,
@@ -47,9 +46,7 @@ extension CompositeCommands {
         let durationSeconds: Double
         if let rawEnd = command["end"] {
             let end = try command.number(rawEnd, in: 0...86_400, label: "end")
-            guard end > startSeconds else {
-                throw CLIError.usage("--end (\(end)) must be greater than --start (\(startSeconds)).")
-            }
+            try checkAnnotationLength(from: startSeconds, to: end)
             durationSeconds = end - startSeconds
         } else if let rawDuration = command["duration"] {
             durationSeconds = try command.number(rawDuration, in: CompositeAnnotation.minimumDurationSeconds...86_400, label: "duration")
@@ -99,11 +96,9 @@ extension CompositeCommands {
 
         if let rawRect = command["rect"] {
             let parsedRect = try parseNormalizedRect(rawRect, label: "rect")
-            guard CompositeProject.isValidNormalizedRect(parsedRect) else {
-                throw CLIError.usage("--rect must be X,Y,W,H within 0...1 with positive width and height (X+W <= 1, Y+H <= 1).")
-            }
+            try checkAnnotationRect(parsedRect, command)
             created.rect = parsedRect
-            if kind == .arrow && command["from"] == nil && command["to"] == nil {
+            if kind == .arrow {
                 created.arrowStart = CompositePoint(x: parsedRect.x, y: parsedRect.y + parsedRect.height)
                 created.arrowEnd = CompositePoint(x: parsedRect.x + parsedRect.width, y: parsedRect.y)
             }
@@ -121,6 +116,7 @@ extension CompositeCommands {
             created.arrowEnd = try parseNormalizedPoint(rawTo, label: "to")
         }
         if kind == .arrow {
+            try checkArrowLength(created)
             created.rect = CompositeAnnotation.boundingRect(
                 from: created.effectiveArrowStart,
                 to: created.effectiveArrowEnd
@@ -137,14 +133,14 @@ extension CompositeCommands {
             )
         }
 
-        guard let stored = updated.annotation(forID: id) else {
+        guard let stored = updated.placedAnnotations().first(where: { $0.id == id }) else {
             throw CLIError.failed("E_COMPOSITE", "Added annotation '\(id)' could not be read back.")
         }
-        let ordered = try updated.annotationsOrderedByTime.map { try annotationPayload($0, in: updated) }
+        let ordered = try updated.placedAnnotations().map(annotationPayload)
         var response: [String: Any] = [
             "path": url.path,
             "id": stored.id,
-            "annotation": try annotationPayload(stored, in: updated),
+            "annotation": try annotationPayload(stored),
             "annotations": ordered,
             "project": try json(updated),
         ]
@@ -174,7 +170,7 @@ extension CompositeCommands {
                 anchorArg: command["anchor"] ?? (command["source"] != nil ? "source" : nil),
                 sourceArg: command["source"],
                 in: loaded,
-                defaultTime: loaded.masterStartSeconds(for: existing)
+                defaultTime: loaded.placedAnnotations().first { $0.id == id }?.startSeconds ?? 0
             )
         } else {
             nextAnchor = nil
@@ -189,9 +185,7 @@ extension CompositeCommands {
         let resolvedStart = nextStart ?? existing.startSeconds
         let resolvedEnd: Double
         if let nextEndExplicit {
-            guard nextEndExplicit > resolvedStart else {
-                throw CLIError.usage("--end (\(nextEndExplicit)) must be greater than start (\(resolvedStart)).")
-            }
+            try checkAnnotationLength(from: resolvedStart, to: nextEndExplicit)
             resolvedEnd = nextEndExplicit
         } else if let nextDuration {
             resolvedEnd = resolvedStart + nextDuration
@@ -216,9 +210,7 @@ extension CompositeCommands {
         let nextRect: CompositeRect?
         if let rawRect = command["rect"] {
             let parsed = try parseNormalizedRect(rawRect, label: "rect")
-            guard CompositeProject.isValidNormalizedRect(parsed) else {
-                throw CLIError.usage("--rect must be X,Y,W,H within 0...1 with positive width and height (X+W <= 1, Y+H <= 1).")
-            }
+            try checkAnnotationRect(parsed, command)
             nextRect = parsed
         } else {
             nextRect = nil
@@ -236,8 +228,6 @@ extension CompositeCommands {
             return try parseNormalizedPoint(raw, label: "to")
         }
 
-        let styleChanged = nextColor != nil || nextStroke != nil || nextFill != nil
-
         let updated = loaded.updatingAnnotation(id: id) { item in
             if let nextAnchor { item.anchor = nextAnchor }
             item.startSeconds = resolvedStart
@@ -252,7 +242,7 @@ extension CompositeCommands {
             }
             if let nextRect {
                 item.rect = nextRect
-                if item.kind == .arrow && nextFrom == nil && nextTo == nil {
+                if item.kind == .arrow {
                     item.arrowStart = CompositePoint(x: nextRect.x, y: nextRect.y + nextRect.height)
                     item.arrowEnd = CompositePoint(x: nextRect.x + nextRect.width, y: nextRect.y)
                 }
@@ -262,9 +252,13 @@ extension CompositeCommands {
             if let nextColor { item.style.colorHex = nextColor }
             if let nextStroke { item.style.strokeWidthFraction = nextStroke }
             if let nextFill { item.style.fillOpacity = nextFill }
-            if styleChanged { item.style.revision += 1 }
+            if item.style != existing.style { item.style.revision += 1 }
         }
 
+        guard updated != loaded else {
+            throw CLIError.usage("Nothing to change. Pass at least one option with a new value.")
+        }
+        if let changed = updated.annotation(forID: id), changed.kind == .arrow { try checkArrowLength(changed) }
         try saveProject(updated, to: url)
 
         let workflowPath = try command["emit-workflow"].map {
@@ -274,14 +268,14 @@ extension CompositeCommands {
             )
         }
 
-        guard let stored = updated.annotation(forID: id) else {
+        guard let stored = updated.placedAnnotations().first(where: { $0.id == id }) else {
             throw CLIError.failed("E_COMPOSITE", "Updated annotation '\(id)' could not be read back.")
         }
-        let ordered = try updated.annotationsOrderedByTime.map { try annotationPayload($0, in: updated) }
+        let ordered = try updated.placedAnnotations().map(annotationPayload)
         var response: [String: Any] = [
             "path": url.path,
             "id": stored.id,
-            "annotation": try annotationPayload(stored, in: updated),
+            "annotation": try annotationPayload(stored),
             "annotations": ordered,
             "project": try json(updated),
         ]
@@ -308,7 +302,7 @@ extension CompositeCommands {
             )
         }
 
-        let ordered = try updated.annotationsOrderedByTime.map { try annotationPayload($0, in: updated) }
+        let ordered = try updated.placedAnnotations().map(annotationPayload)
         var response: [String: Any] = [
             "path": url.path,
             "removedID": id,
@@ -320,6 +314,30 @@ extension CompositeCommands {
     }
 
     // MARK: - Parsing & Formatting Helpers
+
+    private static func checkAnnotationLength(from start: Double, to end: Double) throws {
+        let shortest = CompositeAnnotation.minimumDurationSeconds
+        guard end - start >= shortest - 1e-9 else {
+            throw CLIError.usage("--end (\(end)) must be at least \(shortest) seconds after the start (\(start)).")
+        }
+    }
+
+    private static func checkAnnotationRect(_ rect: CompositeRect, _ command: Invocation) throws {
+        guard command["from"] == nil, command["to"] == nil else {
+            throw CLIError.usage("Use either --rect or --from and --to, not both.")
+        }
+        let smallest = CompositeAnnotation.minimumSizeFraction
+        guard CompositeProject.isValidNormalizedRect(rect), rect.width >= smallest, rect.height >= smallest else {
+            throw CLIError.usage("--rect must be X,Y,W,H within 0...1, with W and H at least \(smallest) (X+W <= 1, Y+H <= 1).")
+        }
+    }
+
+    private static func checkArrowLength(_ arrow: CompositeAnnotation) throws {
+        let from = arrow.effectiveArrowStart, to = arrow.effectiveArrowEnd
+        guard abs(from.x - to.x) > 1e-6 || abs(from.y - to.y) > 1e-6 else {
+            throw CLIError.usage("An arrow's --from and --to must be different points.")
+        }
+    }
 
     private static func parseAnnotationKind(_ raw: String) throws -> CompositeAnnotationKind {
         guard let kind = CompositeAnnotationKind(rawValue: raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) else {
@@ -373,10 +391,8 @@ extension CompositeCommands {
         return .canvas
     }
 
-    private static func annotationPayload(
-        _ annotation: CompositeAnnotation,
-        in project: CompositeProject
-    ) throws -> [String: Any] {
+    private static func annotationPayload(_ placed: CompositePlacedAnnotation) throws -> [String: Any] {
+        let annotation = placed.annotation
         let anchorObject: [String: Any]
         switch annotation.anchor {
         case .canvas:
@@ -389,8 +405,8 @@ extension CompositeCommands {
             "startSeconds": annotation.startSeconds,
             "endSeconds": annotation.endSeconds,
             "durationSeconds": annotation.durationSeconds,
-            "masterStartSeconds": project.masterStartSeconds(for: annotation),
-            "masterEndSeconds": project.masterEndSeconds(for: annotation),
+            "masterStartSeconds": placed.startSeconds,
+            "masterEndSeconds": placed.endSeconds,
             "fadeInSeconds": annotation.fadeInSeconds,
             "fadeOutSeconds": annotation.fadeOutSeconds,
         ]
@@ -410,8 +426,9 @@ extension CompositeCommands {
             "rect": try json(annotation.rect),
             "text": annotation.trimmedLabel ?? NSNull(),
             "style": styleObject,
+            "shown": placed.isShown,
         ]
-        if let stepNumber = annotation.stepNumber {
+        if let stepNumber = placed.stepNumber {
             row["stepNumber"] = stepNumber
         }
         if annotation.kind == .arrow {

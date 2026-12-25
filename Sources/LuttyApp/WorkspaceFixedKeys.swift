@@ -36,12 +36,10 @@ extension Workspace {
         if page == .record, loadedRecord?.section == .stream { places.insert(.stream) }
         if isCompositeActive, let composite = loadedRecord?.composite, composite.isEditingRegions {
             if composite.selectedRegionID != nil { places.insert(.region) }
-        } else if isCompositeActive, let composite = loadedRecord?.composite,
-                  composite.hasContent, !composite.isPlaying, !composite.isEditingFocusRegion,
-                  composite.titleTyping == nil, composite.selectedAnnotationID != nil {
-            places.insert(.annotation)
         } else if let studio = editableLayoutStudio {
             places.insert(.layoutStudio)
+            // The arrows keep stepping frames, and Delete does nothing, while the callout is out of sight.
+            if isCompositeActive, loadedRecord?.composite.selectedAnnotationIsVisible == true { places.insert(.annotation) }
             if let id = studio.selectedPartID {
                 places.insert(.layoutPart)
                 if studio.isCustomPart(id) { places.insert(.layoutCustomPart) }

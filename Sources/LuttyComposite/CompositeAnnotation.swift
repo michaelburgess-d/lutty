@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreMedia
 import Foundation
 import LuttyCore
 
@@ -218,8 +219,6 @@ public struct CompositeAnnotation: Codable, Equatable, Hashable, Identifiable, S
     public var fadeInSeconds: Double
     /// Exit fade duration in seconds (`0` for hard cut-out).
     public var fadeOutSeconds: Double
-    /// Automatic 1-based sequence number assigned in time order for `.step` annotations (`nil` for other kinds).
-    public var stepNumber: Int?
     public var style: CompositeAnnotationStyle
 
     public init(
@@ -234,7 +233,6 @@ public struct CompositeAnnotation: Codable, Equatable, Hashable, Identifiable, S
         label: String? = nil,
         fadeInSeconds: Double = CompositeAnnotation.defaultFadeSeconds,
         fadeOutSeconds: Double = CompositeAnnotation.defaultFadeSeconds,
-        stepNumber: Int? = nil,
         style: CompositeAnnotationStyle? = nil
     ) {
         self.id = id
@@ -248,7 +246,6 @@ public struct CompositeAnnotation: Codable, Equatable, Hashable, Identifiable, S
         self.label = label
         self.fadeInSeconds = fadeInSeconds
         self.fadeOutSeconds = fadeOutSeconds
-        self.stepNumber = kind == .step ? stepNumber : nil
         self.style = style ?? .defaultStyle(for: kind)
     }
 
@@ -264,7 +261,6 @@ public struct CompositeAnnotation: Codable, Equatable, Hashable, Identifiable, S
         case label
         case fadeInSeconds
         case fadeOutSeconds
-        case stepNumber
         case style
     }
 
@@ -284,8 +280,6 @@ public struct CompositeAnnotation: Codable, Equatable, Hashable, Identifiable, S
             ?? Self.defaultFadeSeconds
         self.fadeOutSeconds = try container.decodeIfPresent(Double.self, forKey: .fadeOutSeconds)
             ?? Self.defaultFadeSeconds
-        let decodedStep = try container.decodeIfPresent(Int.self, forKey: .stepNumber)
-        self.stepNumber = kind == .step ? decodedStep : nil
         self.style = try container.decodeIfPresent(CompositeAnnotationStyle.self, forKey: .style)
             ?? .defaultStyle(for: kind)
     }
@@ -303,9 +297,6 @@ public struct CompositeAnnotation: Codable, Equatable, Hashable, Identifiable, S
         try container.encodeIfPresent(label, forKey: .label)
         try container.encode(fadeInSeconds, forKey: .fadeInSeconds)
         try container.encode(fadeOutSeconds, forKey: .fadeOutSeconds)
-        if kind == .step {
-            try container.encodeIfPresent(stepNumber, forKey: .stepNumber)
-        }
         try container.encode(style, forKey: .style)
     }
 
@@ -413,7 +404,6 @@ public struct CompositeAnnotation: Codable, Equatable, Hashable, Identifiable, S
                 label: label,
                 fadeInSeconds: fadeInSeconds,
                 fadeOutSeconds: fadeOutSeconds,
-                stepNumber: 1,
                 style: style
             )
         }
@@ -455,13 +445,8 @@ public struct CompositeAnnotation: Codable, Equatable, Hashable, Identifiable, S
     }
 
     /// Returns a human-readable display title (for lists, Undo labels, and VoiceOver).
-    public func displayTitle(resolvedStepNumber: Int? = nil) -> String {
-        let base: String
-        if kind == .step, let n = resolvedStepNumber ?? stepNumber {
-            base = "Step \(n)"
-        } else {
-            base = kind.title
-        }
+    fileprivate func displayTitle(stepNumber: Int?) -> String {
+        let base = stepNumber.map { "\(kind.title) \($0)" } ?? kind.title
         if let text = trimmedLabel {
             return "\(base) · \(text)"
         }
@@ -469,42 +454,128 @@ public struct CompositeAnnotation: Codable, Equatable, Hashable, Identifiable, S
     }
 }
 
+// MARK: - Placement in Time
+
+/// A callout as the master timeline shows it. Times and step numbers are worked out from the project, never saved,
+/// so no edit can leave them out of date.
+public struct CompositePlacedAnnotation: Equatable, Identifiable, Sendable {
+    public var annotation: CompositeAnnotation
+    /// Master seconds.
+    public var startSeconds: Double
+    public var endSeconds: Double
+    /// 1, 2, 3… in time order, for steps that show.
+    public var stepNumber: Int?
+    /// False when the part of the recording it belongs to is cut away.
+    public var isShown: Bool
+
+    public init(
+        _ annotation: CompositeAnnotation,
+        startSeconds: Double? = nil,
+        endSeconds: Double? = nil,
+        stepNumber: Int? = nil,
+        isShown: Bool = true
+    ) {
+        self.annotation = annotation
+        self.startSeconds = startSeconds ?? annotation.startSeconds
+        self.endSeconds = endSeconds ?? annotation.endSeconds
+        self.stepNumber = stepNumber
+        self.isShown = isShown
+    }
+
+    public var id: String { annotation.id }
+    public var displayTitle: String { annotation.displayTitle(stepNumber: stepNumber) }
+
+    /// Whether it can be on screen at `masterSeconds`.
+    public func covers(masterSeconds: Double) -> Bool {
+        isShown && masterSeconds >= startSeconds - 1e-3 && masterSeconds < endSeconds - 1e-3
+    }
+}
+
 // MARK: - CompositeProject Annotation Helpers
 
 extension CompositeProject {
-    /// Resolves an annotation's start time on the master timeline.
-    public func masterStartSeconds(for annotation: CompositeAnnotation) -> Double {
-        switch annotation.anchor {
-        case .canvas:
-            return annotation.startSeconds
-        case let .source(sourceID):
-            guard let src = source(forID: sourceID) else { return annotation.startSeconds }
-            return Self.masterTime(for: src, atNativeSeconds: annotation.startSeconds)
+    /// Every callout on the master timeline, in time order, with its step number.
+    ///
+    /// `clock` knows each recording's own cuts and speed changes, so pass a plan's when there is one
+    /// (`CompositePlan.annotations`). Without it only offsets and trims count.
+    public func placedAnnotations(clock: MultiSourceTimelineClock? = nil) -> [CompositePlacedAnnotation] {
+        guard !annotations.isEmpty else { return [] }
+        var placed = annotations.map { annotation in
+            if let range = masterRange(of: annotation, clock: clock), range.upperBound > 1e-6 {
+                return CompositePlacedAnnotation(
+                    annotation, startSeconds: max(0, range.lowerBound), endSeconds: range.upperBound
+                )
+            }
+            let start = annotation.anchor.sourceID.flatMap(source(forID:)).map {
+                Self.masterTime(for: $0, atNativeSeconds: annotation.startSeconds)
+            } ?? annotation.startSeconds
+            return CompositePlacedAnnotation(
+                annotation, startSeconds: max(0, start), endSeconds: max(0, start), isShown: false
+            )
         }
-    }
-
-    /// Resolves an annotation's end time on the master timeline.
-    public func masterEndSeconds(for annotation: CompositeAnnotation) -> Double {
-        switch annotation.anchor {
-        case .canvas:
-            return annotation.endSeconds
-        case let .source(sourceID):
-            guard let src = source(forID: sourceID) else { return annotation.endSeconds }
-            return Self.masterTime(for: src, atNativeSeconds: annotation.endSeconds)
-        }
-    }
-
-    /// Returns all annotations sorted deterministically by master start time, master end time, then id.
-    public var annotationsOrderedByTime: [CompositeAnnotation] {
-        annotations.sorted { lhs, rhs in
-            let ls = masterStartSeconds(for: lhs)
-            let rs = masterStartSeconds(for: rhs)
-            if abs(ls - rs) > 1e-6 { return ls < rs }
-            let le = masterEndSeconds(for: lhs)
-            let re = masterEndSeconds(for: rhs)
-            if abs(le - re) > 1e-6 { return le < re }
+        placed.sort { lhs, rhs in
+            if abs(lhs.startSeconds - rhs.startSeconds) > 1e-6 { return lhs.startSeconds < rhs.startSeconds }
+            if abs(lhs.endSeconds - rhs.endSeconds) > 1e-6 { return lhs.endSeconds < rhs.endSeconds }
             return lhs.id < rhs.id
         }
+        var step = 0
+        for index in placed.indices where placed[index].annotation.kind == .step && placed[index].isShown {
+            step += 1
+            placed[index].stepNumber = step
+        }
+        return placed
+    }
+
+    /// From the first to the last master time the callout can show, or `nil` when its part of the recording is cut away.
+    private func masterRange(of annotation: CompositeAnnotation, clock: MultiSourceTimelineClock?) -> ClosedRange<Double>? {
+        guard annotation.endSeconds > annotation.startSeconds else { return nil }
+        guard let sourceID = annotation.anchor.sourceID else { return annotation.startSeconds...annotation.endSeconds }
+        guard let source = source(forID: sourceID) else { return nil }
+        guard let clock else {
+            let start = max(annotation.startSeconds, source.trimStartSeconds ?? 0)
+            let end = min(annotation.endSeconds, source.trimEndSeconds ?? .infinity)
+            guard end > start else { return nil }
+            return Self.masterTime(for: source, atNativeSeconds: start)...Self.masterTime(for: source, atNativeSeconds: end)
+        }
+        guard let timeline = clock.source(for: SourceSlotID(sourceID)) else { return nil }
+        let offset = timeline.masterOffset.seconds
+        if source.isStillImage {
+            let end = min(annotation.endSeconds, timeline.timeMap.editedDuration.seconds)
+            guard end > annotation.startSeconds else { return nil }
+            return (offset + annotation.startSeconds)...(offset + end)
+        }
+        let shown = timeline.timeMap.visibleEditedRanges(forSourceRange: CMTimeRange(
+            start: TimelineEdits.roundedTime(annotation.startSeconds),
+            end: TimelineEdits.roundedTime(annotation.endSeconds)
+        ))
+        guard let start = shown.map(\.start.seconds).min(), let end = shown.map(\.end.seconds).max(), end > start else {
+            return nil
+        }
+        return (offset + start)...(offset + end)
+    }
+
+    /// The time in `anchor`'s own time base that plays at `masterSeconds`. Before and after a recording it carries on
+    /// at normal speed.
+    public func anchorSeconds(
+        for anchor: CompositeAnnotationAnchor,
+        atMasterSeconds masterSeconds: Double,
+        clock: MultiSourceTimelineClock?
+    ) -> Double {
+        guard let source = anchor.sourceID.flatMap(source(forID:)) else { return max(0, masterSeconds) }
+        let linear = max(0, Self.nativeTime(for: source, atMasterSeconds: masterSeconds))
+        guard let timeline = clock?.source(for: SourceSlotID(source.id)) else { return linear }
+        let local = masterSeconds - timeline.masterOffset.seconds
+        if source.isStillImage { return max(0, local) }
+        let map = timeline.timeMap
+        let playable = map.segments.filter { $0.kind != .gap }
+        guard let first = playable.first, let last = playable.last else { return linear }
+        if local < 0 { return max(0, first.sourceStartTime.seconds + local) }
+        if local >= map.editedDuration.seconds {
+            return last.sourceEndTime.seconds + (local - map.editedDuration.seconds)
+        }
+        guard let sample = map.primarySample(atEditedTime: TimelineEdits.roundedTime(local)), sample.kind != .gap,
+              sample.sourceTime.isNumeric else { return linear }
+        return max(0, sample.sourceTime.seconds)
     }
 
     /// Looks up one annotation by identifier.
@@ -523,36 +594,26 @@ extension CompositeProject {
         return "\(prefix)-\(counter)"
     }
 
-    /// Reassigns `stepNumber` (`1, 2, 3, ...`) to every `.step` annotation strictly by master time order,
-    /// and clears `stepNumber` on non-step annotations.
-    public func renumberingStepAnnotations() -> CompositeProject {
-        guard annotations.contains(where: { $0.kind == .step || $0.stepNumber != nil }) else {
-            return self
-        }
+    /// Takes `annotations` from another version of this project. Ones on a recording it doesn't have go, or move to
+    /// the one `replacement` names.
+    public func takingAnnotations(
+        _ incoming: [CompositeAnnotation],
+        replacement: (String) -> String? = { _ in nil }
+    ) -> CompositeProject {
         var copy = self
-        let stepIndices = copy.annotations.indices
-            .filter { copy.annotations[$0].kind == .step }
-            .sorted { lhs, rhs in
-                let a = copy.annotations[lhs]
-                let b = copy.annotations[rhs]
-                let ls = copy.masterStartSeconds(for: a)
-                let rs = copy.masterStartSeconds(for: b)
-                if abs(ls - rs) > 1e-6 { return ls < rs }
-                let le = copy.masterEndSeconds(for: a)
-                let re = copy.masterEndSeconds(for: b)
-                if abs(le - re) > 1e-6 { return le < re }
-                return a.id < b.id
+        copy.annotations = incoming.compactMap { annotation in
+            guard let sourceID = annotation.anchor.sourceID, source(forID: sourceID)?.role.isVisual != true else {
+                return annotation
             }
-        for (order, idx) in stepIndices.enumerated() {
-            copy.annotations[idx].stepNumber = order + 1
-        }
-        for idx in copy.annotations.indices where copy.annotations[idx].kind != .step {
-            copy.annotations[idx].stepNumber = nil
+            guard let next = replacement(sourceID) else { return nil }
+            var moved = annotation
+            moved.anchor = .source(sourceID: next)
+            return moved
         }
         return copy
     }
 
-    /// Returns a copy with `annotation` added (or replaced by id) and all `.step` annotations renumbered by time.
+    /// Returns a copy with `annotation` added (or replaced by id).
     public func addingAnnotation(_ annotation: CompositeAnnotation) -> CompositeProject {
         var copy = self
         var normalized = annotation
@@ -567,10 +628,10 @@ extension CompositeProject {
         } else {
             copy.annotations.append(normalized)
         }
-        return copy.renumberingStepAnnotations()
+        return copy
     }
 
-    /// Returns a copy with annotation `id` updated via `mutate` and all `.step` annotations renumbered by time.
+    /// Returns a copy with annotation `id` updated via `mutate`.
     public func updatingAnnotation(id: String, _ mutate: (inout CompositeAnnotation) -> Void) -> CompositeProject {
         guard let idx = annotations.firstIndex(where: { $0.id == id }) else { return self }
         var copy = self
@@ -586,19 +647,20 @@ extension CompositeProject {
             copy.annotations[idx].arrowStart = nil
             copy.annotations[idx].arrowEnd = nil
         }
-        return copy.renumberingStepAnnotations()
+        return copy
     }
 
-    /// Returns a copy with annotation `id` removed and all remaining `.step` annotations renumbered by time.
+    /// Returns a copy with annotation `id` removed.
     public func removingAnnotation(id: String) -> CompositeProject {
         guard annotations.contains(where: { $0.id == id }) else { return self }
         var copy = self
         copy.annotations.removeAll { $0.id == id }
-        return copy.renumberingStepAnnotations()
+        return copy
     }
 
     /// Validates `annotations` invariants; invoked by `CompositeProject.validate()`.
-    internal func validateAnnotations(validSourceIDs: Set<String>) throws {
+    /// Leave out `validSourceIDs` for annotations that aren't in a project yet, as in a workflow.
+    package static func validateAnnotations(_ annotations: [CompositeAnnotation], validSourceIDs: Set<String>? = nil) throws {
         var seenIDs: Set<String> = []
         for annotation in annotations {
             guard !annotation.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -623,7 +685,7 @@ extension CompositeProject {
                     "Annotation '\(annotation.id)' fade durations must be finite and non-negative."
                 )
             }
-            guard Self.isValidNormalizedRect(annotation.rect) else {
+            guard isValidNormalizedRect(annotation.rect) else {
                 throw CompositeProjectError.validationFailed(
                     "Annotation '\(annotation.id)' rect must be a non-empty normalised rectangle within 0...1."
                 )
@@ -640,7 +702,7 @@ extension CompositeProject {
                     )
                 }
             }
-            if case let .source(sourceID) = annotation.anchor, !validSourceIDs.contains(sourceID) {
+            if case let .source(sourceID) = annotation.anchor, validSourceIDs?.contains(sourceID) == false {
                 throw CompositeProjectError.validationFailed(
                     "Annotation '\(annotation.id)' references unknown sourceID '\(sourceID)'."
                 )
@@ -662,13 +724,6 @@ extension CompositeProject {
                 throw CompositeProjectError.validationFailed(
                     "Annotation '\(annotation.id)' style colorHex '\(annotation.style.colorHex)' is not a valid hex colour."
                 )
-            }
-            if let stepNumber = annotation.stepNumber {
-                guard annotation.kind == .step, stepNumber >= 1 else {
-                    throw CompositeProjectError.validationFailed(
-                        "Annotation '\(annotation.id)' stepNumber must be positive and only used on step annotations."
-                    )
-                }
             }
         }
     }

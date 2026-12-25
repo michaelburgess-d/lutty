@@ -1712,6 +1712,8 @@ def composite_cli(cli, root):
 
     # 11. composite annotation add / list / edit / remove + automatic step numbering + workflow emit
     ann_wf = root / "annotations-wf.json"
+    unmarked_path = root / "before-annotations.json"
+    shutil.copy(proj_path, unmarked_path)
     hl_res = cli.call(
         "composite", "annotation", "add", proj_path,
         "--kind", "highlight",
@@ -1804,6 +1806,21 @@ def composite_cli(cli, root):
     ann_frame_png = root / "annotated-frame.png"
     ann_frame_res = cli.call("composite", "frame", ann_frame_png, proj_path, "--time", "0.5", without_workspace=True)
     assert ann_frame_png.is_file() and ann_frame_res["width"] == 64 and ann_frame_res["height"] == 36, ann_frame_res
+
+    # The callouts are drawn, and replaying the workflow on the untouched project draws the same picture.
+    unmarked_png, replayed_png = root / "unmarked-frame.png", root / "replayed-frame.png"
+    cli.call("composite", "frame", unmarked_png, unmarked_path, "--time", "0.5", without_workspace=True)
+    cli.call("composite", "frame", replayed_png, unmarked_path, "--time", "0.5", "--workflow", ann_wf, without_workspace=True)
+    assert ann_frame_png.read_bytes() != unmarked_png.read_bytes()
+    assert ann_frame_png.read_bytes() == replayed_png.read_bytes()
+
+    for bad in (
+        ("add", proj_path, "--kind", "arrow", "--from", "0.5,0.5", "--to", "0.5,0.5"),
+        ("add", proj_path, "--kind", "arrow", "--rect", "0.1,0.1,0.5,0.5", "--from", "0.2,0.2"),
+        ("add", proj_path, "--kind", "highlight", "--start", "1", "--end", "1.01"),
+        ("edit", proj_path, "hl-1"),
+    ):
+        cli.call("composite", "annotation", *bad, without_workspace=True, expected=("E_USAGE", 2))
 
 
 @scenario(name="composite_regions_cli", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("composite",))

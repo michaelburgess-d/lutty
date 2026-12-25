@@ -99,7 +99,7 @@ struct RecordLayoutStudioToolbar: View {
                 .menuStyle(.button)
                 .buttonStyle(.plain)
                 .fixedSize()
-                .disabled(!studio.isEditable)
+                .luttyDisabled(reason: studio.isEditable ? nil : "Pause playback to add a callout.", title: "Add Callout")
                 .accessibilityLabel("Add Callout")
                 .accessibilityIdentifier("lutty.composite.toolbar.annotate")
                 .optionTooltip("Add Callout", detail: "Place a Highlight, Arrow, or numbered Step over the picture at the playhead.")

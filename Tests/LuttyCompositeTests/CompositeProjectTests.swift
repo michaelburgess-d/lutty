@@ -205,8 +205,8 @@ struct CompositeProjectTests {
         #expect(removedSlides.source(forID: "slides") == nil)
         #expect(removedSlides.scenes.allSatisfy { $0.focusSourceID != "slides" && $0.secondarySourceID != "slides" })
 
-        // Timed teaching annotations: automatic step numbering in time order, single-step remove+renumber+undo,
-        // and source-removal cleanup.
+        // Timed teaching annotations: step numbers follow time order through every edit,
+        // and a source's callouts go with it.
         let stepLate = CompositeAnnotation.makeDefault(
             id: "step-late",
             kind: .step,
@@ -236,52 +236,44 @@ struct CompositeProjectTests {
             .addingAnnotation(stepEarly)
             .addingAnnotation(stepMid)
         try withSteps.validate()
-        #expect(withSteps.annotationsOrderedByTime.map(\.id) == ["step-early", "step-mid", "step-late"])
-        #expect(withSteps.annotation(forID: "step-early")?.stepNumber == 1)
-        #expect(withSteps.annotation(forID: "step-mid")?.stepNumber == 2)
-        #expect(withSteps.annotation(forID: "step-late")?.stepNumber == 3)
-
-        // Removing step 1 renumbers the remaining steps in the same mutation and undoes in one Undo step.
-        final class AnnotationProjectBox: @unchecked Sendable {
-            var project: CompositeProject
-            init(_ project: CompositeProject) { self.project = project }
+        func steps(_ project: CompositeProject, _ clock: MultiSourceTimelineClock? = nil) -> [String?] {
+            project.placedAnnotations(clock: clock).map { placed in placed.stepNumber.map { "\($0) \(placed.id)" } }
         }
-        let box = AnnotationProjectBox(withSteps)
-        let undoManager = UndoManager()
-        undoManager.groupsByEvent = false
-        let beforeDelete = box.project
-        undoManager.beginUndoGrouping()
-        undoManager.setActionName("Delete Step")
-        undoManager.registerUndo(withTarget: box) { target in
-            target.project = beforeDelete
-        }
-        undoManager.endUndoGrouping()
-        box.project = box.project.removingAnnotation(id: "step-early")
-        try box.project.validate()
-        #expect(box.project.annotations.count == 2)
-        #expect(box.project.annotation(forID: "step-mid")?.stepNumber == 1)
-        #expect(box.project.annotation(forID: "step-late")?.stepNumber == 2)
-
-        undoManager.undo()
-        #expect(box.project == withSteps)
-        #expect(box.project.annotation(forID: "step-early")?.stepNumber == 1)
-        #expect(box.project.annotation(forID: "step-mid")?.stepNumber == 2)
-        #expect(box.project.annotation(forID: "step-late")?.stepNumber == 3)
-
-        // Moving step-late earlier renumbers all three in time order.
+        #expect(steps(withSteps) == ["1 step-early", "2 step-mid", "3 step-late"])
+        #expect(steps(withSteps.removingAnnotation(id: "step-early")) == ["1 step-mid", "2 step-late"])
         let movedEarlier = withSteps.updatingAnnotation(id: "step-late") { item in
             item.startSeconds = 0.5
             item.endSeconds = 2.5
         }
-        #expect(movedEarlier.annotation(forID: "step-late")?.stepNumber == 1)
-        #expect(movedEarlier.annotation(forID: "step-early")?.stepNumber == 2)
-        #expect(movedEarlier.annotation(forID: "step-mid")?.stepNumber == 3)
-
-        // Removing a source removes annotations anchored to it and renumbers remaining canvas steps.
+        #expect(steps(movedEarlier) == ["1 step-late", "2 step-early", "3 step-mid"])
         let withoutScr = withSteps.removingSource(id: "scr")
         try withoutScr.validate()
-        #expect(withoutScr.annotations.map(\.id) == ["step-mid"])
-        #expect(withoutScr.annotation(forID: "step-mid")?.stepNumber == 1)
+        #expect(steps(withoutScr) == ["1 step-mid"])
+
+        // The recording's own edits move its callouts: 0...4 plays at double speed, 4...6 is cut, the rest follows.
+        func at(_ seconds: Double) -> CMTime { CMTime(seconds: seconds, preferredTimescale: 600) }
+        let clock = MultiSourceTimelineClock(sources: [CompositionSourceTimeline(
+            slotID: "scr",
+            timeMap: TimelineTimeMap(segments: [
+                TimelineSegment(kind: .clip, rationalRate: RationalRate(numerator: 2, denominator: 1),
+                                startTime: .zero, endTime: at(2), sourceStartTime: .zero, sourceEndTime: at(4)),
+                TimelineSegment(kind: .clip, startTime: at(2), endTime: at(6), sourceStartTime: at(6), sourceEndTime: at(10)),
+            ], sourceDuration: at(20)),
+            masterOffset: at(1)
+        )])
+        let withCut = withSteps.addingAnnotation(.makeDefault(
+            id: "step-cut", kind: .step, anchor: .source(sourceID: "scr"), startSeconds: 4.5, durationSeconds: 1
+        ))
+        let placed = withCut.placedAnnotations(clock: clock)
+        let early = try #require(placed.first { $0.id == "step-early" })
+        #expect(abs(early.startSeconds - 1.5) < 1e-6 && abs(early.endSeconds - 2.5) < 1e-6)
+        let late = try #require(placed.first { $0.id == "step-late" })
+        #expect(abs(late.startSeconds - 5) < 1e-6 && abs(late.endSeconds - 7) < 1e-6)
+        #expect(steps(withCut, clock).compactMap(\.self) == ["1 step-early", "2 step-mid", "3 step-late"])
+        #expect(placed.first { $0.id == "step-cut" }?.isShown == false)
+        // Dragging a bar goes back through the same map.
+        #expect(abs(withCut.anchorSeconds(for: .source(sourceID: "scr"), atMasterSeconds: 1.5, clock: clock) - 1) < 1e-6)
+        #expect(abs(withCut.anchorSeconds(for: .source(sourceID: "scr"), atMasterSeconds: 5, clock: clock) - 8) < 1e-6)
     }
     // MARK: Title cards
 

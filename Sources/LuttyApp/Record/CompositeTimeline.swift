@@ -270,7 +270,6 @@ struct CompositeTimeline: View {
     private static let scenesRowHeight: CGFloat = 34
     private static let annotationsRowHeight: CGFloat = 22
     private static let sourcesAreaHeight: CGFloat = 60
-    private static let sourcesAreaHeightWithAnnotations: CGFloat = 38
     /// Tall enough to grab; two recordings fit without scrolling.
     private static let sourceRowHeight: CGFloat = 24
 
@@ -326,14 +325,13 @@ struct CompositeTimeline: View {
         let effectiveDuration = max(totalDuration, 1.0)
         let snapTargets = NLETimelineGeometry.snapTargets(from: snapshot, includePlayhead: false)
         let hasAnnotations = !composite.project.annotations.isEmpty
-        let effectiveSourcesHeight = hasAnnotations ? Self.sourcesAreaHeightWithAnnotations : Self.sourcesAreaHeight
         let totalTracksHeight = Self.rulerHeight
             + Self.scenesRowHeight
             + (hasAnnotations ? Self.annotationsRowHeight : 0)
-            + effectiveSourcesHeight
+            + Self.sourcesAreaHeight
 
         return HStack(alignment: .top, spacing: 6) {
-            leadingRail(height: totalTracksHeight, hasAnnotations: hasAnnotations, sourcesHeight: effectiveSourcesHeight)
+            leadingRail(height: totalTracksHeight, hasAnnotations: hasAnnotations)
 
             // Synchronized horizontal ScrollView with ruler, scenes track, source tracks, and continuous playhead
             GeometryReader { proxy in
@@ -399,7 +397,7 @@ struct CompositeTimeline: View {
                                 pixelsPerSecond: pps,
                                 totalDuration: effectiveDuration
                             )
-                            .frame(width: contentWidth, height: effectiveSourcesHeight)
+                            .frame(width: contentWidth, height: Self.sourcesAreaHeight)
                         }
 
                         CompositeNLEPlayheadLayer(
@@ -461,7 +459,7 @@ struct CompositeTimeline: View {
 
     // MARK: - Lane names
 
-    private func leadingRail(height: CGFloat, hasAnnotations: Bool, sourcesHeight: CGFloat) -> some View {
+    private func leadingRail(height: CGFloat, hasAnnotations: Bool) -> some View {
         let sceneCount = composite.project.scenes.count
         let annotationCount = composite.project.annotations.count
         let sourceCount = composite.project.sources.count
@@ -492,7 +490,7 @@ struct CompositeTimeline: View {
                 Spacer(minLength: 0)
             }
             .padding(.top, 4)
-            .frame(height: sourcesHeight)
+            .frame(height: Self.sourcesAreaHeight)
         }
         .font(LuttyTheme.captionFont)
         .foregroundStyle(LuttyTheme.secondary)

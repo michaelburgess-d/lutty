@@ -19,8 +19,7 @@ struct CompositeAnnotationsTimelineTrack: View {
     private final class TimingDragState: ObservableObject {
         @Published var activeID: String?
         @Published var mode: Mode?
-        @Published var initialStartSeconds: Double = 0
-        @Published var initialEndSeconds: Double = 0
+        var initial: CompositePlacedAnnotation?
         var token: Int?
         var startLocation: CGPoint?
     }
@@ -35,7 +34,7 @@ struct CompositeAnnotationsTimelineTrack: View {
     @GestureState private var isPressed = false
 
     var body: some View {
-        let ordered = composite.annotationsOrderedByTime
+        let shown = composite.placedAnnotations.filter { $0.isShown && $0.startSeconds < totalDuration }
         let frameStep = 1.0 / max(1.0, composite.project.output.frameRate.value)
 
         ZStack(alignment: .leading) {
@@ -46,8 +45,8 @@ struct CompositeAnnotationsTimelineTrack: View {
                         .strokeBorder(LuttyTheme.divider)
                 }
 
-            ForEach(ordered) { annotation in
-                annotationBar(annotation, frameStep: frameStep)
+            ForEach(shown) { placed in
+                annotationBar(placed, frameStep: frameStep)
             }
         }
         .frame(width: contentWidth, height: height)
@@ -64,23 +63,24 @@ struct CompositeAnnotationsTimelineTrack: View {
         .accessibilityIdentifier("lutty.composite.timeline.annotations")
     }
 
-    private func annotationBar(_ annotation: CompositeAnnotation, frameStep: Double) -> some View {
+    private func annotationBar(_ placed: CompositePlacedAnnotation, frameStep: Double) -> some View {
+        let annotation = placed.annotation
         let isSelected = composite.selectedAnnotationID == annotation.id
-        let masterStart = max(0, min(totalDuration, composite.project.masterStartSeconds(for: annotation)))
-        let masterEnd = max(masterStart, min(totalDuration, composite.project.masterEndSeconds(for: annotation)))
+        let masterStart = placed.startSeconds
+        let masterEnd = max(masterStart, min(totalDuration, placed.endSeconds))
         let barX = CGFloat(NLETimelineGeometry.x(forTime: masterStart, pixelsPerSecond: pixelsPerSecond))
         let barEndX = CGFloat(NLETimelineGeometry.x(forTime: masterEnd, pixelsPerSecond: pixelsPerSecond))
         let barW = max(24, min(max(24, contentWidth - barX), barEndX - barX))
         let barH = max(16, height - 3)
-        let title = annotation.displayTitle()
+        let title = placed.displayTitle
         let timeSummary = "\(LuttyTimeFormat.tenths(masterStart)) to \(LuttyTimeFormat.tenths(masterEnd))"
 
-        let trimHandleW: CGFloat = min(10, barW * 0.25)
+        let trimHandleW: CGFloat = min(24, barW / 3)
 
         return ZStack(alignment: .leading) {
             // Body move target
             HStack(spacing: 3) {
-                if annotation.kind == .step, let n = annotation.stepNumber {
+                if let n = placed.stepNumber {
                     Text("\(n)")
                         .font(LuttyTheme.microFont.weight(.bold).monospacedDigit())
                         .foregroundStyle(isSelected ? LuttyTheme.accent : LuttyTheme.primary)
@@ -118,12 +118,7 @@ struct CompositeAnnotationsTimelineTrack: View {
                     }
                 },
                 onStep: { delta in
-                    let dur = max(CompositeAnnotation.minimumDurationSeconds, annotation.durationSeconds)
-                    let nextStart = max(0, annotation.startSeconds + delta)
-                    composite.previewAnnotation(id: annotation.id) { item in
-                        item.startSeconds = nextStart
-                        item.endSeconds = nextStart + dur
-                    }
+                    composite.previewAnnotationTiming(id: annotation.id, start: masterStart + delta)
                 }
             )
             .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
@@ -131,40 +126,67 @@ struct CompositeAnnotationsTimelineTrack: View {
             .onTapGesture {
                 composite.selectAnnotation(annotation.id, seekToVisible: true)
             }
-            .gesture(timingDrag(for: annotation, mode: .move))
+            .gesture(timingDrag(for: placed, mode: .move))
             .optionTooltip(
                 title,
                 detail: "\(timeSummary). Drag sideways to move in time, or drag an edge to change how long it shows."
             )
 
-            // Leading trim handle (start time)
-            Rectangle()
-                .fill(Color.clear)
-                .frame(width: trimHandleW, height: barH)
-                .contentShape(Rectangle())
-                .gesture(timingDrag(for: annotation, mode: .trimStart))
-                .accessibilityLabel("\(title), start time")
-                .accessibilityValue(LuttyTimeFormat.tenths(masterStart))
-                .optionTooltip("\(title) Start", detail: "Drag to change when this callout appears.")
-
-            // Trailing trim handle (end time)
-            Rectangle()
-                .fill(Color.clear)
-                .frame(width: trimHandleW, height: barH)
-                .contentShape(Rectangle())
+            trimHandle(placed, name: "\(title), start", seconds: masterStart, mode: .trimStart,
+                       frameStep: frameStep, width: trimHandleW, height: barH)
+            trimHandle(placed, name: "\(title), end", seconds: masterEnd, mode: .trimEnd,
+                       frameStep: frameStep, width: trimHandleW, height: barH)
                 .offset(x: max(0, barW - trimHandleW))
-                .gesture(timingDrag(for: annotation, mode: .trimEnd))
-                .accessibilityLabel("\(title), end time")
-                .accessibilityValue(LuttyTimeFormat.tenths(masterEnd))
-                .optionTooltip("\(title) End", detail: "Drag to change when this callout ends.")
         }
         .frame(width: barW, height: barH, alignment: .leading)
         .offset(x: barX)
         .zIndex(isSelected ? 2 : 1)
     }
 
-    private func timingDrag(for annotation: CompositeAnnotation, mode: Mode) -> some Gesture {
-        DragGesture(minimumDistance: 2)
+    private func trimHandle(
+        _ placed: CompositePlacedAnnotation, name: String, seconds: Double, mode: Mode,
+        frameStep: Double, width: CGFloat, height: CGFloat
+    ) -> some View {
+        Rectangle()
+            .fill(Color.clear)
+            .frame(width: width, height: height)
+            .contentShape(Rectangle())
+            .luttyDragHandle(
+                name: name,
+                value: LuttyTimeFormat.tenths(seconds),
+                step: frameStep,
+                onEditingChanged: { editing in
+                    if editing {
+                        composite.selectAnnotation(placed.id)
+                    } else {
+                        composite.commitPreviewedAnnotation(label: "Trim \(placed.annotation.kind.title) Timing")
+                    }
+                },
+                onStep: { preview(placed, mode: mode, by: $0) }
+            )
+            .gesture(timingDrag(for: placed, mode: mode))
+            .optionTooltip(
+                name,
+                detail: mode == .trimStart
+                    ? "Drag to change when this callout appears."
+                    : "Drag to change when this callout ends."
+            )
+    }
+
+    private func preview(_ initial: CompositePlacedAnnotation, mode: Mode, by delta: Double) {
+        switch mode {
+        case .move:
+            composite.previewAnnotationTiming(id: initial.id, start: initial.startSeconds + delta)
+        case .trimStart:
+            composite.previewAnnotationTiming(id: initial.id, start: initial.startSeconds + delta, end: initial.endSeconds)
+        case .trimEnd:
+            composite.previewAnnotationTiming(id: initial.id, end: initial.endSeconds + delta)
+        }
+    }
+
+    private func timingDrag(for placed: CompositePlacedAnnotation, mode: Mode) -> some Gesture {
+        let annotation = placed.annotation
+        return DragGesture(minimumDistance: 2)
             .updating($isPressed) { _, pressed, _ in pressed = true }
             .onChanged { value in
                 guard pixelsPerSecond > 0 else { return }
@@ -172,35 +194,12 @@ struct CompositeAnnotationsTimelineTrack: View {
                     drag.startLocation = value.startLocation
                     drag.activeID = annotation.id
                     drag.mode = mode
-                    drag.initialStartSeconds = annotation.startSeconds
-                    drag.initialEndSeconds = annotation.endSeconds
+                    drag.initial = placed
                     composite.selectAnnotation(annotation.id)
                     drag.token = nleState.drag.begin { composite.cancelPreviewedAnnotation() }
                 }
-                guard nleState.drag.isLive(drag.token) else { return }
-                let deltaSeconds = Double(value.translation.width) / pixelsPerSecond
-                let minDur = CompositeAnnotation.minimumDurationSeconds
-                let nextStart: Double
-                let nextEnd: Double
-                switch mode {
-                case .move:
-                    let dur = max(minDur, drag.initialEndSeconds - drag.initialStartSeconds)
-                    nextStart = max(0, drag.initialStartSeconds + deltaSeconds)
-                    nextEnd = nextStart + dur
-                case .trimStart:
-                    let maxStart = max(0, drag.initialEndSeconds - minDur)
-                    nextStart = min(maxStart, max(0, drag.initialStartSeconds + deltaSeconds))
-                    nextEnd = drag.initialEndSeconds
-                case .trimEnd:
-                    nextStart = drag.initialStartSeconds
-                    nextEnd = max(drag.initialStartSeconds + minDur, drag.initialEndSeconds + deltaSeconds)
-                }
-                let roundedStart = (nextStart * 100.0).rounded() / 100.0
-                let roundedEnd = max(roundedStart + minDur, (nextEnd * 100.0).rounded() / 100.0)
-                composite.previewAnnotation(id: annotation.id) { item in
-                    item.startSeconds = roundedStart
-                    item.endSeconds = roundedEnd
-                }
+                guard nleState.drag.isLive(drag.token), let initial = drag.initial else { return }
+                preview(initial, mode: mode, by: Double(value.translation.width) / pixelsPerSecond)
             }
             .onEnded { _ in
                 guard drag.activeID == annotation.id else { return }

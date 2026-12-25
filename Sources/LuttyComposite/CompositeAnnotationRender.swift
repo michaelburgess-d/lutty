@@ -47,15 +47,15 @@ public struct CompositeSlotPlacement: Equatable, Sendable {
         self.shape = shape
     }
 
-    /// Computes the exact placement matching `CompositeRenderer.place(...)`.
+    /// Where `CompositeRenderer.place(...)` puts a source in its slot.
     public static func resolve(
         rawSourceExtent: CGRect,
         slotRect: CGRect,
         fit: CompositeSlotFit,
         anchor: CompositeSlotAnchor?,
-        focusRegion: CompositeRect?,
-        isMirrored: Bool,
-        shape: CompositeSlotShape
+        focusRegion: CompositeRect? = nil,
+        isMirrored: Bool = false,
+        shape: CompositeSlotShape = .rectangle
     ) -> CompositeSlotPlacement? {
         guard !rawSourceExtent.isEmpty, !rawSourceExtent.isInfinite,
               rawSourceExtent.width > 0, rawSourceExtent.height > 0,
@@ -202,13 +202,13 @@ public struct CompositeAnnotationRenderContext: Equatable, Sendable {
         }
     }
 
-    public let annotations: [CompositeAnnotation]
+    public let annotations: [CompositePlacedAnnotation]
     public let masterTimeSeconds: Double
     public let slotBindings: [CompositeSlotRole: SlotBinding]
     public let frameDurationSeconds: Double
 
     public init(
-        annotations: [CompositeAnnotation],
+        annotations: [CompositePlacedAnnotation],
         masterTimeSeconds: Double,
         slotBindings: [CompositeSlotRole: SlotBinding],
         frameDurationSeconds: Double = 1.0 / 30.0
@@ -222,14 +222,19 @@ public struct CompositeAnnotationRenderContext: Equatable, Sendable {
     /// Single shared builder used by live preview (`CompositePlaybackEngine`), single-frame render (`CompositeRender.renderFrame`),
     /// and movie export (`CompositeRender.export`) so all three render identical pixels.
     ///
-    /// Returns `nil` when `plan.project.annotations` is empty so unannotated projects take the exact unchanged path.
+    /// Returns `nil` when no callout can show at `masterTime`, so those frames take the exact unchanged path.
     public static func make(
         plan: CompositePlan,
         slotSamples: [CompositeSlotRole: CompositeSlotSample],
         masterTime: CMTime
     ) -> CompositeAnnotationRenderContext? {
-        guard !plan.project.annotations.isEmpty else { return nil }
-        let ordered = plan.project.renumberingStepAnnotations().annotationsOrderedByTime
+        let masterSeconds = masterTime.isNumeric ? masterTime.seconds : 0
+        let frame = plan.frameRate.frameDuration.seconds
+        // A frame either side leaves the exact first and last frames to `opacity(at:)`.
+        let nearby = plan.annotations.filter {
+            $0.isShown && masterSeconds >= $0.startSeconds - frame && masterSeconds < $0.endSeconds + frame
+        }
+        guard !nearby.isEmpty else { return nil }
         var bindings: [CompositeSlotRole: SlotBinding] = [:]
         bindings.reserveCapacity(slotSamples.count)
         for (role, sample) in slotSamples {
@@ -249,10 +254,10 @@ public struct CompositeAnnotationRenderContext: Equatable, Sendable {
             bindings[role] = SlotBinding(sourceID: sample.sourceID, sourceTimeSeconds: localSeconds)
         }
         return CompositeAnnotationRenderContext(
-            annotations: ordered,
-            masterTimeSeconds: masterTime.isNumeric ? masterTime.seconds : 0,
+            annotations: nearby,
+            masterTimeSeconds: masterSeconds,
             slotBindings: bindings,
-            frameDurationSeconds: plan.frameRate.frameDuration.seconds
+            frameDurationSeconds: frame
         )
     }
 }
@@ -265,6 +270,7 @@ extension CompositeRenderer {
         for role: CompositeSlotRole,
         slotRect: CGRect,
         shape: CompositeSlotShape,
+        opacity: Double,
         placement: CompositeSlotPlacement,
         context: CompositeAnnotationRenderContext,
         over background: CIImage,
@@ -275,8 +281,9 @@ extension CompositeRenderer {
             return background
         }
         var result = background
-        let cornerRadius = annotationShapeCornerRadius(for: shape, in: slotRect)
-        for annotation in context.annotations {
+        let cornerRadius = shapeCornerRadius(for: shape, in: slotRect)
+        for placed in context.annotations {
+            let annotation = placed.annotation
             guard annotation.anchor == .source(sourceID: binding.sourceID) else { continue }
             let alpha = annotation.opacity(at: sourceTime, frameDurationSeconds: context.frameDurationSeconds)
             guard alpha > 1e-4 else { continue }
@@ -290,7 +297,7 @@ extension CompositeRenderer {
                 : nil
 
             guard let rendered = renderAnnotationImage(
-                annotation,
+                placed,
                 targetRect: projectedRect,
                 arrowStart: arrowStart,
                 arrowEnd: arrowEnd,
@@ -298,8 +305,8 @@ extension CompositeRenderer {
                 canvas: canvas
             ) else { continue }
 
-            let masked = applyAnnotationMask(rendered, to: slotRect, shape: shape, cornerRadius: cornerRadius)
-            let faded = applyAnnotationOpacity(masked, opacity: alpha)
+            let masked = applyMask(to: rendered, targetRect: slotRect, shape: shape, cornerRadius: cornerRadius)
+            let faded = applyOpacity(masked, opacity: alpha * opacity)
             result = faded.composited(over: result).cropped(to: canvas)
         }
         return result
@@ -312,7 +319,8 @@ extension CompositeRenderer {
         canvas: CGRect
     ) -> CIImage {
         var result = background
-        for annotation in context.annotations {
+        for placed in context.annotations {
+            let annotation = placed.annotation
             guard annotation.anchor.isCanvas else { continue }
             let alpha = annotation.opacity(
                 at: context.masterTimeSeconds,
@@ -347,7 +355,7 @@ extension CompositeRenderer {
             }
 
             guard let rendered = renderAnnotationImage(
-                annotation,
+                placed,
                 targetRect: projectedRect,
                 arrowStart: arrowStart,
                 arrowEnd: arrowEnd,
@@ -355,7 +363,7 @@ extension CompositeRenderer {
                 canvas: canvas
             ) else { continue }
 
-            let faded = applyAnnotationOpacity(rendered, opacity: alpha)
+            let faded = applyOpacity(rendered, opacity: alpha)
             result = faded.composited(over: result).cropped(to: canvas)
         }
         return result
@@ -363,21 +371,21 @@ extension CompositeRenderer {
 
     /// Rasterizes one teaching annotation in Core Image bottom-left canvas pixel coordinates using Core Graphics.
     private static func renderAnnotationImage(
-        _ annotation: CompositeAnnotation,
+        _ placed: CompositePlacedAnnotation,
         targetRect: CGRect,
         arrowStart: CGPoint?,
         arrowEnd: CGPoint?,
         clipRect: CGRect,
         canvas: CGRect
     ) -> CIImage? {
+        let annotation = placed.annotation
         let minCanvasDim = min(canvas.width, canvas.height)
         guard minCanvasDim >= 2 else { return nil }
-        let strokeWidth = max(2.0, CGFloat(annotation.style.strokeWidthFraction) * minCanvasDim)
+        // Every size below is a share of the picture, so a half-size preview looks like the export.
+        let unit = minCanvasDim / 1080
+        let strokeWidth = CGFloat(annotation.style.strokeWidthFraction) * minCanvasDim
         let labelText = annotation.trimmedLabel
-        let hasLabel = labelText != nil
-        let fontSize = max(10.0, min(42.0, minCanvasDim * 0.026))
-        let labelPaddingH = max(5.0, fontSize * 0.45)
-        let labelPaddingV = max(3.0, fontSize * 0.25)
+        let fontSize = minCanvasDim * 0.026
 
         // Compute tight dirty bounds in canvas pixel space (including stroke, arrowhead, shadow, and label).
         let coreBounds: CGRect
@@ -394,7 +402,7 @@ extension CompositeRenderer {
                 height: max(1, abs(e.y - s.y))
             )
         case .step:
-            let diameter = max(10.0, min(targetRect.width, targetRect.height))
+            let diameter = min(targetRect.width, targetRect.height)
             coreBounds = CGRect(
                 x: targetRect.midX - diameter * 0.5,
                 y: targetRect.midY - diameter * 0.5,
@@ -403,30 +411,27 @@ extension CompositeRenderer {
             )
         }
 
-        let arrowHeadLen = max(6.0, strokeWidth * 3.6)
-        let margin = ceil(max(strokeWidth * 2.5, arrowHeadLen) + (hasLabel ? fontSize * 2.2 : 8.0))
-        let labelExtraWidth: CGFloat = hasLabel ? min(canvas.width * 0.65, CGFloat(labelText!.count) * fontSize * 0.72 + labelPaddingH * 2 + 24) : 0
-        let expanded = CGRect(
-            x: coreBounds.minX - margin - (annotation.kind == .arrow ? labelExtraWidth * 0.5 : 0),
-            y: coreBounds.minY - margin,
-            width: coreBounds.width + margin * 2 + labelExtraWidth,
-            height: coreBounds.height + margin * 2
-        )
+        let margin = ceil(max(strokeWidth * 4.2, 8 * unit) + (labelText == nil ? 0 : fontSize * 2.2))
+        // Room for the label on both sides: near the right edge it moves left.
+        let labelRoom = labelText.map { min(canvas.width * 0.65, CGFloat($0.count) * fontSize * 0.72 + fontSize * 2) } ?? 0
+        let expanded = coreBounds.insetBy(dx: -(margin + labelRoom), dy: -margin)
         let visibleClip = clipRect.intersection(canvas)
         let drawBounds = expanded.integral.intersection(visibleClip)
         guard !drawBounds.isEmpty, drawBounds.width >= 1, drawBounds.height >= 1 else {
             return nil
         }
 
-        let pixelW = max(1, min(4096, Int(ceil(drawBounds.width))))
-        let pixelH = max(1, min(4096, Int(ceil(drawBounds.height))))
+        // Very large callouts are drawn smaller and scaled up, to bound the bitmap.
+        let rasterScale = min(1, 4096 / max(drawBounds.width, drawBounds.height))
+        let pixelW = max(1, Int(ceil(drawBounds.width * rasterScale)))
+        let pixelH = max(1, Int(ceil(drawBounds.height * rasterScale)))
 
         // Quantize relative coordinates to 0.25 px for stable cache keys without drifting pixels.
         func q(_ v: CGFloat) -> Int { Int((v * 4.0).rounded()) }
         let localRect = targetRect.offsetBy(dx: -drawBounds.minX, dy: -drawBounds.minY)
         let localStart = arrowStart.map { CGPoint(x: $0.x - drawBounds.minX, y: $0.y - drawBounds.minY) }
         let localEnd = arrowEnd.map { CGPoint(x: $0.x - drawBounds.minX, y: $0.y - drawBounds.minY) }
-        let stepNum = annotation.kind == .step ? max(1, annotation.stepNumber ?? 1) : 0
+        let stepNum = placed.stepNumber ?? 0
 
         let cacheKey = CompositeRasterKey.annotation(
             kind: annotation.kind,
@@ -452,6 +457,7 @@ extension CompositeRenderer {
                 style: annotation.style,
                 pixelW: pixelW,
                 pixelH: pixelH,
+                rasterScale: rasterScale,
                 minCanvasDim: minCanvasDim,
                 strokeWidth: strokeWidth,
                 localRect: localRect,
@@ -459,14 +465,15 @@ extension CompositeRenderer {
                 localEnd: localEnd,
                 stepNumber: stepNum,
                 label: labelText,
-                fontSize: fontSize,
-                labelPaddingH: labelPaddingH,
-                labelPaddingV: labelPaddingV
+                fontSize: fontSize
             )
         }) else {
             return nil
         }
 
+        if rasterScale < 1 {
+            raster = raster.transformed(by: CGAffineTransform(scaleX: 1 / rasterScale, y: 1 / rasterScale))
+        }
         if drawBounds.origin != .zero {
             raster = raster.transformed(by: CGAffineTransform(translationX: drawBounds.minX, y: drawBounds.minY))
         }
@@ -478,6 +485,7 @@ extension CompositeRenderer {
         style: CompositeAnnotationStyle,
         pixelW: Int,
         pixelH: Int,
+        rasterScale: CGFloat,
         minCanvasDim: CGFloat,
         strokeWidth: CGFloat,
         localRect: CGRect,
@@ -485,9 +493,7 @@ extension CompositeRenderer {
         localEnd: CGPoint?,
         stepNumber: Int,
         label: String?,
-        fontSize: CGFloat,
-        labelPaddingH: CGFloat,
-        labelPaddingV: CGFloat
+        fontSize: CGFloat
     ) -> CGImage? {
         guard let ctx = CGContext(
             data: nil,
@@ -500,8 +506,10 @@ extension CompositeRenderer {
         ) else {
             return nil
         }
-        let bounds = CGRect(x: 0, y: 0, width: CGFloat(pixelW), height: CGFloat(pixelH))
-        ctx.clear(bounds)
+        ctx.clear(CGRect(x: 0, y: 0, width: pixelW, height: pixelH))
+        ctx.scaleBy(x: rasterScale, y: rasterScale)
+        let bounds = CGRect(x: 0, y: 0, width: CGFloat(pixelW) / rasterScale, height: CGFloat(pixelH) / rasterScale)
+        let unit = minCanvasDim / 1080
         ctx.setAllowsAntialiasing(true)
         ctx.setShouldAntialias(true)
         ctx.setAllowsFontSmoothing(true)
@@ -514,13 +522,17 @@ extension CompositeRenderer {
         ) ?? CGColor(gray: 1, alpha: 1)
         let shadowColor = CGColor(colorSpace: GradeEngine.sRGB, components: [0, 0, 0, 0.55])
             ?? CGColor(gray: 0, alpha: 0.55)
+        // Core Graphics doesn't scale shadows with the context.
+        func setShadow(blur: CGFloat) {
+            ctx.setShadow(offset: CGSize(width: 0, height: -1.5 * unit * rasterScale), blur: blur * rasterScale, color: shadowColor)
+        }
 
-        var labelAnchorPoint: CGPoint
-        var labelPreferRight = false
+        let labelAnchorPoint: CGPoint
+        var besideStep: CGFloat?
 
         switch kind {
         case .highlight:
-            let cornerR = min(min(localRect.width, localRect.height) * 0.18, max(2.0, minCanvasDim * 0.012))
+            let cornerR = min(min(localRect.width, localRect.height) * 0.18, minCanvasDim * 0.012)
             let rectPath = cornerR > 0.5
                 ? CGPath(roundedRect: localRect, cornerWidth: cornerR, cornerHeight: cornerR, transform: nil)
                 : CGPath(rect: localRect, transform: nil)
@@ -539,14 +551,14 @@ extension CompositeRenderer {
             }
 
             ctx.saveGState()
-            ctx.setShadow(offset: CGSize(width: 0, height: -1.5), blur: max(2.0, strokeWidth * 0.9), color: shadowColor)
+            setShadow(blur: strokeWidth * 0.9)
             ctx.setStrokeColor(strokeColor)
             ctx.setLineWidth(strokeWidth)
             ctx.addPath(rectPath)
             ctx.strokePath()
             ctx.restoreGState()
 
-            labelAnchorPoint = CGPoint(x: localRect.minX, y: localRect.maxY + strokeWidth * 0.5 + 4.0)
+            labelAnchorPoint = CGPoint(x: localRect.minX, y: localRect.maxY + strokeWidth * 0.5 + 4 * unit)
 
         case .arrow:
             let start = localStart ?? CGPoint(x: localRect.minX, y: localRect.minY)
@@ -554,13 +566,13 @@ extension CompositeRenderer {
             let dx = end.x - start.x
             let dy = end.y - start.y
             let length = hypot(dx, dy)
-            let shaftWidth = max(2.0, strokeWidth * 1.15)
-            let headLen = min(max(6.0, shaftWidth * 3.5), max(6.0, length * 0.45))
+            let shaftWidth = strokeWidth * 1.15
+            let headLen = min(shaftWidth * 3.5, max(shaftWidth, length * 0.45))
             let headHalfW = headLen * 0.55
 
             ctx.saveGState()
-            ctx.setShadow(offset: CGSize(width: 0, height: -1.5), blur: max(2.0, shaftWidth * 0.9), color: shadowColor)
-            if length > 1.0 {
+            setShadow(blur: shaftWidth * 0.9)
+            if length > shaftWidth {
                 let ux = dx / length
                 let uy = dy / length
                 let shaftEnd = CGPoint(x: end.x - ux * (headLen * 0.72), y: end.y - uy * (headLen * 0.72))
@@ -586,26 +598,26 @@ extension CompositeRenderer {
                 ctx.addPath(headPath)
                 ctx.fillPath()
             } else {
-                let dotR = max(3.0, shaftWidth)
+                let dotR = shaftWidth
                 ctx.setFillColor(strokeColor)
                 ctx.fillEllipse(in: CGRect(x: end.x - dotR, y: end.y - dotR, width: dotR * 2, height: dotR * 2))
             }
             ctx.restoreGState()
 
-            labelAnchorPoint = CGPoint(x: start.x, y: start.y + shaftWidth + 4.0)
+            labelAnchorPoint = CGPoint(x: start.x, y: start.y + shaftWidth + 4 * unit)
 
         case .step:
-            let diameter = max(10.0, min(localRect.width, localRect.height))
+            let diameter = min(localRect.width, localRect.height)
             let circleRect = CGRect(
                 x: localRect.midX - diameter * 0.5,
                 y: localRect.midY - diameter * 0.5,
                 width: diameter,
                 height: diameter
             )
-            let rimWidth = max(1.2, diameter * 0.06)
+            let rimWidth = diameter * 0.06
 
             ctx.saveGState()
-            ctx.setShadow(offset: CGSize(width: 0, height: -1.5), blur: max(2.0, diameter * 0.12), color: shadowColor)
+            setShadow(blur: diameter * 0.12)
             ctx.setFillColor(strokeColor)
             ctx.fillEllipse(in: circleRect)
             ctx.restoreGState()
@@ -625,7 +637,7 @@ extension CompositeRenderer {
             ctx.restoreGState()
 
             let numText = "\(max(1, stepNumber))"
-            let digitFontSize = max(7.0, diameter * (numText.count > 1 ? 0.46 : 0.56))
+            let digitFontSize = diameter * (numText.count > 1 ? 0.46 : 0.56)
             let numFont = CTFontCreateWithName("HelveticaNeue-Bold" as CFString, digitFontSize, nil)
             let numAttrs: [CFString: Any] = [
                 kCTFontAttributeName: numFont,
@@ -642,19 +654,18 @@ extension CompositeRenderer {
             CTLineDraw(numLine, ctx)
             ctx.restoreGState()
 
-            labelAnchorPoint = CGPoint(x: circleRect.maxX + max(4.0, diameter * 0.16), y: circleRect.midY)
-            labelPreferRight = true
+            labelAnchorPoint = CGPoint(x: circleRect.maxX + diameter * 0.16, y: circleRect.midY)
+            besideStep = circleRect.minX - diameter * 0.16
         }
 
         if let label, !label.isEmpty {
             drawAnnotationLabelPill(
                 label,
                 near: labelAnchorPoint,
-                preferRightCenter: labelPreferRight,
+                orEndingAt: besideStep,
                 in: bounds,
                 fontSize: fontSize,
-                padH: labelPaddingH,
-                padV: labelPaddingV,
+                unit: unit,
                 accentColor: strokeColor,
                 ctx: ctx
             )
@@ -663,17 +674,19 @@ extension CompositeRenderer {
         return ctx.makeImage()
     }
 
+    /// Draws a label from `anchor` to the right. Beside a step it is centred on the circle, and `leftEnd` is where it
+    /// ends when there is no room on the right.
     private static func drawAnnotationLabelPill(
         _ text: String,
         near anchor: CGPoint,
-        preferRightCenter: Bool,
+        orEndingAt leftEnd: CGFloat?,
         in bounds: CGRect,
         fontSize: CGFloat,
-        padH: CGFloat,
-        padV: CGFloat,
+        unit: CGFloat,
         accentColor: CGColor,
         ctx: CGContext
     ) {
+        let padH = fontSize * 0.45, padV = fontSize * 0.25, inset = 2 * unit
         let font = CTFontCreateWithName("HelveticaNeue-Medium" as CFString, fontSize, nil)
         let whiteColor = CGColor(colorSpace: GradeEngine.sRGB, components: [0.95, 0.96, 0.98, 1.0])
             ?? CGColor(gray: 0.96, alpha: 1)
@@ -688,27 +701,19 @@ extension CompositeRenderer {
         var leading: CGFloat = 0
         let lineW = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, &leading))
         let lineH = max(fontSize, ascent + descent)
-        let pillW = min(bounds.width - 4.0, lineW + padH * 2)
-        let pillH = min(bounds.height - 4.0, lineH + padV * 2)
-        guard pillW > 4, pillH > 4 else { return }
+        let pillW = min(bounds.width - inset * 2, lineW + padH * 2)
+        let pillH = min(bounds.height - inset * 2, lineH + padV * 2)
+        guard pillW > 0, pillH > 0 else { return }
 
         var pillX = anchor.x
-        var pillY = preferRightCenter ? (anchor.y - pillH * 0.5) : anchor.y
-        if pillX + pillW > bounds.maxX - 2.0 {
-            pillX = max(bounds.minX + 2.0, bounds.maxX - pillW - 2.0)
+        if let leftEnd, pillX + pillW > bounds.maxX - inset, leftEnd - pillW >= bounds.minX + inset {
+            pillX = leftEnd - pillW
         }
-        if pillX < bounds.minX + 2.0 {
-            pillX = bounds.minX + 2.0
-        }
-        if pillY + pillH > bounds.maxY - 2.0 {
-            pillY = max(bounds.minY + 2.0, bounds.maxY - pillH - 2.0)
-        }
-        if pillY < bounds.minY + 2.0 {
-            pillY = bounds.minY + 2.0
-        }
+        pillX = max(bounds.minX + inset, min(pillX, bounds.maxX - inset - pillW))
+        let pillY = max(bounds.minY + inset, min(leftEnd == nil ? anchor.y : anchor.y - pillH * 0.5, bounds.maxY - inset - pillH))
 
         let pillRect = CGRect(x: pillX, y: pillY, width: pillW, height: pillH)
-        let radius = min(pillH * 0.5, max(4.0, fontSize * 0.35))
+        let radius = min(pillH * 0.5, fontSize * 0.35)
         let pillPath = CGPath(roundedRect: pillRect, cornerWidth: radius, cornerHeight: radius, transform: nil)
         let bgColor = CGColor(colorSpace: GradeEngine.sRGB, components: [0.06, 0.07, 0.09, 0.88])
             ?? CGColor(gray: 0.07, alpha: 0.88)
@@ -718,7 +723,7 @@ extension CompositeRenderer {
         ctx.addPath(pillPath)
         ctx.fillPath()
         ctx.setStrokeColor(accentColor)
-        ctx.setLineWidth(1.0)
+        ctx.setLineWidth(unit)
         ctx.addPath(pillPath)
         ctx.strokePath()
 
@@ -729,112 +734,5 @@ extension CompositeRenderer {
         ctx.textPosition = CGPoint(x: pillRect.minX + padH, y: baselineY)
         CTLineDraw(line, ctx)
         ctx.restoreGState()
-    }
-
-    private static func annotationShapeCornerRadius(for shape: CompositeSlotShape, in rect: CGRect) -> Float {
-        switch shape {
-        case .rectangle:
-            return 0
-        case let .rounded(cornerFraction):
-            return max(0, Float(cornerFraction * Double(min(rect.width, rect.height))))
-        case .circle, .pill, .ellipse:
-            return Float(min(rect.width, rect.height) * 0.5)
-        case let .squircle(cornerFraction):
-            return max(0, Float(min(0.5, cornerFraction) * Double(min(rect.width, rect.height))))
-        }
-    }
-
-    private static func applyAnnotationMask(
-        _ image: CIImage,
-        to targetRect: CGRect,
-        shape: CompositeSlotShape,
-        cornerRadius: Float
-    ) -> CIImage {
-        switch shape {
-        case .rectangle:
-            return image.cropped(to: targetRect)
-        case .rounded, .circle, .pill:
-            guard cornerRadius > 0.5,
-                  let mask = CIFilter(
-                      name: "CIRoundedRectangleGenerator",
-                      parameters: [
-                          "inputExtent": CIVector(cgRect: targetRect),
-                          "inputRadius": cornerRadius,
-                          "inputColor": CIColor.white,
-                      ]
-                  )?.outputImage?.cropped(to: targetRect),
-                  let blended = CIFilter(
-                      name: "CIBlendWithAlphaMask",
-                      parameters: [
-                          kCIInputImageKey: image,
-                          kCIInputBackgroundImageKey: CIImage.empty(),
-                          kCIInputMaskImageKey: mask,
-                      ]
-                  )?.outputImage else {
-                return image.cropped(to: targetRect)
-            }
-            return blended.cropped(to: targetRect)
-        case .squircle, .ellipse:
-            let width = max(1, Int(ceil(targetRect.width)))
-            let height = max(1, Int(ceil(targetRect.height)))
-            let key = CompositeRasterKey.shapeMask(shape, width: width, height: height, fill: [1, 1, 1, 1])
-            let raster = CompositeRasterCache.image(for: key) {
-                guard let ctx = CGContext(
-                    data: nil,
-                    width: width,
-                    height: height,
-                    bitsPerComponent: 8,
-                    bytesPerRow: width * 4,
-                    space: GradeEngine.sRGB,
-                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-                ) else { return nil }
-                let localBounds = CGRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height))
-                ctx.clear(localBounds)
-                ctx.setAllowsAntialiasing(true)
-                ctx.setShouldAntialias(true)
-                let white = CGColor(colorSpace: GradeEngine.sRGB, components: [1, 1, 1, 1]) ?? CGColor(gray: 1, alpha: 1)
-                ctx.setFillColor(white)
-                ctx.addPath(shapePath(for: shape, in: localBounds))
-                ctx.fillPath()
-                return ctx.makeImage()
-            }
-            guard var mask = raster else { return image.cropped(to: targetRect) }
-            let sx = targetRect.width / CGFloat(width)
-            let sy = targetRect.height / CGFloat(height)
-            if abs(sx - 1) > 1e-4 || abs(sy - 1) > 1e-4 || targetRect.origin != .zero {
-                mask = mask.transformed(by: CGAffineTransform(a: sx, b: 0, c: 0, d: sy, tx: targetRect.minX, ty: targetRect.minY))
-            }
-            mask = mask.cropped(to: targetRect)
-            guard let blended = CIFilter(
-                name: "CIBlendWithAlphaMask",
-                parameters: [
-                    kCIInputImageKey: image,
-                    kCIInputBackgroundImageKey: CIImage.empty(),
-                    kCIInputMaskImageKey: mask,
-                ]
-            )?.outputImage else {
-                return image.cropped(to: targetRect)
-            }
-            return blended.cropped(to: targetRect)
-        }
-    }
-
-    private static func applyAnnotationOpacity(_ image: CIImage, opacity: Double) -> CIImage {
-        let clamped = opacity.isFinite ? min(1.0, max(0.0, opacity)) : 1.0
-        guard clamped < 0.9999 else { return image }
-        guard let filter = CIFilter(
-            name: "CIColorMatrix",
-            parameters: [
-                kCIInputImageKey: image,
-                "inputRVector": CIVector(x: 1, y: 0, z: 0, w: 0),
-                "inputGVector": CIVector(x: 0, y: 1, z: 0, w: 0),
-                "inputBVector": CIVector(x: 0, y: 0, z: 1, w: 0),
-                "inputAVector": CIVector(x: 0, y: 0, z: 0, w: CGFloat(clamped)),
-                "inputBiasVector": CIVector(x: 0, y: 0, z: 0, w: 0),
-            ]
-        ), let output = filter.outputImage else {
-            return image
-        }
-        return output.cropped(to: image.extent)
     }
 }

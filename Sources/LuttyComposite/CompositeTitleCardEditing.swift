@@ -106,7 +106,6 @@ extension CompositeProject {
                     copy.annotations[idx].endSeconds + shift
                 )
             }
-            copy = copy.renumberingStepAnnotations()
         }
         copy.scenes[index].durationSeconds = length
         return copy

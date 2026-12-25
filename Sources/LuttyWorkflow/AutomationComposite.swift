@@ -354,42 +354,7 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
                 throw LuttyError.message("A Composite title card length step needs a positive length and a valid start time.")
             }
         case let .annotations(annotations):
-            var seenIDs: Set<String> = []
-            for annotation in annotations {
-                guard !annotation.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                    throw LuttyError.message("A Composite annotation step requires non-empty annotation ids.")
-                }
-                guard seenIDs.insert(annotation.id).inserted else {
-                    throw LuttyError.message("Duplicate Composite annotation id '\(annotation.id)'.")
-                }
-                guard annotation.startSeconds.isFinite, annotation.startSeconds >= 0,
-                      annotation.endSeconds.isFinite, annotation.endSeconds > annotation.startSeconds else {
-                    throw LuttyError.message("Composite annotation '\(annotation.id)' needs finite startSeconds < endSeconds.")
-                }
-                guard annotation.fadeInSeconds.isFinite, annotation.fadeInSeconds >= 0,
-                      annotation.fadeOutSeconds.isFinite, annotation.fadeOutSeconds >= 0 else {
-                    throw LuttyError.message("Composite annotation '\(annotation.id)' fades must be finite and non-negative.")
-                }
-                guard CompositeProject.isValidNormalizedRect(annotation.rect) else {
-                    throw LuttyError.message("Composite annotation '\(annotation.id)' rect must be a valid normalised rectangle within 0...1.")
-                }
-                if annotation.kind == .arrow {
-                    if let s = annotation.arrowStart, !s.isNormalized {
-                        throw LuttyError.message("Composite annotation '\(annotation.id)' arrowStart must be within 0...1.")
-                    }
-                    if let e = annotation.arrowEnd, !e.isNormalized {
-                        throw LuttyError.message("Composite annotation '\(annotation.id)' arrowEnd must be within 0...1.")
-                    }
-                }
-                guard annotation.style.strokeWidthFraction.isFinite,
-                      annotation.style.strokeWidthFraction > 0,
-                      annotation.style.strokeWidthFraction <= 0.25,
-                      annotation.style.fillOpacity.isFinite,
-                      (0.0...1.0).contains(annotation.style.fillOpacity),
-                      CompositeRenderer.parseHexColor(annotation.style.colorHex) != nil else {
-                    throw LuttyError.message("Composite annotation '\(annotation.id)' has an invalid style.")
-                }
-            }
+            try CompositeProject.validateAnnotations(annotations)
         }
     }
 
@@ -542,8 +507,7 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             rebuilt.marks = project.marks
             rebuilt.redoMarkers = project.redoMarkers
             rebuilt.sourceSessionDirectory = project.sourceSessionDirectory
-            rebuilt.annotations = project.annotations.filter(\.anchor.isCanvas)
-            return rebuilt.renumberingStepAnnotations()
+            return rebuilt.takingAnnotations(project.annotations)
 
         case let .cleanupPreset(preset, silenceTrimStart, silenceTrimEnd, hideIgnoredRegionsOverride):
             let silenceTrim: (start: Double?, end: Double?)? = (silenceTrimStart != nil || silenceTrimEnd != nil)
@@ -586,14 +550,9 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             else { return project }
             return project.settingTitleCardSeconds(seconds, sceneID: scene.id)
         case let .annotations(annotations):
-            var updated = project
-            updated.annotations = annotations.filter { annotation in
-                if case let .source(sourceID) = annotation.anchor {
-                    return updated.source(forID: sourceID) != nil
-                }
-                return true
-            }
-            return updated.renumberingStepAnnotations()
+            // Another project may not have these sources. Its main picture takes their place.
+            let main = project.defaultFocusSourceID(at: 0) ?? project.sources.first(where: \.role.isVisual)?.id
+            return project.takingAnnotations(annotations) { _ in main }
         }
     }
 }
