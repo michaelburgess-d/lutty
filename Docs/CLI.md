@@ -468,7 +468,7 @@ These commands run without a workspace or visible app window:
 - `tutorial list` filters by Help › By Job groups (`start-here`, `photos`, `video`, `fix-part`, `many-files`, `automate`, `record-stream`). `tutorial show` returns numbered steps, action IDs, estimated duration, next suggested guide, completion recap, and bundled `samples` base names. `tutorial verify` reads a JSON array of action IDs (such as count steps `select:2`/`reel-add:3`) or `"skipped"`; only the expected next action (or `"skipped"`) advances the sequence, returning completed/skipped/ignored counts, next step, and completion status (send the final `export` event after output is ready). `tutorial check` validates actions, pages, and bundled `samples` metadata.
 - `updates list` and `updates show VERSION` (`latest`, `vX.Y.Z`, `X.Y.Z`, or `unreleased`) read `Docs/CHANGELOG.md`.
 - `docs generate shortcuts|settings|commands [OUTPUT]` renders Markdown from `ShortcutAction`, `SettingsRegistry`, or `Command.all` (writing `OUTPUT` or returning inline `markdown` JSON). Run `Scripts/dev docs` to regenerate [commands.md](commands.md) and settle any merge conflict in it.
-- `help examples` prints worked commands for whole jobs. Name one to see only that: `help trim-and-send`, `help snap-and-send` or `help teach-live`.
+- `help examples` prints worked commands for whole jobs. Name one to see only that: `help trim-and-send`, `help snap-and-send`, `help teach-live`, `help fly-pick-share` or `help share-to-post`.
 
 ## Tests
 
