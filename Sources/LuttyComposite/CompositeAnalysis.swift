@@ -77,7 +77,7 @@ public enum CompositeAnalysis {
         var duration = sourceDurations[primaryVoiceID]
         if duration == nil, source.durationSeconds == nil,
            sourceEdits[primaryVoiceID]?.timeMap == nil,
-           source.trimStartSeconds != nil || source.trimEndSeconds != nil {
+           source.trimStartSeconds != nil || source.trimEndSeconds != nil || !source.removedRanges.isEmpty {
             let asset = try? await MediaFormats.prepareVideoAsset(url, preciseTiming: true)
             if let probed = try? await asset?.load(.duration), probed.isNumeric, probed > .zero {
                 duration = probed

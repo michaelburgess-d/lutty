@@ -170,9 +170,12 @@ public actor LibraryStore {
 
     public func importSlice(
         _ slice: LibraryFolderSlice,
-        folderDefaults: [String: LibrarySnapshot.FolderSettings] = [:]
+        folderDefaults: [String: LibrarySnapshot.FolderSettings] = [:],
+        cameraClocks: [String: Double]? = nil
     ) throws {
-        try withDatabase(writing: true) { try $0.importSlice(slice, folderDefaults: folderDefaults) }
+        try withDatabase(writing: true) {
+            try $0.importSlice(slice, folderDefaults: folderDefaults, cameraClocks: cameraClocks)
+        }
     }
 
     private func withDatabase<T>(writing: Bool = false, _ operation: (LibraryDatabase) throws -> T) throws -> T {
@@ -191,6 +194,7 @@ public actor LibraryStore {
                 file: file,
                 supportedCapabilities: supportedCapabilities,
                 busyTimeoutMilliseconds: busyTimeoutMilliseconds,
+                isReadOnly: isReadOnly,
                 isInUse: isInUse
             )
             database = opened

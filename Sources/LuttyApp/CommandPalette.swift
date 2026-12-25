@@ -198,6 +198,10 @@ enum PaletteCommand: Sendable {
     case linkLook
     /// Unlinks the look on the selected files (Plan 153).
     case unlinkLook
+    /// Shifts the other selected camera's capture times to match the current file's camera.
+    case matchCameraClocks
+    /// Clears all per-camera clock corrections in the active project.
+    case resetCameraClocks
     /// Opens the Find Frames temporary inspector for the current video clip.
     case findFrames
     /// Opens the transport Go to Time… popover for the current video clip.
@@ -210,6 +214,10 @@ enum PaletteCommand: Sendable {
     case resetAllShotVolumes
     /// Levels speech loudness across shots by setting per-shot volumes.
     case levelDialogue
+    /// Marks the start of a Composite passage to remove at the playhead.
+    case compositeMarkPassageStart
+    /// Removes the marked passage from every recording in Composite.
+    case compositeRemovePassage
     /// Runs a Media › Collections command.
     case collection(CollectionPaletteCommand)
     /// Opens the Activity delivery report for the most recent completed export.
@@ -668,7 +676,9 @@ extension Workspace {
         case .tab, .exportPreset, .userExportPreset, .textPreset, .unifyStyle, .media:
             return cropDraftNeedsConfirmation
         case .style, .recipe, .shellLayout, .externalViewerDisplay, .recordSteps, .selectPicks, .linkLook, .unlinkLook,
-             .applyShotVolumeToAll, .resetAllShotVolumes, .levelDialogue:
+             .matchCameraClocks, .resetCameraClocks,
+             .applyShotVolumeToAll, .resetAllShotVolumes, .levelDialogue,
+             .compositeMarkPassageStart, .compositeRemovePassage:
             return false
         }
     }
@@ -859,6 +869,10 @@ extension Workspace {
             linkLooks(editPasteTargets)
         case .unlinkLook:
             unlinkLooks(editPasteTargets)
+        case .matchCameraClocks:
+            matchCameraClocks()
+        case .resetCameraClocks:
+            resetCameraClocks()
         case .findFrames:
             openFrameFinder()
         case .goToTime:
@@ -871,6 +885,10 @@ extension Workspace {
             resetAllShotVolumes()
         case .levelDialogue:
             levelDialogue()
+        case .compositeMarkPassageStart:
+            record.composite.markPassageStart()
+        case .compositeRemovePassage:
+            record.composite.removeMarkedPassage()
         case .collection(let command):
             switch command {
             case .openCollections:
@@ -1260,6 +1278,11 @@ extension Workspace {
         case .unlinkLook:
             if let reason = projectNavigationUnavailableReason(for: .looks) { return reason }
             return editPasteTargets.contains(where: { isLookLinked($0) }) ? nil : "Select a file with a linked look first"
+        case .matchCameraClocks:
+            return matchCameraClocksUnavailableReason()
+        case .resetCameraClocks:
+            if !hasActiveProject { return "Open or start a project first" }
+            return hasCameraClockCorrections ? nil : "No camera clock corrections are set"
         case .findFrames, .goToTime:
             if !hasActiveProject { return "Open or start a project first" }
             guard selection != nil, isVideo, duration > 0 else { return "Needs a selected video clip" }
@@ -1272,6 +1295,12 @@ extension Workspace {
             return resetAllShotVolumesDisabledReason
         case .levelDialogue:
             return levelDialogueDisabledReason
+        case .compositeMarkPassageStart:
+            guard isCompositeActive else { return "Only in Composite." }
+            return record.composite.markPassageStartDisabledReason()
+        case .compositeRemovePassage:
+            guard isCompositeActive else { return "Only in Composite." }
+            return record.composite.removePassageDisabledReason()
         case .collection(let command):
             if !hasActiveProject { return "Open or start a project first" }
             if !supportsCollections { return "Collections need a Photo & Video or Reel project" }
@@ -1559,6 +1588,28 @@ extension Workspace {
         )
         entries.append((unlinkLookEntry, .unlinkLook))
 
+        let matchCameraClocksEntry = PaletteEntry(
+            id: "action.matchCameraClocks",
+            kind: .action,
+            title: "Match Camera Clocks",
+            keywords: ["match camera clocks", "camera clock", "clock", "sync clock", "time offset", "capture time", "cameras"],
+            suggestedAction: "Run",
+            disabledReason: paletteUnavailableReason(.matchCameraClocks)
+        )
+        entries.append((matchCameraClocksEntry, .matchCameraClocks))
+
+        if hasCameraClockCorrections {
+            let resetCameraClocksEntry = PaletteEntry(
+                id: "action.resetCameraClocks",
+                kind: .action,
+                title: "Reset Camera Clocks",
+                keywords: ["reset camera clocks", "clear camera clocks", "camera clock", "clock", "time offset", "capture time"],
+                suggestedAction: "Run",
+                disabledReason: paletteUnavailableReason(.resetCameraClocks)
+            )
+            entries.append((resetCameraClocksEntry, .resetCameraClocks))
+        }
+
         let findFramesEntry = PaletteEntry(
             id: "action.findFrames",
             kind: .action,
@@ -1621,6 +1672,26 @@ extension Workspace {
             disabledReason: paletteUnavailableReason(.levelDialogue)
         )
         entries.append((levelDialogueEntry, .levelDialogue))
+
+        let markPassageEntry = PaletteEntry(
+            id: "action.compositeMarkPassageStart",
+            kind: .action,
+            title: "Mark Passage Start",
+            keywords: ["composite", "mark", "start", "passage", "cut", "remove", "range"],
+            suggestedAction: "Run",
+            disabledReason: paletteUnavailableReason(.compositeMarkPassageStart)
+        )
+        entries.append((markPassageEntry, .compositeMarkPassageStart))
+
+        let removePassageEntry = PaletteEntry(
+            id: "action.compositeRemovePassage",
+            kind: .action,
+            title: "Remove Passage",
+            keywords: ["composite", "remove passage", "cut", "delete", "range", "take", "trim"],
+            suggestedAction: "Run",
+            disabledReason: paletteUnavailableReason(.compositeRemovePassage)
+        )
+        entries.append((removePassageEntry, .compositeRemovePassage))
 
         for command in CollectionPaletteCommand.allCases {
             let entry = PaletteEntry(

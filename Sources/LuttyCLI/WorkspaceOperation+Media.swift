@@ -221,7 +221,8 @@ extension WorkspaceOperation {
                 cullScore: cullScore,
                 burstGroupID: burstGroupID,
                 burstRank: burstRank,
-                stars: state.mark(for: file.path).stars(camera: cameraStars[file.path] ?? 0)
+                stars: state.mark(for: file.path).stars(camera: cameraStars[file.path] ?? 0),
+                cameraClocks: state.resolvedCameraClocks
             )
         }.filter { item in
             guard metadataFilter.matches(item) else { return false }
