@@ -42,6 +42,7 @@ extension Workspace {
         }
         if previewLoadFailed { return "This clip could not be prepared for playback." }
         if !hasAudioTrack { return SingleClipShotNaming.noAudioShotVolumeDisabledReason }
+        if grade.audio.removed { return SingleClipShotNaming.removedAudioShotVolumeDisabledReason }
         return nil
     }
 
@@ -77,7 +78,7 @@ extension Workspace {
 
     /// Sets a shot's volume in dB, rounded to 0.1 dB, coalescing one drag or key burst into one undo step.
     func setShotVolume(_ segmentID: UUID? = nil, to gainDB: Double) {
-        guard hasAudioTrack, let target = speedTarget(segmentID), target.audioMode != .mute else { return }
+        guard hasAudioTrack, !grade.audio.removed, let target = speedTarget(segmentID), target.audioMode != .mute else { return }
         let rounded = Self.roundedShotVolume(gainDB)
         var next = grade
         guard next.timeline.setShotVolume(segmentID: target.id, gainDB: rounded, sourceDuration: sourceDurationTime),
@@ -88,7 +89,7 @@ extension Workspace {
 
     /// Copies the source shot's volume to every shot with sound, leaving Silent shots' stored volumes untouched.
     func applyShotVolumeToAll(from segmentID: UUID? = nil) {
-        guard hasAudioTrack, let target = speedTarget(segmentID), target.audioMode != .mute else { return }
+        guard hasAudioTrack, !grade.audio.removed, let target = speedTarget(segmentID), target.audioMode != .mute else { return }
         let volume = Self.roundedShotVolume(shotVolume(for: target.id))
         let audibleShots = timelineSegments.filter { $0.kind == .clip && $0.audioMode != .mute }
         var next = grade
@@ -101,7 +102,7 @@ extension Workspace {
 
     /// Resets every shot's volume to 0 dB, including Silent shots.
     func resetAllShotVolumes() {
-        guard retimeUnavailableReason == nil, hasAudioTrack, grade.timeline.hasShotVolumes else { return }
+        guard retimeUnavailableReason == nil, hasAudioTrack, !grade.audio.removed, grade.timeline.hasShotVolumes else { return }
         var next = grade
         guard next.timeline.setAllShotVolumes(gainDB: 0, sourceDuration: sourceDurationTime),
               next.timeline != grade.timeline else { return }
@@ -112,6 +113,11 @@ extension Workspace {
     func openShotVolumePopover() {
         if let reason = shotVolumeDisabledReason() {
             reportWorkflowStatus(reason)
+            return
+        }
+        // The popover hangs off the clip's transport.
+        guard columnRegions.transport == .clip else {
+            reportWorkflowStatus("Open a tab that shows the clip to set its shot volume.")
             return
         }
         if goToTimePresented { goToTimePresented = false }

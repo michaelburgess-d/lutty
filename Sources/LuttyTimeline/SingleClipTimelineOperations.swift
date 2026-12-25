@@ -228,6 +228,7 @@ public enum SingleClipShotNaming {
 
     /// Shared disabled reasons for Shot Volume controls and timeline spans (Plan 140).
     public static let noAudioShotVolumeDisabledReason = "This clip has no audio track."
+    public static let removedAudioShotVolumeDisabledReason = "Audio track is removed."
     public static let silentShotVolumeDisabledReason =
         "This shot is Silent. Choose Keep Pitch or Change Pitch to change its volume."
 

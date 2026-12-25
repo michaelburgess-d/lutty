@@ -1124,8 +1124,9 @@ extension Workspace {
         let url = url.map(picturePairs.shown)
         if page == .generation, generationLoaded, url != nil { generation.clearJobPreview() }
         guard selection != url else { return }
-        // A number still being typed, or a held key, belongs to the file on screen.
+        // A number still being typed, a held key or a drag on the timeline belongs to the file on screen.
         LuttyOpenEdits.finish()
+        nleTimelineState.drag.cancel()
         if url != nil, cropDraftNeedsConfirmation {
             leaveCropOrConfirm { [weak self] in
                 self?.select(url)

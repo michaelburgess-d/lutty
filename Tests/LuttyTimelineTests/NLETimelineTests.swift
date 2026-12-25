@@ -101,6 +101,10 @@ struct NLETimelineTests {
             sourceDuration: source
         )
         try #require(setFirstVol && setSecondVol && muteSecond && insertedFreeze != nil)
+        // The app passes the shots it placed before the drag, which hold the old volumes.
+        var placed = spanTimeline
+        placed.setAllShotVolumes(gainDB: 0, sourceDuration: source)
+        let olderShots = placed.segments(sourceDuration: source)
 
         var spanGrade = Grade()
         spanGrade.timeline = spanTimeline
@@ -110,6 +114,7 @@ struct NLETimelineTests {
                 isVideo: true,
                 grade: spanGrade,
                 sourceDuration: 12,
+                segments: olderShots,
                 selectedSegmentID: spanShots[0].id,
                 audioChannelCount: 2
             )

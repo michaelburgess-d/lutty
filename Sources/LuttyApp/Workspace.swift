@@ -2356,6 +2356,7 @@ final class Workspace: ObservableObject {
             TextPresetHoverPreviewHost.shared.cancel()
             TextInlineEditFocusBus.shared.clear()
             if surfaceLanesOverride != nil { surfaceLanesOverride = nil }
+            if shotVolumePopoverPresented { shotVolumePopoverPresented = false }
             if oldValue == .media && page != .media && mediaVisitManuallyHidTray {
                 mediaVisitManuallyHidTray = false
             }

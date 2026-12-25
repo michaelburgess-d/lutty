@@ -74,6 +74,7 @@ extension View {
         accessibilityHint: String,
         resetTo: Double? = nil,
         focusable: Bool = true,
+        canEnterValue: Bool = true,
         focusCornerRadius: CGFloat = LuttyTheme.badgeCornerRadius,
         onEditingChanged: @escaping (Bool) -> Void,
         onFocusChanged: @escaping (Bool) -> Void = { _ in },
@@ -92,6 +93,7 @@ extension View {
             accessibilityHint: accessibilityHint,
             resetTo: resetTo,
             focusable: focusable,
+            canEnterValue: canEnterValue,
             focusCornerRadius: focusCornerRadius,
             onEditingChanged: onEditingChanged,
             onFocusChanged: onFocusChanged,
@@ -113,6 +115,8 @@ private struct LuttyVerticalValueHandle: ViewModifier {
     let accessibilityHint: String
     let resetTo: Double?
     let focusable: Bool
+    /// False where there is no room to show the field.
+    let canEnterValue: Bool
     let focusCornerRadius: CGFloat
     let onEditingChanged: (Bool) -> Void
     let onFocusChanged: (Bool) -> Void
@@ -182,6 +186,9 @@ private struct LuttyVerticalValueHandle: ViewModifier {
                     controller.interaction.entryLostFocus()
                 }
             }
+            .onChange(of: canEnterValue) { _, canEnter in
+                if !canEnter { controller.interaction.cancelEntry(keepingFocus: false) }
+            }
             .onChange(of: isEnabled) { _, enabled in
                 if !enabled { controller.interaction.close() }
             }
@@ -201,7 +208,9 @@ private struct LuttyVerticalValueHandle: ViewModifier {
                 }
             }
             .accessibilityActions {
-                Button("Enter Value for \(name)") { controller.interaction.beginEntry() }
+                if canEnterValue {
+                    Button("Enter Value for \(name)") { controller.interaction.beginEntry() }
+                }
                 if spec.canReset {
                     Button("Reset \(name)") { controller.interaction.reset() }
                 }

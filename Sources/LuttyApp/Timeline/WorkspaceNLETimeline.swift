@@ -523,7 +523,7 @@ extension Workspace {
         case .changed:
             setShotVolume(shotID, to: gainDB)
         case .ended:
-            setShotVolume(shotID, to: gainDB)
+            // Every value was already sent as `.changed`. Writing here could bring back one that Undo has removed.
             sliderEditing(false)
         case .cancelled:
             // Write the original dB back under the same merge key before ending the gesture so

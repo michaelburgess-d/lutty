@@ -1480,7 +1480,7 @@ public enum SingleClipNLEAdapter {
             if !hasAudio {
                 disabledReason = SingleClipShotNaming.noAudioShotVolumeDisabledReason
             } else if audio.removed {
-                disabledReason = "Audio track is removed."
+                disabledReason = SingleClipShotNaming.removedAudioShotVolumeDisabledReason
             } else if segment.audioMode == .mute {
                 disabledReason = SingleClipShotNaming.silentShotVolumeDisabledReason
             } else {

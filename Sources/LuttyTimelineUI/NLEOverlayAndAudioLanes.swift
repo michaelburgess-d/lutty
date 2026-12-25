@@ -597,27 +597,20 @@ package struct NLEAudioLaneView: View {
                 )
             }
 
-            // 3. Source / Muted caption tags strictly ABOVE volume line and track surface
-            audioSourceTagsOverlay(
-                drawHeight: drawHeight,
-                verticalInset: verticalInset,
-                scale: scale
-            )
-
-            // 4. Clickable J/L audio split pills strictly ABOVE scrub gesture and volume line
+            // 3. Clickable J/L audio split pills strictly ABOVE scrub gesture and volume line
             audioSplitBadgesOverlay(
                 verticalInset: verticalInset,
                 scale: scale
             )
 
-            // 5. Active-only audio effect badges strictly ABOVE scrub gesture and volume line
+            // 4. Active-only audio effect badges strictly ABOVE scrub gesture and volume line
             audioEffectBadgesOverlay(
                 drawHeight: drawHeight,
                 verticalInset: verticalInset,
                 scale: scale
             )
 
-            // 6. Floating shot volume readout / typed entry outside the clipped track surface
+            // 5. Floating shot volume readout / typed entry outside the clipped track surface
             if !compact, !spans.isEmpty {
                 NLEShotVolumeReadoutOverlay(
                     spans: spans,
@@ -635,6 +628,16 @@ package struct NLEAudioLaneView: View {
         .frame(width: contentWidth, height: height, alignment: .topLeading)
         .onChange(of: spans.map(\.shotID)) { _, ids in
             volumeState.pruneControllers(keeping: Set(ids))
+        }
+        .onChange(of: spans.filter(\.isEditable).map(\.shotID)) { _, editable in
+            // The shot being dragged was deleted or made Silent: the rest of the drag does nothing.
+            guard case .draggingVolume(let span, _, _) = volumeState.mode, !editable.contains(span.shotID) else { return }
+            state.drag.finish()
+            volumeState.cancelVolumeDrag()
+            interaction.setShotVolume(shotID: span.shotID, gainDB: span.gainDB, phase: .ended)
+        }
+        .onChange(of: state.cutTool.isActive || compact || !spans.contains(where: \.isEditable)) { _, hidesLine in
+            if hidesLine { volumeState.clearHover() }
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Audio waveform")
@@ -710,6 +713,9 @@ package struct NLEAudioLaneView: View {
                     volumeState: volumeState
                 )
             }
+
+            // Above the line, but inside the surface, so hovering and clicking a tag still reach the lane.
+            audioSourceTagsOverlay(drawHeight: drawHeight, scale: scale)
         }
         .frame(width: contentWidth, height: drawHeight, alignment: .topLeading)
         .clipShape(RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
@@ -720,8 +726,11 @@ package struct NLEAudioLaneView: View {
         .nleContextMenu(native: laneNativeMenu)
         .gesture(audioTrackGesture(drawHeight: drawHeight, shotSpans: shotSpans))
         .onChange(of: isDraggingScrub) { wasDragging, nowDragging in
-            if wasDragging && !nowDragging {
-                handleGestureInterrupted()
+            guard wasDragging && !nowDragging else { return }
+            // A gesture that ended by itself runs `onEnded`, perhaps after this. Only one taken away needs help.
+            let step = volumeState.gestureStep
+            DispatchQueue.main.async {
+                if volumeState.gestureStep == step { handleGestureInterrupted() }
             }
         }
         .onDisappear {
@@ -841,11 +850,9 @@ package struct NLEAudioLaneView: View {
         drawHeight: CGFloat,
         shotSpans: [NLEShotVolumeSpan]
     ) {
-        guard !compact, shotSpans.contains(where: \.isEditable) else {
-            if volumeState.hoveredSpanID != nil { volumeState.hoveredSpanID = nil }
-            if volumeState.hoveredInGrabZone { volumeState.hoveredInGrabZone = false }
-            if !volumeState.isDraggingVolume { volumeState.setCursorPushed(false) }
-            volumeState.updateHint(for: nil)
+        guard case .active(let location) = phase, !compact, shotSpans.contains(where: \.isEditable) else {
+            // Also mid-drag, or the cursor would stay after a release outside the lane.
+            volumeState.clearHover()
             return
         }
         // Keep the hovered shot frozen during a scrub, trim, cut-tool hold, or active press.
@@ -853,34 +860,26 @@ package struct NLEAudioLaneView: View {
               case .idle = volumeState.mode else {
             return
         }
-        switch phase {
-        case .active(let location):
-            let hovered = NLEShotVolumeGeometry.hoveredSpan(
-                atX: Double(location.x),
-                in: shotSpans,
-                pixelsPerSecond: pixelsPerSecond
-            )
-            let grabHit = NLEShotVolumeGeometry.hitTestSpan(
-                at: location,
-                in: shotSpans,
-                pixelsPerSecond: pixelsPerSecond,
-                drawHeight: Double(drawHeight)
-            )
-            if volumeState.hoveredSpanID != hovered?.shotID {
-                volumeState.hoveredSpanID = hovered?.shotID
-            }
-            let inZone = grabHit != nil
-            if volumeState.hoveredInGrabZone != inZone {
-                volumeState.hoveredInGrabZone = inZone
-            }
-            volumeState.setCursorPushed(inZone)
-            volumeState.updateHint(for: grabHit)
-        case .ended:
-            if volumeState.hoveredSpanID != nil { volumeState.hoveredSpanID = nil }
-            if volumeState.hoveredInGrabZone { volumeState.hoveredInGrabZone = false }
-            volumeState.setCursorPushed(false)
-            volumeState.updateHint(for: nil)
+        let hovered = NLEShotVolumeGeometry.hoveredSpan(
+            atX: Double(location.x),
+            in: shotSpans,
+            pixelsPerSecond: pixelsPerSecond
+        )
+        let grabHit = NLEShotVolumeGeometry.hitTestSpan(
+            at: location,
+            in: shotSpans,
+            pixelsPerSecond: pixelsPerSecond,
+            drawHeight: Double(drawHeight)
+        )
+        if volumeState.hoveredSpanID != hovered?.shotID {
+            volumeState.hoveredSpanID = hovered?.shotID
         }
+        let inZone = grabHit != nil
+        if volumeState.hoveredInGrabZone != inZone {
+            volumeState.hoveredInGrabZone = inZone
+        }
+        volumeState.setCursorPushed(inZone)
+        volumeState.updateHint(for: grabHit)
     }
 
     private func resolvedScrubTime(forX x: CGFloat, updateGuide: Bool) -> Double {
@@ -931,9 +930,9 @@ package struct NLEAudioLaneView: View {
         case .draggingVolume:
             if state.drag.isLive(volumeState.dragToken) {
                 state.drag.cancel()
-            } else {
-                volumeState.finishVolumeDrag()
             }
+            // The gesture won't end by itself, so be ready for the next press.
+            volumeState.finishVolumeDrag()
         case .undecided, .doubleClickReset, .cancelled, .scrubbing:
             volumeState.clearPressUI()
             volumeState.mode = .idle
@@ -953,6 +952,7 @@ package struct NLEAudioLaneView: View {
                 let allowVolume = !compact && shotSpans.contains(where: \.isEditable)
 
                 if case .idle = volumeState.mode {
+                    volumeState.gestureStep += 1
                     let hitSpan = allowVolume
                         ? NLEShotVolumeGeometry.hitTestSpan(
                             at: value.startLocation,
@@ -971,6 +971,7 @@ package struct NLEAudioLaneView: View {
                         ) && volumeState.lastPressShotID == hitSpan.shotID
 
                         if isDoubleClick {
+                            volumeState.closeKeyboardEdits()
                             volumeState.lastPressShotID = nil
                             volumeState.mode = .doubleClickReset
                             volumeState.activeSpanID = hitSpan.shotID
@@ -979,6 +980,7 @@ package struct NLEAudioLaneView: View {
                             volumeState.isDraggingVolume = false
                             volumeState.isCaughtAtZero = false
                             interaction.setShotVolume(shotID: hitSpan.shotID, gainDB: hitSpan.gainDB, phase: .began)
+                            interaction.setShotVolume(shotID: hitSpan.shotID, gainDB: 0, phase: .changed)
                             interaction.setShotVolume(shotID: hitSpan.shotID, gainDB: 0, phase: .ended)
                             return
                         }
@@ -1024,6 +1026,7 @@ package struct NLEAudioLaneView: View {
                             decisionY: Double(value.location.y),
                             drawHeight: Double(drawHeight)
                         )
+                        volumeState.closeKeyboardEdits()
                         volumeState.dragToken = state.drag.begin { [volumeState, interaction] in
                             volumeState.cancelVolumeDrag()
                             interaction.setShotVolume(shotID: shotID, gainDB: originalDB, phase: .cancelled)
@@ -1058,6 +1061,7 @@ package struct NLEAudioLaneView: View {
                 }
             }
             .onEnded { value in
+                volumeState.gestureStep += 1
                 switch volumeState.mode {
                 case .idle:
                     return
@@ -1096,7 +1100,6 @@ package struct NLEAudioLaneView: View {
     @ViewBuilder
     private func audioSourceTagsOverlay(
         drawHeight: CGFloat,
-        verticalInset: CGFloat,
         scale: Double
     ) -> some View {
         ForEach(items) { item in
@@ -1110,7 +1113,7 @@ package struct NLEAudioLaneView: View {
                 )
                 let w = max(2, rect.width)
                 audioSourceTagOverlay(item: item, width: w, height: drawHeight)
-                    .offset(x: rect.minX, y: verticalInset)
+                    .offset(x: rect.minX)
             }
         }
     }

@@ -844,6 +844,7 @@ extension Workspace {
         if movesFiles {
             // A number still being typed belongs to the file on screen, which is about to be loaded again.
             LuttyOpenEdits.finish()
+            nleTimelineState.drag.cancel()
             changes = latestChanges() ?? changes
         }
         var opened = copy

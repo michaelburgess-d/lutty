@@ -33,10 +33,12 @@ final class NLEAudioLaneVolumeState: ObservableObject {
     @Published var typingSpanID: UUID?
 
     var mode: PressMode = .idle
+    /// Counts gesture starts and ends, so a late interruption can tell that the gesture ended by itself.
+    var gestureStep = 0
     var dragToken: Int?
     var pressTracker = ValuePressTracker()
     var lastPressShotID: UUID?
-    /// Tracks the latest value written during a keyboard/entry/VoiceOver editing burst so `.ended` never writes stale dB.
+    /// The latest value written during a burst of keys, for a key that arrives before the view has redrawn.
     var lastCommittedDB: [UUID: Double] = [:]
 
     private var controllers: [UUID: LuttyVerticalValueController] = [:]
@@ -71,6 +73,21 @@ final class NLEAudioLaneVolumeState: ObservableObject {
             lastCommittedDB.removeValue(forKey: id)
             if focusedSpanID == id { focusedSpanID = nil }
             if typingSpanID == id { typingSpanID = nil }
+        }
+    }
+
+    /// Ends a burst of keys or an open number field, so a drag is an undo step of its own.
+    func closeKeyboardEdits() {
+        for controller in controllers.values { controller.close() }
+    }
+
+    func clearHover() {
+        if hoveredSpanID != nil { hoveredSpanID = nil }
+        if hoveredInGrabZone { hoveredInGrabZone = false }
+        updateHint(for: nil)
+        switch mode {
+        case .undecided, .draggingVolume: break // The cursor goes when the press ends.
+        case .idle, .scrubbing, .doubleClickReset, .cancelled: setCursorPushed(false)
         }
     }
 
@@ -355,10 +372,10 @@ struct NLEShotVolumeAccessibleHandlesOverlay: View {
                             controller: controller,
                             name: span.spokenName,
                             value: Binding(
-                                get: { volumeState.lastCommittedDB[span.shotID] ?? displayedDB },
-                                set: { next in
+                                get: { [weak volumeState] in volumeState?.lastCommittedDB[span.shotID] ?? displayedDB },
+                                set: { [weak volumeState] next in
                                     let rounded = NLEShotVolumeGeometry.roundedGainDB(next)
-                                    volumeState.lastCommittedDB[span.shotID] = rounded
+                                    volumeState?.lastCommittedDB[span.shotID] = rounded
                                     interaction.setShotVolume(shotID: span.shotID, gainDB: rounded, phase: .changed)
                                 }
                             ),
@@ -371,13 +388,14 @@ struct NLEShotVolumeAccessibleHandlesOverlay: View {
                             accessibilityHint: "Adjusts by half a decibel.",
                             resetTo: 0,
                             focusable: span.shotID == focusID,
+                            canEnterValue: !compact,
                             focusCornerRadius: LuttyTheme.badgeCornerRadius,
-                            onEditingChanged: { editing in
+                            onEditingChanged: { [weak volumeState] editing in
                                 if editing {
-                                    volumeState.lastCommittedDB[span.shotID] = displayedDB
+                                    volumeState?.lastCommittedDB[span.shotID] = displayedDB
                                     interaction.setShotVolume(shotID: span.shotID, gainDB: displayedDB, phase: .began)
                                 } else {
-                                    let finalDB = volumeState.lastCommittedDB.removeValue(forKey: span.shotID) ?? displayedDB
+                                    let finalDB = volumeState?.lastCommittedDB.removeValue(forKey: span.shotID) ?? displayedDB
                                     interaction.setShotVolume(shotID: span.shotID, gainDB: finalDB, phase: .ended)
                                 }
                             },
@@ -397,6 +415,10 @@ struct NLEShotVolumeAccessibleHandlesOverlay: View {
                                 }
                             }
                         )
+                        .onChange(of: span.gainDB) {
+                            // Undo, Reset and the inspector change it too.
+                            volumeState.lastCommittedDB[span.shotID] = nil
+                        }
                         .offset(x: rawStartX, y: verticalInset + CGFloat(zone.lowerBound))
                 } else {
                     Color.clear
