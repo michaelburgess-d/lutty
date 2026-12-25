@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable, Mapping, Sequence
 
+from .compile_cache import CompileCache, compile_cache_flags
 from .config import DevConfig
 from .lock import BoundedResult, BuildLock, run_bounded, wait_for_load
 from .toolchain import (
@@ -531,6 +532,8 @@ def build_swift_command(
             "-Xlinker",
             fw,
         ])
+        if config.build.compile_cache:
+            flags.extend(compile_cache_flags(config))
         # Native SwiftPM links all test targets into LuttyPackageTests.
         i = 0
         while i + 1 < len(args):
@@ -662,10 +665,24 @@ def run_swift(
             stderr_line_drop=make_ld_warning_filter(config),
         )
 
+    def _exec_with_cache() -> BoundedResult:
+        if not (config.build.compile_cache and configuration == "debug" and use_native):
+            return _exec()
+        with CompileCache(config) as cache:
+            try:
+                result = _exec()
+            except subprocess.CalledProcessError:
+                if cache.replace_if_damaged():
+                    return _exec()
+                raise
+            if result.returncode != 0 and cache.replace_if_damaged():
+                return _exec()
+            return result
+
     if acquire_lock:
         with BuildLock(repo_root):
-            return _exec()
-    return _exec()
+            return _exec_with_cache()
+    return _exec_with_cache()
 
 
 def build_cli_binary(
