@@ -12,7 +12,7 @@ public enum TranscriptFile: String, Sendable {
     /// The file's text for `source` with these cuts and sound settings, or an error that says why there is nothing to
     /// save. `audio` has no default, so that no caller can caption a muted video.
     package func text(for source: URL, document: TranscriptDocument, timeline: TimelineEdits,
-                      audio: AudioEdits) async throws -> String {
+                      audio: AudioEdits, title: String? = nil) async throws -> String {
         try Self.requireCurrent(document, for: source)
         try Self.requireSound(audio)
         // The segments and transitions the export renders.
@@ -27,7 +27,7 @@ public enum TranscriptFile: String, Sendable {
                 throw Self.noSound
             }
         }
-        return try text(title: source.itemStem, document: document, segments: map.segments,
+        return try text(title: title ?? source.itemStem, document: document, segments: map.segments,
                         transitions: map.transitions, audioRange: audioRange)
     }
 

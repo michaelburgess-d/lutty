@@ -200,6 +200,7 @@ struct ExportVideoSource {
 
     func write(to destination: URL, in staging: ExportStaging, configuration: ProductionExport.Configuration, plan: ProductionExport.Plan,
                grade: Grade, engine: GradeEngine, loudness: AudioEditing.LoudnessAnalysis?, includeLocation: Bool,
+               includeMetadata: Bool = true,
                audioCalibration: inout AudioCalibrationCache, stallTimeout: Duration = .seconds(45),
                usesExternalFinalizingWatchdog: Bool = false,
                progress: (@Sendable (ProductionExport.Progress) async -> Void)?,
@@ -213,7 +214,9 @@ struct ExportVideoSource {
         let writer = try AVAssetWriter(outputURL: destination, fileType: quickTime ? .mov : .mp4)
         writer.shouldOptimizeForNetworkUse = plan.container == "mp4"
         writer.directoryForTemporaryFiles = staging.url
-        writer.metadata = await videoMetadata(grade, includeLocation: includeLocation, quickTime: quickTime)
+        writer.metadata = includeMetadata
+            ? await videoMetadata(grade, includeLocation: includeLocation, quickTime: quickTime)
+            : []
         let encodeSettings = Self.videoSettings(for: plan)
         guard writer.canApply(outputSettings: encodeSettings, forMediaType: .video) else {
             throw LuttyError.message("The video encoder cannot use the requested format.")

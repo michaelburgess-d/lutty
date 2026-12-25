@@ -465,6 +465,8 @@ struct Command {
                             "settings", "settings-file", "aspect", "location", "metadata", "dpi", "conform-high-fps", "carousel-frame", "number-prefix"],
               flags: ["strip-gps", "carousel", "write-caption", "dry-run", "enqueue"], repeatable: ["preset"]),
         .init("export frame OUTPUT [--time SECONDS] [--include-frame-fx]", 1...1, values: ["time"], flags: ["include-frame-fx"]),
+        .init("export course MEDIA_FOLDER --id ID --title TITLE [--kind demo|screencast|face-to-camera|animation|audio|explainer|code-animation|terminal] [--lang LANG] [--poster SECONDS] [--alt TEXT] [--file PATH]",
+              1...1, values: ["id", "title", "kind", "lang", "poster", "alt", "file"]),
         .init("export preview OUTPUT [--time SECONDS] [--duration SECONDS] [--preset ID] [--aspect keep|set] [--strip-gps] [--metadata include|omit] [--dpi N] [--settings JSON] [--carousel-slides N] [--carousel-align X]",
               1...1, values: ["time", "duration", "preset", "aspect", "metadata", "dpi", "settings", "carousel-slides", "carousel-align"],
               flags: ["strip-gps"]),

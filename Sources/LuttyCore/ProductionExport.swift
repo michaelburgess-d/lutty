@@ -951,6 +951,7 @@ public enum ProductionExport {
 
     package static func runVerified(source: URL, grade: Grade, destination: URL, preset: String, aspect: String,
                                     includeLocation: Bool, settings: [String: String],
+                                    includeVideoMetadata: Bool = true,
                                     onStaged: (@Sendable (URL) async -> Void)? = nil,
                                     progress: (@Sendable (Progress) async -> Void)? = nil,
                                     stallTimeout: Duration? = nil,
@@ -1207,6 +1208,7 @@ public enum ProductionExport {
                 let write = try await video.write(
                     to: encodeDestination, in: folder, configuration: configuration, plan: plan,
                     grade: exportGrade, engine: engine, loudness: loudness, includeLocation: effectiveVideoLocation,
+                    includeMetadata: includeVideoMetadata,
                     audioCalibration: &audioCalibration, stallTimeout: stallTimeout ?? .seconds(45),
                     usesExternalFinalizingWatchdog: stallTimeout != nil,
                     progress: progress, onActivity: onActivity)

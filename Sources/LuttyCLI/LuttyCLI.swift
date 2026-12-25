@@ -518,6 +518,7 @@ struct LuttyCLI {
         "audio profile",
         "grade match show",
         "export preflight",
+        "export course",
         "media cull analyze",
         "media cull list",
         "media cull groups",

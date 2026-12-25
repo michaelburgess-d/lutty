@@ -438,6 +438,8 @@ struct WorkspaceOperation {
             let result = try await PreviewCache.benchmark(source: file, runs: runs)
             return (["sampleCount": result.runs, "residentSwitchP95Milliseconds": result.residentSwitchP95Milliseconds,
                      "details": try json(result)], nil)
+        case "export course":
+            return (try await CourseClipExport.run(command, state: state), nil)
         case "export frame":
             let source = try state.video()
             let cursor = try command["time"].map { try command.number($0, in: 0...86_400, label: "time") } ?? state.transport.time
