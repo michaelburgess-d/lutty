@@ -38,6 +38,7 @@ struct DeskDelivery: Sendable {
 
     var jobs: [Job]
     var destination: DeskDestination
+    var sourceCapabilities: SourceCapabilities = .sony
     var write: @Sendable (URL, Grade, QuickDelivery.Target, URL, GradeEngine) async throws -> URL
 
     func progressText(_ index: Int) -> String {
@@ -80,13 +81,18 @@ struct DeskDelivery: Sendable {
                 } catch is CancellationError {
                     throw CancellationError()
                 } catch {
-                    let reason = FailureText.cameraReason(for: error, doing: "deliver a picture from the camera")
+                    let reason: String
+                    if !sourceCapabilities.hasConnectionHelp, (error as? CameraError)?.isDisconnectedOrRemoved == true {
+                        reason = "\(sourceCapabilities.sentenceSubject) was disconnected before copying finished. Reconnect it and try again."
+                    } else {
+                        reason = FailureText.cameraReason(for: error, doing: "deliver a picture from \(sourceCapabilities.subject)")
+                    }
                     outcome.failure = jobs.count > 1 ? "\(job.name) failed: \(reason)" : reason
                 }
             }
         } catch {
             if !FailureText.isCancellation(error) {
-                outcome.failure = FailureText.cameraReason(for: error, doing: "prepare pictures from the camera")
+                outcome.failure = FailureText.cameraReason(for: error, doing: "prepare pictures from \(sourceCapabilities.subject)")
             }
         }
         return outcome

@@ -53,7 +53,9 @@ public struct CameraHardware: Sendable {
         }
         if case .storage(let urls) = link {
             if parts[0] == "simulated-drone" {
-                watcher = SimulatedWatcher(link, name: "DJI Avata 2", capabilities: .dji)
+                let device = CardMaker.usbDevice(vendor: CardMaker.djiVendor, productID: CardMaker.djiAvata2Product,
+                                                 sonyProductName: environment["LUTTY_CAMERA_USB_PRODUCT"])
+                watcher = SimulatedWatcher(link, name: device?.name ?? "DJI Avata 2", capabilities: device?.maker.capabilities ?? .dji)
             } else if let maker = CardMaker.recognise(urls), maker == .dji {
                 watcher = SimulatedWatcher(link, name: maker.readerName, capabilities: maker.capabilities)
             } else {

@@ -168,6 +168,8 @@ final class CameraDesk: ObservableObject {
     private var renderNumber = 0
     /// Counts deliveries and stops so stale progress updates can never re-enter `.running`.
     private var deliveryNumber = 0
+    /// The destination of the delivery currently running, which may differ from the saved photo destination.
+    private var activeDestination: DeskDestination?
     /// True once the person explicitly picked a crop in this visit.
     private var hasChosenCrop = false
     /// Only for profiling.
@@ -1250,8 +1252,10 @@ final class CameraDesk: ObservableObject {
                     if let self, !Task.isCancelled, shown.id == item.id { shown.isInCloud = true }
                     return
                 }
-                // The delivered file settles what is seen. A clip is too big to fetch over the cable just to look at.
-                guard (item.kind == .photo && item.canOpen) || isMounted else { return }
+                // The delivered file settles what is seen. A clip is too big to fetch over the cable just to look at, and
+                // a drone clip already shows its 720p embedded preview without holding a file handle on the volume.
+                let opensClipInPlace = isMounted && (!capabilities.opensClipsInLutty || item.isSLog3)
+                guard (item.kind == .photo && item.canOpen) || (item.kind == .clip && opensClipInPlace) else { return }
                 try await Task.sleep(for: .milliseconds(180))
                 guard let file = try await source.files(item, .quick, progress: { _ in }).first else { return }
                 let seconds = try await pictures.open(file, key: item.id)
@@ -1502,9 +1506,25 @@ final class CameraDesk: ObservableObject {
     /// The pictures the solid button hands over: this visit's five-star ones. Older ones only while they are on screen.
     var toStyle: [RollItem] { screen == .pick && (pile == .picks || roll.newFiveStarCount > 0) ? starred : [] }
 
+    /// The items in Pick that the quick delivery button acts on.
+    var targetItems: [RollItem] {
+        screen == .pick ? selection.targets.sorted { roll.place($0) < roll.place($1) }.compactMap { roll[$0] } : []
+    }
+
+    /// True when Return on the current selection opens clips directly in Lutty (copying and verifying first).
+    var opensSelectedClipDirectly: Bool {
+        screen == .pick && !isConfirmingCrop && capabilities.opensClipsInLutty
+            && !targetItems.isEmpty && targetItems.allSatisfy { $0.kind == .clip }
+    }
+
+    /// The destination shown on the quick button and pressed by Return when not styling.
+    var primaryDestination: DeskDestination {
+        screen == .pick ? DeskDestination.primary(chosen: destination, targets: targetItems, capabilities: capabilities) : destination
+    }
+
     /// The solid button is **Style 42 Photos** as soon as one picture has five stars. A crop that was just shown is
-    /// copied first, because that is what Return was announced to do.
-    var isStyling: Bool { !toStyle.isEmpty && !isConfirmingCrop }
+    /// copied first, because that is what Return was announced to do. On a drone, clips still open directly in Lutty.
+    var isStyling: Bool { !toStyle.isEmpty && !isConfirmingCrop && !opensSelectedClipDirectly }
 
     var styleTitle: String {
         let items = toStyle
@@ -1531,9 +1551,12 @@ final class CameraDesk: ObservableObject {
 
     func deliver(_ wanted: DeskDestination) {
         guard !work.isRunning, screen.showsPictures, library == .ready, targetCount > 0 else { return }
+        let keepsPhotoDestination = opensSelectedClipDirectly && wanted == .openInLutty
+        let allClips = screen == .pick && !targetItems.isEmpty && targetItems.allSatisfy { $0.kind == .clip }
+        let deliveryCapabilities = capabilities
         act()
         let previousCrop = destination.crop
-        choose(wanted)
+        if !keepsPhotoDestination { choose(wanted) }
         if wanted.crop == nil, previousCrop != nil, !hasChosenCrop, crop == previousCrop {
             crop = .none
             recipeChanged()
@@ -1545,11 +1568,12 @@ final class CameraDesk: ObservableObject {
             work = .done("This is the crop. Press Return to copy.")
             return
         }
-        let jobs = screen == .shoot ? shoot.jobs() : selection.targets.sorted { roll.place($0) < roll.place($1) }.compactMap { roll[$0] }.compactMap(job)
+        let jobs = screen == .shoot ? shoot.jobs() : targetItems.compactMap(job)
         guard !jobs.isEmpty else { return }
         deliveryNumber += 1
         let run = deliveryNumber
-        let delivery = DeskDelivery(jobs: jobs, destination: wanted, write: services.write)
+        activeDestination = wanted
+        let delivery = DeskDelivery(jobs: jobs, destination: wanted, sourceCapabilities: deliveryCapabilities, write: services.write)
         work = .running(delivery.progressText(0), nil)
         workTask = Task { [weak self] in
             let outcome = await delivery.run { [weak self] text, fraction in
@@ -1558,12 +1582,14 @@ final class CameraDesk: ObservableObject {
             }
             guard let self, self.deliveryNumber == run, !Task.isCancelled else { return }
             self.workTask = nil
-            await complete(outcome, wanted, count: jobs.count)
+            self.activeDestination = nil
+            await complete(outcome, wanted, count: jobs.count, isClip: allClips)
         }
     }
 
     func stopWork() {
         deliveryNumber += 1
+        activeDestination = nil
         workTask?.cancel()
         workTask = nil
         if work.isRunning { work = .idle }
@@ -1571,11 +1597,11 @@ final class CameraDesk: ObservableObject {
 
     /// Pictures are being copied to this Mac, or wait for the camera to come back. Quitting asks first.
     var isCopyingOriginals: Bool {
-        (work.isRunning && destination.takesOriginals) || handover.progress != nil
+        (work.isRunning && (activeDestination ?? primaryDestination).takesOriginals) || handover.progress != nil
     }
 
     func stopCopyingOriginals() {
-        if work.isRunning, destination.takesOriginals { stopWork() }
+        if work.isRunning, (activeDestination ?? primaryDestination).takesOriginals { stopWork() }
         handover.stop()
     }
 
@@ -1592,9 +1618,9 @@ final class CameraDesk: ObservableObject {
         try await sources.card?.copy(item, .all, into: folder, progress: progress)
     }
 
-    private func complete(_ outcome: DeskDelivery.Outcome, _ destination: DeskDestination, count: Int) async {
+    private func complete(_ outcome: DeskDelivery.Outcome, _ destination: DeskDestination, count: Int, isClip: Bool = false) async {
         let files = outcome.files
-        let doing = destination.doing(count: count)
+        let doing = destination.doing(count: count, isClip: isClip)
         guard !files.isEmpty else {
             fail(destination, FailureText(doing: doing, reason: outcome.failure ?? "Nothing was copied."))
             return
@@ -1806,7 +1832,7 @@ final class CameraDesk: ObservableObject {
         case .receive: startReceiving()
         case .openCopied: handover.openNow()
         case .style: style()
-        case .deliver: deliver(destination)
+        case .deliver: deliver(primaryDestination)
         case .backToPick: show(shooting: false)
         case .privacySettings: openPrivacySettings()
         case .photosSettings: openPhotosSettings()

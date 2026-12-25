@@ -155,14 +155,20 @@ struct DeskPolicyTests {
         #expect(RollFileCache.budget(free: 5_000_000_000, used: 0) == 0)
 
         // Capabilities decide what a source can do and how it is named.
-        let nonShooting = SourceCapabilities(canShoot: false, hasCameraStars: false, hasCameraSettings: false, hasConnectionHelp: false,
-                                             subject: "the drone", place: "on the drone", title: "Drone")
         let cardURL = URL(fileURLWithPath: "/Volumes/Card")
         #expect(CameraPresence(name: "Sony A7C II", link: .storage([cardURL]), capabilities: .sony).screen(shooting: true) == .needsRemote)
-        #expect(CameraPresence(name: "DJI Avata 2", link: .storage([cardURL]), capabilities: nonShooting).screen(shooting: true) == .pick)
+        #expect(CameraPresence(name: "DJI Avata 2", link: .storage([cardURL]), capabilities: .dji).screen(shooting: true) == .pick)
         #expect(SourceCapabilities.sony.sentenceSubject == "The camera" && SourceCapabilities.sony.waitingTarget == "the Camera")
         #expect(SourceCapabilities.iPhone.sentenceSubject == "The iPhone" && SourceCapabilities.iPhone.waitingTarget == "the iPhone")
         #expect(SourceCapabilities.photos.sentenceSubject == "Photos" && SourceCapabilities.photos.waitingTarget == "Photos")
-        #expect(nonShooting.sentenceSubject == "The drone" && nonShooting.waitingTarget == "the Drone")
+        #expect(SourceCapabilities.dji.sentenceSubject == "The drone" && SourceCapabilities.dji.waitingTarget == "the Drone")
+
+        // Return on a drone clip opens a verified copy in Lutty; Sony, iPhone and photos keep the chosen destination.
+        let sampleClip = RollItem(id: "clip-1", name: "DJI_0001", kind: .clip, taken: CameraClock(milliseconds: 1_798_207_200_000))
+        let samplePhoto = RollItem(id: "photo-1", name: "DJI_0002", kind: .photo, taken: CameraClock(milliseconds: 1_798_207_200_000))
+        #expect(DeskDestination.primary(chosen: .whatsApp, targets: [sampleClip], capabilities: .dji) == .openInLutty)
+        #expect(DeskDestination.primary(chosen: .whatsApp, targets: [samplePhoto], capabilities: .dji) == .whatsApp)
+        #expect(DeskDestination.primary(chosen: .whatsApp, targets: [sampleClip], capabilities: .sony) == .whatsApp)
+        #expect(DeskDestination.primary(chosen: .whatsApp, targets: [sampleClip], capabilities: .iPhone) == .whatsApp)
     }
 }

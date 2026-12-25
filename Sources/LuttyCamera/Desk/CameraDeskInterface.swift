@@ -23,6 +23,8 @@ public struct SourceCapabilities: Hashable, Sendable {
     public var hasCameraSettings: Bool
     /// Uses Sony connection guidance (Remote Shoot, Imaging Edge, Wi-Fi receiving).
     public var hasConnectionHelp: Bool
+    /// Pressing Return on a clip copies and verifies the original and opens it in Lutty so it can be trimmed.
+    public var opensClipsInLutty: Bool
     /// Plain name in a sentence, such as "the camera", "the drone", "Photos" or "the iPhone".
     public var subject: String
     /// Where the files live, for "Nothing changes <place>." or "Everything <place>.".
@@ -31,11 +33,12 @@ public struct SourceCapabilities: Hashable, Sendable {
     public var title: String
 
     public init(canShoot: Bool, hasCameraStars: Bool, hasCameraSettings: Bool, hasConnectionHelp: Bool,
-                subject: String, place: String, title: String) {
+                opensClipsInLutty: Bool = false, subject: String, place: String, title: String) {
         self.canShoot = canShoot
         self.hasCameraStars = hasCameraStars
         self.hasCameraSettings = hasCameraSettings
         self.hasConnectionHelp = hasConnectionHelp
+        self.opensClipsInLutty = opensClipsInLutty
         self.subject = subject
         self.place = place
         self.title = title
@@ -64,7 +67,7 @@ public struct SourceCapabilities: Hashable, Sendable {
 
     public static let dji = SourceCapabilities(
         canShoot: false, hasCameraStars: false, hasCameraSettings: false, hasConnectionHelp: false,
-        subject: "the drone", place: "on the drone", title: "Drone"
+        opensClipsInLutty: true, subject: "the drone", place: "on the drone", title: "Drone"
     )
 }
 

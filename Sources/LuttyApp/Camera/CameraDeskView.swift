@@ -262,7 +262,7 @@ private struct DeskTopBar: View {
 
     private func sourceDetail(_ source: CameraDesk.Source) -> String {
         switch source {
-        case .camera: "A connected Sony camera or its memory card."
+        case .camera: "A connected camera, drone or memory card."
         case .photos: "The newest photos and clips in Apple Photos."
         case .iPhone: "Photos and clips on an iPhone connected by cable."
         }

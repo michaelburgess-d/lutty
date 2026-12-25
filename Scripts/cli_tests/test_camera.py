@@ -9,6 +9,7 @@ import json
 import re
 import signal
 import socket
+import struct
 import subprocess
 import time
 from datetime import datetime, timezone
@@ -353,3 +354,76 @@ def photos_and_iphone(cli, root):
     assert sorted(path.name for path in custom_out.iterdir()) == [
         "IMG_0001 (2).JPG", "IMG_0001.JPG", "IMG_0002.ARW", "IMG_0002.JPG",
     ]
+
+
+@scenario(name="dji-drone-card", tier="full", tags=("camera",))
+def dji_drone_card(cli, root):
+    """Invented two-volume DJI card of tiny files: same filename on both, .LRF, damaged MP4, and serial privacy."""
+    fake_serial = "INVENTEDSERIAL99"
+
+    def box(kind: bytes, payload: bytes) -> bytes:
+        return struct.pack(">I4s", 8 + len(payload), kind) + payload
+
+    def tiny_mp4(utc_unix: int, duration_s: int, cover: bytes | None = None) -> bytes:
+        mp4_time = utc_unix + 2_082_844_800
+        mvhd = struct.pack(">4sIIII", b"\0\0\0\0", mp4_time, mp4_time, 1000, duration_s * 1000) + b"\0" * 80
+        moov_body = box(b"mvhd", mvhd)
+        if cover is not None:
+            data_box = box(b"data", struct.pack(">II", 13, 0) + cover)
+            meta_box = box(b"meta", b"\0\0\0\0" + box(b"ilst", box(b"covr", data_box)))
+            moov_body += box(b"udta", meta_box)
+        ftyp = box(b"ftyp", b"isom\0\0\0\0isommp41")
+        mdat = box(b"mdat", b"\0" * 64)
+        return ftyp + mdat + box(b"moov", moov_body)
+
+    # Borrow one small valid JPEG from the simulated camera to serve as a covr thumbnail and card photo.
+    seed = camera(cli, "latest", root / "seed")
+    sample_jpeg = open(seed["files"][0]["file"], "rb").read()
+
+    vol1 = root / "vol-internal"
+    vol2 = root / "vol-microsd"
+    empty_vol = root / "vol-empty"
+    for folder in (vol1 / "DCIM/DJI_001", vol2 / "DCIM/DJI_001", empty_vol / "DCIM"):
+        folder.mkdir(parents=True, exist_ok=True)
+
+    # Same clip name on both volumes, companion .LRF, orphan .LRF, damaged/half-written MP4, and a still.
+    (vol1 / "DCIM/DJI_001/DJI_20261225060000_0001_D.MP4").write_bytes(tiny_mp4(1_798_207_200, 120, cover=sample_jpeg))
+    (vol1 / "DCIM/DJI_001/DJI_20261225060000_0001_D.LRF").write_bytes(tiny_mp4(1_798_207_200, 120, cover=sample_jpeg))
+    (vol1 / "DCIM/DJI_001/DJI_20261225070000_0002_D.MP4").write_bytes(b"\xff\xff\xff\xffmoov" + b"\xaa" * 64)
+    (vol1 / "DCIM/DJI_001/DJI_ORPHAN.LRF").write_bytes(b"not-a-clip")
+    (vol1 / "DCIM/DJI_001/DJI_20261225080000_0003_D.JPG").write_bytes(sample_jpeg)
+    (vol2 / "DCIM/DJI_001/DJI_20261225060000_0001_D.MP4").write_bytes(tiny_mp4(1_798_210_800, 60, cover=sample_jpeg) + b"\0" * 32)
+    (vol2 / "DCIM/DJI_001/DJI_20261225060000_0001_D.LRF").write_bytes(tiny_mp4(1_798_210_800, 60, cover=sample_jpeg))
+
+    def snapshot(folder):
+        return {str(p.relative_to(folder)): p.read_bytes() for p in sorted(folder.rglob("*")) if p.is_file()}
+
+    before_vol1, before_vol2 = snapshot(vol1), snapshot(vol2)
+
+    def drone_call(*args, kind):
+        env = {"LUTTY_CAMERA": kind, "LUTTY_CAMERA_USB_PRODUCT": fake_serial}
+        return cli.call("camera", *args, without_workspace=True, env_overrides=env)
+
+    # Cabled drone joins both volumes as "DJI Avata 2", omits Sony Remote Shoot guidance, and leaks no serial word.
+    detected = drone_call("detect", kind=f"simulated-drone:{vol1}:{vol2}")
+    assert fake_serial not in json.dumps(detected), detected
+    assert detected["count"] == 1, detected
+    conn = detected["connections"][0]
+    assert conn["name"] == "DJI Avata 2" and conn["mode"] == "storage", conn
+    assert conn["volumes"] == [str(vol1), str(vol2)], conn
+    assert "Remote Shoot" not in conn["next"], conn
+
+    # Card in a reader is named "DJI drone"; an empty companion volume never hides the populated one.
+    reader = drone_call("detect", kind=f"simulated-storage:{vol1}")
+    assert reader["connections"][0]["name"] == "DJI drone" and fake_serial not in json.dumps(reader), reader
+    with_empty = drone_call("detect", kind=f"simulated-storage:{empty_vol}:{vol2}")
+    assert with_empty["connections"][0]["name"] == "DJI drone" and fake_serial not in json.dumps(with_empty), with_empty
+
+    # Listing both volumes survives the damaged MP4, ignores .LRF files, leaves both volumes untouched, and leaks no serial word.
+    out = root / "share"
+    latest = drone_call("latest", out, kind=f"simulated-drone:{vol1}:{vol2}")
+    assert fake_serial not in json.dumps(latest), latest
+    assert latest["source"] == "card" and latest["files"][0]["from"] == "DJI_20261225080000_0003_D.JPG", latest
+    assert not any(p.suffix.upper() == ".LRF" for p in out.iterdir())
+    assert snapshot(vol1) == before_vol1 and snapshot(vol2) == before_vol2
+

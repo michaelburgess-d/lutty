@@ -66,6 +66,17 @@ enum CardAccess {
     }
 }
 
+public extension CameraError {
+    /// True when the device disconnected or its card/volume disappeared mid-read.
+    var isDisconnectedOrRemoved: Bool {
+        switch self {
+        case .disconnected: true
+        case .card(let message): message == CardAccess.removed || message.hasSuffix("is no longer on the card.")
+        default: false
+        }
+    }
+}
+
 /// What a photo's own file says about it, read without decoding the picture.
 struct PhotoHeader: Equatable, Sendable {
     /// The camera's local time.
