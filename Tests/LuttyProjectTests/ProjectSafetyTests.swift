@@ -366,6 +366,8 @@ struct ProjectSafetyTests {
             #expect(resolvedMissingOriginal.resolvedOutputURLs.count == 2)
             let resolvedForOpenMissing = await sharedStore.resolveForOpen(updatedWithinMinute)
             #expect(resolvedForOpenMissing.resolvedOriginalURL == nil)
+            // The Hub shows "Original missing" for exactly this: no original, no kept copy, and no disk to connect.
+            #expect(!resolvedMissingOriginal.canOpen && !resolvedMissingOriginal.isOriginalUnmountedVolume)
             try FileManager.default.removeItem(at: originalFile)
 
             // Remove deletes the entry and its thumbnail.

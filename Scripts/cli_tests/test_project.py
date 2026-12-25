@@ -648,6 +648,16 @@ def virtual_copies(cli, root):
     # The project's list of files names only real ones.
     assert "lutty-vc" not in (project / "project.json").read_text()
 
+    # A Reel uses the original once, as Style & Send does, and says so. It isn't missing.
+    call("media", "select", copy)
+    call("media", "mark", "pick", "--scope", "current")
+    for scope in ("all", "picked"):
+        reel = call("unify", "plan", "--scope", scope)
+        assert reel["inputs"] == [cli_path(photo)], reel
+        assert any("virtual copy" in warning for warning in reel["warnings"]), reel
+    assert "virtual copy" in call("unify", "plan", copy, expected=("E_MEDIA", 1))
+    call("media", "mark", "unmarked", "--scope", "current")
+
     # A collection would show the original's edits in place of the copy's, so it takes the picture only without edits.
     call("collection", "create", "Set")
     call("collection", "add", "Set", copy, expected=("E_COLLECTION", 1))
