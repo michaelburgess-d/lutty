@@ -27,6 +27,14 @@ This file lists what is still open. Delivered work is in [CHANGELOG.md](CHANGELO
 - **No test covers** undo within half a second, interrupted drags or switching clips during a drag.
 - **Preview not compared:** exports of clips without shot volumes are identical to v2.2.0, but the preview was not compared.
 
+## Level Dialogue, ducking and Composite sound (Plans 21 and 141) · 25 December 2026
+
+- **Needs a person listening:** nobody has heard any of this yet. Noise taken for speech could dip the music.
+- **Very loud mixes** can differ slightly between preview and export, because the preview limits each voice rather than the whole mix.
+- **A long Composite voice** is read again after a trim, and the first export shows no progress while it is read.
+- **The "crossfade shortened" note** may appear when another limit is the cause.
+- **Pan law** for live mono voices is not settled.
+
 ## Snapshots, workflows and masks (Plans 123, 142 and 144) · 25 December 2026
 
 - **Not tried in the app:** Composite Undo while recording, the mask bar, and ⌘Z after restoring a snapshot.
