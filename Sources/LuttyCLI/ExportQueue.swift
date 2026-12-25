@@ -657,7 +657,8 @@ enum ExportQueue {
             // Sets and carousels pick their own presets, so only a plain export says what the person used last.
             // Recorded before the job shows as done, so whoever waits for it can rely on it.
             if published, job.groupID == nil, job.carouselSplitOutputs?.isEmpty ?? true, let preset = job.recipe?.preset {
-                LastExportPresets.record(preset, kind: GradeEngine.isVideo(URL(fileURLWithPath: job.file)) ? .video : .photo)
+                LastExportPresets.record(preset, kind: GradeEngine.isVideo(URL(fileURLWithPath: job.file)) ? .video : .photo,
+                                         requestedAt: job.requestedAt)
             }
             return nil
         }.next
@@ -686,9 +687,12 @@ enum ExportQueue {
     }
 
     private static func promoteLastExport(in state: inout ExportQueueState, at index: Int) {
-        if let pending = state[index].pendingLastExport {
+        guard var pending = state[index].pendingLastExport else { return }
+        state[index].pendingLastExport = nil
+        pending.requestedAt = state[index].requestedAt
+        // An export that waited, for example for disk space, can finish after a newer one.
+        if !QuickExportConfiguration.isOutdated(pending.requestedAt, by: state.lastExport?.requestedAt) {
             state.lastExport = pending
-            state[index].pendingLastExport = nil
         }
     }
 
@@ -807,6 +811,7 @@ enum ExportQueue {
         var retried = job
         retried.id = UUID().uuidString
         retried.status = "waiting"
+        retried.requestedAt = Date().timeIntervalSinceReferenceDate
         retried.error = nil
         retried.metadata = nil
         retried.deliveries = nil

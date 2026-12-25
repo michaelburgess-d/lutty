@@ -203,10 +203,12 @@ struct ProjectExportPlanTests {
                 _ = try settings.set(.string("lastUsed"), for: key)
             }
             #expect(Self.mediaEdit(.mediaEdit, settings, presets).photoPresetID == original)
-            LastExportPresets.record("print-4x6", kind: .photo, in: settings.directory)
+            LastExportPresets.record("print-4x6", kind: .photo, requestedAt: 20, in: settings.directory)
+            // One asked for earlier that finishes later doesn't replace it.
+            LastExportPresets.record("instagram-feed", kind: .photo, requestedAt: 10, in: settings.directory)
             let photoOnly = Self.mediaEdit(.mediaEdit, settings, presets)
             #expect(photoOnly.photoPresetID == "print-4x6" && photoOnly.videoPresetID == original)
-            LastExportPresets.record("instagram-reel", kind: .video, in: settings.directory)
+            LastExportPresets.record("instagram-reel", kind: .video, requestedAt: 20, in: settings.directory)
             #expect(Self.mediaEdit(.mediaEdit, settings, presets).videoPresetID == "instagram-reel")
 
             // A saved preset brings its own choices, over the location setting.

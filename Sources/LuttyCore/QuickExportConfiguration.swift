@@ -10,6 +10,8 @@ public struct QuickExportConfiguration: Codable, Equatable, Sendable {
     public var videoSettings: [String: String]?
     public var exportSetName: String?
     public var exportSetMembers: [ExportSetMember]?
+    /// When the export was asked for, in seconds since the reference date. Exports can finish in another order.
+    public var requestedAt: TimeInterval?
 
     public init(
         preset: String,
@@ -20,7 +22,8 @@ public struct QuickExportConfiguration: Codable, Equatable, Sendable {
         stillSettings: [String: String]? = nil,
         videoSettings: [String: String]? = nil,
         exportSetName: String? = nil,
-        exportSetMembers: [ExportSetMember]? = nil
+        exportSetMembers: [ExportSetMember]? = nil,
+        requestedAt: TimeInterval? = nil
     ) {
         self.preset = preset
         self.aspect = aspect
@@ -31,6 +34,14 @@ public struct QuickExportConfiguration: Codable, Equatable, Sendable {
         self.videoSettings = videoSettings
         self.exportSetName = exportSetName
         self.exportSetMembers = exportSetMembers
+        self.requestedAt = requestedAt
+    }
+
+    /// Whether an export asked for at `requested` is older than the one already saved. A saved time in the future comes
+    /// from a clock that was wrong, so it doesn't count.
+    public static func isOutdated(_ requested: TimeInterval?, by saved: TimeInterval?) -> Bool {
+        guard let requested, let saved, saved <= Date().timeIntervalSinceReferenceDate else { return false }
+        return requested < saved
     }
 
     public var isExportSet: Bool {

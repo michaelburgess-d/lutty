@@ -360,6 +360,8 @@ struct WorkspaceState: Codable {
         /// The project the export came from, for the Shared list.
         var projectID: UUID? = nil
         var projectPath: String? = nil
+        /// When it was asked for, or retried, in seconds since the reference date.
+        var requestedAt: TimeInterval? = Date().timeIntervalSinceReferenceDate
     }
 
     static func path(_ value: String) -> String { CanonicalPath.standardized(value) }
