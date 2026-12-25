@@ -131,7 +131,8 @@ internal final class LibraryDatabase {
     init(
         file rawFile: URL,
         supportedCapabilities: Set<String> = LibraryCapability.supported,
-        busyTimeoutMilliseconds: Int32 = 5_000
+        busyTimeoutMilliseconds: Int32 = 5_000,
+        isInUse: Bool = false
     ) throws {
         guard rawFile.isFileURL else {
             throw LibraryStoreError.unavailable("library path is not a file URL")
@@ -184,6 +185,28 @@ internal final class LibraryDatabase {
                   info.st_uid == geteuid() else {
                 throw LibraryStoreError.unavailable("library file validation failed")
             }
+        }
+
+        if isInUse {
+            // Lutty has this database open, so it is sound and in its final form. SQLite keeps a reader apart from the
+            // writer, and a connection that can't write never checkpoints or removes the writer's log.
+            var reader: OpaquePointer?
+            let result = canonicalFile.withUnsafeFileSystemRepresentation {
+                sqlite3_open_v2($0, &reader, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_NOFOLLOW, nil)
+            }
+            guard result == SQLITE_OK, let reader else {
+                if let reader { sqlite3_close(reader) }
+                throw LibraryStoreError.sqlite(code: result, operation: "open")
+            }
+            self.connection = reader
+            sqlite3_busy_timeout(reader, timeout)
+            do {
+                _ = try needsAddedTables(supportedCapabilities: supportedCapabilities)
+            } catch {
+                close()
+                throw error
+            }
+            return
         }
 
         // Non-mutating read-only preflight MUST succeed before READWRITE open, chmod, or WAL.
@@ -1254,8 +1277,9 @@ internal final class LibraryDatabase {
 
     // MARK: - Initialization
 
-    private func verifyReadyV2OnRWHandle(supportedCapabilities: Set<String>) throws {
-        let needsAddedTables = try readTransaction { () throws -> Bool in
+    /// Checks the version and capabilities, and whether tables added since version 2 are missing.
+    private func needsAddedTables(supportedCapabilities: Set<String>) throws -> Bool {
+        try readTransaction { () throws -> Bool in
             let currentVersion = Int32(truncatingIfNeeded: try scalar("PRAGMA user_version"))
             if currentVersion > Self.schemaVersion {
                 throw LibraryStoreError.unsupportedVersion(currentVersion)
@@ -1273,7 +1297,10 @@ internal final class LibraryDatabase {
                     ('media_post_notes', 'idx_media_post_notes_parent', 'media_stars', 'idx_media_stars_parent')
                 """) < 4
         }
-        if needsAddedTables {
+    }
+
+    private func verifyReadyV2OnRWHandle(supportedCapabilities: Set<String>) throws {
+        if try needsAddedTables(supportedCapabilities: supportedCapabilities) {
             try writeTransaction {
                 let currentVersion = Int32(truncatingIfNeeded: try scalar("PRAGMA user_version"))
                 if currentVersion > Self.schemaVersion {

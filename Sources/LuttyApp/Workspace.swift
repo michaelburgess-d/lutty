@@ -360,8 +360,8 @@ final class Workspace: ObservableObject {
             reportWorkflowStatus("Select a video clip first.")
             return
         }
-        if collectionsLoaded { collections.close() }
         if shotVolumePopoverPresented { shotVolumePopoverPresented = false }
+        if collectionsLoaded { collections.close() }
         goToTimePresented = true
     }
     /// Active Settings subsection, mirrored from `WorkspaceView` so menu bar / palette section commands act on it.
@@ -2067,6 +2067,7 @@ final class Workspace: ObservableObject {
     @Published var exportWriteCaptionSidecar = false
     @Published var profileGridOrderRevision = 0
     @Published var postNotesRevision = 0
+    @Published var snapshotsRevision = 0
     @Published var lastCompletedExportOutputs: [URL] = [] {
         didSet {
             if !lastCompletedExportOutputs.isEmpty, lastCompletedExportOutputs != oldValue, !isCaptureSession {

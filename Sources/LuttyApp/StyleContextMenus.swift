@@ -724,10 +724,9 @@ struct StyleMaskQuickActionsMenu: View {
         let objectRequiredReason = isTracking
             ? "Wait for object tracking to finish."
             : "Bind an object mask on this layer first."
-        let hasProblems = workspace.hasMaskProblems(on: layer.id)
-        let problemHelp = hasProblems
-            ? "Go to the next place where this mask finds nothing."
-            : "This mask has no known gaps. Select its layer and track it first."
+        let noProblemReason = workspace.noMaskProblemReason(on: layer.id)
+        let hasProblems = noProblemReason == nil
+        let problemHelp = noProblemReason ?? "Go to the next place where this mask finds nothing."
         let cameraMattes = workspace.smartMaskSession.availableCameraMattes.filter(\.isCameraAuxiliary)
         let reusableMasks = workspace.grade.styleLayers.filter {
             $0.id != layer.id && $0.mask == .smart && $0.smartMask != nil
@@ -901,10 +900,9 @@ struct StyleViewerContextMenu {
         let objectRequiredReason = isTracking
             ? "Wait for object tracking to finish."
             : "Bind an object mask on this layer first."
-        let hasProblems = workspace.hasMaskProblems(on: layer.id)
-        let problemHelp = hasProblems
-            ? "Go to the next place where this mask finds nothing."
-            : "This mask has no known gaps. Select its layer and track it first."
+        let noProblemReason = workspace.noMaskProblemReason(on: layer.id)
+        let hasProblems = noProblemReason == nil
+        let problemHelp = noProblemReason ?? "Go to the next place where this mask finds nothing."
 
         LuttyNativeMenu.addItem(to: menu, title: "Whole Frame", checked: !isCameraMatte && layer.maskChoice == .whole) { [workspace, id = layer.id] in
             workspace.setStyleLayerMaskChoice(id, to: .whole)

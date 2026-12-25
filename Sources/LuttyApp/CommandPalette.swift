@@ -196,14 +196,14 @@ enum PaletteCommand: Sendable {
     case findFrames
     /// Opens the transport Go to Time… popover for the current video clip.
     case goToTime
-    /// Runs a Media › Collections command.
-    case collection(CollectionPaletteCommand)
     /// Opens the transport Shot Volume popover for the target shot.
     case setShotVolume
     /// Copies the target shot's volume to every shot with sound.
     case applyShotVolumeToAll
     /// Resets every shot's volume to 0 dB, including Silent shots.
     case resetAllShotVolumes
+    /// Runs a Media › Collections command.
+    case collection(CollectionPaletteCommand)
     /// Opens the Activity delivery report for the most recent completed export.
     case inspectLastExport
 }
@@ -845,6 +845,12 @@ extension Workspace {
             openFrameFinder()
         case .goToTime:
             openGoToTime()
+        case .setShotVolume:
+            openShotVolumePopover()
+        case .applyShotVolumeToAll:
+            applyShotVolumeToAll()
+        case .resetAllShotVolumes:
+            resetAllShotVolumes()
         case .collection(let command):
             switch command {
             case .openCollections:
@@ -871,12 +877,6 @@ extension Workspace {
             case .repeatPicture:
                 collections.repeatPlacement()
             }
-        case .setShotVolume:
-            openShotVolumePopover()
-        case .applyShotVolumeToAll:
-            applyShotVolumeToAll()
-        case .resetAllShotVolumes:
-            resetAllShotVolumes()
         case .inspectLastExport:
             inspectLastExport()
         }
@@ -1232,6 +1232,12 @@ extension Workspace {
             if !hasActiveProject { return "Open or start a project first" }
             guard selection != nil, isVideo, duration > 0 else { return "Needs a selected video clip" }
             return nil
+        case .setShotVolume:
+            return shotVolumeDisabledReason()
+        case .applyShotVolumeToAll:
+            return applyShotVolumeToAllDisabledReason()
+        case .resetAllShotVolumes:
+            return resetAllShotVolumesDisabledReason
         case .collection(let command):
             if !hasActiveProject { return "Open or start a project first" }
             if !supportsCollections { return "Collections need a Photo & Video or Reel project" }
@@ -1255,12 +1261,6 @@ extension Workspace {
                 guard collectionsActive, collections.currentPlacement != nil else { return "Select a picture in Collections first" }
                 return nil
             }
-        case .setShotVolume:
-            return shotVolumeDisabledReason()
-        case .applyShotVolumeToAll:
-            return applyShotVolumeToAllDisabledReason()
-        case .resetAllShotVolumes:
-            return resetAllShotVolumesDisabledReason
         case .inspectLastExport:
             return jobs.latestInspectableExportJobID == nil ? "Export a file first" : nil
         }
@@ -1502,17 +1502,6 @@ extension Workspace {
         )
         entries.append((goToTimeEntry, .goToTime))
 
-        for command in CollectionPaletteCommand.allCases {
-            let entry = PaletteEntry(
-                id: command.entryID,
-                kind: command == .openCollections ? .tab : .action,
-                title: command.title,
-                keywords: command.keywords,
-                suggestedAction: command.suggestedAction,
-                disabledReason: paletteUnavailableReason(.collection(command))
-            )
-            entries.append((entry, .collection(command)))
-        }
         let setShotVolumeEntry = PaletteEntry(
             id: "action.setShotVolume",
             kind: .action,
@@ -1543,6 +1532,17 @@ extension Workspace {
         )
         entries.append((resetAllShotVolumesEntry, .resetAllShotVolumes))
 
+        for command in CollectionPaletteCommand.allCases {
+            let entry = PaletteEntry(
+                id: command.entryID,
+                kind: command == .openCollections ? .tab : .action,
+                title: command.title,
+                keywords: command.keywords,
+                suggestedAction: command.suggestedAction,
+                disabledReason: paletteUnavailableReason(.collection(command))
+            )
+            entries.append((entry, .collection(command)))
+        }
         let inspectLastExportEntry = PaletteEntry(
             id: "action.inspectLastExport",
             kind: .action,

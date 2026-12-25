@@ -354,7 +354,7 @@ struct CompositePanel: View {
                     TextField("Scene name", text: Binding(
                         get: { scene.name ?? "" },
                         set: { value in
-                            composite.updateSelectedScene("Rename Scene") { s in
+                            composite.updateSelectedScene("Rename Scene", joining: "sceneName") { s in
                                 let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
                                 s.name = trimmed.isEmpty ? nil : trimmed
                             }

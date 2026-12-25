@@ -327,8 +327,8 @@ extension ProductionExport {
                 return "Layer \(index + 1) \(config.kind.title) mask is not supported by this version of Lutty; the layer is not applied."
             }
             let matte = preparedGrade.smartMattes.matte(for: config)
-            guard matte == nil || matte?.isEmpty == true else { return nil }
-            return "Layer \(index + 1) \(config.kind.title) mask found no \(config.kind.rawValue); the layer is not applied."
+            guard matte == nil || (matte?.isEmpty == true && !layer.strokesFillEmptyMask) else { return nil }
+            return MaskCoverage.emptyWarning(layer: index + 1, kind: config.kind)
         }
         let image = try engine.openStill(source, lensCorrection: preparedGrade.geometry.rawLensCorrection,
                                          input: preparedGrade.input)

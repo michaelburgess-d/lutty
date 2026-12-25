@@ -3,6 +3,7 @@ import Darwin
 import Foundation
 import LuttyCore
 import LuttyComposite
+import LuttyProject
 
 struct Decision: Codable, Equatable {
     var input: String
@@ -145,6 +146,8 @@ struct WorkspaceState: Codable {
     var cameraFacts: [String: CameraFacts]?
     /// Per-item Instagram caption and alt-text notes (plan 88), independent of visual `decisions`.
     var postNotes: [String: PostNotes]?
+    /// Named copies of each file's earlier edits, newest first.
+    var editSnapshots: [String: [EditSnapshot]]?
     /// Custom Profile Grid drag order keyed by folder path (plan 86).
     var profileGridOrder: [String: [String]]?
     var filter = Filter()
@@ -165,7 +168,7 @@ struct WorkspaceState: Codable {
     enum CodingKeys: String, CodingKey {
         case folder, files, dropped, removed, selected, current, looks, decisions, history, momentsByFile, filter, view, transport, jobs
         case recentFolders, folderDefaults, inheritedDefaults, pausedExportVolumes, marks, cameraLogTags, enhanceByFile, placeNames
-        case postNotes, profileGridOrder, cameraFacts, stream, compositeProject, recordAttachments
+        case postNotes, editSnapshots, profileGridOrder, cameraFacts, stream, compositeProject, recordAttachments
         case storedLastExport = "lastExport"
     }
 
@@ -418,6 +421,14 @@ struct WorkspaceState: Codable {
 
     func postNotes(for file: String) -> PostNotes {
         postNotes?[file] ?? PostNotes()
+    }
+
+    func snapshots(for file: String) -> [EditSnapshot] { editSnapshots?[file] ?? [] }
+
+    mutating func setSnapshots(_ snapshots: [EditSnapshot], for file: String) {
+        var updated = editSnapshots ?? [:]
+        updated[file] = snapshots.isEmpty ? nil : snapshots
+        editSnapshots = updated.isEmpty ? nil : updated
     }
 
     mutating func setPostNotes(_ notes: PostNotes, for file: String) {
