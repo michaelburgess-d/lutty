@@ -281,7 +281,8 @@ final class AudioPipe {
             let mixer = try VoiceReplacementMixer.prepare(voiceReplacements, rate: delivery.sampleRate,
                                                           channels: delivery.sourceChannels,
                                                           clipEndFrame: endFrame)
-            source = try VoiceReplacementSampleSource(inner: source, mixer: mixer, delivery: delivery)
+            source = try VoiceReplacementSampleSource(inner: source, mixer: mixer, levels: boundaries.levels,
+                                                      delivery: delivery)
         }
         return Setup(input: input, plan: plan, source: source,
                      monitor: monitor,
@@ -301,7 +302,8 @@ final class AudioPipe {
             let mixer = try VoiceReplacementMixer.prepare(voiceReplacements, rate: delivery.sampleRate,
                                                           channels: delivery.sourceChannels,
                                                           clipEndFrame: retimed.plan.totalFrames)
-            source = try VoiceReplacementSampleSource(inner: source, mixer: mixer, delivery: delivery)
+            source = try VoiceReplacementSampleSource(inner: source, mixer: mixer, levels: retimed.plan.levels,
+                                                      delivery: delivery)
         }
         let input = try encodingInput(for: plan, writer: writer)
         writer.add(input)

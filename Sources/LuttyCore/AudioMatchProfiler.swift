@@ -1,6 +1,7 @@
 @preconcurrency import AVFoundation
 @preconcurrency import CoreMedia
 import Foundation
+import LuttyAudio
 
 /// High-level Match Audio clip profiler combining deterministic track selection,
 /// `AnalysisCache` persistence, and pre-user-DSP edited/retimed PCM measurement.
@@ -45,17 +46,20 @@ public enum AudioMatchProfiler {
     /// - Parameters:
     ///   - url: Local file URL of the media clip.
     ///   - timeline: Edited timeline to measure (`rippleDelete` is normalized out as a UI-only flag).
+    ///   - voiceReplacements: The clip's replaced voices, measured in place of the words they cover.
     ///   - preferredTrackID: Optional explicit audio track ID overriding automatic primary-track selection.
     ///   - useCache: When `true`, reads and writes `AnalysisCache.shared`. When `false`, skips cache reads and writes.
     public static func profile(
         url: URL,
         timeline: TimelineEdits = TimelineEdits(),
+        voiceReplacements: [VoiceReplacement] = [],
         preferredTrackID: CMPersistentTrackID? = nil,
         useCache: Bool = true
     ) async throws -> Result {
         try await profile(
             url: url,
             timeline: timeline,
+            voiceReplacements: voiceReplacements,
             preferredTrackID: preferredTrackID,
             cache: useCache ? .shared : nil
         )
@@ -65,6 +69,7 @@ public enum AudioMatchProfiler {
     package static func profile(
         url: URL,
         timeline: TimelineEdits = TimelineEdits(),
+        voiceReplacements: [VoiceReplacement] = [],
         preferredTrackID: CMPersistentTrackID? = nil,
         cache: AnalysisCache? = .shared
     ) async throws -> Result {
@@ -121,7 +126,8 @@ public enum AudioMatchProfiler {
         let snapshotToken = "track:\(trackInfo.trackID)"
         let cacheKey: AnalysisCacheKey?
         if let sourceFingerprint {
-            let params = CacheParameters(trackID: trackInfo.trackID, timeline: normalized)
+            let params = CacheParameters(trackID: trackInfo.trackID, timeline: normalized,
+                                         voiceReplacements: voiceReplacements)
             cacheKey = try? AnalysisCacheKey(
                 source: sourceFingerprint,
                 featureID: Self.featureID,
@@ -157,7 +163,8 @@ public enum AudioMatchProfiler {
         let measured: AudioMatchProfile
         if !normalized.changesPlayback {
             measured = try await AudioMatchEditedPCM.measure(
-                asset: original, track: selectedTrack, levels: try await resolvedCuts(of: normalized, in: original).levels)
+                asset: original, track: selectedTrack, levels: try await resolvedCuts(of: normalized, in: original).levels,
+                voiceReplacements: voiceReplacements)
         } else if normalized.hasRetimeEdits {
             let frames = try await VideoFrameTimeline.load(from: standardized)
             let segments = try await frames.retimedSegments(for: normalized)
@@ -166,7 +173,8 @@ public enum AudioMatchProfiler {
                 track: selectedTrack,
                 segments: segments,
                 transitions: normalized.resolvedTransitions(
-                    segments: segments, sourceDuration: try await original.load(.duration))
+                    segments: segments, sourceDuration: try await original.load(.duration)),
+                voiceReplacements: voiceReplacements
             )
         } else {
             let composition = try await normalized.asset(from: original)
@@ -180,7 +188,8 @@ public enum AudioMatchProfiler {
                 asset: composition,
                 track: matchedCompTrack,
                 transitions: cuts.transitions,
-                levels: cuts.levels
+                levels: cuts.levels,
+                voiceReplacements: voiceReplacements
             )
         }
 
@@ -411,15 +420,30 @@ public enum AudioMatchProfiler {
 
     /// Canonical, UUID-independent cache key parameters capturing track ID and playback-relevant timeline structure.
     package struct CacheParameters: Encodable, Sendable {
+        /// One replaced voice and the file it plays, so a take recorded again is measured again.
+        package struct Take: Encodable, Sendable {
+            let start: Double
+            let end: Double
+            let sourceStart: Double
+            let gainDB: Double
+            let file: SourceFingerprint?
+        }
+
         package let trackID: CMPersistentTrackID
         package let canonicalSections: [TimelineEdits.CanonicalCacheSection]
         /// Nil, and so absent from the key, unless the clip's frame rate was changed.
         package let conformedFrameRate: FrameRate?
+        /// Nil, and so absent from the key, unless a voice was replaced.
+        package let takes: [Take]?
 
-        package init(trackID: CMPersistentTrackID, timeline: TimelineEdits) {
+        package init(trackID: CMPersistentTrackID, timeline: TimelineEdits, voiceReplacements: [VoiceReplacement] = []) {
             self.trackID = trackID
             self.canonicalSections = timeline.canonicalCacheProjection
             self.conformedFrameRate = timeline.conformedFrameRate
+            self.takes = voiceReplacements.isEmpty ? nil : voiceReplacements.map {
+                Take(start: $0.start, end: $0.end, sourceStart: $0.sourceStart, gainDB: $0.gainDB,
+                     file: SourceFingerprint($0.sourceURL))
+            }
         }
     }
 
