@@ -867,7 +867,8 @@ struct CompositeRegionsTests {
             recordingPath: "/tmp/class.mp4", stretches: found.stretches, durationSeconds: 30, hasAudio: false,
             hideIgnoredRegions: true, checkedRanges: found.checkedRanges)
         for issue in CompositeRegions.privacyIssues(in: project) {
-            let hasPerson = issue.startSeconds < 18 && (issue.endSeconds ?? 30) > 12
+            // Rows also take in the covered moments around a change.
+            let hasPerson = issue.startSeconds < 15 && (issue.endSeconds ?? 30) > 15
             if let camera = issue.cameraOptions.first, !hasPerson {
                 #expect(issue.canShowScreen)
                 project = project.answeringPrivacyIssue(issue, with: .showScreenAndCamera(sourceID: camera.id))
@@ -876,7 +877,8 @@ struct CompositeRegionsTests {
         func shown(_ time: Double) -> Int {
             CompositeRegions.shownRects(in: project, sourcePath: "/tmp/class.mp4", atNativeSeconds: time).count
         }
-        #expect(shown(4) == 2 && shown(27) == 2)
+        #expect(shown(4) == 2)
+        #expect(shown(27) == 2)
         for time in stride(from: 12.0, through: 18, by: 0.5) { #expect(shown(time) == 0, "At \(time) s") }
     }
 
