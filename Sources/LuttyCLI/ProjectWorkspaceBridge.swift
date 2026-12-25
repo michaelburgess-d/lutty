@@ -1405,6 +1405,7 @@ enum ProjectWorkspaceBridge {
         var decision = Decision(file: "")
         decision.input = edit.input
         decision.look = edit.look
+        decision.lookLink = edit.lookLink
         decision.inputLut = edit.technical
         decision.strength = edit.strength
         decision.crop = edit.crop == FrameCrop.original.rawValue ? "original" : edit.crop
@@ -1468,6 +1469,7 @@ enum ProjectWorkspaceBridge {
             bookmark: existing?.bookmark,
             input: decision.input,
             look: decision.look,
+            lookLink: decision.lookLink,
             technical: decision.inputLut,
             strength: decision.strength,
             crop: storedCrop,

@@ -667,6 +667,14 @@ def virtual_copies(cli, root):
     assert all(Path(path).is_file() for path in over_paths), over_paths
     call("project", "media", "remove", collision)
 
+    # A copy of a file with a linked look starts unlinked, so changing its look can't change the original's.
+    call("look", "link", photo, found["file"])
+    call("media", "copy", "create", "--name", "Third", "--file", photo)
+    [group] = call("look", "links")
+    assert sorted(group["files"]) == sorted([str(photo), found["file"]]), group
+    call("media", "copy", "delete", "--name", "Third", "--file", photo)
+    call("look", "unlink", photo, found["file"])
+
     call("media", "copy", "delete", "--name", "Dark", "--file", photo)
     assert copies() == [] and photo.exists() and exposure(photo) == 0.5
     assert [item["name"] for item in call("media", "list")["items"]] == ["copied.png"]
@@ -737,3 +745,21 @@ def edit_snapshots(cli, root):
     cli.call("edit", "snapshot", "delete", "--name", "First")
     cli.call("history", "undo")
     assert [s["name"] for s in cli.call("edit", "snapshot", "list")["snapshots"]] == ["First"]
+
+    # A snapshot with another look takes the file out of its link, and leaves the others alone.
+    other = folder / "linked.png"
+    shutil.copyfile(photo, other)
+    cli.call("media", "add", other)
+    strengths = lambda: [cli.call("grade", "show", "--file", file)["strength"] for file in (photo, other)]
+    cli.call("media", "select", photo)
+    cli.call("look", "select", "warm", "--strength", 0.5)
+    cli.call("edit", "snapshot", "create", "--name", "Half", "--file", photo)
+    cli.call("look", "link", photo, other)
+    # The same look again, so the link stays.
+    cli.call("picture", "set", '{"contrast":0.3}', "--file", photo)
+    cli.call("edit", "snapshot", "restore", "--name", "Half", "--file", photo)
+    assert len(cli.call("look", "links")) == 1
+    cli.call("look", "select", "warm", "--strength", 0.25)
+    assert strengths() == [0.25, 0.25]
+    cli.call("edit", "snapshot", "restore", "--name", "Half", "--file", photo)
+    assert strengths() == [0.5, 0.25] and cli.call("look", "links") == []

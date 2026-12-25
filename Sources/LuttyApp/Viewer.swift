@@ -174,7 +174,7 @@ final class CanvasView: MTKView {
 
     private func isCanvasModalToolActive(_ workspace: Workspace) -> Bool {
         workspace.cropEditing || workspace.retouchEditing || workspace.brushEditing
-            || workspace.depthFocusOverlayActive || workspace.depthMaskPickOverlayActive
+            || workspace.depthFocusOverlayActive || workspace.depthMaskPickOverlayActive || workspace.colourPickOverlayActive
             || workspace.cinematicFocusOverlayActive
             || (workspace.clickMaskOverlayActive && workspace.clickMaskEditing)
             || workspace.hasInteractiveObjectBoxes
@@ -209,7 +209,7 @@ final class CanvasView: MTKView {
             return
         }
         if event.clickCount == 2 {
-            if workspace.viewerMaskOverlay != nil {
+            if let overlay = workspace.viewerMaskOverlay, overlay.colourHighlight == nil {
                 workspace.openInspectorSection("styles.mask")
                 return
             }
@@ -308,9 +308,10 @@ final class CanvasView: MTKView {
 
     /// Types the title that a command asked for, such as Add Title, once the update that draws it has finished.
     func startRequestedTyping() {
-        guard let request = TextInlineEditFocusBus.shared.takeCanvasRequest() else { return }
+        guard let workspace = renderer?.workspace, !workspace.colourPickOverlayActive,
+              let request = TextInlineEditFocusBus.shared.takeCanvasRequest() else { return }
         DispatchQueue.main.async { [weak self] in
-            guard let self, let workspace = self.renderer?.workspace else { return }
+            guard let self, let workspace = self.renderer?.workspace, !workspace.colourPickOverlayActive else { return }
             self.closeTextAdjustments()
             self.textInteraction.type(request.overlayID, selectsAll: request.selectAll, workspace: workspace)
         }
@@ -1062,7 +1063,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         let interactiveOverlays = hoverOverlayID.map { id in overlays.filter { $0.id != id } } ?? overlays
         if let canvasView, !cleanExternalOutput {
             let allowsTextInteraction = !workspace.cropEditing && !workspace.retouchEditing && !workspace.brushEditing
-                && !workspace.depthFocusOverlayActive && !workspace.depthMaskPickOverlayActive
+                && !workspace.depthFocusOverlayActive && !workspace.depthMaskPickOverlayActive && !workspace.colourPickOverlayActive
                 && !workspace.cinematicFocusOverlayActive && !(workspace.clickMaskOverlayActive && workspace.clickMaskEditing)
                 && !workspace.hasInteractiveObjectBoxes
                 && workspace.compareMode == nil && sectionCompare != .textLayers && activeReferenceCompare == nil
@@ -1098,9 +1099,14 @@ final class Renderer: NSObject, MTKViewDelegate {
                 canvasView.hoverDecoration.hoverOutline = nil
             }
         }
-        let maskOverlay = !cleanExternalOutput && exportPlan == nil && workspace.compareMode == nil
-            && sectionCompare != .localMasks && activeReferenceCompare == nil
-            ? workspace.viewerMaskOverlay : nil
+        let maskOverlay: StyleMaskOverlay? = if !cleanExternalOutput && exportPlan == nil && workspace.compareMode == nil
+            && sectionCompare != .localMasks && activeReferenceCompare == nil,
+            let candidate = workspace.viewerMaskOverlay,
+            !(sectionCompare == .adjustments && candidate.colourHighlight != nil) {
+            candidate
+        } else {
+            nil
+        }
         if retouchCompare {
             let savedAuto = grade.autoAdjustment
             grade.retouch = []

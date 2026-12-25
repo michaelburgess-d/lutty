@@ -28,6 +28,8 @@ extension WorkspaceOperation {
             let from = try state.item(command["file"])
             let path = VirtualCopyKey.path(copying: file, id: UUID())
             state.decisions[path] = state.decision(from)
+            // A copy starts unlinked, or changing its look would change the original's too.
+            state.decisions[path]?.lookLink = nil
             if let defaults = state.inheritedDefaults?[from] { state.inheritedDefaults?[path] = defaults }
             state.virtualCopies = (state.virtualCopies ?? [:]).merging([path: copy]) { $1 }
             state.showVirtualCopies()

@@ -8,6 +8,7 @@ import LuttyProject
 struct Decision: Codable, Equatable {
     var input: String
     var look: String?
+    var lookLink: UUID?
     var strength = 1.0
     var crop = "original"
     var rectangle: [Double]?
@@ -63,6 +64,7 @@ struct Decision: Codable, Equatable {
         grade.input = InputProfile(rawValue: input) ?? .display
         grade.rendering = rendering.flatMap(LogRendering.init(rawValue:)) ?? .standard
         grade.strength = strength
+        grade.lookLink = lookLink
         if let named = FrameCrop(rawValue: crop == "original" ? "Original" : crop) {
             grade.crop = named
         } else if let ratio = FrameCrop.parseRatio(crop) {
@@ -515,7 +517,9 @@ struct WorkspaceState: Codable {
             let individual = Set(urls.map(\.path))
             additions.removeAll { takenOut.contains($0.path) && !individual.contains($0.path) }
         }
+        let existingFiles = files
         var known = Set(files)
+        var addedFiles: [String] = []
         for url in additions {
             guard MediaFiles.isMedia(url) else {
                 throw CLIError.failed("E_MEDIA", "Unsupported media item \(url.lastPathComponent).")
@@ -524,16 +528,22 @@ struct WorkspaceState: Codable {
             if takenOut.remove(path) != nil { removed?.removeAll { $0 == path } }
             if known.insert(path).inserted {
                 files.append(path)
+                addedFiles.append(path)
                 if folder != nil { dropped.append(path) }
             }
+        }
+        if !addedFiles.isEmpty && !existingFiles.isEmpty {
+            unlinkStaleReturningLooks(for: addedFiles, existing: existingFiles)
         }
         AdditionalCommands.recordMedia(additions.map(\.path), in: &self)
         let firstTarget = additions.first?.path ?? files.first
         if let firstTarget, current == nil || (drop && !additions.isEmpty) { select([firstTarget]) }
         if !lookPaths.isEmpty, let look = try importLooks(lookPaths).last, look.status == "ready", let current {
+            let before = self
             var grade = decision(current)
             grade.look = look.path
             decisions[current] = grade
+            spreadLinkedLooks(from: before, changedFiles: [current])
         }
     }
 

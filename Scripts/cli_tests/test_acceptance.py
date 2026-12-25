@@ -407,6 +407,23 @@ def edit_picture(cli, root):
     before = root / "before.png"
     cli.call("view", "render", before, "--width", 160, "--height", 96)
 
+    # One picked colour and the brightness curve, each undone again.
+    plain = cli.call("picture", "show")["picture"]
+    cli.call("picture", "colour", "add", "--at", "0.5,0.5", "--saturation", -1)
+    [colour] = cli.call("picture", "colour", "list")["colours"]
+    changed = root / "colour.png"
+    cli.call("view", "render", changed, "--width", 160, "--height", 96)
+    [grey] = sampled_colors(changed, (0.5, 0.5))
+    assert max(grey) - min(grey) <= 4, grey
+    cli.call("picture", "colour", "add", "--colour", "#808080", expected=("E_COLOUR", 1))
+    cli.call("picture", "colour", "remove", colour["id"])
+    cli.call("picture", "curve", "0,0 0.4,0.7 1,1")
+    changed = root / "curve.png"
+    cli.call("view", "render", changed, "--width", 160, "--height", 96)
+    assert sum(sampled_colors(changed, (0.5, 0.5))[0]) > sum(sampled_colors(before, (0.5, 0.5))[0]) + 60
+    cli.call("picture", "curve", "reset")
+    assert cli.call("picture", "show")["picture"] == plain
+
     initial = {"exposure": 1, "contrast": 0.05, "brilliance": 0.1, "noiseReduction": 0.15}
     [edit] = cli.call("edit", "recipe", dumps({"picture": initial}))["edits"]
     assert all(edit["picture"][key] == value for key, value in initial.items())
