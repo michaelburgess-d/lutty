@@ -22,6 +22,8 @@ final class StabilisationSession: ObservableObject {
     /// Live solver preview updated during `cropEditing` handle drags and geometry slider drags.
     @Published var previewSolution: StabilisationSolution?
     @Published var lastElapsedMilliseconds: Double?
+    /// In-camera stabilisation already applied to `source` (`EIS:RS` / `EIS:HS`), read off the main thread.
+    @Published var cameraStabilisation: CameraStabilisation? = nil
 
     var source: URL?
     var cachedTrack: StabilisationMotionTrack?
@@ -68,6 +70,7 @@ final class StabilisationSession: ObservableObject {
         exportPreviewSolutionCache = nil
         if previewSolution != nil { previewSolution = nil }
         lastElapsedMilliseconds = nil
+        if cameraStabilisation != nil { cameraStabilisation = nil }
         if state != .idle { state = .idle }
         solutionRevision &+= 1
     }
@@ -187,8 +190,13 @@ extension Workspace {
             stabilisationSession.reset(jobs: jobs)
             stabilisationSession.source = asset
         }
+        if let cached = CameraStabilisation.cached(for: asset),
+           stabilisationSession.cameraStabilisation != cached {
+            stabilisationSession.cameraStabilisation = cached
+        }
 
         if checkStabilisationSourceStaleness() {
+            await refreshCameraStabilisation(for: asset)
             return
         }
 
@@ -200,6 +208,7 @@ extension Workspace {
                 stabilisationSession.solutionRevision &+= 1
                 requestViewerRedraw()
             }
+            await refreshCameraStabilisation(for: asset)
             return
         }
 
@@ -214,8 +223,12 @@ extension Workspace {
             if stabilisationSession.previewSolution != nil {
                 stabilisationSession.previewSolution = nil
             }
+            await refreshCameraStabilisation(for: asset)
             return
         }
+
+        await refreshCameraStabilisation(for: asset)
+        guard !Task.isCancelled, selection == asset, grade.stabilisation.enabled else { return }
 
         let needsRollingShutter = grade.stabilisation.rollingShutter != .off
         if let track = stabilisationSession.cachedTrack,
@@ -735,6 +748,14 @@ extension Workspace {
     }
 
     // MARK: - Private Analysis & Solver Internals
+
+    private func refreshCameraStabilisation(for asset: URL) async {
+        let detected = await CameraStabilisation.read(asset)
+        guard !Task.isCancelled, selection == asset, stabilisationSession.source == asset else { return }
+        if stabilisationSession.cameraStabilisation != detected {
+            stabilisationSession.cameraStabilisation = detected
+        }
+    }
 
     private var currentStabilisationCachedFlag: Bool {
         if case .ready(let cached) = stabilisationSession.state { return cached }

@@ -51,6 +51,8 @@ public struct MediaMetadata: Codable, Sendable, Equatable {
     public internal(set) var focalLength: Double?
     /// The curve and gamut a Sony video was recorded with, such as `S-Log3 / S-Gamut3.Cine`.
     public internal(set) var pictureProfile: String?
+    /// Electronic image stabilisation already applied by the camera or drone (`EIS:RS` / `EIS:HS`).
+    public internal(set) var cameraStabilisation: CameraStabilisation?
     public internal(set) var fileSize: Int64?
 
     /// A subsecond clip is flagged for review without changing its mark.
@@ -194,6 +196,10 @@ public enum MediaMetadataReader {
                           let entry = try? decoder.decode(CatalogCacheEntry.self, from: data),
                           entry.metadata.captureTimeAssumesLocalZone != true || entry.timeZone == zone else { continue }
                     results[file] = entry.metadata
+                    if MediaFormats.isVideo(file), !MediaFormats.isMatroska(file),
+                       let revision = UnifyFileFingerprint.resolved(file) {
+                        CameraStabilisation.seed(entry.metadata.cameraStabilisation, for: file, revision: revision)
+                    }
                 }
             }
 
@@ -275,7 +281,7 @@ public enum MediaMetadataReader {
     private static func catalogKeys(for files: [URL]) -> CatalogKeys {
         let os = ProcessInfo.processInfo.operatingSystemVersion
         // Bump the reader revision when derivation or payload semantics change.
-        let version = "macOS-\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)-rev3"
+        let version = "macOS-\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)-rev4"
         var keys: CatalogKeys = [:]
         keys.reserveCapacity(files.count)
         for start in stride(from: 0, to: files.count, by: 256) {
@@ -419,6 +425,9 @@ public enum MediaMetadataReader {
            let location = iso6709Location(text) {
             result.latitude = location.latitude
             result.longitude = location.longitude
+        }
+        if !Task.isCancelled {
+            result.cameraStabilisation = await CameraStabilisation.read(file)
         }
         // AVFoundation names no camera for a Sony clip.
         guard result.make == nil, !Task.isCancelled, let sony = try? await SonyClipInfo.read(file) else { return result }

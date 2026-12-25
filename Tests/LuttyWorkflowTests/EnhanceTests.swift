@@ -315,6 +315,8 @@ struct EnhanceTests {
                                                 analyzers: Self.unused)
         #expect(stabSkipped.outcomes.first?.state == .ok)
 
+        try await verifyDroneEISStabilisationGuard()
+
         // Retime guard on loudness analysis.
         loud.audio = AudioEdits()
         let retimed = """
@@ -395,5 +397,87 @@ struct EnhanceTests {
         current.geometry.straighten = -3
         #expect(!result.matchesChangedFields(for: .level, in: current))
         #expect(result.reverting(.level, in: current) == nil)
+    }
+
+    private func verifyDroneEISStabilisationGuard() async throws {
+        func be(_ value: Int, _ bytes: Int) -> [UInt8] {
+            (0..<bytes).map { UInt8(truncatingIfNeeded: value >> (8 * (bytes - 1 - $0))) }
+        }
+        func box(_ type: String, _ payload: [UInt8]...) -> [UInt8] {
+            let body = payload.flatMap { $0 }
+            let fourcc = Array(type.data(using: .isoLatin1)!)
+            return be(body.count + 8, 4) + fourcc + body
+        }
+        func mp4WithITunesComment(_ comment: String?) -> Data {
+            let ftyp = box("ftyp", Array("isom".utf8), be(0, 4), Array("mp42".utf8))
+            var moovChildren = box("mvhd", [UInt8](repeating: 0, count: 32))
+            if let comment {
+                let dataBox = box("data", be(1, 4), be(0, 4), Array(comment.utf8))
+                let cmt = box("\u{A9}cmt", dataBox)
+                let ilst = box("ilst", cmt)
+                let meta = box("meta", be(0, 4), ilst)
+                moovChildren += box("udta", meta)
+            }
+            return Data(ftyp + box("moov", moovChildren))
+        }
+        func mp4WithQuickTimeComment(_ comment: String) -> Data {
+            let ftyp = box("ftyp", Array("isom".utf8), be(0, 4), Array("mp42".utf8))
+            let utf8 = Array(comment.utf8)
+            let cmt = box("\u{A9}cmt", be(utf8.count, 2), be(0x55C4, 2), utf8)
+            let moov = box("moov", box("mvhd", [UInt8](repeating: 0, count: 32)), box("udta", cmt))
+            return Data(ftyp + moov)
+        }
+
+        let dir = FileManager.default.temporaryDirectory.appending(path: "LuttyDroneEIS-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let rsFile = dir.appending(path: "rs.mp4")
+        let hsFile = dir.appending(path: "hs.mp4")
+        let offFile = dir.appending(path: "off.mp4")
+        let plainFile = dir.appending(path: "plain.mp4")
+        let damagedFile = dir.appending(path: "damaged.mp4")
+
+        try mp4WithITunesComment("EIS:RS;FOV:Linear;").write(to: rsFile)
+        try mp4WithQuickTimeComment("EIS:HS;FOV:Linear;").write(to: hsFile)
+        try mp4WithITunesComment("EIS:Off;FOV:Wide;").write(to: offFile)
+        try mp4WithITunesComment(nil).write(to: plainFile)
+        try Data([0x00, 0x00, 0x00, 0x10, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6F, 0x6D,
+                  0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x6D, 0x6F, 0x6F, 0x76]).write(to: damagedFile)
+
+        #expect(await CameraStabilisation.read(rsFile) == .rockSteady)
+        #expect(CameraStabilisation.cached(for: rsFile) == .some(.rockSteady))
+        #expect(await CameraStabilisation.read(hsFile) == .horizonSteady)
+        #expect(await CameraStabilisation.read(offFile) == nil)
+        #expect(await CameraStabilisation.read(plainFile) == nil)
+        #expect(await CameraStabilisation.read(damagedFile) == nil)
+
+        // EIS:RS and EIS:HS stop Enhance from turning stabilisation on, and warn in planned lines even when unchecked.
+        for (file, expected) in [(rsFile, CameraStabilisation.rockSteady), (hsFile, CameraStabilisation.horizonSteady)] {
+            let enhanced = try await Enhance.run(Grade(), source: file, options: .init(steps: [.stabilise]), analyzers: Self.unused)
+            #expect(!enhanced.after.stabilisation.enabled)
+            #expect(enhanced.outcomes.first?.state == .unavailable)
+            #expect(enhanced.outcomes.first?.summary == CameraStabilisation.alreadyStabilisedNotice)
+
+            let known = Enhance.status(for: Grade(), source: file,
+                                       options: .init(steps: [.stabilise], cameraStabilisation: expected))
+            let plan = Enhance.planLines(chosen: [], video: true, known: known)
+            let line = try #require(plan.first { $0.step == .stabilise })
+            #expect(!line.isEnabled && line.summary == CameraStabilisation.alreadyStabilisedNotice)
+        }
+
+        // If the person turned stabilisation on themselves, Enhance leaves it on.
+        var manualOn = Grade()
+        manualOn.stabilisation.enabled = true
+        let kept = try await Enhance.run(manualOn, source: rsFile, options: .init(steps: [.stabilise]), analyzers: Self.unused)
+        #expect(kept.after.stabilisation.enabled)
+        #expect(kept.outcomes.first?.state == .ok)
+
+        // Unsteadied, no comment, and damaged MP4 change nothing for Enhance.
+        for file in [offFile, plainFile, damagedFile] {
+            let enhanced = try await Enhance.run(Grade(), source: file, options: .init(steps: [.stabilise]), analyzers: Self.unused)
+            #expect(enhanced.after.stabilisation.enabled)
+            #expect(enhanced.outcomes.first?.state == .applied)
+        }
     }
 }
