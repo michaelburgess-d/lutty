@@ -1,5 +1,7 @@
+import AppKit
 import CoreImage
 import Foundation
+import LuttyCamera
 import LuttyCore
 import LuttyUnify
 
@@ -438,6 +440,19 @@ struct LuttyCLI {
                 var complete = response
                 complete["jobs"] = try json(jobs)
                 complete["failures"] = jobs.filter { $0.status == "failed" }.count
+                var jobWarnings = (complete["warnings"] as? [String]) ?? []
+                var seenWarnings = Set(jobWarnings)
+                for job in jobs {
+                    guard let raw = job.metadata?["warnings"], !raw.isEmpty else { continue }
+                    for line in raw.split(separator: "\n", omittingEmptySubsequences: true).map(String.init) {
+                        if seenWarnings.insert(line).inserted {
+                            jobWarnings.append(line)
+                        }
+                    }
+                }
+                if !jobWarnings.isEmpty {
+                    complete["warnings"] = jobWarnings
+                }
                 if var group = complete["group"] as? [String: Any] {
                     group["completed"] = jobs.filter { $0.status == "done" }.count
                     group["failed"] = jobs.filter { $0.status == "failed" }.count
@@ -447,6 +462,12 @@ struct LuttyCLI {
                 try await finalizeExportHandoff(command: command, id: id, workspacePath: path, jobs: jobs, complete: &complete)
                 return complete
             }
+        }
+        if id == "export run" || id == "export quick" || id == "export split" || id == "export carousel" || batchExport,
+           command["dry-run"] == nil, command["enqueue"] == nil, command["copy"] != nil,
+           var response = result as? [String: Any], response["copied"] == nil {
+            response["copied"] = false
+            return response
         }
         return result
     }
@@ -563,104 +584,129 @@ struct LuttyCLI {
     ) async throws {
         let wantsCover = command["export-cover"] != nil
         let wantsCaption = command["write-caption"] != nil
-        guard wantsCover || wantsCaption else { return }
+        let wantsCopy = command["copy"] != nil
+        guard wantsCover || wantsCaption || wantsCopy else { return }
         let doneJobs = jobs.filter { $0.status == "done" }
-        guard !doneJobs.isEmpty else { return }
-        let state = try WorkspaceLock.loadSnapshot(at: URL(fileURLWithPath: workspacePath))
+        if wantsCover || wantsCaption, !doneJobs.isEmpty {
+            let state = try WorkspaceLock.loadSnapshot(at: URL(fileURLWithPath: workspacePath))
 
-        if wantsCover {
-            var coverPaths: [String] = []
-            var coverWarnings: [String] = []
-            for job in doneJobs {
-                let sourceURL = URL(fileURLWithPath: job.file)
-                guard GradeEngine.isVideo(sourceURL) else { continue }
-                let recipe = job.recipe
-                let decision = recipe?.decision ?? state.decision(job.file)
-                let libraryURLs = (recipe?.library ?? state.styleURLs.map(\.path)).map { URL(fileURLWithPath: $0) }
-                var grade = try decision.grade(library: libraryURLs)
-                grade.textTokenContext = recipe?.tokenContext
-                let coverDest = ReelCover.coverDestination(for: URL(fileURLWithPath: job.output))
-                let exported = try await ReelCover.exportCover(
-                    from: sourceURL,
-                    grade: grade,
-                    to: coverDest,
-                    preset: recipe?.preset ?? "instagram-reel",
-                    aspect: recipe?.aspect ?? "keep",
-                    includeLocation: (recipe?.location ?? "omit") == "include",
-                    settings: recipe?.settings ?? [:]
-                )
-                coverPaths.append(exported.destination.path)
-                coverWarnings.append(contentsOf: exported.warnings)
+            if wantsCover {
+                var coverPaths: [String] = []
+                var coverWarnings: [String] = []
+                for job in doneJobs {
+                    let sourceURL = URL(fileURLWithPath: job.file)
+                    guard GradeEngine.isVideo(sourceURL) else { continue }
+                    let recipe = job.recipe
+                    let decision = recipe?.decision ?? state.decision(job.file)
+                    let libraryURLs = (recipe?.library ?? state.styleURLs.map(\.path)).map { URL(fileURLWithPath: $0) }
+                    var grade = try decision.grade(library: libraryURLs)
+                    grade.textTokenContext = recipe?.tokenContext
+                    let coverDest = ReelCover.coverDestination(for: URL(fileURLWithPath: job.output))
+                    let exported = try await ReelCover.exportCover(
+                        from: sourceURL,
+                        grade: grade,
+                        to: coverDest,
+                        preset: recipe?.preset ?? "instagram-reel",
+                        aspect: recipe?.aspect ?? "keep",
+                        includeLocation: (recipe?.location ?? "omit") == "include",
+                        settings: recipe?.settings ?? [:]
+                    )
+                    coverPaths.append(exported.destination.path)
+                    coverWarnings.append(contentsOf: exported.warnings)
+                }
+                if coverPaths.count == 1 {
+                    complete["coverOutput"] = coverPaths[0]
+                }
+                if !coverPaths.isEmpty {
+                    complete["coverOutputs"] = coverPaths
+                }
+                if !coverWarnings.isEmpty {
+                    var existing = (complete["warnings"] as? [String]) ?? []
+                    existing.append(contentsOf: coverWarnings)
+                    complete["warnings"] = existing
+                }
             }
-            if coverPaths.count == 1 {
-                complete["coverOutput"] = coverPaths[0]
-            }
-            if !coverPaths.isEmpty {
-                complete["coverOutputs"] = coverPaths
-            }
-            if !coverWarnings.isEmpty {
-                var existing = (complete["warnings"] as? [String]) ?? []
-                existing.append(contentsOf: coverWarnings)
-                complete["warnings"] = existing
+
+            if wantsCaption {
+                let isCarousel = id == "export carousel" || (id == "export batch" && command["carousel"] != nil)
+                if isCarousel {
+                    if jobs.allSatisfy({ $0.status == "done" }) {
+                        let firstCaption = state.postNotes(for: jobs[0].file).caption
+                        let slideAlts = jobs.enumerated().map { offset, job in
+                            (index: offset + 1, altText: state.postNotes(for: job.file).altText)
+                        }
+                        if let text = PostNotes.carouselSidecarText(caption: firstCaption, slideAltTexts: slideAlts) {
+                            let dirPath = (complete["directory"] as? String)
+                                ?? URL(fileURLWithPath: jobs[0].output).deletingLastPathComponent().path
+                            let target = URL(fileURLWithPath: dirPath, isDirectory: true).appending(path: "caption.txt")
+                            if let written = try PostNotes.writeSidecar(text: text, beside: target) {
+                                complete["captionSidecar"] = written.path
+                                complete["captionSidecars"] = [written.path]
+                            }
+                        }
+                    }
+                } else if id == "export split" {
+                    let dirPath = (complete["directory"] as? String)
+                        ?? URL(fileURLWithPath: doneJobs[0].output).deletingLastPathComponent().path
+                    let target = URL(fileURLWithPath: dirPath, isDirectory: true).appending(path: "caption.txt")
+                    if let written = try PostNotes.writeSidecar(state.postNotes(for: doneJobs[0].file), beside: target) {
+                        complete["captionSidecar"] = written.path
+                        complete["captionSidecars"] = [written.path]
+                    }
+                } else {
+                    struct SidecarKey: Hashable {
+                        let source: String
+                        let directory: String
+                        let stem: String
+                    }
+                    var writtenKeys: Set<SidecarKey> = []
+                    var writtenPaths: [String] = []
+                    for job in doneJobs {
+                        let destination = URL(fileURLWithPath: job.output)
+                        let isSplit = job.carouselSplitOutputs?.isEmpty == false
+                        let target = isSplit
+                            ? destination.deletingLastPathComponent().appending(path: "caption.txt")
+                            : destination
+                        let key = SidecarKey(
+                            source: URL(fileURLWithPath: job.file).standardizedFileURL.path,
+                            directory: target.deletingLastPathComponent().standardizedFileURL.path,
+                            stem: isSplit ? "caption" : target.deletingPathExtension().lastPathComponent
+                        )
+                        guard writtenKeys.insert(key).inserted else { continue }
+                        if let written = try PostNotes.writeSidecar(state.postNotes(for: job.file), beside: target) {
+                            writtenPaths.append(written.path)
+                        }
+                    }
+                    if writtenPaths.count == 1 {
+                        complete["captionSidecar"] = writtenPaths[0]
+                    }
+                    if !writtenPaths.isEmpty {
+                        complete["captionSidecars"] = writtenPaths
+                    }
+                }
             }
         }
 
-        if wantsCaption {
-            let isCarousel = id == "export carousel" || (id == "export batch" && command["carousel"] != nil)
-            if isCarousel {
-                if jobs.allSatisfy({ $0.status == "done" }) {
-                    let firstCaption = state.postNotes(for: jobs[0].file).caption
-                    let slideAlts = jobs.enumerated().map { offset, job in
-                        (index: offset + 1, altText: state.postNotes(for: job.file).altText)
-                    }
-                    if let text = PostNotes.carouselSidecarText(caption: firstCaption, slideAltTexts: slideAlts) {
-                        let dirPath = (complete["directory"] as? String)
-                            ?? URL(fileURLWithPath: jobs[0].output).deletingLastPathComponent().path
-                        let target = URL(fileURLWithPath: dirPath, isDirectory: true).appending(path: "caption.txt")
-                        if let written = try PostNotes.writeSidecar(text: text, beside: target) {
-                            complete["captionSidecar"] = written.path
-                            complete["captionSidecars"] = [written.path]
-                        }
-                    }
+        if wantsCopy {
+            guard !jobs.isEmpty, jobs.allSatisfy({ $0.status == "done" }) else {
+                complete["copied"] = false
+                return
+            }
+            let urls: [URL] = jobs.flatMap { job -> [URL] in
+                if let split = job.carouselSplitOutputs, !split.isEmpty {
+                    return split.map { URL(fileURLWithPath: $0) }
                 }
-            } else if id == "export split" {
-                let dirPath = (complete["directory"] as? String)
-                    ?? URL(fileURLWithPath: doneJobs[0].output).deletingLastPathComponent().path
-                let target = URL(fileURLWithPath: dirPath, isDirectory: true).appending(path: "caption.txt")
-                if let written = try PostNotes.writeSidecar(state.postNotes(for: doneJobs[0].file), beside: target) {
-                    complete["captionSidecar"] = written.path
-                    complete["captionSidecars"] = [written.path]
-                }
+                return [URL(fileURLWithPath: job.output)]
+            }
+            let pasteboard: NSPasteboard = if let name = ProcessInfo.processInfo.environment["LUTTY_PASTEBOARD"], !name.isEmpty {
+                NSPasteboard(name: NSPasteboard.Name(name))
             } else {
-                struct SidecarKey: Hashable {
-                    let source: String
-                    let directory: String
-                    let stem: String
-                }
-                var writtenKeys: Set<SidecarKey> = []
-                var writtenPaths: [String] = []
-                for job in doneJobs {
-                    let destination = URL(fileURLWithPath: job.output)
-                    let isSplit = job.carouselSplitOutputs?.isEmpty == false
-                    let target = isSplit
-                        ? destination.deletingLastPathComponent().appending(path: "caption.txt")
-                        : destination
-                    let key = SidecarKey(
-                        source: URL(fileURLWithPath: job.file).standardizedFileURL.path,
-                        directory: target.deletingLastPathComponent().standardizedFileURL.path,
-                        stem: isSplit ? "caption" : target.deletingPathExtension().lastPathComponent
-                    )
-                    guard writtenKeys.insert(key).inserted else { continue }
-                    if let written = try PostNotes.writeSidecar(state.postNotes(for: job.file), beside: target) {
-                        writtenPaths.append(written.path)
-                    }
-                }
-                if writtenPaths.count == 1 {
-                    complete["captionSidecar"] = writtenPaths[0]
-                }
-                if !writtenPaths.isEmpty {
-                    complete["captionSidecars"] = writtenPaths
-                }
+                .general
+            }
+            let copied = DeskClipboard.copy(urls, to: pasteboard)
+            complete["copied"] = copied
+            if copied {
+                complete["copiedFiles"] = urls.map(\.path)
             }
         }
     }

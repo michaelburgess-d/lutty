@@ -1389,6 +1389,19 @@
     },
     {
       "kind": "shortcutAction",
+      "id": "copyForWhatsApp",
+      "where": "Sources/LuttyCore/Shortcuts.swift:192",
+      "cli": [
+        "export run"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
       "id": "exportBatch",
       "where": "Sources/LuttyCore/Shortcuts.swift:115",
       "cli": [
@@ -3592,17 +3605,43 @@
     },
     {
       "kind": "workspaceMethod",
+      "id": "Workspace.linkLooks",
+      "where": "Sources/LuttyApp/WorkspaceEditing.swift:762",
+      "cli": [
+        "look link"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.unlinkLooks",
+      "where": "Sources/LuttyApp/WorkspaceEditing.swift:804",
+      "cli": [
+        "look unlink"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
       "id": "Workspace.savePersonalAuto",
       "where": "Sources/LuttyApp/WorkspacePersonalAuto.swift:438",
       "cli": [
         "auto bias save-from",
         "auto bias set"
       ],
-      "status": "partial",
-      "history": "not-recorded",
-      "missing": "auto bias save-from is lock-free/read-only and does not offer an --apply-here option to carry the nudge out of Picture sliders into item autoBias as one undoable edit.",
-      "decision": "extend",
-      "reason": "Proposal: add optional --apply-here (with WorkspaceHistory recording) to auto bias save-from if parity with app 'Make This My Auto' is wanted."
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
     },
     {
       "kind": "workspaceMethod",
@@ -8026,6 +8065,16 @@
       "inCLIdoc": true
     },
     {
+      "id": "look link",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "look links",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
       "id": "look list",
       "inCapabilities": true,
       "inCLIdoc": true
@@ -8042,6 +8091,11 @@
     },
     {
       "id": "look select",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "look unlink",
       "inCapabilities": true,
       "inCLIdoc": true
     },
