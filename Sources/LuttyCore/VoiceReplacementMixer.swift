@@ -122,7 +122,8 @@ public struct VoiceReplacementMixer: Sendable {
         _ replacements: [VoiceReplacement],
         forClip clipURL: URL,
         timeline: TimelineEdits,
-        audioRemoved: Bool = false
+        audioRemoved: Bool = false,
+        startsInSource: Bool = false
     ) async throws -> [UUID: Double] {
         guard !replacements.isEmpty, !audioRemoved else { return [:] }
 
@@ -222,7 +223,7 @@ public struct VoiceReplacementMixer: Sendable {
         for replacement in replacements {
             try Task.checkCancellation()
             let loaded = try await loadSingle(replacement)
-            guard replacement.sourceStart < loaded.durationSeconds else {
+            guard !startsInSource || replacement.sourceStart < loaded.durationSeconds else {
                 throw VoiceReplacementError.invalidReplacement(
                     "The start offset for “\(replacement.sourceFileName)” is past the end of the sound file (\(VoiceReplacement.Fit.formatSeconds(loaded.durationSeconds)))."
                 )
@@ -368,14 +369,16 @@ public struct VoiceReplacementMixer: Sendable {
         }
         let replacement = source.replacement
         let fileName = replacement.sourceFileName
+        // A range trimmed into its silent end starts after the take. The take must still be readable.
+        let sourceStart = min(replacement.sourceStart, max(0, source.durationSeconds - 0.25))
         let baseSeconds = source.trackStartTime.isNumeric ? max(0, source.trackStartTime.seconds) : 0
         let readStart = max(
             source.trackStartTime.isNumeric ? source.trackStartTime : .zero,
-            CMTime(seconds: baseSeconds + replacement.sourceStart, preferredTimescale: TimelineEdits.timeScale)
+            CMTime(seconds: baseSeconds + sourceStart, preferredTimescale: TimelineEdits.timeScale)
                 - CMTime(seconds: 0.05, preferredTimescale: TimelineEdits.timeScale)
         )
         let readEnd = CMTime(
-            seconds: baseSeconds + min(source.durationSeconds, replacement.sourceStart + 0.25) + 0.05,
+            seconds: baseSeconds + min(source.durationSeconds, sourceStart + 0.25) + 0.05,
             preferredTimescale: TimelineEdits.timeScale
         )
         let reader: AVAssetReader
@@ -513,6 +516,7 @@ public struct VoiceReplacementMixer: Sendable {
         let replacement = source.replacement
         let fileName = replacement.sourceFileName
         var samples = [Float](repeating: 0, count: rangeFrames * channels)
+        guard replacement.sourceStart < source.durationSeconds else { return samples }
 
         let baseSeconds = source.trackStartTime.isNumeric ? max(0, source.trackStartTime.seconds) : 0
         let targetSourceStart = Int64(((baseSeconds + replacement.sourceStart) * rate).rounded())

@@ -384,7 +384,7 @@ final class ReplaceVoiceController: ObservableObject {
                     gainDB: reqGain
                 )
                 let durations = try await VoiceReplacementMixer.validate(
-                    [candidate], forClip: clipURL, timeline: timeline, audioRemoved: false
+                    [candidate], forClip: clipURL, timeline: timeline, audioRemoved: false, startsInSource: true
                 )
                 guard !Task.isCancelled, workspace.selection == clipURL else { return }
                 let duration = durations[candidate.id]

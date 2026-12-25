@@ -96,7 +96,7 @@ enum PictureReplacementCommands {
                                          sourcePath: LibraryPathKey.normalizedFilePath(parsed.sourceURL.path), sourceStart: parsed.sourceStart)
             let info: PictureReplacement.SourceInfo
             do {
-                let v = try await PictureReplacementRenderer.validate([rep], forClip: clipURL, timeline: timeline, input: input)
+                let v = try await PictureReplacementRenderer.validate([rep], forClip: clipURL, timeline: timeline, input: input, startsInSource: true)
                 v.session.close()
                 guard let found = v.sources[rep.id] else {
                     throw PictureReplacementError.unreadableSource(path: rep.sourcePath, fileName: rep.sourceFileName, detail: "Video metadata was unavailable.")
