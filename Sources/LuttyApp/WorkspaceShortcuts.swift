@@ -51,6 +51,9 @@ extension Workspace {
             retouchSession.temporaryCompareActive = false
             requestViewerRedraw()
         }
+        if collectionsLoaded {
+            collections.commitPendingGesture()
+        }
     }
 
     /// Pure workspace facts used by `ShortcutContext` for scope resolution and shortcut availability.
@@ -84,6 +87,9 @@ extension Workspace {
             unifyHasPlan: page == .unify ? (unify.plan != nil) : (unifyLoaded && unify.plan != nil),
             recordCompositeActive: isCompositeActive,
             cullMode: cullOn,
+            collectionMode: collectionsActive,
+            collectionHasSelection: collectionsActive && !collections.isSearchActive && !collections.selectedPlacementIDs.isEmpty,
+            collectionCanExport: collectionsActive && collections.canExport,
             cullInGroup: cullOn && selection.flatMap(cull.group(for:)) != nil,
             cullCompareWithBest: cullOn && cull.compareWithBest,
             cullCanCompareWithBest: cullOn && canCompareWithBest,
@@ -245,13 +251,13 @@ extension Workspace {
         return switch action {
         case .playPause: page == .unify ? unify.canTogglePlayback : true
         // Settings focuses its search bar; Styles and Media focus their inspector's search; every other tab with media focuses the media selector's.
-        case .focusSearch: page == .settings || page == .media || page == .looks || showsTraySelector
+        case .focusSearch: (collectionsActive && collections.canSearch) || (!collectionsActive && (page == .settings || page == .media || page == .looks || showsTraySelector))
         case .deleteSection: timelineDeleteTarget != nil
         case .trimStartToPlayhead, .trimEndToPlayhead: shotToTrimAtPlayhead != nil
         case .trimStartEarlier, .trimStartLater, .trimEndEarlier, .trimEndLater: shotToTrimByFrame != nil
         case .fullScreenPreview:
             previewFullscreen
-                || (selection != nil && WorkspaceSurface.stagePages.contains(page.automationName))
+                || (!collectionsActive && selection != nil && WorkspaceSurface.stagePages.contains(page.automationName))
         case .freezeFrame: canInsertFreezeFrame
         case .openSegmentSpeed: speedTarget != nil || selectedFreezeFrame != nil
         case .resetSegmentSpeed: speedTarget != nil
@@ -287,6 +293,7 @@ extension Workspace {
             case .composite: record.composite.canUndo
             case .recordCapture: record.canUndoLayout
             case .workflowGraph: automation.canUndoGraph
+            case .collections: collectionsLoaded && collections.canUndo
             case .edits: editHistory.availability(.undo).canApply || cropDraftChanged || (cropEditing && autoFrameUndo != nil)
             }
         case .redo:
@@ -295,15 +302,17 @@ extension Workspace {
             case .composite: record.composite.canRedo
             case .recordCapture: record.canRedoLayout
             case .workflowGraph: automation.canRedoGraph
+            case .collections: collectionsLoaded && collections.canRedo
             case .edits: editHistory.availability(.redo).canApply
             }
+        case .exportCollection: collectionsActive && collections.canExport
         case .firstPage, .secondPage, .thirdPage: tabPageUnavailableReason(action) == nil
         case .applyBatch: batchApplyUnavailableReason == nil
         case .revealOutput: exportJobs.contains { $0.status == .done }
         case .reviewGeneration: generation.canReview
-        case .copyEdits: page.hasEditTargets && selection != nil
+        case .copyEdits: !collectionsActive && page.hasEditTargets && selection != nil
         case .pasteEdits, .pasteEditsSpecial, .sameAsPrevious:
-            page.hasEditTargets && !editPasteTargets.isEmpty && !EditClipboard.shared.applying
+            !collectionsActive && page.hasEditTargets && !editPasteTargets.isEmpty && !EditClipboard.shared.applying
         case .enhance: enhanceUnavailableReason == nil
         case .retouch: retouchEditing || ((page == .touchUp || page == .picture) && retouchUnavailableReason == nil)
         case .nextRetouchSource:
@@ -518,6 +527,10 @@ extension Workspace {
         case .extendPreviousMedia: navigateMedia(by: -1, extending: true)
         case .extendNextMedia: navigateMedia(by: 1, extending: true)
         case .focusSearch:
+            if collectionsActive {
+                collections.focusSearchField()
+                return
+            }
             if page == .settings {
                 showLayoutRegion(.inspector)
                 LuttySettingsFocusBus.shared.focusSearch()
@@ -537,9 +550,13 @@ extension Workspace {
                 semantic.findSimilar(to: selection)
             }
         case .selectVisible:
-            if page == .unify { unify.add(unifyVisibleMedia) } else { selectShown() }
+            if collectionsActive { collections.selectAll() }
+            else if page == .unify { unify.add(unifyVisibleMedia) }
+            else { selectShown() }
         case .clearSelection:
-            if page == .unify { unify.clear() } else { clearSelection() }
+            if collectionsActive { collections.clearSelection() }
+            else if page == .unify { unify.clear() }
+            else { clearSelection() }
         case .markPick: markCurrent(.pick)
         case .markReject: markCurrent(.reject)
         case .clearMark: markCurrent(.unmarked)
@@ -655,7 +672,7 @@ extension Workspace {
             } else if isEditingShotPicture {
                 resetActiveShotPicture()
             } else {
-                grade.picture = PictureAdjustments()
+                resetWholeImageAdjustments()
             }
         case .toggleStyle:
             if let id = selectedStyleLayer, let layer = displayedStyleLayer(withID: id) {
@@ -723,6 +740,7 @@ extension Workspace {
         case .addWatermark: addTextOverlay(.signature)
         case .deleteOverlay: if let selectedTextOverlay { deleteTextOverlay(selectedTextOverlay) }
         case .quickExport: quickExport()
+        case .exportCollection: collections.startExport()
         case .exportBatch: exportBatch()
         case .applyBatch: applyToBatchTargets()
         case .showShortcuts: toggleShortcutGuide()
@@ -857,6 +875,7 @@ extension Workspace {
             case .asset: "Needs selected media on an editing tab"
             case .media: "Only on the Media tab"
             case .cull: "Only in Cull mode"
+            case .collection: "Only in Collections"
             case .browser: "Needs the library tray"
             case .grid: "Open Media, Batch, or the Grid selector to toggle version stacks"
             case .picture: "Only on Styles › TouchUp or Frame"
@@ -883,13 +902,17 @@ extension Workspace {
         }
         if page == .unify, !isCompositeActive, action.scope == .video { return "Only playback controls work on Reel" }
         return switch action {
-        case .focusSearch: "Needs media in the library"
+        case .focusSearch: collectionsActive ? "Add pictures to this collection first" : "Needs media in the library"
         case .findSimilar: selection == nil ? "Needs selected media" : nil
         case .previousMedia, .nextMedia, .extendPreviousMedia, .extendNextMedia, .openInPicture:
             "Needs selected media on the Media tab"
         case .markPick, .markReject, .clearMark:
-            !libraryMarksLoaded ? "Loading library…"
-                : (page == .media || page == .batch ? "Needs selected media" : "Only on the Media or Batch tab")
+            if collectionsActive {
+                action == .markReject ? "Reject isn’t used in Collections" : "Select a picture first"
+            } else {
+                !libraryMarksLoaded ? "Loading library…"
+                    : (page == .media || page == .batch ? "Needs selected media" : "Only on the Media or Batch tab")
+            }
         case .deleteSection:
             timelineDeleteUnavailableReason
                 ?? (timelineItemsInView ? "Select something on the timeline first." : "Show the timeline first, so you can see what goes.")
@@ -970,6 +993,12 @@ extension Workspace {
         case .setReelCover: "Needs a selected video"
         case .copyCaption: selection == nil ? "Needs selected media" : "No caption drafted for this item"
         case .shareLastExport: "No finished export yet"
+        case .exportCollection:
+            if !collectionsActive { "Only in Collections" }
+            else if collections.activeCollection == nil { "Create a collection first" }
+            else if collections.activePlacements.isEmpty { "Add pictures to export" }
+            else if collections.exporting { "Wait for the export to finish" }
+            else { "Fix the blocked pictures to export" }
         default: selection == nil ? "Needs selected media" : "Not available here"
         }
     }

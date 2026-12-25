@@ -121,6 +121,22 @@ struct TimelineTransitionTests {
         #expect(abs(retimedSpan.effectiveDuration - 1.0) < 1e-6)
         #expect(abs(retimedSpan.maximumDuration - 1.0) < 1e-6)
         #expect(retimedSpan.wasClampedByHandles)
+
+        // 5. An explicit independent audio crossfade shortened by handles flags `wasClampedByHandles` even when the video transition fits.
+        let independentAudioSpan = ResolvedTransitionSpan.resolve(
+            transition: TimelineTransition(
+                incomingSectionID: normalIn.id,
+                kind: .dissolve,
+                duration: 0.4,
+                audioCrossfadeDuration: 1.5
+            ),
+            outgoing: fastOut,
+            incoming: normalIn,
+            sourceDuration: 10.0
+        )
+        #expect(abs(independentAudioSpan.effectiveDuration - 0.4) < 1e-6)
+        #expect(abs(independentAudioSpan.effectiveAudioCrossfade - 1.0) < 1e-6)
+        #expect(independentAudioSpan.wasClampedByHandles)
     }
 
     // MARK: - Pruning & AutomationChange

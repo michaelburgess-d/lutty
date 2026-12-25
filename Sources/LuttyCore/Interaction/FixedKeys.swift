@@ -13,12 +13,15 @@ public enum FixedKey: String, CaseIterable, Codable, Hashable, Sendable {
     case streamLayout, streamNextFocus
     case layoutNextPart, layoutPreviousPart, layoutNudge, layoutNudgeTen, layoutDuplicate, layoutDelete
     case regionNudge, regionNudgeTen, regionDelete
+    case collectionNavigate, collectionExtendSelection, collectionReorder, collectionToggleLarge, collectionRemove, collectionRate
+    case collectionPreviousFrame, collectionNextFrame
     /// Whatever `EscapeStep` comes next.
     case escape
 
     /// Where a key works, and what has to be selected there.
     public enum Place: String, CaseIterable, Codable, Hashable, Sendable {
         case hub
+        case collection
         case retouch, retouchSelection, retouchSpot, retouchPan
         case brushPan
         case workflowWire, workflowStep
@@ -34,6 +37,7 @@ public enum FixedKey: String, CaseIterable, Codable, Hashable, Sendable {
         public var title: String {
             switch self {
             case .hub: "Project Hub"
+            case .collection: "Collections"
             case .retouch, .retouchSelection, .retouchSpot, .retouchPan: "Retouch"
             case .brushPan: "Brush"
             case .workflowWire, .workflowStep: "Workflow"
@@ -64,6 +68,8 @@ public enum FixedKey: String, CaseIterable, Codable, Hashable, Sendable {
         case .layoutNudge, .layoutNudgeTen: .layoutPart
         case .layoutDuplicate, .layoutDelete: .layoutCustomPart
         case .regionNudge, .regionNudgeTen, .regionDelete: .region
+        case .collectionNavigate, .collectionExtendSelection, .collectionReorder, .collectionToggleLarge,
+             .collectionRemove, .collectionRate, .collectionPreviousFrame, .collectionNextFrame: .collection
         case .escape: .escape
         }
     }
@@ -98,6 +104,14 @@ public enum FixedKey: String, CaseIterable, Codable, Hashable, Sendable {
         case .regionNudge: "Move Selected Region"
         case .regionNudgeTen: "Move Selected Region by 10 Pixels"
         case .regionDelete: "Delete Selected Region"
+        case .collectionNavigate: "Previous or Next Picture"
+        case .collectionExtendSelection: "Extend Selection"
+        case .collectionReorder: "Move Selected Pictures"
+        case .collectionToggleLarge: "Show Large or Grid"
+        case .collectionRemove: "Remove from Collection"
+        case .collectionRate: "Rate 1 to 4 Stars"
+        case .collectionPreviousFrame: "Previous Frame"
+        case .collectionNextFrame: "Next Frame"
         case .escape: "Step Back"
         }
     }
@@ -116,9 +130,14 @@ public enum FixedKey: String, CaseIterable, Codable, Hashable, Sendable {
         case .hubStart, .retouchDone, .momentKeep: [.init("return")]
         case .retouchCompare: [.init("\\")]
         case .retouchOpacity: Self.digits("1234567890")
-        case .retouchDelete, .workflowDisconnect, .workflowDelete, .reelRemove, .layoutDelete, .regionDelete: Self.deleteKeys
-        case .retouchNudge, .layoutNudge, .regionNudge: Self.arrows()
-        case .retouchNudgeTen, .layoutNudgeTen, .regionNudgeTen: Self.arrows(.shift)
+        case .retouchDelete, .workflowDisconnect, .workflowDelete, .reelRemove, .layoutDelete, .regionDelete, .collectionRemove: Self.deleteKeys
+        case .retouchNudge, .layoutNudge, .regionNudge, .collectionNavigate: Self.arrows()
+        case .retouchNudgeTen, .layoutNudgeTen, .regionNudgeTen, .collectionExtendSelection: Self.arrows(.shift)
+        case .collectionReorder: Self.arrows(.option)
+        case .collectionToggleLarge: [.init("space")]
+        case .collectionRate: Self.digits("1234")
+        case .collectionPreviousFrame: [.init(",")]
+        case .collectionNextFrame: [.init(".")]
         case .retouchPan, .brushPan: [.init("space")]
         case .workflowSkip: [.init("s")]
         case .workflowDuplicate, .layoutDuplicate: [.init("d", .command)]
@@ -140,7 +159,9 @@ public enum FixedKey: String, CaseIterable, Codable, Hashable, Sendable {
     public var repeats: Bool {
         switch self {
         case .hubPreviousKind, .hubNextKind, .retouchNudge, .retouchNudgeTen, .layoutNextPart, .layoutPreviousPart,
-             .layoutNudge, .layoutNudgeTen, .regionNudge, .regionNudgeTen: true
+             .layoutNudge, .layoutNudgeTen, .regionNudge, .regionNudgeTen,
+             .collectionNavigate, .collectionExtendSelection, .collectionReorder,
+             .collectionPreviousFrame, .collectionNextFrame: true
         default: false
         }
     }
@@ -159,10 +180,11 @@ public enum EscapeStep: String, CaseIterable, Codable, Hashable, Sendable {
     case closeGoToTime, closeShotVolume, closeFrameFinder, leaveWorkflowGraph, stopEditingText
     case deselectRegion, leaveRegions, leaveFocusRegion, deselectLayoutPart, leaveLayoutStudio
     case leaveMatchReference, leaveSectionCompare
-    case stopChoosingFocus, stopEffectsPreview, stopPickingFocusPoint, stopPickingDepth
+    case stopChoosingFocus, stopEffectsPreview, stopPickingFocusPoint, stopPickingDepth, stopPickingColour
     case cancelObjectBrush, stopBrushing, stopPickingObject
     case clearMaskPreview, clearStylePreview, clearTextPreview, clearSimilar
     case leaveMaskDetails, leaveCompareWithBest, leaveCull
+    case closeCollectionLarge, clearCollectionSearch, leaveCollections
 
     public var title: String {
         switch self {
@@ -191,6 +213,7 @@ public enum EscapeStep: String, CaseIterable, Codable, Hashable, Sendable {
         case .stopEffectsPreview: "Stop the Effects Preview"
         case .stopPickingFocusPoint: "Stop Picking a Focus Point"
         case .stopPickingDepth: "Stop Picking a Depth"
+        case .stopPickingColour: "Stop Picking a Colour"
         case .cancelObjectBrush: "Cancel the Object Brush"
         case .stopBrushing: "Stop Brushing"
         case .stopPickingObject: "Stop Clicking the Mask"
@@ -201,6 +224,9 @@ public enum EscapeStep: String, CaseIterable, Codable, Hashable, Sendable {
         case .leaveMaskDetails: "Back to All Layers"
         case .leaveCompareWithBest: "Stop Comparing with the Best"
         case .leaveCull: "Leave Cull"
+        case .closeCollectionLarge: "Back to the Grid"
+        case .clearCollectionSearch: "Clear Collection Search"
+        case .leaveCollections: "Leave Collections"
         }
     }
 }

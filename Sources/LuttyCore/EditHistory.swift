@@ -1,6 +1,16 @@
 import Foundation
 import LuttyFoundation
 
+public extension Grade {
+    /// This edit with every Shot Match reference where `newPath` says it is now, and all else as it is on screen.
+    func movingReferences(_ newPath: (String) -> String?) -> Grade {
+        var next = self
+        next.shotMatch = shotMatch?.movingReference(newPath)
+        next.shotGrades = shotGrades.movingReferences(newPath)
+        return next
+    }
+}
+
 public enum EditScope: String, CaseIterable, Identifiable, Sendable {
     case media, styles, picture, text, timeline, audio, batch
 
@@ -58,6 +68,7 @@ public struct EditHistoryChange: Sendable {
             return fields == [.timeline] || fields == [.shotGrades, .timeline] ? "Edit Timeline" : "Edit Media"
         }
         if fields == [.auto, .autoBias] { return "Change Auto" }
+        if fields == [.styles, .lookLink] { return after.lookLink == nil ? "Unlink Look" : "Link Look" }
         if fields == [.shotGrades, .timeline] { return "Edit Timeline" }
         guard fields.count == 1, let field = fields.first else { return "Edit Media" }
         switch field {
@@ -68,6 +79,7 @@ public struct EditHistoryChange: Sendable {
             return "Change Input Profile"
         case .auto: return "Change Auto"
         case .autoBias: return "Change Personal Auto"
+        case .lookLink: return after.lookLink == nil ? "Unlink Look" : "Link Look"
         case .picture:
             var depthProbe = before.picture
             depthProbe.depth = after.picture.depth
@@ -814,7 +826,9 @@ public struct EditHistory: Sendable {
                 guard let next = moved(patch.media) else { return patch }
                 return MediaPatch(
                     media: next, deltas: patch.deltas, moments: patch.moments, mark: patch.mark,
-                    notes: patch.notes, snapshots: patch.snapshots,
+                    notes: patch.notes, snapshots: patch.snapshots.map {
+                        .init(media: next, before: $0.before, after: $0.after)
+                    },
                     membership: patch.membership.map {
                         .init(media: next, isAdded: $0.isAdded, position: $0.position)
                     }, relink: patch.relink)
@@ -825,6 +839,7 @@ public struct EditHistory: Sendable {
             updated.undoOrder = previous.undoOrder
             transactions[index] = updated
         }
+        moveReferences(from: old, to: replacement)
         // A file that made room is in the order too.
         for index in transactions.indices {
             guard let order = transactions[index].order else { continue }
@@ -835,6 +850,68 @@ public struct EditHistory: Sendable {
             transactions[index].order = .init(media: following(order.media), before: following(order.before), after: following(order.after))
         }
         return true
+    }
+
+    /// The edits of any file can name the one that moved, as the reference of a Shot Match. A step only applies to an
+    /// edit that is exactly as it left it, so the steps have to follow as the saved edits do.
+    private mutating func moveReferences(from old: URL, to replacement: URL) {
+        func newPath(_ path: String) -> String? {
+            VirtualCopyKey.relinkedPath(for: path, from: old.path, to: replacement.path)
+        }
+        for index in transactions.indices {
+            let previous = transactions[index]
+            var changed = false
+            let patches = previous.patches.map { patch in
+                let deltas = patch.deltas.map { delta in
+                    guard delta.field == .match || delta.field == .shotGrades else { return delta }
+                    let next = FieldDelta(field: delta.field, before: delta.before.movingReferences(newPath),
+                                          after: delta.after.movingReferences(newPath))
+                    if next.before != delta.before || next.after != delta.after { changed = true }
+                    return next
+                }
+                let snapshots = patch.snapshots.map { change in
+                    let next = EditHistorySnapshotsChange(
+                        media: change.media, before: Self.moving(old.path, to: replacement.path, in: change.before),
+                        after: Self.moving(old.path, to: replacement.path, in: change.after))
+                    if next != change { changed = true }
+                    return next
+                }
+                return MediaPatch(media: patch.media, deltas: deltas, moments: patch.moments, mark: patch.mark,
+                                  notes: patch.notes, snapshots: snapshots, membership: patch.membership, relink: patch.relink)
+            }
+            guard changed else { continue }
+            var updated = Transaction(entry: previous.entry, patches: patches, key: previous.key, gesture: previous.gesture,
+                                      time: previous.time, order: previous.order)
+            updated.undoOrder = previous.undoOrder
+            transactions[index] = updated
+        }
+    }
+
+    /// Encoded snapshots with the file at `old`, and copies of it, at `new`. Everything else stays byte for byte, because
+    /// a step compares them with the ones the file has.
+    private static func moving(_ old: String, to new: String, in json: Data) -> Data {
+        // A copy has its mark before the extension, so what comes before and after it is replaced around it.
+        let marked = UUID(), mark = marked.uuidString.lowercased()
+        func quoted(_ path: String) -> String? {
+            (try? JSONEncoder().encode(path)).map { String(decoding: $0, as: UTF8.self) }
+        }
+        guard var text = String(data: json, encoding: .utf8), let from = quoted(old), let to = quoted(new),
+              let copyFrom = quoted(VirtualCopyKey.path(copying: old, id: marked))?.components(separatedBy: mark),
+              let copyTo = quoted(VirtualCopyKey.path(copying: new, id: marked))?.components(separatedBy: mark),
+              copyFrom.count == 2, copyTo.count == 2 else { return json }
+        text = text.replacingOccurrences(of: from, with: to)
+        var start = text.startIndex
+        while let head = text.range(of: copyFrom[0], range: start..<text.endIndex) {
+            start = head.upperBound
+            guard let end = text.index(head.upperBound, offsetBy: mark.count, limitedBy: text.endIndex),
+                  text[end...].hasPrefix(copyFrom[1]) else { continue }
+            let copy = copyTo[0] + text[head.upperBound..<end] + copyTo[1]
+            let tail = text.index(end, offsetBy: copyFrom[1].count)
+            let offset = text.distance(from: text.startIndex, to: head.lowerBound) + copy.count
+            text.replaceSubrange(head.lowerBound..<tail, with: copy)
+            start = text.index(text.startIndex, offsetBy: offset)
+        }
+        return Data(text.utf8)
     }
 
     private func names(_ url: URL) -> Bool {
@@ -1066,6 +1143,8 @@ private struct MediaPatch: Sendable {
         return deltas.contains { ours in
             other.deltas.contains { theirs in
                 ours.field == theirs.field ||
+                    (ours.field == .styles && theirs.field == .lookLink) ||
+                    (ours.field == .lookLink && theirs.field == .styles) ||
                     (ours.field == .timeline && (theirs.changesTimedItems || theirs.field == .shotGrades)) ||
                     (theirs.field == .timeline && (ours.changesTimedItems || ours.field == .shotGrades))
             }
@@ -1073,7 +1152,8 @@ private struct MediaPatch: Sendable {
     }
 
     func apply(_ direction: EditDirection, to grade: inout Grade) -> Bool {
-        guard deltas.allSatisfy({ $0.field.value(in: grade) == (direction == .undo ? $0.after : $0.before) }) else {
+        // A file that comes back with an old look loses its link outside history, which must not block undo.
+        guard deltas.allSatisfy({ $0.field == .lookLink || $0.field.value(in: grade) == (direction == .undo ? $0.after : $0.before) }) else {
             return false
         }
         for delta in deltas {
@@ -1125,13 +1205,13 @@ private struct FieldDelta: Sendable {
 }
 
 private enum Field: CaseIterable, Sendable {
-    case input, auto, autoBias, match, styles, picture, shotGrades, retouch, crop, stabilisation, clipMotion, videoFX, text, timeline, audio, reelCover
+    case input, auto, autoBias, match, styles, lookLink, picture, shotGrades, retouch, crop, stabilisation, clipMotion, videoFX, text, timeline, audio, reelCover
 
     var scope: EditScope {
         switch self {
         // Style Controls (the tone and colour sliders) live on the Styles tab; crop and retouch stay on Picture;
         // video timing, stabilisation, clip motion and video FX map to the Video tab via `.timeline`.
-        case .input, .auto, .autoBias, .match, .styles, .picture, .shotGrades: .styles
+        case .input, .auto, .autoBias, .match, .styles, .lookLink, .picture, .shotGrades: .styles
         case .crop, .retouch: .picture
         case .text: .text
         case .stabilisation, .clipMotion, .videoFX, .timeline, .reelCover: .timeline
@@ -1146,6 +1226,7 @@ private enum Field: CaseIterable, Sendable {
         case .autoBias: return .autoBias(grade.autoBias)
         case .match: return .match(grade.shotMatch)
         case .styles: return .styles(grade.look, grade.unresolvedCreativeStyle, grade.strength, grade.styleLayers)
+        case .lookLink: return .lookLink(grade.lookLink)
         case .picture: return .picture(grade.picture)
         case .shotGrades: return .shotGrades(grade.shotGrades)
         case .retouch: return .retouch(grade.retouch, grade.retouchOperations)
@@ -1170,6 +1251,7 @@ private enum Value: Sendable, Equatable {
     case autoBias(AutoBias?)
     case match(ShotMatchLayer?)
     case styles(Cube?, String?, Double, [StyleLayerDecision])
+    case lookLink(UUID?)
     case picture(PictureAdjustments)
     case shotGrades(ShotGrades)
     case retouch([RetouchSpot], [RetouchOperation])
@@ -1197,6 +1279,7 @@ private enum Value: Sendable, Equatable {
         case let (.autoBias(a), .autoBias(b)): a == b
         case let (.match(a), .match(b)): a == b
         case let (.styles(a, s, x, i), .styles(b, t, y, j)): sameLook(a, b) && s == t && x == y && i == j
+        case let (.lookLink(a), .lookLink(b)): a == b
         case let (.picture(a), .picture(b)): a == b
         case let (.shotGrades(a), .shotGrades(b)): a == b
         case let (.retouch(a, opsA), .retouch(b, opsB)): a == b && opsA == opsB
@@ -1209,6 +1292,14 @@ private enum Value: Sendable, Equatable {
         case let (.audio(a), .audio(b)): a == b
         case let (.reelCover(a), .reelCover(b)): a == b
         default: false
+        }
+    }
+
+    func movingReferences(_ newPath: (String) -> String?) -> Self {
+        switch self {
+        case .match(let layer): .match(layer?.movingReference(newPath))
+        case .shotGrades(let grades): .shotGrades(grades.movingReferences(newPath))
+        default: self
         }
     }
 
@@ -1232,6 +1323,7 @@ private enum Value: Sendable, Equatable {
             grade.unresolvedCreativeStyle = token
             grade.strength = strength
             grade.styleLayers = layers
+        case .lookLink(let id): grade.lookLink = id
         case .picture(let picture): grade.picture = picture
         case .shotGrades(let shotGrades): grade.shotGrades = shotGrades
         case .retouch(let spots, let operations):

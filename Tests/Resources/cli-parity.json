@@ -1402,6 +1402,19 @@
     },
     {
       "kind": "shortcutAction",
+      "id": "exportCollection",
+      "where": "Sources/LuttyCore/Shortcuts.swift:192",
+      "cli": [
+        "collection export"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
       "id": "applyBatch",
       "where": "Sources/LuttyCore/Shortcuts.swift:115",
       "cli": [
@@ -3585,11 +3598,11 @@
         "auto bias save-from",
         "auto bias set"
       ],
-      "status": "partial",
-      "history": "not-recorded",
-      "missing": "auto bias save-from is lock-free/read-only and does not offer an --apply-here option to carry the nudge out of Picture sliders into item autoBias as one undoable edit.",
-      "decision": "extend",
-      "reason": "Proposal: add optional --apply-here (with WorkspaceHistory recording) to auto bias save-from if parity with app 'Make This My Auto' is wanted."
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
     },
     {
       "kind": "workspaceMethod",
@@ -3823,6 +3836,19 @@
       "where": "Sources/LuttyApp/WorkspaceShotVolume.swift:114",
       "cli": [
         "timeline volume"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.levelDialogue",
+      "where": "Sources/LuttyApp/WorkspaceDialogueLevel.swift:90",
+      "cli": [
+        "timeline level-dialogue"
       ],
       "status": "covered",
       "history": "recorded",
@@ -4307,6 +4333,7 @@
         "timeline split",
         "timeline speed",
         "timeline volume",
+        "timeline level-dialogue",
         "timeline ramp",
         "timeline conform",
         "timeline freeze",
@@ -4572,6 +4599,38 @@
       "where": "Sources/LuttyCore/AutomationWorkflow.swift:765",
       "cli": [
         "edit reel-cover",
+        "automation apply",
+        "automation run"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "automationStep",
+      "id": "selectiveColours",
+      "where": "Sources/LuttyWorkflow/AutomationWorkflow.swift:1026",
+      "cli": [
+        "picture colour add",
+        "picture colour set",
+        "picture colour remove",
+        "automation apply",
+        "automation run"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "automationStep",
+      "id": "brightnessCurve",
+      "where": "Sources/LuttyWorkflow/AutomationWorkflow.swift:1027",
+      "cli": [
+        "picture curve",
         "automation apply",
         "automation run"
       ],
@@ -4952,6 +5011,7 @@
         "timeline split",
         "timeline speed",
         "timeline volume",
+        "timeline level-dialogue",
         "timeline ramp",
         "timeline conform",
         "timeline freeze",
@@ -7676,6 +7736,91 @@
   ],
   "commands": [
     {
+      "id": "collection list",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "collection show",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "collection create",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "collection rename",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "collection duplicate",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "collection delete",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "collection add",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "collection move",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "collection remove",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "collection set",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "collection look",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "collection source",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "collection search",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "collection undo",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "collection redo",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "collection export",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "collection proof",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
       "id": "frames extract",
       "inCapabilities": true,
       "inCLIdoc": true
@@ -8501,6 +8646,11 @@
       "inCLIdoc": true
     },
     {
+      "id": "timeline level-dialogue",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
       "id": "timeline ramp",
       "inCapabilities": true,
       "inCLIdoc": true
@@ -8612,6 +8762,31 @@
     },
     {
       "id": "picture reset",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "picture colour list",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "picture colour add",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "picture colour set",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "picture colour remove",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "picture curve",
       "inCapabilities": true,
       "inCLIdoc": true
     },

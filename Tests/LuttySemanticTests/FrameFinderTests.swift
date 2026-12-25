@@ -3,6 +3,7 @@ import CoreImage
 import CoreMedia
 import Foundation
 import Testing
+import LuttyCollection
 import LuttyCore
 import LuttyTestSupport
 @testable import LuttySemantic
@@ -238,9 +239,16 @@ struct FrameFinderTests {
             let kept = CMTime(value: 1, timescale: 10)..<CMTime(value: 9, timescale: 10)
             let changed = cut.timeline.keepOnly(sourceRanges: [kept], sourceDuration: CMTime(value: 1, timescale: 1))
             try #require(changed)
-            for (name, grade) in [("source", nil), ("edited", cut)] as [(String, Grade?)] {
+            // At one and a half times the speed, an output frame can start after the film's own frame does.
+            var fast = Grade()
+            let second = CMTime(value: 1, timescale: 1)
+            let whole = try #require(fast.timeline.segments(sourceDuration: second).first).id
+            let rate = try #require(RationalRate(numerator: 3, denominator: 2))
+            let sped = fast.timeline.setSpeed(segmentID: whole, rate: rate, slowMotionMethod: .nearest, sourceDuration: second)
+            try #require(sped)
+            for (name, grade) in [("source", nil), ("edited", cut), ("fast", fast)] as [(String, Grade?)] {
                 // More frames than are encoded at once.
-                let targets = (0..<7).map { FrameTarget(time: 0.05 + Double($0) * 0.1) }
+                let targets = (0..<7).map { FrameTarget(time: 0.05 + Double($0) * (name == "fast" ? 0.09 : 0.1)) }
                 let plan = try await FrameFinder.plan(source: file, grade: grade, targets: targets,
                                                       options: FrameOptions(count: 1, edited: grade != nil))
                 try #require(plan.picks.count == 7)
@@ -261,9 +269,81 @@ struct FrameFinderTests {
                     pictures.insert(picture)
                 }
                 #expect(pictures.count == 7)
+
+                // The same picks in a collection are the same pictures, and a frame the edit cuts out is refused.
+                var collection = MediaCollection(name: name)
+                try collection.add(await CollectionIntake.picks(file, grade: grade, plan: plan))
+                let renderer = CollectionRenderer { _ in grade }
+                let folder = dir.appendingPathComponent("\(name)-collection")
+                let collected = try await CollectionDelivery.export(collection, using: renderer, to: folder)
+                #expect(collected.pictures.count == 7)
+                for (pick, picture) in zip(plan.picks, collected.pictures) {
+                    #expect(try Data(contentsOf: batch.appendingPathComponent(pick.filename))
+                            == Data(contentsOf: folder.appendingPathComponent(picture.filename)))
+                }
+                if name == "source" { try await expectProofMatchesPreview(collection, renderer: renderer, in: dir) }
+                let first = try await CollectionIntake.frames(file, at: [0], showsEdits: grade != nil)
+                let id = try #require(try collection.add(first).first)
+                let opening = try #require(collection.placements.first { $0.id == id })
+                if name != "edited" {
+                    _ = try await renderer.image(opening, in: collection)
+                } else {
+                    await #expect(throws: LuttyError.self) { _ = try await renderer.image(opening, in: collection) }
+                }
             }
         }
     }
+}
+
+/// The page a person sees is the page the PDF has, and a credit that was taken away is gone from both.
+private func expectProofMatchesPreview(_ original: MediaCollection, renderer: CollectionRenderer, in dir: URL) async throws {
+    var collection = original
+    let film = try #require(collection.sources.first)
+    try collection.updateSource(film.id) { $0.credit = FrameCredit(title: "Film", scale: 1.5) }
+    var options = CollectionProofOptions()
+    options.page = .a5
+    options.captioned = true
+    options.credited = true
+    let file = dir.appendingPathComponent("proof.pdf")
+    _ = try await CollectionDelivery.proof(collection, using: renderer, to: file, options: options)
+    let document = try #require(CGPDFDocument(file as CFURL))
+    func preview(_ collection: MediaCollection, _ position: Int, _ options: CollectionProofOptions) async throws -> CGImage {
+        try await CollectionDelivery.proofPreview(collection.placements[position - 1], at: position, in: collection,
+                                                  using: renderer, options: options, longEdge: 600).image
+    }
+    func pixels(_ size: CGImage, _ draw: (CGContext) -> Void) throws -> [UInt8] {
+        let context = try #require(CGContext(data: nil, width: size.width, height: size.height, bitsPerComponent: 8,
+                                             bytesPerRow: size.width * 4, space: GradeEngine.sRGB,
+                                             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        draw(context)
+        let data = try #require(context.data)
+        return Array(UnsafeRawBufferPointer(start: data, count: size.width * size.height * 4))
+    }
+    func bytes(_ image: CGImage) throws -> [UInt8] {
+        try pixels(image) { $0.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height)) }
+    }
+    func difference(_ a: [UInt8], _ b: [UInt8]) -> Double {
+        Double(zip(a, b).reduce(0) { $0 + abs(Int($1.0) - Int($1.1)) }) / Double(max(1, a.count))
+    }
+    try #require(document.numberOfPages == collection.placements.count)
+    for position in [2, 6] {
+        let shown = try await preview(collection, position, options)
+        let page = try #require(document.page(at: position))
+        let saved = try pixels(shown) { context in
+            let box = page.getBoxRect(.mediaBox)
+            context.scaleBy(x: CGFloat(shown.width) / box.width, y: CGFloat(shown.height) / box.height)
+            context.interpolationQuality = .high
+            context.drawPDFPage(page)
+        }
+        #expect(difference(try bytes(shown), saved) < 2)
+        #expect(difference(try bytes(await preview(collection, 8 - position, options)), saved) > 4)
+    }
+    // The same renderer still has the film open with its credit.
+    let credited = try bytes(await preview(collection, 2, options))
+    try collection.updateSource(film.id) { $0.credit = nil }
+    let uncredited = try bytes(await preview(collection, 2, options))
+    options.credited = false
+    #expect(try uncredited == bytes(await preview(collection, 2, options)) && uncredited != credited)
 }
 
 private actor ExportSteps {

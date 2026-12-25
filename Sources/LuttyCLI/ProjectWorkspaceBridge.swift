@@ -106,6 +106,16 @@ enum ProjectWorkspaceBridge {
             }
             return
         }
+        if commandID.hasPrefix("collection ") {
+            guard manifest.kind == .mediaEdit || manifest.kind == .reel else {
+                throw CLIError.failed(
+                    "E_PROJECT_KIND_MISMATCH",
+                    "Project '\(manifest.name)' is a \(manifest.kind.displayName) project. "
+                        + "Collections belong to Photo & Video and Reel projects."
+                )
+            }
+            return
+        }
         if commandID.hasPrefix("composite ") {
             guard manifest.kind == .composite else {
                 throw CLIError.failed(
@@ -1137,6 +1147,7 @@ enum ProjectWorkspaceBridge {
         var decision = Decision(file: "")
         decision.input = edit.input
         decision.look = edit.look
+        decision.lookLink = edit.lookLink
         decision.inputLut = edit.technical
         decision.strength = edit.strength
         decision.crop = edit.crop == FrameCrop.original.rawValue ? "original" : edit.crop
@@ -1200,6 +1211,7 @@ enum ProjectWorkspaceBridge {
             bookmark: existing?.bookmark,
             input: decision.input,
             look: decision.look,
+            lookLink: decision.lookLink,
             technical: decision.inputLut,
             strength: decision.strength,
             crop: storedCrop,

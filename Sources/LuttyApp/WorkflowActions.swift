@@ -28,6 +28,14 @@ extension Workspace {
 
     /// Marks `markTargets` as one undo step and reports how many files changed.
     func markCurrent(_ mark: MediaMark) {
+        if collectionsActive {
+            switch mark {
+            case .pick: collections.setRating(5)
+            case .unmarked: collections.setRating(0)
+            case .reject: break
+            }
+            return
+        }
         guard libraryMarksLoaded, page == .media || page == .batch else { return }
         if cullingFullSize { return markInCull(mark, stays: false) }
         let targets = markTargets
@@ -542,6 +550,26 @@ enum CanonicalMediaThumbnailMenu {
         ) {
             workspace.applyPreviousEdits(to: pasteTargets, relativeTo: url)
         }
+        if pasteTargets.count >= 2 {
+            LuttyNativeMenu.addItem(
+                to: menu,
+                title: "Link Look",
+                symbol: "link",
+                toolTip: "Keeps the look of these \(pasteTargets.count) files in step. Each keeps its own adjustments and masks."
+            ) {
+                workspace.linkLooks(pasteTargets)
+            }
+        }
+        if pasteTargets.contains(where: { workspace.isLookLinked($0) }) {
+            LuttyNativeMenu.addItem(
+                to: menu,
+                title: "Unlink Look",
+                symbol: "minus.circle",
+                toolTip: "Takes \(pasteTargets.count == 1 ? "this file" : "these files") out of their linked look. They keep how they look now."
+            ) {
+                workspace.unlinkLooks(pasteTargets)
+            }
+        }
 
         let currentSelection = workspace.selection
         let isMatchRunning = workspace.shotMatchState.isRunning
@@ -588,6 +616,14 @@ enum CanonicalMediaThumbnailMenu {
 
         // 5. Make
         LuttyNativeMenu.addSeparator(to: menu)
+        if workspace.supportsCollections {
+            CollectionAddNativeMenu.addSubmenu(
+                to: menu,
+                workspace: workspace,
+                files: Array(menuTargets),
+                enabled: selectable
+            )
+        }
         let canMakeReel = workspace.batchSelection.count >= 2
         let reelVisible = workspace.activeTabPolicy.isVisible(.unify)
         let reelMenuTitle = reelVisible ? "Make Reel from Selection" : "Make Reel from Selection…"

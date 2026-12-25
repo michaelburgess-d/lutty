@@ -329,6 +329,24 @@ public enum TranscriptEditor {
         return nil
     }
 
+    /// Refuses one file of a take recorded as separate files, such as a camera and a screen. A cut in one of them would
+    /// put it out of step with the rest, and nothing cuts them all yet.
+    package static func requireWholeTake(_ video: URL) throws {
+        struct Stream: Decodable { let fileName: String? }
+        struct Take: Decodable { let streams: [String: Stream] }
+        let file = video.mediaFile.resolvingSymlinksInPath()
+        let folder = file.deletingLastPathComponent()
+        guard let data = try? Data(contentsOf: folder.appending(path: RecordSession.manifestFileName)),
+              let take = try? JSONDecoder().decode(Take.self, from: data) else { return }
+        let names = take.streams.values.compactMap(\.fileName)
+        let isThis = { (name: String) in name.compare(file.lastPathComponent, options: .caseInsensitive) == .orderedSame }
+        guard names.contains(where: isThis),
+              let other = names.sorted().first(where: {
+                  !isThis($0) && FileManager.default.fileExists(atPath: folder.appending(path: $0).path)
+              }) else { return }
+        throw LuttyError.message("This video was recorded together with \(other). Cutting only one of them would put picture and sound out of step, so transcript cuts aren’t available for this take yet.")
+    }
+
     /// Async wrapper using exact `VideoFrameTimeline` presentation sample boundaries for real media clips.
     package static func buildReview(
         kind: TranscriptReviewKind,
@@ -812,6 +830,11 @@ public enum TranscriptEditor {
                 }
             }
 
+            // Speech before the first picture or after the last has no frame to cut at, so the cut can take in much more
+            // than the words, or leave some of them.
+            let missesWord = candidate.proposalKind != .pause
+                && max(abs((sourceStart - candidate.rawStart).seconds), abs((sourceEnd - candidate.rawEnd).seconds)) > 0.1
+
             let enabled = blockedReason == nil
             let checked = enabled ? candidate.defaultChecked : false
             proposals.append(TranscriptCutProposal(
@@ -827,7 +850,7 @@ public enum TranscriptEditor {
                 contextAfter: candidate.contextAfter,
                 enabled: enabled,
                 checked: checked,
-                requiresEstimatedAcknowledgement: candidate.edgeUncertain || touchesNeighbourWord,
+                requiresEstimatedAcknowledgement: candidate.edgeUncertain || touchesNeighbourWord || missesWord,
                 blockedReason: blockedReason
             ))
         }

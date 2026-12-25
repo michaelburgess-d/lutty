@@ -30,6 +30,8 @@ struct HistoryStatusItem: View {
     var recordCapture: RecordWorkspace? = nil
     /// The workflow graph editor when Workflows › Graph's Undo and Redo are active.
     var workflowGraph: AutomationWorkspace? = nil
+    /// The project's collections when Media › Collections' Undo and Redo are active.
+    var collections: CollectionsController? = nil
     @Binding var showHistory: Bool
     let apply: (EditDirection, EditScope?, UUID?) -> Void
 
@@ -76,6 +78,8 @@ struct HistoryStatusItem: View {
                 RecordCaptureHistoryTrigger(record: recordCapture, workspace: workspace, showHistory: showHistory, toggle: toggle)
             } else if let workflowGraph {
                 WorkflowGraphHistoryTrigger(automation: workflowGraph, workspace: workspace, showHistory: showHistory, toggle: toggle)
+            } else if let collections {
+                CollectionsHistoryTrigger(collections: collections, workspace: workspace, showHistory: showHistory, toggle: toggle)
             } else {
                 StatusItem(id: "history", symbol: "clock.arrow.circlepath", title: "History",
                            active: true, symbolTint: showHistory ? LuttyTheme.accent : nil,
@@ -254,6 +258,8 @@ struct HistoryStatusItem: View {
                 RecordCaptureHistoryQuickButtons(record: recordCapture, workspace: workspace) { apply($0, nil, nil) }
             } else if let workflowGraph {
                 WorkflowGraphHistoryQuickButtons(automation: workflowGraph, workspace: workspace) { apply($0, nil, nil) }
+            } else if let collections {
+                CollectionsHistoryQuickButtons(collections: collections, workspace: workspace) { apply($0, nil, nil) }
             } else {
                 Text("History")
                     .font(LuttyTheme.sectionFont)
@@ -281,6 +287,7 @@ struct HistoryStatusItem: View {
         let showsQuickButtonsHeader = (!showsCompositionDomainSwitcher && (reel != nil || composite != nil))
             || recordCapture != nil
             || workflowGraph != nil
+            || collections != nil
         if !showsQuickButtonsHeader,
            let next = history.availability(navigation.direction).entry {
             Text(workspace.formattedEditHistoryNextHeader(for: navigation.direction, entry: next))
@@ -884,5 +891,57 @@ private struct WorkflowGraphHistoryQuickButtons: View {
         }
         .disabled(!canApply)
         .accessibilityIdentifier("lutty.history.quickGraph.\(direction.title.lowercased())")
+    }
+}
+
+/// Observes `CollectionsController` when Media › Collections uses its own undo history.
+private struct CollectionsHistoryTrigger: View {
+    @ObservedObject var collections: CollectionsController
+    @ObservedObject var workspace: Workspace
+    @ObservedObject private var settings = LuttySettings.shared
+    let showHistory: Bool
+    let toggle: () -> Void
+
+    var body: some View {
+        StatusItem(id: "history", symbol: "clock.arrow.circlepath", title: "History",
+                   active: true, symbolTint: showHistory ? LuttyTheme.accent : nil,
+                   tooltip: "History", detail: detail, shortcut: .showHistory, action: toggle)
+    }
+
+    private var detail: String {
+        let undoKey = HistoryStatusItem.shortcutHint(for: .undo, shortcuts: settings.shortcuts)
+        let redoKey = HistoryStatusItem.shortcutHint(for: .redo, shortcuts: settings.shortcuts)
+        let undo = collections.canUndo
+            ? "\(workspace.formattedDomainHistoryTitle(for: .undo, document: .collections, rawTitle: collections.undoTitle))\(undoKey)"
+            : "Undo\(undoKey)"
+        let redo = collections.canRedo
+            ? "\(workspace.formattedDomainHistoryTitle(for: .redo, document: .collections, rawTitle: collections.redoTitle))\(redoKey)"
+            : "Redo\(redoKey)"
+        return "\(undo) · \(redo). Click to browse media edit history."
+    }
+}
+
+/// Quick Undo/Redo buttons inside the History popover while on Collections.
+private struct CollectionsHistoryQuickButtons: View {
+    @ObservedObject var collections: CollectionsController
+    @ObservedObject var workspace: Workspace
+    let apply: (EditDirection) -> Void
+
+    var body: some View {
+        button(.undo, icon: "arrow.uturn.backward", canApply: collections.canUndo, title: collections.undoTitle)
+        button(.redo, icon: "arrow.uturn.forward", canApply: collections.canRedo, title: collections.redoTitle)
+    }
+
+    private func button(_ direction: EditDirection, icon: String, canApply: Bool, title: String?) -> some View {
+        let formatted = workspace.formattedDomainHistoryTitle(for: direction, document: .collections, rawTitle: title)
+        let detail = canApply
+            ? "\(formatted)."
+            : "No collection change to \(direction.title.lowercased())."
+        return LuttyIconButton(title: direction.title, systemImage: icon, detail: detail,
+                               shortcut: direction == .undo ? .undo : .redo) {
+            apply(direction)
+        }
+        .disabled(!canApply)
+        .accessibilityIdentifier("lutty.history.quickCollections.\(direction.title.lowercased())")
     }
 }

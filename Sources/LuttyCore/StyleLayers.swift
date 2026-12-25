@@ -492,8 +492,9 @@ extension GradeEngine {
         timeline: TimelineEdits = TimelineEdits(),
         guideSource: CIImage? = nil,
         coverageMemo: StyleCoverageMemo? = nil,
+        highlightLayerID: UUID? = nil,
         resolve: (String) -> Cube?
-    ) -> (image: CIImage, grain: CIImage?) {
+    ) -> (image: CIImage, grain: CIImage?, selectiveColourEntry: CIImage?) {
         let effectiveGuide = guideSource ?? source
         let memo = coverageMemo ?? StyleCoverageMemo()
 
@@ -508,12 +509,13 @@ extension GradeEngine {
             var isHybrid: Bool { adjustments != nil && hasStyleOrTexture }
         }
         struct ActiveEntry {
+            let sourceIndex: Int
             let layer: StyleLayerDecision
             let strength: Double
             let effect: LayerEffect
         }
 
-        let active: [ActiveEntry] = layers.compactMap { layer in
+        let active: [ActiveEntry] = layers.enumerated().compactMap { sourceIndex, layer in
             guard layer.enabled else { return nil }
             let envelope = layer.timeEnvelope(at: time)
             let strength = PictureAdjustments.clamp(layer.strength, to: 0...1) * envelope
@@ -526,9 +528,30 @@ extension GradeEngine {
             let activeTexture: StyleTexture? = (layer.texture?.isActive == true) ? layer.texture : nil
             guard local != nil || resolvedStyle != nil || activeTexture != nil else { return nil }
             return ActiveEntry(
+                sourceIndex: sourceIndex,
                 layer: layer,
                 strength: strength,
                 effect: LayerEffect(adjustments: local, style: resolvedStyle, texture: activeTexture)
+            )
+        }
+
+        var capturedSelectiveColourEntry: CIImage?
+        let highlightTargetIndex: Int? = highlightLayerID.flatMap { id in
+            layers.firstIndex(where: { $0.id == id })
+        }
+
+        func captureInactiveHighlightIfReached(before nextSourceIndex: Int?, on currentImage: CIImage) {
+            guard capturedSelectiveColourEntry == nil,
+                  let targetIndex = highlightTargetIndex,
+                  nextSourceIndex == nil || nextSourceIndex! > targetIndex else { return }
+            let targetLayer = layers[targetIndex]
+            let local = targetLayer.adjustments?.withoutVignette ?? PictureAdjustments()
+            _ = adjustPicture(
+                currentImage,
+                with: local,
+                includeVignette: false,
+                captureSelectiveColourEntry: true,
+                selectiveColourEntry: &capturedSelectiveColourEntry
             )
         }
 
@@ -553,7 +576,14 @@ extension GradeEngine {
             mask: CIImage?,
             accumulatedGrain: inout CIImage?
         ) -> CIImage {
-            var working = adjustPicture(base, with: local, includeVignette: false)
+            let shouldCapture = highlightLayerID == entry.layer.id
+            var working = adjustPicture(
+                base,
+                with: local,
+                includeVignette: false,
+                captureSelectiveColourEntry: shouldCapture,
+                selectiveColourEntry: &capturedSelectiveColourEntry
+            )
             if let style = entry.effect.style {
                 working = style.apply(to: working, strength: 1.0)
             }
@@ -573,7 +603,9 @@ extension GradeEngine {
             mask: CIImage?,
             accumulatedGrain: inout CIImage?
         ) -> CIImage {
+            let shouldCapture = highlightLayerID == entry.layer.id
             if entry.effect.isStyleOnly {
+                if shouldCapture { capturedSelectiveColourEntry = base }
                 var styled = entry.effect.style?.apply(to: base, strength: entry.strength) ?? base
                 if let texture = entry.effect.texture {
                     if !bloomsFromSceneLight {
@@ -585,7 +617,13 @@ extension GradeEngine {
                 return styled
             }
             if entry.effect.isAdjustmentsOnly, let local = entry.effect.adjustments {
-                let adjusted = adjustPicture(base, with: local, includeVignette: false)
+                let adjusted = adjustPicture(
+                    base,
+                    with: local,
+                    includeVignette: false,
+                    captureSelectiveColourEntry: shouldCapture,
+                    selectiveColourEntry: &capturedSelectiveColourEntry
+                )
                 if entry.strength >= 1 {
                     return adjusted
                 }
@@ -599,6 +637,7 @@ extension GradeEngine {
                 }
                 return StyleKernels.apply(StyleKernels.blend, to: base, arguments: [working, entry.strength])
             }
+            if shouldCapture { capturedSelectiveColourEntry = base }
             return base
         }
 
@@ -625,6 +664,7 @@ extension GradeEngine {
         var index = 0
         while index < active.count {
             let entry = active[index]
+            captureInactiveHighlightIfReached(before: entry.sourceIndex, on: image)
 
             // Paired parallel blending for adjacent complementary inverted smart-mask layers:
             // `out = m * L1(I0) + (1 - m) * L2(I0)`, eliminating feathered seam cross-contamination.
@@ -635,6 +675,9 @@ extension GradeEngine {
                 switch cov1 {
                 case .none:
                     memo[partner.layer.id] = StyleLayerCoverage.none
+                    if highlightLayerID == entry.layer.id || highlightLayerID == partner.layer.id {
+                        capturedSelectiveColourEntry = image
+                    }
                     index += 2
                     continue
                 case .mask(let mask1):
@@ -654,6 +697,9 @@ extension GradeEngine {
             let mask: CIImage?
             switch lookupCoverage(for: entry.layer, extent: image.extent) {
             case .none:
+                if highlightLayerID == entry.layer.id {
+                    capturedSelectiveColourEntry = image
+                }
                 index += 1
                 continue
             case .whole:
@@ -663,12 +709,23 @@ extension GradeEngine {
             }
 
             if entry.layer.blendMode != .normal {
-                let fullEntry = ActiveEntry(layer: entry.layer, strength: 1.0, effect: entry.effect)
+                let fullEntry = ActiveEntry(
+                    sourceIndex: entry.sourceIndex,
+                    layer: entry.layer,
+                    strength: 1.0,
+                    effect: entry.effect
+                )
                 let layerOutput: CIImage
                 if entry.effect.isStyleOnly {
                     layerOutput = evaluateEffect(fullEntry, on: image, mask: mask, accumulatedGrain: &grain)
                 } else if entry.effect.isAdjustmentsOnly, let local = entry.effect.adjustments {
-                    layerOutput = adjustPicture(image, with: local, includeVignette: false)
+                    layerOutput = adjustPicture(
+                        image,
+                        with: local,
+                        includeVignette: false,
+                        captureSelectiveColourEntry: highlightLayerID == entry.layer.id,
+                        selectiveColourEntry: &capturedSelectiveColourEntry
+                    )
                 } else if let local = entry.effect.adjustments {
                     layerOutput = evaluateHybridOutput(fullEntry, local: local, on: image, mask: mask,
                                                        accumulatedGrain: &grain)
@@ -690,7 +747,13 @@ extension GradeEngine {
                     image = styled
                 }
             } else if entry.effect.isAdjustmentsOnly, let local = entry.effect.adjustments {
-                let adjusted = adjustPicture(image, with: local, includeVignette: false)
+                let adjusted = adjustPicture(
+                    image,
+                    with: local,
+                    includeVignette: false,
+                    captureSelectiveColourEntry: highlightLayerID == entry.layer.id,
+                    selectiveColourEntry: &capturedSelectiveColourEntry
+                )
                 if let mask {
                     image = StyleKernels.apply(Self.maskedBlendKernel, to: image, arguments: [adjusted, mask, entry.strength])
                 } else if entry.strength >= 1 {
@@ -711,7 +774,8 @@ extension GradeEngine {
             }
             index += 1
         }
-        return (image, grain)
+        captureInactiveHighlightIfReached(before: nil, on: image)
+        return (image, grain, capturedSelectiveColourEntry)
     }
 
     /// Extended-range-safe masked blend preserving HDR (> 1) and wide-gamut negative P3 channels.

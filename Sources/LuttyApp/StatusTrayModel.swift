@@ -538,6 +538,16 @@ extension Workspace {
                 muted: false,
                 tooltipPrefix: "Composite: "
             )
+        } else if collectionsActive {
+            let active = collections.activeCollection
+            let count = active?.placements.count ?? 0
+            info.identity = InfoIdentity(
+                fileName: active?.name ?? "Collections",
+                detail: active == nil ? nil : "\(count) \(count == 1 ? "picture" : "pictures")",
+                isEdited: false,
+                muted: false,
+                tooltipPrefix: "Collection: "
+            )
         } else if page == .record {
             info.identity = InfoIdentity(
                 fileName: loadedRecord?.statusTrayIdleIdentity ?? "Record · Capture · Take 1",
@@ -567,7 +577,7 @@ extension Workspace {
 
         info.recoveryMessages = recovery
 
-        if !isReelSurface && !isCompositeSurface, let selection {
+        if !isReelSurface && !isCompositeSurface && !collectionsActive, let selection {
             let line = EditSummaryGenerator.editsLine(for: editSummaryInput(for: selection))
             info.applied = line.visibleSegments.map {
                 InfoAppliedSegment(title: $0.title, sectionID: $0.sectionID)
@@ -634,6 +644,14 @@ extension Workspace {
                 readout: Self.commandReadout(fromUndoTitle: undoTitle, notice: lastCommandNotice),
                 undoDetail: undoTitle.map { "\($0)." } ?? "No graph change to undo.",
                 redoDetail: redoTitle.map { "\($0)." } ?? "No graph change to redo."
+            )
+        case .collections:
+            return LastCommandState(
+                undoTitle: undoTitle,
+                redoTitle: redoTitle,
+                readout: Self.commandReadout(fromUndoTitle: undoTitle, notice: lastCommandNotice),
+                undoDetail: undoTitle.map { "\($0)." } ?? "No collection change to undo.",
+                redoDetail: redoTitle.map { "\($0)." } ?? "No collection change to redo."
             )
         case .edits:
             let hasPendingAutoFrameUndo = cropEditing && autoFrameUndo != nil

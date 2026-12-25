@@ -148,6 +148,41 @@ struct CompositePlannerTests {
         let planWithScreen = try CompositePlanner.plan(project)
         #expect(Set(planWithScreen.audioVoices.map(\.sourceID)) == ["voice", "scr", "music"])
 
+        // Speech-driven ducking when primary voice speech ranges are known (edited [0.5, 1.2), [1.5, 2.0), [3.2, 3.8) -> master +2.0 s).
+        let speechRanges: [String: [SpeechActivityRange]] = [
+            "voice": [
+                SpeechActivityRange(start: 0.5, end: 1.2),
+                SpeechActivityRange(start: 1.5, end: 2.0), // 0.30 s breath (< 0.45 s hold)
+                SpeechActivityRange(start: 3.2, end: 3.8), // 1.20 s pause (> hold + release)
+            ],
+        ]
+        let speechPlan = try CompositePlanner.plan(project, speechRanges: speechRanges)
+        let speechMusic = try #require(speechPlan.audioVoices.first { $0.sourceID == "music" })
+        #expect(speechMusic.isDucked == true)
+        // Inside voice clip (t = 2.1) before first speech starts (2.5 - 0.12 = 2.38): music stays at unity.
+        #expect(abs(speechMusic.gainEnvelope.gain(at: 2.1) - 1.0) < 1e-6)
+        // During first speech (t = 2.8) and inside 0.30 s breath (t = 3.35): fully ducked to -12 dB.
+        #expect(abs(speechMusic.gainEnvelope.gain(at: 2.8) - expectedDuck) < 1e-6)
+        #expect(abs(speechMusic.gainEnvelope.gain(at: 3.35) - expectedDuck) < 1e-6)
+        // Inside 1.20 s pause (4.0 + 0.45 + 0.50 = 4.95 < 5.0 < 5.2 - 0.12 = 5.08): recovered to unity.
+        #expect(abs(speechMusic.gainEnvelope.gain(at: 5.0) - 1.0) < 1e-6)
+        // During second speech (t = 5.5): ducked again.
+        #expect(abs(speechMusic.gainEnvelope.gain(at: 5.5) - expectedDuck) < 1e-6)
+
+        // Known empty speech ranges (e.g. non-speech ambience) leave music unducked.
+        let silentSpeechPlan = try CompositePlanner.plan(project, speechRanges: ["voice": []])
+        let unduckedMusic = try #require(silentSpeechPlan.audioVoices.first { $0.sourceID == "music" })
+        #expect(unduckedMusic.isDucked == false)
+        #expect(unduckedMusic.gainEnvelope == .unity)
+
+        // Turning ducking off (musicDuckDB == 0) leaves music at unity even with active speech.
+        var noDuckProject = project
+        noDuckProject.audio.musicDuckDB = 0
+        let noDuckPlan = try CompositePlanner.plan(noDuckProject, speechRanges: speechRanges)
+        let noDuckMusic = try #require(noDuckPlan.audioVoices.first { $0.sourceID == "music" })
+        #expect(noDuckMusic.isDucked == false)
+        #expect(noDuckMusic.gainEnvelope == .unity)
+
         checkSourceEditOverrides()
     }
 

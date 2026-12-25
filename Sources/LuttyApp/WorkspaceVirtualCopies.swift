@@ -129,7 +129,9 @@ extension Workspace {
         let sourceKey = LibraryPathKey.normalizedFilePath(source.path)
         let key = VirtualCopyKey.path(copying: sourceKey, id: UUID())
         let url = URL(fileURLWithPath: key)
-        var edit = libraryEdit(resolvedGrade(for: file), bookmark: librarySlice.edits[sourceKey]?.bookmark)
+        // A copy starts unlinked, or changing its look would change the original's too.
+        var edit = libraryEdit(resolvedGrade(for: file), bookmark: librarySlice.edits[sourceKey]?.bookmark,
+                               includeLookLink: false)
         edit.virtualCopy = copy
         librarySlice.edits[key] = edit
         pendingLibraryMutations.setEdit(edit, forFilePath: key)
@@ -188,6 +190,30 @@ extension Workspace {
         }
         workflow.replaceMarks(librarySlice.marks.isEmpty ? nil : librarySlice.marks)
         scheduleLibraryWrite()
+    }
+
+    /// Undo or Redo went through changes to a copy that is still deleted afterwards. They are kept with it, for when it
+    /// comes back. `false` for a file that isn't a deleted copy.
+    func updateDeletedVirtualCopy(_ copy: URL, _ change: (inout DeletedVirtualCopy) -> Void) -> Bool {
+        guard var saved = projectSession.deletedVirtualCopies[copy] else { return false }
+        change(&saved)
+        projectSession.deletedVirtualCopies[copy] = saved
+        return true
+    }
+
+    /// Why a deleted copy can't come back beside a newer one that has taken its name, or nil.
+    func returningCopyNameProblem(_ changes: [EditHistoryMembershipChange]) -> String? {
+        let leaving = Set(changes.filter { !$0.isAdded }.map(\.media))
+        for copy in changes where copy.isAdded {
+            guard let name = projectSession.deletedVirtualCopies[copy.media]?.edit.virtualCopy?.name else { continue }
+            let taken = virtualCopies(of: copy.media.mediaFile).contains { other in
+                other != copy.media && !leaving.contains(other)
+                    && librarySlice.edits[LibraryPathKey.normalizedFilePath(other.path)]?.virtualCopy?.name
+                        .localizedCaseInsensitiveCompare(name) == .orderedSame
+            }
+            if taken { return "This file has another copy called “\(name)” now. Delete that one first, then try again." }
+        }
+        return nil
     }
 
     /// Saves a deleted copy again once Undo has put it back.

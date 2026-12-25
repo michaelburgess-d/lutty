@@ -29,6 +29,11 @@ struct FrameFinderInspector: View {
             exportHeader
                 .padding(.horizontal, LuttyTheme.paneInset)
                 .padding(.bottom, 6)
+            if workspace.supportsCollections {
+                addToCollectionControl
+                    .padding(.horizontal, LuttyTheme.paneInset)
+                    .padding(.bottom, 6)
+            }
             ScrollView {
                 VStack(alignment: .leading, spacing: LuttyTheme.sectionSpacing) {
                     statusBanners
@@ -147,6 +152,37 @@ struct FrameFinderInspector: View {
             controller.startExport()
         }
         .banner { exportBanner }
+    }
+
+    private var addToCollectionControl: some View {
+        let count = controller.uniqueIncludedCount
+        let noun = count == 1 ? "Frame" : "Frames"
+        let title = count > 0 ? "Add \(count) \(noun) to Collection" : "Add to Collection"
+        let emptyTitle = count > 0 ? "Add \(count) \(noun) to New Collection…" : "Add to New Collection…"
+        let disabledReason: String? = if controller.planning {
+            "Wait for frame search to finish."
+        } else if controller.planError != nil {
+            "Fix the problem below first."
+        } else if count == 0 {
+            "Tick at least one frame under the preview first."
+        } else {
+            nil
+        }
+        return CollectionAddTrigger(
+            collections: workspace.collections,
+            title: title,
+            emptyTitle: emptyTitle,
+            detail: "Adds the ticked frames to a collection with their Film and Book looks.",
+            fillsWidth: true,
+            disabledReason: disabledReason,
+            identifier: "lutty.frameFinder.addToCollection",
+            onChooseExisting: { id in
+                workspace.collections.addFromFindFrames(controller: controller, to: id)
+            },
+            onNewCollection: {
+                workspace.collections.promptNewCollection(pendingFindFrames: true)
+            }
+        )
     }
 
     @ViewBuilder

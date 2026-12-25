@@ -252,6 +252,15 @@ public struct ShotGrades: Codable, Equatable, Hashable, Sendable {
         overrides[sectionID] = existing
     }
 
+    /// These with every Shot Match reference that `newPath` has a new place for.
+    func movingReferences(_ newPath: (String) -> String?) -> ShotGrades {
+        var next = self
+        for (id, override) in overrides {
+            if let moved = override.shotMatch?.movingReference(newPath) { next.overrides[id]?.shotMatch = moved }
+        }
+        return next
+    }
+
     public mutating func setOverride(_ override: ShotGradeOverride?, for sectionID: UUID) throws {
         guard let override, !override.isEmpty else {
             overrides.removeValue(forKey: sectionID)
@@ -599,6 +608,7 @@ public extension Grade {
             look?.id == other.look?.id &&
             unresolvedCreativeStyle == other.unresolvedCreativeStyle &&
             strength == other.strength &&
+            lookLink == other.lookLink &&
             crop == other.crop &&
             cropRectangle == other.cropRectangle &&
             customCropRatio == other.customCropRatio &&
@@ -624,6 +634,7 @@ public extension Grade {
             look?.id == other.look?.id &&
             unresolvedCreativeStyle == other.unresolvedCreativeStyle &&
             strength == other.strength &&
+            lookLink == other.lookLink &&
             crop == other.crop &&
             cropRectangle == other.cropRectangle &&
             customCropRatio == other.customCropRatio &&
@@ -863,6 +874,7 @@ extension ShotGrades {
             to grade: inout Grade,
             source: URL,
             engine: () -> GradeEngine,
+            previous: ShotGrades,
             referenceGrade: (@Sendable (URL) -> Grade?)? = nil,
             cache: AnalysisCache? = AnalysisCache.shared
         ) async throws -> [String] {
@@ -881,7 +893,9 @@ extension ShotGrades {
                     referenceGrade: referenceGrade,
                     cache: cache
                 )
-                grade.shotGrades.setShotMatch(resolved.layer, for: target.id)
+                // Without a match but with a reason, the shot was left out, so it keeps what it had.
+                let skipped = resolved.layer == nil && resolved.warning != nil
+                grade.shotGrades.setShotMatch(skipped ? previous.shotMatch(for: target.id) : resolved.layer, for: target.id)
                 if let warning = resolved.warning { warnings.append(warning) }
             }
             return warnings

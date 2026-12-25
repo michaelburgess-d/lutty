@@ -146,6 +146,7 @@ enum StyleLayerCommands {
         decision.styleLayers = layers.isEmpty ? nil : layers
         var next = state
         next.decisions[file] = decision
+        next.spreadLinkedLooks(from: state, changedFiles: [file])
         return (result, next)
     }
 
@@ -204,6 +205,7 @@ enum StyleLayerCommands {
 
         var next = state
         next.decisions[file] = decision
+        next.spreadLinkedLooks(from: state, changedFiles: [file])
 
         let moved = AdjustmentBrushTransfer.Control.allCases
             .filter(selected.contains)
@@ -323,6 +325,7 @@ enum StyleLayerCommands {
         decision.styleLayers = layers
         var next = state
         next.decisions[file] = decision
+        next.spreadLinkedLooks(from: state, changedFiles: [file])
         return ([
             "file": file,
             "style": try json(style),

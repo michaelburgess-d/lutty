@@ -37,7 +37,8 @@ extension Workspace {
             removing: files.sorted { $0.path < $1.path },
             reel: activeProject?.kind == .reel && unifyLoaded ? unify.selection : [],
             composite: activeProject?.kind == .composite
-                ? (loadedRecord?.composite.project).map { compositeSourceURLs(from: [$0]) } ?? [] : [])
+                ? (loadedRecord?.composite.project).map { compositeSourceURLs(from: [$0]) } ?? [] : [],
+            collections: collectionsLoaded && supportsCollections ? collections.usedFiles : [])
     }
 
     func removeFromProject(_ files: Set<URL>) {
@@ -87,7 +88,10 @@ extension Workspace {
 
     /// Why Undo or Redo can't change which files are in the project, or nil.
     func historyMembershipProblem(_ changes: [EditHistoryMembershipChange]) -> String? {
-        projectUseProblem(Set(changes.filter { !$0.isAdded }.map(\.media)))
+        if activeProject?.kind != .mediaEdit, changes.contains(where: { VirtualCopyKey.isCopy($0.media.path) }) {
+            return "Virtual copies only work in a photo and video project. Change the project type back first."
+        }
+        return returningCopyNameProblem(changes) ?? projectUseProblem(Set(changes.filter { !$0.isAdded }.map(\.media)))
     }
 
     /// Whether a file going back into the project hasn't had its saved edits read. Shown without them, it would look
@@ -115,7 +119,10 @@ extension Workspace {
     func applyHistoryMembership(_ changes: [EditHistoryMembershipChange]) -> [URL] {
         guard !changes.isEmpty else { return [] }
         let present = Set(media)
-        takeOutOfProject(Set(changes.filter { !$0.isAdded }.map(\.media)).intersection(present))
+        let leaving = Set(changes.filter { !$0.isAdded }.map(\.media))
+        takeOutOfProject(leaving.intersection(present))
+        // Undoing past a copy's creation while its file was out of the project. The copy isn't on show, but it is saved.
+        forgetVirtualCopies(leaving.subtracting(present))
         var files = media
         var returned: Set<URL> = []
         var lost: [URL] = []
@@ -132,6 +139,7 @@ extension Workspace {
         if !returned.isEmpty {
             removedMedia.removeAll(where: returned.contains)
             media = files
+            unlinkStaleReturningLooks(for: files.filter(returned.contains), excludingFromExisting: returned)
             if selection == nil { select(files.first(where: returned.contains)) }
         }
         scheduleProjectSidecarSave()

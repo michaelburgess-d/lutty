@@ -10,6 +10,7 @@ private extension ProjectSidecars {
         merged.composite = composite ?? older.composite
         merged.record = record ?? older.record
         merged.batch = batch ?? older.batch
+        merged.collections = collections ?? older.collections
         return merged
     }
 }

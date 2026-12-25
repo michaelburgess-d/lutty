@@ -68,6 +68,7 @@ extension Workspace {
         styleBrush.enabled = false
         let historySequenceBefore = editHistory.entries.last?.sequence
         edit("Revert Edits", scope: .media, grade: reset, resetCuts: true)
+        personalAutoStopSuggestions(for: source)
         if editHistory.entries.last?.sequence != historySequenceBefore {
             lastCommandNotice = "Reverted edits on \(source.itemName) — Undo restores"
         }
@@ -150,6 +151,9 @@ extension Workspace {
     /// - `.stream`: `.recordCapture` whenever on Record, `.edits` elsewhere.
     /// The rail arrows, the Edit menu, the History popover, and the keyboard shortcuts all route through this.
     var historyDocument: HistoryDocument {
+        if collectionsActive {
+            return .collections
+        }
         if page == .automation, automation.viewMode == .graph, activeProject?.kind != .stream {
             return .workflowGraph
         }
@@ -222,6 +226,12 @@ extension Workspace {
             guard canApply else { return nil }
             let raw = direction == .undo ? automation.undoGraphTitle : automation.redoGraphTitle
             return formattedDomainHistoryTitle(for: direction, document: .workflowGraph, rawTitle: raw)
+        case .collections:
+            guard collectionsLoaded else { return nil }
+            let canApply = direction == .undo ? collections.canUndo : collections.canRedo
+            guard canApply else { return nil }
+            let raw = direction == .undo ? collections.undoTitle : collections.redoTitle
+            return formattedDomainHistoryTitle(for: direction, document: .collections, rawTitle: raw)
         case .edits:
             if direction == .undo, cropEditing, autoFrameUndo != nil {
                 return formattedPendingAutoFrameUndoTitle()
@@ -244,6 +254,8 @@ extension Workspace {
             activeProject?.kind == .stream ? "Stream Layout" : "Capture Layout"
         case .workflowGraph:
             "Workflow"
+        case .collections:
+            "Collection"
         case .edits:
             "Clip"
         }
@@ -252,6 +264,7 @@ extension Workspace {
         case .composite: "Composite Change"
         case .recordCapture: "Layout Change"
         case .workflowGraph: "Graph Change"
+        case .collections: "Collection Change"
         case .edits: "Edit"
         }
         let action = rawTitle.map { Self.strippingHistoryPrefix($0, direction: direction) } ?? fallbackAction
@@ -351,6 +364,12 @@ extension Workspace {
                 let action = rawTitle.map { Self.strippingHistoryPrefix($0, direction: direction) } ?? "Graph Change"
                 setHistoryNotice(direction, actionTitle: "Workflow · \(action)")
             }
+        case .collections:
+            let label = direction == .undo ? collections.undo() : collections.redo()
+            if let label {
+                let action = Self.strippingHistoryPrefix(label, direction: direction)
+                setHistoryNotice(direction, actionTitle: "Collection · \(action)")
+            }
         case .edits:
             applyHistory(direction)
         }
@@ -438,7 +457,10 @@ extension Workspace {
             currentNotes: { projectSession.deletedVirtualCopies[$0]?.postNotes ?? postNotes(for: $0) },
             currentSnapshots: { Self.encoded(projectSession.deletedVirtualCopies[$0]?.edit.snapshots ?? snapshots(for: $0)) }
         ) else {
-            if let problem = editHistory.availability(direction, scope: scope, target: target).reason {
+            let next = editHistory.availability(direction, scope: scope, target: target)
+            if let problem = next.reason ?? next.entry.map({
+                "“\($0.label)” can’t be \(direction == .undo ? "undone" : "redone") because the edit has changed since."
+            }) {
                 status = problem
                 luttyAnnounce(problem)
             }
@@ -471,6 +493,7 @@ extension Workspace {
             }
         }
         let currentSelection = selection
+        let originalPicture = grade.picture
         let originalTimeline = grade.timeline
         let originalTime = originalTimeline.sourceTime(at: playhead, sourceDuration: sourceDuration)
         applyingEditHistory = true
@@ -486,6 +509,12 @@ extension Workspace {
         for (url, recorded) in application.grades {
             // History holds looks as they were parsed then; a style file reloaded since renders its current revision.
             let decision = recorded.refreshingStyles(styles)
+            if updateDeletedVirtualCopy(url, {
+                var edit = libraryEdit(decision, bookmark: $0.edit.bookmark, unknownFields: $0.edit.unknownFields)
+                edit.snapshots = $0.edit.snapshots
+                edit.virtualCopy = $0.edit.virtualCopy
+                $0.edit = edit
+            }) { continue }
             decisions[url] = decision
             if url == currentSelection {
                 let previousCover = grade.reelCover
@@ -499,15 +528,20 @@ extension Workspace {
             }
         }
         for (url, moments) in application.moments {
+            if updateDeletedVirtualCopy(url, {
+                $0.moments = moments.moments.isEmpty ? nil : .init(moments: moments, bookmark: $0.edit.bookmark)
+            }) { continue }
             saveMoments(moments, for: url)
             self.moments.notifyCommittedChanged(for: url)
         }
-        if !application.marks.isEmpty {
-            applyHistoryMarks(application.marks)
+        let marks = application.marks.filter { url, mark in
+            !updateDeletedVirtualCopy(url) { $0.mark = mark == .unmarked ? nil : mark }
         }
-        if !application.notes.isEmpty {
-            applyHistoryNotes(application.notes)
+        if !marks.isEmpty { applyHistoryMarks(marks) }
+        let notes = application.notes.filter { url, notes in
+            !updateDeletedVirtualCopy(url) { $0.postNotes = notes == PostNotes() ? nil : notes }
         }
+        if !notes.isEmpty { applyHistoryNotes(notes) }
         applyHistorySnapshots(application.snapshots)
         if let order = application.order { saveFinishOrder(order) }
         let lost = applyHistoryMembership(application.membership)
@@ -529,6 +563,9 @@ extension Workspace {
         }
         scheduleLibraryWrite()
         refreshActiveShotMatchStale()
+        if direction == .undo {
+            personalAutoDidUndo(affected: Set(application.grades.keys), selected: currentSelection, undonePicture: originalPicture)
+        }
         let actionTitle: String = if application.entries.count == 1 {
             formattedEditHistoryAction(for: application.entries[0])
         } else if application.entries.count > 1 {
@@ -582,8 +619,24 @@ extension Workspace {
     /// does not capture the change as a per-file step, because the caller records its own step.
     func applyGradeChanges(_ changes: [EditHistoryChange], grades: [URL: Grade], label: String, scope: EditScope,
                            moments: [URL: ClipMoments] = [:], enhance: EnhanceRecording? = nil,
-                           recordAutomation: Bool = true) {
-        guard editHistory.record(changes, label: label, scope: scope) else { return }
+                           recordAutomation: Bool = true, propagateLinkedLooks: Bool = true) {
+        var recordedChanges = changes
+        var recordedGrades = grades
+        if propagateLinkedLooks {
+            let linked = LinkedLooks.propagating(&recordedChanges) { id in
+                linkedLookMembers(for: id)
+            }
+            for (original, updated) in zip(changes, recordedChanges) {
+                if recordedGrades[updated.media] != nil
+                    || EditHistoryChange(media: updated.media, before: original.after, after: updated.after).inferredScope != nil {
+                    recordedGrades[updated.media] = updated.after
+                }
+            }
+            for change in linked {
+                recordedGrades[change.media] = change.after
+            }
+        }
+        guard editHistory.record(recordedChanges, label: label, scope: scope) else { return }
         if recordAutomation, let target = automation.recordingAsset,
            let change = changes.first(where: { $0.media == target }) {
             let momentsChange = change.beforeMoments != change.afterMoments ? (change.beforeMoments, change.afterMoments) : nil
@@ -593,7 +646,7 @@ extension Workspace {
         applyingEditHistory = true
         defer { applyingEditHistory = false }
         let styles = currentStyles
-        for (url, prepared) in grades {
+        for (url, prepared) in recordedGrades {
             let decision = prepared.refreshingStyles(styles)
             decisions[url] = decision
             if url == selection {
@@ -613,6 +666,207 @@ extension Workspace {
         }
         scheduleLibraryWrite()
         refreshActiveShotMatchStale()
+        personalAutoExternalGradesApplied(recordedChanges)
+    }
+
+    // MARK: - Linked Looks
+
+    /// False while a file's persisted SQLite edits have not loaded yet, so linked-look updates never overwrite them.
+    func isLibraryFileLoaded(_ file: URL) -> Bool {
+        !saveEnabled || loadedLibraryFiles.contains(LibraryPathKey.normalizedFilePath(file.path))
+    }
+
+    /// Reads `lookLink` without building a full `Grade`, keeping slider drags and UI checks fast on large libraries.
+    func lookLinkID(for file: URL) -> UUID? {
+        if file == selection { return grade.lookLink }
+        if let decision = decisions[file] { return decision.lookLink }
+        guard isLibraryFileLoaded(file) else { return nil }
+        return librarySlice.edits[LibraryPathKey.normalizedFilePath(file.path)]?.lookLink
+    }
+
+    /// Loaded files in the open project belonging to linked look group `id`.
+    func linkedLookMembers(
+        for id: UUID,
+        excluding excluded: Set<URL> = [],
+        styles: [UUID: Cube]? = nil,
+        layerStyles: [String: Cube]? = nil
+    ) -> [URL: Grade] {
+        let matching = media.filter { !excluded.contains($0) && isLibraryFileLoaded($0) && lookLinkID(for: $0) == id }
+        guard !matching.isEmpty else { return [:] }
+        let resolvedStyles = styles ?? currentStyles
+        let resolvedLayerStyles = layerStyles ?? importedLayerStyles
+        var members: [URL: Grade] = [:]
+        members.reserveCapacity(matching.count)
+        for file in matching {
+            members[file] = resolvedGrade(for: file, styles: resolvedStyles, layerStyles: resolvedLayerStyles)
+        }
+        return members
+    }
+
+    /// Writes extra linked-look changes produced during a single-file `grade` edit.
+    func applyLinkedLookChanges(_ changes: [EditHistoryChange]) {
+        let styles = currentStyles
+        for change in changes {
+            let decision = change.after.refreshingStyles(styles)
+            decisions[change.media] = decision
+            saveDecision(decision, for: change.media)
+        }
+        if let path = activeShotMatch?.reference.path, !path.isEmpty {
+            let refURL = URL(fileURLWithPath: path).standardizedFileURL
+            if changes.contains(where: { $0.media.standardizedFileURL == refURL }) {
+                refreshActiveShotMatchStale()
+            }
+        }
+    }
+
+    /// Clears `lookLink` on returning files whose saved shared look differs from already-loaded members of the same
+    /// group. Not a history step: it stops a returning file's next edit from overwriting the group.
+    func unlinkStaleReturningLooks(for returning: [URL], excludingFromExisting excluded: Set<URL>? = nil) {
+        let returningSet = Set(returning)
+        guard !returningSet.isEmpty else { return }
+        let candidates = returning.filter { isLibraryFileLoaded($0) && lookLinkID(for: $0) != nil }
+        guard !candidates.isEmpty else { return }
+        let exclude = excluded ?? returningSet
+        let styles = currentStyles
+        let layerStyles = importedLayerStyles
+        let stale = LinkedLooks.staleReturningLinks(
+            in: candidates,
+            grade: { resolvedGrade(for: $0, styles: styles, layerStyles: layerStyles) },
+            existingMembers: { id in
+                linkedLookMembers(for: id, excluding: exclude, styles: styles, layerStyles: layerStyles)
+            }
+        )
+        guard !stale.isEmpty else { return }
+        var wroteAny = false
+        for file in stale {
+            let key = LibraryPathKey.normalizedFilePath(file.path)
+            if file == selection {
+                clearCurrentLookLink()
+                if saveEnabled {
+                    saveDecision(grade, for: file)
+                } else {
+                    librarySlice.edits[key]?.lookLink = nil
+                }
+                wroteAny = true
+            } else if var decision = decisions[file] {
+                decision.lookLink = nil
+                decisions[file] = decision
+                if saveEnabled {
+                    saveDecision(decision, for: file)
+                } else {
+                    librarySlice.edits[key]?.lookLink = nil
+                }
+                wroteAny = true
+            } else {
+                var updated = resolvedGrade(for: file, styles: styles, layerStyles: layerStyles)
+                updated.lookLink = nil
+                if saveEnabled {
+                    saveDecision(updated, for: file)
+                } else {
+                    librarySlice.edits[key]?.lookLink = nil
+                }
+                wroteAny = true
+            }
+        }
+        if wroteAny {
+            scheduleLibraryWrite(byPerson: false)
+        }
+    }
+
+    /// Count of other loaded files in the open project sharing `file`'s linked look. Zero for a singleton group.
+    func linkedLookOtherCount(for file: URL) -> Int {
+        guard let id = lookLinkID(for: file) else { return 0 }
+        var count = 0
+        for other in media where other != file && lookLinkID(for: other) == id {
+            count += 1
+        }
+        return count
+    }
+
+    /// True when `file` shares a linked look with at least one other file.
+    func isLookLinked(_ file: URL) -> Bool {
+        linkedLookOtherCount(for: file) > 0
+    }
+
+    /// Links the looks of `targets` (two or more files) using the look of `lead`, defaulting to the file on screen
+    /// when selected or the first selected file in display order.
+    func linkLooks(_ targets: Set<URL>, lead: URL? = nil, completion: (@MainActor (Int) -> Void)? = nil) {
+        let ordered = orderedLinkTargets(targets, lead: lead)
+        guard ordered.count >= 2 else { return }
+        if saveEnabled {
+            let unloaded = ordered.filter { !isLibraryFileLoaded($0) }
+            if !unloaded.isEmpty {
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    await self.loadLibrarySlice(forFiles: unloaded)
+                    self.commitLinkLooks(ordered.filter { self.isLibraryFileLoaded($0) }, completion: completion)
+                }
+                return
+            }
+        }
+        commitLinkLooks(ordered, completion: completion)
+    }
+
+    private func orderedLinkTargets(_ targets: Set<URL>, lead: URL?) -> [URL] {
+        var ordered = LibrarySelection.ordered(targets, shown: visibleMedia, library: media)
+        let chosenLead = lead.flatMap { targets.contains($0) ? $0 : nil }
+            ?? selection.flatMap { targets.contains($0) ? $0 : nil }
+        if let chosenLead, let index = ordered.firstIndex(of: chosenLead), index > 0 {
+            ordered.remove(at: index)
+            ordered.insert(chosenLead, at: 0)
+        }
+        return ordered
+    }
+
+    private func commitLinkLooks(_ ordered: [URL], completion: (@MainActor (Int) -> Void)?) {
+        guard ordered.count >= 2 else { return }
+        let changes = LinkedLooks.linking(ordered) { resolvedGrade(for: $0) }
+        guard !changes.isEmpty else {
+            completion?(0)
+            return
+        }
+        let grades = Dictionary(uniqueKeysWithValues: changes.map { ($0.media, $0.after) })
+        applyGradeChanges(changes, grades: grades, label: "Link Look", scope: .styles, recordAutomation: false)
+        reportWorkflowStatus("Linked look across \(ordered.count) files.")
+        completion?(ordered.count)
+    }
+
+    /// Takes `targets` out of their linked look groups while keeping each file's current look unchanged.
+    func unlinkLooks(_ targets: Set<URL>, completion: (@MainActor (Int) -> Void)? = nil) {
+        let ordered = LibrarySelection.ordered(targets, shown: visibleMedia, library: media)
+        guard !ordered.isEmpty else { return }
+        if saveEnabled {
+            let unloaded = ordered.filter { !isLibraryFileLoaded($0) }
+            if !unloaded.isEmpty {
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    await self.loadLibrarySlice(forFiles: unloaded)
+                    self.commitUnlinkLooks(ordered.filter { self.isLibraryFileLoaded($0) }, completion: completion)
+                }
+                return
+            }
+        }
+        commitUnlinkLooks(ordered, completion: completion)
+    }
+
+    private func commitUnlinkLooks(_ ordered: [URL], completion: (@MainActor (Int) -> Void)?) {
+        let linkedTargets = ordered.filter { lookLinkID(for: $0) != nil }
+        guard !linkedTargets.isEmpty else {
+            completion?(0)
+            return
+        }
+        let changes = LinkedLooks.unlinking(linkedTargets) { resolvedGrade(for: $0) }
+        guard !changes.isEmpty else {
+            completion?(0)
+            return
+        }
+        let grades = Dictionary(uniqueKeysWithValues: changes.map { ($0.media, $0.after) })
+        applyGradeChanges(changes, grades: grades, label: "Unlink Look", scope: .styles, recordAutomation: false)
+        let message = linkedTargets.count == 1
+            ? "Unlinked look on \(mediaTitle(linkedTargets[0]))."
+            : "Unlinked look on \(linkedTargets.count) files."
+        reportWorkflowStatus(message)
+        completion?(linkedTargets.count)
     }
 
     func commitMoments(_ moments: ClipMoments, for file: URL, label: String) {

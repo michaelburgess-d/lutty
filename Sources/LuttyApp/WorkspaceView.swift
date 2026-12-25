@@ -498,6 +498,7 @@ struct WorkspaceView: View {
                 || workspace.page == .record
                 || workspace.isCompositeActive
                 || isCompositionExport
+                || workspace.collectionsActive
                 || workspace.isWorkflowGraphCanvasActive
                 || (!workspace.multiPreviewEffective
                     && [.settings, .help, .updates, .batch, .generation, .automation].contains(workspace.page)
@@ -696,6 +697,12 @@ private struct WorkspaceLifecycleModifier: ViewModifier {
             .sheet(isPresented: projectSettingsBinding) {
                 ProjectSettingsSheet(workspace: workspace)
             }
+            .sheet(item: Binding(
+                get: { workspace.collectionsLoaded ? workspace.collections.nameSheet : nil },
+                set: { if workspace.collectionsLoaded { workspace.collections.nameSheet = $0 } }
+            )) { sheet in
+                CollectionNameSheet(collections: workspace.collections, sheet: sheet)
+            }
     }
 }
 
@@ -764,6 +771,7 @@ private struct PreviewTrayHost: View {
                     composite: (workspace.historyDocument == .composite || workspace.isCompositeActive) ? workspace.record.composite : nil,
                     recordCapture: workspace.historyDocument == .recordCapture ? workspace.record : nil,
                     workflowGraph: workspace.historyDocument == .workflowGraph ? workspace.automation : nil,
+                    collections: workspace.historyDocument == .collections ? workspace.collections : nil,
                     showHistory: $workspace.showEditHistory,
                     apply: { direction, scope, target in
                         if scope == nil, target == nil {
@@ -829,6 +837,7 @@ private struct InfoTrayHost: View {
             project.kind == .reel || project.kind == .composite,
             isSourceClipTab,
             !workspace.cullActive,
+            !workspace.collectionsActive,
             workspace.selection != nil {
             InfoTrayProjectContext(
                 projectName: project.displayName,
@@ -957,10 +966,11 @@ struct WorkspaceColumnHost: View {
     @ObservedObject var automation: AutomationWorkspace
     let layout: LuttyCore.PreviewLayout
 
-    private enum PrimarySlot { case hub, stage, storyboard, composite, record, workflowGraph }
+    private enum PrimarySlot { case hub, stage, storyboard, composite, record, workflowGraph, collections }
 
     private var slot: PrimarySlot {
         if !workspace.hasActiveProject { return .hub }
+        if workspace.collectionsActive { return .collections }
         if workspace.page == .export {
             switch workspace.activeProject?.kind {
             case .reel: return .storyboard
@@ -1023,6 +1033,9 @@ struct WorkspaceColumnHost: View {
                     LiveIndicators(workspace: workspace, margin: 8)
                 }
                 .devLabel("WorkflowNodeCanvas")
+        case .collections:
+            CollectionsPageView(collections: workspace.collections)
+                .devLabel("CollectionsPageView")
         case .stage:
             // Editing tabs, Batch, AI Generation, Workflows, Settings and Help share one structural branch, so
             // switching between them keeps WorkspaceStage and Viewer identity alive.
@@ -1031,6 +1044,7 @@ struct WorkspaceColumnHost: View {
                     if layout.showsRail && !workspace.previewFullscreen {
                         StagePreviewTopStrip(workspace: workspace)
                             .devLabel("StagePreviewTopStrip")
+                        PersonalAutoSuggestionBanner(workspace: workspace)
                     }
                     WorkspaceStage(workspace: workspace)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)

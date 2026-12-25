@@ -1,6 +1,6 @@
 # DJI Avata 2 and Goggles 3
 
-Researched on 23 December 2026 from documentation and source code. **Nothing here has been tried on the owner's drone or goggles.** What the hardware does, once [checked](camera-checks.md), wins over this page.
+Researched on 23 December 2026 from documentation and source code. The drone has since been [measured](hardware-log.md), and those results win over this page. **The goggles have not been tried.**
 
 ## Goal
 
@@ -10,12 +10,12 @@ Plug in the drone, pick a flight, and get a steady, well-graded clip in a few cl
 
 | Plan | What the owner gets | Waits for |
 |---|---|---|
-| [184 · Drone footage](../184-drone-footage-NEXT.md) | Lutty recognises the drone or its card, and knows where and how each clip was shot | Check 1 |
-| [185 · D-Log M colour](../185-dlog-m-colour-NEXT.md) | Flat clips open with natural colour | Checks 2 and 3 |
-| [186 · Flight stabilisation](../186-flight-stabilisation-NEXT.md) | Smooth footage from the drone's own motion data | Check 2 |
+| [184 · Drone footage](../184-drone-footage-NEXT.md) | Lutty recognises the drone or its card, and a clip is a few steps from WhatsApp | Nothing. **Build this one** |
+| [185 · D-Log M colour](../185-dlog-m-colour-NEXT.md) | Flat clips open with natural colour | Deferred. The owner's clips aren't flat |
+| [186 · Flight stabilisation](../186-flight-stabilisation-NEXT.md) | Smooth footage from the drone's own motion data | Deferred. The owner's clips have no motion data |
 | [187 · Goggles live view](../187-goggles-live-view-NEXT.md) | The pilot's view as a source in Record | Check 4 |
 
-Build them in this order. 187 is independent of the others.
+187 is independent of the others.
 
 ## Rules
 
@@ -40,7 +40,7 @@ Build them in this order. 187 is independent of the others.
 
 ## Facts that shape the design
 
-- **Video:** H.264 or H.265 MP4, up to 4K and 130 Mbps, in 16:9 or 4:3. Colour is Standard or D-Log M. **Photos are JPEG only.**
+- **Video:** H.264 or H.265 MP4, up to 4K and 130 Mbps, in 16:9 or 4:3, without sound. Colour is Standard or D-Log M, and both are 10-bit in H.265. **Photos are JPEG only.**
 - **Storage:** 46 GB internal, plus a microSD card formatted as exFAT.
 - **Lens:** 155° field of view, 12 mm equivalent, f/2.8. This is too wide for a flat, whole-frame stabilising warp.
 - **Motion data is recorded only with stabilisation off and the field of view set to Wide.** This has to be chosen before flying.
