@@ -454,6 +454,7 @@ enum ProjectWorkspaceBridge {
             let key = LibraryPathKey.normalizedFilePath(entry.key)
             var edit = libraryEdit(from: entry.value, preserving: previousEdits[key])
             edit.snapshots = savedSnapshots[key]
+            edit.virtualCopy = previousEdits[key]?.virtualCopy
             return (key: key, edit: edit, isChanged: previousEdits[key] != edit)
         }
         var nextEdits: [String: (edit: LibrarySnapshot.Edit, isChanged: Bool)] = [:]

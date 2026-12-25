@@ -387,10 +387,11 @@ internal final class LibraryDatabase {
     }
 
     func loadFiles(_ filePaths: [String]) throws -> LibraryFolderSlice {
-        let normalized = Array(Set(filePaths.map(LibraryPathKey.normalizedFilePath))).sorted()
-        guard !normalized.isEmpty else { return LibraryFolderSlice() }
+        let wanted = Set(filePaths.map(LibraryPathKey.normalizedFilePath))
+        guard !wanted.isEmpty else { return LibraryFolderSlice() }
 
         return try readTransaction {
+            let normalized = try wanted.union(virtualCopyPaths(of: { wanted.contains($0) })).sorted()
             var slice = LibraryFolderSlice()
             var start = 0
             while start < normalized.count {
@@ -511,6 +512,21 @@ internal final class LibraryDatabase {
                 start = end
             }
             return slice
+        }
+    }
+
+    /// The virtual copies of the files that `isWanted`. Every copy has an edit of its own.
+    private func virtualCopyPaths(of isWanted: (String) -> Bool) throws -> [String] {
+        try withStatement("SELECT file_path FROM media_edits WHERE capabilities_json != '[]'") { stmt in
+            var paths: [String] = []
+            while true {
+                let status = sqlite3_step(stmt)
+                if status == SQLITE_DONE { return paths }
+                try check(status, expecting: SQLITE_ROW, operation: "virtualCopyPaths")
+                if let path = text(stmt, at: 0), let copy = VirtualCopyKey.parts(of: path), isWanted(copy.source) {
+                    paths.append(path)
+                }
+            }
         }
     }
 
@@ -1076,6 +1092,10 @@ internal final class LibraryDatabase {
             pairs[oldPath] = newPath
         }
         guard !pairs.isEmpty else { return 0 }
+        let moves = ProjectPathRemap(files: pairs)
+        for copy in try readTransaction({ try virtualCopyPaths(of: { pairs[$0] != nil }) }) where pairs[copy] == nil {
+            pairs[copy] = moves.newPath(for: copy)
+        }
 
         var ordered: [(oldPath: String, newPath: String)] = []
         ordered.reserveCapacity(pairs.count)
@@ -1601,6 +1621,14 @@ internal final class LibraryDatabase {
             }
         }
 
+        // A file whose only work is in its copies is looked for too. The copies have no file of their own to miss.
+        for (path, copy) in byPath {
+            guard let parts = VirtualCopyKey.parts(of: path) else { continue }
+            byPath[path] = nil
+            if byPath[parts.source] == nil {
+                byPath[parts.source] = LibraryTrackedFile(filePath: parts.source, edit: copy.edit, moments: copy.moments)
+            }
+        }
         return byPath.values.sorted { $0.filePath < $1.filePath }
     }
 
