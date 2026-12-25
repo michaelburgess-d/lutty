@@ -296,6 +296,9 @@ struct ProjectSafetyTests {
             try Data("copy".utf8).write(to: finishedCopy, options: .atomic)
             let fakeThumb = Data([0xFF, 0xD8, 0xFF, 0xD9])
             let baseTime = Date(timeIntervalSince1970: 1_766_660_000)
+            // This clip has no capture date of its own, so the store compares when its file was made.
+            let originalDate = try #require(
+                try originalFile.resourceValues(forKeys: [.creationDateKey]).creationDate)
 
             let recorded = try await sharedStore.record(
                 SharedItem(
@@ -304,7 +307,7 @@ struct ProjectSafetyTests {
                     originalPath: originalFile.path,
                     originalBookmark: SharedHistoryStore.createBookmark(for: originalFile),
                     originalFileSize: 4,
-                    captureDate: baseTime.addingTimeInterval(-3600),
+                    captureDate: originalDate,
                     destinationID: "whatsapp",
                     destinationName: "WhatsApp",
                     outputPaths: [finishedCopy.path],
