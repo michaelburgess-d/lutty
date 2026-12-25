@@ -331,6 +331,7 @@ final class TranscriptController: ObservableObject {
                     fromTokenID: first.id,
                     throughTokenID: last.id
                 )
+                let clipDuration = await frames.durationTime
                 guard !Task.isCancelled, self.reviewRunID == runID, self.currentVideo == url else { return }
                 self.isBuildingReview = false
                 if !built.proposals.isEmpty,
@@ -339,11 +340,11 @@ final class TranscriptController: ObservableObject {
                         built,
                         proposalIDs: built.proposals.map(\.id),
                         acceptEstimated: false,
-                        sourceDuration: frames.durationTime
+                        sourceDuration: clipDuration
                     )
                 } else {
                     self.review = built
-                    self.reviewSourceDuration = frames.durationTime
+                    self.reviewSourceDuration = clipDuration
                     self.staleCache = nil
                     self.checkedProposalIDs = Set(built.proposals.filter(\.checked).map(\.id))
                 }
@@ -531,10 +532,11 @@ final class TranscriptController: ObservableObject {
                     fromTokenID: fromID,
                     throughTokenID: throughID
                 )
+                let clipDuration = await frames.durationTime
                 guard !Task.isCancelled, self.reviewRunID == runID, self.currentVideo == url else { return }
                 self.isBuildingReview = false
                 self.review = built
-                self.reviewSourceDuration = frames.durationTime
+                self.reviewSourceDuration = clipDuration
                 self.staleCache = nil
                 self.checkedProposalIDs = Set(built.proposals.filter(\.checked).map(\.id))
             } catch is CancellationError {
