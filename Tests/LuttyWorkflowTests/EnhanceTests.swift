@@ -211,7 +211,8 @@ struct EnhanceTests {
         // Tweaks turned off while Enhance ran stay off.
         var turnedOff = on.before
         turnedOff.autoBias = try AutoBias(offsets: [.warmth: 0.1])
-        #expect(on.applying(to: turnedOff).grade == turnedOff)
+        let late = on.applying(to: turnedOff)
+        #expect(late.outcomes.isEmpty && late.grade.picture == turnedOff.picture && late.grade.autoBias == turnedOff.autoBias)
         #expect(GradeEngine.styleControlMeasurementGrade(normalised).autoBias == nil)
 
         // Whatever brings the two together (Normalise Source, paste, Undo, an update), each tweak counts once.

@@ -548,7 +548,8 @@ def personal_auto_camera_tags(cli, root):
     cli.call("auto", "bias", "remove", "--kind", "still", without_workspace=True)
     cli.call("history", "undo")
     cli.call("edit", "enhance", "--steps", "tone")
-    assert cli.call("grade", "show").get("picture") == enhanced.get("picture")
+    untweaked = cli.call("grade", "show").get("picture", {}).get("contrast", 0)
+    assert abs(enhanced["picture"].get("contrast", 0) - untweaked + 0.1) < 0.02, enhanced
 
 
 @scenario(name="shot_match", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("grading",))

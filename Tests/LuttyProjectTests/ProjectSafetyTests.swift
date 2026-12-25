@@ -300,6 +300,8 @@ struct ProjectSafetyTests {
             // This clip has no capture date of its own, so the store compares when its file was made.
             let originalDate = try #require(
                 try originalFile.resourceValues(forKeys: [.creationDateKey]).creationDate)
+            let originalNumber = try #require(
+                try FileManager.default.attributesOfItem(atPath: originalFile.path)[.systemFileNumber] as? UInt64)
 
             let recorded = try await sharedStore.record(
                 SharedItem(
@@ -308,6 +310,7 @@ struct ProjectSafetyTests {
                     originalPath: originalFile.path,
                     originalBookmark: SharedHistoryStore.createBookmark(for: originalFile),
                     originalFileSize: 4,
+                    originalFileNumber: originalNumber,
                     captureDate: originalDate,
                     destinationID: "whatsapp",
                     destinationName: "WhatsApp",
