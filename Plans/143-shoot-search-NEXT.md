@@ -2,9 +2,9 @@
 
 **NEXT · L.** Return a still or a playable range inside a clip. From one result jump to the original timestamp, inspect nearby frames, mark a Moment or add a reviewed selection to a Reel. Reuse Media search, Find Frames and the selected project's media list.
 
-**Built.** `collection search` finds words in the subtitles of every film in a collection, and pictures when a search model is installed, and says what it covered. A video is sampled every 2 seconds, up to 600 times, instead of 24.
+**Built.** `collection search` finds words in the subtitles of every film in a collection, and pictures when a search model is installed, and says what it covered. The Collections page runs the same search, and adds a match as one step to undo or shows it in the grid. A video is sampled every 2 seconds, up to 600 times, instead of 24.
 
-**Left:** search in the Collections page, samples for each shot, OCR, transcripts, and qualifying the picture search on real footage.
+**Left:** samples for each shot, OCR, transcripts, and qualifying the picture search on real footage.
 
 ## Replace sparse video coverage
 

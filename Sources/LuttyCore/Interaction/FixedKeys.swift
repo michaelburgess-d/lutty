@@ -184,7 +184,7 @@ public enum EscapeStep: String, CaseIterable, Codable, Hashable, Sendable {
     case cancelObjectBrush, stopBrushing, stopPickingObject
     case clearMaskPreview, clearStylePreview, clearTextPreview, clearSimilar
     case leaveMaskDetails, leaveCompareWithBest, leaveCull
-    case closeCollectionLarge, leaveCollections
+    case closeCollectionLarge, clearCollectionSearch, leaveCollections
 
     public var title: String {
         switch self {
@@ -224,6 +224,7 @@ public enum EscapeStep: String, CaseIterable, Codable, Hashable, Sendable {
         case .leaveCompareWithBest: "Stop Comparing with the Best"
         case .leaveCull: "Leave Cull"
         case .closeCollectionLarge: "Back to the Grid"
+        case .clearCollectionSearch: "Clear Collection Search"
         case .leaveCollections: "Leave Collections"
         }
     }
