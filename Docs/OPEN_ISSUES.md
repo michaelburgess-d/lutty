@@ -10,6 +10,12 @@ This file lists what is still open. Delivered work is in [CHANGELOG.md](CHANGELO
 - **Holding ⌥←** refreshes the whole set once for every key repeat.
 - **Not tested:** sending, Stop, Retry, quitting while a Reel is being prepared and switching project have no automated test. Speed with a large set or 4K clips is unknown.
 
+## Shot volume (Plan 140) · 25 December 2026
+
+- **Needs a person:** listening, hover, the cursor, ⌥-drag, Increase Contrast, VoiceOver, and that dragging while playing never restarts playback.
+- **No test covers** undo within half a second, interrupted drags or switching clips during a drag.
+- **Preview not compared:** exports of clips without shot volumes are identical to v2.2.0, but the preview was not compared.
+
 ## Relinking and checked exports (Plan 99) · 25 December 2026
 
 - **Record attachments:** relinking in an open project doesn't change them.
