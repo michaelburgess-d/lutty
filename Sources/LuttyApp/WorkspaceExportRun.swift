@@ -881,6 +881,7 @@ struct ExportRunResultRow: View {
                     }
                     .luttyDisabled(reason: missing ? "The file has been moved or deleted." : nil, title: "Show in Finder")
                     .accessibilityIdentifier("lutty.export.result.showInFinder")
+                    .tutorialTarget(.revealExport)
                 }
                 if !shareable.isEmpty { ShareButton(urls: shareable) }
                 if result.canRetry {
