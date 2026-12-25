@@ -10,6 +10,8 @@
 
 Photos, Video, Reel, Record, Lessons and Collections are activities. Use contextual entry points and focused views. **Opening one video, trimming and sharing it must take no extra steps.** The same applies to a quick camera pick, recording a take and saving one frame.
 
+**In progress:** four [parallel streams](parallel-streams.md), started 25 December 2026.
+
 ## What to build first
 
 0. **[188 · Pick, Look, Send](188-pick-look-send-NEXT.md), built, with the real camera left to check.** From a full camera card to finished exports: five-star photos first, pictures that appear at once, and one screen to style and send them.

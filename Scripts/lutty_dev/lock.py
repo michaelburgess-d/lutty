@@ -1,9 +1,10 @@
-"""Worktree build lock (`.swiftpm/lutty-build.lock`), load guard, and bounded process-group runner."""
+"""Worktree build lock (`.swiftpm/lutty-build.lock`), machine build slots, load guard, and bounded process-group runner."""
 
 from __future__ import annotations
 
 import fcntl
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -17,6 +18,56 @@ from typing import Callable, IO, Mapping, Sequence
 # Track re-entrant locks held by this Python process keyed by resolved lock path.
 _HELD_LOCKS: dict[Path, tuple[IO[str], int]] = {}
 _HELD_LOCKS_GUARD = threading.Lock()
+
+
+# Worktrees on one Mac share these limits, so parallel threads can't build all at once or fill the disk.
+DEFAULT_BUILD_SLOTS = 2
+DEFAULT_MIN_FREE_GB = 25.0
+
+
+def check_free_disk(path: Path) -> None:
+    """Refuse heavy work when the volume is close to the 20 GB the owner wants kept free."""
+    minimum = float(os.environ.get("LUTTY_MIN_FREE_GB", DEFAULT_MIN_FREE_GB))
+    free = shutil.disk_usage(path).free / 1e9
+    if free < minimum:
+        raise SystemExit(
+            f"[lutty-dev] Only {free:.1f} GB free (minimum {minimum:.0f} GB). "
+            "Stop building and tell the coordinator."
+        )
+
+
+def acquire_build_slot(slot_dir: Path | None = None, *, poll_interval: float = 1.0) -> IO[str]:
+    """Hold one of the Mac's build slots until the returned file is closed (or the process dies)."""
+    directory = slot_dir or Path(
+        os.environ.get("LUTTY_SLOT_DIR", "~/Library/Caches/lutty-dev/slots")
+    ).expanduser()
+    count = max(1, int(os.environ.get("LUTTY_BUILD_SLOTS", DEFAULT_BUILD_SLOTS)))
+    directory.mkdir(parents=True, exist_ok=True)
+    start = time.monotonic()
+    waited = False
+    while True:
+        for index in range(count):
+            handle = open(directory / f"slot-{index}.lock", "a+", encoding="utf-8")
+            try:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                handle.close()
+                continue
+            if waited:
+                print(
+                    f"[lutty-dev] Got a build slot after {time.monotonic() - start:.0f}s.",
+                    file=sys.stderr,
+                    flush=True,
+                )
+            return handle
+        if not waited:
+            print(
+                f"[lutty-dev] All {count} build slots on this Mac are busy; waiting…",
+                file=sys.stderr,
+                flush=True,
+            )
+            waited = True
+        time.sleep(poll_interval)
 
 
 class BuildLock:
@@ -36,6 +87,9 @@ class BuildLock:
     ) -> None:
         self.lock_path = (lock_path or (repo_root / ".swiftpm" / "lutty-build.lock")).resolve()
         self.label = label
+        # A custom lock (the shared publish lock) nests around builds, so it takes no slot itself.
+        self._uses_slot = lock_path is None
+        self._slot: IO[str] | None = None
         self._acquired = False
 
     def __enter__(self) -> "BuildLock":
@@ -54,6 +108,9 @@ class BuildLock:
             except BlockingIOError:
                 print(f"Waiting for {self.label}…", file=sys.stderr, flush=True)
                 fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            if self._uses_slot:
+                check_free_disk(self.lock_path.parent)
+                self._slot = acquire_build_slot()
         except BaseException:
             handle.close()
             raise
@@ -78,6 +135,9 @@ class BuildLock:
                 else:
                     _HELD_LOCKS[self.lock_path] = (handle, count - 1)
         if handle_to_close is not None:
+            if self._slot is not None:
+                self._slot.close()
+                self._slot = None
             try:
                 fcntl.flock(handle_to_close.fileno(), fcntl.LOCK_UN)
             finally:

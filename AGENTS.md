@@ -35,6 +35,7 @@ All build, static check, test, model, and release workflows go through `Scripts/
 
 - **Use the worktree's default `.build` folder.** Don't pass `--scratch-path` to a private folder. When two processes use the same `.build`, SwiftPM makes the second wait, which serialises builds for free. The build and test wrappers share a worktree lock. A private folder per agent forces a full 3–8 minute build for each one, all at the same time.
 - **Cap `--jobs`.** `FLAGS` uses `--jobs 4` on this 8-core machine. Don't change it per command, because that changes the flag set too. Wait for other builds instead.
+- **Build slots and disk.** `Scripts/dev` runs at most two builds or test runs at once across all worktrees on a Mac (`LUTTY_BUILD_SLOTS`), and refuses to start with less than 25 GB free (`LUTTY_MIN_FREE_GB`).
 - **Run the whole suite serially.** Parallel runs can hang on AVFoundation reads; serial runs of the same tests finish in seconds. Unfiltered `Scripts/test.sh fast` automatically splits pure-CPU suites (parallel, phase 1) from AVFoundation/media/serial suites (serial, phase 2), and `LUTTY_SERIAL_TESTS=1` forces a single serial pass. Only the coordinator runs the whole suite or `Scripts/test_cli.py`.
 - **Stop anything that runs too long.** Give up on a filtered test run after 5 minutes. A test using a full core for minutes is hung or doing too much: kill it, find the test, and bound it or move it to a script.
 - **Check load before building.** `uptime` should show a load average below about 12. If it doesn't, wait.

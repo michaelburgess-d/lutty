@@ -8,6 +8,7 @@ These are the owner's standing decisions for Lutty. Read this file before planni
 ## 1. Working agreements
 
 - **Coordinator model (2026-12-05).** Parallel workstreams run as T3 threads, each on its own branch. A thread ends its turn with `READY TO MERGE: <branch> @ <sha>`. Only the coordinator merges to `main`, runs the integrated suites, pushes and releases. Keep the main chat to plain-English status.
+- **Four parallel streams (2026-12-25).** The owner asked for threads managed by Opus 5.6 medium on claude-100, with Gemini Neon high for the work and xhigh for code review, and Opus 5.6 high for UI design and review. Speed of development comes first: focused tests only, no waiting, and more than 20 GB of disk kept free. In this round a thread messages the coordinator with `READY TO MERGE` and carries on, instead of ending its turn. Split and rules: [Plans/parallel-streams.md](Plans/parallel-streams.md).
 - **Correctness reviews (2026-12-16).** Review significant batches for correctness.
 - **Expert reviews at milestones.** When a major milestone lands with several workstreams merged, run two big-picture reviews
   - a **domain expert** (video, colour, audio, ML, macOS media)

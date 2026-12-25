@@ -1,0 +1,49 @@
+# Parallel streams · 25 December 2026
+
+Four T3 threads each take one part of the [roadmap](README.md) in their own worktree. A coordinator thread assigns work, merges to `main` and watches the machine. Every stream manager and every delegate reads this file and [AGENTS.md](../AGENTS.md) first. Where the two differ, this file wins for these streams.
+
+| Stream | Branch | Work, in order | Owns |
+|---|---|---|---|
+| **Shoot** | `stream/shoot` | [149](149-finish-shoot-NEXT.md) first version (Picks, Look, Share; optional Reel from existing Unify styles) → [153](153-linked-looks-NEXT.md) → [151](151-selective-colour-NEXT.md) | `LuttyApp/Finish`, `Camera`, `Cull*`, Styles and Picture panels, `ShotMatch*`, `LuttyUnify` |
+| **Recording** | `stream/recording` | [140](140-volume-for-each-shot-NEXT.md) stages 0–3 → [21](21-clear-speech-NEXT.md) steps 1–2 → [141](141-edited-sources-and-sync-NEXT.md) "Fix sound first" → [178](178-finish-recording-NEXT.md) first delivery | `LuttyAudio`, `LuttyComposite`, `LuttyRecord`, `LuttyTimeline`, `TimelineEdits`, `Audio*` in Core and App, `Record` and Composite UI, audio code in `ProductionExport` |
+| **Collections** | `stream/collections` | [179](179-make-collection-NEXT.md) first version → [Find Frames hand-off](frame-finder/implementation.md) → [180](180-book-proofs-NEXT.md) PDF proof → [143](143-shoot-search-NEXT.md) coverage and search across a collection | `LuttySemantic`, `LuttyApp/FrameFinder`, new collection code (its own module if that keeps builds small) |
+| **Protect** | `stream/protect` | [99](99-robustness-performance-and-code-quality-pass-NEXT.md) "First work" (save, move, recover; then Inspect the delivered file) → [144](144-masks-and-portraits-NEXT.md) parts 1–2 → [142](142-automation-and-cli-NEXT.md) "Close the gaps" and open-project reads → [123](123-edit-snapshots-and-virtual-copies-NEXT.md) | `LuttyProject`, `LuttyWorkflow`, `SmartMask*`, `MaskTrackStore`, video and output code in `ProductionExport`, export jobs, `Workspace` save, open and relink |
+
+Not in this round: the 30-minute recording check and the camera, drone and phone checks need the owner. Drift correction waits for that recording. Plans 92, 119, 121, 124 and the rest follow once a stream finishes its list.
+
+**Files everyone touches** (`Workspace.swift`, `WorkspaceView.swift`, `CommandPalette.swift`, `LuttyCLI.swift`, `WorkspaceHistory.swift`, `cli-parity.json`, `Package.swift`): add small local edits, put new code in new files, never reorganise. To change a file another stream owns in more than a few lines, message that stream's thread with the exact signature you need, then carry on with something else.
+
+## Who does what
+
+- **Manager:** Claude Opus 5.6 medium on claude-100. It reads the code, decides the design, writes briefs, checks diffs, builds and commits. It makes small edits itself when a brief would take longer.
+- **Implementation and research:** `delegate_task` to `antigravity`, model `gemini-4-neon`, `thought_level: high`.
+- **Code review:** the same model at `thought_level: xhigh`, once per milestone, on the whole milestone diff. One round of fixes, then merge.
+- **UI design and UI review:** `delegate_task` to `claudeAgent_claude_mjb`, model `claude-opus-5-6`, `effort: high`. One design brief before building a new surface, against `Docs/UX-CRITERIA.md` and `Docs/DESIGN-GUIDE.md`. One review of real screenshots from `Scripts/ui-capture/lutty_ui.py` at the milestone.
+- If a model is unavailable or out of quota, tell the coordinator. Don't switch.
+
+## Keep moving
+
+- **At most two delegates at once** per stream, in your own worktree with separate files. Delegates edit. **They don't build, test, commit or edit docs**, unless the brief says otherwise. The manager builds once for all of them.
+- **Never idle.** While a delegate or build runs, write the next brief, read the next plan or check a diff. End your turn only when nothing else can be done until a delegate returns.
+- **Decide, don't ask.** Take the plan's recommended choice, or the simplest one that fits `DECISIONS.md`, and note it in your report. Only a decision that is expensive to reverse goes to the coordinator, and work continues on something else meanwhile.
+- **Plans can be out of date.** v2.2.0 already fixed some of what they describe. Check the code before building, and skip what is done.
+- **Milestones are small:** something usable in roughly two to four hours, not the whole plan.
+
+## Builds and tests
+
+The Mac has 8 cores and 16 GB. `Scripts/dev` lets two builds or test runs go at a time across all worktrees and refuses to start below 25 GB free. "Waiting for a build slot" is normal, so do other work meanwhile.
+
+- Always prefix `LUTTY_NATIVE_DEBUG=1`, and use the worktree's own `.build`. Never a second scratch path, never `swift build` directly, and never a release build. A first build takes about 7 minutes, then seconds to a minute or two.
+- Run builds in the background. Core work: `Scripts/dev build --profile core`. App work: `Scripts/dev build`.
+- **Batch the edits, then build once.** Read every error and fix them all before the next build. Two or three builds per batch is normal. Ten means you should stop and read the code.
+- **Tests:** `Scripts/dev test all --filter '<Suites you touched>'` once per batch, and one CLI scenario with `Scripts/test_cli.py --match '<name>'`. Never the whole suite, media tier, full CLI tier, soak or benchmarks: the coordinator runs what is needed after merging. Kill a filtered run after 5 minutes.
+- **There are 720 `@Test`s and the limit is 720.** Each stream's net change is zero. Add a case to an existing test, or replace a weaker one. A new feature gets at most one CLI scenario.
+- Before a milestone: `Scripts/dev check`.
+- **Disk:** if your `.build` passes 6 GB, delete it and rebuild. Remove exports, captures and temporary media as soon as you have looked at them.
+
+## Merging
+
+1. Commit on your branch as each batch works. Never push, and never touch `main` or another worktree.
+2. At a milestone: review done, `git merge main` into your branch, app builds, focused tests and `Scripts/dev check` pass.
+3. Send the coordinator thread one message: `READY TO MERGE: <branch> @ <sha>`, what a person can now do, the commands you ran and their results, choices you made, tests swapped, lines for `CHANGELOG.md`, `OPEN_ISSUES.md` and other shared docs, and anything unverified. Update only your own plan files yourself.
+4. **Start the next item straight away.** Don't wait for the merge. The coordinator merges that commit and tells you only if something broke or `main` moved in a way that matters to you.
