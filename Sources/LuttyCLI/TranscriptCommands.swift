@@ -202,6 +202,7 @@ enum TranscriptCommands {
         let frames = try await loadFrames(for: url)
         let review: TranscriptReview
         do {
+            try TranscriptEditor.requireWholeTake(url)
             review = try await TranscriptEditor.buildReview(
                 kind: kind,
                 document: doc,
@@ -251,6 +252,7 @@ enum TranscriptCommands {
 
         let regenerated: TranscriptReview
         do {
+            try TranscriptEditor.requireWholeTake(url)
             regenerated = try await TranscriptEditor.buildReview(
                 kind: savedReview.kind,
                 document: doc,
