@@ -170,7 +170,6 @@ public enum CompositeAnalysis {
                 recordingPath: url.path,
                 silenceTrimStart: nil,
                 silenceTrimEnd: nil,
-                minStableSamples: 1,
                 hasAudio: false,
                 checkedRanges: [CompositeCheckedTimeRange(startSeconds: 0, endSeconds: 0)],
                 scannedFrameCount: 1,
@@ -481,7 +480,6 @@ public enum CompositeAnalysis {
             recordingPath: url.path,
             silenceTrimStart: silenceBounds.start,
             silenceTrimEnd: silenceBounds.end,
-            minStableSamples: 1,
             hasAudio: hasAudio,
             failedSampleTimes: failedSampleTimes,
             checkedRanges: checkedRanges,
@@ -797,7 +795,7 @@ public enum CompositeAnalysis {
             rowFlatnessProfile: rowFlat,
             colFlatnessProfile: colFlat
         )
-        let refinedPanels = refinePanelsWithLocalGaps(globalPanels, raster: raster, faces: faces.map(\.rect))
+        let refinedPanels = refinePanelsWithLocalGaps(globalPanels, raster: raster)
         let metrics = refinedPanels.map { measurePanelMetrics($0, in: raster) }
         let thumbnails = refinedPanels.map { extractTileThumbnail($0, in: raster) }
 
@@ -876,60 +874,59 @@ public enum CompositeAnalysis {
         return nil
     }
 
-    private static func computeEdgeAndFlatnessProfiles(
-        _ raster: RasterBuffer
-    ) -> (rowEdges: [Double], colEdges: [Double], rowFlat: [Double], colFlat: [Double]) {
+    private static func scanRowEdgesAndFlatness(
+        in raster: RasterBuffer,
+        xRange: Range<Int>,
+        yRange: Range<Int>,
+        marginRGB: (r: Int, g: Int, b: Int)?,
+        nonMarginThreshold: Double,
+        accumulateColEdges: inout [Double]?
+    ) -> (rowEdges: [Double], rowFlat: [Double]) {
         let w = raster.width
         let h = raster.height
+        let pw = xRange.count
+        let ph = yRange.count
         let luma = raster.luma
         let rgba = raster.rgba
-
-        var rowEdges = [Double](repeating: 0, count: h)
-        var colEdges = [Double](repeating: 0, count: w)
-        var rowFlat = [Double](repeating: 0, count: h)
-        var colFlat = [Double](repeating: 0, count: w)
-
-        guard w >= 2, h >= 2 else {
-            return (rowEdges, colEdges, rowFlat, colFlat)
-        }
-
-        let marginRGB = dominantMarginRGB(in: raster)
-        var rowFlatCounts = [Int](repeating: 0, count: h)
-        var colFlatCounts = [Int](repeating: 0, count: w)
         let flatRGBThreshold = 8
         let marginRGBThreshold = 18
 
-        for y in 0..<h {
+        var rowEdges = [Double](repeating: 0, count: ph)
+        var rowFlat = [Double](repeating: 0, count: ph)
+        guard pw >= 1, ph >= 1 else { return (rowEdges, rowFlat) }
+
+        for dy in 0..<ph {
+            let y = yRange.lowerBound + dy
             let rowStart = y * w
             let nextRowStart = min(h - 1, y + 1) * w
-            var rowGradSum: Float = 0
-            var rowNonMarginCount = 0
-            let refOff = (rowStart + w / 2) * 4
+            let refOff = (rowStart + xRange.lowerBound + pw / 2) * 4
             let refR = Int(rgba[refOff])
             let refG = Int(rgba[refOff + 1])
             let refB = Int(rgba[refOff + 2])
+            var rowGradSum: Float = 0
+            var rowFlatCount = 0
+            var rowNonMarginCount = 0
 
-            for x in 0..<w {
+            for x in xRange {
                 let idx = rowStart + x
                 let c = luma[idx]
-                let right = luma[rowStart + min(w - 1, x + 1)]
+                let right = luma[rowStart + min(xRange.upperBound - 1, x + 1)]
                 let down = luma[nextRowStart + x]
-                let gx = abs(right - c)
-                let gy = abs(down - c)
-                let grad = min(1.0, gx + gy)
-
+                let grad = min(1.0, abs(right - c) + abs(down - c))
                 rowGradSum += grad
-                colEdges[x] += Double(grad)
+                if accumulateColEdges != nil {
+                    accumulateColEdges![x] += Double(grad)
+                }
 
                 let off = idx * 4
                 let r = Int(rgba[off])
                 let g = Int(rgba[off + 1])
                 let b = Int(rgba[off + 2])
-                let rOff = (rowStart + min(w - 1, x + 1)) * 4
+                let rOff = (rowStart + min(xRange.upperBound - 1, x + 1)) * 4
                 let stepDiff = max(abs(Int(rgba[rOff]) - r), max(abs(Int(rgba[rOff + 1]) - g), abs(Int(rgba[rOff + 2]) - b)))
                 let refDiff = max(abs(r - refR), max(abs(g - refG), abs(b - refB)))
                 if refDiff <= flatRGBThreshold && stepDiff <= flatRGBThreshold {
-                    rowFlatCounts[y] += 1
+                    rowFlatCount += 1
                 }
                 if let bg = marginRGB {
                     let bgDiff = max(abs(r - bg.r), max(abs(g - bg.g), abs(b - bg.b)))
@@ -938,19 +935,50 @@ public enum CompositeAnalysis {
                     }
                 }
             }
-            var edgeScore = Double(rowGradSum) / Double(w)
-            var flatFrac = Double(rowFlatCounts[y]) / Double(w)
-            let nonMarginFrac = Double(rowNonMarginCount) / Double(w)
-            // Solid-color panels whose rows differ from the uniform margin color stay active even with zero interior gradient.
-            if marginRGB != nil && nonMarginFrac >= 0.08 {
+            var edgeScore = Double(rowGradSum) / Double(pw)
+            var flatFrac = Double(rowFlatCount) / Double(pw)
+            let nonMarginFrac = Double(rowNonMarginCount) / Double(pw)
+            if marginRGB != nil && nonMarginFrac >= nonMarginThreshold {
                 if flatFrac >= 0.94 {
                     flatFrac = 0.0
                 }
                 edgeScore = max(edgeScore, nonMarginFrac * 0.15)
             }
-            rowEdges[y] = edgeScore
-            rowFlat[y] = flatFrac
+            rowEdges[dy] = edgeScore
+            rowFlat[dy] = flatFrac
         }
+        return (rowEdges, rowFlat)
+    }
+
+    private static func computeEdgeAndFlatnessProfiles(
+        _ raster: RasterBuffer
+    ) -> (rowEdges: [Double], colEdges: [Double], rowFlat: [Double], colFlat: [Double]) {
+        let w = raster.width
+        let h = raster.height
+        let rgba = raster.rgba
+
+        var colEdges = [Double](repeating: 0, count: w)
+        var colFlat = [Double](repeating: 0, count: w)
+
+        guard w >= 2, h >= 2 else {
+            return ([Double](repeating: 0, count: h), colEdges, [Double](repeating: 0, count: h), colFlat)
+        }
+
+        let marginRGB = dominantMarginRGB(in: raster)
+        var colAccum: [Double]? = colEdges
+        let (rowEdges, rowFlat) = scanRowEdgesAndFlatness(
+            in: raster,
+            xRange: 0..<w,
+            yRange: 0..<h,
+            marginRGB: marginRGB,
+            nonMarginThreshold: 0.08,
+            accumulateColEdges: &colAccum
+        )
+        colEdges = colAccum ?? colEdges
+
+        var colFlatCounts = [Int](repeating: 0, count: w)
+        let flatRGBThreshold = 8
+        let marginRGBThreshold = 18
 
         for x in 0..<w {
             var edgeScore = colEdges[x] / Double(h)
@@ -997,14 +1025,11 @@ public enum CompositeAnalysis {
     /// for local row or column flat gaps that global profiles missed.
     private static func refinePanelsWithLocalGaps(
         _ panels: [CompositeRect],
-        raster: RasterBuffer,
-        faces: [CompositeRect]
+        raster: RasterBuffer
     ) -> [CompositeRect] {
         guard panels.count >= 2 else { return panels }
         let w = raster.width
         let h = raster.height
-        let luma = raster.luma
-        let rgba = raster.rgba
         let marginRGB = dominantMarginRGB(in: raster)
 
         var refined: [CompositeRect] = []
@@ -1018,57 +1043,15 @@ public enum CompositeAnalysis {
 
             // Only attempt local vertical split on tall narrow side strips (e.g. meeting participant strip).
             if panel.width <= 0.40 && panel.height >= 0.45 && pw >= 6 && ph >= 18 {
-                var localRowEdges = [Double](repeating: 0, count: ph)
-                var localRowFlat = [Double](repeating: 0, count: ph)
-                let flatRGBThr = 8
-                let marginRGBThr = 18
-
-                for dy in 0..<ph {
-                    let y = y0 + dy
-                    let nextY = min(h - 1, y + 1)
-                    let refOff = (y * w + x0 + pw / 2) * 4
-                    let refR = Int(rgba[refOff])
-                    let refG = Int(rgba[refOff + 1])
-                    let refB = Int(rgba[refOff + 2])
-                    var gradSum: Float = 0
-                    var flatCount = 0
-                    var nonMarginCount = 0
-                    for x in x0..<x1 {
-                        let idx = y * w + x
-                        let c = luma[idx]
-                        let r = luma[y * w + min(x1 - 1, x + 1)]
-                        let d = luma[nextY * w + x]
-                        gradSum += min(1.0, abs(r - c) + abs(d - c))
-
-                        let off = idx * 4
-                        let pr = Int(rgba[off])
-                        let pg = Int(rgba[off + 1])
-                        let pb = Int(rgba[off + 2])
-                        let rOff = (y * w + min(x1 - 1, x + 1)) * 4
-                        let stepDiff = max(abs(Int(rgba[rOff]) - pr), max(abs(Int(rgba[rOff + 1]) - pg), abs(Int(rgba[rOff + 2]) - pb)))
-                        let refDiff = max(abs(pr - refR), max(abs(pg - refG), abs(pb - refB)))
-                        if refDiff <= flatRGBThr && stepDiff <= flatRGBThr {
-                            flatCount += 1
-                        }
-                        if let bg = marginRGB {
-                            let bgDiff = max(abs(pr - bg.r), max(abs(pg - bg.g), abs(pb - bg.b)))
-                            if bgDiff > marginRGBThr {
-                                nonMarginCount += 1
-                            }
-                        }
-                    }
-                    var edgeScore = Double(gradSum) / Double(pw)
-                    var flatFrac = Double(flatCount) / Double(pw)
-                    let nonMarginFrac = Double(nonMarginCount) / Double(pw)
-                    if marginRGB != nil && nonMarginFrac >= 0.12 {
-                        if flatFrac >= 0.94 {
-                            flatFrac = 0.0
-                        }
-                        edgeScore = max(edgeScore, nonMarginFrac * 0.15)
-                    }
-                    localRowEdges[dy] = edgeScore
-                    localRowFlat[dy] = flatFrac
-                }
+                var noColAccum: [Double]? = nil
+                let (localRowEdges, localRowFlat) = scanRowEdgesAndFlatness(
+                    in: raster,
+                    xRange: x0..<x1,
+                    yRange: y0..<y1,
+                    marginRGB: marginRGB,
+                    nonMarginThreshold: 0.12,
+                    accumulateColEdges: &noColAccum
+                )
 
                 let subSpans = CompositeRegions.activeSpans(profile: localRowEdges, flatness: localRowFlat)
                 if subSpans.count >= 2 {
@@ -1082,7 +1065,6 @@ public enum CompositeAnalysis {
                     continue
                 }
             }
-            _ = faces
             refined.append(panel)
         }
         return refined

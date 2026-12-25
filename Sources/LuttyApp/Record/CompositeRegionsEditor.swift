@@ -1054,7 +1054,7 @@ struct CompositeRegionsSectionContent: View {
             lowResHelp: warning?.message,
             rangeText: rangeText,
             showPresenter: source.role == .camera,
-            isPresenter: source.region?.isPresenter == true,
+            isPresenter: CompositeRegions.isConfirmedPresenter(source, in: composite.project, baseDirectory: composite.baseDirectory),
             onSelect: { composite.selectedSourceID = source.id },
             onChangeRole: { composite.setCommittedRegionRole(sourceID: source.id, role: $0) },
             onSetPresenter: { composite.setCommittedPresenter(sourceID: source.id) },
@@ -1099,15 +1099,63 @@ struct CompositeRegionsSectionContent: View {
     // MARK: - Privacy Check & Hide Others
 
     private var privacyCheckSection: some View {
+        CompositePrivacyCheckSection(
+            composite: composite,
+            showTurnOnHideOthers: true,
+            accessibilityID: "lutty.composite.regions.privacyCheck"
+        )
+    }
+
+    private var hideOthersSection: some View {
+        Toggle("Hide Others", isOn: Binding(
+            get: { composite.project.hideIgnoredRegions },
+            set: { composite.setHideIgnoredRegions($0) }
+        ))
+        .optionTooltip(
+            "Hide Others",
+            detail: "Covers everything except the shared screen and the camera you confirm as yourself."
+        )
+    }
+
+    private static func presetSymbol(_ preset: CompositeCleanupPreset) -> String {
+        switch preset {
+        case .tidy: "sparkles"
+        case .presenter: "person.crop.rectangle"
+        case .screenOnly: "display"
+        case .talkingHead: "person.fill"
+        }
+    }
+
+    private static func regionTimeRangeText(start: Double?, end: Double?, fallbackDuration: Double) -> String {
+        if start == nil && end == nil {
+            return "Whole clip"
+        }
+        let s = max(0, start ?? 0)
+        let e = max(s, end ?? fallbackDuration)
+        return "\(LuttyTimeFormat.clock(s, rounding: .toNearestOrAwayFromZero))–\(LuttyTimeFormat.clock(e, rounding: .toNearestOrAwayFromZero))"
+    }
+}
+
+// MARK: - Shared Privacy Check Section, Issue Row & Add Section Action
+
+/// Shared Privacy Check list used in both `CompositeRegionsEditor` and `CompositeExportView`.
+struct CompositePrivacyCheckSection: View {
+    @ObservedObject var composite: CompositeWorkspace
+    var showTurnOnHideOthers: Bool = true
+    var accessibilityID: String
+    var onBeforeJump: (() -> Void)? = nil
+
+    var body: some View {
         let issues = composite.privacyIssues
         let isEditing = composite.isEditingRegions
         let hasReviewable = issues.contains { $0.kind == .needsReview || $0.kind == .uncheckedRange }
-        return VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 LuttyGroupLabel("Privacy Check", detail: "\(issues.count)")
                 Spacer(minLength: 0)
                 if !isEditing {
-                    if !composite.project.hideIgnoredRegions,
+                    if showTurnOnHideOthers,
+                       !composite.project.hideIgnoredRegions,
                        issues.contains(where: { $0.kind == .visibleRegion }) {
                         Button("Turn On Hide Others") {
                             composite.setHideIgnoredRegions(true)
@@ -1133,7 +1181,10 @@ struct CompositeRegionsSectionContent: View {
                 ForEach(issues) { issue in
                     CompositePrivacyIssueRow(
                         issue: issue,
-                        onGoTo: { composite.goToPrivacyIssue(issue) },
+                        onGoTo: {
+                            onBeforeJump?()
+                            composite.goToPrivacyIssue(issue)
+                        },
                         onKeepCovered: (issue.kind == .needsReview || issue.kind == .uncheckedRange) ? {
                             composite.reviewPrivacyIssue(issue, action: .keepCovered)
                         } : nil,
@@ -1144,62 +1195,16 @@ struct CompositeRegionsSectionContent: View {
                             composite.confirmPrivacyIssueCamera(sourceID: camID, issue: issue)
                         } : nil,
                         onLookAgain: (issue.kind == .uncheckedRange || issue.kind == .missingRegions) ? {
+                            onBeforeJump?()
                             composite.lookAgainForPrivacyIssue(issue)
                         } : nil
                     )
                 }
             }
         }
-        .accessibilityIdentifier("lutty.composite.regions.privacyCheck")
-    }
-
-    private var hideOthersSection: some View {
-        VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
-            Toggle("Hide Others", isOn: Binding(
-                get: { composite.project.hideIgnoredRegions },
-                set: { composite.setHideIgnoredRegions($0) }
-            ))
-            .optionTooltip(
-                "Hide Others",
-                detail: "Covers everything except the shared screen and the camera you confirm as yourself."
-            )
-
-            LuttyPicker(
-                "Mode",
-                selection: Binding(
-                    get: { composite.currentIgnoreStyle },
-                    set: { composite.setIgnoreRegionsStyle($0) }
-                ),
-                choices: [
-                    LuttyChoice(CompositeIgnoreRegion.Style.cover, "Cover"),
-                    LuttyChoice(CompositeIgnoreRegion.Style.blur, "Blur"),
-                ]
-            )
-            .optionTooltip("Mode", detail: "Applies to regions you draw inside a shown area. Everything else uses a solid cover.")
-            .disabled(!composite.project.hideIgnoredRegions && composite.project.ignoreRegions.isEmpty)
-        }
-    }
-
-    private static func presetSymbol(_ preset: CompositeCleanupPreset) -> String {
-        switch preset {
-        case .tidy: "sparkles"
-        case .presenter: "person.crop.rectangle"
-        case .screenOnly: "display"
-        case .talkingHead: "person.fill"
-        }
-    }
-
-    private static func regionTimeRangeText(start: Double?, end: Double?, fallbackDuration: Double) -> String {
-        if start == nil && end == nil {
-            return "Whole clip"
-        }
-        let s = max(0, start ?? 0)
-        let e = max(s, end ?? fallbackDuration)
-        return "\(LuttyTimeFormat.clock(s, rounding: .toNearestOrAwayFromZero))–\(LuttyTimeFormat.clock(e, rounding: .toNearestOrAwayFromZero))"
+        .accessibilityIdentifier(accessibilityID)
     }
 }
-
-// MARK: - Shared Privacy Issue Row & Add Section Action
 
 /// Compact row showing one `CompositePrivacyIssue` with its time range, plain summary, Go To button,
 /// and explicit checking actions (`Keep Covered`, `Show Screen`, `This Is Me`, or `Look Again` / `Find Regions`).

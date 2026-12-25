@@ -269,8 +269,7 @@ struct AutomationCompositeTests {
                     confidence: 0.85,
                     label: "Other Participant"
                 ),
-            ],
-            activeSpeakerRegionID: "camera-1"
+            ]
         )
 
         let steps: [AutomationCompositeStep] = [
@@ -279,8 +278,7 @@ struct AutomationCompositeTests {
                 change: .applyRegions(
                     recordingPath: "/tmp/zoom-call.mp4",
                     stretches: [stretch],
-                    hideIgnoredRegions: true,
-                    ignoreStyle: .cover
+                    hideIgnoredRegions: true
                 )
             ),
             AutomationCompositeStep(
@@ -299,7 +297,6 @@ struct AutomationCompositeTests {
         #expect(first.name == "Weekly Demo")
         #expect(first.sources.count == 2)
         #expect(first.ignoreRegions.count == 1)
-        #expect(first.ignoreRegions[0].style == .cover)
         #expect(first.hideIgnoredRegions == true)
         #expect(first.scenes.first?.layoutID == "presenter")
         let primaryAudioSource = try #require(first.sources.first(where: { $0.audioDuplicateOfSourceID == nil }))
@@ -348,8 +345,7 @@ struct AutomationCompositeTests {
                 change: .applyRegions(
                     recordingPath: "/tmp/zoom-call.mp4",
                     stretches: [stretch],
-                    hideIgnoredRegions: false,
-                    ignoreStyle: .blur
+                    hideIgnoredRegions: false
                 )
             ),
             tidyWithOverridesStep,

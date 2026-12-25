@@ -1659,32 +1659,7 @@ enum ProjectCommands {
     }
 
     private static func makeCompositeTokenContext(for project: CompositeProject, baseDirectory: URL? = nil) -> TextTokenContext {
-        let cameraSource = project.sources.first(where: { source in
-            guard source.role == .camera else { return false }
-            if project.hideIgnoredRegions {
-                return CompositeRegions.isSourceAllowedWhenHidingOthers(
-                    source,
-                    in: project,
-                    baseDirectory: baseDirectory
-                )
-            }
-            return true
-        })
-        let cameraName: String?
-        if let cameraSource {
-            let trimmedLabel = cameraSource.label?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            cameraName = trimmedLabel.isEmpty
-                ? URL(fileURLWithPath: cameraSource.path).deletingPathExtension().lastPathComponent
-                : trimmedLabel
-        } else {
-            cameraName = nil
-        }
-        return TextTokenContext(
-            fileName: project.name,
-            captureDate: Date(),
-            camera: cameraName,
-            title: project.name
-        )
+        project.tokenContext(baseDirectory: baseDirectory)
     }
 
     private static func runProductionExportWithOverwrite(

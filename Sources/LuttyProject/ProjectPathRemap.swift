@@ -108,14 +108,11 @@ public struct ProjectPathRemap: Codable, Equatable, Sendable {
                 next.ignoreRegions[index].sourcePath = path
             }
         }
-        if var stretches = next.regionStretches {
-            for index in stretches.indices where !stretches[index].sourcePath.hasPrefix("/") {
-                let resolved = CompositeSource.resolveFilePath(stretches[index].sourcePath, relativeTo: folder).path
-                if let path = newPath(for: resolved) {
-                    stretches[index].sourcePath = path
-                }
+        for index in next.regionStretches.indices where !next.regionStretches[index].sourcePath.hasPrefix("/") {
+            let resolved = CompositeSource.resolveFilePath(next.regionStretches[index].sourcePath, relativeTo: folder).path
+            if let path = newPath(for: resolved) {
+                next.regionStretches[index].sourcePath = path
             }
-            next.regionStretches = stretches
         }
         if var checked = next.checkedRanges {
             for index in checked.indices where !checked[index].sourcePath.hasPrefix("/") {

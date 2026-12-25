@@ -30,8 +30,7 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
         case applyRegions(
             recordingPath: String,
             stretches: [CompositeRegionStretch],
-            hideIgnoredRegions: Bool = false,
-            ignoreStyle: CompositeIgnoreRegion.Style = .blur
+            hideIgnoredRegions: Bool = false
         )
         case cleanupPreset(
             CompositeCleanupPreset,
@@ -60,7 +59,6 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             case recordingPath
             case stretches
             case hideIgnoredRegions
-            case ignoreStyle
             case preset
             case silenceTrimStart
             case silenceTrimEnd
@@ -120,12 +118,10 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
                 let recordingPath = try container.decode(String.self, forKey: .recordingPath)
                 let stretches = try container.decode([CompositeRegionStretch].self, forKey: .stretches)
                 let hideIgnoredRegions = try container.decodeIfPresent(Bool.self, forKey: .hideIgnoredRegions) ?? false
-                let ignoreStyle = try container.decodeIfPresent(CompositeIgnoreRegion.Style.self, forKey: .ignoreStyle) ?? .blur
                 self = .applyRegions(
                     recordingPath: recordingPath,
                     stretches: stretches,
-                    hideIgnoredRegions: hideIgnoredRegions,
-                    ignoreStyle: ignoreStyle
+                    hideIgnoredRegions: hideIgnoredRegions
                 )
             case .cleanupPreset:
                 let preset = try container.decode(CompositeCleanupPreset.self, forKey: .preset)
@@ -179,12 +175,11 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
                 try container.encode(targetID, forKey: .targetID)
                 try container.encode(style, forKey: .style)
                 try container.encodeIfPresent(sceneID, forKey: .sceneID)
-            case let .applyRegions(recordingPath, stretches, hideIgnoredRegions, ignoreStyle):
+            case let .applyRegions(recordingPath, stretches, hideIgnoredRegions):
                 try container.encode(Kind.applyRegions, forKey: .kind)
                 try container.encode(recordingPath, forKey: .recordingPath)
                 try container.encode(stretches, forKey: .stretches)
                 try container.encode(hideIgnoredRegions, forKey: .hideIgnoredRegions)
-                try container.encode(ignoreStyle, forKey: .ignoreStyle)
             case let .cleanupPreset(preset, silenceTrimStart, silenceTrimEnd, hideIgnoredRegionsOverride):
                 try container.encode(Kind.cleanupPreset, forKey: .kind)
                 try container.encode(preset, forKey: .preset)
@@ -288,7 +283,7 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
                 throw LuttyError.message("Composite part style step requires a non-empty target identifier.")
             }
             try style.validate()
-        case let .applyRegions(recordingPath, stretches, _, _):
+        case let .applyRegions(recordingPath, stretches, _):
             guard !recordingPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw LuttyError.message("Composite applyRegions step requires a non-empty recordingPath.")
             }
@@ -475,7 +470,7 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             }
             return updated
 
-        case let .applyRegions(recordingPath, stretches, hideIgnoredRegions, ignoreStyle):
+        case let .applyRegions(recordingPath, stretches, hideIgnoredRegions):
             let canonicalWorkflowPath = CompositeSource.resolveFilePath(recordingPath).standardizedFileURL.path
             let existingPrimary = project.sources.first(where: { $0.region != nil })
                 ?? project.sources.first(where: { $0.role.isVisual && !$0.isStillImage })
@@ -492,7 +487,6 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
                     copy.review = .notChecked
                     copy.confirmedCameraID = nil
                     copy.shownScreenID = nil
-                    copy.activeSpeakerRegionID = nil
                     copy.regions = stretch.regions.map { reg in
                         var r = reg
                         r.isPresenter = false
@@ -516,7 +510,6 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
                 durationSeconds: existingDuration,
                 hasAudio: existingHasAudio,
                 hideIgnoredRegions: hideIgnoredRegions,
-                ignoreStyle: ignoreStyle,
                 output: project.output
             )
             rebuilt.id = project.id

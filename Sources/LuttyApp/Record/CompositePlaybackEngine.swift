@@ -1227,15 +1227,11 @@ final class CompositePlaybackEngine: ObservableObject {
         // Preprocess virtual source region crop + Hide Others identically to `CompositeRender.renderFrame` / `export`.
         if let source = plan.project.source(forID: sourceID) {
             let timeSeconds = displayedTime.isNumeric ? displayedTime.seconds : -1
-            let durations = plan.sourceDurations.compactMapValues { cm -> Double? in
-                cm.isNumeric && cm.seconds.isFinite && cm.seconds > 0 ? cm.seconds : nil
-            }
             image = CompositeRenderer.prepareSourceImage(
                 image,
                 source: source,
                 in: plan.project,
                 at: timeSeconds,
-                sourceDurations: durations,
                 baseDirectory: baseDirectory
             )
         }
@@ -1339,15 +1335,11 @@ final class CompositePlaybackEngine: ObservableObject {
             let masterSeconds = masterTime.isNumeric ? masterTime.seconds : currentTime
             nativeSeconds = CompositeProject.nativeTime(for: source, atMasterSeconds: masterSeconds)
         }
-        let durations = plan.sourceDurations.compactMapValues { cm -> Double? in
-            cm.isNumeric && cm.seconds.isFinite && cm.seconds > 0 ? cm.seconds : nil
-        }
         return CompositeRenderer.prepareSourceImage(
             raw,
             source: source,
             in: plan.project,
             at: nativeSeconds,
-            sourceDurations: durations,
             baseDirectory: baseDirectory
         )
     }

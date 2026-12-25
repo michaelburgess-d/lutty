@@ -781,15 +781,11 @@ public enum CompositeRender {
 
             let timeSeconds = sourceTime.isNumeric ? sourceTime.seconds : 0
             if let source = plan.project.source(forID: sourceID) {
-                let durations = plan.sourceDurations.compactMapValues { cm -> Double? in
-                    cm.isNumeric && cm.seconds.isFinite && cm.seconds > 0 ? cm.seconds : nil
-                }
                 image = CompositeRenderer.prepareSourceImage(
                     image,
                     source: source,
                     in: plan.project,
                     at: timeSeconds,
-                    sourceDurations: durations,
                     baseDirectory: baseDirectory
                 )
             }
