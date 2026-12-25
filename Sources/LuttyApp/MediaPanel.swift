@@ -120,6 +120,8 @@ struct MediaPanel: View {
     var body: some View {
         if workspace.collectionsActive {
             CollectionsInspector(collections: workspace.collections)
+        } else if workspace.clipsActive {
+            ClipSequenceInspector(clips: workspace.clips)
         } else if cull.isCullMode {
             // section-inventory: header. Inline recovery banner when the user explicitly hid the Media tray (Plan 115 Decision 2A).
             hiddenTrayBanner

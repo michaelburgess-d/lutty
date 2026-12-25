@@ -147,7 +147,7 @@ struct WorkspaceInspectorHost<Inspector: View>: View {
         guard workspace.hasActiveProject else { return false }
         switch page {
         case .media:
-            return workspace.collectionsActive
+            return workspace.collectionsActive || workspace.clipsActive
         case .export, .batch, .automation, .unify:
             return true
         case .record:
@@ -163,6 +163,8 @@ struct WorkspaceInspectorHost<Inspector: View>: View {
         case .media:
             if workspace.collectionsActive {
                 CollectionsPrimaryActionHeader(collections: workspace.collections)
+            } else if workspace.clipsActive {
+                ClipSequencePrimaryActionHeader(clips: workspace.clips)
             }
         case .export:
             if workspace.activeProject?.kind == .reel {
