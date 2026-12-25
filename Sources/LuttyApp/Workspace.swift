@@ -1951,7 +1951,9 @@ final class Workspace: ObservableObject {
     @Published var previewLoadFailed = false
     @Published var matroskaOpenFailed = false
     @Published var exporting = false
-    @Published var exportMediaMode: ExportMediaKind = .photo
+    @Published var exportMediaMode: ExportMediaKind = .photo {
+        didSet { if oldValue != exportMediaMode { updateDefaultFramingForPresetChange() } }
+    }
     var exportMediaModeManuallyPinned = false
     var lastAutoFollowedMediaKind: ExportMediaKind? = nil
     var lastPhotoExportTarget: ExportTarget = .original
@@ -1997,6 +1999,7 @@ final class Workspace: ObservableObject {
                         lastVideoExportTarget = exportTarget
                     }
                 }
+                updateDefaultFramingForPresetChange()
             }
             // An Automatic loudness target previews the selected preset's default.
             if oldValue != exportTarget, isVideo, grade.audio.normalizeLoudness, grade.audio.loudnessTarget == nil {
@@ -2007,6 +2010,9 @@ final class Workspace: ObservableObject {
     @Published var exportAspect = ExportAspect.keep {
         didSet { if !isApplyingSavedExportPreset && oldValue != exportAspect { detachUserExportPresetIfNeeded() } }
     }
+    /// True while automatic framing is active (built-in Instagram photo presets default to Fill Frame until the user
+    /// chooses a framing, loads a saved preset, or opens a saved project; Reset and new projects turn it back on).
+    var exportFramingIsAutomatic = true
     @Published var exportFill = ProductionExport.FillMode.color {
         didSet { if !isApplyingSavedExportPreset && oldValue != exportFill { detachUserExportPresetIfNeeded() } }
     }
@@ -2018,7 +2024,12 @@ final class Workspace: ObservableObject {
     }
     /// Padding colour for Color fill on JPEG and video. Black keeps a custom JPEG's background as its padding.
     @Published var exportFillColor = "000000" {
-        didSet { if !isApplyingSavedExportPreset && oldValue != exportFillColor { detachUserExportPresetIfNeeded() } }
+        didSet {
+            if !isApplyingSavedExportPreset && oldValue != exportFillColor {
+                detachUserExportPresetIfNeeded()
+                if exportFillColor != "000000" { exportFramingIsAutomatic = false }
+            }
+        }
     }
     @Published var exportDirectory: URL?
     @Published var deliveryBudget = DeliveryBudget() {

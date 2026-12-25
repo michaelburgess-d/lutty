@@ -2276,6 +2276,7 @@ extension Workspace {
         newProjectExportPresetIDs = [:]
         isApplyingSavedExportPreset = true
         defer { isApplyingSavedExportPreset = false }
+        exportFramingIsAutomatic = false
         exportScope = switch settings.scope {
         case .current: .current
         case .selected: .selected
@@ -2297,12 +2298,20 @@ extension Workspace {
         batchVideoPresetID = settings.videoPresetID
         if settings.activePresetID.hasPrefix(UserExportPreset.idPrefix) {
             selectedUserExportPresetID = settings.activePresetID
-            if let base = selectedUserExportPreset.flatMap({ ExportTarget(rawValue: $0.basePreset) }) {
-                exportTarget = base
+            if let saved = selectedUserExportPreset {
+                exportMediaMode = saved.mediaKind
+                if let base = ExportTarget(rawValue: saved.basePreset) {
+                    exportTarget = base
+                }
             }
         } else if let active = ExportTarget(rawValue: settings.activePresetID) {
             selectedUserExportPresetID = nil
             exportTarget = active
+            if active.supports(.photo) && !active.supports(.video) {
+                exportMediaMode = .photo
+            } else if active.supports(.video) && !active.supports(.photo) {
+                exportMediaMode = .video
+            }
         }
         selectedExportSetID = settings.selectedExportSetID
         exportSetChosenDespiteMediaKind = false

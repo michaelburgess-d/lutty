@@ -70,6 +70,7 @@ extension FinishScreen {
         case .openCull: "Open Cull"
         case .next: "Next Photo"
         case .done: "Done"
+        case .copy: "Copy"
         case .showInFinder: "Show in Finder"
         case .export: exportTitle
         case nil: nil
