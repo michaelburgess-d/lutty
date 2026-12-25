@@ -1110,6 +1110,7 @@ final class StreamWorkspace: ObservableObject {
 
     func stopContentPlayback() {
         isContentPlaying = false
+        activeContentIndex = nil
         syncCompositorConfiguration()
     }
 

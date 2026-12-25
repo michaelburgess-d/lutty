@@ -285,6 +285,11 @@ struct QuickCaptureTests {
         #expect(withoutScreen.settings.screen == nil)
         #expect(!withoutScreen.plan.files.map(\.kind).contains(.screen))
         #expect(withoutScreen.gaps.map(\.message) == ["no screen chosen"])
+        #expect(ChangedSourcesText.message(withoutScreen.gaps) == "Screen isn’t being recorded: none is chosen in Record.")
+        // With no camera connected, the microphone's permission is still what is asked for.
+        #expect(QuickCaptureResolver.resolve(mode: .all, savedSettings: nothingSaved, environment: environment(
+            microphones: [builtInMic], displays: [mainDisplay], permissions: QuickCapturePermissions(microphone: .denied)
+        )) == .failure(.permissionRequired([.microphone])))
 
         let screenSaved = RecordPlanSettings(screen: .display(id: 1), sessionsFolder: baseFolder, name: "Studio")
         let all = try QuickCaptureResolver.resolve(mode: .all, savedSettings: screenSaved, environment: environment(

@@ -141,6 +141,8 @@ public struct QuickCaptureEnvironment: Equatable, Sendable {
 
 /// Non-fatal source gap reported when a requested or expected stream is skipped without silent substitution.
 public struct QuickCaptureGap: Equatable, Sendable {
+    static let noScreenChosen = "no screen chosen"
+
     public var stream: RecordStreamKind
     public var requestedID: String?
     public var message: String
@@ -267,7 +269,7 @@ public enum QuickCaptureResolver {
         var missing: [QuickCaptureGap] = []
         /// Sources nobody chose that are left out.
         var gaps: [QuickCaptureGap] = []
-        var gapsNeedPermission = true
+        var refused: [RecordStreamKind] = []
 
         func device(
             _ stream: RecordStreamKind, savedID: String?, in devices: [RecordCaptureDeviceDescriptor],
@@ -278,12 +280,12 @@ public enum QuickCaptureResolver {
             guard let savedID = trimmedNonEmpty(savedID) else {
                 guard mode != .last else { return nil }
                 if isPermissionBlocked(status) {
+                    refused.append(stream)
                     gaps.append(QuickCaptureGap(stream: stream, message: QuickCaptureFailure.permissionMessage(stream)))
                     return nil
                 }
                 let standard = connected.first(where: \.isDefault) ?? connected.first
                 if standard == nil, mode == .all {
-                    gapsNeedPermission = false
                     gaps.append(QuickCaptureGap(stream: stream, message: "no \(stream.sourceTitle.lowercased()) found"))
                 }
                 return standard
@@ -362,7 +364,7 @@ public enum QuickCaptureResolver {
                 }
             } else if mode == .all {
                 // A screen can show anything, so only a chosen one is ever recorded.
-                gaps.append(QuickCaptureGap(stream: .screen, message: "no screen chosen"))
+                gaps.append(QuickCaptureGap(stream: .screen, message: QuickCaptureGap.noScreenChosen))
             }
         }
 
@@ -370,8 +372,7 @@ public enum QuickCaptureResolver {
         if !blocked.isEmpty { return .failure(.permissionRequired(blocked)) }
         if !missing.isEmpty { return .failure(.sourceMissing(missing)) }
         guard resolvedCamera != nil || resolvedMicrophone != nil || resolvedScreen != nil else {
-            let refused = gaps.map(\.stream).filter { $0 != .screen }
-            return .failure(!refused.isEmpty && gapsNeedPermission
+            return .failure(!refused.isEmpty
                 ? .permissionRequired(refused)
                 : .noSourcesAvailable("no camera, screen or microphone available"))
         }
