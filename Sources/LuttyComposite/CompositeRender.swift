@@ -205,6 +205,20 @@ public enum CompositeRender {
         return (probes, failures)
     }
 
+    /// Refuses a replaced screen while Hide Others is on. It is another recording, drawn after everything is covered, and
+    /// nobody has looked for people in it.
+    private static func refuseUncheckedReplacements(
+        in project: CompositeProject, sourceEdits: [String: CompositeSourceEditOverrides]
+    ) throws {
+        guard project.hideIgnoredRegions else { return }
+        for source in project.sources where source.role.isVisual {
+            guard sourceEdits[source.id]?.grade?.pictureReplacements.isEmpty == false else { continue }
+            let name = URL(fileURLWithPath: source.path).itemName
+            throw LuttyError.message("“\(name)” has a replaced screen, which Hide Others can’t check for people. "
+                + "Export “\(name)” from Video and use that movie here, or turn off Hide Others.")
+        }
+    }
+
     /// Renders a single composited frame of `plan` at `masterTime` in `GradeEngine.rec709` working space.
     public static func renderFrame(
         plan: CompositePlan,
@@ -219,6 +233,7 @@ public enum CompositeRender {
             return CIImage(color: .black).cropped(to: canvas)
         }
 
+        try refuseUncheckedReplacements(in: plan.project, sourceEdits: sourceEdits)
         let effectiveBase = effectiveBaseDirectory(for: plan.project, override: baseDirectory)
         var neededSourceIDs: Set<String> = []
         for sample in state.slotSamples.values {
@@ -296,6 +311,7 @@ public enum CompositeRender {
         if let blocker = CompositeRegions.exportPrivacyBlocker(for: plan, baseDirectory: effectiveBase) {
             throw CompositeExportPrivacyRefusedError(blocker: blocker)
         }
+        try refuseUncheckedReplacements(in: plan.project, sourceEdits: sourceEdits)
         let engine = GradeEngine(context: GradeEngine.overlappedContext())
 
         // 1. Refuse clips with replaced voice, validate screen replacements, and open shared readers.

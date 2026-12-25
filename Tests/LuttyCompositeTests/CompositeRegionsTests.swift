@@ -683,6 +683,21 @@ struct CompositeRegionsTests {
         let greenStillIntact = hiddenPx[0.25, 0.25]
         #expect(greenStillIntact.g > 150 && greenStillIntact.r < 80)
 
+        // A replaced screen is drawn over the covers and nobody has checked it, so neither a picture nor a movie is made.
+        var replacedGrade = Grade()
+        replacedGrade.pictureReplacements = [PictureReplacement(start: 0, end: 5, sourcePath: "/tmp/another-class.mp4")]
+        let replaced = ["full": CompositeSourceEditOverrides(grade: replacedGrade)]
+        let pictureError = await #expect(throws: LuttyError.self) {
+            _ = try await CompositeRender.renderFrame(plan: hiddenPlan, at: .zero, sourceEdits: replaced, engine: engine)
+        }
+        #expect(pictureError?.localizedDescription.contains("replaced screen, which Hide Others can’t check") == true)
+        let movieURL = dir.appendingPathComponent("replaced.mp4")
+        let movieError = await #expect(throws: LuttyError.self) {
+            _ = try await CompositeRender.export(plan: hiddenPlan, to: movieURL, sourceEdits: replaced)
+        }
+        #expect(movieError?.localizedDescription.contains("replaced screen, which Hide Others can’t check") == true)
+        #expect(!FileManager.default.fileExists(atPath: movieURL.path))
+
         // Finding 2: A learner's camera floating OVER the shown full-bleed screen stays solidly covered in rendered pixels.
         var floatingLearner = coverProject
         floatingLearner.ignoreRegions = []
