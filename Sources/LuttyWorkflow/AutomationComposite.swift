@@ -10,12 +10,12 @@ import LuttyUnify
 /// One recorded Composite project change stored in a version 12 `AutomationWorkflow`.
 ///
 /// Each step holds one committed Composite setting or scene action (`layout`, `output`, `audio`, `titleCard`,
-/// `layoutStudio`, `partStyle`, `applyRegions`, `cleanupPreset`, `scenes`, or `titleCardLength`) so the App and CLI replay identical deterministic project states.
+/// `layoutStudio`, `partStyle`, `applyRegions`, `cleanupPreset`, `scenes`, `titleCardLength`, `annotations`, `improveDraft`, or `turnOffDraft`) so the App and CLI replay identical deterministic project states.
 public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendable {
     /// Whether this step needs a version 20 workflow.
     var changesScenes: Bool {
         switch change {
-        case .scenes, .titleCardLength: true
+        case .scenes, .titleCardLength, .annotations, .improveDraft, .turnOffDraft: true
         default: false
         }
     }
@@ -45,6 +45,12 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
         case scenes([CompositeScene], layouts: [CompositeLayout], openingShiftSeconds: Double? = nil)
         /// How long the title card that starts at `atSeconds` shows. What follows it moves too.
         case titleCardLength(seconds: Double, atSeconds: Double)
+        /// Every timed teaching annotation as an edit left it.
+        case annotations([CompositeAnnotation])
+        /// The improved draft of a recording, with what was measured in it. Another recording keeps its own length.
+        case improveDraft(CompositeDraftProposal)
+        /// The draft's own changes to take back.
+        case turnOffDraft([CompositeDraftChange.Kind])
 
         private enum CodingKeys: String, CodingKey {
             case kind
@@ -70,6 +76,9 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             case scenes
             case layouts
             case openingShiftSeconds
+            case annotations
+            case draft
+            case draftChanges
         }
 
         private enum Kind: String, Codable {
@@ -83,6 +92,9 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             case cleanupPreset
             case scenes
             case titleCardLength
+            case annotations
+            case improveDraft
+            case turnOffDraft
         }
 
         public init(from decoder: Decoder) throws {
@@ -152,6 +164,12 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
                     seconds: try container.decode(Double.self, forKey: .durationSeconds),
                     atSeconds: try container.decode(Double.self, forKey: .atSeconds)
                 )
+            case .annotations:
+                self = .annotations(try container.decode([CompositeAnnotation].self, forKey: .annotations))
+            case .improveDraft:
+                self = .improveDraft(try container.decode(CompositeDraftProposal.self, forKey: .draft))
+            case .turnOffDraft:
+                self = .turnOffDraft(try container.decode([CompositeDraftChange.Kind].self, forKey: .draftChanges))
             }
         }
 
@@ -204,6 +222,15 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
                 try container.encode(Kind.titleCardLength, forKey: .kind)
                 try container.encode(seconds, forKey: .durationSeconds)
                 try container.encode(atSeconds, forKey: .atSeconds)
+            case let .annotations(annotations):
+                try container.encode(Kind.annotations, forKey: .kind)
+                try container.encode(annotations, forKey: .annotations)
+            case let .improveDraft(proposal):
+                try container.encode(Kind.improveDraft, forKey: .kind)
+                try container.encode(proposal, forKey: .draft)
+            case let .turnOffDraft(kinds):
+                try container.encode(Kind.turnOffDraft, forKey: .kind)
+                try container.encode(kinds, forKey: .draftChanges)
             }
         }
     }
@@ -354,11 +381,21 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             guard seconds.isFinite, seconds > 0, atSeconds.isFinite, atSeconds >= 0 else {
                 throw LuttyError.message("A Composite title card length step needs a positive length and a valid start time.")
             }
+        case let .annotations(annotations):
+            try CompositeProject.validateAnnotations(annotations)
+        case let .improveDraft(proposal):
+            if let region = proposal.framing?.region, !CompositeProject.isValidNormalizedRect(region) {
+                throw LuttyError.message("The draft's framing must stay inside the picture.")
+            }
+        case .turnOffDraft:
+            break
         }
     }
 
     /// Replays this single step deterministically onto `project`.
-    public func applying(to project: CompositeProject) -> CompositeProject {
+    /// `sourceEdits` are the recordings' own edits from Video, which the improved draft works around.
+    public func applying(to project: CompositeProject,
+                         sourceEdits: [String: CompositeSourceEditOverrides] = [:]) -> CompositeProject {
         switch change {
         case let .layout(layoutID, atSeconds):
             guard project.layout(forID: layoutID) != nil else { return project }
@@ -506,7 +543,7 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             rebuilt.marks = project.marks
             rebuilt.redoMarkers = project.redoMarkers
             rebuilt.sourceSessionDirectory = project.sourceSessionDirectory
-            return rebuilt
+            return rebuilt.takingAnnotations(project.annotations)
 
         case let .cleanupPreset(preset, silenceTrimStart, silenceTrimEnd, hideIgnoredRegionsOverride):
             let silenceTrim: (start: Double?, end: Double?)? = (silenceTrimStart != nil || silenceTrimEnd != nil)
@@ -564,6 +601,15 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             guard let scene = project.scenes.first(where: { $0.titleCard != nil && abs($0.startSeconds - atSeconds) <= 0.01 })
             else { return project }
             return project.settingTitleCardSeconds(seconds, sceneID: scene.id)
+        case let .annotations(annotations):
+            // Another project may not have these sources. Its main picture takes their place.
+            let main = project.defaultFocusSourceID(at: 0) ?? project.sources.first(where: \.role.isVisual)?.id
+            return project.takingAnnotations(annotations) { _ in main }
+
+        case let .improveDraft(proposal):
+            return CompositeDraft.apply(proposal, to: project, sourceEdits: sourceEdits)
+        case let .turnOffDraft(kinds):
+            return CompositeDraft.turningOff(kinds, in: project)
         }
     }
 
@@ -593,9 +639,10 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
 
 public extension CompositeProject {
     /// Replays `steps` sequentially onto this Composite project, returning the resulting project.
-    func applying(_ steps: [AutomationCompositeStep]) -> CompositeProject {
+    func applying(_ steps: [AutomationCompositeStep],
+                  sourceEdits: [String: CompositeSourceEditOverrides] = [:]) -> CompositeProject {
         steps.reduce(self) { current, step in
-            step.applying(to: current)
+            step.applying(to: current, sourceEdits: sourceEdits)
         }
     }
 }
@@ -604,10 +651,11 @@ public extension AutomationWorkflow {
     var hasCompositeSteps: Bool { !composite.isEmpty }
 
     /// Validates this workflow and replays its Composite steps sequentially onto `project`.
-    func applyingComposite(to project: CompositeProject) throws -> CompositeProject {
+    func applyingComposite(to project: CompositeProject,
+                           sourceEdits: [String: CompositeSourceEditOverrides] = [:]) throws -> CompositeProject {
         try validate()
         try project.validate()
-        let result = project.applying(composite)
+        let result = project.applying(composite, sourceEdits: sourceEdits)
         try result.validate()
         return result
     }

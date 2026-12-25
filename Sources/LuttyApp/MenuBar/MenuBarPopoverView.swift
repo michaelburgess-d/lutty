@@ -486,6 +486,8 @@ struct MenuBarPopoverView: View {
                     dismissal: .whileTrue("Clears when screen recording is allowed."))
             }
 
+            if !isLiveSession { MenuBarRecordSetup(record: companion.loadedRecord) }
+
             // Row 1: what starts and stops something live.
             HStack(spacing: 6) {
                 recordKey(live)

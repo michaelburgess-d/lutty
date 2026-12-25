@@ -75,7 +75,8 @@ extension Workspace {
         let crops = exportPreviewAspect == .set
         let note = ExportSummary.framingNote(
             picture: Double(picture.width / picture.height), output: Double(plan.width) / Double(plan.height),
-            crops: crops, fill: plan.fill ?? .color, transparent: plan.preservesAlpha)
+            crops: crops, fill: plan.fill ?? .color, transparent: plan.preservesAlpha,
+            aroundPeople: plan.croppedAroundPeople)
         return note.map { ($0, !crops && (plan.fill ?? .color) == .color) }
     }
 
@@ -179,9 +180,17 @@ extension Workspace {
               sourceSize.width > 0, sourceSize.height > 0 else { return nil }
         let picture = grade.cropBounds(in: CGRect(origin: .zero, size: sourceSize)).size
         guard picture.width > 0, picture.height > 0 else { return nil }
+        let isPhoto = !GradeEngine.isVideo(selection)
+        let wouldCrop: Bool = if target == exportTarget && selectedUserExportPresetID == nil {
+            exportAspect == .set
+        } else if exportFramingIsAutomatic {
+            isPhoto && ExportPresetCatalog.defaultsToFillFrameForPhoto(target.rawValue)
+        } else {
+            exportAspect == .set
+        }
         return ExportSummary.tileFramingNote(picture: Double(picture.width / picture.height),
                                              preset: target.definition?.targetAspectRatio.map { Double($0) },
-                                             crops: exportAspect == .set)
+                                             crops: wouldCrop)
     }
 
     // MARK: Export set outputs

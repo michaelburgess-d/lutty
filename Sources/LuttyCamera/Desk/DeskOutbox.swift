@@ -41,6 +41,14 @@ public enum DeskClipboard {
     /// the file. Editors and web pages that only accept images take the data.
     @discardableResult
     public static func copy(_ files: [URL], to pasteboard: NSPasteboard = .general) -> Bool {
+        guard !files.isEmpty,
+              files.allSatisfy({ url in
+                  guard url.isFileURL else { return false }
+                  var isDirectory: ObjCBool = false
+                  return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) && !isDirectory.boolValue
+              }) else {
+            return false
+        }
         let items = files.map { file in
             let item = NSPasteboardItem()
             item.setString(file.absoluteURL.absoluteString, forType: .fileURL)
@@ -50,6 +58,6 @@ public enum DeskClipboard {
             return item
         }
         pasteboard.clearContents()
-        return !items.isEmpty && pasteboard.writeObjects(items)
+        return pasteboard.writeObjects(items)
     }
 }

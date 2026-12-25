@@ -184,7 +184,8 @@ enum ProjectCommands {
                 exportConfiguration: ProjectExportConfiguration.newProject(kind),
                 unifyState: unifyState,
                 compositeProject: kind == .composite ? CompositeProject(name: name) : nil,
-                recordState: (kind == .composite || kind == .stream) ? ProjectRecordState() : nil,
+                recordState: (kind == .composite || kind == .stream)
+                    ? ProjectRecordState(layoutID: kind == .stream ? "screen" : "default") : nil,
                 batchState: kind == .mediaEdit ? ProjectBatchState() : nil,
                 overwrite: overwrite,
                 keepsReplaced: true

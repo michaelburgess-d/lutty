@@ -1,3 +1,4 @@
+#if os(macOS)
 import Darwin
 import Foundation
 import os
@@ -201,3 +202,14 @@ private final class PipeReader: @unchecked Sendable {
         return lock.withLock { result }
     }
 }
+#else
+import Foundation
+
+/// iOS can't start other programs, so everything that needs FFmpeg says so.
+package final class FFmpegCall: Sendable {
+    package static func run(_ executable: URL, arguments: [String], title: String,
+                    timeout: Duration? = nil, captureStandardError: Bool = false) async throws -> Data {
+        throw LuttyError.message("FFmpeg isn't available on this device.")
+    }
+}
+#endif

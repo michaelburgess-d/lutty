@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+import difflib
 import hashlib
 import json
 import os
@@ -167,64 +168,40 @@ def cli_parity(cli, root):
     assert len(cap_list) == len(set(cap_list)), "duplicate command ids in capabilities"
     cap_ids = set(cap_list)
 
-    parity = json.loads((ROOT / "Tests/Resources/cli-parity.json").read_text())
-    json_commands = parity["commands"]
-    json_ids = {entry["id"] for entry in json_commands}
+    generated = cli.call("docs", "generate", "commands", without_workspace=True)
+    expected_doc = generated["markdown"]
+    commands_doc_path = ROOT / "Docs/commands.md"
+    if not commands_doc_path.is_file():
+        raise AssertionError("Docs/commands.md is missing; run Scripts/dev docs")
+    actual_doc = commands_doc_path.read_text(encoding="utf-8")
+    if actual_doc != expected_doc:
+        diff = "".join(
+            difflib.unified_diff(
+                actual_doc.splitlines(keepends=True),
+                expected_doc.splitlines(keepends=True),
+                fromfile="Docs/commands.md",
+                tofile="generated",
+                n=2,
+            )
+        )
+        diff_lines = diff.splitlines()
+        excerpt = "\n".join(diff_lines[:40])
+        if len(diff_lines) > 40:
+            excerpt += f"\n... ({len(diff_lines) - 40} more diff lines)"
+        raise AssertionError(f"Docs/commands.md is out of date; run Scripts/dev docs\n{excerpt}")
 
-    doc_path = ROOT / "Docs/CLI.md" if (ROOT / "Docs/CLI.md").is_file() else ROOT / "CLI.md"
-    doc_text = doc_path.read_text()
-    # Exclude the Parity inventory gap table so planned-command mentions do not count as command docs.
-    doc_body = re.sub(r"(?ms)^## Parity inventory\b.*?(?=^## |\Z)", "", doc_text)
-    expanded = set()
-    for match in re.finditer(r"`([a-z][a-z0-9-]*(?:\s+[a-z][a-z0-9-]*)?)\s+([a-z][a-z0-9-]*(?:/[a-z][a-z0-9-]*)+)`", doc_body):
-        prefix = match.group(1)
-        for verb in match.group(2).split("/"):
-            expanded.add(f"{prefix} {verb}")
-    list_re = re.compile(
-        r"`([a-z][a-z0-9-]*(?:\s+[a-z][a-z0-9-]*)?)\s+([a-z][a-z0-9-]*)(?:\s+[^`]*)?`"
-        r"((?:(?:\s*,\s*|\s+and\s+)`[a-z][a-z0-9-]*(?:\s+[^`]*)?`)+)"
+    parity = json.loads((ROOT / "Tests/Resources/cli-parity.json").read_text(encoding="utf-8"))
+    entries = parity["entries"]
+    unknown_entries = []
+    for entry in entries:
+        unknown = [cmd for cmd in entry.get("cli", []) if cmd not in cap_ids]
+        if unknown:
+            unknown_entries.append(f"{entry['kind']} {entry['id']}: {unknown}")
+    assert not unknown_entries, (
+        "Tests/Resources/cli-parity.json entries name commands missing from capabilities:\n  "
+        + "\n  ".join(unknown_entries)
     )
-    for match in list_re.finditer(doc_body):
-        prefix = match.group(1)
-        expanded.add(f"{prefix} {match.group(2)}")
-        for verb in re.findall(r"`([a-z][a-z0-9-]*)(?:\s+[^`]*)?`", match.group(3)):
-            expanded.add(f"{prefix} {verb}")
-
-    def in_cli_doc(cmd_id):
-        if cmd_id in expanded:
-            return True
-        if re.search(r"(?<![A-Za-z0-9_-])" + re.escape(cmd_id) + r"(?![A-Za-z0-9_-])", doc_body):
-            return True
-        parts = cmd_id.split()
-        prefix = " ".join(parts[:-1])
-        verb = parts[-1]
-        for match in re.finditer(r"(?<![A-Za-z0-9_-])" + re.escape(prefix) + r"\s+([a-z][a-z0-9-]*(?:/[a-z][a-z0-9-]*)+)", doc_body):
-            if verb in match.group(1).split("/"):
-                return True
-        return False
-
-    in_cap_not_json = sorted(cap_ids - json_ids)
-    in_json_not_cap = sorted(json_ids - cap_ids)
-    json_cap_mismatch = sorted(entry["id"] for entry in json_commands if entry["inCapabilities"] != (entry["id"] in cap_ids))
-    in_cap_not_doc = sorted(cid for cid in cap_ids if not in_cli_doc(cid))
-    json_doc_mismatch = sorted(entry["id"] for entry in json_commands if entry["inCLIdoc"] != in_cli_doc(entry["id"]))
-
-    strict = os.environ.get("LUTTY_PARITY_STRICT") == "1"
-    report = (
-        f"cli_parity ({'strict' if strict else 'report-only'}; capabilities={len(cap_ids)}, json={len(json_ids)}):\n"
-        f"  inCapabilitiesNotInJSON ({len(in_cap_not_json)}): {in_cap_not_json}\n"
-        f"  inJSONNotInCapabilities ({len(in_json_not_cap)}): {in_json_not_cap}\n"
-        f"  jsonInCapabilitiesMismatch ({len(json_cap_mismatch)}): {json_cap_mismatch}\n"
-        f"  inCapabilitiesNotInCLIdoc ({len(in_cap_not_doc)}): {in_cap_not_doc}\n"
-        f"  jsonInCLIdocMismatch ({len(json_doc_mismatch)}): {json_doc_mismatch}"
-    )
-    if strict:
-        assert not in_cap_not_json, f"{report}\ncapabilities missing from cli-parity.json: {in_cap_not_json}"
-        assert not in_json_not_cap, f"{report}\ncli-parity.json commands missing from capabilities: {in_json_not_cap}"
-        assert not json_cap_mismatch, f"{report}\ncli-parity.json inCapabilities mismatch: {json_cap_mismatch}"
-        assert not in_cap_not_doc, f"{report}\ncapabilities commands missing from CLI.md: {in_cap_not_doc}"
-        assert not json_doc_mismatch, f"{report}\ncli-parity.json inCLIdoc mismatch: {json_doc_mismatch}"
-    return report
+    return f"cli_parity ok (capabilities={len(cap_ids)}, entries={len(entries)})"
 
 
 @scenario(name="hardening", tier="smoke", needs_samples=False, needs_ffmpeg=False, tags=("contract", "security"), legacy_suite="prototype")

@@ -614,8 +614,19 @@ private struct FinishBar: View {
                 Button("Retry", action: finish.retry).buttonStyle(LuttyButtonStyle()).fixedSize()
                     .accessibilityIdentifier("lutty.finish.retry")
             }
-            // The solid button shows them once everything is sent.
-            if !result.shown.isEmpty, !finish.isDone {
+            if !result.copyable.isEmpty, !(finish.isDone && finish.isCopyMainWhenDone) {
+                LuttyIconButton(title: "Copy", systemImage: "doc.on.doc",
+                                detail: result.copyable.count == 1
+                                    ? "Copies the exported file to paste into a chat or app."
+                                    : "Copies all \(result.copyable.count) exported files to paste into a chat or app.",
+                                showsTitle: !result.canRetry) {
+                    finish.copyFinished()
+                }
+                .fixedSize()
+                .accessibilityIdentifier("lutty.finish.result.copy")
+            }
+            // The solid button shows them once everything is sent, unless Copy is the main button.
+            if !result.shown.isEmpty, !(finish.isDone && !finish.isCopyMainWhenDone) {
                 LuttyIconButton(title: "Show in Finder", systemImage: "folder", detail: "Selects what was exported.", showsTitle: !result.canRetry) {
                     finish.showInFinder()
                 }
@@ -725,8 +736,15 @@ private struct FinishBar: View {
             }
 
             if finish.isDone {
-                solid("Show in Finder", detail: "Selects what was exported.", action: finish.showInFinder)
-                    .accessibilityIdentifier("lutty.finish.showInFinder")
+                if finish.isCopyMainWhenDone {
+                    solid("Copy", detail: "Copies what was exported to paste into WhatsApp or another app.") {
+                        finish.copyFinished()
+                    }
+                    .accessibilityIdentifier("lutty.finish.copy")
+                } else {
+                    solid("Show in Finder", detail: "Selects what was exported.", action: finish.showInFinder)
+                        .accessibilityIdentifier("lutty.finish.showInFinder")
+                }
             } else {
                 solid(title, detail: (made == [.files] ? destinationDetail + " " : "") + "Nothing is ever overwritten.") { finish.export() }
                     .luttyDisabled(reason: count == 0 ? "None of these files can be read." : nil, title: title)
