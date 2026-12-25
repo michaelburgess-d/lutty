@@ -1633,6 +1633,19 @@ def picture_replace_screen(cli, root):
     expect_blue(sample_rgb(frame_shifted, None, 32, 18), "frame inside shifted replacement")
     expect_red(sample_rgb(frame_past_shifted, None, 32, 18), "frame past shifted replacement")
 
+    # Other routes use the same edited time: source 0.71 s is before the replacement and 1.71 s is inside it.
+    composite = root / "screen.composite.json"
+    cli.call("composite", "new", composite, "--screen", clip, "--layout", "screen",
+             "--width", "64", "--height", "36", "--fps", "30", without_workspace=True)
+    for at, expect in ((0.2, expect_red), (1.2, expect_blue)):
+        composite_frame = root / f"composite-{at}.png"
+        cli.call("composite", "frame", composite_frame, composite, "--time", at)
+        expect(sample_rgb(composite_frame, None, 32, 18), f"composite frame at {at}")
+        extracted = root / f"extracted-{at}"
+        cli.call("frames", "extract", clip, extracted, "--at", at, "--render", "edited", "--include-frame-fx")
+        [extracted_frame] = [path for path in extracted.rglob("*") if path.suffix in (".jpg", ".png")]
+        expect(sample_rgb(extracted_frame, None, 32, 18), f"extracted frame at {at}")
+
     removed = cli.call("picture", "replace", "remove", "--file", str(clip), "--all")
     assert removed["removed"] == 1 and removed["replacements"] == [], removed
 

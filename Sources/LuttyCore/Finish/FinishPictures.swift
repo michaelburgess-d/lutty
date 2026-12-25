@@ -385,7 +385,12 @@ public final class FinishPictures: Sendable {
         var point = Self.representativePoint(in: grade.timeline, sourceDuration: info.duration)
         if let sourceSeconds, sourceSeconds.isFinite {
             let time = min(max(0, sourceSeconds), info.duration)
-            point = (time, time, max(0, time - 0.1), info.duration, nil)
+            // Timed edits use the edited clip's time. A moment that was cut out has none.
+            let edited = grade.timeline.changesPlayback
+                ? grade.timeline.timeMap(sourceDuration: TimelineEdits.roundedTime(info.duration))
+                    .editedTimes(forSourceTime: TimelineEdits.roundedTime(time)).first?.seconds ?? -1
+                : time
+            point = (edited, time, max(0, time - 0.1), info.duration, nil)
         }
         let frame: (image: CIImage, time: Double, hasHDRTransfer: Bool)
         do {

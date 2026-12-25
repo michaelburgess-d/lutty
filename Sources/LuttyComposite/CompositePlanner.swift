@@ -81,6 +81,24 @@ public struct CompositeSourceEditOverrides: Sendable {
         )
     }
 
+    /// The time that the clip's timed edits (replaced screens, text) use: seconds in the clip as edited in Video.
+    /// `isCut` says that the project leaves out more of it.
+    public func gradeTime(for sample: SourceSampleTime, isCut: Bool) -> Double? {
+        guard sample.sourceTime.isNumeric else { return nil }
+        guard let timeMap else { return sample.sourceTime.seconds }
+        var time = sample.localEditedTime
+        if isCut {
+            // Cuts only move later parts up, so the time before them is never earlier than the time after.
+            let step = CMTime(value: 1, timescale: 1000)
+            var candidates = timeMap.editedTimes(forSourceTime: sample.sourceTime)
+            // The end of a cut part belongs to no segment.
+            if candidates.isEmpty { candidates = timeMap.editedTimes(forSourceTime: sample.sourceTime - step) }
+            time = candidates.first { $0 >= time - step } ?? candidates.last ?? time
+        }
+        // The held last frame is still part of the clip, although its time is the end.
+        return sample.isHeld ? max(0, time.seconds - 0.001) : time.seconds
+    }
+
     /// Merges explicit `grade`, `cropRectangle`, and `geometry` overrides into a single `Grade` to run through
     /// `GradeEngine.render`, or returns `nil` when no visual grade/crop/geometry edit is active.
     public func effectiveVisualGrade() -> Grade? {
