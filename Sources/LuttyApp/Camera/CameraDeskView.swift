@@ -46,9 +46,11 @@ private struct DeskContent: View {
                 DeskPanel(symbol: "camera", title: "Connecting to the camera…", isWaiting: true,
                           lines: ["This takes a few seconds."])
             case .failed(let reason):
-                DeskPanel(symbol: "exclamationmark.triangle", title: "The camera is connected but not answering",
-                          lines: [reason, "Close other apps that use the camera, such as Imaging Edge or Photos. Then try again."],
-                          actionTitle: "Try Again", action: desk.tryAgain)
+                let lines = desk.capabilities.hasConnectionHelp
+                    ? [reason, "Close other apps that use the camera, such as Imaging Edge or Photos. Then try again."]
+                    : [reason]
+                DeskPanel(symbol: "exclamationmark.triangle", title: "\(desk.capabilities.sentenceSubject) is connected but not answering",
+                          lines: lines, actionTitle: "Try Again", action: desk.tryAgain)
             case .released:
                 DeskPanel(symbol: "moon", title: "Lutty let go of the camera", lines: ["It does this when the Mac sleeps or Lutty was about to quit."],
                           actionTitle: "Connect Again", action: desk.tryAgain)
@@ -128,15 +130,29 @@ private struct ConnectPanel: View {
                 "Put the camera and this Mac on the same Wi-Fi or hotspot, then start.",
                 "Each photo you take appears here by itself.",
                 "Or connect the camera with a USB cable.",
-            ], actionTitle: "Start Receiving", action: desk.startReceiving, others: otherSources)
+            ], actionTitle: "Start Receiving", action: desk.startReceiving, others: otherSources + guides)
         } else {
             DeskPanel(symbol: "cable.connector", title: "Connect your camera", isWaiting: true, lines: [
                 "Switch the camera on and plug it in with a USB cable that carries data.",
                 "On the camera, choose Remote Shoot to shoot and pick, or Mass Storage to pick only.",
                 "You can also put its card in a reader.",
                 "To get photos over Wi-Fi without a cable, connect once in Remote Shoot and choose Receive over Wi-Fi.",
-            ], footnote: "Lutty is looking. This screen changes by itself.", others: otherSources)
+            ], footnote: "Lutty is looking. This screen changes by itself.", others: otherSources + guides)
         }
+    }
+
+    /// Practise on a sample until there is a drone to read.
+    private var guides: [DeskChoice] {
+        guard desk.workspace.tutorials.run == nil else { return [] }
+        return [.init("Guide: \(TutorialGuide.flyPickShare.title)", {
+            let workspace = desk.workspace
+            Task {
+                // Leaves the Camera page only once there is a practice project, so Cancel stays here.
+                guard await workspace.prepareTutorialProjectIfNeeded(for: .flyPickShare) else { return }
+                desk.leave()
+                workspace.beginTutorial(.flyPickShare)
+            }
+        })]
     }
 
     /// Without a camera, the newest pictures may be in Photos or on a phone.
@@ -176,7 +192,7 @@ private struct DeskTopBar: View {
             ReceiveControl(desk: desk, receiver: desk.receiver)
             if desk.screen == .pick, desk.library == .ready, !desk.roll.items.isEmpty { piles }
             LuttyCloseButton(label: "Leave Camera",
-                             detail: desk.source == .camera ? "Go back to Lutty. The camera's settings go back too." : "Go back to Lutty.",
+                             detail: desk.capabilities.hasCameraSettings ? "Go back to Lutty. The camera's settings go back too." : "Go back to Lutty.",
                              accessibilityIdentifier: "lutty.camera.leave", key: ControlKey.camera(.leave), action: desk.leave)
         }
         .padding(.horizontal, 14)
@@ -260,7 +276,7 @@ private struct DeskTopBar: View {
 
     private func sourceDetail(_ source: CameraDesk.Source) -> String {
         switch source {
-        case .camera: "A connected Sony camera or its memory card."
+        case .camera: "A connected camera, drone or memory card."
         case .photos: "The newest photos and clips in Apple Photos."
         case .iPhone: "Photos and clips on an iPhone connected by cable."
         }
@@ -268,10 +284,10 @@ private struct DeskTopBar: View {
 
     private func tooltip(_ pile: PickPile) -> String {
         switch pile {
-        case .picks: desk.source == .camera ? "Pictures with five stars, from the camera or from Lutty. New ones come first."
+        case .picks: desk.capabilities.hasCameraStars ? "Pictures with five stars, from the camera or from Lutty. New ones come first."
             : "Pictures you gave five stars in Lutty. New ones come first."
         case .review: "Not decided yet. Each burst is one picture, the best of it, and the blurred ones come last."
-        case .all: desk.source == .photos ? "The newest \(CameraDesk.photosLimit) photos and clips in Photos." : "Everything \(desk.source.place)."
+        case .all: desk.source == .photos ? "The newest \(CameraDesk.photosLimit) photos and clips in Photos." : "Everything \(desk.capabilities.place)."
         }
     }
 }

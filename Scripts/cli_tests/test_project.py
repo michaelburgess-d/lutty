@@ -648,6 +648,13 @@ def virtual_copies(cli, root):
     # The project's list of files names only real ones.
     assert "lutty-vc" not in (project / "project.json").read_text()
 
+    # A Reel project shows only the original, which isn't reported missing. Naming the copy explains itself.
+    as_reel = root / "AsReel.luttyproj"
+    shutil.copytree(project, as_reel)
+    _pcall(cli, as_reel, "project", "kind", "set", "reel")
+    assert _pcall(cli, as_reel, "unify", "plan", "--scope", "all")["inputs"] == [cli_path(photo)]
+    assert "virtual copy" in cli.call("unify", "plan", copy, without_workspace=True, expected=("E_MEDIA", 1))
+
     # A collection would show the original's edits in place of the copy's, so it takes the picture only without edits.
     call("collection", "create", "Set")
     call("collection", "add", "Set", copy, expected=("E_COLLECTION", 1))

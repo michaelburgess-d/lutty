@@ -681,12 +681,12 @@ struct TutorialPanel: View {
 
     @ViewBuilder
     private func feedback(_ completion: GuidedTutorials.Completion) -> some View {
-        Label("Well done. You finished \(completion.guide.title).", systemImage: "checkmark.circle.fill")
+        Label(completion.headline, systemImage: completion.symbol)
             .font(LuttyTheme.sectionFont)
             .foregroundStyle(LuttyTheme.accent)
             .fixedSize(horizontal: false, vertical: true)
             .accessibilityAddTraits(.isHeader)
-        Text(completion.guide.recap)
+        Text(completion.summary)
             .fixedSize(horizontal: false, vertical: true)
         if !completion.skippedStepTitles.isEmpty {
             Text("Skipped: \(completion.skippedStepTitles.joined(separator: ", "))")
@@ -761,6 +761,24 @@ struct TutorialCoach: View {
     @AccessibilityFocusState private var calloutFocused: Bool
     let anchors: [TutorialMarker: Anchor<CGRect>]
 
+    /// Opens the folded sections that hold this step's control.
+    private func openSections(for step: TutorialTarget) {
+        switch step {
+        case .streamConnectApp: LuttySectionRegistry.open("record.stream.connect")
+        case .streamDisplayPreset: LuttySectionRegistry.open("record.stream.display")
+        case .streamLayout, .streamRecordToo: LuttySectionRegistry.open("record.stream")
+        case .reelCover:
+            LuttySectionRegistry.open("export.settings")
+            LuttySectionRegistry.open("export.settings.reelCover")
+            // Once the sections have opened, there is something to scroll to.
+            Task { tutorials.focusTarget() }
+        case .copyCaption:
+            LuttySectionRegistry.open("export.notes")
+            Task { tutorials.focusTarget() }
+        default: break
+        }
+    }
+
     init(workspace: Workspace, anchors: [TutorialMarker: Anchor<CGRect>]) {
         _workspace = ObservedObject(wrappedValue: workspace)
         _tutorials = ObservedObject(wrappedValue: workspace.tutorials)
@@ -796,12 +814,7 @@ struct TutorialCoach: View {
             calloutFocused = step != nil
             // A step can be met already when it starts, such as a selection left from earlier.
             tutorials.selectionChanged(workspace.batchSelection)
-            switch step {
-            case .streamConnectApp: LuttySectionRegistry.open("record.stream.connect")
-            case .streamDisplayPreset: LuttySectionRegistry.open("record.stream.display")
-            case .streamLayout, .streamRecordToo: LuttySectionRegistry.open("record.stream")
-            default: break
-            }
+            if let step { openSections(for: step) }
         }
         .onChange(of: workspace.batchSelection) { _, selection in tutorials.selectionChanged(selection) }
         .onChange(of: pendingJobStates, initial: true) { _, _ in
@@ -1055,7 +1068,9 @@ struct TutorialCoach: View {
                     if run.step.target?.followsSource ?? true, let source = run.source, workspace.selection != source {
                         workspace.openExample(source)
                     }
-                    if run.step.target == .applyCrop, !workspace.cropEditing { workspace.setCropPreset(.square) }
+                    if run.step.target == .applyCrop, !workspace.cropEditing { workspace.beginCrop() }
+                    if run.step.target == .copyForWhatsApp { workspace.showLayoutRegion(.selector) }
+                    if let step = tutorials.expected { openSections(for: step) }
                     tutorials.focusTarget()
                 }
             }
@@ -1071,7 +1086,7 @@ struct TutorialCoach: View {
     private func inPlaceCompletionCard(_ completion: GuidedTutorials.Completion) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 6) {
-                Label("Well done. You finished \(completion.guide.title).", systemImage: "checkmark.circle.fill")
+                Label(completion.headline, systemImage: completion.symbol)
                     .font(LuttyTheme.sectionFont)
                     .foregroundStyle(LuttyTheme.accent)
                     .fixedSize(horizontal: false, vertical: true)
@@ -1082,7 +1097,7 @@ struct TutorialCoach: View {
                 }
             }
 
-            Text(completion.guide.recap)
+            Text(completion.summary)
                 .font(LuttyTheme.bodyFont)
                 .foregroundStyle(LuttyTheme.secondary)
                 .fixedSize(horizontal: false, vertical: true)

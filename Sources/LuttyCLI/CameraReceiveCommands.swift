@@ -19,14 +19,8 @@ extension CameraCommands {
         do { events = try await receiver.start() } catch {
             throw (error as? ReceiverError).map(receiverFailure) ?? failure(error)
         }
-        let signals = [SIGINT, SIGTERM].map { number in
-            signal(number, SIG_IGN)
-            let source = DispatchSource.makeSignalSource(signal: number, queue: .global())
-            source.setEventHandler { stop.request() }
-            source.resume()
-            return source
-        }
-        defer { signals.forEach { $0.cancel() } }
+        let signals = handleSignals { stop.request() }
+        defer { stopHandling(signals) }
         let start = ContinuousClock.now
         let timer = Task {
             try await stop.sleep(.seconds(length))

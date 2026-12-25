@@ -223,6 +223,8 @@ enum PaletteCommand: Sendable {
     case compositeRemovePassage
     /// Runs a Media › Collections command.
     case collection(CollectionPaletteCommand)
+    /// Opens Media › Clip Sequence for the selected video.
+    case makeClipSequence
     /// Opens the Activity delivery report for the most recent completed export.
     case inspectLastExport
     /// Opens the Activity delivery report for the most recent completed export without starting a full scan.
@@ -671,7 +673,7 @@ extension Workspace {
             return [.openFolder, .importMedia, .importStyles, .fullScreenPreview, .openSegmentSpeed, .pasteEditsSpecial, .showHistory, .focusSearch,
                     .focusGenerationPrompt, .reviewGeneration, .commandPalette, .retouch, .openModels, .openCamera, .styleAndSend].contains(action)
         case .recentFolder, .control, .inspectorSection, .setting, .tutorial, .resumeTutorial, .helpTopic, .whatsNew,
-             .findFrames, .goToTime, .setShotVolume, .inspectLastExport, .showLastExportReport, .createVirtualCopy, .renameVirtualCopy:
+             .findFrames, .goToTime, .setShotVolume, .makeClipSequence, .inspectLastExport, .showLastExportReport, .createVirtualCopy, .renameVirtualCopy:
             // A jump needs the palette gone to show the control, setting or help view it opens.
             return true
         case .collection(let command):
@@ -919,6 +921,10 @@ extension Workspace {
                 collections.togglePin()
             case .repeatPicture:
                 collections.repeatPlacement()
+            }
+        case .makeClipSequence:
+            if let video = singleSelectedVideoForClips {
+                clips.open(film: video)
             }
         case .inspectLastExport:
             inspectLastExport()
@@ -1323,12 +1329,23 @@ extension Workspace {
                 guard collectionsActive, !collections.activePlacements.isEmpty else { return "Open a collection with pictures first" }
                 return nil
             case .pinPicture:
+                guard !collections.isSearchActive else { return "Close the search first" }
                 guard collectionsActive, !collections.selectedPlacementIDs.isEmpty else { return "Select a picture in Collections first" }
                 return nil
             case .repeatPicture:
+                guard !collections.isSearchActive else { return "Close the search first" }
                 guard collectionsActive, collections.currentPlacement != nil else { return "Select a picture in Collections first" }
                 return nil
             }
+        case .makeClipSequence:
+            if !hasActiveProject { return "Open or start a project first" }
+            if !supportsClips { return "Clip sequences need a Photo & Video or Reel project" }
+            if clipsActive { return nil }
+            if batchSelection.count > 1 { return "Select a single video first" }
+            guard let video = singleSelectedVideoForClips, GradeEngine.isVideo(video) else {
+                return "Select a video first"
+            }
+            return nil
         case .inspectLastExport:
             return jobs.latestInspectableExportJobID == nil ? "Export a file first" : nil
         case .showLastExportReport:
@@ -1709,6 +1726,15 @@ extension Workspace {
             )
             entries.append((entry, .collection(command)))
         }
+        let makeClipSequenceEntry = PaletteEntry(
+            id: "clips.makeSequence",
+            kind: .action,
+            title: "Make Clip Sequence…",
+            keywords: ["clip", "clips", "sequence", "split", "lesson", "chapters", "moments", "silence", "video"],
+            suggestedAction: "Open",
+            disabledReason: paletteUnavailableReason(.makeClipSequence)
+        )
+        entries.append((makeClipSequenceEntry, .makeClipSequence))
         let inspectLastExportEntry = PaletteEntry(
             id: "action.inspectLastExport",
             kind: .action,

@@ -1830,6 +1830,7 @@ extension Workspace {
         if !automation.loaded { return "Workflows are still loading." }
         if automation.running { return "Wait for the running workflow to finish." }
         if !automation.canEdit { return "Wait for the workflow to finish saving or processing steps." }
+        if command == .recordCurrentFile, clipsActive { return "Not available in Clip Sequence." }
         if command == .recordCurrentFile, selection == nil { return "Show a photo or video in the preview to record edits on it." }
         return nil
     }

@@ -108,7 +108,7 @@ public struct ExportRunReport: Equatable, Sendable {
 
     private static func files(_ count: Int) -> String { "\(count) \(count == 1 ? "file" : "files")" }
 
-    private static func sentence(_ text: String) -> String {
+    static func sentence(_ text: String) -> String {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let last = trimmed.last else { return "No reason was given." }
         return ".!?…".contains(last) ? trimmed : trimmed + "."

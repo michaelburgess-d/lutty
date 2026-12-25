@@ -116,6 +116,16 @@ enum ProjectWorkspaceBridge {
             }
             return
         }
+        if commandID.hasPrefix("clips ") {
+            guard manifest.kind.supportsClipSequences else {
+                throw CLIError.failed(
+                    "E_PROJECT_KIND_MISMATCH",
+                    "Project '\(manifest.name)' is a \(manifest.kind.displayName) project. "
+                        + "Clip sequences belong to Photo & Video and Reel projects."
+                )
+            }
+            return
+        }
         if commandID.hasPrefix("composite ") {
             guard manifest.kind == .composite else {
                 throw CLIError.failed(

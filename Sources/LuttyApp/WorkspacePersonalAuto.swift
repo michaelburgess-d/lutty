@@ -1111,8 +1111,23 @@ extension Workspace {
         let key = suggestion.key
         personalAutoDismissedSuggestionKeys.insert(key)
         personalAutoSuggestionRequest += 1
-        _ = enqueueSuggestionStep(priority: .userInitiated) {
-            try? AutoBiasStore.shared.dismissSuggestion(for: key)
+        let work = enqueueSuggestionStep(priority: .userInitiated) { () async -> String? in
+            do {
+                try AutoBiasStore.shared.dismissSuggestion(for: key)
+                return nil
+            } catch {
+                return FailureText(
+                    doing: "remember that you dismissed the suggestion",
+                    unaffected: "Your files are unchanged.",
+                    error: error
+                ).text
+            }
+        }
+        Task { @MainActor [weak self] in
+            guard let failure = await work.value, let self else { return }
+            self.personalAutoNotice = failure
+            self.status = failure
+            luttyAnnounce(failure)
         }
     }
 }

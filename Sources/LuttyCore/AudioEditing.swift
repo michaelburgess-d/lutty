@@ -149,8 +149,8 @@ public enum AudioEditing {
                 && deliveries.allSatisfy { formats[$0.key] == $0.value.key }
         }
 
-        fileprivate func gain(for trackID: CMPersistentTrackID, edits: AudioEdits,
-                              delivery: AudioDeliveryFormat) -> Double? {
+        func gain(for trackID: CMPersistentTrackID, edits: AudioEdits,
+                  delivery: AudioDeliveryFormat) -> Double? {
             guard source == edits.loudnessSource, formats[trackID] == delivery.key else { return nil }
             return gains[trackID]
         }
@@ -673,8 +673,8 @@ public enum AudioEditing {
     }
 
     /// Read the primary audio track and retain its peaks in edited timeline coordinates.
-    public static func waveform(for asset: AVAsset, bins: Int = 256) async throws -> StereoWaveform? {
-        let count = max(1, min(4_096, bins))
+    public static func waveform(for asset: AVAsset, bins: Int = 256, limit: Int = 4_096) async throws -> StereoWaveform? {
+        let count = max(1, min(limit, bins))
         guard let track = try await primaryTrack(in: asset) else { return nil }
         let duration = try await asset.load(.duration).seconds
         guard duration.isFinite, duration > 0, let stream = try await format(of: track) else { return nil }

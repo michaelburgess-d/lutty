@@ -554,6 +554,24 @@ public enum MediaPlaces {
         displayName(for: coordinate.rounded, savedNames: savedNames)
     }
 
+    /// Plain-English notice shown when original files holding a location leave Lutty (dragged out of Media
+    /// to another app, or revealed in Finder). Never includes coordinates or place names.
+    public static func originalLocationNotice(located: Int, total: Int) -> String? {
+        guard located > 0, total > 0 else { return nil }
+        let count = min(located, total)
+        let tail = "Exported copies leave it out unless you choose to include it."
+        if total == 1 {
+            return "This original includes where it was taken. \(tail)"
+        }
+        if count == total {
+            return "These \(total) originals include where they were taken. \(tail)"
+        }
+        if count == 1 {
+            return "1 of these \(total) originals includes where it was taken. \(tail)"
+        }
+        return "\(count) of these \(total) originals include where they were taken. \(tail)"
+    }
+
     /// Summarizes saved place names across a Day or Event group's items without returning raw coordinates.
     public static func groupPlaceLabel(
         for items: [MediaGrouping.Item],

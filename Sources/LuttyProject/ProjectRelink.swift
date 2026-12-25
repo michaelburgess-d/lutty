@@ -70,7 +70,7 @@ public enum ProjectRelink {
     /// Undo could not tell the two files apart afterwards.
     public static func useProblem(
         _ replacement: URL, reel: UnifyCommit?, composite: CompositeProject?, compositeFolder: URL?,
-        record: ProjectRecordState? = nil, collections: ProjectCollections? = nil
+        record: ProjectRecordState? = nil, collections: ProjectCollections? = nil, clips: ProjectClipSequences? = nil
     ) -> String? {
         let probe = ProjectPathRemap(files: [LibraryPathKey.normalizedFilePath(replacement.path): "/"])
         let place: String? = if let reel, (try? probe.updated(reel)) != nil {
@@ -81,6 +81,8 @@ public enum ProjectRelink {
             "the Record setup"
         } else if let collections, (try? probe.updated(collections)) != nil {
             "a collection"
+        } else if let clips, (try? probe.updated(clips)) != nil {
+            "a clip sequence"
         } else {
             nil
         }
@@ -107,8 +109,8 @@ public enum ProjectRelink {
             }
             if let problem = useProblem(move.replacement, reel: opened.unifyState?.commit,
                                         composite: opened.compositeProject, compositeFolder: opened.compositeFolder,
-                                        record: opened.recordState,
-                                        collections: opened.collections) {
+                                         record: opened.recordState,
+                                         collections: opened.collections, clips: opened.clips) {
                 throw ProjectRelinkRefusal(problem)
             }
         }
@@ -199,6 +201,7 @@ extension ProjectSidecars {
         if let record { try ProjectPackageStore.saveRecordState(record, in: packageURL) }
         if let batch { try ProjectPackageStore.saveBatchState(batch, in: packageURL) }
         if let collections { try ProjectPackageStore.saveCollections(collections, in: packageURL) }
+        if let clips { try ProjectPackageStore.saveClipSequences(clips, in: packageURL) }
         try ProjectPackageStore.saveExportConfiguration(exportConfiguration, in: packageURL)
         var manifest = manifest
         manifest.pendingMoves = nil

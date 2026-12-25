@@ -209,13 +209,19 @@ enum TutorialTarget: Hashable {
     case streamFocus
     /// Toggled Record while on air off air under Record › Stream › Layout & Recording.
     case streamRecordToo
+    /// Copy for WhatsApp on the tutorial's source. It has no button, so the Media Tray is marked, whose menu offers it.
+    case copyForWhatsApp
+    /// Made the frame at the playhead the Reel cover. Mark Use This Frame.
+    case reelCover
+    /// Copied the source's caption under Export › Post Notes. Mark the caption, which has to be written first.
+    case copyCaption
 
     var area: TutorialArea {
         switch self {
         // A section reached from a grouped title, such as Workflows under Batch, has no rail icon of its own.
         case .tab(let page): page.railPage == page ? .rail : .window
         case .play, .scrub, .split, .speed, .freeze, .select, .reelAdd, .trimStart, .trimEnd,
-             .streamSafeArea, .streamLayout, .streamFocus: .preview
+             .streamSafeArea, .streamLayout, .streamFocus, .copyForWhatsApp: .preview
         case .addMoment: .preview // VIDEO tutorials (round 2): Add Moment sits beside the timeline.
         case .pause: .window
         // MEDIA, PROJECTS & EXPORT tutorials: the project menu, the Project Hub and Enhance sit on the stage; the
@@ -268,8 +274,10 @@ enum TutorialTarget: Hashable {
         // MEDIA, PROJECTS & EXPORT tutorials: save panels, the Project Hub's kind cards and scrolling list, and
         // Enhance's popovers need the rest of the window.
         case .closeProject, .newProject, .saveProject, .openProject, .enhance, .enhanceResult: false
-        // Whole-job scenario tutorials: scrubbing before Q/W, edge drags, Show in Finder, and Stream off-air rehearsal keys need the window.
-        case .trimStart, .trimEnd, .revealExport,
+        // The crop is moved on the picture before it is applied.
+        case .applyCrop: false
+        // Whole-job scenario tutorials: scrubbing before Q/W or a cover, edge drags, typing, menus, Show in Finder, and Stream off-air rehearsal keys need the window.
+        case .trimStart, .trimEnd, .revealExport, .copyForWhatsApp, .reelCover, .copyCaption,
              .streamConnectApp, .streamDisplayPreset, .streamSafeArea, .streamLayout, .streamFocus, .streamRecordToo: false
         default: true
         }
@@ -278,7 +286,7 @@ enum TutorialTarget: Hashable {
     /// Steps that finish the tutorial only when their render is done, rather than when they are performed.
     var completesWithRender: Bool {
         switch self {
-        case .export, .batchExport, .reelExport: true
+        case .export, .batchExport, .reelExport, .copyForWhatsApp: true
         default: false
         }
     }
@@ -390,6 +398,9 @@ extension TutorialTarget {
         case .streamLayout: .init(.streamLayout)
         case .streamFocus: .init(.streamFocus)
         case .streamRecordToo: .init(.streamRecordToo)
+        case .copyForWhatsApp: .init(.copyForWhatsApp)
+        case .reelCover: .init(.reelCover)
+        case .copyCaption: .init(.copyCaption)
         }
     }
 
@@ -535,6 +546,9 @@ extension TutorialTarget {
         case .streamLayout: self = .streamLayout
         case .streamFocus: self = .streamFocus
         case .streamRecordToo: self = .streamRecordToo
+        case .copyForWhatsApp: self = .copyForWhatsApp
+        case .reelCover: self = .reelCover
+        case .copyCaption: self = .copyCaption
         }
     }
 }
@@ -600,6 +614,11 @@ final class GuidedTutorials: ObservableObject {
         var exportError: String?
         /// Titles of steps skipped during this run (`UX-128`).
         var skippedSteps: [String] = []
+        var skippedIndices: Set<Int> = []
+        /// The first step the person had to do: later than 0 after resuming, or when the first page was open already.
+        var firstIndex = 0
+        /// True when it carried on from an earlier run. What was done or skipped then isn't known.
+        var isResumed = false
         /// True when Unify already had files at step 1 and the user is choosing Start Fresh vs Use My Reel (`UX-287`).
         var pendingReelChoice: Bool = false
         /// True when the user's open workflow draft was stashed for this tutorial (`UX-287`).
@@ -631,11 +650,32 @@ final class GuidedTutorials: ObservableObject {
         let output: URL?
         /// Titles of steps the user skipped during the run (`UX-128`).
         let skippedStepTitles: [String]
+        /// Titles of the steps the person did in this run.
+        let doneStepTitles: [String]
+        let isResumed: Bool
 
-        init(guide: TutorialGuide, output: URL?, skippedStepTitles: [String] = []) {
-            self.guide = guide
+        init(_ run: Run, output: URL?) {
+            guide = run.guide
             self.output = output
-            self.skippedStepTitles = skippedStepTitles
+            skippedStepTitles = run.skippedSteps
+            doneStepTitles = run.steps.indices.filter { $0 >= run.firstIndex && !run.skippedIndices.contains($0) }
+                .map { run.steps[$0].title }
+            isResumed = run.isResumed
+        }
+
+        /// Every step was done, so the guide's own recap is true.
+        var isWhole: Bool { skippedStepTitles.isEmpty && !isResumed }
+
+        var headline: String {
+            isWhole ? "Well done. You finished \(guide.title)." : "You reached the end of \(guide.title)."
+        }
+
+        var symbol: String { isWhole ? "checkmark.circle.fill" : "flag.fill" }
+
+        var summary: String {
+            if isWhole { return guide.recap }
+            if doneStepTitles.isEmpty { return "You skipped every step. Start it again from Help when you want to practise." }
+            return "\(isResumed ? "Since you resumed, you did" : "You did"): \(doneStepTitles.joined(separator: ", "))."
         }
 
         var outputIsFolder: Bool { output?.hasDirectoryPath ?? false }
@@ -697,6 +737,8 @@ final class GuidedTutorials: ObservableObject {
         guard !steps.isEmpty else { return }
         let clamped = min(max(0, stepIndex), steps.count - 1)
         var restored = Run(guide: guide, steps: steps, index: clamped)
+        restored.firstIndex = clamped
+        restored.isResumed = clamped > 0
         for priorIndex in 0..<clamped {
             let prior = steps[priorIndex]
             let resolved = Self.resolve(prior, in: examples)
@@ -728,6 +770,7 @@ final class GuidedTutorials: ObservableObject {
     func skipStep() {
         guard var current = run, !current.isWaiting else { return }
         current.skippedSteps.append(current.step.title)
+        current.skippedIndices.insert(current.index)
         current.pendingReelChoice = false
         if case .example(let kind) = current.step.target, current.source == nil {
             let sample = Self.resolve(current.step, in: examples).first ?? kind.preferred(in: examples)
@@ -741,6 +784,7 @@ final class GuidedTutorials: ObservableObject {
            current.index + 1 < current.steps.count,
            current.steps[current.index + 1].action.kind == .revealExport {
             current.skippedSteps.append(current.steps[current.index + 1].title)
+            current.skippedIndices.insert(current.index + 1)
             current.index += 1
         }
         if current.index >= current.steps.count - 1 {
@@ -750,6 +794,14 @@ final class GuidedTutorials: ObservableObject {
             current.index += 1
             run = current
         }
+    }
+
+    /// Starts at the second step when the page the first one asks for is already open.
+    func passOverFirstStep() {
+        guard var current = run, current.index == 0, current.steps.count > 1 else { return }
+        current.index = 1
+        current.firstIndex = 1
+        run = current
     }
 
     func setPendingReelChoice(_ pending: Bool) {
@@ -873,8 +925,10 @@ final class GuidedTutorials: ObservableObject {
 
     // MARK: Completion
 
+    /// Export, or Copy for WhatsApp on its own step, queued `job`. The step waits for it.
     func exportQueued(_ job: AppExportJob) {
-        guard run?.step.target == .export, run?.source == job.source else { return }
+        let step: TutorialTarget = job.copyToClipboardAtChangeCount == nil ? .export : .copyForWhatsApp
+        guard run?.step.target == step, run?.source == job.source else { return }
         run?.pendingExports = [job.id]
         run?.exportFolder = nil
         run?.exportError = nil
@@ -935,7 +989,11 @@ final class GuidedTutorials: ObservableObject {
                 run?.pendingExports = remaining
             }
         case .failed, .cancelled:
-            let action = current.step.target == .batchExport ? "Click Export again" : "Click Export to try again"
+            let action = switch current.step.target {
+            case .batchExport: "Click Export again"
+            case .copyForWhatsApp: "Press ⇧⌘E to try again"
+            default: "Click Export to try again"
+            }
             exportFailed(job.error ?? (job.status == .cancelled ? "The export was cancelled. \(action)."
                 : "The export failed. Check the destination and try again."))
         case .waiting, .rendering:
@@ -969,11 +1027,12 @@ final class GuidedTutorials: ObservableObject {
 
     private func complete(output: URL?) {
         guard let current = run else { return }
-        let result = Completion(guide: current.guide, output: output, skippedStepTitles: current.skippedSteps)
+        let result = Completion(current, output: output)
         completion = result
         inPlaceCompletion = result
         self.run = nil
-        LuttySettings.shared.markTutorialCompleted(current.guide.rawValue)
+        // Skipping to the end is not practice, so Help shows no tick for it.
+        if !result.doneStepTitles.isEmpty { LuttySettings.shared.markTutorialCompleted(current.guide.rawValue) }
         LuttySettings.shared.clearResumeTutorial()
         onRunEnded?(current.guide, .completed, current.source, current.stashedWorkflowDraft, current.stashedUnifyReel)
     }
@@ -1034,6 +1093,8 @@ extension Workspace {
            current.kind == targetKind {
             return true
         }
+        let before = projectSession.activeProject?.manifest.id
+        let remembered = (url: tutorials.previousProjectURLBeforeTutorial, name: tutorials.previousProjectNameBeforeTutorial)
         if let current = projectSession.activeProject, !current.isScratch {
             tutorials.recordPreviousProjectBeforeTutorial(
                 url: current.packageURL,
@@ -1042,7 +1103,13 @@ extension Workspace {
         }
         // It closes the open project itself, so nothing else can open in between and be taken for the practice one.
         guard let practice = await createProject(kind: targetKind, name: "Tutorial · \(guide.title)"),
-              projectSession.activeProject?.manifest.id == practice else { return false }
+              projectSession.activeProject?.manifest.id == practice else {
+            // After Cancel the same project is still open, so there is nothing to offer a way back to.
+            if let before, projectSession.activeProject?.manifest.id == before {
+                tutorials.recordPreviousProjectBeforeTutorial(url: remembered.url, displayName: remembered.name)
+            }
+            return false
+        }
         tutorials.markTutorialScratchProjectActive(true, projectID: practice)
         return true
     }
@@ -1090,6 +1157,7 @@ extension Workspace {
     func beginIsolatedTutorial(_ guide: TutorialGuide) async {
         guard await prepareTutorialProjectIfNeeded(for: guide) else { return }
         beginTutorial(guide)
+        if guide == .teachLive, page == .record, record.section == .stream { tutorials.passOverFirstStep() }
     }
 
     /// Cancels the active tutorial and closes its practice project.

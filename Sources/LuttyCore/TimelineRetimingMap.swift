@@ -93,6 +93,16 @@ public struct TimelineRetimingMap: Sendable {
                 let sourceStart = max(before.sourceStart, after.sourceStart)
                 let sourceEnd = min(before.sourceEnd, after.sourceEnd)
                 guard sourceEnd - sourceStart > Self.epsilon else { continue }
+                if before.isGap || after.isGap {
+                    // A partly kept gap has rate 0 on its segment; map its source span linearly so timed items survive.
+                    guard before.isGap && after.isGap else { continue }
+                    pieces.append(Piece(oldStart: before.start + (sourceStart - before.sourceStart),
+                                        oldEnd: before.start + (sourceEnd - before.sourceStart),
+                                        newStart: after.start + (sourceStart - after.sourceStart),
+                                        newEnd: after.start + (sourceEnd - after.sourceStart),
+                                        footage: nil))
+                    continue
+                }
                 pieces.append(Piece(oldStart: before.editedTime(forSourceTime: sourceStart),
                                     oldEnd: before.editedTime(forSourceTime: sourceEnd),
                                     newStart: after.editedTime(forSourceTime: sourceStart),

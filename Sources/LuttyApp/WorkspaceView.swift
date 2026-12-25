@@ -109,7 +109,10 @@ struct WorkspaceView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .overlay(alignment: .bottom) {
-                    ExportSuccessBanner()
+                    VStack(spacing: 8) {
+                        OriginalLocationNoticeBanner(center: workspace.originalLocationNotices)
+                        ExportSuccessBanner()
+                    }
                 }
                 .overlay(alignment: isLeft ? .topLeading : .topTrailing) {
                     // With no inspector to cover, the guide lies over the edge where it would be.
@@ -499,6 +502,7 @@ struct WorkspaceView: View {
                 || workspace.isCompositeActive
                 || isCompositionExport
                 || workspace.collectionsActive
+                || workspace.clipsActive
                 || workspace.isWorkflowGraphCanvasActive
                 || (!workspace.multiPreviewEffective
                     && [.settings, .help, .updates, .batch, .generation, .automation].contains(workspace.page)
@@ -690,7 +694,12 @@ private struct WorkspaceLifecycleModifier: ViewModifier {
                     navigation.usesFullSizeContentView = fullSize
                 }
             })
-            .dropDestination(for: URL.self) { urls, _ in workspace.dropFiles(urls) }
+            .dropDestination(for: URL.self) { urls, _ in
+                workspace.originalLocationNotices.clearActiveDrag()
+                return workspace.dropFiles(urls)
+            } isTargeted: { targeted in
+                workspace.originalLocationNotices.handleWindowDragTargeting(targeted)
+            }
             .sheet(item: pasteSpecialRequest) { request in
                 PasteSpecialSheet(workspace: workspace, request: request)
             }
@@ -772,6 +781,7 @@ private struct PreviewTrayHost: View {
                     recordCapture: workspace.historyDocument == .recordCapture ? workspace.record : nil,
                     workflowGraph: workspace.historyDocument == .workflowGraph ? workspace.automation : nil,
                     collections: workspace.historyDocument == .collections ? workspace.collections : nil,
+                    clips: workspace.clipsActive ? workspace.clips : nil,
                     showHistory: $workspace.showEditHistory,
                     apply: { direction, scope, target in
                         if scope == nil, target == nil {
@@ -838,6 +848,7 @@ private struct InfoTrayHost: View {
             isSourceClipTab,
             !workspace.cullActive,
             !workspace.collectionsActive,
+            !workspace.clipsActive,
             workspace.selection != nil {
             InfoTrayProjectContext(
                 projectName: project.displayName,
@@ -966,11 +977,12 @@ struct WorkspaceColumnHost: View {
     @ObservedObject var automation: AutomationWorkspace
     let layout: LuttyCore.PreviewLayout
 
-    private enum PrimarySlot { case hub, stage, storyboard, composite, record, workflowGraph, collections }
+    private enum PrimarySlot { case hub, stage, storyboard, composite, record, workflowGraph, collections, clips }
 
     private var slot: PrimarySlot {
         if !workspace.hasActiveProject { return .hub }
         if workspace.collectionsActive { return .collections }
+        if workspace.clipsActive { return .clips }
         if workspace.page == .export {
             switch workspace.activeProject?.kind {
             case .reel: return .storyboard
@@ -1036,6 +1048,9 @@ struct WorkspaceColumnHost: View {
         case .collections:
             CollectionsPageView(collections: workspace.collections)
                 .devLabel("CollectionsPageView")
+        case .clips:
+            ClipSequencePageView(clips: workspace.clips)
+                .devLabel("ClipSequencePageView")
         case .stage:
             // Editing tabs, Batch, AI Generation, Workflows, Settings and Help share one structural branch, so
             // switching between them keeps WorkspaceStage and Viewer identity alive.
@@ -1317,6 +1332,7 @@ struct NavigationRail: View {
                 workspace.page = destination
                 workspace.tutorials.perform(.tab(destination))
             default:
+                if page == .media, workspace.clipsActive { workspace.clips.close() }
                 workspace.page = page
                 workspace.tutorials.perform(.tab(page))
             }

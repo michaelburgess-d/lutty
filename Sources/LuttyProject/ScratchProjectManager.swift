@@ -366,6 +366,7 @@ public enum ScratchProjectManager: Sendable {
             ProjectPackageLayout.recordStateFileName,
             ProjectPackageLayout.batchStateFileName,
             ProjectPackageLayout.collectionsFileName,
+            ProjectPackageLayout.clipsFileName,
         ]
         for fileName in sidecarNames {
             if FileStatIdentity.stat(at: packageURL.appending(path: fileName)) != nil {

@@ -980,6 +980,23 @@ public enum ProductionExport {
         package let delivery: DeliveryRecord
     }
 
+    /// Full-film loudness/AAC calibration and stabilisation lock passed by `ClipExport` so short clips match the full film.
+    struct ClipExportReference: Sendable {
+        struct AudioKey: Hashable, Sendable {
+            var ordinal: Int
+            var deliveryKey: AudioDeliveryFormat.Key
+            var aacBitrate: Int?
+        }
+
+        struct AudioValues: Sendable {
+            var gain: Double
+            var calibratedLimiterCeilingDB: Double?
+        }
+
+        var audio: [AudioKey: AudioValues] = [:]
+        var preserveStabilisationSolution: Bool = false
+    }
+
     package static func runVerified(source: URL, grade: Grade, destination: URL, preset: String, aspect: String,
                                     includeLocation: Bool, settings: [String: String],
                                     includeVideoMetadata: Bool = true,
@@ -987,6 +1004,20 @@ public enum ProductionExport {
                                     progress: (@Sendable (Progress) async -> Void)? = nil,
                                     stallTimeout: Duration? = nil,
                                     onActivity: (@Sendable (String) -> Void)? = nil) async throws -> Published {
+        try await runVerified(source: source, grade: grade, destination: destination, preset: preset, aspect: aspect,
+                              includeLocation: includeLocation, settings: settings, clipReference: nil,
+                              includeVideoMetadata: includeVideoMetadata, onStaged: onStaged, progress: progress,
+                              stallTimeout: stallTimeout, onActivity: onActivity)
+    }
+
+    static func runVerified(source: URL, grade: Grade, destination: URL, preset: String, aspect: String,
+                            includeLocation: Bool, settings: [String: String],
+                            clipReference: ClipExportReference?,
+                            includeVideoMetadata: Bool = true,
+                            onStaged: (@Sendable (URL) async -> Void)? = nil,
+                            progress: (@Sendable (Progress) async -> Void)? = nil,
+                            stallTimeout: Duration? = nil,
+                            onActivity: (@Sendable (String) -> Void)? = nil) async throws -> Published {
         onActivity?("preparing")
         try checkSource(source)
         let configuration = try Configuration(source: source, preset: preset, settings: settings)
@@ -1020,8 +1051,9 @@ public enum ProductionExport {
             ? try await PictureReplacementRenderer.openForExport(of: workingGrade, clipURL: source) : nil
         defer { replacementSession?.close() }
         workingGrade.pictureReplacementSession = replacementSession
+        let preserveStabilisation = clipReference?.preserveStabilisationSolution == true && workingGrade.stabilisationSolution != nil
         var stabilisationTrack: StabilisationMotionTrack?
-        if configuration.isVideoSource, workingGrade.stabilisation.enabled {
+        if configuration.isVideoSource, workingGrade.stabilisation.enabled, !preserveStabilisation {
             let analyzer = StabilisationAnalyzer.override ?? .shared
             if workingGrade.stabilisationSolution == nil {
                 onActivity?("motion analysis")
@@ -1188,7 +1220,7 @@ public enum ProductionExport {
                                                      stabilisationTrack: stabilisationTrack,
                                                      onStabilisationSolved: { planSolution = $0 })
                 var exportGrade = grade
-                if exportGrade.stabilisation.enabled {
+                if exportGrade.stabilisation.enabled, !preserveStabilisation {
                     let gradeNormCrop = exportGrade.normalizedCrop(for: video.bounds.size)
                     let cropDiffers = !Self.normalizedCropMatches(plan.normalizedCrop, gradeNormCrop)
                     if cropDiffers || exportGrade.stabilisationSolution == nil {
@@ -1227,7 +1259,24 @@ public enum ProductionExport {
                     // Measure in each track's delivered rate, layout and ceiling; a low-rate AAC retry
                     // lowers the ceiling, which changes the normalisation gain.
                     let deliveries = try await video.audioDeliveries(for: plan, edits: exportGrade.audio)
-                    if loudness.map({ !$0.matches(video.asset, edits: exportGrade.audio, deliveries: deliveries) }) ?? true {
+                    let precomputedCoversAll: Bool
+                    if let precomputed = clipReference?.audio, !precomputed.isEmpty, !deliveries.isEmpty {
+                        let allAudioTracks = try await video.asset.loadTracks(withMediaType: .audio)
+                        let ordinalByID = Dictionary(
+                            uniqueKeysWithValues: allAudioTracks.enumerated().map { ($0.element.trackID, $0.offset) }
+                        )
+                        precomputedCoversAll = deliveries.allSatisfy { trackID, delivery in
+                            guard let ordinal = ordinalByID[trackID] else { return false }
+                            let key = ClipExportReference.AudioKey(
+                                ordinal: ordinal, deliveryKey: delivery.key, aacBitrate: delivery.aac?.bitrate
+                            )
+                            return precomputed[key] != nil
+                        }
+                    } else {
+                        precomputedCoversAll = false
+                    }
+                    if !precomputedCoversAll,
+                       loudness.map({ !$0.matches(video.asset, edits: exportGrade.audio, deliveries: deliveries) }) ?? true {
                         let transitions = video.resolvedTransitions(for: exportGrade.timeline)
                         onActivity?("preparing audio")
                         for track in video.audio {
@@ -1250,6 +1299,7 @@ public enum ProductionExport {
                     grade: exportGrade, engine: engine, loudness: loudness, includeLocation: effectiveVideoLocation,
                     includeMetadata: includeVideoMetadata,
                     audioCalibration: &audioCalibration, stallTimeout: stallTimeout ?? .seconds(45),
+                    precomputedAudio: clipReference?.audio.isEmpty == false ? clipReference?.audio : nil,
                     usesExternalFinalizingWatchdog: stallTimeout != nil,
                     progress: progress, onActivity: onActivity)
                 warnings = smartMaskWarnings + write.warnings

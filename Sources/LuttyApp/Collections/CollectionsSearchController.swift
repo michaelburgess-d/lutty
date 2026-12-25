@@ -10,14 +10,14 @@ import LuttySemantic
 /// The search in the open collection. Never saved or logged.
 enum CollectionSearchPhase: Equatable {
     case idle
-    case searching(query: String)
+    case searching(query: String, status: String? = nil)
     case results(query: String, result: CollectionSearchResult)
     case failed(query: String, message: String)
 
     var query: String? {
         switch self {
         case .idle: nil
-        case .searching(let query), .results(let query, _), .failed(let query, _): query
+        case .searching(let query, _), .results(let query, _), .failed(let query, _): query
         }
     }
 }
@@ -71,18 +71,22 @@ struct CollectionSearchCoverageSummary: Equatable {
         let shared = result.coverage.count < 2 ? [] : result.coverage[0].problems.filter { problem in
             result.coverage.allSatisfy { $0.problems.contains(problem) }
         }
-        var subtitled = 0, pictured = 0, partly = 0
+        var subtitled = 0, texted = 0, pictured = 0, partly = 0
         fileDetails = result.coverage.map { row in
             let kind = sources[row.file]?.kind ?? .film
-            // A photo's only problems are that it, or its picture, could not be read.
-            let hasPictures = kind == .film ? row.pictureInterval != nil : row.problems.isEmpty
+            let hasText = row.textInterval != nil
+            let hasPictures = row.pictureInterval != nil
             if !row.tracks.isEmpty { subtitled += 1 }
+            if hasText { texted += 1 }
             if hasPictures { pictured += 1 }
             let own = row.problems.filter { !shared.contains($0) }
             if !own.isEmpty { partly += 1 }
             var parts = row.tracks
-            if hasPictures {
-                parts.append(row.pictureInterval.map { $0 > 0 ? "Pictures every \(Self.seconds($0))" : "Picture" } ?? "Picture")
+            if let interval = row.textInterval {
+                parts.append(interval > 0 ? "On-screen text every \(Self.seconds(interval))" : "On-screen text")
+            }
+            if let interval = row.pictureInterval {
+                parts.append(interval > 0 ? "Pictures every \(Self.seconds(interval))" : "Picture")
             }
             let searched = parts.isEmpty ? [] : ["Searched: \(parts.joined(separator: ", "))."]
             return FileDetail(id: row.file, name: row.source,
@@ -90,14 +94,22 @@ struct CollectionSearchCoverageSummary: Equatable {
                               statusText: (searched + (own.isEmpty && parts.isEmpty ? row.problems : own)).joined(separator: " "),
                               hasGap: !row.problems.isEmpty)
         }
-        searchedAnything = subtitled > 0 || pictured > 0
-        let films = subtitled == 1 ? "1 film" : "\(subtitled) films"
-        let files = pictured == 1 ? "1 file" : "\(pictured) files"
-        searchedLine = switch (subtitled > 0, pictured > 0) {
-        case (true, true): "Searched subtitles in \(films) and pictures in \(files)."
-        case (true, false): "Searched subtitles in \(films)."
-        case (false, true): "Searched pictures in \(files)."
-        case (false, false): "Nothing in this collection could be searched."
+        var clauses: [String] = []
+        if subtitled > 0 {
+            clauses.append("subtitles in \(subtitled == 1 ? "1 film" : "\(subtitled) films")")
+        }
+        if texted > 0 {
+            clauses.append("on-screen text in \(texted == 1 ? "1 file" : "\(texted) files")")
+        }
+        if pictured > 0 {
+            clauses.append("pictures in \(pictured == 1 ? "1 file" : "\(pictured) files")")
+        }
+        searchedAnything = !clauses.isEmpty
+        searchedLine = switch clauses.count {
+        case 0: "Nothing in this collection could be searched."
+        case 1: "Searched \(clauses[0])."
+        case 2: "Searched \(clauses[0]) and \(clauses[1])."
+        default: "Searched \(clauses.dropLast().joined(separator: ", ")) and \(clauses[clauses.count - 1])."
         }
         gapItems = shared + (partly == 0 ? [] : [
             partly == 1 ? "1 file could not be fully searched." : "\(partly) files could not be fully searched.",
@@ -180,7 +192,7 @@ extension CollectionsController {
     func submitSearch() {
         let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return clearSearch() }
-        if case .searching(query: query) = searchPhase { return }
+        if case .searching(query: query, _) = searchPhase { return }
         runSearch(for: query)
     }
 
@@ -200,7 +212,19 @@ extension CollectionsController {
         NSApp.keyWindow?.makeFirstResponder(nil)
     }
 
+    /// Stops looking and keeps what was found, or closes the search when nothing was.
+    func stopSearch() {
+        guard case .searching(let query, _) = searchPhase, let found = searchSoFar else { return closeSearch() }
+        searchGeneration &+= 1
+        searchTask?.cancel()
+        searchSoFar = nil
+        addingSearchMatchIDs = []
+        searchPhase = .results(query: query, result: found)
+        if let collection = activeCollection { announce(found, in: collection) }
+    }
+
     private func forgetSearchResults() {
+        searchSoFar = nil
         searchGeneration &+= 1
         searchedSourceKeys = []
         addingSearchMatchIDs = []
@@ -229,16 +253,33 @@ extension CollectionsController {
         let model = searchModel
         searchedSourceKeys = Self.searchSourceKeys(collection)
         searchPhase = .searching(query: query)
+        let report: @Sendable (CollectionSearch.Progress) -> Void = { [weak self] update in
+            guard let self else { return }
+            Task { @MainActor in
+                guard self.searchGeneration == generation,
+                      case .searching(let activeQuery, _) = self.searchPhase else { return }
+                switch update {
+                case .subtitles(let result): self.searchSoFar = result
+                case .readingText(let current, let total):
+                    let files = total == 1 ? "1 file" : "\(total) files"
+                    self.searchPhase = .searching(
+                        query: activeQuery,
+                        status: "Reading on-screen text · \(current) of \(files)"
+                    )
+                }
+            }
+        }
         searchTask = Task { [weak self] in
             await previous?.value
             guard !Task.isCancelled else { return }
             let search = Task.detached(priority: .userInitiated) {
-                try await CollectionSearch.find(query, in: collection, model: model)
+                try await CollectionSearch.find(query, in: collection, model: model, progress: report)
             }
             do {
                 let result = try await withTaskCancellationHandler { try await search.value } onCancel: { search.cancel() }
                 guard let self, self.searchGeneration == generation else { return }
                 self.searchTask = nil
+                self.searchSoFar = nil
                 self.searchPhase = .results(query: query, result: result)
                 self.announce(result, in: collection)
             } catch {
@@ -292,10 +333,11 @@ extension CollectionsController {
         // The nearest frame can start a little before the words do.
         let slack = 0.05
         let from: Double, to: Double
-        if item.match.evidence == .dialogue {
+        switch item.match.evidence {
+        case .dialogue, .text:
             from = item.match.start ?? seconds
             to = max(from, item.match.end ?? seconds)
-        } else {
+        case .picture:
             let half = (item.pictureInterval ?? 0) / 2
             (from, to) = (seconds - half, seconds + half)
         }

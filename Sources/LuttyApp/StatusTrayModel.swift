@@ -548,6 +548,15 @@ extension Workspace {
                 muted: false,
                 tooltipPrefix: "Collection: "
             )
+        } else if clipsActive {
+            let count = clips.activeClips.count
+            info.identity = InfoIdentity(
+                fileName: clips.filmURL?.lastPathComponent ?? "Clip Sequence",
+                detail: "\(count) \(count == 1 ? "clip" : "clips")",
+                isEdited: false,
+                muted: false,
+                tooltipPrefix: "Clip Sequence: "
+            )
         } else if page == .record {
             info.identity = InfoIdentity(
                 fileName: loadedRecord?.statusTrayIdleIdentity ?? "Record · Capture · Take 1",
@@ -577,20 +586,27 @@ extension Workspace {
 
         info.recoveryMessages = recovery
 
-        if !isReelSurface && !isCompositeSurface && !collectionsActive, let selection {
+        if !isReelSurface && !isCompositeSurface && !collectionsActive && !clipsActive, let selection {
             let line = EditSummaryGenerator.editsLine(for: editSummaryInput(for: selection))
             info.applied = line.visibleSegments.map {
                 InfoAppliedSegment(title: $0.title, sectionID: $0.sectionID)
             }
         }
 
-        let shownCount = trayMedia.count
-        let scope = InfoScope(
-            selectedCount: batchSelection.count,
-            shownCount: (libraryFiltersActive || shownCount != pictures.count) ? shownCount : nil,
-            totalCount: pictures.count,
-            filtered: libraryFiltersActive
-        )
+        let scope: InfoScope
+        if collectionsActive {
+            scope = InfoScope(selectedCount: collections.selectedPlacementIDs.count)
+        } else if clipsActive {
+            scope = InfoScope()
+        } else {
+            let shownCount = trayMedia.count
+            scope = InfoScope(
+                selectedCount: batchSelection.count,
+                shownCount: (libraryFiltersActive || shownCount != pictures.count) ? shownCount : nil,
+                totalCount: pictures.count,
+                filtered: libraryFiltersActive
+            )
+        }
         info.scope = scope.isEmpty ? nil : scope
 
         info.mode = currentCanvasToolMode
@@ -606,6 +622,17 @@ extension Workspace {
     // MARK: Private builders
 
     private var currentLastCommandState: LastCommandState {
+        if clipsActive {
+            let undoTitle = formattedClipsHistoryTitle(for: .undo)
+            let redoTitle = formattedClipsHistoryTitle(for: .redo)
+            return LastCommandState(
+                undoTitle: undoTitle,
+                redoTitle: redoTitle,
+                readout: Self.commandReadout(fromUndoTitle: undoTitle, notice: lastCommandNotice),
+                undoDetail: undoTitle.map { "\($0)." } ?? "No clip sequence change to undo.",
+                redoDetail: redoTitle.map { "\($0)." } ?? "No clip sequence change to redo."
+            )
+        }
         let activeDoc = historyDocument
         let undoTitle = formattedHistoryTitle(for: .undo, document: activeDoc)
         let redoTitle = formattedHistoryTitle(for: .redo, document: activeDoc)

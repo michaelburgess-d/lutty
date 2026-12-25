@@ -104,6 +104,8 @@ final class Workspace: ObservableObject {
     let jobs = BackgroundJobs()
     /// Failures and results for the status bar. Report failures through `report(_:doing:)` (WorkspaceNotices.swift).
     let notices = WorkspaceNotices()
+    /// Privacy notice shown when original files holding a location leave Lutty (OriginalLocationNotice.swift).
+    let originalLocationNotices = OriginalLocationNoticeCenter()
     /// Per-project session state (Plan 101.2): the active `.luttyproj`, its project-scoped library store
     /// and lock, Project Hub lists, and transient save/error banners. Isolated as an `@Observable` store so
     /// project bookkeeping never re-renders unrelated workspace views.
@@ -233,11 +235,13 @@ final class Workspace: ObservableObject {
         let controller = CollectionsController(workspace: self)
         // What the menus, trays and shortcuts outside the page show.
         collectionsObserver = Publishers.MergeMany([
-            controller.$isOpen.dropFirst().removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            controller.$isOpen.dropFirst().removeDuplicates().map { [weak self] open in
+                MainActor.assumeIsolated { if open, let self, self.clipsLoaded { self.clips.close() } }
+            }.eraseToAnyPublisher(),
             controller.$nameSheet.dropFirst().map { _ in () }.eraseToAnyPublisher(),
             controller.$returnCollectionID.dropFirst().removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
             controller.$selectedCollectionID.dropFirst().removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
-            controller.$selectedPlacementIDs.dropFirst().map(\.isEmpty).removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            controller.$selectedPlacementIDs.dropFirst().map(\.count).removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
             controller.$liveCollection.dropFirst().map { $0 == nil }.removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
             controller.$store.dropFirst().map { [weak self] _ in
                 MainActor.assumeIsolated { self?.lastCommandNotice = nil }
@@ -255,6 +259,34 @@ final class Workspace: ObservableObject {
     /// True when Media is showing the Collections page.
     var collectionsActive: Bool {
         page == .media && collectionsLoaded && collections.isOpen && supportsCollections
+    }
+    /// Set once `clips` exists so projects that never open Clip Sequence avoid creating it early.
+    private(set) var clipsLoaded = false
+    /// Project Clip Sequence controller (Media › Clip Sequence).
+    lazy var clips: ClipSequenceController = {
+        clipsLoaded = true
+        let controller = ClipSequenceController(workspace: self)
+        clipsObserver = Publishers.MergeMany([
+            controller.$isOpen.dropFirst().removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            controller.$filmURL.dropFirst().removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            controller.$returnFilmURL.dropFirst().removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            controller.$selectedClipID.dropFirst().removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            controller.$liveSequence.dropFirst().map { $0 == nil }.removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            controller.$exporting.dropFirst().removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            controller.$store.dropFirst().map { [weak self] _ in
+                MainActor.assumeIsolated { self?.lastCommandNotice = nil }
+            }.eraseToAnyPublisher(),
+        ])
+        .sink { [weak self] _ in
+            MainActor.assumeIsolated { self?.objectWillChange.send() }
+        }
+        return controller
+    }()
+    /// True when the active project type offers Clip Sequences (Photo & Video and Reel).
+    var supportsClips: Bool { hasActiveProject && (activeProject?.kind.supportsClipSequences ?? false) }
+    /// True when Media is showing the Clip Sequence page.
+    var clipsActive: Bool {
+        page == .media && clipsLoaded && clips.isOpen && supportsClips
     }
     /// Set once `frameFinder` exists so normal sessions avoid instantiating it eagerly.
     private(set) var frameFinderLoaded = false
@@ -346,6 +378,7 @@ final class Workspace: ObservableObject {
     func openFrameFinder(initialMode: FrameLocateMode?, initialTime: Double?) {
         // Both take over the preview, so only one can be open.
         if collectionsLoaded { collections.close() }
+        if clipsLoaded { clips.close() }
         frameFinder.open(initialMode: initialMode, initialTime: initialTime)
     }
 
@@ -365,6 +398,7 @@ final class Workspace: ObservableObject {
         }
         if shotVolumePopoverPresented { shotVolumePopoverPresented = false }
         if collectionsLoaded { collections.close() }
+        if clipsLoaded { clips.close() }
         goToTimePresented = true
     }
     /// Active Settings subsection, mirrored from `WorkspaceView` so menu bar / palette section commands act on it.
@@ -459,6 +493,7 @@ final class Workspace: ObservableObject {
     private var compositeReturnObserver: AnyCancellable?
     private var cullModeObserver: AnyCancellable?
     private var collectionsObserver: AnyCancellable?
+    private var clipsObserver: AnyCancellable?
     private var helpTopicObserver: AnyCancellable?
     private var smartMaskOverlayTutorialObserver: AnyCancellable?
     /// Shared Help › Search Help query & expanded HelpTopic ID (`UX-127`).
@@ -634,7 +669,7 @@ final class Workspace: ObservableObject {
 
     /// Explicit workspace facts fed to the shared Core column-layout resolver (`LuttyCore.PreviewLayout`).
     var columnLayoutInputs: LuttyCore.PreviewLayout.Inputs {
-        let media: PreviewMediaKind = collectionsActive ? .none : PreviewMediaKind(url: selection)
+        let media: PreviewMediaKind = (collectionsActive || clipsActive) ? .none : PreviewMediaKind(url: selection)
         let durationReady = media == .video && isSourceDurationReady
         let compositeTray = isCompositeActive || isCompositeExportActive
         let layoutPage: String = (compositeTray || isReelExportActive) ? "unify" : page.automationName
@@ -652,7 +687,7 @@ final class Workspace: ObservableObject {
             preferences: layout,
             mode: previewMode,
             media: media,
-            hasLibraryMedia: collectionsActive ? false : showsTraySelector,
+            hasLibraryMedia: (collectionsActive || clipsActive) ? false : showsTraySelector,
             hasStoredMoments: durationReady && hasStoredVisibleMoments,
             durationReady: durationReady,
             recordSection: activeRecordSection,
@@ -724,7 +759,7 @@ final class Workspace: ObservableObject {
     /// or Compose › Composite has discovered session takes), whatever the current tab's filters, so it keeps its
     /// place; a tab whose filters match nothing shows an empty strip. Hidden completely on Record (Capture / Stream).
     var showsTraySelector: Bool {
-        if collectionsActive { return false }
+        if collectionsActive || clipsActive { return false }
         if frameFinderOpen && isVideo { return true }
         if page == .record { return false }
         if isCompositeActive || isCompositeExportActive {
@@ -2463,6 +2498,7 @@ final class Workspace: ObservableObject {
         didSet {
             guard oldValue != page, !revertingPageTransition else { return }
             if oldValue == .media, collectionsLoaded { collections.commitPendingGesture() }
+            if oldValue == .media, clipsLoaded { clips.commitPendingGesture() }
             if oldValue == .picture, cropEditing {
                 if cropDraftChanged {
                     let destination = page
@@ -3271,7 +3307,10 @@ final class Workspace: ObservableObject {
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, !self.hasActiveProject else { return }
-                self.projectSession.sharedItems = await SharedHistoryStore.shared.resolvedEntries()
+                async let entries = SharedHistoryStore.shared.resolvedEntries()
+                async let copiesBytes = SharedHistoryStore.shared.totalCopiesBytes()
+                self.projectSession.sharedItems = await entries
+                self.projectSession.sharedCopiesBytes = await copiesBytes
             }
         }
         teardownBag.storeNotificationObserver("sharedHistoryChange", token: sharedHistoryObserver)

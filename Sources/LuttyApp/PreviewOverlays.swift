@@ -1448,6 +1448,7 @@ struct LayoutCommands: View {
             "No timeline for photos"
         }
         let canFullscreen = workspace.selection != nil
+            && !workspace.clipsActive && !workspace.collectionsActive
             && WorkspaceSurface.stagePages.contains(workspace.page.automationName)
 
         Button(layout.inspector ? "Hide Inspector" : "Show Inspector") {
@@ -1479,9 +1480,11 @@ struct LayoutCommands: View {
         .disabled(!canFullscreen && !workspace.previewFullscreen)
         .help(workspace.previewFullscreen
               ? "Show the Media Tray, Inspector and rail again. Esc returns."
-              : (workspace.selection == nil
-                 ? "Select media before opening full-screen preview."
-                 : "Fills the screen with the picture. Esc returns."))
+              : (workspace.clipsActive
+                 ? "Full-screen preview isn’t used in Clip Sequence."
+                 : (workspace.selection == nil
+                    ? "Select media before opening full-screen preview."
+                    : "Fills the screen with the picture. Esc returns.")))
 
         ShowViewerOnMenu(workspace: workspace)
 

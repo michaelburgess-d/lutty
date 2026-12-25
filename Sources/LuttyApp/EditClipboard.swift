@@ -460,6 +460,7 @@ struct EditClipboardCommands: View {
 
     var body: some View {
         let showsClipboard = workspace.loadedExamples && workspace.page.hasEditTargets && !workspace.collectionsActive
+            && !workspace.clipsActive
         if showsClipboard {
             Divider()
             EditClipboardMenuItems(workspace: workspace)
