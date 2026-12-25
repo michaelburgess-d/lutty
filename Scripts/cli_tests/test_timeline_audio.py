@@ -365,13 +365,14 @@ def nle_timeline(cli, root):
     assert [seg["gainDB"] for seg in cli.call("timeline", "list")["segments"]] == [0, 0]
 
     # 12. Plan 21 step 2: `timeline level-dialogue` (--dry-run, apply, peak limit, non-speech untouched, idempotence, undo).
+    # FFmpeg makes mono 3 dB quieter as stereo, so the burst that leaves the last shot no headroom goes over 1.
     speech_expr = "(0.5*sin(2*PI*550*t)+0.35*sin(2*PI*1100*t)+0.15*sin(2*PI*1800*t))*(0.05+0.475*(1-cos(2*PI*4*t)))"
     dialogue_expr = (
         f"lt(t,1.2)*0.12*{speech_expr}"
         f"+gte(t,1.2)*lt(t,2.4)*0.30*{speech_expr}"
         f"+gte(t,2.4)*lt(t,3.6)*0.45*{speech_expr}"
         f"+gte(t,3.6)*lt(t,4.8)*0.15*sin(2*PI*1000*t)"
-        f"+gte(t,4.8)*(0.12*{speech_expr}+between(t,5.30,5.305)*0.75*sin(2*PI*8000*t))"
+        f"+gte(t,4.8)*(0.12*{speech_expr}+between(t,5.30,5.302)*1.1*sin(2*PI*8000*t))"
     )
     dialogue_clip = root / "dialogue-level.mov"
     subprocess.run(
