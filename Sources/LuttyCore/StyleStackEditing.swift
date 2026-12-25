@@ -287,6 +287,8 @@ extension StyleStackEditing {
             (.warmth, abs(adjustments.warmth)),
             (.tint, abs(adjustments.tint)),
             (.rgb, maxRGBMagnitude(adjustments.rgb)),
+            (.selectiveColour, adjustments.colours.map { max(abs($0.hue), max(abs($0.saturation), abs($0.brightness))) }.max() ?? (adjustments.colours.isEmpty ? 0 : 0.1)),
+            (.brightnessCurve, adjustments.hasBrightnessCurve ? (adjustments.effectiveCurve.points.map { abs($0.y - $0.x) }.max() ?? 0.1) : 0),
             (.definition, abs(adjustments.definition)),
             (.noiseReduction, abs(adjustments.noiseReduction)),
             (.sharpness, abs(adjustments.sharpness)),

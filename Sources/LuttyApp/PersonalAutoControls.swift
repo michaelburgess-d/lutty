@@ -26,6 +26,12 @@ struct PersonalAutoMenuItems: View {
                 .disabled(remember.isDisabled)
             Button(update.inlineLabel("Update Remembered Tweaks"), action: workspace.updateItemPersonalAuto)
                 .disabled(update.isDisabled)
+            if workspace.batchSelection.count > 1 {
+                Button("Update Remembered Tweaks on \(workspace.batchSelection.count) Selected Files") {
+                    workspace.updatePersonalAuto(for: Array(workspace.batchSelection), scope: .batch)
+                }
+                .disabled(workspace.personalAutoBatchUpdating)
+            }
             Button(baseline.inlineLabel("Measure Changes From Here"), action: workspace.restartPersonalAutoBaseline)
                 .disabled(baseline.isDisabled)
         }
@@ -37,59 +43,72 @@ struct PersonalAutoMenuItems: View {
 struct AdjustmentsPersonalAutoBar: View {
     @ObservedObject var workspace: Workspace
 
-    private var activeBias: AutoBias? {
-        if workspace.personalAutoIsOn, let itemBias = workspace.grade.autoBias, !itemBias.isEmpty {
-            return itemBias
-        }
-        return workspace.personalAutoPreference?.offset
-    }
-
     private var showsRow: Bool {
-        activeBias != nil || workspace.personalAutoBaseline != nil || workspace.personalAutoIsOn
+        workspace.personalAutoActiveItemBias != nil
+            || workspace.personalAutoSavedPreviewBias != nil
+            || workspace.personalAutoBaseline != nil
+            || workspace.personalAutoIsOn
+            || workspace.personalAutoUpdateAvailable
+            || workspace.personalAutoNotice != nil
     }
 
     var body: some View {
         Group {
             if showsRow {
                 VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 6) {
-                        if let bias = activeBias {
+                    LuttyFlowLayout(spacing: 6, rowSpacing: 6) {
+                        if let bias = workspace.personalAutoActiveItemBias {
                             let target = workspace.personalAutoPreference?.key.map { PersonalAutoText.key($0) }
                             let detail = [
                                 target.map { "Applies to \($0)." },
                                 PersonalAutoText.summary(bias),
-                                workspace.personalAutoIsOn
-                                    ? "Click to turn off remembered tweaks on this file."
-                                    : "Auto Adjust and Enhance include these tweaks automatically. Click to manage in Settings.",
+                                "Click to turn off remembered tweaks on this file. ⌘Z brings them back.",
                             ].compactMap { $0 }.joined(separator: "\n")
-                            Button {
-                                if workspace.personalAutoIsOn && workspace.grade.autoBias != nil {
-                                    workspace.clearItemPersonalAuto()
-                                } else {
-                                    workspace.requestedSettingsSection = .editing
-                                    LuttySectionRegistry.open("settings.editing.myAuto")
-                                    workspace.page = .settings
-                                }
-                            } label: {
-                                Label("Auto Adjust + my tweaks", systemImage: "person.crop.circle.badge.checkmark")
-                                    .font(LuttyTheme.captionFont.weight(.medium))
-                                    .foregroundStyle(LuttyTheme.accent)
-                                    .lineLimit(1)
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 3)
-                                    .background(LuttyTheme.accent.opacity(0.14), in: Capsule())
-                            }
-                            .buttonStyle(.plain)
+                            LuttyChip(
+                                "Auto Adjust + my tweaks",
+                                icon: "person.crop.circle.badge.checkmark",
+                                detail: detail,
+                                isSelected: true,
+                                action: workspace.clearItemPersonalAuto
+                            )
                             .accessibilityLabel("Auto Adjust plus remembered tweaks")
                             .accessibilityValue(PersonalAutoText.summary(bias))
-                            .optionTooltip("Auto Adjust + My Tweaks", detail: detail)
+                        } else if let bias = workspace.personalAutoSavedPreviewBias {
+                            let target = workspace.personalAutoPreference?.key.map { PersonalAutoText.key($0) }
+                            let detail = [
+                                target.map { "Saved for \($0)." },
+                                PersonalAutoText.summary(bias),
+                                "Auto Adjust and Enhance include these tweaks automatically. Click to manage in Settings.",
+                            ].compactMap { $0 }.joined(separator: "\n")
+                            LuttyChip(
+                                "Remembered tweaks ready",
+                                icon: "person.crop.circle",
+                                detail: detail,
+                                isSelected: false
+                            ) {
+                                workspace.requestedSettingsSection = .editing
+                                LuttySectionRegistry.open("settings.editing.myAuto")
+                                workspace.page = .settings
+                            }
+                            .accessibilityLabel("Remembered tweaks ready")
+                            .accessibilityValue(PersonalAutoText.summary(bias))
+                        }
+
+                        if workspace.personalAutoUpdateAvailable {
+                            LuttyIconButton(
+                                title: "Update Remembered Tweaks",
+                                systemImage: "arrow.triangle.2.circlepath",
+                                detail: "Copy your latest remembered tweaks onto this file. ⌘Z restores the previous offset.",
+                                showsTitle: true,
+                                action: workspace.updateItemPersonalAuto
+                            )
                         }
 
                         if workspace.personalAutoBaseline != nil || workspace.personalAutoIsOn {
                             LuttyIconButton(
                                 title: "Remember My Tweaks",
                                 systemImage: "person.crop.circle.badge.plus",
-                                detail: "Saves how you tweaked Adjustments after Auto Adjust or Normalise Source so Auto Adjust and Enhance include it next time.",
+                                detail: "Saves how you tweaked Adjustments after Auto Adjust, Enhance or Normalise Source so Auto Adjust and Enhance include it next time.",
                                 showsTitle: true,
                                 action: workspace.reviewPersonalAuto
                             )
@@ -114,8 +133,47 @@ struct AdjustmentsPersonalAutoBar: View {
         .onChange(of: workspace.mediaInfoRevision) { _, _ in workspace.presentPersonalAuto() }
         .onChange(of: workspace.grade.input) { _, _ in workspace.presentPersonalAuto() }
         .onChange(of: workspace.personalAutoIsOn) { _, _ in workspace.presentPersonalAuto() }
-        .onReceive(NotificationCenter.default.publisher(for: .luttyAutoBiasStoreDidChange)) { _ in
-            workspace.refreshPersonalAutoPreference()
+    }
+}
+
+/// Dismissible Stage 2 suggestion shown directly below the Enhance bar when the same direction of tweak
+/// has followed Auto Adjust on five different files from the same camera and kind.
+struct PersonalAutoSuggestionBanner: View {
+    @ObservedObject var workspace: Workspace
+
+    var body: some View {
+        Group {
+            if let suggestion = workspace.personalAutoSuggestion,
+               Workspace.enhanceTabs.contains(workspace.page) {
+                let target = PersonalAutoText.key(suggestion.key.autoBiasKey)
+                let summary = PersonalAutoText.summary(suggestion.offset)
+                LuttyBanner(
+                    severity: .info,
+                    title: "Remembered Tweaks for \(target)",
+                    message: "\(suggestion.prompt) (\(summary))",
+                    systemImage: "sparkles",
+                    actionTitle: "Remember My Tweaks",
+                    action: workspace.acceptPersonalAutoSuggestion,
+                    dismissal: .dismiss(workspace.dismissPersonalAutoSuggestion)
+                )
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .accessibilityIdentifier("lutty.enhance.personalAutoSuggestion")
+            }
+        }
+        .onAppear { syncIfNeeded() }
+        .onChange(of: workspace.selection) { _, _ in syncIfNeeded() }
+        .onChange(of: workspace.mediaInfoRevision) { _, _ in syncIfNeeded() }
+    }
+
+    private func syncIfNeeded() {
+        guard let selection = workspace.selection else {
+            workspace.personalAutoSuggestion = nil
+            return
+        }
+        if workspace.personalAutoPreference?.source != selection
+            || workspace.personalAutoPreference?.infoRevision != workspace.mediaInfoRevision {
+            workspace.presentPersonalAuto()
         }
     }
 }

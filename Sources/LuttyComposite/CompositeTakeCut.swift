@@ -305,5 +305,13 @@ private extension CompositeProject {
             marker.timeSeconds = moved(marker.timeSeconds)
             return marker
         }
+        // A callout on a recording moves with that recording. One on the canvas is placed by the timeline.
+        annotations = annotations.compactMap { annotation in
+            guard annotation.anchor.isCanvas else { return annotation }
+            var copy = annotation
+            copy.startSeconds = moved(annotation.startSeconds)
+            copy.endSeconds = moved(annotation.endSeconds)
+            return copy.endSeconds > copy.startSeconds + 1e-6 ? copy : nil
+        }
     }
 }

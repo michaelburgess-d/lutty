@@ -11,12 +11,12 @@ import LuttyUnify
 /// One recorded Composite project change stored in a version 12 `AutomationWorkflow`.
 ///
 /// Each step holds one committed Composite setting or scene action (`layout`, `output`, `audio`, `titleCard`,
-/// `layoutStudio`, `partStyle`, `applyRegions`, `cleanupPreset`, `scenes`, or `titleCardLength`) so the App and CLI replay identical deterministic project states.
+/// `layoutStudio`, `partStyle`, `applyRegions`, `cleanupPreset`, `scenes`, `titleCardLength`, `annotations`, `improveDraft`, or `turnOffDraft`) so the App and CLI replay identical deterministic project states.
 public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendable {
     /// Whether this step needs a version 20 workflow.
     var changesScenes: Bool {
         switch change {
-        case .scenes, .titleCardLength, .removePassage: true
+        case .scenes, .removePassage, .titleCardLength, .annotations, .improveDraft, .turnOffDraft: true
         default: false
         }
     }
@@ -46,6 +46,12 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
         case titleCardLength(seconds: Double, atSeconds: Double)
         /// Cuts a passage out of every recording of a take at once, in Composite timeline seconds.
         case removePassage(startSeconds: Double, endSeconds: Double)
+        /// Every timed teaching annotation as an edit left it.
+        case annotations([CompositeAnnotation])
+        /// The improved draft of a recording, with what was measured in it. Another recording keeps its own length.
+        case improveDraft(CompositeDraftProposal)
+        /// The draft's own changes to take back.
+        case turnOffDraft([CompositeDraftChange.Kind])
 
         private enum CodingKeys: String, CodingKey {
             case kind
@@ -72,6 +78,9 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             case layouts
             case startSeconds
             case endSeconds
+            case annotations
+            case draft
+            case draftChanges
         }
 
         private enum Kind: String, Codable {
@@ -86,6 +95,9 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             case scenes
             case titleCardLength
             case removePassage
+            case annotations
+            case improveDraft
+            case turnOffDraft
         }
 
         public init(from decoder: Decoder) throws {
@@ -159,6 +171,12 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
                     startSeconds: try container.decode(Double.self, forKey: .startSeconds),
                     endSeconds: try container.decode(Double.self, forKey: .endSeconds)
                 )
+            case .annotations:
+                self = .annotations(try container.decode([CompositeAnnotation].self, forKey: .annotations))
+            case .improveDraft:
+                self = .improveDraft(try container.decode(CompositeDraftProposal.self, forKey: .draft))
+            case .turnOffDraft:
+                self = .turnOffDraft(try container.decode([CompositeDraftChange.Kind].self, forKey: .draftChanges))
             }
         }
 
@@ -214,6 +232,15 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
                 try container.encode(Kind.removePassage, forKey: .kind)
                 try container.encode(startSeconds, forKey: .startSeconds)
                 try container.encode(endSeconds, forKey: .endSeconds)
+            case let .annotations(annotations):
+                try container.encode(Kind.annotations, forKey: .kind)
+                try container.encode(annotations, forKey: .annotations)
+            case let .improveDraft(proposal):
+                try container.encode(Kind.improveDraft, forKey: .kind)
+                try container.encode(proposal, forKey: .draft)
+            case let .turnOffDraft(kinds):
+                try container.encode(Kind.turnOffDraft, forKey: .kind)
+                try container.encode(kinds, forKey: .draftChanges)
             }
         }
     }
@@ -364,10 +391,19 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
                   endSeconds.isFinite, endSeconds > startSeconds else {
                 throw LuttyError.message("A Composite remove passage step needs a valid start and end time.")
             }
+        case let .annotations(annotations):
+            try CompositeProject.validateAnnotations(annotations)
+        case let .improveDraft(proposal):
+            if let region = proposal.framing?.region, !CompositeProject.isValidNormalizedRect(region) {
+                throw LuttyError.message("The draft's framing must stay inside the picture.")
+            }
+        case .turnOffDraft:
+            break
         }
     }
 
     /// Replays this single step deterministically onto `project`.
+    /// `sourceEdits` are the recordings' own edits from Video, which cuts and the improved draft work around.
     public func applying(
         to project: CompositeProject,
         sourceDurations: [String: CMTime] = [:],
@@ -540,7 +576,7 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
                     index + 1 >= starts.count || starts[index + 1] > starts[index] + 1e-6
                 }.map { rebuilt.scenes[$0] }
             }
-            return rebuilt
+            return rebuilt.takingAnnotations(project.annotations)
 
         case let .cleanupPreset(preset, silenceTrimStart, silenceTrimEnd, hideIgnoredRegionsOverride):
             let silenceTrim: (start: Double?, end: Double?)? = (silenceTrimStart != nil || silenceTrimEnd != nil)
@@ -590,6 +626,15 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
                 sourceDurations: sourceDurations,
                 sourceEdits: sourceEdits
             )
+        case let .annotations(annotations):
+            // Another project may not have these sources. Its main picture takes their place.
+            let main = project.defaultFocusSourceID(at: 0) ?? project.sources.first(where: \.role.isVisual)?.id
+            return project.takingAnnotations(annotations) { _ in main }
+
+        case let .improveDraft(proposal):
+            return CompositeDraft.apply(proposal, to: project, sourceEdits: sourceEdits)
+        case let .turnOffDraft(kinds):
+            return CompositeDraft.turningOff(kinds, in: project)
         }
     }
 }

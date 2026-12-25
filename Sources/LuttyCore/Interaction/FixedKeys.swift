@@ -12,6 +12,7 @@ public enum FixedKey: String, CaseIterable, Codable, Hashable, Sendable {
     case momentKeep
     case streamLayout, streamNextFocus
     case layoutNextPart, layoutPreviousPart, layoutNudge, layoutNudgeTen, layoutDuplicate, layoutDelete
+    case annotationNudge, annotationNudgeTen, annotationDelete
     case regionNudge, regionNudgeTen, regionDelete
     case collectionNavigate, collectionExtendSelection, collectionReorder, collectionToggleLarge, collectionRemove, collectionRate
     case collectionPreviousFrame, collectionNextFrame
@@ -29,6 +30,7 @@ public enum FixedKey: String, CaseIterable, Codable, Hashable, Sendable {
         case suggestedMoment
         case stream
         case layoutStudio, layoutPart, layoutCustomPart
+        case annotation
         case region
         case escape
 
@@ -45,6 +47,7 @@ public enum FixedKey: String, CaseIterable, Codable, Hashable, Sendable {
             case .suggestedMoment: "Selected Moment"
             case .stream: "Stream"
             case .layoutStudio, .layoutPart, .layoutCustomPart: "Layout"
+            case .annotation: "Selected Callout"
             case .region: "Selected Region"
             case .escape: "Escape"
             }
@@ -67,6 +70,7 @@ public enum FixedKey: String, CaseIterable, Codable, Hashable, Sendable {
         case .layoutNextPart, .layoutPreviousPart: .layoutStudio
         case .layoutNudge, .layoutNudgeTen: .layoutPart
         case .layoutDuplicate, .layoutDelete: .layoutCustomPart
+        case .annotationNudge, .annotationNudgeTen, .annotationDelete: .annotation
         case .regionNudge, .regionNudgeTen, .regionDelete: .region
         case .collectionNavigate, .collectionExtendSelection, .collectionReorder, .collectionToggleLarge,
              .collectionRemove, .collectionRate, .collectionPreviousFrame, .collectionNextFrame: .collection
@@ -101,6 +105,9 @@ public enum FixedKey: String, CaseIterable, Codable, Hashable, Sendable {
         case .layoutNudgeTen: "Move Selected Part by 10 Pixels"
         case .layoutDuplicate: "Duplicate Selected Part"
         case .layoutDelete: "Delete Selected Part"
+        case .annotationNudge: "Move Selected Callout"
+        case .annotationNudgeTen: "Move Selected Callout by 10 Pixels"
+        case .annotationDelete: "Delete Selected Callout"
         case .regionNudge: "Move Selected Region"
         case .regionNudgeTen: "Move Selected Region by 10 Pixels"
         case .regionDelete: "Delete Selected Region"
@@ -130,9 +137,9 @@ public enum FixedKey: String, CaseIterable, Codable, Hashable, Sendable {
         case .hubStart, .retouchDone, .momentKeep: [.init("return")]
         case .retouchCompare: [.init("\\")]
         case .retouchOpacity: Self.digits("1234567890")
-        case .retouchDelete, .workflowDisconnect, .workflowDelete, .reelRemove, .layoutDelete, .regionDelete, .collectionRemove: Self.deleteKeys
-        case .retouchNudge, .layoutNudge, .regionNudge, .collectionNavigate: Self.arrows()
-        case .retouchNudgeTen, .layoutNudgeTen, .regionNudgeTen, .collectionExtendSelection: Self.arrows(.shift)
+        case .retouchDelete, .workflowDisconnect, .workflowDelete, .reelRemove, .layoutDelete, .annotationDelete, .regionDelete, .collectionRemove: Self.deleteKeys
+        case .retouchNudge, .layoutNudge, .annotationNudge, .regionNudge, .collectionNavigate: Self.arrows()
+        case .retouchNudgeTen, .layoutNudgeTen, .annotationNudgeTen, .regionNudgeTen, .collectionExtendSelection: Self.arrows(.shift)
         case .collectionReorder: Self.arrows(.option)
         case .collectionToggleLarge: [.init("space")]
         case .collectionRate: Self.digits("1234")
@@ -159,7 +166,7 @@ public enum FixedKey: String, CaseIterable, Codable, Hashable, Sendable {
     public var repeats: Bool {
         switch self {
         case .hubPreviousKind, .hubNextKind, .retouchNudge, .retouchNudgeTen, .layoutNextPart, .layoutPreviousPart,
-             .layoutNudge, .layoutNudgeTen, .regionNudge, .regionNudgeTen,
+             .layoutNudge, .layoutNudgeTen, .annotationNudge, .annotationNudgeTen, .regionNudge, .regionNudgeTen,
              .collectionNavigate, .collectionExtendSelection, .collectionReorder,
              .collectionPreviousFrame, .collectionNextFrame: true
         default: false
@@ -178,9 +185,9 @@ public enum EscapeStep: String, CaseIterable, Codable, Hashable, Sendable {
     case retouchDiscardDrag, retouchStopComparing, retouchCancelSearch, retouchCancelDust, retouchDismissDust
     case retouchDeselect, leaveRetouch
     case closeGoToTime, closeShotVolume, closeFrameFinder, leaveWorkflowGraph, stopEditingText
-    case deselectRegion, leaveRegions, leaveFocusRegion, clearPassageMark, deselectLayoutPart, leaveLayoutStudio
+    case deselectRegion, leaveRegions, leaveFocusRegion, deselectAnnotation, clearPassageMark, deselectLayoutPart, leaveLayoutStudio
     case leaveMatchReference, leaveSectionCompare
-    case stopChoosingFocus, stopEffectsPreview, stopPickingFocusPoint, stopPickingDepth
+    case stopChoosingFocus, stopEffectsPreview, stopPickingFocusPoint, stopPickingDepth, stopPickingColour
     case cancelObjectBrush, stopBrushing, stopPickingObject
     case clearMaskPreview, clearStylePreview, clearTextPreview, clearSimilar
     case leaveMaskDetails, leaveCompareWithBest, leaveCull
@@ -205,6 +212,7 @@ public enum EscapeStep: String, CaseIterable, Codable, Hashable, Sendable {
         case .deselectRegion: "Deselect the Region"
         case .leaveRegions: "Cancel Editing Regions"
         case .leaveFocusRegion: "Cancel Editing the Focus Region"
+        case .deselectAnnotation: "Deselect the Callout"
         case .clearPassageMark: "Clear the Passage Mark"
         case .deselectLayoutPart: "Deselect the Part"
         case .leaveLayoutStudio: "Leave the Layout Studio"
@@ -214,6 +222,7 @@ public enum EscapeStep: String, CaseIterable, Codable, Hashable, Sendable {
         case .stopEffectsPreview: "Stop the Effects Preview"
         case .stopPickingFocusPoint: "Stop Picking a Focus Point"
         case .stopPickingDepth: "Stop Picking a Depth"
+        case .stopPickingColour: "Stop Picking a Colour"
         case .cancelObjectBrush: "Cancel the Object Brush"
         case .stopBrushing: "Stop Brushing"
         case .stopPickingObject: "Stop Clicking the Mask"

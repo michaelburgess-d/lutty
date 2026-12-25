@@ -122,7 +122,7 @@ enum ProjectCommands {
             ? CompositeProject(name: name)
             : nil
         let recordState: ProjectRecordState? = (kind == .composite || kind == .stream)
-            ? ProjectRecordState()
+            ? ProjectRecordState(layoutID: kind == .stream ? "screen" : "default")
             : nil
         let batchState: ProjectBatchState? = kind == .mediaEdit
             ? ProjectBatchState()

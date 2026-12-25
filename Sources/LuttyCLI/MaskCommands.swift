@@ -123,6 +123,7 @@ enum MaskCommands {
             decision.styleLayers = layers
             var next = state
             next.decisions[file] = decision
+            next.spreadLinkedLooks(from: state, changedFiles: [file])
             return (result, next)
 
         case "mask duplicate-inverted":
@@ -159,6 +160,7 @@ enum MaskCommands {
             decision.styleLayers = layers
             var next = state
             next.decisions[file] = decision
+            next.spreadLinkedLooks(from: state, changedFiles: [file])
             return (result, next)
 
         case "mask set":
@@ -222,6 +224,7 @@ enum MaskCommands {
                 decision.styleLayers = layers
                 var next = state
                 next.decisions[file] = decision
+                next.spreadLinkedLooks(from: state, changedFiles: [file])
                 return (result, next)
             }
 
@@ -248,6 +251,7 @@ enum MaskCommands {
                 decision.styleLayers = layers
                 var next = state
                 next.decisions[file] = decision
+                next.spreadLinkedLooks(from: state, changedFiles: [file])
                 return (result, next)
             }
 
@@ -364,6 +368,7 @@ enum MaskCommands {
             decision.styleLayers = layers
             var next = state
             next.decisions[file] = decision
+            next.spreadLinkedLooks(from: state, changedFiles: [file])
             return (result, next)
 
         case "mask click":
@@ -431,6 +436,7 @@ enum MaskCommands {
             decision.styleLayers = layers
             var next = state
             next.decisions[file] = decision
+            next.spreadLinkedLooks(from: state, changedFiles: [file])
             return (result, next)
 
         case "mask correct":
@@ -515,6 +521,7 @@ enum MaskCommands {
             decision.styleLayers = layers
             var next = state
             next.decisions[file] = decision
+            next.spreadLinkedLooks(from: state, changedFiles: [file])
             return (result, next)
 
         case "mask track":
@@ -629,6 +636,7 @@ enum MaskCommands {
                 decision.styleLayers = layers
                 var next = state
                 next.decisions[file] = decision
+                next.spreadLinkedLooks(from: state, changedFiles: [file])
                 return (result, next)
             }
             let trackResult: MaskTrackResult
@@ -681,6 +689,7 @@ enum MaskCommands {
             decision.styleLayers = layers
             var next = state
             next.decisions[file] = decision
+            next.spreadLinkedLooks(from: state, changedFiles: [file])
             return (result, next)
 
         case "mask track-brush":
@@ -728,6 +737,7 @@ enum MaskCommands {
             decision.styleLayers = layers
             var next = state
             next.decisions[file] = decision
+            next.spreadLinkedLooks(from: state, changedFiles: [file])
             return (result, next)
 
         case "mask export":

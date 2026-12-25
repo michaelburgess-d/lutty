@@ -98,6 +98,14 @@ extension CompositeProject {
             for idx in copy.redoMarkers.indices where copy.redoMarkers[idx].timeSeconds >= oldEnd - epsilon {
                 copy.redoMarkers[idx].timeSeconds += shift
             }
+            for idx in copy.annotations.indices
+                where copy.annotations[idx].anchor.isCanvas && copy.annotations[idx].startSeconds >= oldEnd - epsilon {
+                copy.annotations[idx].startSeconds = max(0, copy.annotations[idx].startSeconds + shift)
+                copy.annotations[idx].endSeconds = max(
+                    copy.annotations[idx].startSeconds + CompositeAnnotation.minimumDurationSeconds,
+                    copy.annotations[idx].endSeconds + shift
+                )
+            }
         }
         copy.scenes[index].durationSeconds = length
         return copy

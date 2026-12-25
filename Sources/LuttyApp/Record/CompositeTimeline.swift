@@ -221,7 +221,7 @@ private struct CompositePlayControls: View {
             .luttyDisabled(reason: empty ? "Add a recording first." : nil, title: "Next Frame")
 
             if !empty {
-                Text("\(LuttyTimeFormat.tenths(playback.currentTime)) / \(LuttyTimeFormat.tenths(playback.duration))")
+                Text("\(LuttyTimeFormat.tenths(composite.currentTime)) / \(LuttyTimeFormat.tenths(composite.duration))")
                     .font(LuttyTheme.captionFont.monospacedDigit())
                     .foregroundStyle(LuttyTheme.primary)
                     .lineLimit(1)
@@ -310,6 +310,7 @@ struct CompositeTimeline: View {
     private static let leadingColumnWidth: CGFloat = 58
     private static let rulerHeight: CGFloat = 20
     private static let scenesRowHeight: CGFloat = 34
+    private static let annotationsRowHeight: CGFloat = 22
     private static let sourcesAreaHeight: CGFloat = 60
     /// Tall enough to grab; two recordings fit without scrolling.
     private static let sourceRowHeight: CGFloat = 24
@@ -365,10 +366,14 @@ struct CompositeTimeline: View {
         let totalDuration = max(snapshot.totalDuration, composite.duration)
         let effectiveDuration = max(totalDuration, 1.0)
         let snapTargets = NLETimelineGeometry.snapTargets(from: snapshot, includePlayhead: false)
-        let totalTracksHeight = Self.rulerHeight + Self.scenesRowHeight + Self.sourcesAreaHeight
+        let hasAnnotations = !composite.project.annotations.isEmpty
+        let totalTracksHeight = Self.rulerHeight
+            + Self.scenesRowHeight
+            + (hasAnnotations ? Self.annotationsRowHeight : 0)
+            + Self.sourcesAreaHeight
 
         return HStack(alignment: .top, spacing: 6) {
-            leadingRail(height: totalTracksHeight)
+            leadingRail(height: totalTracksHeight, hasAnnotations: hasAnnotations)
 
             // Synchronized horizontal ScrollView with ruler, scenes track, source tracks, and continuous playhead
             GeometryReader { proxy in
@@ -417,6 +422,18 @@ struct CompositeTimeline: View {
                             )
                             .frame(width: contentWidth, height: Self.scenesRowHeight)
 
+                            if hasAnnotations {
+                                CompositeAnnotationsTimelineTrack(
+                                    composite: composite,
+                                    nleState: nleState,
+                                    contentWidth: contentWidth,
+                                    pixelsPerSecond: pps,
+                                    totalDuration: effectiveDuration,
+                                    height: Self.annotationsRowHeight
+                                )
+                                .frame(width: contentWidth, height: Self.annotationsRowHeight)
+                            }
+
                             sourceTracksArea(
                                 contentWidth: contentWidth,
                                 pixelsPerSecond: pps,
@@ -438,6 +455,7 @@ struct CompositeTimeline: View {
                         }
 
                         CompositeNLEPlayheadLayer(
+                            composite: composite,
                             playback: composite.playback,
                             nleState: nleState,
                             duration: effectiveDuration,
@@ -496,17 +514,23 @@ struct CompositeTimeline: View {
 
     // MARK: - Lane names
 
-    private func leadingRail(height: CGFloat) -> some View {
+    private func leadingRail(height: CGFloat, hasAnnotations: Bool) -> some View {
         let sceneCount = composite.project.scenes.count
+        let annotationCount = composite.project.annotations.count
         let sourceCount = composite.project.sources.count
         let markCount = composite.project.marks.count
 
         return VStack(alignment: .center, spacing: 0) {
-            CompositeTimelineReadout(playback: composite.playback, nleState: nleState)
+            CompositeTimelineReadout(composite: composite, playback: composite.playback, nleState: nleState)
                 .frame(width: Self.leadingColumnWidth, height: Self.rulerHeight, alignment: .center)
             Text("Scenes")
                 .frame(height: Self.scenesRowHeight)
                 .optionTooltip("Scenes", detail: "\(sceneCount) \(sceneCount == 1 ? "scene" : "scenes"). Each one has a layout and a focus.")
+            if hasAnnotations {
+                Text("Callouts")
+                    .frame(height: Self.annotationsRowHeight)
+                    .optionTooltip("Callouts", detail: "\(annotationCount) \(annotationCount == 1 ? "callout" : "callouts"). Drag a bar to move it in time, or drag an edge to trim.")
+            }
             VStack(spacing: 2) {
                 Text("Recordings")
                     .lineLimit(1)
@@ -950,7 +974,7 @@ private struct CompositeTimelineRulerRow: View {
         NLETimelineRuler(
             duration: duration,
             frameRate: frameRate,
-            playheadTime: playback.currentTime,
+            playheadTime: composite.currentTime,
             pixelsPerSecond: pixelsPerSecond,
             contentWidth: contentWidth,
             viewportWidth: viewportWidth,
@@ -1064,11 +1088,12 @@ private struct CompositeSuggestionBlock: View {
 
 /// Isolates 60 Hz `CompositePlaybackEngine.currentTime` observation to the compact timecode readout.
 private struct CompositeTimelineReadout: View {
+    let composite: CompositeWorkspace
     @ObservedObject var playback: CompositePlaybackEngine
     @ObservedObject var nleState: NLETimelineViewState
 
     var body: some View {
-        let shown = nleState.hoveredTime ?? playback.currentTime
+        let shown = nleState.hoveredTime ?? composite.currentTime
         Text(LuttyTimeFormat.centiseconds(shown))
             .font(LuttyTheme.microFont.weight(.medium).monospaced())
             .monospacedDigit()
@@ -1122,6 +1147,7 @@ private struct CompositePassageMarkOverlay: View {
 
 /// Isolates 60 Hz `CompositePlaybackEngine.currentTime` observation to the continuous NLE playhead overlay.
 private struct CompositeNLEPlayheadLayer: View {
+    let composite: CompositeWorkspace
     @ObservedObject var playback: CompositePlaybackEngine
     @ObservedObject var nleState: NLETimelineViewState
     let duration: Double
@@ -1133,14 +1159,14 @@ private struct CompositeNLEPlayheadLayer: View {
 
     var body: some View {
         NLEPlayheadOverlay(
-            playheadTime: playback.currentTime,
+            playheadTime: composite.currentTime,
             duration: duration,
             pixelsPerSecond: pixelsPerSecond,
             contentWidth: contentWidth,
             height: height,
             snapGuide: nleState.activeSnapGuide
         )
-        .onChange(of: playback.currentTime) { _, nextTime in
+        .onChange(of: composite.currentTime) { _, nextTime in
             nleState.followPlayheadIfNeeded(
                 playhead: nextTime,
                 duration: duration,

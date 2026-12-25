@@ -169,6 +169,27 @@ extension Workspace {
                 guard let self, (self.page == .record || self.isCompositeActive), self.columnRegions.selectorCollapsed else { return }
                 self.objectWillChange.send()
             }
+        recordWorkspace.onLayoutMatchedToSources = { [weak self] in self?.recordSetupWatch.matchedLayout($0) }
+        // The values are read on the next turn, once whatever is changing them has finished.
+        recordSetupObserver = Publishers.MergeMany(
+            attachmentChanges.eraseToAnyPublisher(),
+            recordWorkspace.$activeLayout.map { _ in () }.eraseToAnyPublisher(),
+            recordWorkspace.stream.$selectedPreset.map { _ in () }.eraseToAnyPublisher(),
+            recordWorkspace.stream.$recordToo.map { _ in () }.eraseToAnyPublisher()
+        )
+        .receive(on: DispatchQueue.main)
+        .sink { [weak self] _ in
+            MainActor.assumeIsolated { self?.saveRecordSetupIfChanged() }
+        }
+    }
+
+    /// Counts a change to the layout, its attachments or the stream settings as the person's work, and saves it.
+    /// Only Composite and Live Stream projects keep them.
+    private func saveRecordSetupIfChanged() {
+        guard let recordWorkspace = loadedRecord,
+              let kind = projectSession.activeProject?.manifest.kind, kind == .composite || kind == .stream,
+              recordSetupWatch.isChanged(by: recordWorkspace.projectSetup) else { return }
+        scheduleProjectSidecarSave()
     }
 
     /// Replays `workflow`'s Composite steps onto `record.composite` as one undoable step (or previews them).

@@ -288,6 +288,27 @@ private struct FinishTileView: View {
                 finish.matchLight(to: photo)
             }
         }
+        let linkTargets = finish.linkTargets(for: photo)
+        if linkTargets.count >= 2 {
+            LuttyNativeMenu.addItem(
+                to: menu,
+                title: "Link Look",
+                symbol: "link",
+                toolTip: "Keeps the look of these \(linkTargets.count) files in step. Each keeps its own light and crop."
+            ) {
+                finish.linkLooks(linkTargets, clicked: photo)
+            }
+        }
+        if linkTargets.contains(where: { finish.workspace.isLookLinked($0) }) {
+            LuttyNativeMenu.addItem(
+                to: menu,
+                title: "Unlink Look",
+                symbol: "minus.circle",
+                toolTip: "Takes \(linkTargets.count == 1 ? "this file" : "these files") out of their linked look. They keep how they look now."
+            ) {
+                finish.unlinkLooks(linkTargets)
+            }
+        }
         if finish.canReorder {
             LuttyNativeMenu.addSeparator(to: menu)
             LuttyNativeMenu.addItem(to: menu, title: "Move Earlier", symbol: "arrow.left") { finish.reorder(.earlier, photo) }

@@ -222,7 +222,109 @@ enum ColourReference {
         if saturation != 0 { rgb = scaleChroma(rgb, 1 + saturation) }
         if vibrance != 0 { rgb = self.vibrance(rgb, vibrance) }
         if !adjustments.rgb.isIdentity { rgb = tonalRGB(rgb, adjustments.rgb) }
+        if adjustments.hasEffectiveSelectiveColours { rgb = selectiveColours(rgb, adjustments.colours) }
+        if let curve = adjustments.curve, !curve.isIdentity { rgb = brightnessCurve(rgb, curve) }
         return rgb
+    }
+
+    static func selectiveColourWeight(_ encoded: SIMD3<Float>, change: ColourChange) -> Float {
+        guard change.isValid else { return 0 }
+        let p = change.weightParameters
+        let c = simd_max(encoded, .zero)
+        let peak = c.max()
+        let low = c.min()
+        let delta = peak - low
+        let sat: Float = peak > 0.00001 ? delta / peak : 0
+        var h: Float = 0
+        if delta > 0.00001 {
+            if peak == c.x {
+                h = (c.y - c.z) / delta
+                if h < 0 { h += 6 }
+            } else if peak == c.y {
+                h = (c.z - c.x) / delta + 2
+            } else {
+                h = (c.x - c.y) / delta + 4
+            }
+            h *= 60
+        }
+        let d = abs(h - p.targetHue)
+        let hueDist = min(d, 360 - d)
+        let hueW = 1 - smoothstep(p.inner, p.outer, hueDist)
+        let satW = smoothstep(p.satMin, p.satFull, sat)
+        let lumaW = smoothstep(0.005, 0.03, peak)
+        return hueW * satW * lumaW
+    }
+
+    static func selectiveColours(_ encoded: SIMD3<Float>, _ changes: [ColourChange]) -> SIMD3<Float> {
+        let active = changes.prefix(ColourChange.maxCount).filter { !$0.isIdentity && $0.isValid }
+        guard !active.isEmpty else { return encoded }
+        var rgb = encoded
+        let k = SIMD3<Float>(repeating: 0.57735027)
+        for change in active {
+            let w = selectiveColourWeight(encoded, change: change)
+            guard w > 0 else { continue }
+            let hueAmt = Float(PictureAdjustments.clamp(change.hue, to: ColourChange.amountBounds))
+            let satAmt = Float(PictureAdjustments.clamp(change.saturation, to: ColourChange.amountBounds))
+            let brightAmt = Float(PictureAdjustments.clamp(change.brightness, to: ColourChange.amountBounds))
+            if hueAmt != 0 {
+                let angle = hueAmt * w * 3.14159265
+                let yBefore = luma(rgb)
+                let ceiling = max(Float(1), rgb.max())
+                let floorVal = min(Float(0), rgb.min())
+                let ca = cos(angle)
+                let sa = sin(angle)
+                let rotated = rgb * ca + cross(k, rgb) * sa + k * dot(k, rgb) * (1 - ca)
+                let yAfter = luma(rotated)
+                let matched = rotated + SIMD3(repeating: yBefore - yAfter)
+                let anchor = min(ceiling, max(floorVal, yBefore))
+                let rMax = matched.max()
+                let rMin = matched.min()
+                var fit: Float = 1
+                if rMax > ceiling && rMax > anchor {
+                    fit = min(fit, (ceiling - anchor) / max(rMax - anchor, 0.00001))
+                }
+                if rMin < floorVal && rMin < anchor {
+                    fit = min(fit, (anchor - floorVal) / max(anchor - rMin, 0.00001))
+                }
+                let t = min(Float(1), max(Float(0), fit))
+                rgb = SIMD3(repeating: anchor) + (matched - SIMD3(repeating: anchor)) * t
+            }
+            if satAmt != 0 {
+                let scaled = scaleChroma(rgb, max(0, 1 + satAmt))
+                rgb = rgb + (scaled - rgb) * w
+            }
+            if brightAmt != 0 {
+                let gain = exp2(brightAmt * w * 1.5)
+                rgb = display(linear(rgb) * gain)
+            }
+        }
+        return rgb
+    }
+
+    static func brightnessCurve(_ encoded: SIMD3<Float>, _ curve: BrightnessCurve) -> SIMD3<Float> {
+        guard curve.isValid, !curve.isIdentity else { return encoded }
+        let y = luma(encoded)
+        let y0 = Float(curve.points.first?.y ?? 0)
+        if y <= 0 { return encoded + SIMD3(repeating: y0) }
+        let targetY = Float(curve.evaluate(Double(y)))
+        let lift = min(y0, targetY) * (1 - smoothstep(0, 0.25, y))
+        let scale = max(Float(0), targetY - lift) / max(y, 0.00001)
+        let scaled = SIMD3(repeating: lift) + encoded * scale
+        let peak = encoded.max()
+        let floorVal = min(Float(0), encoded.min())
+        let ceiling = max(Float(1), max(peak, targetY))
+        let sMax = scaled.max()
+        let sMin = scaled.min()
+        let anchor = min(ceiling, max(floorVal, targetY))
+        var fit: Float = 1
+        if sMax > ceiling && sMax > anchor {
+            fit = min(fit, (ceiling - anchor) / max(sMax - anchor, 0.00001))
+        }
+        if sMin < floorVal && sMin < anchor {
+            fit = min(fit, (anchor - floorVal) / max(anchor - sMin, 0.00001))
+        }
+        let t = min(Float(1), max(Float(0), fit))
+        return SIMD3(repeating: anchor) + (scaled - SIMD3(repeating: anchor)) * t
     }
 
     static func applyTonalChannel(_ c: Float, _ d: Float) -> Float {

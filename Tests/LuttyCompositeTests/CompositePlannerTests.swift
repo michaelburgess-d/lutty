@@ -154,6 +154,17 @@ struct CompositePlannerTests {
             #expect(throws: (any Error).self) { try CompositePlanner.removing([0..<60], from: take, sourceEdits: edits) }
         }
 
+        // Callouts stay on what they point at. One wholly inside the cut goes.
+        var noted = take
+        noted.annotations = [("before", nil, 8.0, 12.0), ("inside", nil, 11, 14), ("after", nil, 16, 18), ("screen", "scr", 18, 20)].map {
+            CompositeAnnotation(id: $0.0, kind: .highlight, anchor: $0.1.map { .source(sourceID: $0) } ?? .canvas,
+                                startSeconds: $0.2, endSeconds: $0.3, rect: CompositeRect(x: 0.2, y: 0.2, width: 0.2, height: 0.2))
+        }
+        let shownNotes = try CompositePlanner.plan(CompositePlanner.removing([10..<15], from: noted)).annotations.filter(\.isShown)
+        #expect(shownNotes.map(\.id) == ["before", "after", "screen"])
+        #expect(shownNotes.map { ($0.startSeconds * 1000).rounded() / 1000 } == [8, 11, 14])
+        #expect(shownNotes.map { ($0.endSeconds * 1000).rounded() / 1000 } == [10, 13, 16])
+
         // After a cut back to a redo marker, footage before the start doesn't count as something left to show.
         let recut = CompositeProject(
             id: "redo", name: "Redo", sources: [CompositeSource(id: "cam", path: "/cam.mov", role: .camera, offsetSeconds: -5, durationSeconds: 15)],

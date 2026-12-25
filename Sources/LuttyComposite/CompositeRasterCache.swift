@@ -13,6 +13,23 @@ enum CompositeRasterKey: Hashable {
     case shapeMask(CompositeSlotShape, width: Int, height: Int, fill: [CGFloat])
     case shapeBorder(CompositeSlotShape, width: Int, height: Int, strokeWidth: CGFloat, colorHex: String)
     case builtInBorder(assetID: String, width: Int, height: Int, tintHex: String?)
+    case annotation(
+        kind: CompositeAnnotationKind,
+        width: Int,
+        height: Int,
+        minCanvasQ: Int,
+        rectX: Int,
+        rectY: Int,
+        rectW: Int,
+        rectH: Int,
+        startX: Int,
+        startY: Int,
+        endX: Int,
+        endY: Int,
+        stepNumber: Int,
+        label: String?,
+        style: CompositeAnnotationStyle
+    )
 }
 
 /// Text, mask and border rasters shared by export, Composite preview and Stream. Reusing the `CIImage` also lets

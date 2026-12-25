@@ -1,6 +1,6 @@
 # 149 · Finish Shoot
 
-**NEXT.** From a folder of photos and videos, or a camera, make a set of picks with a consistent look and send it as files, a carousel and a short Reel. [188](188-pick-look-send-NEXT.md) is the first version. Everything here extends its screen, **Style & Send**, and there is no second one.
+**NEXT.** From a folder of photos and videos, or a camera, make a set of picks with a consistent look and send it as files, a carousel and a short Reel. Plan 188 (shipped) is the first version. Everything here extends its screen, **Style & Send**, and there is no second one.
 
 Sharing one photo or one clip never takes an extra step.
 

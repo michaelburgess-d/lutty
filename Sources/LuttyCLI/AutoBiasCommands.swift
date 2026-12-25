@@ -1,7 +1,29 @@
 import Foundation
 import LuttyCore
 
+extension Decision {
+    /// Whether Normalise Source is on for `file`.
+    func normalisesSource(_ file: String) -> Bool {
+        let source = URL(fileURLWithPath: file)
+        let input = InputProfile(rawValue: input)?.supported(for: source) ?? .display
+        return (AutoMode(rawValue: auto) ?? .folderDefault).resolved(for: source, input: input) != .off
+    }
+
+    /// Keeps what plain Auto would have set for `controls`, which Remember My Tweaks measures from.
+    mutating func recordAuto(controls: Set<StyleAutoControl>, plain: PictureAdjustments) {
+        guard !controls.isEmpty else { return }
+        var baseline = autoBiasBaseline ?? plain.withoutAutoTweaks
+        for control in controls { baseline[keyPath: control.keyPath] = plain[keyPath: control.keyPath] }
+        autoBiasBaseline = baseline
+    }
+}
+
 enum AutoBiasCommands {
+    struct CameraRead: Sendable {
+        let camera: AutoBiasCameraIdentity?
+        let verified: Bool
+    }
+
     static func preferences(_ command: Invocation, store: AutoBiasStore = .shared) throws -> Any {
         switch command.command.id {
         case "auto bias list":
@@ -33,12 +55,12 @@ enum AutoBiasCommands {
         let before = (AutoMode(rawValue: decision.auto) ?? .folderDefault).resolved(for: source, input: input)
         let after = (AutoMode(rawValue: mode) ?? .folderDefault).resolved(for: source, input: input)
         if after != .off, before == .off || decision.autoBiasBaseline == nil {
-            decision.autoBiasBaseline = decision.picture ?? PictureAdjustments()
             if before == .off, decision.autoBias == nil {
                 let entries = try store.entries()
                 let entry = AutoBiasStore.resolve(entries, camera: camera, profile: input, kind: .init(source: source))
                 decision.autoBias = try entry?.resolvedOffset()
             }
+            decision.autoBiasBaseline = (decision.picture ?? PictureAdjustments()).withoutAutoTweaks
         }
         decision.auto = mode
     }
@@ -60,51 +82,69 @@ enum AutoBiasCommands {
         try changeMode(mode, file: file, decision: &decision, camera: camera, store: store)
     }
 
-    static func saveFrom(
-        _ command: Invocation, state: WorkspaceState,
-        camera: AutoBiasCameraIdentity? = nil, store: AutoBiasStore = .shared
-    ) throws -> Any {
-        let file = try state.item(command.arguments.first)
-        let decision = state.decision(file)
-        let source = URL(fileURLWithPath: file)
-        let input = InputProfile(rawValue: decision.input)?.supported(for: source) ?? .display
-        let mode = (AutoMode(rawValue: decision.auto) ?? .folderDefault).resolved(for: source, input: input)
-        guard mode != .off, let baseline = decision.autoBiasBaseline else {
-            throw CLIError.usage("Enable Auto before adjusting Picture controls to save a Personal Auto offset.")
-        }
-        let picture = decision.picture ?? PictureAdjustments()
-        let adjusted = decision.autoBias?.applying(to: picture) ?? picture
-        let bias = try AutoBias.difference(from: baseline, to: adjusted)
-        guard !bias.isEmpty else { throw CLIError.usage("Adjust a Picture control after enabling Auto.") }
-        let key = AutoBiasKey.preferred(camera: camera, profile: input, kind: .init(source: source))
-        let entry = AutoBiasStore.Entry(key: key, offset: bias)
-        try store.set(entry)
-        return try json(entry)
-    }
-
     static func saveFromWithMetadata(
         _ command: Invocation, state: WorkspaceState,
         store: AutoBiasStore = .shared
     ) async throws -> Any {
+        let (output, _) = try await saveFromApplyingWithMetadata(
+            command, state: state, applyHere: false, store: store
+        )
+        return output
+    }
+
+    static func saveFromApplyingWithMetadata(
+        _ command: Invocation, state: WorkspaceState,
+        applyHere: Bool = true,
+        store: AutoBiasStore = .shared
+    ) async throws -> (Any, WorkspaceState?) {
         let file = try state.item(command.arguments.first)
-        let decision = state.decision(file)
+        var decision = state.decision(file)
         let source = URL(fileURLWithPath: file)
         let input = InputProfile(rawValue: decision.input)?.supported(for: source) ?? .display
         let mode = (AutoMode(rawValue: decision.auto) ?? .folderDefault).resolved(for: source, input: input)
-        guard mode != .off, decision.autoBiasBaseline != nil else {
-            throw CLIError.usage("Enable Auto before adjusting Picture controls to save a Personal Auto offset.")
+        if applyHere, mode == .off {
+            throw CLIError.usage("Enable Auto before using --apply-here.")
+        }
+        guard let baseline = decision.autoBiasBaseline else {
+            throw CLIError.usage("Enable Auto or run Auto Adjust before adjusting Picture controls to save a Personal Auto offset.")
         }
         let camera = await readCameraIdentity(for: source)
-        return try saveFrom(command, state: state, camera: camera, store: store)
+        let picture = decision.picture ?? PictureAdjustments()
+        let adjusted = mode != .off
+            ? (decision.autoBias?.applying(to: picture) ?? picture)
+            : picture
+        let bias = try AutoBias.difference(from: baseline, to: adjusted)
+        guard !bias.isEmpty else { throw CLIError.usage("Adjust a Picture control after enabling Auto.") }
+        let kind = AutoBiasKey.Kind(source: source)
+        let key = AutoBiasKey.preferred(camera: camera, profile: input, kind: kind)
+        let primary = AutoBiasStore.Entry(key: key, offset: bias)
+        var entries = [primary]
+        if command["include-fallback"] != nil {
+            let fallbackKey = AutoBiasKey(kind: kind)
+            if fallbackKey != key {
+                entries.append(AutoBiasStore.Entry(key: fallbackKey, offset: bias))
+            }
+        }
+        try store.set(entries)
+        guard applyHere else {
+            return (try json(primary), nil)
+        }
+        let carriedPicture = AutoBias.resetControls(in: picture, to: baseline)
+        decision.picture = carriedPicture.isIdentity ? nil : carriedPicture
+        decision.autoBias = bias
+        var next = state
+        next.decisions[file] = decision
+        return (try json(primary), next)
     }
 
     static func update(
         _ command: Invocation, state: WorkspaceState,
-        cameras: [URL: AutoBiasCameraIdentity] = [:], store: AutoBiasStore = .shared
+        cameras: [URL: CameraRead], store: AutoBiasStore = .shared
     ) throws -> (Any, WorkspaceState?) {
         let files = try state.scope(command["scope"] ?? "current")
         let entries = try store.entries()
         var updated: [String] = []
+        var skipped: [String] = []
         var next = state
         for file in files {
             let source = URL(fileURLWithPath: file)
@@ -112,8 +152,12 @@ enum AutoBiasCommands {
             let input = InputProfile(rawValue: decision.input)?.supported(for: source) ?? .display
             let mode = AutoMode(rawValue: decision.auto) ?? .folderDefault
             guard mode.resolved(for: source, input: input) != .off else { continue }
+            guard let read = cameras[source], read.verified else {
+                skipped.append(file)
+                continue
+            }
             let entry = AutoBiasStore.resolve(
-                entries, camera: cameras[source], profile: input, kind: .init(source: source)
+                entries, camera: read.camera, profile: input, kind: .init(source: source)
             )
             let bias = try entry?.resolvedOffset()
             guard decision.autoBias != bias else { continue }
@@ -121,16 +165,23 @@ enum AutoBiasCommands {
             next.decisions[file] = decision
             updated.append(file)
         }
-        return (["files": files, "updated": updated], updated.isEmpty ? nil : next)
+        return (
+            ["files": files, "updated": updated, "skipped": skipped, "skippedCount": skipped.count],
+            updated.isEmpty ? nil : next
+        )
     }
 
     /// Takes the remembered tweaks off one file, as Turn Off Remembered Tweaks for This File does. They stay remembered
-    /// for other files.
+    /// for other files. Only sliders still holding what Auto left move.
     static func clear(_ command: Invocation, state: WorkspaceState) throws -> (Any, WorkspaceState?) {
         let file = try state.item(command.arguments.first)
         var decision = state.decision(file)
-        guard decision.autoBias != nil else { return (["file": file, "cleared": false], nil) }
-        decision.autoBias = nil
+        let picture = decision.picture ?? PictureAdjustments()
+        let plain = picture.turningOffAutoTweaks()
+        let clearsOffset = decision.normalisesSource(file) && decision.autoBias != nil
+        guard clearsOffset || plain != picture else { return (["file": file, "cleared": false], nil) }
+        if clearsOffset { decision.autoBias = nil }
+        decision.picture = plain.isIdentity ? nil : plain
         var next = state
         next.decisions[file] = decision
         return (["file": file, "cleared": true], next)
@@ -184,11 +235,24 @@ enum AutoBiasCommands {
         return identity
     }
 
-    private static func readCameraIdentity(for source: URL) async -> AutoBiasCameraIdentity? {
-        await readCameraIdentities(for: [source])[source]
+    static func resolveBias(
+        for source: URL,
+        input: InputProfile,
+        entries: [AutoBiasStore.Entry],
+        cameras: [URL: CameraRead]
+    ) throws -> AutoBias? {
+        guard !entries.isEmpty else { return nil }
+        let entry = AutoBiasStore.resolve(
+            entries, camera: cameras[source]?.camera, profile: input, kind: .init(source: source)
+        )
+        return try entry?.resolvedOffset()
     }
 
-    private static func readCameraIdentities(for sources: [URL]) async -> [URL: AutoBiasCameraIdentity] {
+    private static func readCameraIdentity(for source: URL) async -> AutoBiasCameraIdentity? {
+        await readCameraIdentities(for: [source])[source]?.camera
+    }
+
+    static func readCameraIdentities(for sources: [URL]) async -> [URL: CameraRead] {
         guard !sources.isEmpty else { return [:] }
         var startRevisions: [URL: UnifyFileFingerprint] = [:]
         var present: [URL] = []
@@ -214,12 +278,15 @@ enum AutoBiasCommands {
             catalog = fallback
         }
         guard !Task.isCancelled else { return [:] }
-        var cameras: [URL: AutoBiasCameraIdentity] = [:]
-        for (source, metadata) in catalog {
-            guard UnifyFileFingerprint.resolved(source) == startRevisions[source],
-                  let identity = AutoBiasCameraIdentity(metadata: metadata) else { continue }
-            cameras[source] = identity
+        var reads: [URL: CameraRead] = [:]
+        for source in present {
+            let unchanged = UnifyFileFingerprint.resolved(source) == startRevisions[source]
+            let metadata = catalog[source]
+            reads[source] = CameraRead(
+                camera: unchanged ? AutoBiasCameraIdentity(metadata: metadata) : nil,
+                verified: unchanged && metadata != nil
+            )
         }
-        return cameras
+        return reads
     }
 }

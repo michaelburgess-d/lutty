@@ -164,6 +164,11 @@ extension Workspace {
                     unify.beginNewReel()
                     // A project saved to a chosen place keeps its shape even if it is closed while still empty.
                     if !isScratch, !isCaptureSession { try persistProjectSidecarsNow() }
+                } else if kind == .stream {
+                    record.beginNewStream()
+                    recordSetupWatch.opened(with: record.projectSetup)
+                    // A saved stream project keeps its Screen starting layout even if closed right away.
+                    if !isScratch, !isCaptureSession { try persistProjectSidecarsNow() }
                 }
                 await addNewProjectMedia(kind, folder: folder, others: mediaURLs)
                 if loadExamples {
@@ -568,6 +573,7 @@ extension Workspace {
         }
         applyProjectViewState(viewState, kind: manifest.kind)
         automation.clampRunScope(for: activeTabPolicy)
+        if let loadedRecord { recordSetupWatch.opened(with: loadedRecord.projectSetup) }
     }
 
     /// Where the open project keeps its takes, or nil for the shared folder: a project that was never saved could be
@@ -1298,6 +1304,7 @@ extension Workspace {
             automation.clampRunScope(for: activeTabPolicy)
             if newKind == .composite || newKind == .stream {
                 record.setProjectTakesDirectory(projectTakesDirectory)
+                recordSetupWatch.opened(with: record.projectSetup)
                 if newKind == .composite, record.composite.project.name != updated.displayName {
                     if record.composite.project.sources.isEmpty && !record.composite.canUndo {
                         var synced = record.composite.project
@@ -1537,11 +1544,13 @@ extension Workspace {
     }
 
     /// Creates a new unsaved Talk & Composite scratch project seeded with a finished Capture take.
-    func spawnCompositeProjectFromTake(_ take: RecordTakeSummary) async {
-        guard !projectSession.isTransitioning else { return }
+    /// Returns whether that project is now open.
+    @discardableResult
+    func spawnCompositeProjectFromTake(_ take: RecordTakeSummary) async -> Bool {
+        guard !projectSession.isTransitioning else { return false }
         guard let takeDirectory = take.takeDirectory else {
             status = "This take has no saved folder to open in Composite."
-            return
+            return false
         }
         do {
             let composite = try await CompositeProject.fromSession(at: takeDirectory)
@@ -1553,10 +1562,12 @@ extension Workspace {
             if await openNewScratchProject(opened.packageURL) {
                 succeeded(doing: "open the take in Composite")
                 status = "Created an unsaved Talk & Composite project from \(take.title)."
+                return true
             }
         } catch {
             presentProjectError(error, doing: "open the take in Composite", unaffected: "The take is unchanged.")
         }
+        return false
     }
 
     // MARK: - Close & quit
@@ -1938,6 +1949,7 @@ extension Workspace {
         missingReconcileTask = nil
         cancelFolderEnhance()
         cancelFolderAnalyze(stopWatcher: true)
+        resetPersonalAutoForProjectSwitch()
         writeLibraryTask?.cancel()
         writeLibraryTask = nil
         stopTransport()
@@ -1948,6 +1960,7 @@ extension Workspace {
         }
         if let recordWorkspace = loadedRecord {
             recordWorkspace.composite.pause()
+            recordSetupWatch.closed()
             recordWorkspace.resetForProjectSwitch()
         }
         if frameFinderLoaded {

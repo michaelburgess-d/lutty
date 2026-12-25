@@ -1469,6 +1469,15 @@ public enum CompositeRegions {
                                 }
                             }
 
+                            // Notes fixed to the output move with the scenes. Ones in the trimmed part go.
+                            updated.annotations = updated.annotations.compactMap { annotation in
+                                guard annotation.anchor.isCanvas, annotation.startSeconds >= baseOffset - eps else { return annotation }
+                                var moved = annotation
+                                moved.startSeconds = max(baseOffset, 0, annotation.startSeconds - delta)
+                                moved.endSeconds = annotation.endSeconds - delta
+                                return moved.endSeconds > moved.startSeconds + eps ? moved : nil
+                            }
+
                             // Drop any non-title-card leading stretch collapsed to <= 0 duration by the trim.
                             let nonCardIndices = updated.scenes.indices.filter { idx in
                                 updated.scenes[idx].layoutID != "title-card" && updated.scenes[idx].titleCard == nil

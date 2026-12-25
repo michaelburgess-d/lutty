@@ -286,6 +286,7 @@ enum TimelyTipEngine {
             || workspace.retouchEditing
             || workspace.depthFocusOverlayActive
             || workspace.depthMaskPickOverlayActive
+            || workspace.colourPickOverlayActive
             || workspace.cinematicFocusOverlayActive
             || workspace.clickMaskOverlayActive
             || (workspace.loadedRecord?.isLayoutStudioOpen == true)

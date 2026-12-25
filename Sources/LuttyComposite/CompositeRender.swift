@@ -733,6 +733,12 @@ public enum CompositeRender {
                 }
             }
 
+            let annotationContext = CompositeAnnotationRenderContext.make(
+                plan: plan,
+                slotSamples: slotSamples,
+                masterTime: masterTime
+            )
+
             return CompositeRenderer.compose(
                 layout: scene.layout,
                 sources: slotImages,
@@ -746,6 +752,7 @@ public enum CompositeRender {
                 preloadedPartImages: preloadedPartImages,
                 baseDirectory: baseDirectory,
                 drawShadows: true,
+                annotationContext: annotationContext,
                 engine: engine
             )
         }

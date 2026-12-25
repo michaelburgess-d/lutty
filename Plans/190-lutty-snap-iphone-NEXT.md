@@ -1,6 +1,6 @@
 # 190 · Lutty Snap for iPhone photos and clips
 
-**NEXT. Nothing is built.** Style, trim and share what the iPhone just took, without a Mac. This is the first part of Lutty Snap (owner, 25 December 2026) and serves [S1, S2 and S3](scenarios/README.md). Photos sent by the Sony come later and have [their own plan](sony-a7c2/iphone-app.md).
+**NEXT. Stage 0 has started.** Style, trim and share what the iPhone just took, without a Mac. This is the first part of Lutty Snap (owner, 25 December 2026) and serves [S1, S2 and S3](scenarios/README.md). Photos sent by the Sony come later and have [their own plan](sony-a7c2/iphone-app.md).
 
 ## What the owner does
 
@@ -45,7 +45,7 @@ The earlier plan was to bake looks into `.cube` files on the Mac. That doesn't w
 
 `QuickDelivery` already does most of the photo job: it opens a photo, applies a grade, crops around faces, and writes a 1600 px JPEG with only a short list of safe tags. So **build `LuttyCore` for iOS and call it**.
 
-A text search of `LuttyCore` and the modules below it is encouraging. Nothing imports AppKit. Mac-only calls turned up in four files: `FolderWatcher`, `FFmpegCall`, `EditorLabels` and `ModelStore`. No one has compiled it for iOS, which stage 0 settles.
+A text search of `LuttyCore` and the modules below it is encouraging. Nothing imports AppKit. Mac-only calls turned up in `FolderWatcher`, `FFmpegCall`, `EditorLabels` and `ModelStore`, and compiling has since found more. No one has compiled it for iOS, which stage 0 settles.
 
 **If it won't build in reasonable time,** move the still renderer, looks, Auto and crop into a smaller module that both apps use. Don't write a second renderer.
 
@@ -60,7 +60,7 @@ A text search of `LuttyCore` and the modules below it is encouraging. Nothing im
 ### Sending
 
 - Photos go out as sRGB JPEG, with the sizes and quality of the Mac's WhatsApp and Instagram targets.
-- Clips go out as SDR H.264 MP4 from the `whatsapp` preset: 1280 px, aiming for 16 MB. Check that limit by sending real clips before keeping it, because WhatsApp has added HD sending since.
+- Clips go out as SDR H.264 MP4 from the `whatsapp` preset: 1280 px, aiming for 16 MB. That limit is unproven. Check it by sending real clips before keeping it, because WhatsApp has added HD sending since.
 - HDR is converted by the renderer. The result must not look dull or blown out beside the original.
 - No location, serial number or owner name is in the file, for photos and clips.
 - Snap makes no network connections of its own.
@@ -79,10 +79,10 @@ Snap remembers the last 200 items shared, with their look, shape and trim, in **
 Each stage ends with something the owner can use or decide on.
 
 **0. Prove it.** Throwaway code, two questions:
-1. Does `LuttyCore` build for iOS and draw one look on one iPhone photo as the Mac does? The main risk is its Core Image kernels, which are written as text. Apple deprecated that in iOS 12, and whether iOS still runs all of them needs a real phone. If not, bring forward the compiled kernels already approved in `DECISIONS.md` section 2.
+1. Does `LuttyCore` build for iOS and draw one look on one iPhone photo as the Mac does? The main risk is its Core Image kernels, which are written as text. Apple deprecated that in iOS 12, and whether iOS still runs all of them needs a real phone. Run all of about 72 of them on the phone, because one look can pass while others fail. If any fail, bring forward the compiled kernels already approved in `DECISIONS.md` section 4.
 2. How long does a 15-second 4K HDR clip take on the phone, and how hot does it get?
 
-**1. Snap and send.** Newest photo, looks, Auto, strength, Share, Save to Photos. Opening from the Action button, using an App Shortcut.
+**1. Snap and send.** Newest photo, looks, Auto, strength, Share, Save to Photos. Opening from the Action button, using an App Shortcut. Record what was shared from here on, so that items from the trial can be found again when **Sent** arrives in stage 3.
 
 **2. Trim and send.** Clips, trim handles, sound switch.
 
@@ -90,9 +90,9 @@ Each stage ends with something the owner can use or decide on.
 
 **3. The Instagram version.** Shapes, dragging the crop, Sent, looks from the Mac.
 
-**4. Onto the Mac.** An item shared from the phone opens in Lutty with its look and trim. Likely route: Snap writes a small file to iCloud Drive that names the original, and Lutty fetches it from Photos. This needs the paid account, and Lutty has no way to read Photos by itself today. It should be designed together with bringing iPhone material into Lutty on the Mac.
+**4. Onto the Mac.** An item shared from the phone opens in Lutty with its look and trim. Likely route: Snap writes a small file to iCloud Drive that names the original, and Lutty fetches it from Photos. This needs the paid account, and Lutty has no way to read Photos by itself today. Plan 191 covers bringing iPhone photos into Lutty on the Mac, so build on it.
 
-The Sony part can start any time after stage 1. It adds one more source to the same screen.
+The Sony part starts after the two-week trial, if it goes well. It adds one more source to the same screen. If the camera can't send to the phone, the fallback is sending from the Mac.
 
 **Only if use shows the need:** opening Snap from the share menu in Photos. Developers report that iOS stops such extensions at about 120 MB of memory, which is tight for a 48-megapixel photo.
 
@@ -115,20 +115,20 @@ The Sony part can start any time after stage 1. It adds one more source to the s
 
 ## Checks
 
-- **Same picture:** the same file and look, rendered on the Mac and the phone, differ by no more than 2 levels of 255 at any sampled point, or the cause is written down.
+- **Same picture:** the same file and look, rendered on the Mac and the phone, differ by no more than 2 levels of 255 at any sampled point, or the cause is written down. Compare HDR photos and HDR clips too.
 - **Private:** search a shared photo and a shared clip for coordinates, serial numbers and the owner's name.
 - **Awkward input:** Portrait, Live, 48 megapixels, a sideways clip, slow motion, Dolby Vision, an item only in iCloud with no signal, a photo the phone is still processing, and full storage.
 - **Interrupted:** a call, a locked phone or another app during an export. Coming back finds the same item and choices.
 - **Everyone:** VoiceOver, large text, and every swipe has a button.
-- **Bounded tests only** for crop, trim times, private tags and the Sent list. The Mac's limit of 720 tests stands.
+- **Bounded tests only** for crop, trim times, private tags and the Sent list. Tests have a time limit, not a number limit.
 
 ## Done when
 
 - In 20 real shares, at least 19 work first time and meet the targets above.
 - The owner uses it instead of the Photos share button.
-- A photo sent on Saturday becomes an Instagram post on Tuesday in 6 steps or fewer, with no choice made again.
+- A photo sent on Saturday becomes an Instagram post on Tuesday in 6 steps or fewer, with no choice made again. The cover and caption are added on the Mac or in Instagram, not in Snap.
 - A short guide inside Snap covers the photo, the clip, setting the Action button and what to do if Photos access was refused. Lutty's **Snap & Send** tutorial links to it.
 
 ## Sources
 
-Read on 25 December 2026: Apple on [free and paid accounts](https://developer.apple.com/support/compare-memberships/), [limited Photos access](https://developer.apple.com/documentation/photokit/delivering-an-enhanced-privacy-experience-in-your-photos-app), [asking before changing Photos](https://developer.apple.com/documentation/photokit/requesting-changes-to-the-photo-library), [kernels written as text](https://developer.apple.com/documentation/coreimage/cicolorkernel/init(source:)) and [how an App Intent opens an app](https://developer.apple.com/documentation/appintents/intentmodes); developer reports of the [120 MB limit](https://developer.apple.com/forums/thread/115259); WhatsApp on [HD photos and videos](https://faq.whatsapp.com/759301289012856/). Earlier research is in [snap-and-share](sony-a7c2/research/snap-and-share.md).
+Read on 25 December 2026: Apple on [free and paid accounts](https://developer.apple.com/support/compare-memberships/), [limited Photos access](https://developer.apple.com/documentation/photokit/delivering-an-enhanced-privacy-experience-in-your-photos-app), [asking before changing Photos](https://developer.apple.com/documentation/photokit/requesting-changes-to-the-photo-library), [kernels written as text](https://developer.apple.com/documentation/coreimage/cicolorkernel/init(source:)) and [how an App Intent opens an app](https://developer.apple.com/documentation/appintents/intentmodes); developer reports of the [120 MB limit](https://developer.apple.com/forums/thread/115259); WhatsApp on [HD photos and videos](https://faq.whatsapp.com/759301289012856/). Earlier Sony notes are in [sony-a7c2/README.md](sony-a7c2/README.md) and [iphone-app.md](sony-a7c2/iphone-app.md).

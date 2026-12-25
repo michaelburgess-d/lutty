@@ -89,6 +89,8 @@ final class CompositePlaybackEngine: ObservableObject {
     @Published private(set) var isPreparingSound = false
     @Published private(set) var halfScaleActive = false
     @Published private(set) var activeSceneID: String?
+    /// The size of each source's picture as last drawn, after its own crop and rotation.
+    @Published private(set) var visualSizes: [String: CGSize] = [:]
 
     let device: MTLDevice?
     let commandQueue: MTLCommandQueue?
@@ -193,6 +195,8 @@ final class CompositePlaybackEngine: ObservableObject {
     private struct DrawnScene: Equatable {
         let sceneID: String?
         let sourceIDs: [CompositeSlotRole: String]
+        /// So the frame where the last callout ends is drawn too.
+        let showsAnnotations: Bool
     }
 
     private var plan: CompositePlan?
@@ -1085,7 +1089,7 @@ final class CompositePlaybackEngine: ObservableObject {
         let masterCMTime = TimelineEdits.roundedTime(currentTime)
 
         let frameState = plan.frameState(at: masterCMTime)
-        lastDrawnScene = Self.isCrossfading(frameState) ? nil : Self.drawnScene(frameState)
+        lastDrawnScene = Self.isCrossfading(frameState) ? nil : Self.drawnScene(frameState, in: plan)
         guard let state = frameState else {
             return (CIImage(color: .black).cropped(to: canvas), canvas)
         }
@@ -1123,8 +1127,14 @@ final class CompositePlaybackEngine: ObservableObject {
         return state.outgoingScene != nil && state.transitionProgress < 1.0
     }
 
-    private static func drawnScene(_ state: CompositeFrameState?) -> DrawnScene {
-        DrawnScene(sceneID: state?.scene.sceneID, sourceIDs: state?.slotSamples.mapValues(\.sourceID) ?? [:])
+    private static func drawnScene(_ state: CompositeFrameState?, in plan: CompositePlan) -> DrawnScene {
+        DrawnScene(
+            sceneID: state?.scene.sceneID,
+            sourceIDs: state?.slotSamples.mapValues(\.sourceID) ?? [:],
+            showsAnnotations: state.map { state in
+                plan.annotations.contains { $0.covers(masterSeconds: state.masterTime.seconds) }
+            } ?? false
+        )
     }
 
     /// Whether drawing at the current time could differ from the last drawn frame. Plan, transport and size changes
@@ -1132,7 +1142,8 @@ final class CompositePlaybackEngine: ObservableObject {
     private func playbackPictureMayHaveChanged(in plan: CompositePlan) -> Bool {
         let masterTime = TimelineEdits.roundedTime(currentTime)
         let frameState = plan.frameState(at: masterTime)
-        if Self.isCrossfading(frameState) || lastDrawnScene != Self.drawnScene(frameState) { return true }
+        let scene = Self.drawnScene(frameState, in: plan)
+        if Self.isCrossfading(frameState) || lastDrawnScene != scene || scene.showsAnnotations { return true }
         guard let state = frameState else { return false }
         // Regions to hide can have start and end times.
         if plan.project.hideIgnoredRegions, !plan.project.ignoreRegions.isEmpty { return true }
@@ -1189,6 +1200,12 @@ final class CompositePlaybackEngine: ObservableObject {
             }
         }
 
+        let annotationContext = CompositeAnnotationRenderContext.make(
+            plan: plan,
+            slotSamples: slotSamples,
+            masterTime: masterTime
+        )
+
         return CompositeRenderer.compose(
             layout: scene.layout,
             sources: slotImages,
@@ -1202,6 +1219,7 @@ final class CompositePlaybackEngine: ObservableObject {
             preloadedPartImages: preloadedPartImages,
             baseDirectory: effectiveBase,
             drawShadows: true,
+            annotationContext: annotationContext,
             engine: engine
         )
     }
@@ -1253,6 +1271,7 @@ final class CompositePlaybackEngine: ObservableObject {
                 )
             }
         }
+        if !image.extent.isInfinite, visualSizes[sourceID] != image.extent.size { visualSizes[sourceID] = image.extent.size }
         return image
     }
 
@@ -1592,6 +1611,7 @@ final class CompositePlaybackEngine: ObservableObject {
         channelKeyBySourceID = [:]
         stillImages = [:]
         stillKeyBySourceID = [:]
+        visualSizes = [:]
         preloadedCardImages = [:]
         preloadedBorderImages = [:]
         preloadedPartImages = [:]

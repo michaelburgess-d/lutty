@@ -2,15 +2,35 @@
 
 This file lists what is still open. Delivered work is in [CHANGELOG.md](CHANGELOG.md).
 
+## Serious faults found by the scenario investigation · 25 December 2026
+
+All are described in [what to fix first](../Plans/scenarios/investigation.md), with the evidence. Each line goes when its fix reaches `main`.
+
+- **Don't share a tidied class recording.** With Hide Others on, learners' faces and names can still appear full size. Being fixed on `stream/recording`.
+- **Cutting a break out of a class** can leave minutes of black picture, reported as a success. Being fixed on `stream/recording`.
+- **Cutting one file of a take** puts camera and screen out of step, without a warning. Being fixed on `stream/recording`.
+- **An unsaved Live Stream project can close without asking,** and lose its slides, content and layout. Save the project before a class. Being fixed on `stream/recording`.
+- **The shared screen can freeze on air** while Lutty says all is well. Being fixed on `stream/recording`.
+- **The Zoom advice is wrong.** Leave "Optimize for video clip" off when sharing code.
+- **A failed export can report success** to the command line, and one export never ended. Being fixed on `stream/protect`.
+- **The command line can't undo** looks, Auto or light and colour changes it made in a project. Being fixed on `stream/protect`.
+- **Drone clips:** Lutty offers to stabilise clips the drone already steadied, which makes them worse. Silent clips are marked down when finding Moments. Originals dragged out of Media still hold the location and serial number.
+- **WhatsApp exports of 60 fps clips look soft,** because every frame is kept in a small file. Being fixed on `stream/shoot`.
+- **Style & Send orders two cameras by file name,** not by the time taken. Being fixed on `stream/shoot`.
+
 ## Style & Send: files, carousel and Reel (Plan 149) · 25 December 2026
 
 - **The export notice comes too early:** when files and a Reel are exported together, it appears once the files are done, before the Reel is.
 - **Key names:** a few in Style & Send still say Photo when the set has videos.
-- **Match Light can turn a neutral picture green,** because it copies the subject's colour as well as the light. Being fixed on `stream/shoot`.
 - **Slow to show on reopening:** tiles stayed empty for over six seconds after reopening a project, on a very busy Mac. Time it once on a quiet one.
 - **Needs a person:** dragging a tile, its right-click menu, a single video, and a set of 300 files.
 - **Holding ⌥←** refreshes the whole set once for every key repeat.
 - **Not tested:** sending, Stop, Retry, quitting while a Reel is being prepared and switching project have no automated test. Speed with a large set or 4K clips is unknown.
+
+## Linked looks, colour changes and Remembered Tweaks (Plans 153, 151 and 92) · 25 December 2026
+
+- **Not seen in the app yet:** the link menus, picking a colour, Show Area, the curve, and the tweak chips, suggestion and settings.
+- **Remembered Tweaks:** its last rework was tested but not reviewed. Turning Normalise Source off after Auto stops the tweaks applying. A failed save when dismissing a suggestion isn't reported.
 
 ## Collections (Plan 179) · 25 December 2026
 
@@ -76,11 +96,12 @@ These need a person:
 - **A long Spot Heal stroke across strong edges looks wrong:** on the RX100 flower photo, a stroke from the window across the leaf to the pot copies from flower petals or leaf edges, and a strong contrast style still shows some blue at its end. Healing no longer makes colours far more vivid than either place (`RetouchKernels.healedColor`), but one source for the whole stroke (`resolveSpotHealOffset`) can't suit it. Choosing a source for each part of a long stroke would. Small spots are fine.
 - **First tiles in Style & Send can still shift slightly:** a RAW with Camera RAW (linear) input and Auto on can change by up to 10 levels of 255 when the exact picture arrives. Other tiles keep their colours.
 - **Quicker Cull steps, for a person to try:** Shift-click a range straight after marking, and stop on a photo with Auto on, which now arrives about 0.6 s after stopping.
-- **Choosing on a real card is untested:** scoring, fetching ahead, pulling the card out and Style Photos were only tried on a pretend one, in neither USB mode.
+- **Choosing on a real card is untested:** time to the first picture, scoring over the cable, fetching ahead, pulling the card out and Style Photos were only tried on a pretend one, in neither USB mode.
+- **VoiceOver in Cull, Camera and Style & Send:** names, hints and keys were checked by script, not by a person.
 
-## UX overhaul (branch `experiment/ux-overhaul`) · 22 December 2026
+## UX overhaul · 22 December 2026
 
-Criteria are in [UX-CRITERIA.md](UX-CRITERIA.md), and the audits and plan in `Plans/ux-overhaul/`.
+Criteria are in [UX-CRITERIA.md](UX-CRITERIA.md).
 
 **Known gaps**
 - **Reels refuse retimed clips** — A clip with a speed change, freeze frame, Silent shot or changed frame rate can't join a Reel, in the export too. The app and CLI say why.
@@ -97,9 +118,16 @@ Criteria are in [UX-CRITERIA.md](UX-CRITERIA.md), and the audits and plan in `Pl
 - **Quitting during a long media copy** waits for the copy to finish.
 - **Volume for each shot** is planned separately ([Plan 140](../Plans/140-volume-for-each-shot-NEXT.md)).
 
-**Not checked**
-- Nobody has clicked through the finished app. The list is in [FOLLOWUPS.md](../Plans/ux-overhaul/FOLLOWUPS.md).
-- How fast a draft Reel renders.
+**Not checked (nobody has clicked through the finished app)**
+- **Focus and buttons:** the focus ring inside button styles, tooltips on disabled controls, controls dimmed twice, `⌃Return` on tiles, section-header popovers attached to a `Menu`, style previews on keyboard focus.
+- **Values:** Return inside the speed popover (Done is the default button), focus after typing, "Black Point" with Auto and `↺` showing.
+- **Timeline:** trimming in and out with linked audio, Escape mid-drag, bringing trimmed footage back, `B` held across both lanes, a shot about 30 pt wide, a trim beside a dissolve, Split Here's position, holding an arrow key on a shot edge (reloads the timeline at each step), and losing the key release while `B` is held.
+- **Typing on the picture:** a wrapped, outlined title at Fit and 200%, `{date}` as one unit, Space, `B` and Delete while typing, each way to finish followed by one `⌘Z`, and all four card fields.
+- **Reels:** Play on a new Reel, an edit while playing, scrubbing and looping, the Live chip when narrow, the skipped-frames notice, Full-Quality Preview, and how fast a draft Reel renders.
+- **Projects:** `⌘W` with a panel in front, Space under Full Keyboard Access, Escape in Full Screen Preview, cancelling and quitting a tutorial, the Batch tutorial from start to finish.
+- **Export and menu bar:** retrying and cancelling part of an export run, a read-only export folder, dropping several files on the menu bar icon with Enhance & Export, Share when the save panel stays open.
+- **Failures:** the failure line, its popover and a fading result at narrow and wide widths; the Spending Limits sheet when the limits can't be read.
+- **Speed:** scrolling dense lists and a long timeline.
 
 **Needs hardware or hands**
 - A camera or microphone unplugged mid-take; closing the output window on air; the notification fallback on an unsigned build; menu bar redraw rate in a long recording.
@@ -121,6 +149,7 @@ Plans and evidence are in `Plans/sony-a7c2/`. How to run the camera checks: `Pla
 - Pulling the cable during a copy, ejecting while the card is being read, and sleep and wake.
 - One photo having the same ID by USB, on the card and over Wi-Fi when the camera and Mac are in different time zones.
 - Protected photos, and any clip with a real Shot Mark.
+- Opening Lutty from the cable alone using Image Capture's "Connecting this camera opens" option (try before building a background helper).
 
 **Built, but seen only with a simulated camera**
 
@@ -183,7 +212,7 @@ Plans and evidence are in `Plans/sony-a7c2/`. How to run the camera checks: `Pla
 - **Multi shows HDR as SDR** – Its cells are drawn as plain images (`MultiPreviewPlayback.swift`).
 - **Shot detection finds hard cuts only**, not dissolves (`ShotDetection.swift`).
 
-**Needs a person at the app** (as well as the list in `Plans/ux-overhaul/FOLLOWUPS.md`)
+**Needs a person at the app**
 
 - **Find Frames:** the four-way comparison, dragging on the timeline, pinned replacements, and an edited selection against the same one from the CLI (`FrameFinderController.swift`).
 - **Project files:** double-click and Dock drop of a `.luttyproj`, drops on the Hub, and the Save As, Duplicate, Consolidate and Rename panels (`WorkspaceProject.swift`).
