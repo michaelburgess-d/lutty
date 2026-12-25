@@ -350,9 +350,11 @@ private func activity(duration: Double, loud: ClosedRange<Double>) -> UnifyActiv
     let reorderBackLabel = history.record(from: movedCommit, to: duplicated, at: 1.1)
     #expect(reorderBackLabel == "Reorder Unify Media")
     #expect(history.undoLabels == ["Reorder Unify Media", "Reorder Unify Media"])
-    let undoneBack = try #require(history.undo(from: duplicated)?.state)
+    let undoneBackStep = history.undo(from: duplicated)
+    let undoneBack = try #require(undoneBackStep).state
     #expect(undoneBack == movedCommit)
-    let undone = try #require(history.undo(from: movedCommit)?.state)
+    let undoneStep = history.undo(from: movedCommit)
+    let undone = try #require(undoneStep).state
     let undonePlan = try Unify.plan(items: [dupClip, dupClip], options: undone.options)
     #expect(near(undonePlan.segments[0].sourceStart ?? -1, 2, 1e-6) && near(undonePlan.segments[1].sourceStart ?? -1, 14, 1e-6))
 
