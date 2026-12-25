@@ -16,7 +16,10 @@ Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet u
 - **Undo a relink** — Relinking a file or folder can be undone, and one that was interrupted finishes when the project next opens.
 - **Find a missing file in a Composite** — Find File… relinks a source that has moved.
 - **Cancel Save As** — Saving a copy can be cancelled, and it includes files that only a Reel or Composite uses.
-- **Masks say where they stop** — Warnings say when in a clip the subject isn't found, and Next Mask Problem goes to each place.
+- **Masks say where they stop** — Warnings say when in a clip the subject isn't found, and Next Mask Problem goes to each place. Exports, the timeline and the command line agree on where that is.
+- **Snapshots** — Keep a named copy of a photo or video's edit in History, and go back to it whenever you like.
+- **Read an open project** — `lutty-cli` can now read a project while it is open in Lutty, as it was last saved.
+- **Workflows record Composite** — Scene and title card edits are now recorded, and Undo takes a recorded step back.
 
 ## v2.2.0 — 2026-12-23
 
