@@ -1422,13 +1422,13 @@ private enum Value: Sendable, Equatable {
 
     func movingReferences(_ newPath: (String) -> String?) -> Self {
         switch self {
-        case .match(let layer): .match(layer?.movingReference(newPath))
-        case .shotGrades(let grades): .shotGrades(grades.movingReferences(newPath))
+        case .match(let layer): return .match(layer?.movingReference(newPath))
+        case .shotGrades(let grades): return .shotGrades(grades.movingReferences(newPath))
         case .audio(var audio):
             audio.voiceReplacements = audio.voiceReplacements.movingReferences(newPath)
             return .audio(audio)
-        case .pictureReplacements(let items): .pictureReplacements(items.movingReferences(newPath))
-        default: self
+        case .pictureReplacements(let items): return .pictureReplacements(items.movingReferences(newPath))
+        default: return self
         }
     }
 

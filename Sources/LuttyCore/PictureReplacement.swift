@@ -129,7 +129,7 @@ public final class PictureReplacementSession: @unchecked Sendable {
     private struct State { var decoders: [UnifyFileFingerprint: VideoTrackDecoder] = [:]; var failure: PictureReplacementError? }
 
     private let mode: Mode
-    private let state = OSAllocatedUnfairLock(initialState: State())
+    private let state = OSAllocatedUnfairLock(uncheckedState: State())
 
     public init(mode: Mode) { self.mode = mode }
     deinit { close() }
@@ -317,7 +317,7 @@ private final class VideoTrackDecoder: @unchecked Sendable {
     private let path: String, fileName: String, asset: AVURLAsset, track: AVAssetTrack
     private let trackStartTime: CMTime, trackStartSeconds: Double, trackEndSeconds: Double
     private let edits: [CMTimeMapping], canProvideSampleCursors: Bool, decodeSettings: [String: Any]
-    private let state = OSAllocatedUnfairLock(initialState: State())
+    private let state = OSAllocatedUnfairLock(uncheckedState: State())
 
     private init(path: String, fileName: String, asset: AVURLAsset, track: AVAssetTrack, info: PictureReplacement.SourceInfo,
                  geometry: VideoFrameGeometry, trackStartTime: CMTime, trackEndSeconds: Double,
