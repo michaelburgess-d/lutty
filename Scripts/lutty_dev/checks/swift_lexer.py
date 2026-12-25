@@ -46,6 +46,7 @@ DEFAULT_SOURCE_DIRS: tuple[str, ...] = (
     "Sources/LuttyMLRuntime",
     "Sources/LuttyCore",
     "Sources/LuttySemantic",
+    "Sources/LuttyCollection",
     "Sources/LuttyUnify",
     "Sources/LuttyComposite",
     "Sources/LuttyProject",

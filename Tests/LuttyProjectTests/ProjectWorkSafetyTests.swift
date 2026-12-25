@@ -197,6 +197,8 @@ struct ProjectWorkSafetyTests {
                 == "b.mov is in the Reel. Take it out there first.")
         #expect(RemovedProjectMedia.problem(removing: files, composite: files)
                 == "2 of these files are in the Composite. Take them out there first.")
+        #expect(RemovedProjectMedia.problem(removing: files, collections: [files[0]])
+                == "a.mov is in a collection. Take it out there first.")
     }
 
     /// Reading the folder alone misses the edits of a file that isn't in it, so a scan asks for those by name.

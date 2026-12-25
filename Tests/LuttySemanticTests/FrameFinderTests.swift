@@ -3,6 +3,7 @@ import CoreImage
 import CoreMedia
 import Foundation
 import Testing
+import LuttyCollection
 import LuttyCore
 import LuttyTestSupport
 @testable import LuttySemantic
@@ -261,6 +262,26 @@ struct FrameFinderTests {
                     pictures.insert(picture)
                 }
                 #expect(pictures.count == 7)
+
+                // The same picks in a collection are the same pictures, and a frame the edit cuts out is refused.
+                var collection = MediaCollection(name: name)
+                try collection.add(await CollectionIntake.picks(file, grade: grade, plan: plan))
+                let renderer = CollectionRenderer { _ in grade }
+                let folder = dir.appendingPathComponent("\(name)-collection")
+                let collected = try await CollectionDelivery.export(collection, using: renderer, to: folder)
+                #expect(collected.pictures.count == 7)
+                for (pick, picture) in zip(plan.picks, collected.pictures) {
+                    #expect(try Data(contentsOf: batch.appendingPathComponent(pick.filename))
+                            == Data(contentsOf: folder.appendingPathComponent(picture.filename)))
+                }
+                let first = try await CollectionIntake.frames(file, at: [0], showsEdits: grade != nil)
+                let id = try #require(try collection.add(first).first)
+                let opening = try #require(collection.placements.first { $0.id == id })
+                if grade == nil {
+                    _ = try await renderer.image(opening, in: collection)
+                } else {
+                    await #expect(throws: LuttyError.self) { _ = try await renderer.image(opening, in: collection) }
+                }
             }
         }
     }

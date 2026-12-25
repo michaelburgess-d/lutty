@@ -166,7 +166,7 @@ extension FrameFinder {
                 }
             }, consume: { (encoded: Encoded) in
                 if let layout, let thumbnail = encoded.thumbnail {
-                    layout.draw(thumbnail, for: encoded.index, pick: picks[encoded.index])
+                    layout.draw(thumbnail, for: encoded.index)
                 }
                 if let file = encoded.file { pending.append(file) }
                 await progress?(encoded.index + 1, picks.count)
@@ -207,14 +207,14 @@ extension FrameFinder {
     }
 }
 
-private struct StagedFile: Sendable {
+struct StagedFile: Sendable {
     let folder: ExportStaging
     let staged: URL
     let output: URL
 }
 
 /// One staging folder beside each output directory, created with the first file written there.
-private final class StagingFolders: Sendable {
+final class StagingFolders: Sendable {
     private let folders = OSAllocatedUnfairLock(initialState: [URL: ExportStaging]())
 
     func write(_ output: URL, number: Int, _ write: (URL) throws -> Void) throws -> StagedFile {
@@ -246,6 +246,7 @@ package struct FrameSession: Sendable {
     let options: FrameOptions
     private let creditRenderer: FrameCreditRenderer?
     private let treatment: FrameTreatment
+    private let matchesVideo: Bool
     let duration: Double
 
     package init(_ source: URL, grade: Grade?, plan: FramePlan) async throws {
@@ -261,7 +262,8 @@ package struct FrameSession: Sendable {
         self.grade = try await renderer.preparedGrade(for: source, with: decision)
         timeline = try await VideoFrameTimeline.load(from: source)
         let sdr = await timeline.matchesSDRVideo
-        treatment = try FrameTreatment(options, matchVideo: sdr && !options.edited && decision.input == .display)
+        matchesVideo = sdr && !options.edited && decision.input == .display
+        treatment = try FrameTreatment(options, matchVideo: matchesVideo)
         if decision.timeline.changesPlayback {
             duration = try await timeline.frameMap(for: decision.timeline).editedDuration.seconds
         } else {
@@ -274,8 +276,20 @@ package struct FrameSession: Sendable {
     }
 
     func image(_ pick: FramePick) async throws -> CIImage {
+        try await image(pick, treatment: treatment, credited: true)
+    }
+
+    /// The session's frame with other looks, for a collection whose pictures can each have their own.
+    func image(_ pick: FramePick, film: FrameLook?, book: FrameLook?, credited: Bool) async throws -> CIImage {
+        var options = options
+        options.filmLook = film
+        options.bookLook = book
+        return try await image(pick, treatment: FrameTreatment(options, matchVideo: matchesVideo), credited: credited)
+    }
+
+    private func image(_ pick: FramePick, treatment: FrameTreatment, credited: Bool) async throws -> CIImage {
         let frame = try await treatment.render(cleanImage(pick))
-        guard let creditRenderer else { return frame }
+        guard credited, let creditRenderer else { return frame }
         return try creditRenderer.render(frame, pick: pick)
     }
 
@@ -304,9 +318,15 @@ package struct FrameSession: Sendable {
     }
 
     func thumbnail(_ image: CIImage, longEdge: Int) throws -> CGImage {
+        try engine.thumbnail(image, longEdge: longEdge)
+    }
+}
+
+extension GradeEngine {
+    func thumbnail(_ image: CIImage, longEdge: Int) throws -> CGImage {
         let scale = min(1, CGFloat(max(1, longEdge)) / max(image.extent.width, image.extent.height))
         let reduced = ExportDither.apply8Bit(image).transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-        guard let cg = engine.context.createCGImage(reduced, from: reduced.extent, format: .RGBA8,
+        guard let cg = context.createCGImage(reduced, from: reduced.extent, format: .RGBA8,
                                                     colorSpace: GradeEngine.sRGB) else {
             throw LuttyError.message("Unable to render a frame preview.")
         }
@@ -314,51 +334,67 @@ package struct FrameSession: Sendable {
     }
 }
 
-private final class ContactSheet {
+final class ContactSheet {
     private let context: CGContext
-    private var placements = [Int: [(Int, Int, String)]]()
+    private let placements: [Int: [(Int, Int, String)]]
     private let cellWidth = 336
     private let cellHeight = 216
 
-    init(_ plan: FramePlan) throws {
+    convenience init(_ plan: FramePlan) throws {
         var groups = [[Int]](repeating: [], count: plan.targets.count)
         for (index, pick) in plan.picks.enumerated() {
             for group in pick.groups { groups[group].append(index) }
         }
         let columns = min(6, groups.map(\.count).max() ?? 1)
         var row = 0
+        var cells = [Int: [(Int, Int, String)]]()
         for (group, indices) in groups.enumerated() where !indices.isEmpty {
             let cue = plan.targets[group].cueIDs.first.map { "Cue \($0)" } ?? "Point \(group + 1)"
             for (n, i) in indices.enumerated() {
-                placements[i, default: []].append((n % columns, row + n / columns, cue))
+                cells[i, default: []].append(
+                    (n % columns, row + n / columns, "\(cue)    \(FrameSearch.timecode(plan.picks[i].time))"))
             }
             row += (indices.count + columns - 1) / columns
         }
+        try self.init(columns: columns, rows: row, placements: cells)
+    }
+
+    /// One picture after another, each with its own label.
+    convenience init(labels: [String]) throws {
+        let columns = max(1, min(6, labels.count))
+        try self.init(columns: columns, rows: (labels.count + columns - 1) / columns, placements: Dictionary(
+            uniqueKeysWithValues: labels.enumerated().map { ($0, [($0 % columns, $0 / columns, $1)]) }))
+    }
+
+    private init(columns: Int, rows: Int, placements: [Int: [(Int, Int, String)]]) throws {
         let width = cellWidth * columns
-        let height = cellHeight * row
+        let height = cellHeight * rows
         guard width * height <= 64_000_000, height <= 32_000,
               let canvas = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
                                      bytesPerRow: 0, space: GradeEngine.sRGB, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
         else { throw LuttyError.message("Contact sheet too large. Select fewer cues or frames.") }
         context = canvas
+        self.placements = placements
         canvas.setFillColor(gray: 0.07, alpha: 1)
         canvas.fill(CGRect(x: 0, y: 0, width: width, height: height))
     }
 
-    func draw(_ image: CGImage, for index: Int, pick: FramePick) {
+    func draw(_ image: CGImage, for index: Int) {
         let scale = min(320 / CGFloat(image.width), 180 / CGFloat(image.height))
         let w = CGFloat(image.width) * scale
         let h = CGFloat(image.height) * scale
-        for (column, row, cue) in placements[index] ?? [] {
+        for (column, row, text) in placements[index] ?? [] {
             let x = CGFloat(column * cellWidth + 8)
             let y = CGFloat(context.height - (row + 1) * cellHeight)
             context.draw(image, in: CGRect(x: x + (320 - w) / 2, y: y + 28 + (180 - h) / 2, width: w, height: h))
-            let label = NSAttributedString(string: "\(cue)    \(FrameSearch.timecode(pick.time))", attributes: [
+            let label = NSAttributedString(string: text, attributes: [
                 NSAttributedString.Key(kCTFontAttributeName as String): CTFontCreateWithName("Menlo" as CFString, 13, nil),
                 NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(gray: 0.95, alpha: 1),
             ])
             context.textPosition = CGPoint(x: x, y: y + 8)
-            CTLineDraw(CTLineCreateWithAttributedString(label), context)
+            let line = CTLineCreateWithAttributedString(label)
+            let more = CTLineCreateWithAttributedString(NSAttributedString(string: "…", attributes: label.attributes(at: 0, effectiveRange: nil)))
+            CTLineDraw(CTLineCreateTruncatedLine(line, 320, .middle, more) ?? line, context)
         }
     }
 

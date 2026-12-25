@@ -7631,6 +7631,91 @@
   ],
   "commands": [
     {
+      "id": "collection list",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "collection show",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "collection create",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "collection rename",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "collection duplicate",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "collection delete",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "collection add",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "collection move",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "collection remove",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "collection set",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "collection look",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "collection source",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "collection search",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "collection undo",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "collection redo",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "collection export",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "collection proof",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
       "id": "frames extract",
       "inCapabilities": true,
       "inCLIdoc": true

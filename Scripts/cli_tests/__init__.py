@@ -68,6 +68,7 @@ from .test_automation_gen import (
     preview_and_tutorial,
 )
 from .test_camera import camera_capture, camera_card_and_looks, camera_desk, camera_receive, camera_settings
+from .test_collections import collections
 from .test_contract import (
     cli_parity,
     command_palette,
@@ -138,7 +139,7 @@ from .test_timeline_audio import (
 refresh_dependency_sets()
 
 PROTOTYPE = [
-    contract, frames_help, frames_delivery, media, concurrent, grade_and_view, batch_apply, transport, exports, bundled_examples,
+    contract, frames_help, frames_delivery, collections, media, concurrent, grade_and_view, batch_apply, transport, exports, bundled_examples,
     generation_contract, audio_editing, audio_match, shot_match, preview_and_tutorial, media_preview_layout,
     custom_layout, cleanup_quotes, hardening, command_palette, analyse_on_open, manual_moments,
     automation_moments, auto_moments, speed_ramps_conform, one_press_enhance, personal_auto_preferences,

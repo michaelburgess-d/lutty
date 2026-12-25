@@ -58,9 +58,14 @@ let package = Package(
             ]
         ),
         // Layer 2 — Independent compile-time feature and subsystem modules sitting on top of LuttyCore.
+        // Named collections of photos and film frames: the saved model and its undo, with no rendering.
+        .target(
+            name: "LuttyCollection",
+            dependencies: ["LuttyFoundation", "LuttyCore"]
+        ),
         .target(
             name: "LuttySemantic",
-            dependencies: ["LuttyFoundation", "LuttyMLRuntime", "LuttyCore"]
+            dependencies: ["LuttyFoundation", "LuttyMLRuntime", "LuttyCore", "LuttyCollection"]
         ),
         .target(
             name: "LuttyUnify",
@@ -84,6 +89,7 @@ let package = Package(
                 "LuttyMLRuntime",
                 "LuttyAudio",
                 "LuttyCore",
+                "LuttyCollection",
                 "LuttyComposite",
                 "LuttyUnify",
             ],
@@ -201,6 +207,7 @@ let package = Package(
             dependencies: [
                 "LuttyFoundation",
                 "LuttyCore",
+                "LuttyCollection",
                 "LuttySemantic",
                 "LuttyUnify",
                 "LuttyComposite",
@@ -227,6 +234,7 @@ let package = Package(
             dependencies: [
                 "LuttyFoundation",
                 "LuttyCore",
+                "LuttyCollection",
                 "LuttySemantic",
                 "LuttyUnify",
                 "LuttyComposite",
@@ -275,7 +283,7 @@ let package = Package(
         ),
         .testTarget(
             name: "LuttySemanticTests",
-            dependencies: ["LuttyFoundation", "LuttyCore", "LuttySemantic", "LuttyTestSupport"]
+            dependencies: ["LuttyFoundation", "LuttyCore", "LuttyCollection", "LuttySemantic", "LuttyTestSupport"]
         ),
         .testTarget(
             name: "LuttyCompositeTests",
@@ -290,6 +298,7 @@ let package = Package(
             dependencies: [
                 "LuttyFoundation",
                 "LuttyCore",
+                "LuttyCollection",
                 "LuttyComposite",
                 "LuttyUnify",
                 "LuttyProject",

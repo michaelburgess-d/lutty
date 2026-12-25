@@ -527,6 +527,10 @@ enum ProjectCommands {
 
             if !removedIDs.isEmpty {
                 let fromReel = command["from-reel"] != nil
+                if let problem = RemovedProjectMedia.problem(removing: removedPaths.map { URL(fileURLWithPath: $0) },
+                                                             collections: opened.collections?.files ?? []) {
+                    throw CLIError.failed("E_MEDIA", problem)
+                }
                 if let problem = RemovedProjectMedia.problem(
                     removing: removedPaths.map { URL(fileURLWithPath: $0) },
                     reel: opened.manifest.kind == .reel && !fromReel ? opened.unifyState?.commit.files ?? [] : [],
@@ -647,7 +651,7 @@ enum ProjectCommands {
         }
     }
 
-    /// Points a project's Reel and Composite at files that were relinked, as the app does, and saves them.
+    /// Points a project's Reel, Composite and collections at files that were relinked, as the app does, and saves them.
     static func relinkCompositions(_ moves: ProjectPathRemap, in opened: inout OpenedProjectPackage) throws {
         if let unify = opened.unifyState, let relinked = try moves.updated(unify) {
             try ProjectPackageStore.saveUnifyState(relinked, in: opened.packageURL)
@@ -658,6 +662,10 @@ enum ProjectCommands {
                for: composite, packageURL: opened.packageURL)) {
             try ProjectPackageStore.saveCompositeProject(relinked, in: opened.packageURL)
             opened.compositeProject = relinked
+        }
+        if let collections = opened.collections, let relinked = try moves.updated(collections) {
+            try ProjectPackageStore.saveCollections(relinked, in: opened.packageURL)
+            opened.collections = relinked
         }
     }
 
