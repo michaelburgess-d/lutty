@@ -1361,8 +1361,10 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
     }
 
     /// Returns a copy with source `id` removed and all references in scenes, audio settings, and duplicates cleaned up.
-    public func removingSource(id: String) -> CompositeProject {
+    /// Removing any regional source also resets overlapping stretch states back to `.notChecked`.
+    public func removingSource(id: String, baseDirectory: URL? = nil) -> CompositeProject {
         var copy = self
+        let removedSource = copy.sources.first(where: { $0.id == id })
         copy.sources.removeAll { $0.id == id }
         for index in copy.sources.indices {
             if copy.sources[index].audioDuplicateOfSourceID == id {
@@ -1399,6 +1401,14 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
                 copy.regionStretches[idx].review = .notChecked
             }
         }
+        if let removedSource, let region = removedSource.region {
+            copy = copy.invalidatingStretchStates(
+                forSourcePath: removedSource.path,
+                startSeconds: region.startSeconds,
+                endSeconds: region.endSeconds,
+                baseDirectory: baseDirectory
+            )
+        }
         return copy
     }
 
@@ -1424,7 +1434,7 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
         let wasPrimaryVoice = (audio.primaryVoiceSourceID == id)
         let prevLevel = audio.sourceLevels[id]
         let prevMuted = audio.sourceMuted[id]
-        let stripped = removingSource(id: id)
+        let stripped = removingSource(id: id, baseDirectory: baseDirectory)
         return stripped.rebalancingSingleRecordingAudio(
             forCanonicalPath: parentCanonical,
             removedCarrier: removed,
@@ -2183,8 +2193,8 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
             }
         }
 
-        let savedCheckedRanges: [CompositeRecordingCheckedRanges]? = checkedRanges.map {
-            [CompositeRecordingCheckedRanges(sourcePath: trimmedPath, ranges: $0)]
+        let savedCheckedRanges: [CompositeRecordingCheckedRanges]? = checkedRanges.flatMap { ranges in
+            ranges.isEmpty ? nil : [CompositeRecordingCheckedRanges(sourcePath: trimmedPath, ranges: ranges)]
         }
 
         var project = CompositeProject(

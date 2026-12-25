@@ -2250,9 +2250,34 @@ extension Workspace {
         projectSession.keepFolded(project)
     }
 
+    /// True when raw frames of `url` must stay hidden in thumbnails because Hide Others is on in Composite.
+    func hidesRawThumbnail(for url: URL) -> Bool {
+        guard !MediaFormats.isStill(url),
+              let comp = loadedRecord?.composite,
+              comp.project.hideIgnoredRegions else {
+            return false
+        }
+        if activeProject?.kind == .composite {
+            return true
+        }
+        let target = url.standardizedFileURL.path
+        let base = comp.baseDirectory
+        return comp.project.sources.contains { src in
+            !src.isStillImage && CompositeRegions.canonicalFilePath(src.path, relativeTo: base) == target
+        } || comp.project.regionStretches.contains { st in
+            CompositeRegions.canonicalFilePath(st.sourcePath, relativeTo: base) == target
+        }
+    }
+
     /// Writes a ≤480 px poster of the current file (or first media item with one) as `thumbnail.jpg`.
+    /// When a Composite project has Hide Others on, never writes a raw recording poster (and removes any stale one).
     private func saveProjectThumbnail() {
         guard let project = projectSession.activeProject, !project.isReadOnly else { return }
+        if project.kind == .composite && loadedRecord?.composite.project.hideIgnoredRegions == true {
+            let thumbURL = project.packageURL.appending(path: ProjectPackageLayout.thumbnailFileName)
+            try? FileManager.default.removeItem(at: thumbURL)
+            return
+        }
         let candidates = ([selection].compactMap { $0 } + media)
         let posterImages = posters.images
         guard let image = candidates.lazy.compactMap({ posterImages[$0] }).first else { return }

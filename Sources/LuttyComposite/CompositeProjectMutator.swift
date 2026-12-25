@@ -403,6 +403,11 @@ extension CompositeProject {
         let oldStart = source.region?.startSeconds
         let oldEnd = source.region?.endSeconds
         copy.sources[idx].role = nextSourceRole
+        if previousRole != .screen && nextSourceRole == .screen {
+            // A non-screen region (such as a learner camera) converted to Screen must never inherit face/content
+            // detection confidence; it stays covered until explicitly approved via Show Screen.
+            copy.sources[idx].region?.confidence = 0
+        }
         if let label {
             copy.sources[idx].label = label
             copy.sources[idx].region?.label = label

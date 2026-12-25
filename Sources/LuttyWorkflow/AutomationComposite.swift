@@ -471,13 +471,23 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             return updated
 
         case let .applyRegions(recordingPath, stretches, hideIgnoredRegions):
+            let sessionDirURL = project.sourceSessionDirectory
+                .flatMap { dir -> URL? in
+                    let trimmed = dir.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return trimmed.isEmpty ? nil : URL(fileURLWithPath: trimmed, isDirectory: true).standardizedFileURL
+                }
+            let workflowPathIsAbsolute = recordingPath.hasPrefix("/")
             let canonicalWorkflowPath = CompositeSource.resolveFilePath(recordingPath).standardizedFileURL.path
             let existingPrimary = project.sources.first(where: { $0.region != nil })
                 ?? project.sources.first(where: { $0.role.isVisual && !$0.isStillImage })
             let existingPrimaryCanonical = existingPrimary.map {
-                $0.resolvedURL().standardizedFileURL.path
+                $0.resolvedURL(relativeTo: sessionDirURL).standardizedFileURL.path
             }
-            let isDifferentFile = existingPrimaryCanonical != nil && existingPrimaryCanonical != canonicalWorkflowPath
+            let isDifferentFile: Bool = {
+                guard let existingPrimaryCanonical else { return false }
+                guard workflowPathIsAbsolute else { return true }
+                return existingPrimaryCanonical != canonicalWorkflowPath
+            }()
             let targetRecordingPath = isDifferentFile ? (existingPrimary?.path ?? recordingPath) : recordingPath
 
             let effectiveStretches: [CompositeRegionStretch]
@@ -520,7 +530,8 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             if isDifferentFile {
                 rebuilt = CompositeRegions.resettingPrivacyChecks(
                     in: rebuilt,
-                    forSourcePaths: [targetRecordingPath]
+                    forSourcePaths: [targetRecordingPath],
+                    baseDirectory: sessionDirURL
                 )
             } else {
                 rebuilt.checkedRanges = project.checkedRanges

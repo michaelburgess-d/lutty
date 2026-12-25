@@ -125,17 +125,18 @@ public struct ProjectPathRemap: Codable, Equatable, Sendable {
         }
 
         if !files.isEmpty {
-            var replacedNewPaths: Set<String> = []
+            var replacedPaths: Set<String> = []
             for source in composite.sources {
                 let oldResolved = LibraryPathKey.normalizedFilePath(source.resolvedURL(relativeTo: folder).path)
                 if let moved = files[oldResolved], moved != oldResolved {
-                    replacedNewPaths.insert(moved)
+                    replacedPaths.insert(oldResolved)
+                    replacedPaths.insert(moved)
                 }
             }
-            if !replacedNewPaths.isEmpty {
+            if !replacedPaths.isEmpty {
                 next = CompositeRegions.resettingPrivacyChecks(
                     in: next,
-                    forSourcePaths: Array(replacedNewPaths),
+                    forSourcePaths: replacedPaths,
                     baseDirectory: folder
                 )
             }
@@ -361,7 +362,8 @@ extension ProjectPathRemap {
         project.manifest.removedMedia = project.manifest.removedMedia.map { $0.following(self) }
         if let changed = try updated(project.exportConfiguration) { project.exportConfiguration = changed }
         if let state = project.unifyState, let changed = try updated(state) { project.unifyState = changed }
-        if let composite = project.compositeProject, let changed = try updated(composite) {
+        if let composite = project.compositeProject,
+           let changed = try updated(composite, relativeTo: project.compositeFolder) {
             project.compositeProject = changed
         }
         if let state = project.recordState, let changed = try updated(state) { project.recordState = changed }

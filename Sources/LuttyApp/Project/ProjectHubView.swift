@@ -873,17 +873,31 @@ private struct ProjectHubKindChoice: View {
 
 // MARK: - Recent Project Tile
 
+private struct RecentCompositeHideCheck: Decodable, Sendable {
+    let hideIgnoredRegions: Bool?
+}
+
 /// A recent project's picture, read off the main thread once per file.
 @MainActor
 private final class RecentProjectPicture: ObservableObject {
     @Published private(set) var image: NSImage?
 
-    func load(_ url: URL?) async {
+    func load(_ url: URL?, packageURL: URL? = nil, kind: ProjectKind? = nil) async {
         guard let url else {
             image = nil
             return
         }
-        let data = await Task.detached(priority: .userInitiated) { try? Data(contentsOf: url) }.value
+        let data: Data? = await Task.detached(priority: .userInitiated) {
+            if kind == .composite, let packageURL {
+                let compURL = packageURL.appending(path: ProjectPackageLayout.compositeProjectFileName)
+                if let compData = try? Data(contentsOf: compURL),
+                   let check = try? JSONDecoder().decode(RecentCompositeHideCheck.self, from: compData),
+                   check.hideIgnoredRegions == true {
+                    return nil
+                }
+            }
+            return try? Data(contentsOf: url)
+        }.value
         guard !Task.isCancelled else { return }
         image = data.flatMap(NSImage.init(data:))
     }
@@ -981,7 +995,7 @@ private struct RecentProjectTile: View {
             isFocused && NSApp.isFullKeyboardAccessEnabled, cornerRadius: LuttyTheme.controlCornerRadius)
         .onHover { hover.isHovered = $0 }
         .task(id: PictureKey(url: recent.thumbnailURL, modified: entry.modifiedAt)) {
-            await picture.load(recent.thumbnailURL)
+            await picture.load(recent.thumbnailURL, packageURL: recent.resolvedURL, kind: entry.kind)
         }
     }
 

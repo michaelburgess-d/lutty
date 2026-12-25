@@ -905,17 +905,19 @@ private struct MediaSelectorTileThumbnailOverlays: View {
     }
 }
 
-/// A file's thumbnail, or its kind's symbol until one is ready.
+/// A file's thumbnail, or its kind's symbol until one is ready (or when Hide Others suppresses raw frames).
 struct MediaSelectorThumbnailImage: View {
     let posters: MediaPosters
     let url: URL
     let video: Bool
+    var hideRawFrame: Bool = false
 
     var body: some View {
-        if let image = posters.images[url] {
+        if !hideRawFrame, let image = posters.images[url] {
             Image(decorative: image, scale: 1).resizable().scaledToFill()
         } else {
-            Image(systemName: video ? "film" : "photo").foregroundStyle(LuttyTheme.secondary)
+            Image(systemName: hideRawFrame ? "eye.slash" : (video ? "film" : "photo"))
+                .foregroundStyle(LuttyTheme.secondary)
         }
     }
 }
@@ -1107,6 +1109,7 @@ private struct SelectorTileState: Equatable, Sendable {
     let matchedTimestamp: String?
     let committedMoments: ClipMoments
     let interest: ClipInterest?
+    let hideRawFrame: Bool
     /// `LuttyTheme` colours read it, and nothing else redraws the tiles when it changes.
     let appearance: LuttyAppearance
 
@@ -1141,6 +1144,7 @@ private struct SelectorTileState: Equatable, Sendable {
         let committed = choose ? workspace.clipMoments(for: url) : ClipMoments()
         committedMoments = committed
         interest = (choose && video) ? moments.interest(for: url, committed: committed) : nil
+        hideRawFrame = workspace.hidesRawThumbnail(for: url)
         appearance = LuttyDesignPreferences.shared.appearance
     }
 
@@ -1213,7 +1217,7 @@ private struct MediaSelectorStripTileContent: View, Equatable {
                 VStack(alignment: .leading, spacing: 2) {
                     ZStack {
                         Color.black
-                        MediaSelectorThumbnailImage(posters: workspace.posters, url: url, video: video)
+                        MediaSelectorThumbnailImage(posters: workspace.posters, url: url, video: video, hideRawFrame: state.hideRawFrame)
                             .opacity(dimReject ? 0.55 : 1)
                     }
                     .frame(width: size.width, height: size.height)
@@ -1376,7 +1380,7 @@ private struct MediaSelectorGridTileContent: View, Equatable {
                     Color.black
                         .aspectRatio(3 / 2, contentMode: .fit)
                         .overlay {
-                            MediaSelectorThumbnailImage(posters: workspace.posters, url: url, video: video)
+                            MediaSelectorThumbnailImage(posters: workspace.posters, url: url, video: video, hideRawFrame: state.hideRawFrame)
                                 .opacity(dimReject ? 0.55 : 1)
                         }
                         .clipShape(RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))

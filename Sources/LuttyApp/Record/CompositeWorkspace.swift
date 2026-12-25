@@ -2243,7 +2243,7 @@ final class CompositeWorkspace: ObservableObject {
             }
             proj = CompositeRegions.resettingPrivacyChecks(
                 in: proj,
-                forSourcePaths: [filePath],
+                forSourcePaths: [missing, filePath],
                 baseDirectory: baseDir
             )
         }
@@ -2257,10 +2257,36 @@ final class CompositeWorkspace: ObservableObject {
         guard let idx = project.sources.firstIndex(where: { $0.id == sourceID }) else { return }
         suggestedRoleSourceIDs.remove(sourceID)
         guard project.sources[idx].role != role else { return }
+        let baseDir = baseDirectory
         commit("Change Source Role") { proj in
-            proj.sources[idx].role = role
-            if role == .background {
-                Self.promoteBackgroundSource(id: sourceID, in: &proj)
+            guard let liveIdx = proj.sources.firstIndex(where: { $0.id == sourceID }) else { return }
+            let src = proj.sources[liveIdx]
+            if let region = src.region {
+                if role == .screen || role == .camera || role == .content,
+                   let converted = proj.convertingRegionRole(
+                       sourceID: sourceID,
+                       to: CompositeProject.regionRole(for: role),
+                       baseDirectory: baseDir
+                   ) {
+                    proj = converted.project
+                } else {
+                    proj.sources[liveIdx].role = role
+                    proj.sources[liveIdx].region?.confidence = 0
+                    proj = proj.invalidatingStretchStates(
+                        forSourcePath: src.path,
+                        startSeconds: region.startSeconds,
+                        endSeconds: region.endSeconds,
+                        baseDirectory: baseDir
+                    )
+                    if role == .background {
+                        Self.promoteBackgroundSource(id: sourceID, in: &proj)
+                    }
+                }
+            } else {
+                proj.sources[liveIdx].role = role
+                if role == .background {
+                    Self.promoteBackgroundSource(id: sourceID, in: &proj)
+                }
             }
         }
     }
@@ -3228,7 +3254,7 @@ final class CompositeWorkspace: ObservableObject {
         selectedRegionID = nil
         regionDraftFrameImage = nil
         regionDraftSilenceTrim = nil
-        regionDraftCheckedRanges = nil
+        regionDraftCheckedRanges = []
         regionDetectionError = nil
         regionDetectionProgress = 0
         isEditingRegions = true
@@ -3278,7 +3304,7 @@ final class CompositeWorkspace: ObservableObject {
         }
         pause()
         regionDraftRecordingURL = url
-        regionDraftCheckedRanges = nil
+        regionDraftCheckedRanges = []
         isEditingRegions = true
         regionDetectionError = nil
         LuttySectionRegistry.open("record.composite.regions")
@@ -3441,10 +3467,14 @@ final class CompositeWorkspace: ObservableObject {
                 regionDraftStretches[sIdx].shownScreenID = nil
             }
             if let role {
+                let previousRole = regionDraftStretches[sIdx].regions[rIdx].role
                 regionDraftStretches[sIdx].review = .notChecked
                 regionDraftStretches[sIdx].confirmedCameraID = nil
                 regionDraftStretches[sIdx].shownScreenID = nil
                 regionDraftStretches[sIdx].regions[rIdx].role = role
+                if previousRole != .screen && role == .screen {
+                    regionDraftStretches[sIdx].regions[rIdx].confidence = 0
+                }
                 if role != .camera {
                     regionDraftStretches[sIdx].regions[rIdx].isPresenter = false
                 }

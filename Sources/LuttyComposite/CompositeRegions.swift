@@ -551,8 +551,21 @@ public enum CompositeRegions {
         "video", "settings", "mic", "camera", "present", "presenting", "you are screen sharing",
     ]
 
-    private static let chatPanelHeaderKeywords: Set<String> = [
-        "chat", "meeting chat", "in-call messages", "participants", "people", "q&a", "questions",
+    private static let chatPanelHeaderKeywords: [String] = [
+        "chat", "messages", "in-call messages", "participants", "people",
+        "waiting room", "q&a", "questions", "attendees",
+    ]
+
+    private static let participantStatusKeywords: Set<String> = [
+        "muted", "unmuted", "connecting", "connecting...", "reconnecting", "reconnecting...",
+        "talking", "speaking", "host", "co-host", "cohost", "you", "me",
+        "camera off", "video off", "mic off", "audio off", "raised hand", "hand raised",
+        "on hold", "away", "offline", "joining", "joining...",
+    ]
+
+    private static let chatBodyIndicators: [String] = [
+        "to everyone", "direct message", "type message here", "send a message",
+        "everyone:", "(direct message)", "(privately)",
     ]
 
     private static let genericRegionPrefixes: [String] = [
@@ -570,7 +583,7 @@ public enum CompositeRegions {
         "conference room", "caller", "call-in user", "owner", "teacher", "student",
     ]
 
-    /// Returns `true` when a `.screen` region is large and confident enough to trust as a shared screen.
+    /// Returns `true` when a `.screen` region is large, wide, and confident enough to trust as a shared screen.
     public static func isConfidentScreen(
         rect: CompositeRect,
         confidence: Double?,
@@ -579,6 +592,9 @@ public enum CompositeRegions {
         guard !isUnsure else { return false }
         let area = rect.width * rect.height
         guard area.isFinite, area >= minimumConfidentScreenArea - 1e-6 else { return false }
+        // Never auto-trust a narrow tall sidebar (e.g. chat/participants column) as a shared screen.
+        let normAspect = rect.height > 0 ? (rect.width / rect.height) : 0
+        guard rect.width >= 0.45 - 1e-6, normAspect >= 0.48 - 1e-6 else { return false }
         let conf = confidence ?? 1.0
         guard conf.isFinite, conf >= minimumConfidentScreenConfidence - 1e-6 else { return false }
         return true
@@ -952,10 +968,23 @@ public enum CompositeRegions {
         let insideFaces = faces.filter { face in
             faceCenterInside(face.rect, in: rect) || overlapFraction(of: face.rect, inside: rect) >= 0.5
         }
+        // Faces already owned by a strictly smaller panel (e.g. a floating webcam tile over `.full` from
+        // `faceFallbackPanels`) are covered by that tile's panel rather than turning the screen into a camera.
+        let unownedFaces = insideFaces.filter { face in
+            !allPanels.contains { peer in
+                let peerArea = peer.width * peer.height
+                guard peerArea < area * 0.5, iou(peer, rect) < 0.85 else { return false }
+                return faceCenterInside(face.rect, in: peer) || overlapFraction(of: face.rect, inside: peer) >= 0.5
+            }
+        }
         let insideTexts = ocrTexts.filter { text in
             faceCenterInside(text.rect, in: rect) || overlapFraction(of: text.rect, inside: rect) >= 0.45
         }
         let totalTextChars = insideTexts.reduce(0) { $0 + $1.text.trimmingCharacters(in: .whitespacesAndNewlines).count }
+        let slideTextLines = insideTexts
+            .map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && !isStatusOrChromeText($0) }
+        let slideTextChars = slideTextLines.reduce(0) { $0 + $1.count }
 
         // 1. Thin UI chrome / toolbar / name-label strip -> `.ignore`.
         let isHorizontalBar = rect.height <= 0.09 && rect.width >= 0.16 && aspect >= 3.8
@@ -967,18 +996,21 @@ public enum CompositeRegions {
             return (.ignore, conf, label)
         }
 
-        let largestFaceArea = insideFaces.map { $0.rect.width * $0.rect.height }.max() ?? 0
+        let largestUnownedFaceArea = unownedFaces.map { $0.rect.width * $0.rect.height }.max() ?? 0
 
         // 1b. Meeting chat / participants panel at ANY size -> `.ignore` (even with small avatar icons).
-        if (insideFaces.isEmpty || largestFaceArea < 0.008),
+        if (unownedFaces.isEmpty || largestUnownedFaceArea < 0.004),
            let chatHeader = detectChatPanelHeader(in: rect, insideTexts: insideTexts) {
             return (.ignore, 0.90, chatHeader)
         }
 
-        // 2. Camera panel: contains a face (excluding a huge screen share with dense text & tiny avatar icon).
-        let looksLikeScreenWithTinyAvatar = area >= 0.52 && totalTextChars >= 24 && largestFaceArea < 0.012
-        if !insideFaces.isEmpty && !looksLikeScreenWithTinyAvatar {
-            let bestFaceConf = insideFaces.map(\.confidence).max() ?? 0.8
+        // 2. Camera panel: contains an unowned face (excluding a huge screen share with rich text & tiny avatar icon).
+        let looksLikeScreenWithTinyAvatar = area >= 0.52
+            && slideTextChars >= 36
+            && unownedFaces.count == 1
+            && largestUnownedFaceArea < 0.003
+        if !unownedFaces.isEmpty && !looksLikeScreenWithTinyAvatar {
+            let bestFaceConf = unownedFaces.map(\.confidence).max() ?? 0.8
             var conf = 0.72 + 0.18 * min(1.0, max(0.0, bestFaceConf))
             if let metrics, metrics.textureEnergy >= 0.20 && metrics.flatness <= 0.70 {
                 conf = min(0.98, conf + 0.08)
@@ -989,21 +1021,22 @@ public enum CompositeRegions {
         }
 
         // 2b. Learners with cameras off (name tiles) at ANY size: equal-sized gallery tiles (up to ~0.55 area),
-        //     or a tile with only a short name / initials and no rich slide text.
-        let hasRealSlideText = (insideTexts.count >= 2 && totalTextChars >= 16) || totalTextChars >= 24
+        //     or a tile with only a short name / status lines and no rich slide text.
+        let hasRealSlideText = (slideTextLines.count >= 2 && slideTextChars >= 36)
+            || (slideTextLines.count >= 1 && slideTextChars >= 45 && !isPlausibleParticipantName(slideTextLines[0]))
         let hasSimilarTilePeer = hasSimilarSmallTilePeer(for: rect, in: allPanels)
         let tileName = extractTileName(for: rect, insideTexts: insideTexts, ocrTexts: ocrTexts)
         let looksLikeSingleNameTile = !hasRealSlideText
             && tileName != nil
             && insideTexts.count >= 1 && insideTexts.count <= 3
-            && totalTextChars <= 36
+            && totalTextChars <= 40
         if hasSimilarTilePeer || looksLikeSingleNameTile {
             let label = tileName.map { "Name Tile · \($0)" } ?? "Name Tile"
             return (.ignore, hasSimilarTilePeer ? 0.88 : 0.84, label)
         }
 
-        // 3. Screen vs Content: must be at least a quarter of the frame AND have positive evidence
-        //    (real text or crisp UI structure, never flatness alone). When in doubt, keep confidence low -> unsure.
+        // 3. Screen vs Content: must be at least a quarter of the frame, wide enough not to be a chat sidebar,
+        //    AND have positive evidence (real slide text or crisp UI structure, never flatness alone).
         let nonFacePeers = allPanels.filter { peer in
             let peerFaces = faces.filter { faceCenterInside($0.rect, in: peer) }
             let peerThin = (peer.height <= 0.09 && peer.width >= 0.16 && (peer.width / max(1e-6, peer.height)) >= 3.8)
@@ -1011,6 +1044,7 @@ public enum CompositeRegions {
         }
         let maxPeerArea = nonFacePeers.map { $0.width * $0.height }.max() ?? area
         let isLargestNonFace = area >= maxPeerArea * 0.85
+        let wideEnoughForScreen = rect.width >= 0.45 - 1e-6 && aspect >= 0.48 - 1e-6
 
         let hasCrispUIStructure = metrics.map {
             $0.edgeSharpness >= 0.35 && $0.flatness >= 0.35 && $0.textureEnergy < 0.20
@@ -1019,7 +1053,7 @@ public enum CompositeRegions {
             $0.textureEnergy >= 0.18 || ($0.flatness < 0.35 && $0.edgeSharpness < 0.30)
         } ?? false
 
-        if area >= minimumConfidentScreenArea - 1e-6 && isLargestNonFace {
+        if area >= minimumConfidentScreenArea - 1e-6 && isLargestNonFace && wideEnoughForScreen {
             if looksLikeUnfacedWebcam && !hasRealSlideText {
                 return (.screen, 0.40, "Screen")
             }
@@ -1042,6 +1076,18 @@ public enum CompositeRegions {
         return (.ignore, 0.70, "Ignore")
     }
 
+    private static func isStatusOrChromeText(_ text: String) -> Bool {
+        let lower = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if lower.isEmpty { return true }
+        if participantStatusKeywords.contains(lower) || uiChromeKeywords.contains(lower) {
+            return true
+        }
+        if lower.hasPrefix("speaking:") || lower.hasPrefix("talking:") {
+            return true
+        }
+        return false
+    }
+
     private static func detectChatPanelHeader(
         in rect: CompositeRect,
         insideTexts: [CompositeRegionOCRText]
@@ -1054,14 +1100,42 @@ public enum CompositeRegions {
             let raw = item.text.trimmingCharacters(in: .whitespacesAndNewlines)
             let beforeParen = raw.split(separator: "(", maxSplits: 1).first.map(String.init) ?? raw
             let normalized = beforeParen.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            if chatPanelHeaderKeywords.contains(normalized) {
-                if normalized.contains("participant") || normalized == "people" {
+            if normalized.count <= 40,
+               let match = chatPanelHeaderKeywords.first(where: { normalized == $0 || normalized.contains($0) }) {
+                if match.contains("participant") || match == "people" || match == "attendees" || match == "waiting room" {
                     return "Participants"
                 }
                 return "Chat"
             }
         }
+        // Catch scrolled-off chat sidebars by chat UI phrases or repeated message timestamps.
+        if rect.width < 0.45 && rect.height >= 0.40 {
+            var timestampLines = 0
+            for item in insideTexts {
+                let lower = item.text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if chatBodyIndicators.contains(where: { lower.contains($0) }) {
+                    return "Chat"
+                }
+                if containsMessageTimestamp(lower) {
+                    timestampLines += 1
+                }
+            }
+            if timestampLines >= 2 {
+                return "Chat"
+            }
+        }
         return nil
+    }
+
+    private static func containsMessageTimestamp(_ lower: String) -> Bool {
+        let chars = Array(lower)
+        guard chars.count >= 4 else { return false }
+        for i in 1..<(chars.count - 2) where chars[i] == ":" {
+            if chars[i - 1].isNumber && chars[i + 1].isNumber && chars[i + 2].isNumber {
+                return true
+            }
+        }
+        return false
     }
 
     private static func hasSimilarSmallTilePeer(
@@ -1957,6 +2031,7 @@ public enum CompositeRegions {
     ///     2. the camera confirmed with This Is Me in that stretch.
     private struct FrameAllowlist {
         let shown: [CompositeRect]
+        let covers: [CompositeRect]
         let allAllowed: Bool
         let allowedSourceIDs: Set<String>
     }
@@ -1968,7 +2043,7 @@ public enum CompositeRegions {
         baseDirectory: URL? = nil
     ) -> FrameAllowlist {
         guard project.hideIgnoredRegions else {
-            return FrameAllowlist(shown: [.full], allAllowed: true, allowedSourceIDs: [])
+            return FrameAllowlist(shown: [.full], covers: [], allAllowed: true, allowedSourceIDs: [])
         }
         let canon = canonicalFilePath(sourcePath, relativeTo: baseDirectory)
         let matchingSources = project.sources.filter {
@@ -1984,45 +2059,78 @@ public enum CompositeRegions {
             let isStillOnly = (!matchingSources.isEmpty && matchingSources.allSatisfy { $0.isStillImage || MediaFormats.isStill($0.resolvedURL(relativeTo: baseDirectory)) })
                 || (matchingSources.isEmpty && MediaFormats.isStill(url))
             return isStillOnly
-                ? FrameAllowlist(shown: [.full], allAllowed: true, allowedSourceIDs: [])
-                : FrameAllowlist(shown: [], allAllowed: false, allowedSourceIDs: [])
+                ? FrameAllowlist(shown: [.full], covers: [], allAllowed: true, allowedSourceIDs: [])
+                : FrameAllowlist(shown: [], covers: [], allAllowed: false, allowedSourceIDs: [])
         }
 
         guard timeSeconds.isFinite, timeSeconds >= 0 else {
-            return FrameAllowlist(shown: [], allAllowed: false, allowedSourceIDs: [])
+            return FrameAllowlist(shown: [], covers: [], allAllowed: false, allowedSourceIDs: [])
         }
 
         // Unchecked time is ALWAYS covered.
         guard isTimeChecked(timeSeconds, forCanonicalPath: canon, rawPath: sourcePath, in: project, baseDirectory: baseDirectory) else {
-            return FrameAllowlist(shown: [], allAllowed: false, allowedSourceIDs: [])
+            return FrameAllowlist(shown: [], covers: [], allAllowed: false, allowedSourceIDs: [])
         }
 
         // Strict half-open stretch lookup: outside every stretch and the file's last frame (`t >= endSeconds`) return `[]`.
         guard let state = stretchState(in: project, sourcePath: sourcePath, atNativeSeconds: timeSeconds, baseDirectory: baseDirectory),
               state.review == .shownAsFound else {
-            return FrameAllowlist(shown: [], allAllowed: false, allowedSourceIDs: [])
+            return FrameAllowlist(shown: [], covers: [], allAllowed: false, allowedSourceIDs: [])
         }
 
         var allowed: [CompositeRect] = []
+        var covers: [CompositeRect] = []
         var allowedIDs: Set<String> = []
         for src in matchingSources {
             guard let region = src.region, region.covers(timeSeconds: timeSeconds) else { continue }
+            let isAllowed: Bool
             switch src.role {
             case .screen:
-                if state.shownScreenID == src.id || (!state.isUnsure && isConfidentScreen(region)) {
-                    allowed.append(region.rect)
-                    allowedIDs.insert(src.id)
-                }
+                isAllowed = state.shownScreenID == src.id || (!state.isUnsure && isConfidentScreen(region))
             case .camera:
-                if state.confirmedCameraID == src.id {
-                    allowed.append(region.rect)
-                    allowedIDs.insert(src.id)
-                }
+                isAllowed = state.confirmedCameraID == src.id
             case .content, .background, .voice, .music:
-                break
+                isAllowed = false
+            }
+            if isAllowed {
+                allowed.append(region.rect)
+                allowedIDs.insert(src.id)
+            } else {
+                // Every disallowed regional source covering this time (floating learner camera, content,
+                // unapproved screen) is solidly covered on top of any shown rectangle.
+                covers.append(region.rect)
             }
         }
-        return FrameAllowlist(shown: allowed, allAllowed: false, allowedSourceIDs: allowedIDs)
+        for ignore in project.ignoreRegions where ignore.covers(timeSeconds: timeSeconds) {
+            if ignore.sourcePath == sourcePath || canonicalFilePath(ignore.sourcePath, relativeTo: baseDirectory) == canon {
+                covers.append(ignore.rect)
+            }
+        }
+        return FrameAllowlist(
+            shown: allowed,
+            covers: allowed.isEmpty ? [] : covers,
+            allAllowed: false,
+            allowedSourceIDs: allowedIDs
+        )
+    }
+
+    /// Single shared privacy decision used by both offline rendering (`CompositeRender`) and live preview
+    /// (`CompositePlaybackEngine`): returns the `shown` rectangles (to reveal rounded inwards) and the `covers`
+    /// rectangles on top (every disallowed regional source or ignored region covering `timeSeconds`, to cover
+    /// solidly rounded outwards).
+    public static func frameRedaction(
+        in project: CompositeProject,
+        sourcePath: String,
+        atNativeSeconds timeSeconds: Double,
+        baseDirectory: URL? = nil
+    ) -> (shown: [CompositeRect], covers: [CompositeRect]) {
+        let result = evaluateAllowlist(
+            in: project,
+            sourcePath: sourcePath,
+            atNativeSeconds: timeSeconds,
+            baseDirectory: baseDirectory
+        )
+        return (shown: result.shown, covers: result.covers)
     }
 
     public static func shownRects(
@@ -2031,7 +2139,7 @@ public enum CompositeRegions {
         atNativeSeconds timeSeconds: Double,
         baseDirectory: URL? = nil
     ) -> [CompositeRect] {
-        evaluateAllowlist(
+        frameRedaction(
             in: project,
             sourcePath: sourcePath,
             atNativeSeconds: timeSeconds,
@@ -2261,7 +2369,8 @@ public enum CompositeRegions {
             let isStill = src.isStillImage || MediaFormats.isStill(url)
             let canon = canonicalFilePath(src.path, relativeTo: baseDirectory)
             let probed = sourceDurations[src.id] ?? sourceDurations[src.path] ?? sourceDurations[canon]
-            let knownDur = [probed, src.durationSeconds, src.region?.endSeconds]
+            // Only probed duration or explicit source duration counts as known (never region/stretch endSeconds).
+            let knownDur = [probed, src.durationSeconds]
                 .compactMap { $0 }
                 .filter { $0.isFinite && $0 > 0 }
                 .max()
@@ -2270,13 +2379,13 @@ public enum CompositeRegions {
         for stretch in project.regionStretches {
             let canon = canonicalFilePath(stretch.sourcePath, relativeTo: baseDirectory)
             let probed = sourceDurations[stretch.sourcePath] ?? sourceDurations[canon]
-            let knownDur = [probed, stretch.endSeconds].compactMap { $0 }.filter { $0.isFinite && $0 > 0 }.max()
+            let knownDur = probed.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
             registerRecording(rawPath: stretch.sourcePath, duration: knownDur, isStill: false, hasRegions: true)
         }
         for ignore in project.ignoreRegions {
             let canon = canonicalFilePath(ignore.sourcePath, relativeTo: baseDirectory)
             let probed = sourceDurations[ignore.sourcePath] ?? sourceDurations[canon]
-            let knownDur = [probed, ignore.endSeconds].compactMap { $0 }.filter { $0.isFinite && $0 > 0 }.max()
+            let knownDur = probed.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
             let hasRegions = recordingsByCanon[canon]?.hasRegions ?? false
             registerRecording(rawPath: ignore.sourcePath, duration: knownDur, isStill: false, hasRegions: hasRegions)
         }
@@ -2600,7 +2709,12 @@ public enum CompositeRegions {
             let issueEnd = issue.endSeconds ?? Double.infinity
             return matchingSources.contains { src in
                 let trimStart = src.trimStartSeconds ?? 0.0
-                let trimEnd = src.trimEndSeconds ?? src.durationSeconds ?? Double.infinity
+                let probed = sourceDurations[src.id] ?? sourceDurations[src.path] ?? sourceDurations[canon]
+                let effectiveDuration = [probed, src.durationSeconds]
+                    .compactMap { $0 }
+                    .filter { $0.isFinite && $0 > 0 }
+                    .max()
+                let trimEnd = src.trimEndSeconds ?? effectiveDuration ?? Double.infinity
                 return max(issue.startSeconds, trimStart) < min(issueEnd, trimEnd) - 1e-4
                     || (abs(issue.startSeconds - issueEnd) <= 1e-4 && issue.startSeconds >= trimStart - 1e-4 && issue.startSeconds <= trimEnd + 1e-4)
             }

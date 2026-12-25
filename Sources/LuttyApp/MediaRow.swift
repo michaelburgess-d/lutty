@@ -209,6 +209,7 @@ private struct MediaRowTile: View, Equatable {
     private let mark: MediaMark
     private let cameraStars: Int
     private let isPair: Bool
+    private let hideRawFrame: Bool
     /// `LuttyTheme` colours read it.
     private let appearance: LuttyAppearance
 
@@ -230,6 +231,7 @@ private struct MediaRowTile: View, Equatable {
         mark = workspace.workflow.mark(for: url)
         cameraStars = workspace.cameraStars(of: url)
         isPair = workspace.picturePairs.mate(of: url) != nil
+        hideRawFrame = workspace.hidesRawThumbnail(for: url)
         appearance = LuttyDesignPreferences.shared.appearance
     }
 
@@ -238,7 +240,7 @@ private struct MediaRowTile: View, Equatable {
             && left.member == right.member && left.size == right.size && left.guided == right.guided
             && left.title == right.title && left.selected == right.selected && left.current == right.current
             && left.edited == right.edited && left.mark == right.mark && left.cameraStars == right.cameraStars
-            && left.isPair == right.isPair && left.appearance == right.appearance
+            && left.isPair == right.isPair && left.hideRawFrame == right.hideRawFrame && left.appearance == right.appearance
             && left.shown == right.shown
     }
 
@@ -247,7 +249,7 @@ private struct MediaRowTile: View, Equatable {
         Button(action: choose) {
             ZStack {
                 Color.black
-                MediaSelectorThumbnailImage(posters: posters, url: url, video: GradeEngine.isVideo(url))
+                MediaSelectorThumbnailImage(posters: posters, url: url, video: GradeEngine.isVideo(url), hideRawFrame: hideRawFrame)
             }
             .frame(width: size.width, height: size.height)
             .clipShape(shape)
