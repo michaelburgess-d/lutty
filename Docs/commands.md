@@ -174,7 +174,6 @@ Generated from `Command.all` in the `lutty-cli` contract. Run `Scripts/dev docs`
 - `export quick [--file PATH] [--scope SCOPE] [--dry-run | --enqueue]`
 - `export retry JOB`
 - `export run [DIRECTORY] [--file PATH] [--preset ID]... [--set NAME] [--scope SCOPE] [--aspect keep|set] [--location include|omit] [--strip-gps] [--metadata include|omit] [--dpi N] [--settings JSON] [--carousel-slides N] [--carousel-align X] [--export-cover] [--write-caption] [--copy] [--enqueue]`
-- `export run [DIRECTORY] [--preset ID]... [--set NAME] [--scope SCOPE] [--aspect keep|set] [--location include|omit] [--strip-gps] [--metadata include|omit] [--dpi N] [--settings JSON] [--carousel-slides N] [--carousel-align X] [--export-cover] [--write-caption] [--copy] [--enqueue]`
 - `export sets list`
 - `export sets remove NAME`
 - `export sets save NAME --preset ID... [--aspect keep|set] [--location include|omit] [--settings JSON]`
@@ -262,9 +261,6 @@ Generated from `Command.all` in the `lutty-cli` contract. Run `Scripts/dev docs`
 - `media copy delete --name NAME [--file PATH]`
 - `media copy list [--file PATH]`
 - `media copy rename --name NAME --to NEW_NAME [--file PATH]`
-- `media copy create [--name NAME] [--file PATH]`
-- `media copy delete --name NAME [--file PATH]`
-- `media copy list [--file PATH]`
 - `media cull analyze [--scope all|filtered|selection] [--force]`
 - `media cull auto-pick [--sensitivity tight|normal|loose] [--overwrite] [--dry-run]`
 - `media cull groups [--sensitivity tight|normal|loose]`
