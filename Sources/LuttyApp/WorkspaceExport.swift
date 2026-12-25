@@ -1495,6 +1495,11 @@ extension Workspace {
         let storage = ExportFailure.Storage(destination: path)
         exportSpaceRetries[id] = storage.pauses(in: pausedExportVolumes)
         exportJobProgress[id] = nil
+        if exportJobs[index].isCombinedGroup, let groupID = exportJobs[index].groupID {
+            jobs.cancelFullDeliveryScan(for: groupID)
+        } else {
+            jobs.cancelFullDeliveryScan(for: id)
+        }
         lastExportRun = nil
         exportJobs[index].status = .waiting
         exportJobs[index].error = nil
@@ -1738,6 +1743,9 @@ extension Workspace {
             },
             onDismiss: { [weak self] in
                 self?.exportJobs.removeAll { $0.id == jobID && $0.status != .waiting && $0.status != .rendering }
+                if self?.lastExportRun?.activityJobID == jobID {
+                    self?.lastExportRun = nil
+                }
             }
         )
     }
