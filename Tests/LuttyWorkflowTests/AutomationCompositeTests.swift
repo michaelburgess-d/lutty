@@ -349,7 +349,9 @@ struct AutomationCompositeTests {
         #expect(first.sources.count == 2)
         #expect(first.ignoreRegions.count == 1)
         #expect(first.hideIgnoredRegions == true)
-        #expect(first.scenes.first?.layoutID == "presenter")
+        // Nobody shows, and it can't be exported, until the replayed sections are checked.
+        #expect(first.scenes.first?.focusSourceID == nil && first.scenes.first?.cameraSourceID == nil)
+        #expect(CompositeRegions.exportPrivacyBlocker(for: first) != nil)
         let primaryAudioSource = try #require(first.sources.first(where: { $0.audioDuplicateOfSourceID == nil }))
         #expect(primaryAudioSource.audioEdits?.voiceMode == .isolate)
         #expect(primaryAudioSource.audioEdits?.normalizeLoudness == true)

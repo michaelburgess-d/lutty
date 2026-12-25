@@ -248,8 +248,18 @@ struct CompositeRegionsTests {
         #expect(tidy.scenes.count == 2 && abs(tidy.scenes[0].startSeconds) < 1e-6)
         #expect(abs(tidy.scenes[1].startSeconds - 4.0) < 1e-6)
 
-        // 6. Tidying after Presenter keeps the title card, and the picture and speaker stay in time with no black gap.
-        let tidied = CompositeRegions.applyCleanupPreset(.tidy, to: presenter, silenceTrim: (start: 1.0, end: 9.0))
+        // 6. Tidying after Presenter keeps the title card. Nobody shows until the sections are checked; once they are,
+        //    the picture and speaker stay in time with no black gap.
+        let unchecked = CompositeRegions.applyCleanupPreset(.tidy, to: presenter, silenceTrim: (start: 1.0, end: 9.0))
+        #expect(unchecked.scenes.allSatisfy { $0.focusSourceID == nil && $0.cameraSourceID == nil })
+        var checkedPresenter = presenter
+        checkedPresenter.checkedRanges = checkedTidy.checkedRanges
+        for (index, screen) in ["s1-screen-1", nil].enumerated() {
+            checkedPresenter.regionStretches[index].review = .shownAsFound
+            checkedPresenter.regionStretches[index].shownScreenID = screen
+            checkedPresenter.regionStretches[index].confirmedCameraID = "s\(index + 1)-camera-1"
+        }
+        let tidied = CompositeRegions.applyCleanupPreset(.tidy, to: checkedPresenter, silenceTrim: (start: 1.0, end: 9.0))
         try tidied.validate()
         #expect(CompositeRegions.applyCleanupPreset(.tidy, to: tidied, silenceTrim: (start: 1.0, end: 9.0)) == tidied)
         #expect(tidied.scenes.map(\.layoutID) == ["title-card", "presenter", "camera"])
@@ -265,7 +275,7 @@ struct CompositeRegionsTests {
         }
 
         // 7. Silence that covers all of the first stretch drops its scene.
-        let deepTrim = CompositeRegions.applyCleanupPreset(.tidy, to: presenter, silenceTrim: (start: 5.5, end: 9.5))
+        let deepTrim = CompositeRegions.applyCleanupPreset(.tidy, to: checkedPresenter, silenceTrim: (start: 5.5, end: 9.5))
         try deepTrim.validate()
         #expect(deepTrim.scenes.map(\.layoutID) == ["title-card", "camera"])
         #expect(abs(deepTrim.scenes[1].startSeconds - 3.0) < 1e-6)
@@ -371,7 +381,7 @@ struct CompositeRegionsTests {
         )
         #expect(abruptCutResult.stretches.count >= 2)
 
-        // 9. An unsure transition gap between two multi-sample layouts is widened by one sample interval on both sides.
+        // 9. An unsure transition gap between two multi-sample layouts is widened by that gap on both sides.
         let layoutBScreen = CompositeRect(x: 0.28, y: 0.05, width: 0.70, height: 0.90)
         func layoutBSample(at t: Double) -> CompositeRegionSampleObservation {
             CompositeRegionSampleObservation(
@@ -385,17 +395,16 @@ struct CompositeRegionsTests {
             )
         }
         let gapResult = CompositeRegions.analyze(
-            samples: [layoutASample(at: 0), layoutASample(at: 2), layoutASample(at: 4),
-                      layoutBSample(at: 8), layoutBSample(at: 10), layoutBSample(at: 12)],
+            samples: [0, 2, 4, 6, 8].map { layoutASample(at: $0) } + [12, 14, 16, 18, 20].map { layoutBSample(at: $0) },
             frameSize: CGSize(width: 640, height: 360),
-            durationSeconds: 14.0,
+            durationSeconds: 22.0,
             recordingPath: "/tmp/gap.mp4",
             boundaryPadSeconds: 2.0
         )
         #expect(gapResult.stretches.count == 3)
         #expect(gapResult.stretches[1].isUnsure == true)
-        #expect(abs(gapResult.stretches[1].startSeconds - 2.0) < 1e-6)
-        #expect(abs(gapResult.stretches[1].endSeconds - 10.0) < 1e-6)
+        #expect(abs(gapResult.stretches[1].startSeconds - 4.0) < 1e-6)
+        #expect(abs(gapResult.stretches[1].endSeconds - 16.0) < 1e-6)
 
         // 10. Undecodable frame creates an unsure stretch, leaves a gap in checkedRanges, and blocks export.
         let failedResult = CompositeRegions.analyze(
@@ -1047,7 +1056,7 @@ struct CompositeRegionsTestsMedia {
         )
         let extraDetected = try await CompositeAnalysis.detectRegions(at: extraLayoutURL)
         #expect(extraDetected.stretches.count >= 2, "2-second learner must not be dropped")
-        #expect(extraDetected.stretches.contains(where: \.isUnsure), "2-second learner and boundaries must be marked unsure")
+        #expect(extraDetected.stretches.contains { $0.isUnsure }, "2-second learner and boundaries must be marked unsure")
 
         let extraOutput = CompositeOutputSettings(
             width: 160,

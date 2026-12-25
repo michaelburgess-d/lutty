@@ -2260,38 +2260,32 @@ def composite_regions_cli(cli, root):
     # 13. Privacy refusal & review gate: a 12s class clip with real slide text and a learner who appears
     #     for 2 seconds only (t = 6..8s) is caught by default 2s scanning, refused while unchecked,
     #     covered in single-frame inspection, cleared in one answer per row, and exports with zero learner pixels.
-    from PIL import Image, ImageDraw, ImageFont
-
     slide_png = root / "class-slide.png"
     learner_png = root / "class-learner.png"
-    sw, sh = 480, 270
-
-    slide_img = Image.new("RGB", (sw, sh), (0, 0, 0))
-    slide_draw = ImageDraw.Draw(slide_img)
-    slide_draw.rectangle([12, 12, int(sw * 0.68) + 12, sh - 12], fill=(25, 220, 45))
-    slide_font = None
-    for font_path in ("/System/Library/Fonts/Helvetica.ttc", "/System/Library/Fonts/Supplemental/Arial.ttf"):
-        if Path(font_path).is_file():
-            try:
-                slide_font = ImageFont.truetype(font_path, 15)
-                break
-            except Exception:
-                pass
-    if slide_font is None:
-        slide_font = ImageFont.load_default()
-    for line_idx, line_text in enumerate((
-        "Lesson 4: Optics and Refraction",
-        "Snell's Law connects angles of light",
-        "Measure the index in glass and water",
-    )):
-        slide_draw.text((26, 36 + line_idx * 44), line_text, fill=(10, 10, 10), font=slide_font)
-    slide_img.save(slide_png)
-
-    learner_img = Image.new("RGB", (sw, sh), (0, 0, 0))
-    learner_draw = ImageDraw.Draw(learner_img)
-    learner_draw.rectangle([24, 24, 220, 150], fill=(235, 30, 225))
-    learner_draw.rectangle([260, 24, 456, 150], fill=(235, 30, 225))
-    learner_img.save(learner_png)
+    # macOS draws the slide, because ffmpeg here may have no text filter.
+    draw_slide = """
+        ObjC.import('AppKit');
+        function run(a){
+         const rep=$.NSBitmapImageRep.alloc.initWithBitmapDataPlanesPixelsWidePixelsHighBitsPerSampleSamplesPerPixelHasAlphaIsPlanarColorSpaceNameBytesPerRowBitsPerPixel(null,480,270,8,4,true,false,'NSDeviceRGBColorSpace',0,0);
+         $.NSGraphicsContext.setCurrentContext($.NSGraphicsContext.graphicsContextWithBitmapImageRep(rep));
+         $.NSColor.blackColor.set; $.NSRectFill($.NSMakeRect(0,0,480,270));
+         $.NSColor.colorWithDeviceRedGreenBlueAlpha(25/255,220/255,45/255,1).set; $.NSRectFill($.NSMakeRect(12,12,327,246));
+         const at=$.NSDictionary.dictionaryWithObjectForKey($.NSFont.systemFontOfSize(15),'NSFont');
+         ["Lesson 4: Optics and Refraction","Snell's Law connects angles of light","Measure the index in glass and water"].forEach((t,i)=>$(t).drawAtPointWithAttributes($.NSMakePoint(26,218-i*44),at));
+         rep.representationUsingTypeProperties(4,$({})).writeToFileAtomically(a[0],true);
+        }
+    """
+    subprocess.run(["osascript", "-l", "JavaScript", "-e", draw_slide, str(slide_png)], check=True, timeout=30)
+    assert slide_png.is_file(), "The slide was not drawn"
+    subprocess.run(
+        [
+            "ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+            "color=black:s=480x270,format=rgb24,drawbox=24:24:197:127:0xEB1EE1:fill,drawbox=260:24:197:127:0xEB1EE1:fill",
+            "-frames:v", "1", str(learner_png),
+        ],
+        check=True,
+        timeout=30,
+    )
 
     class_clip = root / "tiny-class.mp4"
     subprocess.run(
