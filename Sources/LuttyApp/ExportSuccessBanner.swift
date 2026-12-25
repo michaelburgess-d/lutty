@@ -12,6 +12,10 @@ struct ExportSuccessNotice: Identifiable {
     var outcome = ExportRunReport.Outcome.done
     /// Runs what didn't finish again. Nil when everything did.
     var retry: (() -> Void)?
+    /// Actionable delivery findings to check, if any.
+    var findingsCount: Int = 0
+    /// Opens the delivery report in Activity when there are findings.
+    var seeReport: (() -> Void)? = nil
 }
 
 /// Holds and auto-expires the latest `ExportSuccessNotice` after an export completes.
@@ -26,20 +30,45 @@ final class ExportSuccessCenter: ObservableObject {
     private var expiry: Task<Void, Never>?
 
     /// One press of Export, however many files it made.
-    func show(_ result: ExportRunResult, retry: (() -> Void)? = nil) {
-        present(ExportSuccessNotice(title: result.report.title, detail: result.report.detail, outputs: result.outputs,
-                                    outcome: result.report.outcome, retry: retry))
+    func show(_ result: ExportRunResult, retry: (() -> Void)? = nil, seeReport: (() -> Void)? = nil) {
+        present(ExportSuccessNotice(
+            title: result.report.title,
+            detail: result.report.detail,
+            outputs: result.outputs,
+            outcome: result.report.outcome,
+            retry: retry,
+            findingsCount: result.findingsCount,
+            seeReport: seeReport
+        ))
     }
 
-    func show(outputs: [URL], summary: String? = nil) {
+    func show(
+        outputs: [URL],
+        summary: String? = nil,
+        findingsCount: Int = 0,
+        seeReport: (() -> Void)? = nil
+    ) {
         let title = "Export Complete"
-        let detail: String
+        let baseDetail: String
         if let summary = summary?.trimmingCharacters(in: .whitespacesAndNewlines), !summary.isEmpty {
-            detail = summary
+            baseDetail = summary
         } else {
-            detail = Self.formatDetail(for: outputs)
+            baseDetail = Self.formatDetail(for: outputs)
         }
-        present(ExportSuccessNotice(title: title, detail: detail, outputs: outputs))
+        let detail: String
+        if findingsCount > 0 {
+            let checkText = "\(DeliveredFile.thingsToCheckPhrase(findingsCount))."
+            detail = baseDetail.isEmpty ? checkText : "\(baseDetail) · \(checkText)"
+        } else {
+            detail = baseDetail
+        }
+        present(ExportSuccessNotice(
+            title: title,
+            detail: detail,
+            outputs: outputs,
+            findingsCount: findingsCount,
+            seeReport: seeReport
+        ))
     }
 
     private func present(_ notice: ExportSuccessNotice) {
@@ -146,10 +175,13 @@ struct ExportSuccessBanner: View {
 
     private func bannerCard(for notice: ExportSuccessNotice) -> some View {
         let shape = RoundedRectangle(cornerRadius: LuttyTheme.panelCornerRadius)
+        let hasFindings = notice.outcome == .done && notice.findingsCount > 0
+        let iconName = hasFindings ? "exclamationmark.triangle.fill" : ExportRunStyle.icon(notice.outcome)
+        let accentTint = hasFindings ? LuttyTheme.warning : ExportRunStyle.tint(notice.outcome)
         return HStack(spacing: 10) {
-            Image(systemName: ExportRunStyle.icon(notice.outcome))
+            Image(systemName: iconName)
                 .font(LuttyTheme.largeIconRegularFont)
-                .foregroundStyle(ExportRunStyle.tint(notice.outcome))
+                .foregroundStyle(accentTint)
                 .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 2) {
@@ -168,6 +200,16 @@ struct ExportSuccessBanner: View {
             }
 
             Spacer(minLength: 8)
+
+            if let seeReport = notice.seeReport {
+                Button("See Report") {
+                    center.dismiss()
+                    seeReport()
+                }
+                .buttonStyle(LuttyButtonStyle(compact: true))
+                .optionTooltip("See Report", detail: "Shows what was checked.")
+                .accessibilityIdentifier("lutty.exportSuccess.seeReport")
+            }
 
             if let retry = notice.retry {
                 Button("Retry") {
@@ -223,7 +265,7 @@ struct ExportSuccessBanner: View {
             shape
                 .fill(LuttyTheme.popoverSurface)
                 .overlay(
-                    shape.strokeBorder(ExportRunStyle.tint(notice.outcome).opacity(0.45), lineWidth: 1)
+                    shape.strokeBorder(accentTint.opacity(0.45), lineWidth: 1)
                 )
         }
         .shadow(color: Color.black.opacity(0.35), radius: 14, y: 6)

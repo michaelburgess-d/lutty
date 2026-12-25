@@ -23,6 +23,7 @@ package enum ActivityFilter: String, CaseIterable, Identifiable, Sendable {
             return job.state.isInFlight
                 || (job.attachment?.isReadyDownload == true)
                 || (job.attachment?.isUnresolvedCharge == true)
+                || job.hasUnopenedDeliveryFindings
         case .exports:
             switch job.kind {
             case .export, .unify, .composite, .photos: return true
@@ -318,6 +319,10 @@ package struct BackgroundJob: Identifiable, Equatable, Sendable, RecordedFailure
     package var sourceDestination: SourceDestination? = nil
     package var deduplicationKey: String? = nil
     package var attachment: ActivityAttachment? = nil
+    /// Delivered files produced by this export job, with their latest complete inspection reports.
+    package var deliveries: [DeliveredFile] = []
+    /// Non-fatal warnings reported by the export step itself, kept separate from delivered-file findings.
+    package var exportWarnings: [String] = []
     /// The technical reason a job failed, shown behind Details. Never part of `detail`.
     package var technicalDetail: String? = nil
     package var failedAction: String? = nil
@@ -396,7 +401,9 @@ package struct BackgroundJob: Identifiable, Equatable, Sendable, RecordedFailure
         resumable: Bool = false,
         sourceDestination: SourceDestination? = nil,
         deduplicationKey: String? = nil,
-        attachment: ActivityAttachment? = nil
+        attachment: ActivityAttachment? = nil,
+        deliveries: [DeliveredFile] = [],
+        exportWarnings: [String] = []
     ) {
         self.id = id
         self.title = title
@@ -414,6 +421,8 @@ package struct BackgroundJob: Identifiable, Equatable, Sendable, RecordedFailure
         self.sourceDestination = sourceDestination
         self.deduplicationKey = deduplicationKey
         self.attachment = attachment
+        self.deliveries = deliveries
+        self.exportWarnings = exportWarnings
     }
 }
 
@@ -421,10 +430,17 @@ package struct BackgroundJob: Identifiable, Equatable, Sendable, RecordedFailure
 package final class BackgroundJobs: ObservableObject {
     package nonisolated static let showJobsRequestedNotification = Notification.Name("LuttyShowBackgroundJobsRequested")
     package nonisolated static let filterUserInfoKey = "filter"
+    package nonisolated static let showDeliveryReportRequestedNotification = Notification.Name("LuttyShowDeliveryReportRequested")
+    package nonisolated static let reportJobIDUserInfoKey = "jobID"
+    package nonisolated static let reportStartScanUserInfoKey = "startFullScan"
 
     @Published package private(set) var entries: [BackgroundJob] = []
+    @Published package var activeDeliveryScans: [UUID: ActiveDeliveryScan] = [:]
+    /// Export job ID whose delivery report is currently open in the Activity popover, if any.
+    package var visibleDeliveryReportJobID: UUID? = nil
     package let dockProgress = DockProgressReporter()
     package let longJobNotifier = LongJobNotifier()
+    var deliveryScanTasks: [UUID: Task<Void, Never>] = [:]
     private var cancellations: [UUID: () -> Void] = [:]
     private var pauseHandlers: [UUID: () -> Void] = [:]
     private var resumeHandlers: [UUID: () -> Void] = [:]
@@ -467,6 +483,8 @@ package final class BackgroundJobs: ObservableObject {
             let protect = job.state.isInFlight
                 || (job.attachment?.isReadyDownload == true)
                 || (job.attachment?.isUnresolvedCharge == true)
+                || job.hasUnopenedDeliveryFindings
+                || activeDeliveryScans[job.id] != nil
             if !protect && filter.matches(job) {
                 removedIDs.append(job.id)
                 return false
@@ -484,6 +502,9 @@ package final class BackgroundJobs: ObservableObject {
     package func dismiss(_ id: UUID) {
         guard let index = entries.firstIndex(where: { $0.id == id }),
               !entries[index].state.isActive else { return }
+        if activeDeliveryScans[id] != nil {
+            cancelFullDeliveryScan(for: id)
+        }
         let onDismiss = rowActions[id]?.onDismiss
         entries.remove(at: index)
         clearHandlers(for: id)
@@ -991,7 +1012,8 @@ package final class BackgroundJobs: ObservableObject {
     package func finish(_ id: UUID, state: BackgroundJob.State = .completed, detail: String? = nil,
                 remaining: URL? = nil, outputURL: URL? = nil,
                 attachment: ActivityAttachment? = nil, actions: ActivityRowActions? = nil,
-                technicalDetail: String? = nil, namesReason: Bool = true, failedAction: String? = nil) {
+                technicalDetail: String? = nil, namesReason: Bool = true, failedAction: String? = nil,
+                deliveries: [DeliveredFile] = [], exportWarnings: [String] = []) {
         if state == .failed, let detail, let remaining {
             recordRemainingFile(message: detail, url: remaining)
         }
@@ -1019,6 +1041,8 @@ package final class BackgroundJobs: ObservableObject {
         } else {
             job.outputURL = nil
         }
+        job.deliveries = deliveries
+        job.exportWarnings = exportWarnings
         let effectiveOutputURL = job.outputURL
         updated.insert(job, at: 0)
         clearHandlers(for: id)
@@ -1076,6 +1100,37 @@ package final class BackgroundJobs: ObservableObject {
         runNowHandlers[id] = nil
     }
 
+    func reviseJob(_ id: UUID, updating: (inout BackgroundJob) -> Void) {
+        revise(id, updating: updating)
+    }
+
+    /// Ends a transient `.analysis` full-scan job, notifies if it ran long in the background, and removes its row.
+    func removeFinishedDeliveryScan(
+        _ id: UUID,
+        state: BackgroundJob.State,
+        detail: String?,
+        outputURL: URL?,
+        findingsCount: Int = 0,
+        hasDeliveryFault: Bool = false
+    ) {
+        guard let index = entries.firstIndex(where: { $0.id == id }) else { return }
+        var job = entries.remove(at: index)
+        job.state = state
+        job.detail = detail
+        clearHandlers(for: id)
+        rowActions[id] = nil
+        dockProgress.sync(entries: entries)
+        longJobNotifier.recordFinished(
+            job: job,
+            state: state,
+            detail: detail,
+            outputURL: outputURL,
+            remainingActiveCount: activeCount,
+            findingsCount: findingsCount,
+            hasDeliveryFault: hasDeliveryFault
+        )
+    }
+
     private func revise(_ id: UUID, updating: (inout BackgroundJob) -> Void) {
         guard let index = entries.firstIndex(where: { $0.id == id }) else { return }
         var modified = entries[index]
@@ -1089,7 +1144,9 @@ package final class BackgroundJobs: ObservableObject {
     private func retained(_ items: [BackgroundJob]) -> [BackgroundJob] {
         var recent = 0
         return items.filter { item in
-            if item.state.isInFlight { return true }
+            if item.state.isInFlight || item.hasUnopenedDeliveryFindings || activeDeliveryScans[item.id] != nil {
+                return true
+            }
             recent += 1
             return recent <= recentLimit
         }

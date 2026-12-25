@@ -2,6 +2,8 @@
 
 **NEXT · L.** First prevent an export from silently losing an adjustment. Then make tracking repairable and add precise portrait regions. Keep the existing Smart Mask, object keyframe and brush workflows.
 
+**Parts 1 and 2, first version built on 25 December 2026.** Exports, the timeline's mask bar and `mask status` say when in a clip a tracked mask finds nothing, and Next Mask Problem goes to each one so it can be corrected. Not built: markers for uncertain tracking, and finding a subject again by itself.
+
 ## 1. Detect missing coverage
 
 Measure actual foreground area per tracked frame before compression in `SmartMaskTracker`. Retain a small range summary with the track in `MaskTrackStore`. Separate processed time, usable foreground, expected absence and unknown coverage. A frame count cannot establish that a subject was found. Handle inversion, disabled layers, user exclusions and a person leaving the frame. Recompute old cache entries when evidence is unavailable.

@@ -446,8 +446,22 @@ def project_relink_folder(cli, root):
         return json.loads((reel / "unify.json").read_text())["commit"]["files"]
 
     before = reel_files()
+    ids = [item["id"] for item in _pcall(cli, reel, "project", "media", "status")["items"]]
+    # A file with edits of its own can't take a missing file's place, and a refusal leaves the project as it was.
+    edited = back / "edited.png"
+    tiny_png(edited, rgb=(9, 9, 9))
+    _pcall(cli, reel, "project", "media", "add", edited)
+    _pcall(cli, reel, "media", "select", edited)
+    _pcall(cli, reel, "media", "mark", "pick")
+    _pcall(cli, reel, "project", "media", "remove", edited, "--from-reel")
+    saved = (reel / "project.json").read_bytes()
+    _pcall(cli, reel, "project", "media", "relink", lost / "a.png", edited, expected=("E_MEDIA", 1))
+    assert (reel / "project.json").read_bytes() == saved and reel_files() == before
     _pcall(cli, reel, "media", "missing", "relink", lost / "a.png", back / "a.png")
     assert reel_files() == [cli_path(back / "a.png"), *before[1:]]
     _pcall(cli, reel, "project", "media", "relink", lost / "b.png", back / "b.png")
     _pcall(cli, reel, "media", "missing", "relink-folder", back)
     assert reel_files() == [cli_path(back / name) for name in names]
+    # Each file keeps its place in the project, however it was relinked.
+    status = _pcall(cli, reel, "project", "media", "status")
+    assert [item["id"] for item in status["items"]] == ids and status["missingCount"] == 0, status

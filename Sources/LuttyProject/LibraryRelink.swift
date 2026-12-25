@@ -49,19 +49,22 @@ public struct LibraryRelink: Equatable, Sendable {
 
     /// Moves everything saved for the missing file to the replacement, both as it is shown and as it will be written.
     /// `slice` must hold the missing file's records.
-    /// - Parameter bookmark: how to find the replacement again if it moves.
-    public func apply(to slice: inout LibraryFolderSlice, pending: inout LibraryMutationBatch, bookmark: Data?) {
+    /// - Parameters:
+    ///   - bookmark: how to find the replacement again if it moves.
+    ///   - dropsOldBookmark: true when no bookmark is better than the one saved, which finds the other file.
+    public func apply(to slice: inout LibraryFolderSlice, pending: inout LibraryMutationBatch, bookmark: Data?,
+                      dropsOldBookmark: Bool = false) {
         let edit = slice.edits.removeValue(forKey: from)
         pending.removeEdit(forFilePath: from)
         if var edit {
-            edit.bookmark = bookmark ?? edit.bookmark
+            edit.bookmark = bookmark ?? (dropsOldBookmark ? nil : edit.bookmark)
             slice.edits[to] = edit
             pending.setEdit(edit, forFilePath: to)
         }
         let moments = slice.momentsByFile.removeValue(forKey: from)
         pending.removeMoments(forFilePath: from)
         if var moments {
-            moments.bookmark = bookmark ?? moments.bookmark
+            moments.bookmark = bookmark ?? (dropsOldBookmark ? nil : moments.bookmark)
             slice.momentsByFile[to] = moments
             pending.setMoments(moments, forFilePath: to)
         }

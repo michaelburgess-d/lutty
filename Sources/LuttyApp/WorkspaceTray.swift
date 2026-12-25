@@ -1093,7 +1093,7 @@ private struct WorkspaceTrayTimelineStack: View {
                             workspace.seekToSmartMaskTime(editedTime, promptTrack: promptTrack)
                         },
                         onLostSpanClick: coverage.lostSpans.isEmpty ? nil : { editedTime in
-                            workspace.seekToLostObjectSpan(layerID: coverage.layerID, editedTime: editedTime)
+                            workspace.showMaskProblem(layerID: coverage.layerID, at: editedTime)
                         }
                     )
                 } else if let depthCoverage = workspace.depthTimelineCoverage, !depthCoverage.spans.isEmpty {
@@ -1117,6 +1117,7 @@ private struct WorkspaceTrayTimelineStack: View {
                     )
                 }
             }
+            .task(id: workspace.maskGapsKey) { await workspace.findMaskGaps() }
         }
     }
 

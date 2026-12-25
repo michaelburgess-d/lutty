@@ -153,6 +153,8 @@ final class SmartMaskSession: ObservableObject {
     @Published var objectCorrectionLayerID: UUID?
     /// Plan 15 Stage 3: cached `ObjectTrackSidecar` confidence/Lost records keyed by `SmartMaskConfig.Identity`.
     @Published var objectTrackSidecars: [SmartMaskConfig.Identity: ObjectTrackSidecar] = [:]
+    /// Where the selected layer's mask finds nothing.
+    @Published var maskGaps: MaskGaps?
     /// Plan 15 Stage 2: pending canvas-space (bottom-left Y) sticky brush strokes awaiting debounce commit.
     @Published var pendingStickyStrokes: [StyleBrushStroke] = []
     @Published var pendingStickyLayerID: UUID?
@@ -237,6 +239,7 @@ final class SmartMaskSession: ObservableObject {
         if objectPickLayerID != nil { objectPickLayerID = nil }
         if objectCorrectionLayerID != nil { objectCorrectionLayerID = nil }
         if !objectTrackSidecars.isEmpty { objectTrackSidecars.removeAll() }
+        if maskGaps != nil { maskGaps = nil }
         if !pendingStickyStrokes.isEmpty { pendingStickyStrokes.removeAll() }
         if pendingStickyLayerID != nil { pendingStickyLayerID = nil }
         if overlay != .off { overlay = .off }
@@ -800,6 +803,10 @@ extension Workspace {
                     nextLostID += 1
                 }
             }
+        }
+
+        if let gaps = smartMaskSession.maskGaps, gaps.key == maskGapsKey {
+            lostSpans = gaps.ranges.enumerated().map { .init(id: $0.offset, start: $0.element.start, end: $0.element.end) }
         }
 
         func projectSourceTimes(_ sourceTimes: [Double]) -> [Double] {

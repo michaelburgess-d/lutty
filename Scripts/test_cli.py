@@ -53,6 +53,7 @@ from cli_tests import (  # noqa: E402, F401
     decode_rgba_pixels,
     depth_effects,
     digest,
+    export_inspect,
     export_quick,
     export_sets,
     exports,

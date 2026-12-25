@@ -1014,6 +1014,7 @@ def smart_masks(cli, root):
     tracked_status = cli.call("mask", "status", "--layer", "0")
     assert tracked_status["tracked"] is True, tracked_status
     assert tracked_status["trackedFrames"] == tracked["framesTracked"], tracked_status
+    assert all(0 <= gap["start"] < gap["end"] for gap in tracked_status["missing"]), tracked_status
 
     tracked_png = root / "tracked-frame.png"
     exported_tracked = cli.call("mask", "export", "--layer", "0", "--time", "0.25", tracked_png)
@@ -1955,7 +1956,14 @@ def history_compound(cli, root):
     edge_cli.call("edit", "recipe", '{"look":"warm"}')
     rel_src.rename(rel_dst)
     edge_cli.call("workspace", "relink", rel_src, rel_dst)
+    # Relinking is a step of its own: undone, the edit belongs to the missing file again.
     edge_cli.call("history", "undo")
+    before = edge_cli.call("workspace", "status")["files"]
+    assert str(rel_src) in before and str(rel_dst) not in before, before
+    assert edge_cli.call("grade", "show", "--file", rel_src)["look"] == "warm"
+    edge_cli.call("history", "redo")
+    assert edge_cli.call("grade", "show", "--file", rel_dst)["look"] == "warm"
+    edge_cli.call("history", "undo", "--scope", "batch")
     assert "look" not in edge_cli.call("grade", "show", "--file", rel_dst)
     edge_cli.call("history", "redo")
     assert edge_cli.call("grade", "show", "--file", rel_dst)["look"] == "warm"

@@ -224,6 +224,9 @@ public struct ProjectManifest: Codable, Equatable, Sendable {
     /// Where the package was when its files were last written. Paths inside the package are stored in full, so when
     /// it is opened somewhere else they are updated from here.
     public var packagePath: String?
+    /// Files that were relinked and are listed here already, while the edits, Reel and Composite may still name the old
+    /// ones. Opening the project finishes it. See `ProjectRelink`.
+    public var pendingMoves: ProjectPathRemap?
     public var unknownFields: [String: LibraryJSONValue]
 
     public init(
@@ -278,6 +281,7 @@ public struct ProjectManifest: Codable, Equatable, Sendable {
         case viewState
         case requiredCapabilities
         case packagePath
+        case pendingMoves
     }
 
     private static let knownKeys = Set(CodingKeys.allCases.map(\.rawValue))
@@ -299,6 +303,7 @@ public struct ProjectManifest: Codable, Equatable, Sendable {
         viewState = try container.decodeIfPresent(ProjectViewState.self, forKey: .viewState) ?? .init()
         requiredCapabilities = Set(try container.decodeIfPresent([String].self, forKey: .requiredCapabilities) ?? [])
         packagePath = try container.decodeIfPresent(String.self, forKey: .packagePath)
+        pendingMoves = try container.decodeIfPresent(ProjectPathRemap.self, forKey: .pendingMoves)
         unknownFields = try projectDecodeUnknownFields(from: decoder, knownKeys: Self.knownKeys)
     }
 
@@ -319,6 +324,7 @@ public struct ProjectManifest: Codable, Equatable, Sendable {
         try container.encode(viewState, forKey: .viewState)
         try container.encode(requiredCapabilities.sorted(), forKey: .requiredCapabilities)
         try container.encodeIfPresent(packagePath, forKey: .packagePath)
+        try container.encodeIfPresent(pendingMoves, forKey: .pendingMoves)
         try projectEncodeUnknownFields(unknownFields, to: encoder, knownKeys: Self.knownKeys)
     }
 

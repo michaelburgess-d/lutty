@@ -608,34 +608,14 @@ enum ProjectCommands {
 
             let oldRef = opened.manifest.mediaItems[index]
             let oldAbs = LibraryPathKey.normalizedFilePath(oldRef.absolutePath)
-            let oldResolved = index < opened.resolvedMedia.count
-                ? opened.resolvedMedia[index].resolvedURL.map { LibraryPathKey.normalizedFilePath($0.path) }
-                : nil
-
-            var updatedRef = ProjectPathResolver.makeMediaRef(
-                for: newURL,
-                packageURL: opened.packageURL,
-                id: oldRef.id,
-                roleHint: oldRef.roleHint
-            )
-            updatedRef.addedAt = oldRef.addedAt
-            opened.manifest.mediaItems[index] = updatedRef
-            opened.manifest.modifiedAt = Date()
-            try ProjectPackageStore.saveManifest(opened.manifest, in: opened.packageURL)
-
-            var mapping: [String: String] = [:]
-            if !oldAbs.isEmpty, oldAbs != newNormalized {
-                mapping[oldAbs] = newNormalized
-            }
-            if let oldResolved, !oldResolved.isEmpty, oldResolved != newNormalized {
-                mapping[oldResolved] = newNormalized
-            }
-
             var remappedEditCount = 0
-            if !mapping.isEmpty {
-                remappedEditCount = try await opened.libraryStore.remapFilePaths(mapping)
-
-                try relinkCompositions(ProjectPathRemap(files: mapping), in: &opened)
+            if oldAbs != newNormalized {
+                do {
+                    remappedEditCount = try await ProjectRelink.perform(
+                        [.init(missing: URL(fileURLWithPath: oldAbs), replacement: newURL)], in: &opened)
+                } catch let refusal as ProjectRelinkRefusal {
+                    throw CLIError.failed("E_MEDIA", refusal.reason)
+                }
             }
 
             return [
@@ -644,20 +624,6 @@ enum ProjectCommands {
                 "new": newNormalized,
                 "remappedEditCount": remappedEditCount,
             ]
-        }
-    }
-
-    /// Points a project's Reel and Composite at files that were relinked, as the app does, and saves them.
-    static func relinkCompositions(_ moves: ProjectPathRemap, in opened: inout OpenedProjectPackage) throws {
-        if let unify = opened.unifyState, let relinked = try moves.updated(unify) {
-            try ProjectPackageStore.saveUnifyState(relinked, in: opened.packageURL)
-            opened.unifyState = relinked
-        }
-        if let composite = opened.compositeProject,
-           let relinked = try moves.updated(composite, relativeTo: effectiveCompositeBaseDirectory(
-               for: composite, packageURL: opened.packageURL)) {
-            try ProjectPackageStore.saveCompositeProject(relinked, in: opened.packageURL)
-            opened.compositeProject = relinked
         }
     }
 

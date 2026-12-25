@@ -42,6 +42,7 @@ struct EditHistoryTests {
             self.moments.merge(step.moments) { $1 }
             self.marks.merge(step.marks) { $1 }
             self.notes.merge(step.notes) { $1 }
+            for relink in step.relinks { moveValues(from: relink.from, to: relink.to) }
             // The step the menus name must be the one the list offers first.
             for next in [EditDirection.undo, .redo] {
                 #expect(history.availability(next).entry?.id == history.choices(next).first?.id, sourceLocation: sourceLocation)
@@ -51,6 +52,10 @@ struct EditHistoryTests {
 
         mutating func relink(from old: URL, to new: URL) {
             history.relink(from: old, to: new)
+            moveValues(from: old, to: new)
+        }
+
+        private mutating func moveValues(from old: URL, to new: URL) {
             grades[new] = grades.removeValue(forKey: old)
             moments[new] = moments.removeValue(forKey: old)
             marks[new] = marks.removeValue(forKey: old)
@@ -395,6 +400,31 @@ struct EditHistoryTests {
         #expect(redone.map(\.moments) == [[:], [:], [:], [moved: edited], [moved: ClipMoments()]])
         #expect(redone.map { Array($0.grades.keys) } == [[], [], [moved], [], []])
         #expect(redone[2].grades[moved]?.picture.exposure == 0.75)
+
+        // Relinking can be a step of its own. Undone, the steps before it belong to the missing file again.
+        session = Session()
+        session.record(.init(media: asset, before: Grade(), after: exposed), label: "Exposure", scope: .styles)
+        session.relink(from: asset, to: moved)
+        let recorded = session.history.record([EditHistoryRelinkChange(from: asset, to: moved)], label: "Relink File")
+        #expect(recorded)
+        let relinkStep = try #require(session.history.entries.last)
+        #expect(relinkStep.media == [moved])
+        #expect(session.history.valueDetail(for: relinkStep.id) == "clips → moved")
+        let back = try session.replay(.undo)
+        #expect(back.relinks == [EditHistoryRelinkChange(from: moved, to: asset)] && back.grades.isEmpty)
+        #expect(session.history.entries.allSatisfy { $0.media == [asset] })
+        #expect(try session.replay(.undo).grades[asset]?.picture.exposure == 0)
+        // Both again in one go: the edit is under the missing file's name until the files move.
+        let both = try session.replay(.redo, through: relinkStep.id)
+        #expect(both.grades[asset]?.picture.exposure == 0.75)
+        #expect(both.relinks == [EditHistoryRelinkChange(from: asset, to: moved)])
+        #expect(session.history.entries.allSatisfy { $0.media == [moved] })
+        // The missing file came back and was edited, so its edits and these can't both be under its name.
+        session.record(.init(media: asset, before: Grade(), after: exposed), label: "Exposure", scope: .styles)
+        let blocked = session.history.availability(.undo, scope: .media)
+        #expect(blocked.entry?.id == relinkStep.id && blocked.reason?.contains(asset.lastPathComponent) == true)
+        let refused = session.history.perform(.undo, scope: .media, current: { session.grades[$0] }, currentMark: { _ in nil })
+        #expect(refused == nil)
     }
 
     @Test func marksUndoAndRedoWithTheirTable() throws {

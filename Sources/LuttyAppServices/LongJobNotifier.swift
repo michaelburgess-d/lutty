@@ -28,6 +28,30 @@ package final class LongJobNotifier {
         package let detail: String?
         package let outputURL: URL?
         package let duration: TimeInterval
+        package let findingsCount: Int
+        package let hasDeliveryFault: Bool
+
+        package init(
+            id: UUID,
+            title: String,
+            kind: BackgroundJob.Kind,
+            state: BackgroundJob.State,
+            detail: String?,
+            outputURL: URL?,
+            duration: TimeInterval,
+            findingsCount: Int = 0,
+            hasDeliveryFault: Bool = false
+        ) {
+            self.id = id
+            self.title = title
+            self.kind = kind
+            self.state = state
+            self.detail = detail
+            self.outputURL = outputURL
+            self.duration = duration
+            self.findingsCount = findingsCount
+            self.hasDeliveryFault = hasDeliveryFault
+        }
     }
 
     package struct NotificationPayload: Equatable, Sendable {
@@ -149,6 +173,8 @@ package final class LongJobNotifier {
         detail: String?,
         outputURL: URL?,
         remainingActiveCount: Int,
+        findingsCount: Int? = nil,
+        hasDeliveryFault: Bool? = nil,
         now: Date = .now
     ) {
         let start = startedAt.removeValue(forKey: job.id) ?? batchStartedAt ?? now
@@ -160,7 +186,9 @@ package final class LongJobNotifier {
             state: state,
             detail: detail,
             outputURL: outputURL,
-            duration: duration
+            duration: duration,
+            findingsCount: findingsCount ?? job.deliveryFindingsAlertCount,
+            hasDeliveryFault: hasDeliveryFault ?? job.deliveryHasFault
         ))
 
         guard remainingActiveCount == 0 else { return }
@@ -363,10 +391,18 @@ package final class LongJobNotifier {
             switch job.kind {
             case .export, .composite, .unify:
                 let title = "\(job.kind.rawValue) Finished"
+                let checkSuffix = deliveryCheckSuffix(for: [job], singleFile: true)
                 if let folder = folderDisplayName(for: job.outputURL) {
                     return NotificationPayload(
                         title: title,
-                        body: "Exported \(job.title) to \(folder)/",
+                        body: "Exported \(job.title) to \(folder)/\(checkSuffix)",
+                        outputURL: outputURL
+                    )
+                }
+                if !checkSuffix.isEmpty {
+                    return NotificationPayload(
+                        title: title,
+                        body: "\(job.title)\(checkSuffix)",
                         outputURL: outputURL
                     )
                 }
@@ -386,16 +422,17 @@ package final class LongJobNotifier {
             switch onlyKind {
             case .export, .composite, .unify:
                 let title = "\(onlyKind.rawValue) Finished"
+                let checkSuffix = deliveryCheckSuffix(for: completed, singleFile: false)
                 if let folder = folderDisplayName(for: outputURL) {
                     return NotificationPayload(
                         title: title,
-                        body: "Exported \(completed.count) files to \(folder)/",
+                        body: "Exported \(completed.count) files to \(folder)/\(checkSuffix)",
                         outputURL: outputURL
                     )
                 }
                 return NotificationPayload(
                     title: title,
-                    body: "Exported \(completed.count) files",
+                    body: "Exported \(completed.count) files\(checkSuffix)",
                     outputURL: outputURL
                 )
             case .modelDownload:
@@ -405,9 +442,10 @@ package final class LongJobNotifier {
                     outputURL: outputURL
                 )
             case .analysis:
+                let checkSuffix = deliveryCheckSuffix(for: completed, singleFile: false)
                 return NotificationPayload(
                     title: "Analysis Finished",
-                    body: "Finished \(completed.count) analysis jobs",
+                    body: "Finished \(completed.count) analysis jobs\(checkSuffix)",
                     outputURL: outputURL
                 )
             case .generation:
@@ -425,11 +463,28 @@ package final class LongJobNotifier {
             }
         }
 
+        let checkSuffix = deliveryCheckSuffix(for: completed, singleFile: false)
         return NotificationPayload(
             title: "\(completed.count) Jobs Finished",
-            body: "Finished \(completed.count) background jobs",
+            body: "Finished \(completed.count) background jobs\(checkSuffix)",
             outputURL: outputURL
         )
+    }
+
+    private nonisolated static func deliveryCheckSuffix(
+        for outcomes: [JobOutcome],
+        singleFile: Bool
+    ) -> String {
+        if outcomes.contains(where: \.hasDeliveryFault) {
+            return singleFile
+                ? " — the file has a fault. Export it again."
+                : " — a file has a fault. Export it again."
+        }
+        let totalFindings = outcomes.reduce(0) { $0 + $1.findingsCount }
+        if totalFindings > 0 {
+            return " — \(DeliveredFile.thingsToCheckPhrase(totalFindings))"
+        }
+        return ""
     }
 
     private nonisolated static func buildFailurePayload(

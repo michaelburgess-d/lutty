@@ -37,17 +37,20 @@ private struct UnifiedExportQueueContent: View {
             ReelLatestExportStrip(
                 workspace: workspace,
                 unify: workspace.unify,
+                jobs: jobs,
                 activityExportCount: activityExportCount
             )
         } else if projectKind == .composite, let composite = workspace.loadedRecord?.composite {
             CompositeLatestExportStrip(
                 workspace: workspace,
                 composite: composite,
+                jobs: jobs,
                 activityExportCount: activityExportCount
             )
         } else {
             MediaLatestExportStrip(
                 workspace: workspace,
+                jobs: jobs,
                 activityExportCount: activityExportCount
             )
         }
@@ -58,6 +61,7 @@ private struct UnifiedExportQueueContent: View {
 
 private struct MediaLatestExportStrip: View {
     @ObservedObject var workspace: Workspace
+    @ObservedObject var jobs: BackgroundJobs
     let activityExportCount: Int
 
     var body: some View {
@@ -78,10 +82,10 @@ private struct MediaLatestExportStrip: View {
             VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
                 if !activeEntries.isEmpty {
                     ForEach(activeEntries) { entry in
-                        MediaExportSummaryCard(entry: entry, workspace: workspace)
+                        MediaExportSummaryCard(entry: entry, workspace: workspace, jobs: jobs)
                     }
                 } else if let latest = entries.last {
-                    MediaExportSummaryCard(entry: latest, workspace: workspace)
+                    MediaExportSummaryCard(entry: latest, workspace: workspace, jobs: jobs)
                 }
 
                 OpenActivityExportsButton(count: activityExportCount) {
@@ -97,6 +101,7 @@ private struct MediaLatestExportStrip: View {
 private struct MediaExportSummaryCard: View {
     let entry: Workspace.ExportDeliveryEntry
     @ObservedObject var workspace: Workspace
+    @ObservedObject var jobs: BackgroundJobs
 
     var body: some View {
         switch entry {
@@ -111,8 +116,6 @@ private struct MediaExportSummaryCard: View {
         let title = (!job.carouselSplitOutputs.isEmpty ? job.groupTitle : nil) ?? job.destination.lastPathComponent
         let outputs = workspace.exportActivityShareableOutputs(for: job)
         let primaryURL = workspace.exportActivityPrimaryURL(for: job)
-        let shareable = ShareButton.shareableOutputs(finished: job.status == .done, outputs: outputs)
-        let hasOutput = !shareable.isEmpty
         let progress = workspace.exportJobProgress[job.id]
 
         return VStack(alignment: .leading, spacing: 6) {
@@ -154,22 +157,59 @@ private struct MediaExportSummaryCard: View {
                 }
 
             case .done:
-                let sizeText = job.actualBytes.map { "Done · \($0.formatted(.byteCount(style: .file)))" } ?? "Done"
-                HStack(spacing: 6) {
-                    Text(sizeText)
-                        .font(LuttyTheme.captionFont.monospacedDigit())
-                        .foregroundStyle(LuttyTheme.secondary)
-                        .lineLimit(1)
-                    if !job.warnings.isEmpty {
-                        LuttyStatusPill(
-                            job.warnings.count == 1 ? "1 warning" : "\(job.warnings.count) warnings",
-                            icon: "exclamationmark.triangle",
-                            tint: LuttyTheme.warning,
-                            style: .badge
-                        )
-                    }
+                let activityJob = jobs.entries.first(where: { $0.id == job.id })
+                let shareable = ShareButton.shareableOutputs(finished: true, outputs: outputs) {
+                    activityJob?.cachedDeliveredFileExists($0) ?? FileManager.default.fileExists(atPath: $0.path)
+                }
+                let hasOutput = !shareable.isEmpty
+                let findingsCount = activityJob?.deliveryWarningCount
+                    ?? job.deliveries.reduce(0) { $0 + $1.warningCount }
+                let hasFault = activityJob?.deliveryHasFault
+                    ?? job.deliveries.contains(where: \.hasFault)
+                let hasTrackedDeliveries = !(activityJob?.deliveries.isEmpty ?? true)
+                let isMissing = hasTrackedDeliveries ? (activityJob?.allDeliveredFilesMissing ?? false) : !hasOutput
+                let anyMissing = hasTrackedDeliveries
+                    ? (activityJob?.deliveries.contains(where: { $0.fileState == .missing }) ?? false)
+                    : !hasOutput
+                let anyReplaced = activityJob?.hasReplacedDeliveredFile ?? false
+                let baseStatus = job.actualBytes.map { "Done · \($0.formatted(.byteCount(style: .file)))" } ?? "Done"
+                let statusLine: String = if anyMissing {
+                    "File moved or deleted"
+                } else if anyReplaced {
+                    "File changed since it was checked"
+                } else if hasFault {
+                    "The file has a fault. Export it again."
+                } else if findingsCount > 0 {
+                    "\(baseStatus) · \(DeliveredFile.thingsToCheckPhrase(findingsCount))"
+                } else {
+                    baseStatus
                 }
                 HStack(spacing: 6) {
+                    Text(statusLine)
+                        .font(LuttyTheme.captionFont.monospacedDigit())
+                        .foregroundStyle(hasFault && !anyMissing && !anyReplaced ? LuttyTheme.error : LuttyTheme.secondary)
+                        .lineLimit(2)
+                    if !anyMissing && !anyReplaced {
+                        if hasFault {
+                            LuttyStatusPill("Faulty", icon: "xmark.octagon", tint: LuttyTheme.error, style: .badge)
+                        } else if findingsCount > 0 {
+                            LuttyStatusPill(
+                                "\(findingsCount) to check",
+                                icon: "exclamationmark.triangle",
+                                tint: LuttyTheme.warning,
+                                style: .badge
+                            )
+                        } else if !job.warnings.isEmpty {
+                            LuttyStatusPill(
+                                job.warnings.count == 1 ? "1 warning" : "\(job.warnings.count) warnings",
+                                icon: "exclamationmark.triangle",
+                                tint: LuttyTheme.warning,
+                                style: .badge
+                            )
+                        }
+                    }
+                }
+                LuttyFlowLayout(spacing: 6, rowSpacing: 6) {
                     LuttyIconButton(
                         title: "Show in Finder",
                         systemImage: "folder",
@@ -180,16 +220,30 @@ private struct MediaExportSummaryCard: View {
                             let existing = job.carouselSplitOutputs.filter { FileManager.default.fileExists(atPath: $0.path) }
                             if !existing.isEmpty {
                                 NSWorkspace.shared.activateFileViewerSelecting(existing)
-                            } else {
+                            } else if FileManager.default.fileExists(atPath: primaryURL.path) {
                                 NSWorkspace.shared.activateFileViewerSelecting([primaryURL])
+                            } else {
+                                jobs.refreshDeliveryFileStates(for: job.id)
                             }
-                        } else {
+                        } else if FileManager.default.fileExists(atPath: job.destination.path) {
                             NSWorkspace.shared.activateFileViewerSelecting([job.destination])
+                        } else {
+                            jobs.refreshDeliveryFileStates(for: job.id)
                         }
                     }
-                    .disabled(!hasOutput)
+                    .luttyDisabled(reason: isMissing ? "The file has been moved or deleted." : nil, title: "Show in Finder")
                     if hasOutput {
                         ShareButton(urls: shareable)
+                    }
+                    if (hasFault || findingsCount > 0 || anyReplaced), let activityJob, !activityJob.deliveries.isEmpty {
+                        LuttyIconButton(
+                            title: "See Report",
+                            systemImage: "doc.text.magnifyingglass",
+                            detail: "Shows what was checked.",
+                            showsTitle: true
+                        ) {
+                            jobs.requestShowDeliveryReport(for: job.id)
+                        }
                     }
                 }
 
@@ -237,8 +291,6 @@ private struct MediaExportSummaryCard: View {
         let doneJobs = jobs.filter { $0.status == .done }
         let failedJobs = jobs.filter { $0.status == .failed }
         let outputs = doneJobs.flatMap(workspace.exportActivityShareableOutputs)
-        let shareable = ShareButton.shareableOutputs(finished: isFinished && !outputs.isEmpty, outputs: outputs)
-        let hasOutput = !shareable.isEmpty
         let hasRetryable = jobs.contains { ($0.status == .failed || $0.status == .cancelled) && $0.grade != nil }
 
         return VStack(alignment: .leading, spacing: 6) {
@@ -268,11 +320,42 @@ private struct MediaExportSummaryCard: View {
                     workspace.cancelExportGroup(groupID)
                 }
             } else {
+                let activityJob = self.jobs.entries.first(where: { $0.id == groupID })
+                let shareable = ShareButton.shareableOutputs(finished: !outputs.isEmpty, outputs: outputs) {
+                    activityJob?.cachedDeliveredFileExists($0) ?? FileManager.default.fileExists(atPath: $0.path)
+                }
+                let hasOutput = !shareable.isEmpty
+                let findingsCount = activityJob?.deliveryWarningCount
+                    ?? doneJobs.flatMap(\.deliveries).reduce(0) { $0 + $1.warningCount }
+                let hasFault = activityJob?.deliveryHasFault
+                    ?? doneJobs.flatMap(\.deliveries).contains(where: \.hasFault)
+                let hasTrackedDeliveries = !(activityJob?.deliveries.isEmpty ?? true)
+                let isMissing = hasTrackedDeliveries ? (activityJob?.allDeliveredFilesMissing ?? false) : !hasOutput
+                let anyMissing = hasTrackedDeliveries
+                    ? (activityJob?.deliveries.contains(where: { $0.fileState == .missing }) ?? false)
+                    : (!outputs.isEmpty && !hasOutput)
+                let anyReplaced = activityJob?.hasReplacedDeliveredFile ?? false
                 let totalBytes = doneJobs.compactMap(\.actualBytes).reduce(Int64(0), +)
-                if totalBytes > 0 {
-                    Text("\(outputs.count) \(outputs.count == 1 ? "file" : "files") · \(totalBytes.formatted(.byteCount(style: .file)))")
+                let groupSummaryLine: String? = {
+                    var parts: [String] = []
+                    if totalBytes > 0 {
+                        parts.append("\(outputs.count) \(outputs.count == 1 ? "file" : "files") · \(totalBytes.formatted(.byteCount(style: .file)))")
+                    }
+                    if anyMissing {
+                        parts.append("File moved or deleted")
+                    } else if anyReplaced {
+                        parts.append("File changed since it was checked")
+                    } else if hasFault {
+                        parts.append("The file has a fault. Export it again.")
+                    } else if findingsCount > 0 {
+                        parts.append(DeliveredFile.thingsToCheckPhrase(findingsCount))
+                    }
+                    return parts.isEmpty ? nil : parts.joined(separator: " · ")
+                }()
+                if let groupSummaryLine {
+                    Text(groupSummaryLine)
                         .font(LuttyTheme.captionFont.monospacedDigit())
-                        .foregroundStyle(LuttyTheme.secondary)
+                        .foregroundStyle(hasFault && !anyMissing && !anyReplaced ? LuttyTheme.error : LuttyTheme.secondary)
                 }
                 // The first few say enough; the rest are in Activity.
                 ForEach(failedJobs.prefix(3)) { job in
@@ -288,16 +371,34 @@ private struct MediaExportSummaryCard: View {
                         .foregroundStyle(LuttyTheme.secondary)
                 }
                 LuttyFlowLayout(spacing: 6, rowSpacing: 6) {
-                    if hasOutput {
+                    if !outputs.isEmpty {
                         LuttyIconButton(
                             title: "Show in Finder",
                             systemImage: "folder",
                             detail: "Selects the exported files.",
                             showsTitle: true
                         ) {
-                            NSWorkspace.shared.activateFileViewerSelecting(shareable)
+                            let existing = outputs.filter { FileManager.default.fileExists(atPath: $0.path) }
+                            if !existing.isEmpty {
+                                NSWorkspace.shared.activateFileViewerSelecting(existing)
+                            } else {
+                                self.jobs.refreshDeliveryFileStates(for: groupID)
+                            }
                         }
+                        .luttyDisabled(reason: isMissing ? "The file has been moved or deleted." : nil, title: "Show in Finder")
+                    }
+                    if hasOutput {
                         ShareButton(urls: shareable)
+                    }
+                    if (hasFault || findingsCount > 0 || anyReplaced), let activityJob, !activityJob.deliveries.isEmpty {
+                        LuttyIconButton(
+                            title: "See Report",
+                            systemImage: "doc.text.magnifyingglass",
+                            detail: "Shows what was checked.",
+                            showsTitle: true
+                        ) {
+                            self.jobs.requestShowDeliveryReport(for: groupID)
+                        }
                     }
                     if hasRetryable {
                         LuttyIconButton(
@@ -324,6 +425,7 @@ private struct MediaExportSummaryCard: View {
 private struct ReelLatestExportStrip: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var unify: UnifyWorkspace
+    @ObservedObject var jobs: BackgroundJobs
     let activityExportCount: Int
 
     var body: some View {
@@ -348,12 +450,12 @@ private struct ReelLatestExportStrip: View {
                         reelExportCard(export)
                     }
                     ForEach(activeMedia) { entry in
-                        MediaExportSummaryCard(entry: entry, workspace: workspace)
+                        MediaExportSummaryCard(entry: entry, workspace: workspace, jobs: jobs)
                     }
                 } else if let latestReel = unify.exports.first {
                     reelExportCard(latestReel)
                 } else if let latestMedia = mediaEntries.last {
-                    MediaExportSummaryCard(entry: latestMedia, workspace: workspace)
+                    MediaExportSummaryCard(entry: latestMedia, workspace: workspace, jobs: jobs)
                 }
 
                 OpenActivityExportsButton(count: activityExportCount) {
@@ -367,8 +469,6 @@ private struct ReelLatestExportStrip: View {
 
     private func reelExportCard(_ export: UnifyWorkspace.Export) -> some View {
         let outputURL = export.output
-        let shareable = ShareButton.shareableOutputs(finished: export.state == .completed, outputs: [outputURL])
-        let hasOutput = !shareable.isEmpty
 
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
@@ -421,15 +521,37 @@ private struct ReelLatestExportStrip: View {
                 .accessibilityIdentifier("lutty.export.queue.reel.cancel")
 
             case .completed:
-                Text(export.summary.map { "Reel · \($0)" } ?? "Reel · Done")
+                let activityJob = jobs.entries.first(where: { $0.id == export.job })
+                let shareable = ShareButton.shareableOutputs(finished: true, outputs: [outputURL]) {
+                    activityJob?.cachedDeliveredFileExists($0) ?? FileManager.default.fileExists(atPath: $0.path)
+                }
+                let hasOutput = !shareable.isEmpty
+                let findingsCount = activityJob?.deliveryWarningCount ?? (export.delivery?.warningCount ?? 0)
+                let hasFault = activityJob?.deliveryHasFault ?? (export.delivery?.hasFault ?? false)
+                let hasTrackedDeliveries = !(activityJob?.deliveries.isEmpty ?? true)
+                let isMissing = hasTrackedDeliveries ? (activityJob?.allDeliveredFilesMissing ?? false) : !hasOutput
+                let isReplaced = activityJob?.hasReplacedDeliveredFile ?? (export.delivery?.fileState == .replaced)
+                let baseSummary = export.summary.map { "Reel · \($0)" } ?? "Reel · Done"
+                let lineText: String = if isMissing {
+                    "Reel · File moved or deleted"
+                } else if isReplaced {
+                    "Reel · File changed since it was checked"
+                } else if hasFault {
+                    "Reel · The file has a fault. Export it again."
+                } else if findingsCount > 0 {
+                    "\(baseSummary) · \(DeliveredFile.thingsToCheckPhrase(findingsCount))"
+                } else {
+                    baseSummary
+                }
+                Text(lineText)
                     .font(LuttyTheme.captionFont)
-                    .foregroundStyle(LuttyTheme.secondary)
+                    .foregroundStyle(hasFault && !isMissing && !isReplaced ? LuttyTheme.error : LuttyTheme.secondary)
                     .lineLimit(2)
                 if let notice = export.notice {
                     LuttyBanner(severity: .warning, message: notice, systemImage: "arrow.turn.down.right",
                                 dismissal: .whileTrue("Goes when the export leaves the list."))
                 }
-                HStack(spacing: 6) {
+                LuttyFlowLayout(spacing: 6, rowSpacing: 6) {
                     LuttyIconButton(
                         title: "Show in Finder",
                         systemImage: "folder",
@@ -438,12 +560,22 @@ private struct ReelLatestExportStrip: View {
                     ) {
                         NSWorkspace.shared.activateFileViewerSelecting([outputURL])
                     }
-                    .disabled(!hasOutput)
+                    .luttyDisabled(reason: isMissing ? "The file has been moved or deleted." : nil, title: "Show in Finder")
                     .accessibilityIdentifier("lutty.export.queue.reel.reveal")
 
                     if hasOutput {
                         ShareButton(urls: shareable)
                             .accessibilityIdentifier("lutty.export.queue.reel.share")
+                    }
+                    if (hasFault || findingsCount > 0 || isReplaced), let activityJob, !activityJob.deliveries.isEmpty {
+                        LuttyIconButton(
+                            title: "See Report",
+                            systemImage: "doc.text.magnifyingglass",
+                            detail: "Shows what was checked.",
+                            showsTitle: true
+                        ) {
+                            jobs.requestShowDeliveryReport(for: export.job)
+                        }
                     }
                 }
 
@@ -473,6 +605,7 @@ private struct ReelLatestExportStrip: View {
 private struct CompositeLatestExportStrip: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var composite: CompositeWorkspace
+    @ObservedObject var jobs: BackgroundJobs
     let activityExportCount: Int
 
     var body: some View {
@@ -497,12 +630,12 @@ private struct CompositeLatestExportStrip: View {
                         compositeCard
                     }
                     ForEach(activeMedia) { entry in
-                        MediaExportSummaryCard(entry: entry, workspace: workspace)
+                        MediaExportSummaryCard(entry: entry, workspace: workspace, jobs: jobs)
                     }
                 } else if hasCompositeStatus {
                     compositeCard
                 } else if let latestMedia = mediaEntries.last {
-                    MediaExportSummaryCard(entry: latestMedia, workspace: workspace)
+                    MediaExportSummaryCard(entry: latestMedia, workspace: workspace, jobs: jobs)
                 }
 
                 OpenActivityExportsButton(count: activityExportCount) {
@@ -561,10 +694,32 @@ private struct CompositeLatestExportStrip: View {
                     .foregroundStyle(LuttyTheme.secondary)
                     .accessibilityIdentifier("lutty.export.queue.composite.error")
             } else if let url = composite.lastExportURL {
-                let shareable = ShareButton.shareableOutputs(finished: true, outputs: [url])
+                let activityJob = composite.lastCompletedExportJobID.flatMap { id in
+                    jobs.entries.first(where: { $0.id == id })
+                }
+                let shareable = ShareButton.shareableOutputs(finished: true, outputs: [url]) {
+                    activityJob?.cachedDeliveredFileExists($0) ?? FileManager.default.fileExists(atPath: $0.path)
+                }
                 let hasOutput = !shareable.isEmpty
-                let fileBytes = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init)
-                let statusLine = fileBytes.map { "Composite · Done · \($0.formatted(.byteCount(style: .file)))" } ?? "Composite · Done"
+                let findingsCount = activityJob?.deliveryWarningCount ?? (composite.lastExportDelivery?.warningCount ?? 0)
+                let hasFault = activityJob?.deliveryHasFault ?? (composite.lastExportDelivery?.hasFault ?? false)
+                let hasTrackedDeliveries = !(activityJob?.deliveries.isEmpty ?? true)
+                let isMissing = hasTrackedDeliveries ? (activityJob?.allDeliveredFilesMissing ?? false) : !hasOutput
+                let isReplaced = activityJob?.hasReplacedDeliveredFile ?? (composite.lastExportDelivery?.fileState == .replaced)
+                let fileBytes = activityJob?.attachment?.byteSize
+                    ?? composite.lastExportDelivery?.record.report.bytes
+                let baseLine = fileBytes.map { "Composite · Done · \($0.formatted(.byteCount(style: .file)))" } ?? "Composite · Done"
+                let statusLine: String = if isMissing {
+                    "Composite · File moved or deleted"
+                } else if isReplaced {
+                    "Composite · File changed since it was checked"
+                } else if hasFault {
+                    "Composite · The file has a fault. Export it again."
+                } else if findingsCount > 0 {
+                    "\(baseLine) · \(DeliveredFile.thingsToCheckPhrase(findingsCount))"
+                } else {
+                    baseLine
+                }
 
                 HStack(spacing: 6) {
                     Image(systemName: "rectangle.split.2x1")
@@ -579,9 +734,9 @@ private struct CompositeLatestExportStrip: View {
                 }
                 Text(statusLine)
                     .font(LuttyTheme.captionFont)
-                    .foregroundStyle(LuttyTheme.secondary)
+                    .foregroundStyle(hasFault && !isMissing && !isReplaced ? LuttyTheme.error : LuttyTheme.secondary)
 
-                HStack(spacing: 6) {
+                LuttyFlowLayout(spacing: 6, rowSpacing: 6) {
                     LuttyIconButton(
                         title: "Show in Finder",
                         systemImage: "folder",
@@ -590,12 +745,25 @@ private struct CompositeLatestExportStrip: View {
                     ) {
                         NSWorkspace.shared.activateFileViewerSelecting([url])
                     }
-                    .disabled(!hasOutput)
+                    .luttyDisabled(reason: isMissing ? "The file has been moved or deleted." : nil, title: "Show in Finder")
                     .accessibilityIdentifier("lutty.export.queue.composite.reveal")
 
                     if hasOutput {
                         ShareButton(urls: shareable)
                             .accessibilityIdentifier("lutty.export.queue.composite.share")
+                    }
+                    if (hasFault || findingsCount > 0 || isReplaced),
+                       let jobID = composite.lastCompletedExportJobID,
+                       let activityJob,
+                       !activityJob.deliveries.isEmpty {
+                        LuttyIconButton(
+                            title: "See Report",
+                            systemImage: "doc.text.magnifyingglass",
+                            detail: "Shows what was checked.",
+                            showsTitle: true
+                        ) {
+                            jobs.requestShowDeliveryReport(for: jobID)
+                        }
                     }
                 }
             }

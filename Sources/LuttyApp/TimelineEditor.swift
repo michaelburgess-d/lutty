@@ -518,7 +518,7 @@ struct SmartMaskTimelineCoverageBar: View {
         case .cut:
             return "\(prefix) — click to jump to detected cut"
         case .lost:
-            return "Object lost — click to jump here and correct track"
+            return "Nothing found here, so the layer isn’t applied. Click to go there and fix it."
         case .untracked:
             return "\(prefix) — click untracked region to seek & track"
         case .tracked, .none:

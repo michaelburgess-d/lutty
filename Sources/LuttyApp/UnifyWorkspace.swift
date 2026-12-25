@@ -63,6 +63,8 @@ final class UnifyWorkspace: ObservableObject {
         var notice: String?
         /// For a failed export: an item that may remain on disk and needs the user's attention.
         var remaining: URL?
+        /// Quick delivery inspection result for the published movie.
+        var delivery: DeliveredFile?
 
         /// What this export does, in the words of its failure. Two reels exported to different files are two actions, so
         /// one that works says nothing about the other.
@@ -2160,7 +2162,7 @@ final class UnifyWorkspace: ObservableObject {
                         detail: message,
                         attachment: ActivityAttachment(),
                         actions: ActivityRowActions(onDismiss: { [weak self] in self?.dismissExport(id) }),
-                        namesReason: false,
+                        namesReason: error is DeliveryFault,
                         failedAction: action
                     )
                 case let .needsAttention(message, url):
@@ -2225,10 +2227,12 @@ final class UnifyWorkspace: ObservableObject {
                 },
                 onDismiss: { [weak self] in self?.dismissExport(id) }
             )
+            let delivered = DeliveredFile(url: saved, record: outcome.result.delivery)
             self.updateExport(id) {
                 $0.state = .completed
                 $0.fraction = 1
                 $0.summary = summary
+                $0.delivery = delivered
                 if saved != target {
                     $0.savedTo = saved
                     $0.notice = outcome.redirected ?? "Saved as \(saved.lastPathComponent)."
@@ -2240,7 +2244,8 @@ final class UnifyWorkspace: ObservableObject {
                 detail: detail,
                 outputURL: saved,
                 attachment: attachment,
-                actions: actions
+                actions: actions,
+                deliveries: [delivered]
             )
         }
     }
