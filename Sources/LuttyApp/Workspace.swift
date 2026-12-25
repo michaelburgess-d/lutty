@@ -3632,27 +3632,7 @@ final class Workspace: ObservableObject {
 
     /// Resumes a paused or cancelled tutorial at `stepIndex`, preparing samples and layout regions (`UX-128`).
     func resumeTutorial(_ guide: TutorialGuide, at stepIndex: Int) {
-        if examples.isEmpty, let samplesDir = bundledSamplesDirectory,
-           FileManager.default.fileExists(atPath: samplesDir.path) {
-            let exampleFolders = [samplesDir.appending(path: "Media"), samplesDir.appending(path: "Extra")]
-            examples = exampleFolders.flatMap { (try? MediaFiles.scan($0, recursive: true)) ?? [] }
-            let looksDir = samplesDir.appending(path: "Looks")
-            if FileManager.default.fileExists(atPath: looksDir.path) {
-                add([looksDir], styleOnly: true)
-            }
-        }
-        let names = Set(guide.steps.filter { $0.action.kind != .example }.flatMap(\.samples))
-        let samples = examples.filter { names.contains($0.deletingPathExtension().lastPathComponent) }
-        let kinds = Set(guide.steps.map(\.action.kind))
-        let inspectorSteps = guide.steps.contains(where: { $0.target?.area == .inspector })
-        changeLayout { layout in
-            if kinds.contains(.select) || kinds.contains(.reelAdd) { layout.setShown(true, .selector) }
-            if inspectorSteps { layout.setShown(true, .inspector) }
-            if kinds.contains(.split) || kinds.contains(.speed) || kinds.contains(.freeze) { layout.setShown(true, .lanes) }
-        }
-        if kinds.contains(.batchPreset) || kinds.contains(.batchExport) {
-            batchExportMode = .files
-        }
+        let samples = prepareTutorialLayoutAndSamples(for: guide, clearSelectionOnSelectStep: false)
         var effectiveStepIndex = stepIndex
         if guide == .workflows,
            let recordIndex = guide.steps.firstIndex(where: { $0.action.kind == .record }),
@@ -3663,6 +3643,11 @@ final class Workspace: ObservableObject {
                   effectiveStepIndex > 1,
                   !unifyLoaded || unify.selection.isEmpty {
             effectiveStepIndex = guide.steps.firstIndex(where: { $0.action.kind == .reelAdd }) ?? 1
+        } else if guide.steps.indices.contains(effectiveStepIndex),
+                  guide.steps[effectiveStepIndex].action.kind == .revealExport,
+                  currentExportResult?.outputs.isEmpty != false,
+                  let exportIndex = guide.steps[..<effectiveStepIndex].lastIndex(where: { $0.action.kind == .export }) {
+            effectiveStepIndex = exportIndex
         }
         tutorials.resume(guide, at: effectiveStepIndex)
         if !samples.isEmpty {

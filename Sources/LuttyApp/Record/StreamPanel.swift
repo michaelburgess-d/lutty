@@ -67,6 +67,7 @@ struct StreamStage: View {
                 ForEach(RecordWorkspace.layoutOptions) { option in
                     Button {
                         stream.selectLayout(id: option.id)
+                        workspace.tutorials.perform(.streamLayout)
                     } label: {
                         let title = "\(option.name) (\(option.number))"
                         if record.layoutID == option.id, !record.hasCustomizedActiveLayout {
@@ -86,6 +87,7 @@ struct StreamStage: View {
             .accessibilityLabel("Layout")
             .accessibilityValue(record.layoutName)
             .optionTooltip("Layout", detail: "Switch the Stream layout.", key: .fixed(.streamLayout))
+            .tutorialTarget(.streamLayout)
 
             PreviewTopStripButton(
                 "Focus",
@@ -94,9 +96,11 @@ struct StreamStage: View {
                 accessibilityLabel: "Cycle Focus"
             ) {
                 stream.cycleFocus()
+                workspace.tutorials.perform(.streamFocus)
             }
             .fixedSize()
             .optionTooltip("Cycle Focus", detail: "Feature the next source.", key: .fixed(.streamNextFocus))
+            .tutorialTarget(.streamFocus)
         } trailing: {
             PreviewTopStripButton(
                 "Safe Area",
@@ -104,12 +108,14 @@ struct StreamStage: View {
                 isSelected: stream.showSafeArea
             ) {
                 stream.showSafeArea.toggle()
+                workspace.tutorials.perform(.streamSafeArea)
             }
             .fixedSize()
             .optionTooltip(
                 "Safe Area Guide",
                 detail: "Shows 5% and 10% preview-only margins on Programme so faces and titles stay clear of meeting-app chrome. Never drawn on the output display."
             )
+            .tutorialTarget(.streamSafeArea)
         }
     }
 
@@ -554,7 +560,10 @@ struct StreamPanel: View {
                 "Layout",
                 selection: Binding(
                     get: { record.layoutID },
-                    set: { stream.selectLayout(id: $0) }
+                    set: {
+                        stream.selectLayout(id: $0)
+                        workspace.tutorials.perform(.streamLayout)
+                    }
                 ),
                 choices: RecordWorkspace.layoutOptions.map { option in
                     let key = record.cueKeyDisplay(forLayoutNumber: option.number)
@@ -573,15 +582,23 @@ struct StreamPanel: View {
                     showsTitle: true
                 ) {
                     stream.cycleFocus()
+                    workspace.tutorials.perform(.streamFocus)
                 }
             }
 
-            Toggle(RecordWhileOnAirRule.title, isOn: $stream.recordToo)
+            Toggle(RecordWhileOnAirRule.title, isOn: Binding(
+                get: { stream.recordToo },
+                set: {
+                    stream.recordToo = $0
+                    workspace.tutorials.perform(.streamRecordToo)
+                }
+            ))
                 .optionTooltip(
                     "Record While On Air",
                     detail: "Going on air also starts a recording, with each source in its own file. Going off air stops it."
                 )
                 .luttyDisabled(reason: RecordWhileOnAirRule.disabledReason(isOnAir: stream.isOnAir))
+                .tutorialTarget(.streamRecordToo)
             if stream.recordToo {
                 RecordDevicePicker(record: record, device: .microphone, title: "Recording mic")
                 RecordSaveFolderRow(record: record)
@@ -672,7 +689,13 @@ struct StreamPanel: View {
         VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
             LuttyPicker(
                 "Preset",
-                selection: $stream.selectedPreset,
+                selection: Binding(
+                    get: { stream.selectedPreset },
+                    set: {
+                        stream.selectedPreset = $0
+                        workspace.tutorials.perform(.streamDisplayPreset)
+                    }
+                ),
                 choices: StreamDisplayPreset.allCases.map { preset in
                     if let fixed = preset.fixedSize {
                         LuttyChoice(preset, "\(preset.title) (\(fixed.formatted))")
@@ -681,6 +704,7 @@ struct StreamPanel: View {
                     }
                 }
             )
+            .tutorialTarget(.streamDisplayPreset)
 
             if stream.selectedPreset == .custom || stream.customSizeError != nil {
                 LuttyFormRow("Width", field: true) {
@@ -752,7 +776,13 @@ struct StreamPanel: View {
                     detail: "Clamps your cursor back onto your main display if it reaches Lutty's virtual Stream display."
                 )
 
-            Toggle("Show safe-area guide", isOn: $stream.showSafeArea)
+            Toggle("Show safe-area guide", isOn: Binding(
+                get: { stream.showSafeArea },
+                set: {
+                    stream.showSafeArea = $0
+                    workspace.tutorials.perform(.streamSafeArea)
+                }
+            ))
                 .optionTooltip(
                     "Safe-Area Guide",
                     detail: "Draws a translucent preview-only margin guide on the Programme monitor."
@@ -823,9 +853,16 @@ struct StreamPanel: View {
         return VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
             LuttyPicker(
                 "App",
-                selection: $stream.selectedConnectApp,
+                selection: Binding(
+                    get: { stream.selectedConnectApp },
+                    set: {
+                        stream.selectedConnectApp = $0
+                        workspace.tutorials.perform(.streamConnectApp)
+                    }
+                ),
                 choices: StreamConnectApp.allCases.map { LuttyChoice($0, $0.title) }
             )
+            .tutorialTarget(.streamConnectApp)
 
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(Array(guide.steps.enumerated()), id: \.offset) { index, step in
@@ -839,6 +876,8 @@ struct StreamPanel: View {
 
             LuttyBanner(severity: .info, message: guide.cameraTip, systemImage: "video.slash",
                         dismissal: .whileTrue("Shown while this guide is open."))
+
+            TutorialStartLink(guide: .teachLive, workspace: workspace)
         }
     }
 }
