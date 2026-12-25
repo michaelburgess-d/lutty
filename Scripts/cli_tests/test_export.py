@@ -1175,8 +1175,7 @@ def instagram_workflow(cli, root):
 @scenario(name="instagram_carousel", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("export", "instagram"))
 def instagram_carousel(cli, root):
     import fcntl
-    import base64
-import hashlib
+    import hashlib
     import struct
     import time
     import zlib
