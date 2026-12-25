@@ -12,6 +12,7 @@ extension ShortcutScope {
         case .asset: "Selected File"
         case .media: "Media"
         case .cull: "Cull"
+        case .collection: "Collections"
         case .browser: "Media Tray"
         case .grid: "Media Grid"
         case .picture: "TouchUp & Frame"

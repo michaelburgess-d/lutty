@@ -178,6 +178,8 @@ public enum HistoryDocument: String, Codable, CaseIterable, Sendable {
     case recordCapture
     /// Workflows › Node Graph: node edits, moves, wiring, bypasses, and condition changes.
     case workflowGraph
+    /// Media › Collections: creating, naming, ordering, rating, styling and removing pictures.
+    case collections
 }
 
 /// Subtabs inside the Record tab (`Capture`, `Composite`, `Stream`).

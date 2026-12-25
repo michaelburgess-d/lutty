@@ -93,6 +93,56 @@ enum ProjectPaletteCommand: String, CaseIterable, Sendable {
     var suggestedAction: String { "Run" }
 }
 
+/// Collections commands surfaced in the Command Palette (`⌘K`).
+enum CollectionPaletteCommand: String, CaseIterable, Sendable {
+    case openCollections
+    case newCollection
+    case renameCollection
+    case duplicateCollection
+    case deleteCollection
+    case addToCollection
+    case toggleLarge
+    case pinPicture
+    case repeatPicture
+
+    var entryID: String { "collections.\(rawValue)" }
+
+    var title: String {
+        switch self {
+        case .openCollections: "Collections"
+        case .newCollection: "New Collection…"
+        case .renameCollection: "Rename Collection…"
+        case .duplicateCollection: "Duplicate Collection"
+        case .deleteCollection: "Delete Collection"
+        case .addToCollection: "Add to Collection"
+        case .toggleLarge: "Show Picture Large / Grid"
+        case .pinPicture: "Pin / Unpin Picture in Collection"
+        case .repeatPicture: "Repeat Picture in Collection"
+        }
+    }
+
+    var keywords: [String] {
+        switch self {
+        case .openCollections: ["collections", "media", "contact sheet", "film frames", "set", "sequence"]
+        case .newCollection: ["collection", "create", "new", "set"]
+        case .renameCollection: ["collection", "rename", "title"]
+        case .duplicateCollection: ["collection", "duplicate", "copy"]
+        case .deleteCollection: ["collection", "delete", "remove"]
+        case .addToCollection: ["collection", "add", "collect", "selected"]
+        case .toggleLarge: ["collection", "large", "grid", "space", "preview"]
+        case .pinPicture: ["collection", "pin", "unpin", "lock", "position"]
+        case .repeatPicture: ["collection", "repeat", "duplicate", "picture"]
+        }
+    }
+
+    var suggestedAction: String {
+        switch self {
+        case .openCollections: "Open"
+        default: "Run"
+        }
+    }
+}
+
 /// What a palette row does when it runs. Each case calls an entry point the app already uses for the same
 /// command, so undo, Automation recording and enablement need no palette-specific handling.
 enum PaletteCommand: Sendable {
@@ -150,6 +200,14 @@ enum PaletteCommand: Sendable {
     case findFrames
     /// Opens the transport Go to Time… popover for the current video clip.
     case goToTime
+    /// Opens the transport Shot Volume popover for the target shot.
+    case setShotVolume
+    /// Copies the target shot's volume to every shot with sound.
+    case applyShotVolumeToAll
+    /// Resets every shot's volume to 0 dB, including Silent shots.
+    case resetAllShotVolumes
+    /// Runs a Media › Collections command.
+    case collection(CollectionPaletteCommand)
     /// Opens the Activity delivery report for the most recent completed export.
     case inspectLastExport
 }
@@ -596,12 +654,15 @@ extension Workspace {
             return [.openFolder, .importMedia, .importStyles, .fullScreenPreview, .openSegmentSpeed, .pasteEditsSpecial, .showHistory, .focusSearch,
                     .focusGenerationPrompt, .reviewGeneration, .commandPalette, .retouch, .openModels, .openCamera, .styleAndSend].contains(action)
         case .recentFolder, .control, .inspectorSection, .setting, .tutorial, .resumeTutorial, .helpTopic, .whatsNew,
-             .findFrames, .goToTime, .inspectLastExport:
+             .findFrames, .goToTime, .setShotVolume, .inspectLastExport:
             // A jump needs the palette gone to show the control, setting or help view it opens.
             return true
+        case .collection(let command):
+            return [.openCollections, .newCollection, .renameCollection, .addToCollection].contains(command)
         case .tab, .exportPreset, .userExportPreset, .textPreset, .unifyStyle, .media:
             return cropDraftNeedsConfirmation
-        case .style, .recipe, .shellLayout, .externalViewerDisplay, .recordSteps, .selectPicks, .linkLook, .unlinkLook:
+        case .style, .recipe, .shellLayout, .externalViewerDisplay, .recordSteps, .selectPicks, .linkLook, .unlinkLook,
+             .applyShotVolumeToAll, .resetAllShotVolumes:
             return false
         }
     }
@@ -792,6 +853,38 @@ extension Workspace {
             openFrameFinder()
         case .goToTime:
             openGoToTime()
+        case .setShotVolume:
+            openShotVolumePopover()
+        case .applyShotVolumeToAll:
+            applyShotVolumeToAll()
+        case .resetAllShotVolumes:
+            resetAllShotVolumes()
+        case .collection(let command):
+            switch command {
+            case .openCollections:
+                collections.open()
+            case .newCollection:
+                collections.promptNewCollection()
+            case .renameCollection:
+                collections.promptRenameActiveCollection()
+            case .duplicateCollection:
+                collections.duplicateActiveCollection()
+            case .deleteCollection:
+                collections.deleteActiveCollection()
+            case .addToCollection:
+                let targets = Array(selectedTargets)
+                if let first = collections.recentCollections.first {
+                    collections.addFromMedia(files: targets, to: first.id)
+                } else {
+                    collections.promptNewCollection(pendingMedia: targets)
+                }
+            case .toggleLarge:
+                collections.toggleLarge()
+            case .pinPicture:
+                collections.togglePin()
+            case .repeatPicture:
+                collections.repeatPlacement()
+            }
         case .inspectLastExport:
             inspectLastExport()
         }
@@ -1153,6 +1246,35 @@ extension Workspace {
             if !hasActiveProject { return "Open or start a project first" }
             guard selection != nil, isVideo, duration > 0 else { return "Needs a selected video clip" }
             return nil
+        case .setShotVolume:
+            return shotVolumeDisabledReason()
+        case .applyShotVolumeToAll:
+            return applyShotVolumeToAllDisabledReason()
+        case .resetAllShotVolumes:
+            return resetAllShotVolumesDisabledReason
+        case .collection(let command):
+            if !hasActiveProject { return "Open or start a project first" }
+            if !supportsCollections { return "Collections need a Photo & Video or Reel project" }
+            switch command {
+            case .openCollections, .newCollection:
+                return nil
+            case .renameCollection, .duplicateCollection, .deleteCollection:
+                guard collectionsLoaded, collections.activeCollection != nil else { return "Create a collection first" }
+                return nil
+            case .addToCollection:
+                guard !collectionsActive else { return "Select photos or a video in Media first" }
+                guard !selectedTargets.isEmpty else { return "Select a photo or video first" }
+                return nil
+            case .toggleLarge:
+                guard collectionsActive, !collections.activePlacements.isEmpty else { return "Open a collection with pictures first" }
+                return nil
+            case .pinPicture:
+                guard collectionsActive, !collections.selectedPlacementIDs.isEmpty else { return "Select a picture in Collections first" }
+                return nil
+            case .repeatPicture:
+                guard collectionsActive, collections.currentPlacement != nil else { return "Select a picture in Collections first" }
+                return nil
+            }
         case .inspectLastExport:
             return jobs.latestInspectableExportJobID == nil ? "Export a file first" : nil
         }
@@ -1414,6 +1536,47 @@ extension Workspace {
         )
         entries.append((goToTimeEntry, .goToTime))
 
+        let setShotVolumeEntry = PaletteEntry(
+            id: "action.setShotVolume",
+            kind: .action,
+            title: "Set Shot Volume…",
+            keywords: ["shot volume", "volume", "loudness", "gain", "db", "decibels", "audio", "level", "clip volume"],
+            suggestedAction: "Open",
+            disabledReason: paletteUnavailableReason(.setShotVolume)
+        )
+        entries.append((setShotVolumeEntry, .setShotVolume))
+
+        let applyShotVolumeToAllEntry = PaletteEntry(
+            id: "action.applyShotVolumeToAll",
+            kind: .action,
+            title: "Apply Shot Volume to All Shots",
+            keywords: ["apply shot volume", "all shots", "volume", "audio", "db", "decibels", "match volume"],
+            suggestedAction: "Run",
+            disabledReason: paletteUnavailableReason(.applyShotVolumeToAll)
+        )
+        entries.append((applyShotVolumeToAllEntry, .applyShotVolumeToAll))
+
+        let resetAllShotVolumesEntry = PaletteEntry(
+            id: "action.resetAllShotVolumes",
+            kind: .action,
+            title: "Reset All Shot Volumes",
+            keywords: ["reset shot volume", "reset all shot volumes", "clear volume", "zero db", "volume", "audio"],
+            suggestedAction: "Run",
+            disabledReason: paletteUnavailableReason(.resetAllShotVolumes)
+        )
+        entries.append((resetAllShotVolumesEntry, .resetAllShotVolumes))
+
+        for command in CollectionPaletteCommand.allCases {
+            let entry = PaletteEntry(
+                id: command.entryID,
+                kind: command == .openCollections ? .tab : .action,
+                title: command.title,
+                keywords: command.keywords,
+                suggestedAction: command.suggestedAction,
+                disabledReason: paletteUnavailableReason(.collection(command))
+            )
+            entries.append((entry, .collection(command)))
+        }
         let inspectLastExportEntry = PaletteEntry(
             id: "action.inspectLastExport",
             kind: .action,

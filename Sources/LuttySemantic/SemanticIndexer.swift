@@ -13,7 +13,7 @@ import LuttyMLRuntime
 /// ### Frame extraction & S-Log3 TODO
 /// - Stills decode at 320 px long edge via `PreviewMedia.poster(from:longEdge:)` (using fast embedded
 ///   EXIF thumbnails for RAW/JPEG when available).
-/// - Videos sample `sampleTimes(duration:)` timestamps (1 frame / 2.0 s, clamped to `3...24`, strictly
+/// - Videos sample `sampleTimes(duration:)` timestamps (1 frame / 2.0 s, clamped to `3...600`, strictly
 ///   inside `(0, duration)`) via `AVAssetImageGenerator` at 320 px max size.
 /// - **Stage-3-shipping TODO:** Video frames are currently extracted directly as raw decoded frames
 ///   without running `GradeEngine` S-Log3-to-Rec.709 normalization (`MediaFiles.input(for:)` only
@@ -25,7 +25,7 @@ public actor SemanticIndexer {
     public static let defaultLongEdge: Int = 320
     public static let defaultMaxConcurrency: Int = 2
     public static let minVideoSampleFrames: Int = 3
-    public static let maxVideoSampleFrames: Int = 24
+    public static let maxVideoSampleFrames: Int = 600
     public static let secondsPerVideoSample: Double = 2.0
 
     /// Outcome summary for one indexing pass.
@@ -63,7 +63,7 @@ public actor SemanticIndexer {
     // MARK: - Pure Sampling & Pooling Math
 
     /// Computes evenly spaced sample timestamps strictly inside `(0, duration)` at a nominal rate of
-    /// 1 frame per 2.0 seconds, clamped to `3...24` frames.
+    /// 1 frame per 2.0 seconds, clamped to `3...600` frames, so a half-hour talk is seen every 3 seconds.
     ///
     /// Returns `[0]` when `duration <= 0` or non-finite.
     public static func sampleTimes(duration: Double) -> [Double] {

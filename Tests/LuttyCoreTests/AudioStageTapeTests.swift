@@ -111,12 +111,17 @@ struct AudioStageTapeTests {
         #expect(base != key(track, channels: 1))
 
         // A retimed clip's runs stay the same when a transition makes its shots overlap.
-        func retimed(_ voices: [RetimedAudioPlan.Voice]?) -> AudioStageTape.Key {
-            AudioStageTape.Key(track: track, edit: .retimed(sampleRate: 48_000, totalFrames: 0, runs: [], voices: voices),
+        func retimed(_ voices: [RetimedAudioPlan.Voice]?, levels: ShotLevels = .none) -> AudioStageTape.Key {
+            AudioStageTape.Key(track: track, edit: .retimed(sampleRate: 48_000, totalFrames: 0, runs: [], voices: voices,
+                                                            levels: levels),
                                edits: AudioEdits(), delivery: Self.delivery(channels: 2, rate: 48_000))
         }
         #expect(retimed(nil) == retimed(nil))
         #expect(retimed(nil) != retimed([]))
+        // A shot's volume changes the sound, never the runs.
+        let louder = ShotLevels(segments: [TimelineSegment(kind: .clip, gainDB: 6, startTime: .zero, endTime: CMTime(value: 1, timescale: 1),
+                                                           sourceStartTime: .zero, sourceEndTime: CMTime(value: 1, timescale: 1))])
+        #expect(retimed(nil) != retimed(nil, levels: louder))
 
         // Settings after the taped stages share a tape. The denoiser's own setting does not.
         var later = AudioEdits()

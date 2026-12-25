@@ -970,7 +970,7 @@ package struct AudioProcessor {
     private var limiterTransitionFrames = 0
     /// Holds every frame to the ceiling, for final output whose timeline can raise peaks on its own,
     /// such as an equal-power crossfade. Otherwise the limiter engages only while edits change the level.
-    private let limitsAlways: Bool
+    private var limitsAlways: Bool
 
     // Smoothed linear parameters
     private var currentGain: Double
@@ -1078,11 +1078,14 @@ package struct AudioProcessor {
     }
 
     /// Smoothly updates parameters on the existing processor without resetting filter or envelope state.
-    package mutating func update(edits newEdits: AudioEdits, normalizedGain newNormalizedGain: Double = 1) {
-        if !edits.isNeutral || normalizedGain != 1 {
+    package mutating func update(edits newEdits: AudioEdits, normalizedGain newNormalizedGain: Double = 1,
+                                 limitsAlways newLimitsAlways: Bool? = nil) {
+        let newLimitsAlways = newLimitsAlways.map { $0 && limiter != nil } ?? limitsAlways
+        if !edits.isNeutral || normalizedGain != 1 || (limitsAlways && !newLimitsAlways) {
             // Keep detecting peaks while the filters and gains ramp back to neutral.
             limiterTransitionFrames = Int((0.4 * rate).rounded())
         }
+        limitsAlways = newLimitsAlways
         edits = newEdits
         normalizedGain = newNormalizedGain
         targetGain = pow(10.0, newEdits.gainDB / 20.0) * newNormalizedGain

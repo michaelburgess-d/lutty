@@ -155,7 +155,8 @@ public enum AudioMatchProfiler {
         try Task.checkCancellation()
         let measured: AudioMatchProfile
         if !normalized.changesPlayback {
-            measured = try await AudioMatchEditedPCM.measure(asset: original, track: selectedTrack)
+            measured = try await AudioMatchEditedPCM.measure(
+                asset: original, track: selectedTrack, levels: try await resolvedCuts(of: normalized, in: original).levels)
         } else if normalized.hasRetimeEdits {
             let frames = try await VideoFrameTimeline.load(from: standardized)
             let segments = try await frames.retimedSegments(for: normalized)
@@ -173,10 +174,12 @@ public enum AudioMatchProfiler {
                 original: original,
                 selectedTrackID: selectedTrack.trackID
             )
+            let cuts = try await resolvedCuts(of: normalized, in: original)
             measured = try await AudioMatchEditedPCM.measure(
                 asset: composition,
                 track: matchedCompTrack,
-                transitions: try await resolvedTransitions(of: normalized, in: original)
+                transitions: cuts.transitions,
+                levels: cuts.levels
             )
         }
 
@@ -199,15 +202,16 @@ public enum AudioMatchProfiler {
 
     // MARK: - Private helpers
 
-    /// The transitions on the cuts `TimelineEdits.asset(from:)` makes, as the export resolves them.
-    private static func resolvedTransitions(
+    /// The transitions on the cuts `TimelineEdits.asset(from:)` makes and the shots' volumes, as the export resolves them.
+    private static func resolvedCuts(
         of timeline: TimelineEdits,
         in original: AVURLAsset
-    ) async throws -> [ResolvedTransitionSpan] {
-        guard timeline.hasTransitions, let video = try await original.loadTracks(withMediaType: .video).first else { return [] }
+    ) async throws -> (transitions: [ResolvedTransitionSpan], levels: ShotLevels) {
+        guard timeline.hasTransitions || timeline.changesShotLevels,
+              let video = try await original.loadTracks(withMediaType: .video).first else { return ([], .none) }
         let duration = try await original.load(.duration)
         let segments = try await timeline.snappedSegments(sourceDuration: duration, track: video)
-        return timeline.resolvedTransitions(segments: segments, sourceDuration: duration)
+        return (timeline.resolvedTransitions(segments: segments, sourceDuration: duration), ShotLevels(segments: segments))
     }
 
     private static func resolveCompositionAudioTrack(

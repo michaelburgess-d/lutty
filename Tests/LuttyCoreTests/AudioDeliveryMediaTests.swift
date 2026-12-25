@@ -125,7 +125,7 @@ func loudnessCountsTheSoundTransitionsBringIn() async throws {
     grade.timeline = cuts
     let asset = try await cuts.asset(from: source)
     let track = try #require(try await asset.loadTracks(withMediaType: .audio).first)
-    #expect(try await AudioEditing.boundaryPlan(for: track).crossfades.count == 1)
+    #expect(try await AudioEditing.boundaryPlan(for: track, transitions: [], levels: .none).crossfades.count == 1)
 
     // PCM master and low-rate AAC (−2 dBTP), Normalize off.
     for (preset, settings, ceiling) in [("high-def-video", [String: String](), -1.0),
@@ -199,7 +199,7 @@ func loudnessCountsTheSoundTransitionsBringIn() async throws {
     // The source has sound on both sides of the cut, so the join overlaps instead of dipping.
     let joined = try await removeMiddle(ripple: true)
     let join = try #require(AudioEditing.boundaryFades(for: joined.track).first?.timeRange.end)
-    let plan = try await AudioEditing.boundaryPlan(for: joined.track)
+    let plan = try await AudioEditing.boundaryPlan(for: joined.track, transitions: [], levels: .none)
     let crossfade = try #require(plan.crossfades.first)
     #expect(plan.crossfades.count == 1 && crossfade.join == join)
     #expect(!plan.fades.contains { $0.timeRange.end == join || $0.timeRange.start == join })

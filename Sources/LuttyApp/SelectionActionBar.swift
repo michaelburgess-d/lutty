@@ -36,6 +36,9 @@ struct SelectionActionBar: View {
             command("Reject", detail: "Reject these \(count) files. ⌘Z undoes it.", key: .markReject, enabled: marksLoaded) {
                 workspace.markSelection(.reject)
             }
+            if workspace.supportsCollections {
+                addToCollectionButton(Array(files))
+            }
             if (workspace.activeProject?.kind ?? .mediaEdit) == .mediaEdit {
                 command("Export \(count)…", detail: "Open Export with these \(count) files.") {
                     workspace.openExport(once: .selected)
@@ -46,6 +49,39 @@ struct SelectionActionBar: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(count) files selected")
         .accessibilityIdentifier("lutty.tray.selectionActions")
+    }
+
+    @ViewBuilder private func addToCollectionButton(_ files: [URL]) -> some View {
+        let collections = workspace.collections
+        if collections.recentCollections.isEmpty {
+            command("Add to Collection…", detail: "Start a collection with these \(files.count) files.") {
+                collections.promptNewCollection(pendingMedia: files)
+            }
+            .accessibilityIdentifier("lutty.tray.selectionActions.addToCollection")
+        } else {
+            Menu {
+                CollectionAddMenuItems(
+                    collections: collections,
+                    onChooseExisting: { id in collections.addFromMedia(files: files, to: id) },
+                    onNewCollection: { collections.promptNewCollection(pendingMedia: files) }
+                )
+            } label: {
+                Text("Add to Collection")
+                    .font(LuttyTheme.captionFont.weight(.medium))
+                    .foregroundStyle(LuttyTheme.accent)
+                    .lineLimit(1)
+                    .selectionBarTarget()
+            }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .optionTooltip(
+                "Add to Collection",
+                detail: "Add these \(files.count) files to an existing collection or start a new one."
+            )
+            .accessibilityIdentifier("lutty.tray.selectionActions.addToCollection")
+        }
     }
 
     /// One click from "I have edited this one" to "make those match".

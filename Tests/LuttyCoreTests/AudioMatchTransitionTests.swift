@@ -78,7 +78,12 @@ private enum Support {
 struct AudioMatchTransitionTests {
     private let rate: Double = 16_000
 
-    @Test func retimedSoundIsMeasuredWithItsTransitions() throws {
+    @Test func retimedSoundIsMeasuredAsItIsExported() throws {
+        try measuresTransitions()
+        try measuresGapsHoldsAndALateTrackAsSilence()
+    }
+
+    private func measuresTransitions() throws {
         func time(_ frame: Int64) -> CMTime { CMTime(value: frame, timescale: CMTimeScale(rate)) }
         func shot(edited: Range<Int64>, source: Range<Int64>, audio: SegmentAudioSpeedMode = .keepPitch) -> TimelineSegment {
             TimelineSegment(kind: .clip, audioMode: audio, startTime: time(edited.lowerBound), endTime: time(edited.upperBound),
@@ -123,7 +128,7 @@ struct AudioMatchTransitionTests {
         #expect(measuredLUFS > plainLUFS + 3)
     }
 
-    @Test func gapsHoldsAndALateTrackAreMeasuredAsSilence() throws {
+    private func measuresGapsHoldsAndALateTrackAsSilence() throws {
         func time(_ frame: Int64) -> CMTime { CMTime(value: frame, timescale: CMTimeScale(rate)) }
         func segment(_ kind: TimelineSegment.Kind, edited: Range<Int64>, source: Range<Int64>) -> TimelineSegment {
             TimelineSegment(kind: kind, startTime: time(edited.lowerBound), endTime: time(edited.upperBound),

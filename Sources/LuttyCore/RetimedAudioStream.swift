@@ -14,11 +14,12 @@ struct RetimedAudioExportInput: @unchecked Sendable {
     let duration: CMTime
 
     init(asset: AVAsset, track: AVAssetTrack, segments: [TimelineSegment],
-         trackRange: CMTimeRange, sampleRate: Double, transitions: [ResolvedTransitionSpan] = []) throws {
+         trackRange: CMTimeRange, sampleRate: Double, transitions: [ResolvedTransitionSpan] = [],
+         levels: ShotLevels? = nil) throws {
         self.asset = asset
         self.track = track
         plan = try RetimedAudioPlan(segments: segments, trackRange: trackRange, sampleRate: sampleRate,
-                                    transitions: transitions)
+                                    transitions: transitions, levels: levels)
         duration = segments.last?.endTime ?? .zero
     }
 
@@ -26,9 +27,11 @@ struct RetimedAudioExportInput: @unchecked Sendable {
         try RetimedAudioSampleSource(asset: asset, track: track, plan: plan, delivery: delivery)
     }
 
-    func makePlaybackFeed(delivery: AudioDeliveryFormat) throws -> RetimedAudioPreviewFeed {
+    /// `liveLevels` replaces the plan's shot volumes, and can change while the feed plays.
+    func makePlaybackFeed(delivery: AudioDeliveryFormat,
+                          liveLevels: LiveShotLevels? = nil) throws -> RetimedAudioPreviewFeed {
         try RetimedAudioPreviewFeed(asset: asset, track: track, plan: plan, delivery: delivery,
-                                    sourceSampleRate: delivery.sampleRate)
+                                    sourceSampleRate: delivery.sampleRate, liveLevels: liveLevels)
     }
 
     func requireFullRange(_ timeRange: CMTimeRange?) throws {
@@ -117,17 +120,18 @@ final class RetimedAudioPreviewFeed: AudioPreviewFeed {
     private let configuration: RetimedPCMConfiguration
 
     convenience init(asset: AVAsset, track: AVAssetTrack, plan: RetimedAudioPlan,
-                     delivery: AudioDeliveryFormat, sourceSampleRate: Double) throws {
-        try self.init(plan: plan, delivery: delivery, sourceSampleRate: sourceSampleRate,
+                     delivery: AudioDeliveryFormat, sourceSampleRate: Double,
+                     liveLevels: LiveShotLevels? = nil) throws {
+        try self.init(plan: plan, delivery: delivery, sourceSampleRate: sourceSampleRate, liveLevels: liveLevels,
                       sourceURL: (asset as? AVURLAsset)?.url, trackID: track.trackID,
                       makeReader: RetimedPCMConfiguration.assetReader(asset: asset, track: track, delivery: delivery))
     }
 
     init(plan: RetimedAudioPlan, delivery: AudioDeliveryFormat, sourceSampleRate: Double? = nil,
-         sourceURL: URL? = nil, trackID: CMPersistentTrackID? = nil,
+         liveLevels: LiveShotLevels? = nil, sourceURL: URL? = nil, trackID: CMPersistentTrackID? = nil,
          makeReader: @escaping RetimedAudioReaderFactory) throws {
         configuration = try RetimedPCMConfiguration(plan: plan, delivery: delivery, sourceSampleRate: sourceSampleRate,
-                                                    sourceURL: sourceURL, trackID: trackID,
+                                                    liveLevels: liveLevels, sourceURL: sourceURL, trackID: trackID,
                                                     makeReader: makeReader)
     }
 
@@ -151,10 +155,11 @@ private struct RetimedPCMConfiguration {
     let sourceURL: URL?
     let trackID: CMPersistentTrackID?
     let makeReader: RetimedAudioReaderFactory
+    let liveLevels: LiveShotLevels?
     private let resamplePeriod: Int64
 
     init(plan: RetimedAudioPlan, delivery: AudioDeliveryFormat, sourceSampleRate: Double? = nil,
-         sourceURL: URL? = nil, trackID: CMPersistentTrackID? = nil,
+         liveLevels: LiveShotLevels? = nil, sourceURL: URL? = nil, trackID: CMPersistentTrackID? = nil,
          makeReader: @escaping RetimedAudioReaderFactory) throws {
         guard plan.sampleRate > 0, delivery.sampleRate == Double(plan.sampleRate),
               delivery.sourceChannels <= Int(UInt32.max) / (Self.blockFrames * MemoryLayout<Float>.stride) else {
@@ -165,6 +170,7 @@ private struct RetimedPCMConfiguration {
         layout = delivery.sourceLayout
         self.sourceURL = sourceURL
         self.trackID = trackID
+        self.liveLevels = liveLevels
         self.makeReader = makeReader
         guard let sourceRate = Int32(exactly: sourceSampleRate ?? delivery.sampleRate), sourceRate > 0 else {
             throw AudioPreviewFeedError.unexpectedLayout
@@ -182,7 +188,12 @@ private struct RetimedPCMConfiguration {
     /// One forward traversal of the timeline from `frame`.
     func cursor(at frame: Int64) -> RetimedCursor {
         if let voices = plan.voices { return RetimedVoiceCursor(self, voices: voices, at: frame) }
-        return RetimedPCMCursor(self, runs: plan.runs, at: frame, end: plan.totalFrames)
+        return RetimedPCMCursor(self, runs: plan.runs, at: frame, end: plan.totalFrames, levels: levels())
+    }
+
+    /// The shot volumes for one stream, held inside `bounds`.
+    func levels(in bounds: Range<Int64>? = nil) -> ShotLevelGain {
+        ShotLevelGain(plan.levels, live: liveLevels, rate: Double(plan.sampleRate), bounds: bounds)
     }
 
     func decodeStart(for frame: Int64, runStart: Int64) -> Int64 {
@@ -298,7 +309,8 @@ private final class RetimedVoiceCursor: RetimedCursor {
             reading = current
         } else {
             reading = Active(RetimedPCMCursor(configuration, runs: [voice.run], at: start,
-                                              end: voice.run.editedFrames.upperBound))
+                                              end: voice.run.editedFrames.upperBound,
+                                              levels: configuration.levels(in: voice.levelRange)))
             active[index] = reading
         }
         let channels = configuration.channels
@@ -354,13 +366,16 @@ private final class RetimedPCMCursor: RetimedCursor {
     private var rampSamples: [Float]?
     private var rampRunStart: Int64 = 0
     private var scratch: [Float]
+    private var levels: ShotLevelGain
     private var stopped = false
 
     private var channels: Int { configuration.channels }
     var isAtEnd: Bool { frame == end }
 
-    init(_ configuration: RetimedPCMConfiguration, runs: [RetimedAudioPlan.Run], at frame: Int64, end: Int64) {
+    init(_ configuration: RetimedPCMConfiguration, runs: [RetimedAudioPlan.Run], at frame: Int64, end: Int64,
+         levels: ShotLevelGain) {
         self.configuration = configuration
+        self.levels = levels
         self.runs = runs
         self.end = end
         self.frame = frame
@@ -385,6 +400,10 @@ private final class RetimedPCMCursor: RetimedCursor {
             let start = frame
             try render(frames: count, at: start)
             applyFades(run: run, frames: count, at: start)
+            levels.refresh(at: start)
+            scratch.withUnsafeMutableBufferPointer {
+                levels.apply(to: $0.baseAddress!, channels: channels, frames: count, start: start)
+            }
             frame += Int64(count)
             if frame == run.editedFrames.upperBound {
                 retireRun()

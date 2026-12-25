@@ -524,17 +524,31 @@ package struct NLEAudioLaneView: View {
     package var onSelectAudioSplit: ((NLETransitionItem) -> Void)? = nil
     package var showsSourceTag: Bool = true
     package var laneNativeMenu: (@MainActor () -> NSMenu?)? = nil
+    package var onReturnFocusToTimeline: (() -> Void)? = nil
     package let state: NLETimelineViewState
     package let interaction: NLETimelineActionHandler
 
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiateWithoutColor
     @StateObject private var scrubState = NLEScrubGestureState()
+    @StateObject private var volumeState = NLEAudioLaneVolumeState()
     @GestureState private var isDraggingScrub = false
 
     private var badgeStripHeight: CGFloat { compact ? 13 : 16 }
 
+    /// Shot volume spans from the active single-clip audio item when audio is present and not removed.
+    private var activeShotVolumeItem: NLEAudioItem? {
+        items.first { !$0.isRemoved && $0.channelCount > 0 && !$0.shotVolumes.isEmpty }
+    }
+
+    private var shotVolumeSpans: [NLEShotVolumeSpan] {
+        activeShotVolumeItem?.shotVolumes ?? []
+    }
+
     package var body: some View {
         let scale = Double(max(1, displayScale))
+        let emphasise = differentiateWithoutColor || contrast == .increased
         let verticalInset: CGFloat = compact ? 2 : 3
         let drawHeight = max(8, height - verticalInset * 2)
         let effectiveViewport = viewportWidth > 0 ? viewportWidth : state.lastViewportWidth
@@ -543,14 +557,21 @@ package struct NLEAudioLaneView: View {
             viewportWidth: effectiveViewport,
             overscanPoints: 256
         )
+        let spans = shotVolumeSpans
+        let spansMuted = activeShotVolumeItem?.isMuted ?? false
 
         ZStack(alignment: .topLeading) {
-            // 1. Waveform + gain envelope Canvas + scrub gesture
+            // 1. Waveform + J/L tint + shot volume line Canvas + unified scrub / volume-drag gesture
             audioWaveformTrackSurface(
                 drawHeight: drawHeight,
                 windowStartX: window.startX,
+                windowWidth: window.width,
                 windowEndX: window.startX + window.width,
-                scale: scale
+                effectiveViewport: effectiveViewport,
+                scale: scale,
+                emphasise: emphasise,
+                shotSpans: spans,
+                spansMuted: spansMuted
             )
             .offset(y: verticalInset)
 
@@ -561,31 +582,79 @@ package struct NLEAudioLaneView: View {
             )
             .offset(y: verticalInset)
 
-            // 2. Clickable J/L audio split pills strictly ABOVE scrub gesture
+            // 2. Per-shot keyboard focus ring and VoiceOver elements (never take clicks)
+            if !spans.isEmpty {
+                NLEShotVolumeAccessibleHandlesOverlay(
+                    spans: spans,
+                    compact: compact,
+                    pixelsPerSecond: pixelsPerSecond,
+                    drawHeight: drawHeight,
+                    verticalInset: verticalInset,
+                    displayScale: scale,
+                    volumeState: volumeState,
+                    interaction: interaction,
+                    onReturnFocusToTimeline: onReturnFocusToTimeline
+                )
+            }
+
+            // 3. Clickable J/L audio split pills strictly ABOVE scrub gesture and volume line
             audioSplitBadgesOverlay(
                 verticalInset: verticalInset,
                 scale: scale
             )
 
-            // 3. Active-only audio effect badges strictly ABOVE scrub gesture
+            // 4. Active-only audio effect badges strictly ABOVE scrub gesture and volume line
             audioEffectBadgesOverlay(
                 drawHeight: drawHeight,
                 verticalInset: verticalInset,
                 scale: scale
             )
+
+            // 5. Floating shot volume readout / typed entry outside the clipped track surface
+            if !compact, !spans.isEmpty {
+                NLEShotVolumeReadoutOverlay(
+                    spans: spans,
+                    pixelsPerSecond: pixelsPerSecond,
+                    contentWidth: contentWidth,
+                    viewportWidth: effectiveViewport,
+                    scrollOffset: state.scrollOffset,
+                    drawHeight: drawHeight,
+                    verticalInset: verticalInset,
+                    displayScale: scale,
+                    volumeState: volumeState
+                )
+            }
         }
         .frame(width: contentWidth, height: height, alignment: .topLeading)
+        .onChange(of: spans.map(\.shotID)) { _, ids in
+            volumeState.pruneControllers(keeping: Set(ids))
+        }
+        .onChange(of: spans.filter(\.isEditable).map(\.shotID)) { _, editable in
+            // The shot being dragged was deleted or made Silent: the rest of the drag does nothing.
+            guard case .draggingVolume(let span, _, _) = volumeState.mode, !editable.contains(span.shotID) else { return }
+            state.drag.finish()
+            volumeState.cancelVolumeDrag()
+            interaction.setShotVolume(shotID: span.shotID, gainDB: span.gainDB, phase: .ended)
+        }
+        .onChange(of: state.cutTool.isActive || compact || !spans.contains(where: \.isEditable)) { _, hidesLine in
+            if hidesLine { volumeState.clearHover() }
+        }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Audio waveform")
-        .accessibilityHint("Source waveform: the original recording, before Gain, Normalise and Cleanup.")
-        .help("Click or drag to move the playhead. Right-click for sound options. The waveform is the original recording, before Gain, Normalise and Cleanup.")
+        .accessibilityHint("Source waveform: the original recording, before Shot Volume, Gain, Normalise and Cleanup.")
+        .help("Click or drag to move the playhead. Right-click for sound options. The waveform is the original recording, before Shot Volume, Gain, Normalise and Cleanup.")
     }
 
     private func audioWaveformTrackSurface(
         drawHeight: CGFloat,
         windowStartX: CGFloat,
+        windowWidth: CGFloat,
         windowEndX: CGFloat,
-        scale: Double
+        effectiveViewport: CGFloat,
+        scale: Double,
+        emphasise: Bool,
+        shotSpans: [NLEShotVolumeSpan],
+        spansMuted: Bool
     ) -> some View {
         ZStack(alignment: .topLeading) {
             RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
@@ -626,25 +695,47 @@ package struct NLEAudioLaneView: View {
             ForEach(transitionJoins.filter { abs($0.audioSplitOffset) > 0.001 }) { join in
                 audioSplitOverlay(join: join, drawHeight: drawHeight, scale: scale)
             }
+
+            // Plan 140 Stage 3: per-shot volume line and drag-only 0 dB guide above waveform and J/L tint
+            if !compact, !shotSpans.isEmpty, windowWidth > 0 {
+                NLEShotVolumeCanvas(
+                    spans: shotSpans,
+                    isMuted: spansMuted,
+                    pixelsPerSecond: pixelsPerSecond,
+                    contentWidth: contentWidth,
+                    viewportWidth: effectiveViewport,
+                    scrollOffset: state.scrollOffset,
+                    windowStartX: windowStartX,
+                    windowWidth: windowWidth,
+                    drawHeight: drawHeight,
+                    displayScale: scale,
+                    emphasise: emphasise,
+                    volumeState: volumeState
+                )
+            }
+
+            // Above the line, but inside the surface, so hovering and clicking a tag still reach the lane.
+            audioSourceTagsOverlay(drawHeight: drawHeight, scale: scale)
         }
         .frame(width: contentWidth, height: drawHeight, alignment: .topLeading)
         .clipShape(RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
         .contentShape(Rectangle())
+        .onContinuousHover(coordinateSpace: .local) { phase in
+            handleTrackHover(phase: phase, drawHeight: drawHeight, shotSpans: shotSpans)
+        }
         .nleContextMenu(native: laneNativeMenu)
-        .gesture(audioScrubGesture)
+        .gesture(audioTrackGesture(drawHeight: drawHeight, shotSpans: shotSpans))
         .onChange(of: isDraggingScrub) { wasDragging, nowDragging in
-            if wasDragging && !nowDragging && scrubState.isScrubbing {
-                scrubState.isScrubbing = false
-                state.activeSnapGuide = nil
-                interaction.scrub(to: scrubState.lastTime, phase: .ended)
+            guard wasDragging && !nowDragging else { return }
+            // A gesture that ended by itself runs `onEnded`, perhaps after this. Only one taken away needs help.
+            let step = volumeState.gestureStep
+            DispatchQueue.main.async {
+                if volumeState.gestureStep == step { handleGestureInterrupted() }
             }
         }
         .onDisappear {
-            if scrubState.isScrubbing {
-                scrubState.isScrubbing = false
-                state.activeSnapGuide = nil
-                interaction.scrub(to: scrubState.lastTime, phase: .ended)
-            }
+            handleGestureInterrupted()
+            volumeState.cleanupOnDisappear()
         }
     }
 
@@ -754,55 +845,277 @@ package struct NLEAudioLaneView: View {
         }
     }
 
-    private var audioScrubGesture: some Gesture {
+    private func handleTrackHover(
+        phase: HoverPhase,
+        drawHeight: CGFloat,
+        shotSpans: [NLEShotVolumeSpan]
+    ) {
+        guard case .active(let location) = phase, !compact, shotSpans.contains(where: \.isEditable) else {
+            // Also mid-drag, or the cursor would stay after a release outside the lane.
+            volumeState.clearHover()
+            return
+        }
+        // Keep the hovered shot frozen during a scrub, trim, cut-tool hold, or active press.
+        guard !scrubState.isScrubbing, !state.drag.isActive, !state.cutTool.isActive,
+              case .idle = volumeState.mode else {
+            return
+        }
+        let hovered = NLEShotVolumeGeometry.hoveredSpan(
+            atX: Double(location.x),
+            in: shotSpans,
+            pixelsPerSecond: pixelsPerSecond
+        )
+        let grabHit = NLEShotVolumeGeometry.hitTestSpan(
+            at: location,
+            in: shotSpans,
+            pixelsPerSecond: pixelsPerSecond,
+            drawHeight: Double(drawHeight)
+        )
+        if volumeState.hoveredSpanID != hovered?.shotID {
+            volumeState.hoveredSpanID = hovered?.shotID
+        }
+        let inZone = grabHit != nil
+        if volumeState.hoveredInGrabZone != inZone {
+            volumeState.hoveredInGrabZone = inZone
+        }
+        volumeState.setCursorPushed(inZone)
+        volumeState.updateHint(for: grabHit)
+    }
+
+    private func resolvedScrubTime(forX x: CGFloat, updateGuide: Bool) -> Double {
+        let rawTime = NLETimelineGeometry.time(
+            forX: Double(x),
+            pixelsPerSecond: pixelsPerSecond,
+            duration: duration
+        )
+        let snap = NLETimelineGeometry.snap(
+            time: rawTime,
+            targets: snapTargets,
+            pixelsPerSecond: pixelsPerSecond,
+            enabled: nleSnaps(snappingEnabled),
+            excludingKinds: [.playhead]
+        )
+        if updateGuide { state.activeSnapGuide = snap }
+        return snap?.snappedTime ?? rawTime
+    }
+
+    private func beginOrContinueScrub(atX x: CGFloat) {
+        guard canScrub, duration > 0, pixelsPerSecond > 0 else { return }
+        let resolved = resolvedScrubTime(forX: x, updateGuide: true)
+        scrubState.lastTime = resolved
+        if !scrubState.isScrubbing {
+            scrubState.isScrubbing = true
+            interaction.scrub(to: resolved, phase: .began)
+        } else {
+            interaction.scrub(to: resolved, phase: .changed)
+        }
+    }
+
+    private func endScrub(atX x: CGFloat) {
+        guard canScrub, duration > 0, pixelsPerSecond > 0 else { return }
+        let resolved = resolvedScrubTime(forX: x, updateGuide: false)
+        scrubState.lastTime = resolved
+        scrubState.isScrubbing = false
+        state.activeSnapGuide = nil
+        interaction.scrub(to: resolved, phase: .ended)
+    }
+
+    private func handleGestureInterrupted() {
+        if scrubState.isScrubbing {
+            scrubState.isScrubbing = false
+            state.activeSnapGuide = nil
+            interaction.scrub(to: scrubState.lastTime, phase: .ended)
+        }
+        switch volumeState.mode {
+        case .draggingVolume:
+            if state.drag.isLive(volumeState.dragToken) {
+                state.drag.cancel()
+            }
+            // The gesture won't end by itself, so be ready for the next press.
+            volumeState.finishVolumeDrag()
+        case .undecided, .doubleClickReset, .cancelled, .scrubbing:
+            volumeState.clearPressUI()
+            volumeState.mode = .idle
+            if !volumeState.hoveredInGrabZone { volumeState.setCursorPushed(false) }
+        case .idle:
+            break
+        }
+    }
+
+    private func audioTrackGesture(drawHeight: CGFloat, shotSpans: [NLEShotVolumeSpan]) -> some Gesture {
         DragGesture(minimumDistance: 0)
             .updating($isDraggingScrub) { _, dragging, _ in
                 dragging = true
             }
             .onChanged { value in
-                guard canScrub, duration > 0, pixelsPerSecond > 0 else { return }
-                let rawTime = NLETimelineGeometry.time(
-                    forX: Double(value.location.x),
-                    pixelsPerSecond: pixelsPerSecond,
-                    duration: duration
-                )
-                let snap = NLETimelineGeometry.snap(
-                    time: rawTime,
-                    targets: snapTargets,
-                    pixelsPerSecond: pixelsPerSecond,
-                    enabled: nleSnaps(snappingEnabled),
-                    excludingKinds: [.playhead]
-                )
-                state.activeSnapGuide = snap
-                let resolved = snap?.snappedTime ?? rawTime
-                scrubState.lastTime = resolved
-                if !scrubState.isScrubbing {
-                    scrubState.isScrubbing = true
-                    interaction.scrub(to: resolved, phase: .began)
-                } else {
-                    interaction.scrub(to: resolved, phase: .changed)
+                guard duration > 0, pixelsPerSecond > 0 else { return }
+                let allowVolume = !compact && shotSpans.contains(where: \.isEditable)
+
+                if case .idle = volumeState.mode {
+                    volumeState.gestureStep += 1
+                    let hitSpan = allowVolume
+                        ? NLEShotVolumeGeometry.hitTestSpan(
+                            at: value.startLocation,
+                            in: shotSpans,
+                            pixelsPerSecond: pixelsPerSecond,
+                            drawHeight: Double(drawHeight)
+                        )
+                        : nil
+
+                    if let hitSpan {
+                        let isDoubleClick = volumeState.pressTracker.press(
+                            x: Double(value.startLocation.x),
+                            y: Double(value.startLocation.y),
+                            time: value.time.timeIntervalSinceReferenceDate,
+                            interval: NSEvent.doubleClickInterval
+                        ) && volumeState.lastPressShotID == hitSpan.shotID
+
+                        if isDoubleClick {
+                            volumeState.closeKeyboardEdits()
+                            volumeState.lastPressShotID = nil
+                            volumeState.mode = .doubleClickReset
+                            volumeState.activeSpanID = hitSpan.shotID
+                            volumeState.liveGainDB = 0
+                            volumeState.pointerX = value.location.x
+                            volumeState.isDraggingVolume = false
+                            volumeState.isCaughtAtZero = false
+                            interaction.setShotVolume(shotID: hitSpan.shotID, gainDB: hitSpan.gainDB, phase: .began)
+                            interaction.setShotVolume(shotID: hitSpan.shotID, gainDB: 0, phase: .changed)
+                            interaction.setShotVolume(shotID: hitSpan.shotID, gainDB: 0, phase: .ended)
+                            return
+                        }
+
+                        volumeState.lastPressShotID = hitSpan.shotID
+                        volumeState.mode = .undecided(span: hitSpan, startPoint: value.startLocation)
+                        volumeState.activeSpanID = hitSpan.shotID
+                        volumeState.liveGainDB = hitSpan.gainDB
+                        volumeState.pointerX = value.location.x
+                        volumeState.isDraggingVolume = false
+                        volumeState.isCaughtAtZero = false
+                        volumeState.setCursorPushed(true)
+                    } else {
+                        volumeState.lastPressShotID = nil
+                        volumeState.mode = .scrubbing
+                        beginOrContinueScrub(atX: value.location.x)
+                        return
+                    }
+                }
+
+                switch volumeState.mode {
+                case .idle, .doubleClickReset, .cancelled:
+                    return
+                case .scrubbing:
+                    beginOrContinueScrub(atX: value.location.x)
+                case .undecided(let span, _):
+                    volumeState.pointerX = value.location.x
+                    switch NLEShotVolumeGeometry.decideDrag(translation: value.translation) {
+                    case .pending:
+                        return
+                    case .scrub:
+                        volumeState.lastPressShotID = nil
+                        volumeState.clearPressUI()
+                        volumeState.setCursorPushed(false)
+                        volumeState.mode = .scrubbing
+                        beginOrContinueScrub(atX: value.location.x)
+                    case .volume:
+                        volumeState.lastPressShotID = nil
+                        let originalDB = span.gainDB
+                        let shotID = span.shotID
+                        let session = NLEShotVolumeDragSession(
+                            startGainDB: originalDB,
+                            decisionY: Double(value.location.y),
+                            drawHeight: Double(drawHeight)
+                        )
+                        volumeState.closeKeyboardEdits()
+                        volumeState.dragToken = state.drag.begin { [volumeState, interaction] in
+                            volumeState.cancelVolumeDrag()
+                            interaction.setShotVolume(shotID: shotID, gainDB: originalDB, phase: .cancelled)
+                        }
+                        interaction.setShotVolume(shotID: shotID, gainDB: originalDB, phase: .began)
+                        volumeState.mode = .draggingVolume(span: span, originalDB: originalDB, session: session)
+                        volumeState.activeSpanID = shotID
+                        volumeState.isDraggingVolume = true
+                        volumeState.liveGainDB = originalDB
+                        volumeState.isCaughtAtZero = false
+                        volumeState.setCursorPushed(true)
+                    }
+                case .draggingVolume(let span, let originalDB, var session):
+                    guard state.drag.isLive(volumeState.dragToken) else { return }
+                    let modifiers = NSEvent.modifierFlags
+                    let fine = !modifiers.isDisjoint(with: [.option, .shift])
+                    let commandHeld = modifiers.contains(.command)
+                    let update = session.update(
+                        currentY: Double(value.location.y),
+                        fine: fine,
+                        commandHeld: commandHeld
+                    )
+                    volumeState.mode = .draggingVolume(span: span, originalDB: originalDB, session: session)
+                    volumeState.pointerX = value.location.x
+                    if volumeState.liveGainDB != update.gainDB {
+                        volumeState.liveGainDB = update.gainDB
+                    }
+                    if volumeState.isCaughtAtZero != update.isCaughtAtZero {
+                        volumeState.isCaughtAtZero = update.isCaughtAtZero
+                    }
+                    interaction.setShotVolume(shotID: span.shotID, gainDB: update.gainDB, phase: .changed)
                 }
             }
             .onEnded { value in
-                guard canScrub, duration > 0, pixelsPerSecond > 0 else { return }
-                let rawTime = NLETimelineGeometry.time(
-                    forX: Double(value.location.x),
-                    pixelsPerSecond: pixelsPerSecond,
-                    duration: duration
-                )
-                let snap = NLETimelineGeometry.snap(
-                    time: rawTime,
-                    targets: snapTargets,
-                    pixelsPerSecond: pixelsPerSecond,
-                    enabled: nleSnaps(snappingEnabled),
-                    excludingKinds: [.playhead]
-                )
-                let resolved = snap?.snappedTime ?? rawTime
-                scrubState.lastTime = resolved
-                scrubState.isScrubbing = false
-                state.activeSnapGuide = nil
-                interaction.scrub(to: resolved, phase: .ended)
+                volumeState.gestureStep += 1
+                switch volumeState.mode {
+                case .idle:
+                    return
+                case .scrubbing:
+                    volumeState.mode = .idle
+                    endScrub(atX: value.location.x)
+                case .undecided:
+                    volumeState.clearPressUI()
+                    volumeState.mode = .idle
+                    if canScrub, duration > 0, pixelsPerSecond > 0 {
+                        let resolved = resolvedScrubTime(forX: value.location.x, updateGuide: false)
+                        scrubState.lastTime = resolved
+                        scrubState.isScrubbing = false
+                        state.activeSnapGuide = nil
+                        interaction.scrub(to: resolved, phase: .began)
+                        interaction.scrub(to: resolved, phase: .ended)
+                    }
+                    if !volumeState.hoveredInGrabZone { volumeState.setCursorPushed(false) }
+                case .draggingVolume(let span, _, _):
+                    if state.drag.isLive(volumeState.dragToken) {
+                        let finalDB = volumeState.liveGainDB ?? span.gainDB
+                        state.drag.finish()
+                        volumeState.finishVolumeDrag()
+                        interaction.setShotVolume(shotID: span.shotID, gainDB: finalDB, phase: .ended)
+                    } else {
+                        volumeState.finishVolumeDrag()
+                    }
+                case .doubleClickReset, .cancelled:
+                    volumeState.clearPressUI()
+                    volumeState.mode = .idle
+                    if !volumeState.hoveredInGrabZone { volumeState.setCursorPushed(false) }
+                }
             }
+    }
+
+    @ViewBuilder
+    private func audioSourceTagsOverlay(
+        drawHeight: CGFloat,
+        scale: Double
+    ) -> some View {
+        ForEach(items) { item in
+            let hasWaveform = !item.waveformSamples.isEmpty && !item.isRemoved
+            if hasWaveform {
+                let rect = NLETimelineGeometry.rect(
+                    for: item.timeRange,
+                    pixelsPerSecond: pixelsPerSecond,
+                    height: Double(drawHeight),
+                    displayScale: scale
+                )
+                let w = max(2, rect.width)
+                audioSourceTagOverlay(item: item, width: w, height: drawHeight)
+                    .offset(x: rect.minX)
+            }
+        }
     }
 
     @ViewBuilder
@@ -874,7 +1187,6 @@ package struct NLEAudioLaneView: View {
 
                 audioFadeAccessibilityOverlays(item: item, width: width, height: height)
                 audioChannelLabelsOverlay(isStereo: isStereo, width: width, height: height)
-                audioSourceTagOverlay(item: item, width: width, height: height)
             } else {
                 Text(item.isRemoved ? "Audio removed" : (item.statusMessage ?? "No audio track"))
                     .font(LuttyTheme.captionFont)
@@ -1098,7 +1410,7 @@ package struct NLEAudioLaneView: View {
         for (index, pt) in item.gainEnvelope.enumerated() {
             let rel = (pt.time - item.timeRange.start) / itemDuration
             let x = CGFloat(min(1, max(0, rel))) * totalWidth - localStartX
-            let norm = Self.normalizedGainHeight(gainLinear: pt.gainLinear)
+            let norm = NLEShotVolumeGeometry.normalizedGainHeight(gainLinear: pt.gainLinear)
             let y = size.height - 2 - CGFloat(norm) * max(1, size.height - 4)
             if index == 0 {
                 envPath.move(to: CGPoint(x: x, y: y))
@@ -1111,15 +1423,6 @@ package struct NLEAudioLaneView: View {
             with: .color(LuttyTheme.marker.opacity(item.isMuted ? 0.35 : 0.85)),
             lineWidth: 1.25
         )
-    }
-
-    private static func normalizedGainHeight(gainLinear: Double) -> Double {
-        guard gainLinear.isFinite, gainLinear > 1e-4 else { return 0.0 }
-        let db = 20.0 * log10(gainLinear)
-        if db <= 0 {
-            return max(0.0, (db + 24.0) / 24.0) * 0.60
-        }
-        return 0.60 + min(1.0, db / 12.0) * 0.40
     }
 
     private func channelTag(_ label: String) -> some View {
@@ -1189,6 +1492,7 @@ package struct NLEAudioLaneView: View {
         onSelectAudioSplit: ((NLETransitionItem) -> Void)? = nil,
         showsSourceTag: Bool = true,
         laneNativeMenu: (@MainActor () -> NSMenu?)? = nil,
+        onReturnFocusToTimeline: (() -> Void)? = nil,
         state: NLETimelineViewState,
         interaction: NLETimelineActionHandler
     ) {
@@ -1208,6 +1512,7 @@ package struct NLEAudioLaneView: View {
         self.onSelectAudioSplit = onSelectAudioSplit
         self.showsSourceTag = showsSourceTag
         self.laneNativeMenu = laneNativeMenu
+        self.onReturnFocusToTimeline = onReturnFocusToTimeline
         self.state = state
         self.interaction = interaction
     }

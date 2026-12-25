@@ -52,7 +52,7 @@ extension Workspace {
     func resetCurrentEdits() {
         guard let source = selection else { return }
         let originalTime = grade.timeline.sourceTime(at: playhead, sourceDuration: sourceDuration) ?? playhead
-        let wasEditedTimeline = grade.timeline.hasEdits
+        let wasEditedTimeline = grade.timeline.withoutShotVolumes.hasEdits
         let wasCropping = cropEditing
         cancelCrop()
         var reset = EditState.resettingSource(Grade(), to: sourceDefault(for: source))
@@ -149,6 +149,9 @@ extension Workspace {
     /// - `.stream`: `.recordCapture` whenever on Record, `.edits` elsewhere.
     /// The rail arrows, the Edit menu, the History popover, and the keyboard shortcuts all route through this.
     var historyDocument: HistoryDocument {
+        if collectionsActive {
+            return .collections
+        }
         if page == .automation, automation.viewMode == .graph, activeProject?.kind != .stream {
             return .workflowGraph
         }
@@ -221,6 +224,12 @@ extension Workspace {
             guard canApply else { return nil }
             let raw = direction == .undo ? automation.undoGraphTitle : automation.redoGraphTitle
             return formattedDomainHistoryTitle(for: direction, document: .workflowGraph, rawTitle: raw)
+        case .collections:
+            guard collectionsLoaded else { return nil }
+            let canApply = direction == .undo ? collections.canUndo : collections.canRedo
+            guard canApply else { return nil }
+            let raw = direction == .undo ? collections.undoTitle : collections.redoTitle
+            return formattedDomainHistoryTitle(for: direction, document: .collections, rawTitle: raw)
         case .edits:
             if direction == .undo, cropEditing, autoFrameUndo != nil {
                 return formattedPendingAutoFrameUndoTitle()
@@ -243,6 +252,8 @@ extension Workspace {
             activeProject?.kind == .stream ? "Stream Layout" : "Capture Layout"
         case .workflowGraph:
             "Workflow"
+        case .collections:
+            "Collection"
         case .edits:
             "Clip"
         }
@@ -251,6 +262,7 @@ extension Workspace {
         case .composite: "Composite Change"
         case .recordCapture: "Layout Change"
         case .workflowGraph: "Graph Change"
+        case .collections: "Collection Change"
         case .edits: "Edit"
         }
         let action = rawTitle.map { Self.strippingHistoryPrefix($0, direction: direction) } ?? fallbackAction
@@ -349,6 +361,12 @@ extension Workspace {
             if canApply {
                 let action = rawTitle.map { Self.strippingHistoryPrefix($0, direction: direction) } ?? "Graph Change"
                 setHistoryNotice(direction, actionTitle: "Workflow · \(action)")
+            }
+        case .collections:
+            let label = direction == .undo ? collections.undo() : collections.redo()
+            if let label {
+                let action = Self.strippingHistoryPrefix(label, direction: direction)
+                setHistoryNotice(direction, actionTitle: "Collection · \(action)")
             }
         case .edits:
             applyHistory(direction)
@@ -499,7 +517,8 @@ extension Workspace {
             .union(application.membership.map(\.media))
             .union(applyHistoryRelinks(application.relinks, direction))
         if let currentSelection, application.grades[currentSelection] != nil,
-           application.relinks.isEmpty, isVideo, grade.timeline != originalTimeline {
+           application.relinks.isEmpty, isVideo,
+           grade.timeline.withoutShotVolumes != originalTimeline.withoutShotVolumes {
             let time = originalTime.flatMap { grade.timeline.editedTime(forSourceTime: $0, sourceDuration: sourceDuration) }
             reloadTimeline(currentSelection, at: time ?? playhead)
         } else if let target = pictureToShow(afterChanging: affected),
@@ -1158,7 +1177,7 @@ extension Workspace {
                             self.applyGradeChanges(changes, grades: changedGrades, label: "Apply " + workflow.name,
                                                    scope: .batch, moments: changedMoments)
                             if let selected = self.selection, changedGrades[selected] != nil,
-                               self.isVideo, oldTimeline != self.grade.timeline {
+                               self.isVideo, oldTimeline.withoutShotVolumes != self.grade.timeline.withoutShotVolumes {
                                 let time = oldTime.flatMap {
                                     self.grade.timeline.editedTime(forSourceTime: $0, sourceDuration: self.sourceDuration)
                                 }
