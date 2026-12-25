@@ -124,6 +124,18 @@ def batch_apply(cli, root):
     assert cli.call("grade", "show", "--file", CHART)["crop"] == "9:16"
     cli.call("media", "filter", "--kind", "video")
     assert cli.call("look", "apply", "--scope", "filtered")["targets"] == [str(CHART)]
+    # Linked looks change together in one step, and each file keeps its own crop.
+    cli.call("media", "filter", "--kind", "all")
+    link = cli.call("look", "link", PHOTO, CHART)["id"]
+    cli.call("look", "select", "Warm", "--strength", 0.25)
+    shown = [cli.call("grade", "show", "--file", file) for file in (PHOTO, CHART)]
+    assert [grade["strength"] for grade in shown] == [0.25, 0.25]
+    assert [grade["crop"] for grade in shown] == ["original", "9:16"]
+    assert [(group["id"], sorted(group["files"])) for group in cli.call("look", "links")] == [(link, sorted([str(PHOTO), str(CHART)]))]
+    cli.call("history", "undo")
+    assert [cli.call("grade", "show", "--file", file)["strength"] for file in (PHOTO, CHART)] == [0.5, 0.5]
+    cli.call("look", "unlink", CHART)
+    assert cli.call("look", "links") == []
     assert digest(PHOTO).hex() == "73c79fd9fbd73dff89548b611aaedc3c5a7e3412ec190c23881ea8434ff2214c"
 
 

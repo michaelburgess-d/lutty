@@ -37,6 +37,8 @@ extension WorkspaceOperation {
             if command["dry-run"] != nil {
                 return (["targets": targets, "inputChanges": changes], nil)
             }
+            let before = state
+            var changedTargets: [String] = []
             var changed = false
             for file in targets {
                 let original = state.decision(file)
@@ -58,10 +60,53 @@ extension WorkspaceOperation {
                 }
                 if !WorkspaceHistory.decisionsEqual(original, target) {
                     state.decisions[file] = target
+                    changedTargets.append(file)
                     changed = true
                 }
             }
+            if !changedTargets.isEmpty {
+                state.spreadLinkedLooks(from: before, changedFiles: changedTargets)
+            }
             return (["targets": targets, "inputChanges": changes], changed ? state : nil)
+        case "look link":
+            let resolved = try state.items(args)
+            var seen: Set<String> = []
+            let ordered = resolved.filter { seen.insert($0).inserted }
+            guard ordered.count >= 2 else {
+                throw CLIError.usage("Provide at least two distinct files to link.")
+            }
+            let urls = ordered.map(WorkspaceState.url)
+            let urlToFile = Dictionary(uniqueKeysWithValues: zip(urls, ordered))
+            let linkID = UUID()
+            let linkChanges = LinkedLooks.linking(urls, grades: { url in
+                state.decision(urlToFile[url] ?? url.path).lookGrade()
+            }, id: linkID)
+            for change in linkChanges {
+                let file = urlToFile[change.media] ?? change.media.path
+                var updated = state.decision(file)
+                updated.applyLookGrade(change.after)
+                state.decisions[file] = updated
+            }
+            let lookName = LinkedLooks.lookName(of: state.decision(ordered[0]).lookGrade(), styleTitle: state.lookTitle(for:))
+            return (["id": linkID.uuidString, "look": lookName, "files": ordered], state)
+        case "look unlink":
+            let resolved = try state.items(args)
+            var seen: Set<String> = []
+            let ordered = resolved.filter { seen.insert($0).inserted }
+            let urls = ordered.map(WorkspaceState.url)
+            let urlToFile = Dictionary(uniqueKeysWithValues: zip(urls, ordered))
+            let unlinkChanges = LinkedLooks.unlinking(urls) { url in
+                state.decision(urlToFile[url] ?? url.path).lookGrade()
+            }
+            var unlinked: [String] = []
+            for change in unlinkChanges {
+                let file = urlToFile[change.media] ?? change.media.path
+                var updated = state.decision(file)
+                updated.applyLookGrade(change.after)
+                state.decisions[file] = updated
+                unlinked.append(file)
+            }
+            return (["files": unlinked], unlinked.isEmpty ? nil : state)
         default: break
         }
         let file = try state.item(command["file"])
@@ -108,8 +153,26 @@ extension WorkspaceOperation {
         guard !WorkspaceHistory.decisionsEqual(original, grade) else {
             return (try json(original), nil)
         }
+        let before = state
         state.decisions[file] = grade
+        if id == "look select" {
+            state.spreadLinkedLooks(from: before, changedFiles: [file])
+        }
         return (try json(grade), state)
+    }
+
+    func listLookLinks() -> [[String: Any]] {
+        let urls = state.files.map(WorkspaceState.url)
+        let urlToFile = Dictionary(uniqueKeysWithValues: zip(urls, state.files))
+        let groups = LinkedLooks.groups(in: urls) { url in
+            state.decision(urlToFile[url] ?? url.path).lookGrade()
+        }
+        return groups.map { group in
+            let files = group.files.map { urlToFile[$0] ?? $0.path }
+            let lead = files.first.map { state.decision($0).lookGrade() } ?? Grade()
+            let look = LinkedLooks.lookName(of: lead, styleTitle: state.lookTitle(for:))
+            return ["id": group.id.uuidString, "look": look, "files": files]
+        }
     }
 
     /// Sets Style Controls from each file's own pixels, as the Auto button in Styles does. Controls outside
@@ -157,5 +220,75 @@ extension WorkspaceOperation {
         }
         return (["method": method.rawValue, "files": files, "results": results],
                 changed && command["dry-run"] == nil ? state : nil)
+    }
+}
+
+extension Decision {
+    /// Projects the look and link fields onto a `Grade` without decoding LUT files from disk, using
+    /// `unresolvedCreativeStyle` to carry the raw look token losslessly through `LinkedLooks`.
+    func lookGrade() -> Grade {
+        var grade = Grade()
+        grade.unresolvedCreativeStyle = look
+        grade.strength = strength
+        grade.styleLayers = styleLayers ?? []
+        grade.lookLink = lookLink
+        return grade
+    }
+
+    /// Writes back the shared look and `lookLink` from a `Grade` produced by `LinkedLooks`.
+    mutating func applyLookGrade(_ grade: Grade) {
+        look = grade.unresolvedCreativeStyle
+        strength = grade.strength
+        styleLayers = grade.styleLayers.isEmpty ? nil : grade.styleLayers
+        lookLink = grade.lookLink
+    }
+}
+
+extension WorkspaceState {
+    func lookTitle(for key: String) -> String? {
+        if let stock = StockLook(rawValue: key) { return stock.title }
+        return looks.first(where: { $0.path == key })?.title
+    }
+
+    /// Spreads any shared-look changes between `before` and `self` onto linked neighbours using `LinkedLooks`.
+    @discardableResult
+    mutating func spreadLinkedLooks(from before: WorkspaceState, changedFiles: [String]) -> [String] {
+        var seen: Set<String> = []
+        var urlToFile: [URL: String] = [:]
+        var changes: [EditHistoryChange] = []
+        for file in changedFiles where seen.insert(file).inserted {
+            let url = Self.url(file)
+            urlToFile[url] = file
+            changes.append(EditHistoryChange(
+                media: url,
+                before: before.decision(file).lookGrade(),
+                after: decision(file).lookGrade()
+            ))
+        }
+        guard !changes.isEmpty else { return [] }
+        for file in files {
+            let url = Self.url(file)
+            if urlToFile[url] == nil { urlToFile[url] = file }
+        }
+        let added = LinkedLooks.propagating(&changes) { id in
+            var members: [URL: Grade] = [:]
+            for file in files {
+                let current = decision(file)
+                if current.lookLink == id {
+                    members[Self.url(file)] = current.lookGrade()
+                }
+            }
+            return members
+        }
+        for change in changes {
+            let file = urlToFile[change.media] ?? change.media.path
+            var updated = decision(file)
+            let original = updated
+            updated.applyLookGrade(change.after)
+            if !WorkspaceHistory.decisionsEqual(original, updated) {
+                decisions[file] = updated
+            }
+        }
+        return added.map { urlToFile[$0.media] ?? $0.media.path }
     }
 }

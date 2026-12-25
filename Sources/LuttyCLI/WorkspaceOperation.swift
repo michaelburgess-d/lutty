@@ -27,6 +27,9 @@ struct WorkspaceOperation {
         if id == "text list" {
             return try await TextCommands.run(command, state: state)
         }
+        if id == "look links" {
+            return (listLookLinks(), nil)
+        }
         if id == "style layers list" || id == "style custom list" {
             return try StyleLayerCommands.run(command, state: state)
         }
@@ -209,8 +212,8 @@ struct WorkspaceOperation {
                                       role: "creative")), nil)
             }
             return (try json(state.look(args[0])), nil)
-        case "look import", "look remove", "look select", "look apply", "grade show",
-             "grade input", "grade auto":
+        case "look import", "look remove", "look select", "look apply", "look link", "look unlink",
+             "grade show", "grade input", "grade auto":
             return try await changeGrade()
         case "grade match apply", "grade match set", "grade match remove":
             return try await shotMatch()
@@ -234,8 +237,10 @@ struct WorkspaceOperation {
             }
             let files = try state.scope(command["scope"] ?? "current")
             let subjects = recipe.subjects(in: files, state: state)
+            let beforeRecipe = state
             var edits: [Decision] = []
             var warnings: [String] = []
+            var changedFiles: [String] = []
             var changed = false
             for file in files {
                 let original = state.decision(file)
@@ -253,10 +258,15 @@ struct WorkspaceOperation {
                 if !WorkspaceHistory.decisionsEqual(original, edit) {
                     state.decisions[file] = edit
                     changed = true
+                    changedFiles.append(file)
                     edits.append(edit)
                 } else {
                     edits.append(original)
                 }
+            }
+            if !changedFiles.isEmpty {
+                state.spreadLinkedLooks(from: beforeRecipe, changedFiles: changedFiles)
+                edits = files.map { state.decision($0) }
             }
             var response: [String: Any] = ["files": files, "edits": try json(edits)]
             if !warnings.isEmpty { response["warnings"] = warnings }

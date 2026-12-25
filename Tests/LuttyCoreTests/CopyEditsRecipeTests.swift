@@ -7,6 +7,7 @@ import Testing
 struct CopyEditsRecipeTests {
     @Test func defaultPasteCopiesStylesPictureAndAuto() throws {
         var source = Grade()
+        source.lookLink = UUID()
         source.styleLayers = [
             StyleLayerDecision(name: "Brush", styleKey: StockLook.warm.rawValue, strength: 0.4, enabled: false,
                                mask: .inverseBrush,
@@ -35,6 +36,7 @@ struct CopyEditsRecipeTests {
         target.textOverlays = [.init(kind: .title)]
         let cut = target.timeline.split(at: 0.5, sourceDuration: 1)
         #expect(cut != nil)
+        target.lookLink = UUID()
 
         let pasted = prepared.applying(to: target, isVideo: true)
         // Local brush layers are omitted on Copy/Paste instead of being promoted to `.whole`.
@@ -43,6 +45,8 @@ struct CopyEditsRecipeTests {
         #expect(pasted.picture == source.picture)
         #expect(pasted.autoMode == .tone)
         #expect(pasted.autoAdjustment == nil)
+        // A copy is independent: it neither brings a link nor takes the file's own away.
+        #expect(pasted.lookLink == target.lookLink && prepared.applying(to: Grade(), isVideo: true).lookLink == nil)
         #expect(pasted.input == target.input && pasted.rendering == target.rendering)
         #expect(pasted.crop == target.crop)
         #expect(pasted.audio == target.audio && pasted.textOverlays == target.textOverlays)

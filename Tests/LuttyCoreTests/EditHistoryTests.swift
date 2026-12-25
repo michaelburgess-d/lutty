@@ -161,6 +161,54 @@ struct EditHistoryTests {
         history.record([.init(media: asset, before: initial, after: adjusted)], label: "Warmth", scope: .picture)
         #expect(history.entries.map(\.label) == ["Warmth"])
         #expect(history.choices(.redo).isEmpty)
+
+        // Linked looks: a look changed on one changes on all in one step, and what each has of its own stays.
+        let third = URL(fileURLWithPath: "/clips/three.mov"), files = [asset, other, third]
+        let mask = StyleLayerDecision(name: "Sky", styleKey: "cool", mask: .brush)
+        let timed = StyleLayerDecision(name: "Flash", styleKey: "cool", startTime: 1, endTime: 2)
+        var lead = Grade(), own = Grade()
+        lead.styleLayers = [.init(name: "Warm", styleKey: "warm")]
+        own.styleLayers = [.init(name: "Cool", styleKey: "cool"), mask, timed]
+        own.picture.exposure = 0.5
+        own.shotMatch = ShotMatchLayer()
+        var linked = Session()
+        linked.grades = [asset: lead, other: own, third: own]
+        func commit(_ changes: [EditHistoryChange], key: String? = nil) {
+            var all = changes
+            LinkedLooks.propagating(&all) { [grades = linked.grades] id in grades.filter { $0.value.lookLink == id } }
+            let recorded = linked.history.record(all, label: "Look", scope: .styles, coalescingKey: key, gesture: key == nil ? nil : 7)
+            #expect(recorded)
+            for change in all { linked.grades[change.media] = change.after }
+        }
+        func strengths(_ urls: [URL]) -> [Double?] { urls.map { linked.grades[$0]?.styleLayers.first?.strength } }
+        commit(LinkedLooks.linking(files) { [grades = linked.grades] in grades[$0] ?? Grade() })
+        let joined = linked.grades
+        #expect(LinkedLooks.groups(in: files) { joined[$0] ?? Grade() }.map(\.files) == [files])
+        for value in [0.8, 0.6, 0.4] {
+            let before = linked.grades[other] ?? Grade()
+            var after = before
+            after.styleLayers[0].strength = value
+            commit([.init(media: other, before: before, after: after)], key: "strength")
+        }
+        #expect(strengths(files) == [0.4, 0.4, 0.4] && linked.history.entries.count == 2)
+        for file in [other, third] {
+            let grade = linked.grades[file]
+            #expect(grade?.styleLayers.map(\.name) == ["Warm", "Sky", "Flash"])
+            #expect(grade?.picture == own.picture && grade?.shotMatch == own.shotMatch)
+        }
+        #expect(try linked.replay(.undo).grades.count == 3)
+        #expect(strengths(files) == [1, 1, 1])
+        // One taken out keeps its look, and the others go on without it. Undo brings it back in.
+        commit(LinkedLooks.unlinking([third]) { [grades = linked.grades] in grades[$0] ?? Grade() })
+        let before = linked.grades[asset] ?? Grade()
+        var after = before
+        after.styleLayers = []
+        commit([.init(media: asset, before: before, after: after)])
+        #expect(linked.grades[third]?.styleLayers == joined[third]?.styleLayers)
+        #expect(linked.grades[other]?.styleLayers == [mask, timed])
+        _ = try linked.replay(.undo)
+        _ = try linked.replay(.undo)
+        #expect(files.allSatisfy { linked.grades[$0]?.lookLink == joined[asset]?.lookLink } && joined[asset]?.lookLink != nil)
     }
 
     @Test func aCutWaitsForLaterKeyframesAndCoversItMoves() throws {

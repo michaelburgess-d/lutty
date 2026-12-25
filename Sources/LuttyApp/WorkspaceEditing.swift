@@ -716,7 +716,7 @@ extension Workspace {
     }
 
     private func commitUnlinkLooks(_ ordered: [URL], completion: (@MainActor (Int) -> Void)?) {
-        let linkedTargets = ordered.filter { isLookLinked($0) }
+        let linkedTargets = ordered.filter { lookLinkID(for: $0) != nil }
         guard !linkedTargets.isEmpty else {
             completion?(0)
             return

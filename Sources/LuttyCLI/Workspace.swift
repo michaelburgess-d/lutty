@@ -7,6 +7,7 @@ import LuttyComposite
 struct Decision: Codable, Equatable {
     var input: String
     var look: String?
+    var lookLink: UUID?
     var strength = 1.0
     var crop = "original"
     var rectangle: [Double]?
@@ -62,6 +63,7 @@ struct Decision: Codable, Equatable {
         grade.input = InputProfile(rawValue: input) ?? .display
         grade.rendering = rendering.flatMap(LogRendering.init(rawValue:)) ?? .standard
         grade.strength = strength
+        grade.lookLink = lookLink
         if let named = FrameCrop(rawValue: crop == "original" ? "Original" : crop) {
             grade.crop = named
         } else if let ratio = FrameCrop.parseRatio(crop) {

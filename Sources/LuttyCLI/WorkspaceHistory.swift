@@ -160,7 +160,7 @@ struct WorkspaceHistory: Codable {
     }
 
     fileprivate enum DecisionDomain: String, CaseIterable, Hashable, Codable {
-        case input, auto, autoBias, styles, picture, shotGrades, shotMatch, retouch, crop, stabilisation, clipMotion, videoFX, text, timeline, audio, reelCover
+        case input, auto, autoBias, styles, lookLink, picture, shotGrades, shotMatch, retouch, crop, stabilisation, clipMotion, videoFX, text, timeline, audio, reelCover
 
         static func normalizedTimeline(_ timeline: TimelineEdits?) -> TimelineEdits {
             var value = timeline ?? TimelineEdits()
@@ -179,6 +179,8 @@ struct WorkspaceHistory: Codable {
                 lhs.autoBias == rhs.autoBias
             case .styles:
                 StylesState(lhs).normalizedEquals(StylesState(rhs))
+            case .lookLink:
+                lhs.lookLink == rhs.lookLink
             case .picture:
                 (lhs.picture ?? PictureAdjustments()) == (rhs.picture ?? PictureAdjustments())
             case .shotGrades:
@@ -213,6 +215,7 @@ struct WorkspaceHistory: Codable {
             case .auto: .auto(before: AutoState(before), after: AutoState(after))
             case .autoBias: .autoBias(before: before.autoBias, after: after.autoBias)
             case .styles: .styles(before: StylesState(before), after: StylesState(after))
+            case .lookLink: .lookLink(before: before.lookLink, after: after.lookLink)
             case .picture: .picture(before: before.picture, after: after.picture)
             case .shotGrades: .shotGrades(before: before.shotGrades, after: after.shotGrades)
             case .shotMatch: .shotMatch(before: before.shotMatch, after: after.shotMatch)
@@ -234,6 +237,7 @@ struct WorkspaceHistory: Codable {
         case auto(before: AutoState, after: AutoState)
         case autoBias(before: AutoBias?, after: AutoBias?)
         case styles(before: StylesState, after: StylesState)
+        case lookLink(before: UUID?, after: UUID?)
         case picture(before: PictureAdjustments?, after: PictureAdjustments?)
         case shotGrades(before: ShotGrades?, after: ShotGrades?)
         case shotMatch(before: ShotMatchLayer?, after: ShotMatchLayer?)
@@ -257,6 +261,7 @@ struct WorkspaceHistory: Codable {
             case .auto: .auto
             case .autoBias: .autoBias
             case .styles: .styles
+            case .lookLink: .lookLink
             case .picture: .picture
             case .shotGrades: .shotGrades
             case .shotMatch: .shotMatch
@@ -315,6 +320,8 @@ struct WorkspaceHistory: Codable {
                 decision.autoBias == (direction == .undo ? after : before)
             case .styles(let before, let after):
                 StylesState(decision).normalizedEquals(direction == .undo ? after : before)
+            case .lookLink(let before, let after):
+                decision.lookLink == (direction == .undo ? after : before)
             case .picture(let before, let after):
                 (decision.picture ?? PictureAdjustments()) == ((direction == .undo ? after : before) ?? PictureAdjustments())
             case .shotGrades(let before, let after):
@@ -349,6 +356,7 @@ struct WorkspaceHistory: Codable {
             case .auto(let before, let after): (direction == .undo ? before : after).apply(to: &decision)
             case .autoBias(let before, let after): decision.autoBias = direction == .undo ? before : after
             case .styles(let before, let after): (direction == .undo ? before : after).apply(to: &decision)
+            case .lookLink(let before, let after): decision.lookLink = direction == .undo ? before : after
             case .picture(let before, let after): decision.picture = direction == .undo ? before : after
             case .shotGrades(let before, let after): decision.shotGrades = direction == .undo ? before : after
             case .shotMatch(let before, let after): decision.shotMatch = direction == .undo ? before : after
@@ -380,6 +388,9 @@ struct WorkspaceHistory: Codable {
             case .styles:
                 self = .styles(before: try container.decode(StylesState.self, forKey: .before),
                                after: try container.decode(StylesState.self, forKey: .after))
+            case .lookLink:
+                self = .lookLink(before: try container.decodeIfPresent(UUID.self, forKey: .before),
+                                 after: try container.decodeIfPresent(UUID.self, forKey: .after))
             case .picture:
                 self = .picture(before: try container.decodeIfPresent(PictureAdjustments.self, forKey: .before),
                                 after: try container.decodeIfPresent(PictureAdjustments.self, forKey: .after))
@@ -435,6 +446,9 @@ struct WorkspaceHistory: Codable {
             case .styles(let before, let after):
                 try container.encode(before, forKey: .before)
                 try container.encode(after, forKey: .after)
+            case .lookLink(let before, let after):
+                try container.encodeIfPresent(before, forKey: .before)
+                try container.encodeIfPresent(after, forKey: .after)
             case .picture(let before, let after):
                 try container.encodeIfPresent(before, forKey: .before)
                 try container.encodeIfPresent(after, forKey: .after)
@@ -1165,7 +1179,7 @@ struct WorkspaceHistory: Codable {
 
     private static let compoundCommands: Set<String> = [
         "edit reset", "edit recipe", "edit copy-from", "edit enhance",
-        "look apply", "look select", "look remove",
+        "look apply", "look select", "look remove", "look link", "look unlink",
         "grade input", "grade auto", "style auto",
         "style layers move-adjustments", "style custom apply",
         "automation apply", "auto bias update", "auto bias clear",
@@ -1214,6 +1228,10 @@ struct WorkspaceHistory: Codable {
             (.styles, lookSelectLabel(after: after, patches: patches))
         case "look remove":
             (.styles, "Remove Style")
+        case "look link":
+            (.styles, "Link Look")
+        case "look unlink":
+            (.styles, "Unlink Look")
         case "grade input":
             (.styles, gradeInputLabel(patches: patches))
         case "grade auto":
@@ -1262,11 +1280,17 @@ struct WorkspaceHistory: Codable {
     }
 
     private static func lookSelectLabel(after afterState: WorkspaceState, patches: [CompoundPatch]) -> String {
-        guard patches.count == 1, let patch = patches.first,
-              case .styles(let before, let after) = patch.deltas.first(where: { $0.domain == .styles }) else {
+        guard let patch = patches.first,
+              case .styles(let before, let after) = patch.deltas.first(where: { $0.domain == .styles }),
+              patches.allSatisfy({ candidate in
+                  guard case .styles(_, let candidateAfter) = candidate.deltas.first(where: { $0.domain == .styles }) else {
+                      return false
+                  }
+                  return candidateAfter.look == after.look
+              }) else {
             return "Adjust Style"
         }
-        if before.look == after.look { return "Adjust Style" }
+        if patches.count == 1, before.look == after.look { return "Adjust Style" }
         guard let key = after.look else { return "Clear Style" }
         if let stock = StockLook(rawValue: key) { return "Choose \(stock.title)" }
         if let imported = afterState.looks.first(where: { $0.path == key }) { return "Choose \(imported.title)" }
@@ -1457,6 +1481,27 @@ struct WorkspaceHistory: Codable {
                     default: id
                     }
                     history.append(Entry(sequence: history.sequence, command: id, scope: .timeline, label: label,
+                                         patches: compoundPatches))
+                    after.history = history
+                    return
+                }
+            }
+            // Spreading a style-layer edit onto a linked neighbour with a legacy look slot changes `look` or `strength` too.
+            if field == .styles, files.contains(where: { file in
+                let old = before.decision(file), new = after.decision(file)
+                return old.look != new.look || old.strength != new.strength
+            }) {
+                let compoundPatches = files.sorted().compactMap { file -> CompoundPatch? in
+                    let deltas = DomainDelta.diff(from: before.decision(file), to: after.decision(file))
+                    guard !deltas.isEmpty else { return nil }
+                    return CompoundPatch(file: file, deltas: deltas, hadDecision: before.decisions[file] != nil)
+                }
+                if !compoundPatches.isEmpty {
+                    var history = before.history ?? WorkspaceHistory()
+                    let (nextSequence, overflow) = history.sequence.addingReportingOverflow(1)
+                    guard !overflow else { throw CLIError.failed("E_HISTORY", "Workspace edit history is out of sequence numbers.") }
+                    history.sequence = nextSequence
+                    history.append(Entry(sequence: history.sequence, command: id, scope: .styles, label: "Adjust Style",
                                          patches: compoundPatches))
                     after.history = history
                     return

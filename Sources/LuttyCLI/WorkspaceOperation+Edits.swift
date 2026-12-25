@@ -40,6 +40,7 @@ extension WorkspaceOperation {
         guard !edits.isEmpty else { return (output, nil) }
         var update = state
         update.decisions.merge(edits) { _, edit in edit }
+        update.spreadLinkedLooks(from: state, changedFiles: files.filter { edits[$0] != nil })
         return (output, update)
     }
 
