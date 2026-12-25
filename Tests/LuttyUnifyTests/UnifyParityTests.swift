@@ -9,8 +9,7 @@ import LuttyTestSupport
 // Unify must look and sound like the rest of Lutty: the same geometry, log decoding, loudness and limiting
 // as the editor and production export, plus the acceptance behaviour of each style.
 
-private let repository = URL(fileURLWithPath: #filePath)
-    .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+private let repository = repositoryRoot
 
 private func pixel(_ image: CIImage, x: Double, y: Double, engine: GradeEngine) -> [Float] {
     var value = [Float](repeating: 0, count: 4)

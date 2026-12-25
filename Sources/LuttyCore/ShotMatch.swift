@@ -6,6 +6,8 @@ public struct ShotMatchReference: Codable, Equatable, Hashable, Sendable {
     public enum Mode: String, CaseIterable, Codable, Equatable, Hashable, Sendable {
         case graded
         case source
+        /// Its light and colour with Auto and adjustments, before its look. For files that all have the same look.
+        case light
     }
 
     public var path: String?
