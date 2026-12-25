@@ -1,6 +1,7 @@
 import Foundation
 import LuttyCore
 import LuttyComposite
+import LuttyProject
 
 extension Look: Equatable {
     static func == (lhs: Look, rhs: Look) -> Bool {
@@ -503,6 +504,7 @@ struct WorkspaceHistory: Codable {
         let touchesMoments: Bool
         let touchesMarks: Bool
         let touchesNotes: Bool
+        var touchesSnapshots = false
         let changesTimedItems: Bool
         let isFullReset: Bool
 
@@ -510,6 +512,7 @@ struct WorkspaceHistory: Codable {
             if touchesMoments && other.touchesMoments { return true }
             if touchesMarks && other.touchesMarks { return true }
             if touchesNotes && other.touchesNotes { return true }
+            if touchesSnapshots && other.touchesSnapshots { return true }
             if isFullReset && (!other.domains.isEmpty || other.isFullReset) { return true }
             if other.isFullReset && (!domains.isEmpty || isFullReset) { return true }
             if !domains.isDisjoint(with: other.domains) { return true }
@@ -528,7 +531,7 @@ struct WorkspaceHistory: Codable {
     }
 
     enum Field: String, Codable {
-        case picture, retouch, crop, stabilisation, clipMotion, videoFX, text, styles, audio, timeline, shotGrades, shotMatch, moments, mark, reelCover, notes
+        case picture, retouch, crop, stabilisation, clipMotion, videoFX, text, styles, audio, timeline, shotGrades, shotMatch, moments, mark, reelCover, notes, snapshots
 
         var scope: EditScope {
             switch self {
@@ -537,7 +540,7 @@ struct WorkspaceHistory: Codable {
             case .text: .text
             case .audio: .audio
             case .clipMotion, .videoFX, .timeline, .moments, .reelCover: .timeline
-            case .mark, .notes: .media
+            case .mark, .notes, .snapshots: .media
             }
         }
 
@@ -556,7 +559,7 @@ struct WorkspaceHistory: Codable {
             case .shotGrades: .shotGrades
             case .shotMatch: .shotMatch
             case .reelCover: .reelCover
-            case .moments, .mark, .notes: nil
+            case .moments, .mark, .notes, .snapshots: nil
             }
         }
 
@@ -593,6 +596,7 @@ struct WorkspaceHistory: Codable {
             case "media mark", "media cull auto-pick", "media cull reject-flagged": self = .mark
             case "edit reel-cover": self = .reelCover
             case "notes set", "notes clear": self = .notes
+            case "edit snapshot create", "edit snapshot delete": self = .snapshots
             default: return nil
             }
         }
@@ -619,6 +623,7 @@ struct WorkspaceHistory: Codable {
             case .mark: .mark(state.mark(for: file))
             case .reelCover: .reelCover(decision.reelCover)
             case .notes: .notes(state.postNotes(for: file))
+            case .snapshots: .snapshots(state.snapshots(for: file))
             }
         }
     }
@@ -640,6 +645,7 @@ struct WorkspaceHistory: Codable {
         case mark(MediaMark)
         case reelCover(ReelCover?)
         case notes(PostNotes)
+        case snapshots([EditSnapshot])
 
         static func == (lhs: Self, rhs: Self) -> Bool {
             switch lhs {
@@ -693,6 +699,9 @@ struct WorkspaceHistory: Codable {
             case .notes(let a):
                 if case .notes(let b) = rhs { return a == b }
                 return false
+            case .snapshots(let a):
+                if case .snapshots(let b) = rhs { return a == b }
+                return false
             }
         }
 
@@ -723,6 +732,9 @@ struct WorkspaceHistory: Codable {
                 return
             case .notes(let notes):
                 state.setPostNotes(notes, for: file)
+                return
+            case .snapshots(let snapshots):
+                state.setSnapshots(snapshots, for: file)
                 return
             }
             if removeIfDefault,
@@ -1131,6 +1143,7 @@ struct WorkspaceHistory: Codable {
                 }
                 return FileFootprint(domains: domains, touchesMoments: field == .moments,
                                      touchesMarks: field == .mark, touchesNotes: field == .notes,
+                                     touchesSnapshots: field == .snapshots,
                                      changesTimedItems: changesTimedItems,
                                      isFullReset: false)
             case .compound(_, _, let patches, let isFullReset, _):
@@ -1187,7 +1200,7 @@ struct WorkspaceHistory: Codable {
     }
 
     private static let compoundCommands: Set<String> = [
-        "edit reset", "edit recipe", "edit copy-from", "edit enhance",
+        "edit reset", "edit recipe", "edit copy-from", "edit enhance", "edit snapshot restore",
         "look apply", "look select", "look remove", "look link", "look unlink",
         "grade input", "grade auto", "style auto",
         "style layers move-adjustments", "style custom apply",
@@ -1225,6 +1238,8 @@ struct WorkspaceHistory: Codable {
         switch command.command.id {
         case "edit reset":
             (.media, "Reset Edits")
+        case "edit snapshot restore":
+            (.media, "Restore Snapshot “\(command["name"] ?? "")”")
         case "edit recipe":
             (.batch, editRecipeLabel(for: command))
         case "edit copy-from":
@@ -1479,6 +1494,10 @@ struct WorkspaceHistory: Codable {
                 if let before = before.postNotes { files.formUnion(before.keys) }
                 if let after = after.postNotes { files.formUnion(after.keys) }
             }
+            if field == .snapshots {
+                files.formUnion((before.editSnapshots ?? [:]).keys)
+                files.formUnion((after.editSnapshots ?? [:]).keys)
+            }
             // A timeline edit that moved anything timed puts it all back in the same undo.
             if field == .timeline, files.contains(where: { file in
                 DomainDelta.diff(from: before.decision(file), to: after.decision(file))
@@ -1603,7 +1622,8 @@ struct WorkspaceHistory: Codable {
         // A change outside this journal can invalidate the assumptions of a pending redo.
         if after.history?.undone.isEmpty == false,
            decisionsDiffer(before, after) || before.momentsByFile != after.momentsByFile ||
-               before.marks != after.marks || before.postNotes != after.postNotes || before.looks != after.looks ||
+               before.marks != after.marks || before.postNotes != after.postNotes ||
+               before.editSnapshots != after.editSnapshots || before.looks != after.looks ||
                before.compositeProject != after.compositeProject || before.recordAttachments != after.recordAttachments {
             after.history?.undone.removeAll()
         }
@@ -1656,7 +1676,7 @@ struct WorkspaceHistory: Codable {
                     guard next.files.contains(old), !next.files.contains(new), !history.references(new),
                           next.decisions[new] == nil, next.marks?[new] == nil, next.momentsByFile?[new] == nil,
                           next.inheritedDefaults?[new] == nil, next.enhanceByFile?[new] == nil,
-                          next.postNotes?[new] == nil else {
+                          next.postNotes?[new] == nil, next.editSnapshots?[new] == nil else {
                         throw CLIError.failed("E_HISTORY", "The files changed after they were relinked.")
                     }
                     if direction == .redo, !FileManager.default.isReadableFile(atPath: new) {

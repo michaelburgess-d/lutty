@@ -36,6 +36,9 @@ extension Workspace {
         composite.onAutomationStep = { [weak self] step in
             self?.automation.captureComposite(step)
         }
+        composite.onAutomationStepUndone = { [weak self] id in
+            self?.automation.takeBackComposite(id)
+        }
         composite.onCameraMomentsExtracted = { [weak self] cameraURL, extracted in
             guard let self, !extracted.moments.isEmpty else { return }
             let standardized = cameraURL.standardizedFileURL

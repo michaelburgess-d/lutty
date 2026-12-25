@@ -444,7 +444,8 @@ extension Workspace {
                                                 current: { resolvedGrade(for: $0) },
                                                 currentMoments: { clipMoments(for: $0) },
                                                 currentMark: { workflow.mark(for: $0) },
-                                                currentNotes: { postNotes(for: $0) }) else {
+                                                currentNotes: { postNotes(for: $0) },
+                                                currentSnapshots: { Self.encoded(snapshots(for: $0)) }) else {
             if let problem = editHistory.availability(direction, scope: scope, target: target).reason {
                 status = problem
                 luttyAnnounce(problem)
@@ -508,12 +509,14 @@ extension Workspace {
         if !application.notes.isEmpty {
             applyHistoryNotes(application.notes)
         }
+        applyHistorySnapshots(application.snapshots)
         if let order = application.order { saveFinishOrder(order) }
         let lost = applyHistoryMembership(application.membership)
         let affected = Set(application.grades.keys)
             .union(application.moments.keys)
             .union(application.marks.keys)
             .union(application.notes.keys)
+            .union(application.snapshots.keys)
             .union(application.membership.map(\.media))
             .union(applyHistoryRelinks(application.relinks, direction))
         if let currentSelection, application.grades[currentSelection] != nil,

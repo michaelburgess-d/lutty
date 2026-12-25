@@ -786,13 +786,14 @@ extension Workspace {
             guard segDuration > 1e-6 else { continue }
             if seg.isGap { continue }
             clipEditedSeconds += segDuration
+            let isExcluded = config.excludedSegments.contains(seg.id) || config.excludedSegments.contains(seg.sectionID)
 
             if seg.isFreeze {
                 let covered = track.covers(sourceSeconds: seg.sourceStart)
                 if covered { trackedEditedSeconds += segDuration }
                 spans.append(.init(id: nextID, start: seg.start, end: seg.end, tracked: covered))
                 nextID += 1
-                if !covered && rawLostRanges.contains(where: { $0.contains(seg.sourceStart, tolerance: tolerance) }) {
+                if !covered && !isExcluded && rawLostRanges.contains(where: { $0.contains(seg.sourceStart, tolerance: tolerance) }) {
                     lostSpans.append(.init(id: nextLostID, start: seg.start, end: seg.end))
                     nextLostID += 1
                 }
@@ -816,7 +817,7 @@ extension Workspace {
                 nextID += 1
             }
 
-            if !rawLostRanges.isEmpty {
+            if !rawLostRanges.isEmpty, !isExcluded {
                 for (lStart, lEnd) in projectedIntervals(from: rawLostRanges, in: seg) {
                     lostSpans.append(.init(id: nextLostID, start: lStart, end: lEnd))
                     nextLostID += 1
@@ -862,7 +863,7 @@ extension Workspace {
             summary += ", \(dedupCuts.count) cut" + (dedupCuts.count == 1 ? "" : "s") + " detected"
         }
         if !lostSpans.isEmpty {
-            summary += ", \(lostSpans.count) lost span" + (lostSpans.count == 1 ? "" : "s")
+            summary += ", \(lostSpans.count) gap" + (lostSpans.count == 1 ? "" : "s")
         }
         if !dedupCorrections.isEmpty {
             summary += ", \(dedupCorrections.count) correction" + (dedupCorrections.count == 1 ? "" : "s")
