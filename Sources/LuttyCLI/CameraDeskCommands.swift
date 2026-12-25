@@ -225,13 +225,16 @@ extension CameraCommands {
         let found = try await cancellable {
             let watcher = CameraHardware.current.watcher
             let sonyOnUSB = CameraHardware.current.sonyOnUSB()
+            // Handing over a camera takes macOS up to ten seconds. One that is still missing then, such as a camera
+            // left in Mass Storage with its card in a reader, must not hold up the card.
+            let sonyDeadline = ContinuousClock.now.advanced(by: .seconds(12))
             let list = await watcher.found(
                 within: .seconds(seconds),
                 grace: .milliseconds(600),
                 stopEarly: { $0.contains { $0.link == .remote } },
                 keepWaiting: { list in
                     if watcher.isCheckingVolumes { return true }
-                    if let sonyName = sonyOnUSB, !Self.containsSony(list, named: sonyName) { return true }
+                    if let sonyName = sonyOnUSB, ContinuousClock.now < sonyDeadline, !Self.containsSony(list, named: sonyName) { return true }
                     return false
                 }
             )

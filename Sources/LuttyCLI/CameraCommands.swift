@@ -710,7 +710,7 @@ enum CameraCommands {
         }
     }
 
-    /// Installs SIGINT and SIGTERM handlers until cancelled, calling `onSignal` on each signal.
+    /// Calls `onSignal` on each SIGINT and SIGTERM until `stopHandling` is called.
     static func handleSignals(_ onSignal: @escaping @Sendable () -> Void) -> [any DispatchSourceSignal] {
         [SIGINT, SIGTERM].map { number in
             signal(number, SIG_IGN)
@@ -721,12 +721,18 @@ enum CameraCommands {
         }
     }
 
+    /// Lets Ctrl-C end the command again, for whatever it still does after the handled work.
+    static func stopHandling(_ signals: [any DispatchSourceSignal]) {
+        signals.forEach { $0.cancel() }
+        for number in [SIGINT, SIGTERM] { signal(number, SIG_DFL) }
+    }
+
     /// Runs cancellable work under SIGINT/SIGTERM so Ctrl-C reports `E_CANCELLED` cleanly.
     static func cancellable<T: Sendable>(_ body: @escaping @Sendable () async throws -> T) async throws -> T {
         let work = Task { try await body() }
         let signals = handleSignals { work.cancel() }
         let outcome = await work.result
-        signals.forEach { $0.cancel() }
+        stopHandling(signals)
         do { return try outcome.get() } catch {
             if error is CancellationError { throw CLIError.failed("E_CANCELLED", "Stopped.") }
             throw failure(error)
@@ -762,7 +768,7 @@ enum CameraCommands {
         }
         let outcome = await work.result
         let closing = await session.close()
-        signals.forEach { $0.cancel() }
+        stopHandling(signals)
         do { return (try outcome.get(), closing.notRestored) } catch { throw failure(error, notRestored: closing.notRestored) }
     }
 

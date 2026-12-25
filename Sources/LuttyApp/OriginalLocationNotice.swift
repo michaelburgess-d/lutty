@@ -272,7 +272,8 @@ extension Workspace {
         let url = item.mediaFile
         originalLocationNotices.beginDrag(
             urls: [url],
-            knownMetadata: { [weak self] item in self?.mediaCatalog.metadata(for: item) }
+            // Media may have read it only for the copy that is dragged.
+            knownMetadata: { [weak self] file in self?.mediaCatalog.metadata(for: file) ?? self?.mediaCatalog.metadata(for: item) }
         )
         return NSItemProvider(object: url as NSURL)
     }

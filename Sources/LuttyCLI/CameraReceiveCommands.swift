@@ -20,7 +20,7 @@ extension CameraCommands {
             throw (error as? ReceiverError).map(receiverFailure) ?? failure(error)
         }
         let signals = handleSignals { stop.request() }
-        defer { signals.forEach { $0.cancel() } }
+        defer { stopHandling(signals) }
         let start = ContinuousClock.now
         let timer = Task {
             try await stop.sleep(.seconds(length))

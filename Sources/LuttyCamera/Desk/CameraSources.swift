@@ -29,6 +29,8 @@ final class CardVolumeSource: PresenceSource, @unchecked Sendable {
     private var report: (@Sendable ([FoundCamera]) -> Void)?
     private var volumes: [String: VolumeEntry] = [:]
     private var mounts = 0
+    /// Drone storage that has appeared and not mounted yet, by disk.
+    private var mounting: Set<String> = []
 
     var isCheckingVolumes: Bool { checking.withLock { $0 } }
 
@@ -60,8 +62,14 @@ final class CardVolumeSource: PresenceSource, @unchecked Sendable {
     private func update(_ disk: DADisk) {
         guard let key = Self.key(disk) else { return }
         let description = DADiskCopyDescription(disk) as? [String: Any] ?? [:]
-        guard let url = Self.candidate(description) else { return remove(disk) }
+        guard let url = Self.candidate(description) else {
+            if volumes[key] == nil, Self.isCardFormat(description), Self.usbDevice(disk).identity?.maker == .dji {
+                return waitToMount(key)
+            }
+            return remove(disk)
+        }
         guard volumes[key]?.url != url else { return }
+        mounting.remove(key)
         mounts += 1
         let mount = mounts, device = Self.usbDevice(disk)
         let groupKey: String
@@ -101,13 +109,25 @@ final class CardVolumeSource: PresenceSource, @unchecked Sendable {
     }
 
     private func remove(_ disk: DADisk) {
-        guard let key = Self.key(disk), let old = volumes.removeValue(forKey: key) else { return }
+        guard let key = Self.key(disk) else { return }
+        mounting.remove(key)
+        let old = volumes.removeValue(forKey: key)
         syncChecking()
-        if old.isCard { publish() }
+        if old?.isCard == true { publish() }
+    }
+
+    /// A card takes up to ten seconds to mount. After that it was ejected, or can't be read.
+    private func waitToMount(_ key: String) {
+        guard mounting.insert(key).inserted else { return }
+        syncChecking()
+        queue.asyncAfter(deadline: .now() + 12) { [self] in
+            mounting.remove(key)
+            syncChecking()
+        }
     }
 
     private func syncChecking() {
-        let pending = volumes.values.contains { $0.isChecking && $0.maker == .dji }
+        let pending = !mounting.isEmpty || volumes.values.contains { $0.isChecking && $0.maker == .dji }
         checking.withLock { $0 = pending }
     }
 
@@ -138,11 +158,16 @@ final class CardVolumeSource: PresenceSource, @unchecked Sendable {
 
     /// The mount point, if this is a removable or ejectable volume on a local disk, formatted as cards are.
     static func candidate(_ description: [String: Any]) -> URL? {
+        guard isCardFormat(description) else { return nil }
+        return description[kDADiskDescriptionVolumePathKey as String] as? URL
+    }
+
+    private static func isCardFormat(_ description: [String: Any]) -> Bool {
         func flag(_ key: CFString) -> Bool { description[key as String] as? Bool ?? false }
         guard !flag(kDADiskDescriptionVolumeNetworkKey),
               flag(kDADiskDescriptionMediaRemovableKey) || flag(kDADiskDescriptionMediaEjectableKey),
-              let format = description[kDADiskDescriptionVolumeKindKey as String] as? String, cardFormats.contains(format) else { return nil }
-        return description[kDADiskDescriptionVolumePathKey as String] as? URL
+              let format = description[kDADiskDescriptionVolumeKindKey as String] as? String else { return false }
+        return cardFormats.contains(format)
     }
 
     /// The USB device a disk belongs to: the camera or drone itself, or a card reader.
