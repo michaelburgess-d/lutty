@@ -13,6 +13,56 @@ public enum CameraLink: Hashable, Sendable {
     case transferOnly
 }
 
+/// What a picture source can do, and the plain words used for it on screen.
+public struct SourceCapabilities: Hashable, Sendable {
+    /// Can switch to Shoot (live view, shutter, remote control), or show how to choose Remote Shoot.
+    public var canShoot: Bool
+    /// The device itself keeps star ratings on its files or card.
+    public var hasCameraStars: Bool
+    /// Lutty can change settings on the device (and puts them back on leave), or set up Wi-Fi sending.
+    public var hasCameraSettings: Bool
+    /// Uses Sony connection guidance (Remote Shoot, Imaging Edge, Wi-Fi receiving).
+    public var hasConnectionHelp: Bool
+    /// Plain name in a sentence, such as "the camera", "the drone", "Photos" or "the iPhone".
+    public var subject: String
+    /// Where the files live, for "Nothing changes <place>." or "Everything <place>.".
+    public var place: String
+    /// Capitalised short name for headings and buttons, such as "Camera", "Drone", "Photos" or "iPhone".
+    public var title: String
+
+    public init(canShoot: Bool, hasCameraStars: Bool, hasCameraSettings: Bool, hasConnectionHelp: Bool,
+                subject: String, place: String, title: String) {
+        self.canShoot = canShoot
+        self.hasCameraStars = hasCameraStars
+        self.hasCameraSettings = hasCameraSettings
+        self.hasConnectionHelp = hasConnectionHelp
+        self.subject = subject
+        self.place = place
+        self.title = title
+    }
+
+    /// `subject` at the start of a sentence, such as "The camera" or "The iPhone".
+    public var sentenceSubject: String { subject.prefix(1).uppercased() + subject.dropFirst() }
+
+    /// The target in a title-cased button, such as "the Camera", "the iPhone" or "Photos".
+    public var waitingTarget: String { subject.hasPrefix("the ") ? "the \(title)" : title }
+
+    public static let sony = SourceCapabilities(
+        canShoot: true, hasCameraStars: true, hasCameraSettings: true, hasConnectionHelp: true,
+        subject: "the camera", place: "on the card", title: "Camera"
+    )
+
+    public static let photos = SourceCapabilities(
+        canShoot: false, hasCameraStars: false, hasCameraSettings: false, hasConnectionHelp: false,
+        subject: "Photos", place: "in Photos", title: "Photos"
+    )
+
+    public static let iPhone = SourceCapabilities(
+        canShoot: false, hasCameraStars: false, hasCameraSettings: false, hasConnectionHelp: false,
+        subject: "the iPhone", place: "on the iPhone", title: "iPhone"
+    )
+}
+
 /// A camera or card that is connected now. Finding it opens no session and sends no command.
 public struct CameraPresence: Hashable, Identifiable, Sendable {
     /// Lasts as long as this connection. A new connection gets a new ID. Never a serial number.
@@ -20,11 +70,13 @@ public struct CameraPresence: Hashable, Identifiable, Sendable {
     /// A name to show, such as "Sony A7C II" or the volume's name.
     public var name: String
     public var link: CameraLink
+    public var capabilities: SourceCapabilities
 
-    public init(id: UUID = UUID(), name: String, link: CameraLink) {
+    public init(id: UUID = UUID(), name: String, link: CameraLink, capabilities: SourceCapabilities = .sony) {
         self.id = id
         self.name = name
         self.link = link
+        self.capabilities = capabilities
     }
 }
 

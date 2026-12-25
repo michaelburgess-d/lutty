@@ -7,6 +7,7 @@ struct FoundCamera: Hashable, Sendable {
     var key: String
     var name: String
     var link: CameraLink
+    var capabilities: SourceCapabilities = .sony
 
     /// "Sony A7C II" for the name the camera gives itself.
     static func displayName(_ name: String) -> String {
@@ -84,7 +85,7 @@ public final class CameraWatcher: CameraWatching, @unchecked Sendable {
                     // A changed link counts as a new connection, because what can be done with it changed.
                     let entry = Entry(source: index, found: found), id = state.ids[entry] ?? UUID()
                     ids[entry] = id
-                    return CameraPresence(id: id, name: found.name, link: found.link)
+                    return CameraPresence(id: id, name: found.name, link: found.link, capabilities: found.capabilities)
                 }
             }
             state.ids = ids
@@ -110,16 +111,16 @@ public final class SimulatedWatcher: CameraWatching {
     private let source: Source
     private let watcher: CameraWatcher
 
-    public init(_ link: CameraLink? = nil, name: String = "Sony A7C II") {
-        source = Source(list: .init(initialState: link.map { [FoundCamera(key: "simulated", name: name, link: $0)] } ?? []))
+    public init(_ link: CameraLink? = nil, name: String = "Sony A7C II", capabilities: SourceCapabilities = .sony) {
+        source = Source(list: .init(initialState: link.map { [FoundCamera(key: "simulated", name: name, link: $0, capabilities: capabilities)] } ?? []))
         watcher = CameraWatcher(sources: [source])
     }
 
     public func presences() -> AsyncStream<[CameraPresence]> { watcher.presences() }
 
     /// Connects, changes or (with nil) disconnects the simulated camera.
-    public func set(_ link: CameraLink?, name: String = "Sony A7C II") {
-        let list = link.map { [FoundCamera(key: "simulated", name: name, link: $0)] } ?? []
+    public func set(_ link: CameraLink?, name: String = "Sony A7C II", capabilities: SourceCapabilities = .sony) {
+        let list = link.map { [FoundCamera(key: "simulated", name: name, link: $0, capabilities: capabilities)] } ?? []
         source.list.withLock { $0 = list }
         source.report.withLock { $0 }?(list)
     }

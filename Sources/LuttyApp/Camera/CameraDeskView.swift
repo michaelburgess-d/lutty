@@ -46,9 +46,11 @@ private struct DeskContent: View {
                 DeskPanel(symbol: "camera", title: "Connecting to the camera…", isWaiting: true,
                           lines: ["This takes a few seconds."])
             case .failed(let reason):
-                DeskPanel(symbol: "exclamationmark.triangle", title: "The camera is connected but not answering",
-                          lines: [reason, "Close other apps that use the camera, such as Imaging Edge or Photos. Then try again."],
-                          actionTitle: "Try Again", action: desk.tryAgain)
+                let lines = desk.capabilities.hasConnectionHelp
+                    ? [reason, "Close other apps that use the camera, such as Imaging Edge or Photos. Then try again."]
+                    : [reason]
+                DeskPanel(symbol: "exclamationmark.triangle", title: "\(desk.capabilities.sentenceSubject) is connected but not answering",
+                          lines: lines, actionTitle: "Try Again", action: desk.tryAgain)
             case .released:
                 DeskPanel(symbol: "moon", title: "Lutty let go of the camera", lines: ["It does this when the Mac sleeps or Lutty was about to quit."],
                           actionTitle: "Connect Again", action: desk.tryAgain)
@@ -176,7 +178,7 @@ private struct DeskTopBar: View {
             ReceiveControl(desk: desk, receiver: desk.receiver)
             if desk.screen == .pick, desk.library == .ready, !desk.roll.items.isEmpty { piles }
             LuttyCloseButton(label: "Leave Camera",
-                             detail: desk.source == .camera ? "Go back to Lutty. The camera's settings go back too." : "Go back to Lutty.",
+                             detail: desk.capabilities.hasCameraSettings ? "Go back to Lutty. The camera's settings go back too." : "Go back to Lutty.",
                              accessibilityIdentifier: "lutty.camera.leave", key: ControlKey.camera(.leave), action: desk.leave)
         }
         .padding(.horizontal, 14)
@@ -268,10 +270,10 @@ private struct DeskTopBar: View {
 
     private func tooltip(_ pile: PickPile) -> String {
         switch pile {
-        case .picks: desk.source == .camera ? "Pictures with five stars, from the camera or from Lutty. New ones come first."
+        case .picks: desk.capabilities.hasCameraStars ? "Pictures with five stars, from the camera or from Lutty. New ones come first."
             : "Pictures you gave five stars in Lutty. New ones come first."
         case .review: "Not decided yet. Each burst is one picture, the best of it, and the blurred ones come last."
-        case .all: desk.source == .photos ? "The newest \(CameraDesk.photosLimit) photos and clips in Photos." : "Everything \(desk.source.place)."
+        case .all: desk.source == .photos ? "The newest \(CameraDesk.photosLimit) photos and clips in Photos." : "Everything \(desk.capabilities.place)."
         }
     }
 }

@@ -109,7 +109,7 @@ public extension CameraPresence {
     func screen(shooting: Bool? = nil) -> DeskScreen {
         switch link {
         case .remote: shooting == false ? .pick : .shoot
-        case .storage: shooting == true ? .needsRemote : .pick
+        case .storage: shooting == true && capabilities.canShoot ? .needsRemote : .pick
         case .streaming(let id): .webcam(deviceID: id)
         case .transferOnly: .transferOnly
         }

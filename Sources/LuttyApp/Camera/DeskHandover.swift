@@ -12,13 +12,13 @@ final class DeskHandover: ObservableObject {
         /// How many are on this Mac.
         var done: Int
         var total: Int
-        /// The camera or iPhone went away, and the rest follows when it is back.
+        /// The device went away, and the rest follows when it is back.
         var isWaiting = false
-        var isPhone = false
+        var capabilities: SourceCapabilities = .sony
 
         var title: String {
             if !isWaiting { return "Copying \(min(total, done + 1)) of \(total)" }
-            return done == 0 ? (isPhone ? "Waiting for the iPhone" : "Waiting for the Camera") : "Open \(done) Now"
+            return done == 0 ? "Waiting for \(capabilities.waitingTarget)" : "Open \(done) Now"
         }
     }
 
@@ -44,7 +44,7 @@ final class DeskHandover: ObservableObject {
         failures = [:]
         opensNow = false
         named = Set(desk.toStyle.map(\.id))
-        progress = Progress(done: 0, total: desk.toStyle.count, isPhone: desk.source == .iPhone)
+        progress = Progress(done: 0, total: desk.toStyle.count, capabilities: desk.capabilities)
         task = Task { [weak self] in await self?.run() }
     }
 
@@ -77,12 +77,13 @@ final class DeskHandover: ObservableObject {
             let wanted = wanted(desk), left = wanted.filter { copies[$0.id] == nil && failures[$0.id] == nil }
             guard !left.isEmpty else { break }
             let isPhone = desk.source == .iPhone
+            let capabilities = desk.capabilities
             let doneCount = wanted.count - left.count, totalCount = wanted.count
             if !isRetryingPhone {
-                show(Progress(done: doneCount, total: totalCount, isPhone: isPhone))
+                show(Progress(done: doneCount, total: totalCount, capabilities: capabilities))
             }
             guard let item = left.first(where: { !stuck.contains($0.id) }) else {
-                show(Progress(done: wanted.count { copies[$0.id] != nil }, total: wanted.count, isWaiting: true, isPhone: isPhone))
+                show(Progress(done: wanted.count { copies[$0.id] != nil }, total: wanted.count, isWaiting: true, capabilities: capabilities))
                 try? await Task.sleep(for: isPhone ? .seconds(1) : .milliseconds(300))
                 if opensNow { break }
                 if isPhone {
@@ -108,7 +109,7 @@ final class DeskHandover: ObservableObject {
                         guard part > 0 else { return }
                         Task { @MainActor [weak self] in
                             guard let self, self.progress?.isWaiting == true else { return }
-                            self.show(Progress(done: doneCount, total: totalCount, isWaiting: false, isPhone: isPhone))
+                            self.show(Progress(done: doneCount, total: totalCount, isWaiting: false, capabilities: capabilities))
                         }
                     }
                 }
@@ -134,7 +135,7 @@ final class DeskHandover: ObservableObject {
                     }
                 } else {
                     isRetryingPhone = false
-                    failures[item.id] = "\(item.name) failed: \(FailureText.cameraReason(for: error, doing: isPhone ? "copy a picture from the iPhone" : "copy a picture from the camera"))"
+                    failures[item.id] = "\(item.name) failed: \(FailureText.cameraReason(for: error, doing: "copy a picture from \(capabilities.subject)"))"
                 }
             }
         }
@@ -144,7 +145,7 @@ final class DeskHandover: ObservableObject {
     private func show(_ new: Progress) {
         guard new != progress else { return }
         if new.isWaiting, progress?.isWaiting != true {
-            luttyAnnounce(new.isPhone ? "The iPhone is disconnected." : "The camera is disconnected.", urgent: true)
+            luttyAnnounce("\(new.capabilities.sentenceSubject) is disconnected.", urgent: true)
         }
         progress = new
     }

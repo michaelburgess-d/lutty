@@ -42,7 +42,9 @@ extension CameraCommands {
         case .storage(let volume):
             row["mode"] = "storage"
             row["volume"] = volume.path(percentEncoded: false)
-            row["next"] = "camera latest reads this card. To control the camera, choose Remote Shoot (PC Remote) on it."
+            row["next"] = presence.capabilities.hasConnectionHelp
+                ? "camera latest reads this card. To control the camera, choose Remote Shoot (PC Remote) on it."
+                : "Open the Camera page in Lutty to browse and copy from this card."
         case .streaming:
             row["mode"] = "streaming"
             row["next"] = "The camera is a webcam now, so record commands can use it. \(chooseRemote)"

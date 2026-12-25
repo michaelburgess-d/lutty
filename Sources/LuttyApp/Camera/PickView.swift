@@ -67,11 +67,14 @@ struct PickView: View {
     }
 
     @ViewBuilder private var emptyCard: some View {
-        if desk.source == .camera { emptyCamera } else { emptyLibrary }
+        switch desk.source {
+        case .camera: emptyCamera
+        case .photos, .iPhone: emptyLibrary
+        }
     }
 
     @ViewBuilder private var emptyLibrary: some View {
-        let name = desk.source == .photos ? "Photos" : "the iPhone"
+        let name = desk.capabilities.subject
         switch desk.listing {
         case .reading:
             DeskPanel(symbol: "photo.on.rectangle.angled", title: "Reading \(name)…", isWaiting: true, lines: ["The newest pictures come first."])
@@ -85,7 +88,7 @@ struct PickView: View {
                     "Allow Full Access for Lutty in System Settings, under Privacy & Security › Photos, then try again.",
                 ], actionTitle: "Open Privacy Settings", action: desk.openPhotosSettings, others: [.init("Try Again", desk.tryAgain)])
             } else {
-                DeskPanel(symbol: "photo.on.rectangle.angled", title: "No pictures \(desk.source.place)", lines: [
+                DeskPanel(symbol: "photo.on.rectangle.angled", title: "No pictures \(desk.capabilities.place)", lines: [
                     desk.source == .photos ? "Screenshots and screen recordings are left out."
                         : "Photos that are only in iCloud are not on the iPhone. Choose Photos for those.",
                 ])
@@ -152,7 +155,7 @@ struct PickView: View {
                                 .accessibilityIdentifier("lutty.camera.showReview")
                         }
                         Button("Show All") { desk.choose(.all) }.buttonStyle(LuttyButtonStyle())
-                            .optionTooltip("Show All", detail: "Everything \(desk.source.place).", key: ControlKey.camera(.pile(.all)))
+                            .optionTooltip("Show All", detail: "Everything \(desk.capabilities.place).", key: ControlKey.camera(.pile(.all)))
                             .accessibilityIdentifier("lutty.camera.showAll")
                     }
                 }
@@ -194,7 +197,7 @@ struct PickView: View {
                 case .pick: Text("★★★★★").foregroundStyle(LuttyTheme.accent).accessibilityLabel("Five stars")
                 case .reject: Text("Rejected").foregroundStyle(LuttyTheme.warning)
                 case .unmarked:
-                    if (1...4).contains(item.rating) {
+                    if desk.capabilities.hasCameraStars, (1...4).contains(item.rating) {
                         Text(String(repeating: "★", count: item.rating)).accessibilityLabel("\(item.rating) stars from the camera")
                     }
                 }
@@ -246,7 +249,7 @@ struct PickView: View {
     @ViewBuilder private var stageNote: some View {
         switch desk.shown.stage {
         case .slow:
-            note(desk.source == .camera ? "Still getting this picture from the camera…" : "Still getting this picture…", isWaiting: true)
+            note(desk.capabilities.hasConnectionHelp ? "Still getting this picture from the camera…" : "Still getting this picture…", isWaiting: true)
         case .quick where desk.shown.isInCloud:
             note("Small preview only. The full \(desk.current?.kind == .clip ? "clip" : "photo") is in iCloud, and is downloaded when you use it.")
         case .quick where desk.current?.kind == .photo && desk.current?.hasJPEG == false && desk.current?.canOpen == true:
@@ -255,7 +258,7 @@ struct PickView: View {
             note("Preview only. Import copies the RAW file.")
         case .quick where desk.current?.kind == .clip && desk.source == .iPhone:
             note("A small preview. Import brings the full clip.")
-        case .quick where desk.current?.kind == .clip && desk.source == .camera:
+        case .quick where desk.current?.kind == .clip && desk.capabilities.canShoot && !desk.isMounted:
             note("The camera only shows clips this small. Import brings the full clip.")
         case .failed(let reason):
             note(desk.shown.image == nil ? reason : "Small preview only. \(reason)", symbol: "exclamationmark.triangle")
@@ -347,7 +350,8 @@ private struct DeskFilmstrip: View {
 
     private func tile(_ item: RollItem, count: Int) -> some View {
         let id = item.id
-        return DeskFilmTile(item: item, mark: desk.roll.mark(item), count: count, isCurrent: id == desk.selection.current,
+        return DeskFilmTile(item: item, mark: desk.roll.mark(item), showsCameraStars: desk.capabilities.hasCameraStars,
+                            count: count, isCurrent: id == desk.selection.current,
                             isSelected: desk.selection.range.contains(id), isDone: desk.roll.done.contains(id),
                             store: desk.tiles, tile: desk.tiles.tile(id), click: { desk.click(id, modifiers: $0) },
                             openBurst: { desk.openBurst(id) })
@@ -373,7 +377,7 @@ private struct DeskFilmstrip: View {
             LuttyNativeMenu.addItem(to: menu, title: "Show All \(count) of This Burst", symbol: "square.stack") { desk.openBurst(item.id) }
         }
         LuttyNativeMenu.addItem(to: menu, title: "Mark as Seen", symbol: "eye",
-                                toolTip: "Take it out of To Review. Nothing changes \(desk.source.place).") { desk.markSeen(item.id) }
+                                toolTip: "Take it out of To Review. Nothing changes \(desk.capabilities.place).") { desk.markSeen(item.id) }
         return menu
     }
 }
@@ -447,8 +451,7 @@ struct DeskBar<Extra: View>: View {
             extra()
             Spacer(minLength: 4)
             if let progress = handover.progress, progress.isWaiting {
-                Text(progress.isPhone ? "The iPhone is disconnected. The rest follows when it is back."
-                     : "The camera is disconnected. The rest follows when it is back.")
+                Text("\(progress.capabilities.sentenceSubject) is disconnected. The rest follows when it is back.")
                     .font(LuttyTheme.secondaryFont).lineLimit(2).multilineTextAlignment(.trailing)
                     .accessibilityIdentifier("lutty.camera.waiting")
             }

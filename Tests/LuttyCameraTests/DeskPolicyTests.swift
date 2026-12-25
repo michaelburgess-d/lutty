@@ -153,5 +153,16 @@ struct DeskPolicyTests {
         #expect(RollFileCache.budget(free: 40_000_000_000, used: 5_000_000_000) == 9_000_000_000)
         #expect(RollFileCache.budget(free: 9_000_000_000, used: 3_000_000_000) == 2_000_000_000)
         #expect(RollFileCache.budget(free: 5_000_000_000, used: 0) == 0)
+
+        // Capabilities decide what a source can do and how it is named.
+        let nonShooting = SourceCapabilities(canShoot: false, hasCameraStars: false, hasCameraSettings: false, hasConnectionHelp: false,
+                                             subject: "the drone", place: "on the drone", title: "Drone")
+        let cardURL = URL(fileURLWithPath: "/Volumes/Card")
+        #expect(CameraPresence(name: "Sony A7C II", link: .storage(cardURL), capabilities: .sony).screen(shooting: true) == .needsRemote)
+        #expect(CameraPresence(name: "DJI Avata 2", link: .storage(cardURL), capabilities: nonShooting).screen(shooting: true) == .pick)
+        #expect(SourceCapabilities.sony.sentenceSubject == "The camera" && SourceCapabilities.sony.waitingTarget == "the Camera")
+        #expect(SourceCapabilities.iPhone.sentenceSubject == "The iPhone" && SourceCapabilities.iPhone.waitingTarget == "the iPhone")
+        #expect(SourceCapabilities.photos.sentenceSubject == "Photos" && SourceCapabilities.photos.waitingTarget == "Photos")
+        #expect(nonShooting.sentenceSubject == "The drone" && nonShooting.waitingTarget == "the Drone")
     }
 }

@@ -44,14 +44,6 @@ final class CameraDesk: ObservableObject {
         case camera = "Camera", photos = "Photos", iPhone = "iPhone"
 
         var id: Self { self }
-        /// For the words that name it: "Nothing changes on the card."
-        var place: String {
-            switch self {
-            case .camera: "on the card"
-            case .photos: "in Photos"
-            case .iPhone: "on the iPhone"
-            }
-        }
     }
 
     /// What Photos or the iPhone needs before there is anything to show. Always ready for a camera.
@@ -110,6 +102,8 @@ final class CameraDesk: ObservableObject {
     @Published private(set) var isLimitedPhotos = false
     @Published private(set) var screen = DeskScreen.connect
     @Published private(set) var presence: CameraPresence?
+    /// Capabilities of the attached device, kept while its roll remains on screen after unplugging.
+    @Published private(set) var activeCapabilities: SourceCapabilities?
     @Published private(set) var connection = Connection.none
     @Published private(set) var listing = Listing.reading
     @Published private(set) var roll = DeskRoll()
@@ -435,6 +429,7 @@ final class CameraDesk: ObservableObject {
         receiver.closePage()
         detach()
         presence = nil
+        activeCapabilities = nil
         screen = .connect
         source = .camera
         library = .ready
@@ -509,13 +504,16 @@ final class CameraDesk: ObservableObject {
 
     func tryAgain() {
         detach()
-        guard source == .camera else { return openLibrary() }
-        attach(DeskArrivals.best(presences) ?? presence)
+        switch source {
+        case .camera: attach(DeskArrivals.best(presences) ?? presence)
+        case .photos, .iPhone: openLibrary()
+        }
     }
 
     /// Changes the screen, or the session, to suit what is connected now.
     private func adapt(arrived: [CameraPresence]) {
-        if source != .camera {
+        switch source {
+        case .photos, .iPhone:
             // Only a newly arrived camera or card switches away from Photos or iPhone, and never changes the remembered source.
             guard let best = DeskArrivals.best(arrived), sourceLock == nil, library != .asking else { return }
             endCloseLook()
@@ -523,6 +521,7 @@ final class CameraDesk: ObservableObject {
             receiver.closePage()
             detach()
             presence = nil
+            activeCapabilities = nil
             clearPictures()
             hasActed = false
             autoChoice = nil
@@ -534,6 +533,8 @@ final class CameraDesk: ObservableObject {
             attach(best)
             tellIfIdle()
             return
+        case .camera:
+            break
         }
         if let presence, presences.contains(presence) {
             // Something better may have joined, such as Remote Shoot after MTP.
@@ -556,13 +557,17 @@ final class CameraDesk: ObservableObject {
         } else {
             presence = nil
             connection = .none
-            if receiver.isOn { screen = .pick } else if roll.items.isEmpty || !screen.showsPictures { screen = .connect }
+            if receiver.isOn { screen = .pick } else if roll.items.isEmpty || !screen.showsPictures {
+                screen = .connect
+                activeCapabilities = nil
+            }
             if screen == .pick { showCurrent() }
         }
     }
 
     private func attach(_ new: CameraPresence?) {
         presence = new
+        activeCapabilities = new?.capabilities
         screen = new?.screen(shooting: receiver.isOn ? false : nil) ?? (receiver.isOn ? .pick : .connect)
         switch new?.link {
         case .remote: openSession()
@@ -679,6 +684,7 @@ final class CameraDesk: ObservableObject {
         receiver.closePage()
         detach()
         presence = nil
+        activeCapabilities = nil
         clearPictures()
         hasActed = false
         autoChoice = nil
@@ -688,7 +694,10 @@ final class CameraDesk: ObservableObject {
         source = new
         services.defaults?.set(new.rawValue, forKey: Self.sourceKey)
         library = .ready
-        if new == .camera { attach(DeskArrivals.best(presences)) } else { openLibrary() }
+        switch new {
+        case .camera: attach(DeskArrivals.best(presences))
+        case .photos, .iPhone: openLibrary()
+        }
         tellIfIdle()
     }
 
@@ -729,9 +738,18 @@ final class CameraDesk: ObservableObject {
 
     // MARK: - Screens
 
-    var canSwitchScreen: Bool { presence != nil && (screen.showsPictures || screen == .needsRemote) }
-    /// The camera whose card is on screen has gone.
-    var isCardGone: Bool { source == .camera && presence == nil && sources.card != nil }
+    /// What the active source can do and what it is called.
+    var capabilities: SourceCapabilities {
+        switch source {
+        case .camera: presence?.capabilities ?? activeCapabilities ?? .sony
+        case .photos: .photos
+        case .iPhone: .iPhone
+        }
+    }
+
+    var canSwitchScreen: Bool { presence != nil && capabilities.canShoot && (screen.showsPictures || screen == .needsRemote) }
+    /// The device whose card is on screen has gone.
+    var isCardGone: Bool { presence == nil && sources.card != nil && activeCapabilities != nil }
 
     func show(shooting: Bool) {
         guard let presence else { return }
@@ -767,11 +785,11 @@ final class CameraDesk: ObservableObject {
     // MARK: - Receiving
 
     /// Setting up changes the camera, so it needs the cable and Remote Shoot.
-    var canSetUpReceiving: Bool { session != nil && connection == .ready }
-    var canReceiveWithoutCable: Bool { source == .camera && presence == nil && receiver.isSetUp && screen.showsPictures }
+    var canSetUpReceiving: Bool { session != nil && connection == .ready && capabilities.hasCameraSettings }
+    var canReceiveWithoutCable: Bool { capabilities.hasConnectionHelp && presence == nil && receiver.isSetUp && screen.showsPictures }
 
     /// The card cannot be read because the camera sends its photos instead.
-    var offersReceiving: Bool { receiver.isSetUp && canSetUpReceiving }
+    var offersReceiving: Bool { capabilities.hasCameraSettings && receiver.isSetUp && canSetUpReceiving }
 
     /// Only ever on the person's own press.
     func startReceiving() {
@@ -791,7 +809,7 @@ final class CameraDesk: ObservableObject {
     }
 
     func receivingChanged() {
-        guard isOpen, source == .camera, presence == nil, receiver.state == .off, roll.items.isEmpty, screen == .pick else { return }
+        guard isOpen, capabilities.hasConnectionHelp, presence == nil, receiver.state == .off, roll.items.isEmpty, screen == .pick else { return }
         screen = .connect
     }
 
@@ -860,8 +878,8 @@ final class CameraDesk: ObservableObject {
         roll.replace(items + sources.received(without: items), new: new)
         sort()
         if !hasActed {
-            // The newest photo in Photos or on the iPhone is what the person came for.
-            let first = receiver.isOn || source != .camera ? .all : roll.firstPile
+            // Without camera stars, the newest item is what the person came for.
+            let first = receiver.isOn || !capabilities.hasCameraStars ? .all : roll.firstPile
             // Five-star pictures may only turn up among the older days, while the rest is on screen.
             if first != pile, wasEmpty || rows.pictures.isEmpty || (listing == .reading && first == .picks) {
                 show(first)
