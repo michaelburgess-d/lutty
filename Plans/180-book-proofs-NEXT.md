@@ -4,7 +4,9 @@
 
 **Built.** `collection proof` writes a PDF with one whole picture on each page: four page sizes, either orientation, a margin, captions, credits and a low-resolution list. The Collections page saves the same PDF from **Save As › PDF Proof**, and shows the pages first, singly or facing, drawn by the same code.
 
-**Left:** everything else below, starting with facing pages in the PDF itself and more page layouts.
+Pages hold one picture, a pair or a contact sheet, and pictures fit or fill their space around a point you choose.
+
+**Left:** everything else below, such as section titles, notes chosen for print, reasoned page breaks and layout-ready folders.
 
 ## Layout
 

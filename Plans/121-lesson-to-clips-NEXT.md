@@ -2,6 +2,10 @@
 
 Turn one long recording — a lesson, talk, podcast, meeting or event — into a numbered sequence of finished short clips in one pass: find the segments, trim them cleanly, put a title card on each, name them in sequence and export them ready to publish. Born as "lesson to clips" for e-learning, designed to be useful for any long-form source. Approved for `-NEXT` on 7 Dec 2026 as part of the live technical educator set (plans 118–124).
 
+**Built.** Stage 1: **Make Clip Sequence…** on a video finds clips from Moments or silence, or takes them by hand. They can be reviewed, reordered, trimmed, split, merged and exported with the film's own edits, on their own page or with `clips`. The list is saved in the project with its own undo.
+
+**Left:** shapes, captions and a chapter list (being written), title cards, transcript titles, and editorial suggestions.
+
 ## Why
 
 The valuable unit of a two-hour lesson is rarely the two hours. It is the twelve explainers, demos and answers inside it — each worth publishing on its own as a course module, a searchable help clip or a social short. Today making those means a dozen rounds of manual selecting, trimming, titling, naming and exporting in Batch. The analysis to find the segments mostly exists (Moments in Plan 54, shots in Plan 30, transcripts in [Plan 20](20-captions-and-transcript-editing-NEXT.md)); what is missing is the assembly line that turns segments into finished, consistently presented clips.
