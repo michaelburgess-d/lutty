@@ -304,20 +304,26 @@ struct TimelineEditsTests {
         // Multi-range removal preserves unaffected gaps, speeds, shot volumes and rippleDelete preference,
         // and rejects removing the last playable frame.
         var transcriptTimeline = TimelineEdits()
-        let tMid = try #require(transcriptTimeline.split(at: seconds(4), sourceDuration: duration))
-        _ = try #require(transcriptTimeline.split(at: seconds(6), sourceDuration: duration))
+        let middleSplit = transcriptTimeline.split(at: seconds(4), sourceDuration: duration)
+        let tMid = try #require(middleSplit)
+        let lastSplit = transcriptTimeline.split(at: seconds(6), sourceDuration: duration)
+        #expect(lastSplit != nil)
         transcriptTimeline.rippleDelete = false
-        #expect(transcriptTimeline.delete(segmentID: tMid, sourceDuration: duration.seconds))
+        let deletedMiddle = transcriptTimeline.delete(segmentID: tMid, sourceDuration: duration.seconds)
+        #expect(deletedMiddle)
         let firstClipID = try #require(transcriptTimeline.segments(sourceDuration: duration).first?.id)
-        #expect(transcriptTimeline.setShotVolume(segmentID: firstClipID, gainDB: 2.5, sourceDuration: duration))
-        #expect(transcriptTimeline.remove(sourceRanges: [seconds(1)..<seconds(2), seconds(8)..<seconds(9)], sourceDuration: duration))
+        let volumeSet = transcriptTimeline.setShotVolume(segmentID: firstClipID, gainDB: 2.5, sourceDuration: duration)
+        #expect(volumeSet)
+        let removedTwo = transcriptTimeline.remove(sourceRanges: [seconds(1)..<seconds(2), seconds(8)..<seconds(9)], sourceDuration: duration)
+        #expect(removedTwo)
         #expect(transcriptTimeline.rippleDelete == false)
         let afterRemove = transcriptTimeline.segments(sourceDuration: duration)
         #expect(afterRemove.contains(where: { $0.isGap && abs($0.sourceStart - 4) < 1e-6 && abs($0.sourceEnd - 6) < 1e-6 }))
         #expect(afterRemove.filter { $0.kind == .clip && $0.sourceEnd <= 4 }.allSatisfy { $0.gainDB == 2.5 })
         #expect(abs((afterRemove.last?.end ?? 0) - 18.0) < 1e-6)
         var allRemoved = TimelineEdits()
-        #expect(!allRemoved.remove(sourceRanges: [seconds(0)..<duration], sourceDuration: duration))
+        let removedAll = allRemoved.remove(sourceRanges: [seconds(0)..<duration], sourceDuration: duration)
+        #expect(!removedAll)
 
         // Transcript review & apply: fillers, pauses with activity evidence, selection snapping,
         // transition blocking, estimated-boundary guard, and stale-basis rejection.
@@ -421,7 +427,8 @@ struct TimelineEditsTests {
 
         // A transition overlapping a proposed cut disables that proposal.
         var withTransition = TimelineEdits()
-        let joinID = try #require(withTransition.split(at: seconds(1.0), sourceDuration: clipDuration))
+        let joinSplit = withTransition.split(at: seconds(1.0), sourceDuration: clipDuration)
+        let joinID = try #require(joinSplit)
         withTransition.transitions = [TimelineTransition(incomingSectionID: joinID, kind: .dissolve, duration: 0.5)]
         let blockedFillers = try TranscriptEditor.buildReview(
             kind: .fillers, document: doc, timeline: withTransition, sourceDuration: clipDuration, snapper: snapper
