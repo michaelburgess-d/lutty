@@ -129,24 +129,33 @@ enum ProjectWorkspaceBridge {
     /// Acquires `.project.lock` (shared for read-only, exclusive for mutating), opens the package,
     /// executes `body`, and deterministically closes (or checkpoints and closes) `edits.sqlite`
     /// before releasing the lock.
+    ///
+    /// With `lastSavedIfOpen`, a project that Lutty has open is read without the lock, as it was last saved.
     static func withLockedProject<T>(
         at path: String,
         exclusive: Bool,
         timeout: Duration? = .seconds(2),
+        lastSavedIfOpen: Bool = false,
         _ body: (inout OpenedProjectPackage) async throws -> T
     ) async throws -> T {
         let url = packageURL(for: path)
-        let lock: ProjectPackageLockHandle
+        let lock: ProjectPackageLockHandle?
         do {
             lock = try ProjectPackageStore.acquireLock(for: url, exclusive: exclusive, timeout: timeout)
+        } catch ProjectError.projectLocked(_) where lastSavedIfOpen && !exclusive {
+            lock = nil
         } catch {
             throw mapProjectError(error)
         }
-        defer { lock.release() }
+        defer { lock?.release() }
 
         var opened: OpenedProjectPackage
         do {
-            opened = try await ProjectPackageStore.open(at: url, readOnly: !exclusive)
+            if lock == nil {
+                opened = try await openLastSaved(at: url)
+            } else {
+                opened = try await ProjectPackageStore.open(at: url, readOnly: !exclusive)
+            }
         } catch {
             throw mapProjectError(error)
         }
@@ -167,6 +176,33 @@ enum ProjectWorkspaceBridge {
             }
             throw mapProjectError(error)
         }
+    }
+
+    /// Set once a command has read a project that is open in Lutty, whose latest edits may not be saved yet.
+    @MainActor static var readLastSaved = false
+
+    /// Opens a project that something else has the lock of. Its edits are read in one transaction; its other files are
+    /// read again if they were saved meanwhile, so they all belong together.
+    private static func openLastSaved(at url: URL) async throws -> OpenedProjectPackage {
+        await MainActor.run { readLastSaved = true }
+        for _ in 0..<5 {
+            let before = try savedFiles(in: url)
+            let opened = try await ProjectPackageStore.open(at: url, readOnly: true)
+            if try savedFiles(in: url) == before { return opened }
+            await opened.libraryStore.close()
+            try await Task.sleep(for: .milliseconds(200))
+        }
+        throw ProjectError.projectLocked(url.lastPathComponent)
+    }
+
+    /// When each of the project's JSON files was last saved.
+    private static func savedFiles(in url: URL) throws -> [String: Date] {
+        let files = try FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "json" }
+        return try Dictionary(uniqueKeysWithValues: files.map { file in
+            (file.lastPathComponent,
+             try FileManager.default.attributesOfItem(atPath: file.path)[.modificationDate] as? Date ?? .distantPast)
+        })
     }
 
     // MARK: - Hydration (OpenedProjectPackage -> WorkspaceState)
@@ -753,7 +789,7 @@ enum ProjectWorkspaceBridge {
             }
         }
         if id == "palette search" {
-            return try await withLockedProject(at: projectPath, exclusive: false) { opened in
+            return try await withLockedProject(at: projectPath, exclusive: false, lastSavedIfOpen: true) { opened in
                 let (state, _) = try await hydrateWorkspaceState(from: opened)
                 return try AdditionalCommands.paletteSearch(command, state: state)
             }
@@ -796,7 +832,7 @@ enum ProjectWorkspaceBridge {
 
         let isReadOnly = isReadOnlyForProject(command)
         if isReadOnly {
-            return try await withLockedProject(at: projectPath, exclusive: false) { opened in
+            return try await withLockedProject(at: projectPath, exclusive: false, lastSavedIfOpen: true) { opened in
                 try validateCommandKind(id, for: opened.manifest)
                 let (state, _) = try await hydrateWorkspaceState(from: opened)
                 return try await WorkspaceOperation(
@@ -947,7 +983,9 @@ enum ProjectWorkspaceBridge {
         let tempWorkspace = tempDir.appending(path: "workspace.json")
 
         if !mutating {
-            let state: WorkspaceState = try await withLockedProject(at: projectPath, exclusive: false) { opened in
+            let state: WorkspaceState = try await withLockedProject(
+                at: projectPath, exclusive: false, lastSavedIfOpen: true
+            ) { opened in
                 try validateCommandKind(commandID, for: opened.manifest)
                 return try await hydrateWorkspaceState(from: opened).state
             }

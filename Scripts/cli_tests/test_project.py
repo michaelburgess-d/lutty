@@ -422,6 +422,12 @@ def project_relink_folder(cli, root):
         fcntl.flock(lock, fcntl.LOCK_SH)
         planned = _pcall(cli, project, "media", "missing", "relink-folder", moved, "--dry-run")
         _pcall(cli, project, "media", "missing", "relink-folder", moved, expected=("E_PROJECT_LOCKED", 1))
+    # Open in Lutty, a project can still be read as it was last saved, and nothing else can change it.
+    with (project / ".project.lock").open("a+b") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        assert _pcall(cli, project, "media", "missing", "list")["count"] == 2
+        assert _pcall(cli, project, "project", "info")["name"] == "Trip"
+        _pcall(cli, project, "media", "missing", "relink-folder", moved, expected=("E_PROJECT_LOCKED", 1))
     assert planned["dryRun"] is True and planned["relinked"] == expected_match, planned
     assert planned["unclear"] == expected_unclear and planned["skipped"] == planned["notFound"] == [], planned
     assert _pcall(cli, project, "media", "missing", "list")["count"] == 2
