@@ -205,6 +205,20 @@ public enum CompositeRender {
         return (probes, failures)
     }
 
+    /// Refuses a replaced screen while Hide Others is on. It is another recording, drawn after everything is covered, and
+    /// nobody has looked for people in it.
+    private static func refuseUncheckedReplacements(
+        in project: CompositeProject, sourceEdits: [String: CompositeSourceEditOverrides]
+    ) throws {
+        guard project.hideIgnoredRegions else { return }
+        for source in project.sources where source.role.isVisual {
+            guard sourceEdits[source.id]?.grade?.pictureReplacements.isEmpty == false else { continue }
+            let name = URL(fileURLWithPath: source.path).itemName
+            throw LuttyError.message("“\(name)” has a replaced screen, which Hide Others can’t check for people. "
+                + "Export “\(name)” from Video and use that movie here, or turn off Hide Others.")
+        }
+    }
+
     /// Renders a single composited frame of `plan` at `masterTime` in `GradeEngine.rec709` working space.
     public static func renderFrame(
         plan: CompositePlan,
@@ -219,6 +233,7 @@ public enum CompositeRender {
             return CIImage(color: .black).cropped(to: canvas)
         }
 
+        try refuseUncheckedReplacements(in: plan.project, sourceEdits: sourceEdits)
         let effectiveBase = effectiveBaseDirectory(for: plan.project, override: baseDirectory)
         var neededSourceIDs: Set<String> = []
         for sample in state.slotSamples.values {
@@ -293,6 +308,10 @@ public enum CompositeRender {
     ) async throws -> CompositionExportResult {
         try Task.checkCancellation()
         let effectiveBase = effectiveBaseDirectory(for: plan.project, override: baseDirectory)
+        if let blocker = CompositeRegions.exportPrivacyBlocker(for: plan, baseDirectory: effectiveBase) {
+            throw CompositeExportPrivacyRefusedError(blocker: blocker)
+        }
+        try refuseUncheckedReplacements(in: plan.project, sourceEdits: sourceEdits)
         let engine = GradeEngine(context: GradeEngine.overlappedContext())
 
         // 1. Refuse clips with replaced voice, validate screen replacements, and open shared readers.
@@ -709,7 +728,7 @@ public enum CompositeRender {
                 return CIImage(color: .black).cropped(to: canvas)
             }
 
-            var frameCache: [DecodedFrameKey: CIImage] = [:]
+            var frameCache: [DecodedFrameKey: (image: CIImage, start: CMTime)] = [:]
 
             let incomingImage = try renderScene(
                 state.scene,
@@ -743,7 +762,7 @@ public enum CompositeRender {
             slotSamples: [CompositeSlotRole: CompositeSlotSample],
             masterTime: CMTime,
             canvas: CGRect,
-            frameCache: inout [DecodedFrameKey: CIImage]
+            frameCache: inout [DecodedFrameKey: (image: CIImage, start: CMTime)]
         ) throws -> CIImage {
             var slotImages: [CompositeSlotRole: CIImage] = [:]
             slotImages.reserveCapacity(slotSamples.count)
@@ -760,8 +779,7 @@ public enum CompositeRender {
 
             var blurredSources: [String: CIImage] = [:]
             if case let .blurredSource(blurredID) = scene.titleCard?.background {
-                let sampleTime = plan.clock.sampleTime(for: SourceSlotID(blurredID), at: masterTime)
-                    ?? SourceSampleTime(sourceTime: .zero, localEditedTime: .zero)
+                let sampleTime = plan.blurredCardSample(forSourceID: blurredID, at: masterTime)
                 if let image = try fetchSourceImage(sourceID: blurredID, sample: sampleTime, frameCache: &frameCache) {
                     blurredSources[blurredID] = image
                 }
@@ -794,10 +812,11 @@ public enum CompositeRender {
         private func fetchSourceImage(
             sourceID: String,
             sample: SourceSampleTime,
-            frameCache: inout [DecodedFrameKey: CIImage]
+            frameCache: inout [DecodedFrameKey: (image: CIImage, start: CMTime)]
         ) throws -> CIImage? {
             let sourceTime = sample.sourceTime
             let rawImage: CIImage?
+            var frameStart: CMTime?
             if let still = stillImages[sourceID] {
                 rawImage = still
             } else if let pool {
@@ -808,17 +827,17 @@ public enum CompositeRender {
                     timescale: sourceTime.timescale
                 )
                 if let cached = frameCache[cacheKey] {
-                    rawImage = cached
-                } else if let decoded = try pool.frame(for: sharedSlotID, at: sourceTime) {
+                    (rawImage, frameStart) = (cached.image, cached.start)
+                } else if let decoded = try pool.timedFrame(for: sharedSlotID, at: sourceTime) {
                     frameCache[cacheKey] = decoded
-                    rawImage = decoded
+                    (rawImage, frameStart) = (decoded.image, decoded.start)
                 } else {
                     rawImage = nil
                 }
             } else {
                 rawImage = nil
             }
-            guard var image = rawImage else { return nil }
+            guard var image = rawImage, let source = plan.project.source(forID: sourceID) else { return nil }
 
             let overrides = sourceEdits[sourceID]
             var visualGrade = overrides?.effectiveVisualGrade()
@@ -831,17 +850,14 @@ public enum CompositeRender {
                 visualGrade = grade
             }
 
-            let timeSeconds = sourceTime.isNumeric ? sourceTime.seconds : 0
-            if let source = plan.project.source(forID: sourceID) {
-                image = CompositeRenderer.prepareSourceImage(
-                    image,
-                    source: source,
-                    at: timeSeconds,
-                    ignoreRegions: plan.project.ignoreRegions,
-                    hideIgnoredRegions: plan.project.hideIgnoredRegions,
-                    baseDirectory: baseDirectory
-                )
-            }
+            image = CompositeRenderer.prepareSourceImage(
+                image,
+                source: source,
+                in: plan.project,
+                at: sourceTime.isNumeric ? sourceTime.seconds : -1,
+                frameStart: frameStart?.seconds,
+                baseDirectory: baseDirectory
+            )
 
             if let grade = visualGrade {
                 let sharedSlotID = decodeSlotBySourceID[sourceID] ?? SourceSlotID(sourceID)

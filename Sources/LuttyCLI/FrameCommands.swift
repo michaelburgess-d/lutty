@@ -24,7 +24,7 @@ extension FrameCommands {
                 let state: WorkspaceState?
                 if let project {
                     state = try await ProjectWorkspaceBridge.withLockedProject(at: project, exclusive: false, lastSavedIfOpen: true) { opened in
-                        try ProjectWorkspaceBridge.validateCommandKind(c.command.id, for: opened.manifest)
+                        try ProjectWorkspaceBridge.validateCommandKind(c.command.id, in: opened)
                         return try await ProjectWorkspaceBridge.hydrateWorkspaceState(from: opened).state
                     }
                 } else {

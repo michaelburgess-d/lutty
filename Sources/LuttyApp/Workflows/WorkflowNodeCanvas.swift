@@ -1081,7 +1081,7 @@ struct WorkflowNodeCanvas: View {
                 WorkflowMiniPreviewCard(
                     selection: selection,
                     preview: preview,
-                    fallbackImage: workspace.posters.images[selection],
+                    fallbackImage: workspace.hidesRawThumbnail(for: selection) ? nil : workspace.posters.images[selection],
                     selectedNodeID: selectedNodeID,
                     onRefresh: { workspace.inspectWorkflowNodePreview(nodeID: $0) },
                     onHide: { automation.showMiniPreview = false }

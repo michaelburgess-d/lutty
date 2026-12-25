@@ -50,7 +50,11 @@ extension CompositeWorkspace {
     }
 
     /// Why the talk can't be exported yet, in the same words on Compose and Export. Nil when it can.
-    func exportBlockedReason(missingFiles: Int, openSources: @escaping () -> Void) -> PrimaryActionHeader.BlockedReason? {
+    func exportBlockedReason(
+        missingFiles: Int,
+        openSources: @escaping () -> Void,
+        openPrivacyIssue: ((CompositePrivacyIssue) -> Void)? = nil
+    ) -> PrimaryActionHeader.BlockedReason? {
         if missingFiles > 0 {
             return .init(
                 message: missingFiles == 1 ? "1 source file is missing" : "\(missingFiles) source files are missing",
@@ -64,6 +68,20 @@ extension CompositeWorkspace {
         }
         if plan == nil || duration <= 0 {
             return .init(message: planError == nil ? "Getting the timeline ready" : "Fix the problem under the preview to export")
+        }
+        if let blocker = exportPrivacyBlocker {
+            return .init(
+                message: blocker.message,
+                detail: "Goes to the first part that needs checking.",
+                openFixingSection: { [weak self] in
+                    if let openPrivacyIssue {
+                        openPrivacyIssue(blocker.firstIssue)
+                    } else {
+                        LuttySectionRegistry.open("record.composite.regions")
+                        self?.goToPrivacyIssue(blocker.firstIssue)
+                    }
+                }
+            )
         }
         return nil
     }
@@ -433,7 +451,7 @@ struct CompositePanel: View {
 
     @ViewBuilder private var sceneContent: some View {
         if let scene = composite.selectedScene {
-            let visualSources = composite.project.sources.filter { $0.role.isVisual }
+            let visualSources = allowedPickerVisualSources(preserving: [scene.focusSourceID, scene.secondarySourceID])
             let sourceChoices: [LuttyChoice<String>] = [LuttyChoice("", "Automatic")] + visualSources.map {
                 LuttyChoice($0.id, CompositeWorkspace.displayLabel(for: $0))
             }
@@ -823,9 +841,32 @@ struct CompositePanel: View {
 
     // MARK: - 4. Titles
 
+    /// Visual sources selectable in scene Focus/Content and title-card pickers.
+    /// When Hide Others is on, excludes unconfirmed cameras and unapproved regions while keeping any currently selected ID.
+    private func allowedPickerVisualSources(preserving selectedIDs: [String?]) -> [CompositeSource] {
+        let kept = Set(selectedIDs.compactMap { $0 })
+        return composite.project.sources.filter { source in
+            guard source.role.isVisual else { return false }
+            if kept.contains(source.id) { return true }
+            if composite.project.hideIgnoredRegions {
+                return CompositeRegions.isSourceAllowedWhenHidingOthers(
+                    source,
+                    in: composite.project,
+                    baseDirectory: composite.baseDirectory
+                )
+            }
+            return true
+        }
+    }
+
     private var titlesContent: some View {
         let selectedCard = composite.selectedScene?.titleCard
-        let visualSources = composite.project.sources.filter(\.role.isVisual)
+        let selectedBlurredID: String? = {
+            if case let .blurredSource(id) = selectedCard?.background { return id }
+            if case let .blurredSource(id) = cardDraft.card.background { return id }
+            return nil
+        }()
+        let visualSources = allowedPickerVisualSources(preserving: [selectedBlurredID])
 
         return VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
             if selectedCard != nil {

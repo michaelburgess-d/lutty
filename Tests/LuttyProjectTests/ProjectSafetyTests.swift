@@ -11,6 +11,22 @@ import Testing
 /// Closing, trashing and reopening projects: nothing a person made is ever removed for good without asking.
 @Suite(.fastTest, .timeLimit(.minutes(1)))
 struct ProjectSafetyTests {
+    /// A draft whose Composite hides people is shown without a picture, never with an uncovered one.
+    @Test(arguments: [true, false])
+    func aDraftThatHidesPeopleHasNoUncoveredPicture(hides: Bool) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "LuttyDraftPicture-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let package = root.appending(path: "Class.luttyproj")
+        let opened = try await ProjectPackageStore.create(
+            at: package, manifest: ProjectManifest(name: "Class", kind: .composite),
+            compositeProject: CompositeProject(name: "Class", hideIgnoredRegions: hides))
+        try ProjectPackageStore.saveThumbnail(Data("uncovered".utf8), in: package)
+        let picture = await ProjectDraftPicture.cachedPicture(
+            for: package, opened: opened, snapshot: LibrarySnapshot(), cacheDirectory: root.appending(path: "Pictures"))
+        #expect((picture == nil) == hides)
+    }
+
     // MARK: - Closing
 
     @Test func onlyUntouchedProjectsAreRemovedWithoutTheTrash() {

@@ -693,9 +693,13 @@ private struct FileSaveMenuCommands: View {
                 .when(workspace.unifyLoaded && workspace.unify.canRender,
                       disabledReason: "Add photos or clips in Reel before exporting.")
             case .composite:
-                .when(workspace.loadedRecord?.composite.plan != nil
-                      && (workspace.loadedRecord?.composite.duration ?? 0) > 0,
-                      disabledReason: "Add sources in Composite before exporting.")
+                if let blocker = workspace.loadedRecord?.composite.exportPrivacyBlocker {
+                    ActionAvailability.disabled(blocker.message)
+                } else {
+                    ActionAvailability.when(workspace.loadedRecord?.composite.plan != nil
+                          && (workspace.loadedRecord?.composite.duration ?? 0) > 0,
+                          disabledReason: "Add sources in Composite before exporting.")
+                }
             case .stream:
                 .when(false, disabledReason: "Live Stream projects present On Air rather than exporting files.")
             }
@@ -1090,6 +1094,7 @@ private struct MediaMenuCommands: View {
             let saveFrameAvailability = ActionAvailability.firstBlocker([
                 loaded,
                 .from(disabledReason: workspace.paletteUnavailableReason(.grabFrame)),
+                .from(disabledReason: workspace.rawPictureUnavailableReason(for: workspace.selection)),
                 .when(workspace.selection != nil && workspace.isVideo && workspace.duration > 0,
                       disabledReason: "Needs a selected video clip."),
             ])
@@ -1105,6 +1110,7 @@ private struct MediaMenuCommands: View {
             let copyFrameAvailability = ActionAvailability.firstBlocker([
                 loaded,
                 .from(disabledReason: workspace.paletteUnavailableReason(.copyFrame)),
+                .from(disabledReason: workspace.rawPictureUnavailableReason(for: workspace.selection)),
                 .when(workspace.selection != nil && workspace.isVideo && workspace.duration > 0,
                       disabledReason: "Needs a selected video clip."),
             ])

@@ -1336,15 +1336,18 @@ enum ProjectCommands {
         explicitOutputFileURL: URL?,
         overwrite: Bool
     ) async throws -> [String: Any] {
-        if let blocked = plan.blockedReason {
-            throw CLIError.failed("E_EXPORT", blocked)
-        }
         guard var composite = opened.compositeProject else {
             throw CLIError.failed("E_COMPOSITE", "Project has no Composite document.")
         }
+        let baseDirectory = effectiveCompositeBaseDirectory(for: composite, packageURL: opened.packageURL)
+        if let blocker = CompositeRegions.exportPrivacyBlocker(for: composite, baseDirectory: baseDirectory) {
+            throw CLIError.failed("E_PRIVACY_CHECK", blocker.message)
+        }
+        if let blocked = plan.blockedReason {
+            throw CLIError.failed("E_EXPORT", blocked)
+        }
 
         let (state, _) = try await ProjectWorkspaceBridge.hydrateWorkspaceState(from: opened)
-        let baseDirectory = effectiveCompositeBaseDirectory(for: composite, packageURL: opened.packageURL)
 
         let probes: [String: CompositeSourceProbe]
         do {
@@ -1390,6 +1393,9 @@ enum ProjectCommands {
         guard compositePlan.duration > .zero else {
             throw CLIError.failed("E_COMPOSITE", "Composite project has zero duration; add media or a timed scene before exporting.")
         }
+        if let blocker = CompositeRegions.exportPrivacyBlocker(for: compositePlan, baseDirectory: baseDirectory) {
+            throw CLIError.failed("E_PRIVACY_CHECK", blocker.message)
+        }
 
         let containerExt = composite.output.container.rawValue
         let outputURL: URL
@@ -1409,7 +1415,7 @@ enum ProjectCommands {
             outputURL = destinationDirURL.appending(path: filename)
         }
 
-        let tokenContext = makeCompositeTokenContext(for: composite)
+        let tokenContext = makeCompositeTokenContext(for: composite, baseDirectory: baseDirectory)
         let exportResult: CompositionExportResult = try await writeFileAtomically(
             to: outputURL,
             fileExtension: containerExt,
@@ -1423,6 +1429,8 @@ enum ProjectCommands {
                     sourceEdits: sourceEdits,
                     tokenContext: tokenContext
                 )
+            } catch let refused as CompositeExportPrivacyRefusedError {
+                throw CLIError.failed("E_PRIVACY_CHECK", refused.blocker.message)
             } catch let failure as UnifyPublicationFailure where failure.errnoCode == EEXIST {
                 throw CLIError.failed("E_EXISTS", "Output already exists at \(outputURL.path).")
             } catch {
@@ -1636,6 +1644,31 @@ enum ProjectCommands {
             case .proResHQ: "ProRes 422 HQ"
             }
             let dynamicRangeLabel = composite.output.dynamicRange == .hlg ? "HLG" : "SDR"
+            let probedDurationMap: [String: Double]
+            if composite.hideIgnoredRegions && !composite.sources.isEmpty {
+                let (probes, _) = await CompositeRender.probeSourceMetadataResilient(
+                    for: composite,
+                    baseDirectory: baseDirectory
+                )
+                var cmMap: [String: CMTime] = [:]
+                for (id, probe) in probes {
+                    if let dur = probe.duration, dur.isNumeric, dur > .zero {
+                        cmMap[id] = dur
+                    }
+                }
+                probedDurationMap = CompositeRegions.durationSecondsMap(
+                    from: cmMap,
+                    project: composite,
+                    baseDirectory: baseDirectory
+                )
+            } else {
+                probedDurationMap = [:]
+            }
+            let privacyBlockedReason = CompositeRegions.exportPrivacyBlocker(
+                for: composite,
+                sourceDurations: probedDurationMap,
+                baseDirectory: baseDirectory
+            )?.message
             return ProjectExportPlan.resolveComposite(
                 projectName: opened.manifest.name,
                 packageURL: opened.packageURL,
@@ -1649,7 +1682,8 @@ enum ProjectCommands {
                 codecLabel: codecLabel,
                 containerExtension: composite.output.container.rawValue,
                 dynamicRangeLabel: dynamicRangeLabel,
-                missingSourceCount: missingCount
+                missingSourceCount: missingCount,
+                privacyBlockedReason: privacyBlockedReason
             )
 
         case .stream:
@@ -1737,23 +1771,8 @@ enum ProjectCommands {
         return packageURL.standardizedFileURL
     }
 
-    private static func makeCompositeTokenContext(for project: CompositeProject) -> TextTokenContext {
-        let cameraSource = project.sources.first(where: { $0.role == .camera })
-        let cameraName: String?
-        if let cameraSource {
-            let trimmedLabel = cameraSource.label?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            cameraName = trimmedLabel.isEmpty
-                ? URL(fileURLWithPath: cameraSource.path).deletingPathExtension().lastPathComponent
-                : trimmedLabel
-        } else {
-            cameraName = nil
-        }
-        return TextTokenContext(
-            fileName: project.name,
-            captureDate: Date(),
-            camera: cameraName,
-            title: project.name
-        )
+    private static func makeCompositeTokenContext(for project: CompositeProject, baseDirectory: URL? = nil) -> TextTokenContext {
+        project.tokenContext(baseDirectory: baseDirectory)
     }
 
     private static func runProductionExportWithOverwrite(

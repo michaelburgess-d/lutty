@@ -90,6 +90,8 @@ public struct ProjectPathRemap: Codable, Equatable, Sendable {
     }
 
     /// The same for a Composite, whose sources may be named by their place in `folder`, the take they came from.
+    /// Replacing or relinking a file resets every saved privacy check, presenter confirmation and checked range for
+    /// that file so reviews from one recording never carry over to another.
     public func updated(_ composite: CompositeProject, relativeTo folder: URL?) throws -> CompositeProject? {
         guard !isEmpty else { return nil }
         var next = try updated(composite) ?? composite
@@ -101,6 +103,46 @@ public struct ProjectPathRemap: Codable, Equatable, Sendable {
         for index in next.sources.indices where next.sources[index].pointerLogPath?.hasPrefix("/") == false {
             if let log = next.sources[index].resolvedPointerLogURL(relativeTo: folder), let path = newPath(for: log.path) {
                 next.sources[index].pointerLogPath = path
+            }
+        }
+        for index in next.ignoreRegions.indices where !next.ignoreRegions[index].sourcePath.hasPrefix("/") {
+            let resolved = CompositeSource.resolveFilePath(next.ignoreRegions[index].sourcePath, relativeTo: folder).path
+            if let path = newPath(for: resolved) {
+                next.ignoreRegions[index].sourcePath = path
+            }
+        }
+        for index in next.regionStretches.indices where !next.regionStretches[index].sourcePath.hasPrefix("/") {
+            let resolved = CompositeSource.resolveFilePath(next.regionStretches[index].sourcePath, relativeTo: folder).path
+            if let path = newPath(for: resolved) {
+                next.regionStretches[index].sourcePath = path
+            }
+        }
+        if var checked = next.checkedRanges {
+            for index in checked.indices where !checked[index].sourcePath.hasPrefix("/") {
+                let resolved = CompositeSource.resolveFilePath(checked[index].sourcePath, relativeTo: folder).path
+                if let path = newPath(for: resolved) {
+                    checked[index].sourcePath = path
+                }
+            }
+            next.checkedRanges = checked
+        }
+
+        if !files.isEmpty {
+            var replacedPaths: Set<String> = []
+            let singleFiles = ProjectPathRemap(files: files)
+            for source in composite.sources {
+                let oldResolved = LibraryPathKey.normalizedFilePath(source.resolvedURL(relativeTo: folder).path)
+                if let moved = singleFiles.newPath(for: oldResolved) {
+                    replacedPaths.insert(oldResolved)
+                    replacedPaths.insert(moved)
+                }
+            }
+            if !replacedPaths.isEmpty {
+                next = CompositeRegions.resettingPrivacyChecks(
+                    in: next,
+                    forSourcePaths: replacedPaths,
+                    baseDirectory: folder
+                )
             }
         }
         return next == composite ? nil : next
@@ -339,7 +381,8 @@ extension ProjectPathRemap {
         apply(to: &project.manifest.viewState)
         if let changed = try updated(project.exportConfiguration) { project.exportConfiguration = changed }
         if let state = project.unifyState, let changed = try updated(state) { project.unifyState = changed }
-        if let composite = project.compositeProject, let changed = try updated(composite) {
+        if let composite = project.compositeProject,
+           let changed = try updated(composite, relativeTo: project.compositeFolder) {
             project.compositeProject = changed
         }
         if let state = project.recordState, let changed = try updated(state) { project.recordState = changed }

@@ -6,6 +6,15 @@ import LuttyFoundation
 import LuttyAudio
 import LuttyMLRuntime
 
+/// One user answer applied across a full `CompositePrivacyIssue` row (shared by App and CLI).
+public enum CompositePrivacyRowAnswer: Equatable, Hashable, Sendable {
+    case keepCovered
+    case showScreen
+    case keepAllCovered
+    case confirmCamera(sourceID: String)
+    case showScreenAndCamera(sourceID: String)
+}
+
 /// Shared App↔CLI deterministic mutation helpers on `CompositeProject`.
 extension CompositeProject {
     /// Result of adding media URLs with inferred roles and optional starter-layout fitting.
@@ -123,42 +132,189 @@ extension CompositeProject {
         )
     }
 
-    /// Marks `sourceID` (which must be a `.camera` source) as the presenter across its stretch and active scenes.
-    public func settingPresenter(sourceID: String) -> CompositeProject {
+    /// Marks `sourceID` (which must be a `.camera` source) as the presenter ("This Is Me") in its own part only. It never
+    /// shows the shared screen there, and never answers for another part, which nobody may have looked at.
+    public func settingPresenter(sourceID: String, baseDirectory: URL? = nil) -> CompositeProject {
         guard let target = source(forID: sourceID), target.role == .camera else { return self }
         return clearingCompetingPresenters(
             except: sourceID,
             startSeconds: target.region?.startSeconds,
-            endSeconds: target.region?.endSeconds
+            endSeconds: target.region?.endSeconds,
+            baseDirectory: baseDirectory
         )
     }
 
-    /// Clears `isPresenter` on competing `.camera` regions sharing `(startSeconds, endSeconds)` while marking
-    /// `targetID` as the presenter and binding active non-title-card scenes to `targetID`.
+    /// Applies one answer (`keepCovered`, `showScreen`, `keepAllCovered`, or confirming a camera as "This Is Me")
+    /// across the entire coalesced `issue` row (including absorbed flanking gaps and merged stretches) in one
+    /// deterministic step. Shared by App and CLI so both produce identical state.
+    public func answeringPrivacyIssue(
+        _ issue: CompositePrivacyIssue,
+        with answer: CompositePrivacyRowAnswer,
+        sourceDurations: [String: Double] = [:],
+        baseDirectory: URL? = nil
+    ) -> CompositeProject {
+        switch answer {
+        case .keepCovered:
+            return CompositeRegions.applyingPrivacyReview(
+                .keepCovered,
+                to: self,
+                regionID: issue.regionID,
+                startSeconds: issue.startSeconds,
+                endSeconds: issue.endSeconds,
+                sourcePath: issue.sourcePath,
+                sourceDurations: sourceDurations,
+                baseDirectory: baseDirectory
+            )
+        case .showScreen:
+            return CompositeRegions.applyingPrivacyReview(
+                .showScreen,
+                to: self,
+                regionID: issue.screenSourceID ?? issue.regionID,
+                startSeconds: issue.startSeconds,
+                endSeconds: issue.endSeconds,
+                sourcePath: issue.sourcePath,
+                sourceDurations: sourceDurations,
+                baseDirectory: baseDirectory
+            )
+        case .keepAllCovered:
+            return CompositeRegions.applyingPrivacyReview(
+                .keepAllCovered,
+                to: self,
+                sourceDurations: sourceDurations,
+                baseDirectory: baseDirectory
+            )
+        case let .confirmCamera(sourceID):
+            return confirmingPresenter(
+                sourceID: sourceID,
+                rowStart: issue.startSeconds,
+                rowEnd: issue.endSeconds,
+                sourcePath: issue.sourcePath,
+                baseDirectory: baseDirectory
+            )
+        case let .showScreenAndCamera(sourceID):
+            return answeringPrivacyIssue(
+                issue,
+                with: .confirmCamera(sourceID: sourceID),
+                sourceDurations: sourceDurations,
+                baseDirectory: baseDirectory
+            ).answeringPrivacyIssue(
+                issue,
+                with: .showScreen,
+                sourceDurations: sourceDurations,
+                baseDirectory: baseDirectory
+            )
+        }
+    }
+
+    /// Confirms `sourceID` as "This Is Me" in every part of the row `[rowStart, rowEnd)` that shows the same name in the
+    /// same place, and keeps the empty parts between them covered, so one answer clears the row.
+    /// Shared by App and CLI.
+    public func confirmingPresenter(
+        sourceID: String,
+        rowStart: Double? = nil,
+        rowEnd: Double? = nil,
+        sourcePath: String? = nil,
+        baseDirectory: URL? = nil
+    ) -> CompositeProject {
+        var copy = settingPresenter(sourceID: sourceID, baseDirectory: baseDirectory)
+        let resolvedPath = sourcePath ?? copy.source(forID: sourceID)?.path
+        guard let resolvedPath, let start = rowStart, let end = rowEnd, end > start + 1e-4 else {
+            return copy
+        }
+        let targetCanon = CompositeRegions.canonicalFilePath(resolvedPath, relativeTo: baseDirectory)
+        let target = copy.source(forID: sourceID)
+        let targetName = CompositeRegions.normalizedParticipantName(from: target?.label ?? target?.region?.label)
+        let targetRect = target?.region?.rect
+        for idx in copy.regionStretches.indices {
+            let st = copy.regionStretches[idx]
+            let stCanon = CompositeRegions.canonicalFilePath(st.sourcePath, relativeTo: baseDirectory)
+            guard st.sourcePath == resolvedPath || stCanon == targetCanon else { continue }
+            guard st.review == .notChecked else { continue }
+            let overlaps = st.endSeconds > start + 1e-4 && st.startSeconds < end - 1e-4
+            guard overlaps else { continue }
+            let mid = (st.startSeconds + st.endSeconds) * 0.5
+            let visuals = copy.sources.filter { src in
+                guard src.role.isVisual, let reg = src.region else { return false }
+                let sCanon = CompositeRegions.canonicalFilePath(src.path, relativeTo: baseDirectory)
+                guard src.path == resolvedPath || sCanon == targetCanon else { return false }
+                return reg.covers(timeSeconds: mid)
+            }
+            let same = visuals.first { src in
+                guard src.role == .camera, let targetName, let targetRect, let rect = src.region?.rect else { return false }
+                return CompositeRegions.normalizedParticipantName(from: src.label ?? src.region?.label) == targetName
+                    && CompositeRegions.iou(rect, targetRect) >= 0.55
+            }
+            if let same {
+                copy = copy.settingPresenter(sourceID: same.id, baseDirectory: baseDirectory)
+            } else if visuals.isEmpty {
+                copy.regionStretches[idx].review = .keptCovered
+                copy.regionStretches[idx].confirmedCameraID = nil
+                copy.regionStretches[idx].shownScreenID = nil
+            }
+        }
+        return copy
+    }
+
+    /// Marks `targetID` as the confirmed presenter in its `CompositeRegionStretchState` and binds active scenes.
     public func clearingCompetingPresenters(
         except targetID: String,
         startSeconds: Double?,
-        endSeconds: Double?
+        endSeconds: Double?,
+        baseDirectory: URL? = nil
     ) -> CompositeProject {
         var copy = self
-        for idx in copy.sources.indices where copy.sources[idx].role == .camera && copy.sources[idx].region != nil {
-            let sameStretch = copy.sources[idx].region?.startSeconds == startSeconds
-                && copy.sources[idx].region?.endSeconds == endSeconds
-            if sameStretch {
-                let isTarget = copy.sources[idx].id == targetID
-                copy.sources[idx].region?.isPresenter = isTarget
-            }
+        guard let targetSource = copy.source(forID: targetID) else { return copy }
+        let targetCanonical = CompositeRegions.canonicalFilePath(targetSource.path, relativeTo: baseDirectory)
+
+        // Update or insert the single saved stretch state for this stretch.
+        let stretchStart = max(0, startSeconds ?? 0)
+        let inferredEnd: Double = endSeconds
+            ?? targetSource.durationSeconds
+            ?? copy.sources.compactMap(\.durationSeconds).max()
+            ?? max(stretchStart + 1.0, 1.0)
+        let stretchEnd = max(stretchStart + 0.001, inferredEnd)
+
+        var stretches = copy.regionStretches
+        let midTime = (stretchStart + stretchEnd) * 0.5
+        if let idx = stretches.firstIndex(where: { st in
+            let stCanonical = CompositeRegions.canonicalFilePath(st.sourcePath, relativeTo: baseDirectory)
+            guard st.sourcePath == targetSource.path || stCanonical == targetCanonical else { return false }
+            return st.covers(timeSeconds: midTime) || (abs(st.startSeconds - stretchStart) <= 1e-3 && abs(st.endSeconds - stretchEnd) <= 1e-3)
+        }) {
+            stretches[idx].review = .shownAsFound
+            stretches[idx].confirmedCameraID = targetID
+        } else {
+            stretches.append(CompositeRegionStretchState(
+                sourcePath: targetSource.path,
+                startSeconds: stretchStart,
+                endSeconds: stretchEnd,
+                review: .shownAsFound,
+                confirmedCameraID: targetID,
+                isUnsure: false
+            ))
         }
-        let targetSource = copy.source(forID: targetID)
-        let targetRegion = targetSource?.region
+        copy.regionStretches = stretches
+
+        let updatedTarget = copy.source(forID: targetID)
+        let targetRegion = updatedTarget?.region
         for sIdx in copy.scenes.indices {
             guard copy.scenes[sIdx].layoutID != "title-card", copy.scenes[sIdx].titleCard == nil else {
                 continue
             }
             let t = copy.scenes[sIdx].startSeconds
-            let native = targetSource.map { Self.nativeTime(for: $0, atMasterSeconds: t) } ?? t
+            let native = updatedTarget.map { Self.nativeTime(for: $0, atMasterSeconds: t + Self.sceneProbeSeconds) } ?? t
             if targetRegion?.covers(timeSeconds: native) ?? true {
                 copy.scenes[sIdx].cameraSourceID = targetID
+                let focus = copy.scenes[sIdx].focusSourceID.flatMap { copy.source(forID: $0) }
+                let showsFocus = focus.map {
+                    CompositeRegions.isSourceAllowedWhenHidingOthers(
+                        $0, in: copy, atMasterSeconds: t + Self.sceneProbeSeconds, baseDirectory: baseDirectory)
+                } ?? false
+                if copy.scenes[sIdx].layoutID == "screen", showsFocus {
+                    copy.scenes[sIdx].layoutID = "presenter"
+                } else if ["screen", "presenter"].contains(copy.scenes[sIdx].layoutID), !showsFocus {
+                    copy.scenes[sIdx].layoutID = "camera"
+                }
             }
         }
         return copy
@@ -177,7 +333,7 @@ extension CompositeProject {
                 continue
             }
             let t = copy.scenes[sIdx].startSeconds
-            let native = Self.nativeTime(for: updatedSource, atMasterSeconds: t)
+            let native = Self.nativeTime(for: updatedSource, atMasterSeconds: t + Self.sceneProbeSeconds)
             let isActive = updatedSource.region?.covers(timeSeconds: native) ?? true
 
             if previousRole == .camera && newRole != .camera {
@@ -212,7 +368,6 @@ extension CompositeProject {
         sourceID: String,
         to role: CompositeRegionRole,
         baseDirectory: URL? = nil,
-        ignoreStyle: CompositeIgnoreRegion.Style? = nil,
         preserveIDIfAvailable: Bool = false,
         rect: CompositeRect? = nil,
         startSeconds: Double?? = nil,
@@ -225,7 +380,6 @@ extension CompositeProject {
 
         if role == .ignore {
             guard let existingRegion = source.region else { return nil }
-            let resolvedStyle = ignoreStyle ?? copy.ignoreRegions.first?.style ?? .blur
             let ignoreID: String
             if preserveIDIfAvailable && !copy.ignoreRegions.contains(where: { $0.id == source.id }) {
                 ignoreID = source.id
@@ -242,16 +396,29 @@ extension CompositeProject {
                 rect: effectiveRect,
                 startSeconds: effectiveStart,
                 endSeconds: effectiveEnd,
-                label: effectiveLabel,
-                style: resolvedStyle
+                label: effectiveLabel
             ))
             copy = copy.removingSourceRebalancingSingleRecordingAudio(id: source.id, baseDirectory: baseDirectory)
+            copy = copy.invalidatingStretchStates(
+                forSourcePath: source.path,
+                startSeconds: effectiveStart,
+                endSeconds: effectiveEnd,
+                baseDirectory: baseDirectory
+            )
             return RegionRoleConversionResult(project: copy, effectiveRegionID: ignoreID)
         }
 
         guard let nextSourceRole = role.sourceRole else { return nil }
         let previousRole = source.role
+        let geometryOrTimingChanged = rect != nil || startSeconds != nil || endSeconds != nil || previousRole != nextSourceRole
+        let oldStart = source.region?.startSeconds
+        let oldEnd = source.region?.endSeconds
         copy.sources[idx].role = nextSourceRole
+        if previousRole != .screen && nextSourceRole == .screen {
+            // A non-screen region (such as a learner camera) converted to Screen must never inherit face/content
+            // detection confidence; it stays covered until explicitly approved via Show Screen.
+            copy.sources[idx].region?.confidence = 0
+        }
         if let label {
             copy.sources[idx].label = label
             copy.sources[idx].region?.label = label
@@ -265,8 +432,20 @@ extension CompositeProject {
         if let endSeconds {
             copy.sources[idx].region?.endSeconds = endSeconds
         }
-        if nextSourceRole != .camera {
-            copy.sources[idx].region?.isPresenter = false
+        // Any change to a stretch's regions or times sets its review state back to not checked.
+        if geometryOrTimingChanged {
+            copy = copy.invalidatingStretchStates(
+                forSourcePath: source.path,
+                startSeconds: oldStart,
+                endSeconds: oldEnd,
+                baseDirectory: baseDirectory
+            )
+            copy = copy.invalidatingStretchStates(
+                forSourcePath: source.path,
+                startSeconds: copy.sources[idx].region?.startSeconds,
+                endSeconds: copy.sources[idx].region?.endSeconds,
+                baseDirectory: baseDirectory
+            )
         }
         if previousRole != nextSourceRole {
             copy = copy.refreshingSceneBindings(
@@ -276,6 +455,61 @@ extension CompositeProject {
             )
         }
         return RegionRoleConversionResult(project: copy, effectiveRegionID: sourceID)
+    }
+
+    /// Resets any saved stretch states matching `sourcePath` and overlapping `[startSeconds, endSeconds)` back to `.notChecked`.
+    public func invalidatingStretchStates(
+        forSourcePath sourcePath: String,
+        startSeconds: Double?,
+        endSeconds: Double?,
+        baseDirectory: URL? = nil
+    ) -> CompositeProject {
+        guard !regionStretches.isEmpty else { return self }
+        let targetCanon = CompositeRegions.canonicalFilePath(sourcePath, relativeTo: baseDirectory)
+        let lo = startSeconds ?? 0
+        let hi = endSeconds ?? Double.infinity
+        var copy = self
+        for idx in copy.regionStretches.indices {
+            let stCanon = CompositeRegions.canonicalFilePath(copy.regionStretches[idx].sourcePath, relativeTo: baseDirectory)
+            guard copy.regionStretches[idx].sourcePath == sourcePath || stCanon == targetCanon else { continue }
+            let overlaps = copy.regionStretches[idx].endSeconds > lo + 1e-4 && copy.regionStretches[idx].startSeconds < hi - 1e-4
+            if overlaps {
+                copy.regionStretches[idx].review = .notChecked
+                copy.regionStretches[idx].confirmedCameraID = nil
+                copy.regionStretches[idx].shownScreenID = nil
+            }
+        }
+        return copy
+    }
+
+    /// Builds a `TextTokenContext` for title cards while respecting `hideIgnoredRegions` so unconfirmed
+    /// cameras never leak into `{camera}` tokens. Shared by App and CLI.
+    public func tokenContext(
+        title: String? = nil,
+        captureDate: Date = Date(),
+        baseDirectory: URL? = nil
+    ) -> TextTokenContext {
+        let cameraSource = sources.first(where: { source in
+            guard source.role == .camera else { return false }
+            return CompositeRegions.isSourceAllowedWhenHidingOthers(
+                source,
+                in: self,
+                baseDirectory: baseDirectory
+            )
+        })
+        let cameraName: String? = cameraSource.map { source in
+            let trimmed = source.label?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return trimmed.isEmpty
+                ? URL(fileURLWithPath: source.path).deletingPathExtension().lastPathComponent
+                : trimmed
+        }
+        let resolvedTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return TextTokenContext(
+            fileName: name,
+            captureDate: captureDate,
+            camera: cameraName,
+            title: (resolvedTitle?.isEmpty == false) ? resolvedTitle : name
+        )
     }
 
     /// Reconstructs grouped `CompositeRegionStretch` snapshots for `recordingPath` from committed sources and
@@ -289,15 +523,16 @@ extension CompositeProject {
         fallbackFrameSize: CGSize? = nil,
         defaultFullScreenIfEmpty: Bool = false
     ) -> ReconstructedStretches {
-        let canonical = CompositeSource.resolveFilePath(recordingPath, relativeTo: baseDirectory)
-            .standardizedFileURL.path
-        let matchingSources = sources.filter {
-            $0.resolvedURL(relativeTo: baseDirectory).standardizedFileURL.path == canonical
+        let canonical = CompositeRegions.canonicalFilePath(recordingPath, relativeTo: baseDirectory)
+        let allSources = sources.filter {
+            CompositeRegions.canonicalFilePath($0.path, relativeTo: baseDirectory) == canonical
         }
         let matchingIgnores = ignoreRegions.filter {
-            CompositeSource.resolveFilePath($0.sourcePath, relativeTo: baseDirectory)
-                .standardizedFileURL.path == canonical
+            CompositeRegions.canonicalFilePath($0.sourcePath, relativeTo: baseDirectory) == canonical
         }
+        // The recording added again as a plain source isn't a region, and would count as a screen filling the frame.
+        let hasRegions = !matchingIgnores.isEmpty || allSources.contains { $0.region != nil }
+        let matchingSources = hasRegions ? allSources.filter { $0.region != nil } : allSources
 
         let effectiveDuration: Double = {
             if let probed = matchingSources.compactMap({ sourceDurations[$0.id]?.seconds })
@@ -327,18 +562,58 @@ extension CompositeProject {
             let startMS: Int64
             let endMS: Int64
         }
-        var grouped: [RangeKey: (start: Double, end: Double, regions: [CompositeDetectedRegion], activeSpeaker: String?)] = [:]
+        struct Bucket {
+            var start: Double
+            var end: Double
+            var regions: [CompositeDetectedRegion]
+            var review: CompositeRegionStretchState.Review?
+            var confirmedCameraID: String?
+            var shownScreenID: String?
+            var isUnsure: Bool
+            var note: String?
+            var sectionID: String?
+        }
+        var grouped: [RangeKey: Bucket] = [:]
 
         func keyFor(start: Double?, end: Double?) -> (RangeKey, Double, Double) {
             let s = max(0, start ?? 0)
-            let e = max(s + 0.1, end ?? effectiveDuration)
+            let e = max(s + 0.001, end ?? effectiveDuration)
             let k = RangeKey(startMS: Int64((s * 1000).rounded()), endMS: Int64((e * 1000).rounded()))
             return (k, s, e)
+        }
+
+        // Seed buckets from saved `regionStretches` first so empty/unsure stretches are preserved faithfully.
+        for state in regionStretches {
+            let stCanon = CompositeRegions.canonicalFilePath(state.sourcePath, relativeTo: baseDirectory)
+            guard state.sourcePath == recordingPath || stCanon == canonical else { continue }
+            let (key, s, e) = keyFor(start: state.startSeconds, end: state.endSeconds)
+            grouped[key] = Bucket(
+                start: s,
+                end: e,
+                regions: [],
+                review: state.review,
+                confirmedCameraID: state.confirmedCameraID,
+                shownScreenID: state.shownScreenID,
+                isUnsure: state.isUnsure,
+                note: state.note,
+                sectionID: state.sectionID
+            )
         }
 
         for src in matchingSources {
             let rect = src.region?.rect ?? .full
             let (key, s, e) = keyFor(start: src.region?.startSeconds, end: src.region?.endSeconds)
+            var entry = grouped[key] ?? Bucket(
+                start: s,
+                end: e,
+                regions: [],
+                review: hasRegions ? .notChecked : nil,
+                confirmedCameraID: nil,
+                shownScreenID: nil,
+                isUnsure: false,
+                note: nil,
+                sectionID: nil
+            )
             let detected = CompositeDetectedRegion(
                 id: src.id,
                 role: Self.regionRole(for: src.role),
@@ -346,18 +621,25 @@ extension CompositeProject {
                 pixelSize: Self.regionPixelSize(for: rect, naturalSize: frameSize),
                 confidence: src.region?.confidence ?? 1.0,
                 label: src.label ?? src.region?.label,
-                isPresenter: src.region?.isPresenter ?? false
+                isPresenter: entry.review == .shownAsFound && entry.confirmedCameraID == src.id
             )
-            var entry = grouped[key] ?? (start: s, end: e, regions: [], activeSpeaker: nil)
             entry.regions.append(detected)
-            if detected.isPresenter && entry.activeSpeaker == nil {
-                entry.activeSpeaker = detected.id
-            }
             grouped[key] = entry
         }
 
         for ignore in matchingIgnores {
             let (key, s, e) = keyFor(start: ignore.startSeconds, end: ignore.endSeconds)
+            var entry = grouped[key] ?? Bucket(
+                start: s,
+                end: e,
+                regions: [],
+                review: hasRegions ? .notChecked : nil,
+                confirmedCameraID: nil,
+                shownScreenID: nil,
+                isUnsure: false,
+                note: nil,
+                sectionID: nil
+            )
             let detected = CompositeDetectedRegion(
                 id: ignore.id,
                 role: .ignore,
@@ -366,7 +648,6 @@ extension CompositeProject {
                 confidence: 1.0,
                 label: ignore.label ?? "Ignore"
             )
-            var entry = grouped[key] ?? (start: s, end: e, regions: [], activeSpeaker: nil)
             entry.regions.append(detected)
             grouped[key] = entry
         }
@@ -381,7 +662,12 @@ extension CompositeProject {
                 startSeconds: entry.start,
                 endSeconds: entry.end,
                 regions: entry.regions,
-                activeSpeakerRegionID: entry.activeSpeaker
+                isUnsure: entry.isUnsure,
+                review: entry.review,
+                confirmedCameraID: entry.confirmedCameraID,
+                shownScreenID: entry.shownScreenID,
+                note: entry.note,
+                sectionID: entry.sectionID
             )
         }
         if stretches.isEmpty && defaultFullScreenIfEmpty {

@@ -3,6 +3,7 @@ import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 @testable import LuttyComposite
+@testable import LuttyProject
 @testable import LuttyWorkflow
 
 @Suite(.fastTest, .timeLimit(.minutes(1)))
@@ -172,7 +173,7 @@ struct AutomationCompositeTests {
             ])
         }
         let regions = AutomationCompositeStep(title: "Use Regions", change: .applyRegions(
-            recordingPath: "/class.mp4", stretches: stretches, hideIgnoredRegions: true, ignoreStyle: .blur))
+            recordingPath: "/class.mp4", stretches: stretches, hideIgnoredRegions: true))
         for order in [[removeStep, regions], [regions, removeStep]] {
             let replayed = try Self.saved(order).applyingComposite(to: recording)
             #expect(replayed.scenes.map(\.startSeconds) == [0, 7])
@@ -384,8 +385,7 @@ struct AutomationCompositeTests {
                     confidence: 0.85,
                     label: "Other Participant"
                 ),
-            ],
-            activeSpeakerRegionID: "camera-1"
+            ]
         )
 
         let steps: [AutomationCompositeStep] = [
@@ -394,8 +394,7 @@ struct AutomationCompositeTests {
                 change: .applyRegions(
                     recordingPath: "/tmp/zoom-call.mp4",
                     stretches: [stretch],
-                    hideIgnoredRegions: true,
-                    ignoreStyle: .cover
+                    hideIgnoredRegions: true
                 )
             ),
             AutomationCompositeStep(
@@ -414,9 +413,10 @@ struct AutomationCompositeTests {
         #expect(first.name == "Weekly Demo")
         #expect(first.sources.count == 2)
         #expect(first.ignoreRegions.count == 1)
-        #expect(first.ignoreRegions[0].style == .cover)
         #expect(first.hideIgnoredRegions == true)
-        #expect(first.scenes.first?.layoutID == "presenter")
+        // Nobody shows, and it can't be exported, until the replayed sections are checked.
+        #expect(first.scenes.first?.focusSourceID == nil && first.scenes.first?.cameraSourceID == nil)
+        #expect(CompositeRegions.exportPrivacyBlocker(for: first) != nil)
         let primaryAudioSource = try #require(first.sources.first(where: { $0.audioDuplicateOfSourceID == nil }))
         #expect(primaryAudioSource.audioEdits?.voiceMode == .isolate)
         #expect(primaryAudioSource.audioEdits?.normalizeLoudness == true)
@@ -463,8 +463,7 @@ struct AutomationCompositeTests {
                 change: .applyRegions(
                     recordingPath: "/tmp/zoom-call.mp4",
                     stretches: [stretch],
-                    hideIgnoredRegions: false,
-                    ignoreStyle: .blur
+                    hideIgnoredRegions: false
                 )
             ),
             tidyWithOverridesStep,
@@ -474,6 +473,84 @@ struct AutomationCompositeTests {
         #expect(replayedOverride.hideIgnoredRegions == false)
         #expect(replayedOverride.sources.allSatisfy { abs(($0.trimStartSeconds ?? -1) - 1.5) < 1e-6 })
         #expect(replayedOverride.sources.allSatisfy { abs(($0.trimEndSeconds ?? -1) - 10.5) < 1e-6 })
+
+        // Replaying it in a project that hides others leaves them hidden, and answers about an earlier file at the
+        // same path are asked again.
+        var answered = stretch
+        answered.review = .shownAsFound
+        answered.shownScreenID = "screen-1"
+        for (revision, review) in [(nil, CompositeRegionStretchState.Review.shownAsFound), ("an earlier file", .notChecked)] {
+            let replay = try Self.saved([
+                AutomationCompositeStep(title: "Apply Regions", change: .applyRegions(
+                    recordingPath: "/tmp/zoom-call.mp4", stretches: [answered], hideIgnoredRegions: false, fileRevision: revision)),
+                tidyWithOverridesStep,
+            ]).applyingComposite(to: first)
+            #expect(replay.hideIgnoredRegions)
+            #expect(replay.regionStretches.map(\.review) == [review])
+        }
+
+        // Replaying .applyRegions onto another recording (absolute OR relative path in another session folder)
+        // must go back to unchecked and refuse export.
+        let otherRecordingBase = CompositeProject(
+            id: "other-rec",
+            name: "Other Class",
+            sources: [
+                CompositeSource(id: "src-1", path: "/tmp/other-class.mp4", role: .screen, durationSeconds: 12.0),
+            ],
+            hideIgnoredRegions: true,
+            checkedRanges: [
+                CompositeRecordingCheckedRanges(
+                    sourcePath: "/tmp/other-class.mp4",
+                    ranges: [CompositeCheckedTimeRange(startSeconds: 0, endSeconds: 12.0)]
+                ),
+            ]
+        )
+        let replayedOther = try decoded.applyingComposite(to: otherRecordingBase)
+        #expect(replayedOther.checkedRanges == nil)
+        #expect(replayedOther.regionStretches.allSatisfy { $0.review == .notChecked && $0.confirmedCameraID == nil })
+        #expect(CompositeRegions.exportPrivacyBlocker(for: replayedOther) != nil)
+
+        let relWorkflow = try Self.saved([
+            AutomationCompositeStep(
+                title: "Apply Relative Regions",
+                change: .applyRegions(recordingPath: "recording.mp4", stretches: [stretch], hideIgnoredRegions: true)
+            ),
+        ])
+        let relOtherSession = CompositeProject(
+            id: "rel-session-b",
+            name: "Session B",
+            sources: [
+                CompositeSource(id: "src-1", path: "recording.mp4", role: .screen, durationSeconds: 12.0),
+            ],
+            sourceSessionDirectory: "/tmp/session-b",
+            hideIgnoredRegions: true,
+            checkedRanges: [
+                CompositeRecordingCheckedRanges(
+                    sourcePath: "recording.mp4",
+                    ranges: [CompositeCheckedTimeRange(startSeconds: 0, endSeconds: 12.0)]
+                ),
+            ]
+        )
+        let replayedRelative = try relWorkflow.applyingComposite(to: relOtherSession)
+        #expect(replayedRelative.checkedRanges == nil)
+        #expect(replayedRelative.regionStretches.allSatisfy { $0.review == .notChecked && $0.confirmedCameraID == nil })
+        #expect(CompositeRegions.exportPrivacyBlocker(for: replayedRelative, baseDirectory: URL(fileURLWithPath: "/tmp/session-b")) != nil)
+
+        // Relinking a reviewed Composite project via ProjectPathRemap goes back to unchecked and blocks export.
+        var reviewedFirst = first
+        reviewedFirst.checkedRanges = [
+            CompositeRecordingCheckedRanges(
+                sourcePath: "/tmp/zoom-call.mp4",
+                ranges: [CompositeCheckedTimeRange(startSeconds: 0, endSeconds: 12.0)]
+            ),
+        ]
+        #expect(CompositeRegions.exportPrivacyBlocker(for: reviewedFirst) == nil)
+        let remap = ProjectPathRemap(files: ["/tmp/zoom-call.mp4": "/tmp/relinked-class.mp4"])
+        let relinked = try #require(try remap.updated(reviewedFirst, relativeTo: nil))
+        #expect(relinked.checkedRanges == nil)
+        #expect(relinked.regionStretches.allSatisfy { $0.review == .notChecked && $0.confirmedCameraID == nil && $0.shownScreenID == nil })
+        #expect(CompositeRegions.exportPrivacyBlocker(for: relinked) != nil)
+        #expect(CompositeRegions.shownRects(in: relinked, sourcePath: "/tmp/relinked-class.mp4", atNativeSeconds: 2.0).isEmpty)
 
         // Invalid silenceTrimStart >= silenceTrimEnd is rejected by validate().
         let badSilenceTidy = AutomationWorkflow(

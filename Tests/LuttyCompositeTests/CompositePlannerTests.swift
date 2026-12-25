@@ -245,8 +245,15 @@ struct CompositePlannerTests {
         #expect(try shown(cutting: []) == ["s1", "s1", "s2", "s2", nil, "s3", "s4", "s4"])
         #expect(try shown(cutting: [0..<5]) == ["s1", "s2", "s2", nil, "s3", "s4", "s4"])
         // Trimming silence after a passage was removed moves scenes only by what was still playing.
+        var checked = onTime
+        checked.checkedRanges = [CompositeRecordingCheckedRanges(
+            sourcePath: "/class.mp4", ranges: [CompositeCheckedTimeRange(startSeconds: 0, endSeconds: 40)])]
+        checked.regionStretches = spans.map { id, start, end in
+            CompositeRegionStretchState(sourcePath: "/class.mp4", startSeconds: start, endSeconds: end,
+                                        review: .shownAsFound, shownScreenID: id)
+        }
         let tidied = CompositeRegions.applyCleanupPreset(
-            .tidy, to: try CompositePlanner.removing([1..<4], from: onTime), silenceTrim: (start: 5, end: 35))
+            .tidy, to: try CompositePlanner.removing([1..<4], from: checked), silenceTrim: (start: 5, end: 35))
         #expect(tidied.scenes.map(\.startSeconds) == [0, 5, 15, 25])
         #expect(tidied.scenes.map(\.focusSourceID) == ["s1", "s2", "s3", "s4"])
         project = onTime

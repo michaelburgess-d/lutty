@@ -383,6 +383,15 @@ public struct CompositePlan: Equatable, Sendable {
         return clock.source(for: SourceSlotID(id))?.timeMap
     }
 
+    /// The frame a blurred title card shows. Where the recording isn't playing, it is the first frame the project uses.
+    package func blurredCardSample(forSourceID id: String, at masterTime: CMTime) -> SourceSampleTime {
+        let slotID = SourceSlotID(id)
+        if let sample = clock.sampleTime(for: slotID, at: masterTime) { return sample }
+        let sourceTime = CompositeProject.blurredSourceFallbackTime(for: project.source(forID: id))
+        let editedTime = clock.source(for: slotID)?.timeMap.editedTimes(forSourceTime: sourceTime).first
+        return SourceSampleTime(sourceTime: sourceTime, localEditedTime: editedTime ?? .zero)
+    }
+
     public init(
         project: CompositeProject,
         duration: CMTime,

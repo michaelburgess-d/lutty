@@ -47,6 +47,8 @@ public enum ProjectDraftPicture: Sendable {
         let jpegData: Data?
         if let image {
             jpegData = encodeJPEG(image, context: engine.context)
+        } else if opened.compositeProject?.hideIgnoredRegions == true {
+            return nil
         } else {
             jpegData = (try? ProjectPackageStore.readRegularFileNoFollowIfPresent(
                 at: standardized.appending(path: ProjectPackageLayout.thumbnailFileName),
@@ -109,6 +111,9 @@ public enum ProjectDraftPicture: Sendable {
             }
         }
 
+        // Never the recording itself in place of a Composite that hides people.
+        if opened.compositeProject?.hideIgnoredRegions == true { return nil }
+
         let marks = Dictionary((snapshot.marks ?? [:]).map { (LibraryPathKey.normalizedFilePath($0.key), $0.value) }, uniquingKeysWith: { _, latest in latest })
         let resolved = opened.resolvedMedia.compactMap { item in item.resolvedURL.map { (id: item.ref.id, url: $0) } }
         guard let target = opened.manifest.viewState.selectedMediaID.flatMap({ id in resolved.first(where: { $0.id == id })?.url })
@@ -134,7 +139,7 @@ public enum ProjectDraftPicture: Sendable {
             "\(ProjectPackageLayout.editsDatabaseFileName)-wal", ProjectPackageLayout.unifyStateFileName,
             ProjectPackageLayout.compositeProjectFileName, ProjectPackageLayout.thumbnailFileName,
         ]
-        let parts = ["v1", LibraryPathKey.normalizedFolderPath(packageURL.path)] + watched.map { name in
+        let parts = ["v2", LibraryPathKey.normalizedFolderPath(packageURL.path)] + watched.map { name in
             if let info = FileStatIdentity.stat(at: packageURL.appending(path: name)) {
                 return "\(name):\(info.device):\(info.inode):\(info.size):\(info.mtimeSeconds).\(info.mtimeNanoseconds)"
             }

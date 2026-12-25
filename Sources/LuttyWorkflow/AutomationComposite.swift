@@ -32,7 +32,7 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             recordingPath: String,
             stretches: [CompositeRegionStretch],
             hideIgnoredRegions: Bool = false,
-            ignoreStyle: CompositeIgnoreRegion.Style = .blur
+            fileRevision: String? = nil
         )
         case cleanupPreset(
             CompositeCleanupPreset,
@@ -71,9 +71,9 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             case style
             case sceneID
             case recordingPath
+            case fileRevision
             case stretches
             case hideIgnoredRegions
-            case ignoreStyle
             case preset
             case silenceTrimStart
             case silenceTrimEnd
@@ -145,12 +145,11 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
                 let recordingPath = try container.decode(String.self, forKey: .recordingPath)
                 let stretches = try container.decode([CompositeRegionStretch].self, forKey: .stretches)
                 let hideIgnoredRegions = try container.decodeIfPresent(Bool.self, forKey: .hideIgnoredRegions) ?? false
-                let ignoreStyle = try container.decodeIfPresent(CompositeIgnoreRegion.Style.self, forKey: .ignoreStyle) ?? .blur
                 self = .applyRegions(
                     recordingPath: recordingPath,
                     stretches: stretches,
                     hideIgnoredRegions: hideIgnoredRegions,
-                    ignoreStyle: ignoreStyle
+                    fileRevision: try container.decodeIfPresent(String.self, forKey: .fileRevision)
                 )
             case .cleanupPreset:
                 let preset = try container.decode(CompositeCleanupPreset.self, forKey: .preset)
@@ -218,12 +217,12 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
                 try container.encode(targetID, forKey: .targetID)
                 try container.encode(style, forKey: .style)
                 try container.encodeIfPresent(sceneID, forKey: .sceneID)
-            case let .applyRegions(recordingPath, stretches, hideIgnoredRegions, ignoreStyle):
+            case let .applyRegions(recordingPath, stretches, hideIgnoredRegions, fileRevision):
                 try container.encode(Kind.applyRegions, forKey: .kind)
                 try container.encode(recordingPath, forKey: .recordingPath)
                 try container.encode(stretches, forKey: .stretches)
                 try container.encode(hideIgnoredRegions, forKey: .hideIgnoredRegions)
-                try container.encode(ignoreStyle, forKey: .ignoreStyle)
+                try container.encodeIfPresent(fileRevision, forKey: .fileRevision)
             case let .cleanupPreset(preset, silenceTrimStart, silenceTrimEnd, hideIgnoredRegionsOverride):
                 try container.encode(Kind.cleanupPreset, forKey: .kind)
                 try container.encode(preset, forKey: .preset)
@@ -556,20 +555,62 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             }
             return updated
 
-        case let .applyRegions(recordingPath, stretches, hideIgnoredRegions, ignoreStyle):
+        case let .applyRegions(recordingPath, stretches, hideIgnoredRegions, fileRevision):
+            let sessionDirURL = project.sourceSessionDirectory
+                .flatMap { dir -> URL? in
+                    let trimmed = dir.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return trimmed.isEmpty ? nil : URL(fileURLWithPath: trimmed, isDirectory: true).standardizedFileURL
+                }
+            let workflowPathIsAbsolute = recordingPath.hasPrefix("/")
+            let canonicalWorkflowPath = CompositeSource.resolveFilePath(recordingPath).standardizedFileURL.path
+            let existingPrimary = project.sources.first(where: { $0.region != nil })
+                ?? project.sources.first(where: { $0.role.isVisual && !$0.isStillImage })
+            let existingPrimaryCanonical = existingPrimary.map {
+                $0.resolvedURL(relativeTo: sessionDirURL).standardizedFileURL.path
+            }
+            let isDifferentFile: Bool = {
+                guard let existingPrimaryCanonical else { return false }
+                guard workflowPathIsAbsolute else { return true }
+                return existingPrimaryCanonical != canonicalWorkflowPath
+            }()
+            let targetRecordingPath = isDifferentFile ? (existingPrimary?.path ?? recordingPath) : recordingPath
+
+            // The answers were given about one file. Another one, even at the same path, is asked about again.
+            let answersHold = !isDifferentFile
+                && fileRevision == CompositeRegions.fileRevision(at: targetRecordingPath, relativeTo: sessionDirURL)
+            // A workflow can turn Hide Others on, never off.
+            let hideIgnoredRegions = project.hideIgnoredRegions || hideIgnoredRegions
+
+            let effectiveStretches: [CompositeRegionStretch]
+            if !answersHold {
+                effectiveStretches = stretches.map { stretch in
+                    var copy = stretch
+                    copy.review = .notChecked
+                    copy.confirmedCameraID = nil
+                    copy.shownScreenID = nil
+                    copy.regions = stretch.regions.map { reg in
+                        var r = reg
+                        r.isPresenter = false
+                        return r
+                    }
+                    return copy
+                }
+            } else {
+                effectiveStretches = stretches
+            }
+
             let existingDuration = project.sources
-                .first(where: { $0.path == recordingPath })?.durationSeconds
-                ?? stretches.map(\.endSeconds).max()
+                .first(where: { $0.path == targetRecordingPath })?.durationSeconds
+                ?? effectiveStretches.map(\.endSeconds).max()
             let existingHasAudio = project.sources
-                .first(where: { $0.path == recordingPath })?.hasAudio ?? true
+                .first(where: { $0.path == targetRecordingPath })?.hasAudio ?? true
             var rebuilt = CompositeProject.fromSingleRecording(
                 name: project.name,
-                recordingPath: recordingPath,
-                stretches: stretches,
+                recordingPath: targetRecordingPath,
+                stretches: effectiveStretches,
                 durationSeconds: existingDuration,
                 hasAudio: existingHasAudio,
                 hideIgnoredRegions: hideIgnoredRegions,
-                ignoreStyle: ignoreStyle,
                 output: project.output
             )
             rebuilt.id = project.id
@@ -578,8 +619,8 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             rebuilt.redoMarkers = project.redoMarkers
             rebuilt.sourceSessionDirectory = project.sourceSessionDirectory
             // The recording keeps its trims and removed passages, and its scenes their place, as in the app.
-            if let existing = project.sources.first(where: { $0.path == recordingPath }) {
-                for index in rebuilt.sources.indices where rebuilt.sources[index].path == recordingPath {
+            if let existing = project.sources.first(where: { $0.path == targetRecordingPath }) {
+                for index in rebuilt.sources.indices where rebuilt.sources[index].path == targetRecordingPath {
                     rebuilt.sources[index].offsetSeconds = existing.offsetSeconds
                     rebuilt.sources[index].trimStartSeconds = existing.trimStartSeconds
                     rebuilt.sources[index].trimEndSeconds = existing.trimEndSeconds
@@ -597,6 +638,15 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
                     index + 1 >= starts.count || starts[index + 1] > starts[index] + 1e-6
                 }.map { rebuilt.scenes[$0] }
             }
+            if isDifferentFile {
+                rebuilt = CompositeRegions.resettingPrivacyChecks(
+                    in: rebuilt,
+                    forSourcePaths: [targetRecordingPath],
+                    baseDirectory: sessionDirURL
+                )
+            } else {
+                rebuilt.checkedRanges = project.checkedRanges
+            }
             return rebuilt.takingAnnotations(project.annotations)
 
         case let .cleanupPreset(preset, silenceTrimStart, silenceTrimEnd, hideIgnoredRegionsOverride):
@@ -605,7 +655,7 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
                 : nil
             var updated = CompositeRegions.applyCleanupPreset(preset, to: project, silenceTrim: silenceTrim)
             if let hideOverride = hideIgnoredRegionsOverride {
-                updated.hideIgnoredRegions = hideOverride
+                updated.hideIgnoredRegions = project.hideIgnoredRegions || hideOverride
             }
             return updated
 

@@ -803,7 +803,7 @@ private struct MediaExampleTile: View {
             VStack(alignment: .leading, spacing: 5) {
                 ZStack {
                     RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius).fill(LuttyTheme.canvas)
-                    if let thumbnail = workspace.posters.images[url] {
+                    if !workspace.hidesRawThumbnail(for: url), let thumbnail = workspace.posters.images[url] {
                         Image(decorative: thumbnail, scale: 1)
                             .resizable().scaledToFill().frame(height: 55).clipped()
                             .clipShape(RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))

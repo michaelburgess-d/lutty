@@ -6996,20 +6996,6 @@
     },
     {
       "kind": "workspaceMethod",
-      "id": "CompositeWorkspace.setIgnoreRegionsStyle",
-      "where": "Sources/LuttyApp/Record/CompositeWorkspace.swift:2050",
-      "cli": [
-        "composite new",
-        "composite regions set"
-      ],
-      "status": "covered",
-      "history": "recorded",
-      "missing": "",
-      "decision": "none",
-      "reason": ""
-    },
-    {
-      "kind": "workspaceMethod",
       "id": "CompositeWorkspace.setCommittedPresenter",
       "where": "Sources/LuttyApp/Record/CompositeWorkspace.swift:2061",
       "cli": [

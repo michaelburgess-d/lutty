@@ -117,7 +117,7 @@ enum ClipCommands {
 
     private static func read(_ project: String, _ c: Invocation) async throws -> Snapshot {
         try await ProjectWorkspaceBridge.withLockedProject(at: project, exclusive: false) { opened in
-            try ProjectWorkspaceBridge.validateCommandKind(c.command.id, for: opened.manifest)
+            try ProjectWorkspaceBridge.validateCommandKind(c.command.id, in: opened)
             let state = try await ProjectWorkspaceBridge.hydrateWorkspaceState(from: opened).state
             return Snapshot(state: state, sequences: opened.clips ?? ProjectClipSequences(),
                             media: projectMediaPaths(in: opened))
@@ -131,7 +131,7 @@ enum ClipCommands {
         _ body: (inout ProjectClipSequences, Set<String>) throws -> String?
     ) async throws -> [String: Any] {
         try await ProjectWorkspaceBridge.withLockedProject(at: project, exclusive: true) { opened in
-            try ProjectWorkspaceBridge.validateCommandKind(c.command.id, for: opened.manifest)
+            try ProjectWorkspaceBridge.validateCommandKind(c.command.id, in: opened)
             var sequences = opened.clips ?? ProjectClipSequences()
             let before = sequences
             let media = projectMediaPaths(in: opened)

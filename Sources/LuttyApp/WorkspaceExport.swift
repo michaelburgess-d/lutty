@@ -382,7 +382,8 @@ extension Workspace {
             containerExtension: containerExtension,
             dynamicRangeLabel: dynamicRangeLabel,
             missingSourceCount: missingSourceCount,
-            isBundledExample: isBundledExampleMedia(firstCompositeURL)
+            isBundledExample: isBundledExampleMedia(firstCompositeURL),
+            privacyBlockedReason: comp?.exportPrivacyBlocker?.message
         )
     }
 
@@ -625,6 +626,13 @@ extension Workspace {
         let plan = compositeExportPlan()
         guard comp.plan != nil, comp.duration > 0 else {
             status = plan.blockedReason ?? "Add sources before exporting."
+            return
+        }
+        if let blocker = comp.exportPrivacyBlocker {
+            status = blocker.message
+            openCompositeTab()
+            LuttySectionRegistry.open("record.composite.regions")
+            comp.goToPrivacyIssue(blocker.firstIssue)
             return
         }
         let compSettings = activeProject?.exportConfiguration.composite ?? CompositeExportSettings()

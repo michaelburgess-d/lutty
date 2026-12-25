@@ -5723,6 +5723,13 @@ final class RecordWorkspace: ObservableObject {
     func quickExportReviewTake() {
         guard phase == .review, !discardingTake, !composite.isExporting,
               let review, let directory = review.takeDirectory else { return }
+        let takeFolder = directory.standardizedFileURL.path + "/"
+        if composite.project.hideIgnoredRegions, composite.project.sources.contains(where: {
+            $0.resolvedURL(relativeTo: composite.baseDirectory).standardizedFileURL.path.hasPrefix(takeFolder)
+        }) {
+            reviewError = "Quick Export would show the people Hide Others covers in this take. Export it from Composite instead."
+            return
+        }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.mpeg4Movie]
         panel.directoryURL = review.sessionFolder

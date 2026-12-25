@@ -33,10 +33,18 @@ struct CompositeExportPinnedHeader: View {
             systemImage: "square.and.arrow.up",
             shortcut: .quickExport,
             consequence: plan.consequenceLine,
-            blockedReason: composite.exportBlockedReason(missingFiles: composite.missingSourceCount) {
-                workspace.openCompositeTab()
-                LuttySectionRegistry.open("record.composite.sources")
-            },
+            blockedReason: composite.exportBlockedReason(
+                missingFiles: composite.missingSourceCount,
+                openSources: {
+                    workspace.openCompositeTab()
+                    LuttySectionRegistry.open("record.composite.sources")
+                },
+                openPrivacyIssue: { issue in
+                    workspace.openCompositeTab()
+                    LuttySectionRegistry.open("record.composite.regions")
+                    composite.goToPrivacyIssue(issue)
+                }
+            ),
             identifier: "lutty.export.primaryAction",
             running: composite.headerRunning
         ) {
@@ -153,7 +161,8 @@ struct CompositeExportView: View {
             "Before You Export",
             id: "export.composite.preflight",
             systemImage: "checkmark.shield",
-            detail: preflightDetail
+            detail: preflightDetail,
+            revealed: !composite.privacyIssues.isEmpty
         ) {
             preflightSection
         }
@@ -398,6 +407,10 @@ struct CompositeExportView: View {
         if missingCount > 0 {
             return "\(missingCount) missing"
         }
+        let privacyCount = composite.privacyIssues.count
+        if privacyCount > 0 {
+            return "\(privacyCount) to check"
+        }
         let scenes = composite.project.scenes.count
         return "\(scenes) \(scenes == 1 ? "scene" : "scenes") · \(CompositeWorkspace.shortTime(composite.duration))"
     }
@@ -444,6 +457,18 @@ struct CompositeExportView: View {
             LuttyBanner(severity: .warning, message: planError,
                         dismissal: .whileTrue("Clears when the project can be exported."))
                 .accessibilityIdentifier("lutty.export.composite.preflight.planError")
+        }
+
+        if !composite.privacyIssues.isEmpty {
+            CompositePrivacyCheckSection(
+                composite: composite,
+                showTurnOnHideOthers: false,
+                accessibilityID: "lutty.export.composite.preflight.privacyIssues",
+                onBeforeJump: {
+                    workspace.openCompositeTab()
+                    LuttySectionRegistry.open("record.composite.regions")
+                }
+            )
         }
 
         if !modelReport.isReady {

@@ -74,54 +74,19 @@ public struct CompositeSourceRegion: Codable, Equatable, Hashable, Sendable {
     public var label: String?
     /// Optional detection confidence (`0...1`).
     public var confidence: Double?
-    /// True when this camera region is marked as the presenter / primary speaker.
-    public var isPresenter: Bool
 
     public init(
         rect: CompositeRect,
         startSeconds: Double? = nil,
         endSeconds: Double? = nil,
         label: String? = nil,
-        confidence: Double? = nil,
-        isPresenter: Bool = false
+        confidence: Double? = nil
     ) {
         self.rect = rect
         self.startSeconds = startSeconds
         self.endSeconds = endSeconds
         self.label = label
         self.confidence = confidence
-        self.isPresenter = isPresenter
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case rect
-        case startSeconds
-        case endSeconds
-        case label
-        case confidence
-        case isPresenter
-    }
-
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.rect = try container.decode(CompositeRect.self, forKey: .rect)
-        self.startSeconds = try container.decodeIfPresent(Double.self, forKey: .startSeconds)
-        self.endSeconds = try container.decodeIfPresent(Double.self, forKey: .endSeconds)
-        self.label = try container.decodeIfPresent(String.self, forKey: .label)
-        self.confidence = try container.decodeIfPresent(Double.self, forKey: .confidence)
-        self.isPresenter = try container.decodeIfPresent(Bool.self, forKey: .isPresenter) ?? false
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(rect, forKey: .rect)
-        try container.encodeIfPresent(startSeconds, forKey: .startSeconds)
-        try container.encodeIfPresent(endSeconds, forKey: .endSeconds)
-        try container.encodeIfPresent(label, forKey: .label)
-        try container.encodeIfPresent(confidence, forKey: .confidence)
-        if isPresenter {
-            try container.encode(true, forKey: .isPresenter)
-        }
     }
 
     /// Whether this region covers only part of its recording.
@@ -142,20 +107,14 @@ public struct CompositeSourceRegion: Codable, Equatable, Hashable, Sendable {
 }
 
 /// One ignored region within a parent recording (other participants, UI chrome, name labels)
-/// that Hide Others can blur or cover whenever it would otherwise remain visible.
+/// that Hide Others solidly covers whenever it would otherwise remain visible.
 public struct CompositeIgnoreRegion: Codable, Equatable, Hashable, Identifiable, Sendable {
-    public enum Style: String, Codable, CaseIterable, Hashable, Sendable {
-        case blur
-        case cover
-    }
-
     public var id: String
     public var sourcePath: String
     public var rect: CompositeRect
     public var startSeconds: Double?
     public var endSeconds: Double?
     public var label: String?
-    public var style: Style
 
     public init(
         id: String,
@@ -163,8 +122,7 @@ public struct CompositeIgnoreRegion: Codable, Equatable, Hashable, Identifiable,
         rect: CompositeRect,
         startSeconds: Double? = nil,
         endSeconds: Double? = nil,
-        label: String? = nil,
-        style: Style = .blur
+        label: String? = nil
     ) {
         self.id = id
         self.sourcePath = sourcePath
@@ -172,39 +130,6 @@ public struct CompositeIgnoreRegion: Codable, Equatable, Hashable, Identifiable,
         self.startSeconds = startSeconds
         self.endSeconds = endSeconds
         self.label = label
-        self.style = style
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case id
-        case sourcePath
-        case rect
-        case startSeconds
-        case endSeconds
-        case label
-        case style
-    }
-
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.id = try container.decode(String.self, forKey: .id)
-        self.sourcePath = try container.decode(String.self, forKey: .sourcePath)
-        self.rect = try container.decode(CompositeRect.self, forKey: .rect)
-        self.startSeconds = try container.decodeIfPresent(Double.self, forKey: .startSeconds)
-        self.endSeconds = try container.decodeIfPresent(Double.self, forKey: .endSeconds)
-        self.label = try container.decodeIfPresent(String.self, forKey: .label)
-        self.style = try container.decodeIfPresent(Style.self, forKey: .style) ?? .blur
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(id, forKey: .id)
-        try container.encode(sourcePath, forKey: .sourcePath)
-        try container.encode(rect, forKey: .rect)
-        try container.encodeIfPresent(startSeconds, forKey: .startSeconds)
-        try container.encodeIfPresent(endSeconds, forKey: .endSeconds)
-        try container.encodeIfPresent(label, forKey: .label)
-        try container.encode(style, forKey: .style)
     }
 
     /// Returns `true` when `timeSeconds` falls inside `[startSeconds ?? 0, endSeconds ?? +inf)`.
@@ -229,6 +154,84 @@ public struct CompositeRemovedRange: Codable, Equatable, Hashable, Sendable {
     public init(startSeconds: Double, endSeconds: Double) {
         self.startSeconds = startSeconds
         self.endSeconds = endSeconds
+    }
+}
+
+/// Contiguous time range `[startSeconds, endSeconds]` (in parent-recording seconds) checked by region detection.
+public struct CompositeCheckedTimeRange: Codable, Equatable, Hashable, Sendable {
+    public var startSeconds: Double
+    public var endSeconds: Double
+    /// `CompositeRegions.fileRevision` of the recording when it was checked. A file put in its place counts as unchecked.
+    public var fileRevision: String?
+
+    public init(startSeconds: Double, endSeconds: Double, fileRevision: String? = nil) {
+        self.startSeconds = startSeconds
+        self.endSeconds = endSeconds
+        self.fileRevision = fileRevision
+    }
+}
+
+/// Saved checked time ranges for one recording file in a `CompositeProject`.
+public struct CompositeRecordingCheckedRanges: Codable, Equatable, Hashable, Sendable {
+    public var sourcePath: String
+    public var ranges: [CompositeCheckedTimeRange]
+
+    public init(sourcePath: String, ranges: [CompositeCheckedTimeRange]) {
+        self.sourcePath = sourcePath
+        self.ranges = ranges
+    }
+}
+
+/// One saved privacy state for a stretch of a single-recording source.
+public struct CompositeRegionStretchState: Codable, Equatable, Hashable, Sendable {
+    public enum Review: String, Codable, CaseIterable, Hashable, Sendable {
+        case notChecked
+        case shownAsFound
+        case keptCovered
+    }
+
+    public var sourcePath: String
+    public var startSeconds: Double
+    public var endSeconds: Double
+    public var review: Review
+    /// Confirmed presenter camera source ID ("This Is Me") for this stretch, if any.
+    public var confirmedCameraID: String?
+    /// Screen source ID explicitly chosen with "Show Screen" (or auto-approved in a clean screen-only stretch).
+    public var shownScreenID: String?
+    /// True when detection was unsure here (transition gap, unreadable frame, no confident screen, or missed section).
+    public var isUnsure: Bool
+    /// Optional plain note explaining why this stretch was flagged (e.g. `"Layout changed"`, `"Frame could not be read"`).
+    public var note: String?
+    /// Optional explicit identifier for a user-added missed section (e.g. `"missed-1"`).
+    public var sectionID: String?
+
+    public init(
+        sourcePath: String,
+        startSeconds: Double,
+        endSeconds: Double,
+        review: Review = .notChecked,
+        confirmedCameraID: String? = nil,
+        shownScreenID: String? = nil,
+        isUnsure: Bool = false,
+        note: String? = nil,
+        sectionID: String? = nil
+    ) {
+        self.sourcePath = sourcePath
+        self.startSeconds = startSeconds
+        self.endSeconds = endSeconds
+        self.review = review
+        self.confirmedCameraID = confirmedCameraID
+        self.shownScreenID = shownScreenID
+        self.isUnsure = isUnsure
+        self.note = note
+        self.sectionID = sectionID
+    }
+
+    /// Strict half-open `[startSeconds, endSeconds)` membership so the file's last frame is never uncovered.
+    public func covers(timeSeconds: Double) -> Bool {
+        guard timeSeconds.isFinite, timeSeconds >= 0 else { return false }
+        let epsilon = 1e-9
+        return timeSeconds >= startSeconds - epsilon && timeSeconds < endSeconds - epsilon
     }
 }
 
@@ -807,8 +810,12 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
     public var sourceSessionDirectory: String?
     /// Ignored regions marked inside single-recording sources (other participants, UI chrome, labels).
     public var ignoreRegions: [CompositeIgnoreRegion]
-    /// When `true`, `ignoreRegions` that remain visible in a scene are blurred or covered before cropping.
+    /// When `true`, everything outside confirmed regions and inside ignored regions is solidly covered.
     public var hideIgnoredRegions: Bool
+    /// Time ranges that region detection checked for each recording.
+    public var checkedRanges: [CompositeRecordingCheckedRanges]?
+    /// Saved per-stretch privacy states for single-recording sources.
+    public var regionStretches: [CompositeRegionStretchState]
     /// Timed teaching annotations (Highlight, Arrow, Step) anchored to a source or the canvas (Plan 154).
     public var annotations: [CompositeAnnotation]
     /// What the improved draft changed, so each change can be turned off later.
@@ -828,6 +835,8 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
         sourceSessionDirectory: String? = nil,
         ignoreRegions: [CompositeIgnoreRegion] = [],
         hideIgnoredRegions: Bool = false,
+        checkedRanges: [CompositeRecordingCheckedRanges]? = nil,
+        regionStretches: [CompositeRegionStretchState] = [],
         annotations: [CompositeAnnotation] = [],
         appliedDraft: AppliedDraft? = nil
     ) {
@@ -844,6 +853,8 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
         self.sourceSessionDirectory = sourceSessionDirectory
         self.ignoreRegions = ignoreRegions
         self.hideIgnoredRegions = hideIgnoredRegions
+        self.checkedRanges = checkedRanges
+        self.regionStretches = regionStretches
         self.annotations = annotations
         self.appliedDraft = appliedDraft
     }
@@ -862,6 +873,8 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
         case sourceSessionDirectory
         case ignoreRegions
         case hideIgnoredRegions
+        case checkedRanges
+        case regionStretches
         case annotations
         case appliedDraft
     }
@@ -881,6 +894,8 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
         self.sourceSessionDirectory = try container.decodeIfPresent(String.self, forKey: .sourceSessionDirectory)
         self.ignoreRegions = try container.decodeIfPresent([CompositeIgnoreRegion].self, forKey: .ignoreRegions) ?? []
         self.hideIgnoredRegions = try container.decodeIfPresent(Bool.self, forKey: .hideIgnoredRegions) ?? false
+        self.checkedRanges = try container.decodeIfPresent([CompositeRecordingCheckedRanges].self, forKey: .checkedRanges)
+        self.regionStretches = try container.decodeIfPresent([CompositeRegionStretchState].self, forKey: .regionStretches) ?? []
         self.annotations = try container.decodeIfPresent([CompositeAnnotation].self, forKey: .annotations) ?? []
         self.appliedDraft = try container.decodeIfPresent(AppliedDraft.self, forKey: .appliedDraft)
     }
@@ -903,6 +918,10 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
         }
         if hideIgnoredRegions {
             try container.encode(true, forKey: .hideIgnoredRegions)
+        }
+        try container.encodeIfPresent(checkedRanges, forKey: .checkedRanges)
+        if !regionStretches.isEmpty {
+            try container.encode(regionStretches, forKey: .regionStretches)
         }
         if !annotations.isEmpty {
             try container.encode(annotations, forKey: .annotations)
@@ -1297,6 +1316,37 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
             }
         }
 
+        if let checkedRanges {
+            for entry in checkedRanges {
+                guard !entry.sourcePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    throw CompositeProjectError.validationFailed(
+                        "CompositeRecordingCheckedRanges sourcePath must not be empty."
+                    )
+                }
+                for range in entry.ranges {
+                    guard range.startSeconds.isFinite, range.startSeconds >= 0,
+                          range.endSeconds.isFinite, range.endSeconds >= range.startSeconds else {
+                        throw CompositeProjectError.validationFailed(
+                            "CompositeCheckedTimeRange must have finite startSeconds >= 0 and endSeconds >= startSeconds."
+                        )
+                    }
+                }
+            }
+        }
+
+        for stretch in regionStretches {
+            guard !stretch.sourcePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw CompositeProjectError.validationFailed(
+                    "CompositeRegionStretchState sourcePath must not be empty."
+                )
+            }
+            guard stretch.startSeconds.isFinite, stretch.startSeconds >= 0,
+                  stretch.endSeconds.isFinite, stretch.endSeconds > stretch.startSeconds else {
+                throw CompositeProjectError.validationFailed(
+                    "CompositeRegionStretchState must have finite startSeconds >= 0 and endSeconds > startSeconds."
+                )
+            }
+        }
         // Timed teaching annotations
         try Self.validateAnnotations(annotations, validSourceIDs: sourceIDs)
     }
@@ -1385,8 +1435,10 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
     }
 
     /// Returns a copy with source `id` removed and all references in scenes, audio settings, and duplicates cleaned up.
-    public func removingSource(id: String) -> CompositeProject {
+    /// Removing any regional source also resets overlapping stretch states back to `.notChecked`.
+    public func removingSource(id: String, baseDirectory: URL? = nil) -> CompositeProject {
         var copy = self
+        let removedSource = copy.sources.first(where: { $0.id == id })
         copy.sources.removeAll { $0.id == id }
         for index in copy.sources.indices {
             if copy.sources[index].audioDuplicateOfSourceID == id {
@@ -1413,6 +1465,24 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
         }
         copy.audio.sourceLevels.removeValue(forKey: id)
         copy.audio.sourceMuted.removeValue(forKey: id)
+        for idx in copy.regionStretches.indices {
+            if copy.regionStretches[idx].confirmedCameraID == id {
+                copy.regionStretches[idx].confirmedCameraID = nil
+                copy.regionStretches[idx].review = .notChecked
+            }
+            if copy.regionStretches[idx].shownScreenID == id {
+                copy.regionStretches[idx].shownScreenID = nil
+                copy.regionStretches[idx].review = .notChecked
+            }
+        }
+        if let removedSource, let region = removedSource.region {
+            copy = copy.invalidatingStretchStates(
+                forSourcePath: removedSource.path,
+                startSeconds: region.startSeconds,
+                endSeconds: region.endSeconds,
+                baseDirectory: baseDirectory
+            )
+        }
         copy.annotations.removeAll { $0.anchor.sourceID == id }
         return copy
     }
@@ -1439,7 +1509,7 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
         let wasPrimaryVoice = (audio.primaryVoiceSourceID == id)
         let prevLevel = audio.sourceLevels[id]
         let prevMuted = audio.sourceMuted[id]
-        let stripped = removingSource(id: id)
+        let stripped = removingSource(id: id, baseDirectory: baseDirectory)
         return stripped.rebalancingSingleRecordingAudio(
             forCanonicalPath: parentCanonical,
             removedCarrier: removed,
@@ -1904,9 +1974,10 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
         preset: CompositeCleanupPreset? = nil,
         silenceTrim: (start: Double?, end: Double?)? = nil,
         hideIgnoredRegions: Bool = false,
-        ignoreStyle: CompositeIgnoreRegion.Style = .blur,
-        output: CompositeOutputSettings = CompositeOutputSettings()
+        output: CompositeOutputSettings = CompositeOutputSettings(),
+        checkedRanges: [CompositeCheckedTimeRange]? = nil
     ) -> CompositeProject {
+        _ = naturalSize
         let trimmedPath = recordingPath.trimmingCharacters(in: .whitespacesAndNewlines)
         let derivedName: String = {
             if let explicit = name?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
@@ -1929,32 +2000,49 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
         var sources: [CompositeSource] = []
         var scenes: [CompositeScene] = []
         var ignoreRegions: [CompositeIgnoreRegion] = []
+        var savedStretches: [CompositeRegionStretchState] = []
         var primaryAudioSourceID: String?
 
-        if orderedStretches.isEmpty {
-            let fullSource = CompositeSource(
+        func makeFullFrameFallback(label: String, sceneName: String?) -> (CompositeSource, CompositeScene) {
+            let source = CompositeSource(
                 id: "screen-1",
                 path: trimmedPath,
                 role: .screen,
-                label: "Screen",
+                label: label,
                 offsetSeconds: 0,
                 durationSeconds: validDuration,
                 isStillImage: false,
                 hasAudio: hasAudio,
-                region: CompositeSourceRegion(rect: .full, label: "Screen")
+                region: CompositeSourceRegion(rect: .full, label: label, confidence: 0)
             )
+            let scene = CompositeScene(
+                id: "scene-1",
+                name: sceneName,
+                startSeconds: 0,
+                layoutID: "screen",
+                focusSourceID: hideIgnoredRegions ? nil : source.id,
+                transitionIn: .cut
+            )
+            return (source, scene)
+        }
+
+        if orderedStretches.isEmpty {
+            let (fullSource, fullScene) = makeFullFrameFallback(label: "Screen", sceneName: "Full Recording")
             sources = [fullSource]
             primaryAudioSourceID = hasAudio ? fullSource.id : nil
-            scenes = [
-                CompositeScene(
-                    id: "scene-1",
-                    name: "Full Recording",
-                    startSeconds: 0,
-                    layoutID: "screen",
-                    focusSourceID: fullSource.id,
-                    transitionIn: .cut
-                ),
-            ]
+            if let end = validDuration, end > 0 {
+                savedStretches = [
+                    CompositeRegionStretchState(
+                        sourcePath: trimmedPath,
+                        startSeconds: 0,
+                        endSeconds: end,
+                        review: .notChecked,
+                        isUnsure: true,
+                        note: "No layout found"
+                    ),
+                ]
+            }
+            scenes = [fullScene]
         } else {
             let multiStretch = orderedStretches.count > 1
             var usedSourceIDs: Set<String> = []
@@ -1989,13 +2077,18 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
                     }
                     return nil
                 }()
+                let stateStart = max(0, stretch.startSeconds)
+                let stateEnd = max(stateStart + 0.001, stretch.endSeconds > stateStart ? stretch.endSeconds : (validDuration ?? stateStart + 1.0))
 
                 var stretchScreenIDs: [String] = []
+                var stretchConfidentScreenIDs: [String] = []
                 var stretchContentIDs: [String] = []
                 var stretchCameraIDs: [String] = []
+                var stretchHasIgnores = false
                 var presenterCameraID: String?
-
+                var draftToCommittedID: [String: String] = [:]
                 var roleCounts: [CompositeRegionRole: Int] = [:]
+                let unsureNote = stretch.note
 
                 for region in stretch.regions {
                     guard Self.isValidNormalizedRect(region.rect) else { continue }
@@ -2004,6 +2097,7 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
 
                     let prefix = multiStretch ? "s\(stretchIdx + 1)-" : ""
                     if region.role == .ignore {
+                        stretchHasIgnores = true
                         let ignoreID = uniqueID("\(prefix)ignore-\(count)", used: &usedIgnoreIDs)
                         ignoreRegions.append(CompositeIgnoreRegion(
                             id: ignoreID,
@@ -2011,15 +2105,15 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
                             rect: region.rect,
                             startSeconds: regionStart,
                             endSeconds: regionEnd,
-                            label: region.label ?? "Ignore \(count)",
-                            style: ignoreStyle
+                            label: region.label ?? "Ignore \(count)"
                         ))
                         continue
                     }
 
                     guard let sourceRole = region.role.sourceRole else { continue }
                     let sourceID = uniqueID("\(prefix)\(region.role.rawValue)-\(count)", used: &usedSourceIDs)
-                    let isPresenter = region.isPresenter || (stretch.activeSpeakerRegionID != nil && stretch.activeSpeakerRegionID == region.id)
+                    draftToCommittedID[region.id] = sourceID
+                    let isExplicitPresenter = region.isPresenter && stretch.review != .keptCovered && stretch.review != .notChecked
                     let defaultLabel: String
                     switch region.role {
                     case .screen: defaultLabel = count == 1 ? "Screen" : "Screen \(count)"
@@ -2042,6 +2136,8 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
                         duplicateOf = nil
                     }
 
+                    let confidentScreen = (sourceRole == .screen)
+                        && CompositeRegions.isConfidentScreen(rect: region.rect, confidence: region.confidence, isUnsure: stretch.isUnsure)
                     let source = CompositeSource(
                         id: sourceID,
                         path: trimmedPath,
@@ -2057,8 +2153,7 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
                             startSeconds: regionStart,
                             endSeconds: regionEnd,
                             label: finalLabel,
-                            confidence: region.confidence,
-                            isPresenter: isPresenter
+                            confidence: region.confidence
                         )
                     )
                     sources.append(source)
@@ -2066,11 +2161,14 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
                     switch sourceRole {
                     case .screen:
                         stretchScreenIDs.append(sourceID)
+                        if confidentScreen {
+                            stretchConfidentScreenIDs.append(sourceID)
+                        }
                     case .content:
                         stretchContentIDs.append(sourceID)
                     case .camera:
                         stretchCameraIDs.append(sourceID)
-                        if isPresenter && presenterCameraID == nil {
+                        if isExplicitPresenter && presenterCameraID == nil {
                             presenterCameraID = sourceID
                         }
                     case .background, .voice, .music:
@@ -2078,9 +2176,80 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
                     }
                 }
 
-                let focusID = stretchScreenIDs.first ?? stretchContentIDs.first
-                let secondaryID = (stretchScreenIDs.dropFirst() + stretchContentIDs).first { $0 != focusID }
-                let cameraID = presenterCameraID ?? stretchCameraIDs.first
+                // Determine single saved stretch state.
+                let mappedConfirmedCam = stretch.confirmedCameraID.flatMap { draftToCommittedID[$0] ?? (stretchCameraIDs.contains($0) ? $0 : nil) }
+                    ?? presenterCameraID
+                let mappedShownScreen = stretch.shownScreenID.flatMap { draftToCommittedID[$0] ?? (stretchScreenIDs.contains($0) ? $0 : nil) }
+
+                let stretchIsUnsure = stretch.isUnsure || (stretchConfidentScreenIDs.isEmpty && mappedConfirmedCam == nil && mappedShownScreen == nil)
+                let resolvedReview: CompositeRegionStretchState.Review
+                let resolvedShownScreenID: String?
+                let resolvedConfirmedCamID: String?
+
+                if let explicitReview = stretch.review {
+                    resolvedReview = explicitReview
+                    switch explicitReview {
+                    case .shownAsFound:
+                        // An answer of only "This Is Me" never shows the screen beside it.
+                        resolvedConfirmedCamID = mappedConfirmedCam
+                        resolvedShownScreenID = mappedShownScreen
+                    case .notChecked, .keptCovered:
+                        resolvedConfirmedCamID = nil
+                        resolvedShownScreenID = nil
+                    }
+                } else {
+                    // Clean shared-screen-only stretch with nobody else auto-passes without asking.
+                    let isCleanScreenOnly = !stretch.isUnsure
+                        && !stretchConfidentScreenIDs.isEmpty
+                        && stretchCameraIDs.isEmpty
+                        && stretchContentIDs.isEmpty
+                        && !stretchHasIgnores
+                    if isCleanScreenOnly {
+                        resolvedReview = .shownAsFound
+                        resolvedShownScreenID = stretchConfidentScreenIDs.first
+                        resolvedConfirmedCamID = nil
+                    } else if let camID = mappedConfirmedCam {
+                        // Explicit presenter confirmation already present in draft/fixture.
+                        resolvedReview = .shownAsFound
+                        resolvedConfirmedCamID = camID
+                        resolvedShownScreenID = mappedShownScreen ?? (stretch.isUnsure ? nil : stretchConfidentScreenIDs.first)
+                    } else {
+                        resolvedReview = .notChecked
+                        resolvedShownScreenID = nil
+                        resolvedConfirmedCamID = nil
+                    }
+                }
+
+                savedStretches.append(CompositeRegionStretchState(
+                    sourcePath: trimmedPath,
+                    startSeconds: stateStart,
+                    endSeconds: stateEnd,
+                    review: resolvedReview,
+                    confirmedCameraID: resolvedConfirmedCamID,
+                    shownScreenID: resolvedShownScreenID,
+                    isUnsure: stretchIsUnsure,
+                    note: unsureNote,
+                    sectionID: stretch.sectionID
+                ))
+
+                let focusID: String?
+                let secondaryID: String?
+                let cameraID: String?
+                if hideIgnoredRegions {
+                    if resolvedReview == .shownAsFound {
+                        focusID = resolvedShownScreenID
+                        secondaryID = nil
+                        cameraID = resolvedConfirmedCamID
+                    } else {
+                        focusID = nil
+                        secondaryID = nil
+                        cameraID = nil
+                    }
+                } else {
+                    focusID = stretchConfidentScreenIDs.first ?? stretchScreenIDs.first ?? stretchContentIDs.first
+                    secondaryID = (stretchScreenIDs + stretchContentIDs).first { $0 != focusID }
+                    cameraID = resolvedConfirmedCamID ?? stretchCameraIDs.first
+                }
 
                 let sceneStart = stretchIdx == 0 && stretch.startSeconds <= 1e-6 ? 0 : max(0, stretch.startSeconds)
                 let layoutID: String
@@ -2091,7 +2260,7 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
                 } else if cameraID != nil {
                     layoutID = "camera"
                 } else {
-                    layoutID = "presenter"
+                    layoutID = "screen"
                 }
 
                 scenes.append(CompositeScene(
@@ -2108,28 +2277,17 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
             }
 
             if sources.isEmpty {
-                let fallback = CompositeSource(
-                    id: "screen-1",
-                    path: trimmedPath,
-                    role: .screen,
-                    label: "Screen",
-                    offsetSeconds: 0,
-                    durationSeconds: validDuration,
-                    hasAudio: hasAudio,
-                    region: CompositeSourceRegion(rect: .full, label: "Screen")
-                )
+                let (fallback, fallbackScene) = makeFullFrameFallback(label: "Recording", sceneName: nil)
                 sources = [fallback]
                 primaryAudioSourceID = hasAudio ? fallback.id : nil
-                scenes = [
-                    CompositeScene(
-                        id: "scene-1",
-                        startSeconds: 0,
-                        layoutID: "screen",
-                        focusSourceID: fallback.id,
-                        transitionIn: .cut
-                    ),
-                ]
+                if scenes.isEmpty {
+                    scenes = [fallbackScene]
+                }
             }
+        }
+
+        let savedCheckedRanges: [CompositeRecordingCheckedRanges]? = checkedRanges.flatMap { ranges in
+            ranges.isEmpty ? nil : [CompositeRecordingCheckedRanges(sourcePath: trimmedPath, ranges: ranges)]
         }
 
         var project = CompositeProject(
@@ -2139,21 +2297,15 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
             audio: CompositeAudioSettings(primaryVoiceSourceID: primaryAudioSourceID),
             output: output,
             ignoreRegions: ignoreRegions,
-            hideIgnoredRegions: hideIgnoredRegions
+            hideIgnoredRegions: hideIgnoredRegions,
+            checkedRanges: savedCheckedRanges,
+            regionStretches: savedStretches
         )
 
         if let preset {
-            var sizes: [String: CGSize] = [:]
-            if let naturalSize {
-                sizes[trimmedPath] = naturalSize
-                for source in project.sources {
-                    sizes[source.id] = naturalSize
-                }
-            }
             project = CompositeRegions.applyCleanupPreset(
                 preset,
                 to: project,
-                naturalSizes: sizes,
                 silenceTrim: silenceTrim
             )
         }
@@ -2235,6 +2387,10 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
         return "\(base)-\(n)"
     }
 
+    /// How far into a scene to look for the part of the recording it shows. After a cut, rounding can put the scene's
+    /// exact start just before that part.
+    static let sceneProbeSeconds = 0.01
+
     /// Converts a master-timeline timestamp to source-native seconds accounting for its offset, trim and removed ranges.
     public static func nativeTime(for source: CompositeSource, atMasterSeconds masterSeconds: Double) -> Double {
         let trimStart = source.trimStartSeconds ?? 0
@@ -2255,6 +2411,14 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
             - source.removedSeconds(from: trimStart, to: nativeSeconds)
     }
 
+    /// Fallback native timestamp for sampling a `.blurredSource` title-card background when `masterTime`
+    /// falls outside the source's scheduled slot (e.g. an opening title card before trimmed footage).
+    public static func blurredSourceFallbackTime(for source: CompositeSource?) -> CMTime {
+        guard let source else { return .zero }
+        let sec = max(0, max(source.trimStartSeconds ?? 0, source.region?.startSeconds ?? 0))
+        return sec > 0 ? CMTime(seconds: sec, preferredTimescale: 600) : .zero
+    }
+
     internal func isSourceActive(_ source: CompositeSource, at timeSeconds: Double?) -> Bool {
         guard let timeSeconds else { return true }
         guard let region = source.region else { return true }
@@ -2264,24 +2428,38 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
 
     internal func focusCandidateIDs(at timeSeconds: Double? = nil) -> [String] {
         let screensAndContent = sources
-            .filter { ($0.role == .screen || $0.role == .content) && isSourceActive($0, at: timeSeconds) }
+            .filter { src in
+                guard (src.role == .screen || src.role == .content) && isSourceActive(src, at: timeSeconds) else {
+                    return false
+                }
+                return CompositeRegions.isSourceAllowedWhenHidingOthers(src, in: self, atMasterSeconds: timeSeconds)
+            }
             .map(\.id)
         if !screensAndContent.isEmpty {
             return screensAndContent
         }
         return sources
-            .filter { $0.role == .camera && isSourceActive($0, at: timeSeconds) }
+            .filter { src in
+                guard src.role == .camera && isSourceActive(src, at: timeSeconds) else { return false }
+                return CompositeRegions.isSourceAllowedWhenHidingOthers(src, in: self, atMasterSeconds: timeSeconds)
+            }
             .map(\.id)
     }
 
     /// Selects the default focus source (`screen`, then `content`, then presenter `camera`),
     /// optionally scoped to virtual region sources covering master timestamp `timeSeconds`.
     public func defaultFocusSourceID(at timeSeconds: Double? = nil) -> String? {
-        let activeScreens = sources.filter { $0.role == .screen && isSourceActive($0, at: timeSeconds) }
+        let activeScreens = sources.filter { src in
+            guard src.role == .screen && isSourceActive(src, at: timeSeconds) else { return false }
+            return CompositeRegions.isSourceAllowedWhenHidingOthers(src, in: self, atMasterSeconds: timeSeconds)
+        }
         if let screen = activeScreens.first {
             return screen.id
         }
-        let activeContent = sources.filter { $0.role == .content && isSourceActive($0, at: timeSeconds) }
+        let activeContent = sources.filter { src in
+            guard src.role == .content && isSourceActive(src, at: timeSeconds) else { return false }
+            return CompositeRegions.isSourceAllowedWhenHidingOthers(src, in: self, atMasterSeconds: timeSeconds)
+        }
         if let content = activeContent.first {
             return content.id
         }
@@ -2289,10 +2467,16 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
             return activeCam
         }
         if timeSeconds != nil {
-            if let globalScreen = sources.first(where: { $0.role == .screen && $0.region == nil }) {
+            if let globalScreen = sources.first(where: {
+                $0.role == .screen && $0.region == nil
+                    && CompositeRegions.isSourceAllowedWhenHidingOthers($0, in: self, atMasterSeconds: timeSeconds)
+            }) {
                 return globalScreen.id
             }
-            if let globalContent = sources.first(where: { $0.role == .content && $0.region == nil }) {
+            if let globalContent = sources.first(where: {
+                $0.role == .content && $0.region == nil
+                    && CompositeRegions.isSourceAllowedWhenHidingOthers($0, in: self, atMasterSeconds: timeSeconds)
+            }) {
                 return globalContent.id
             }
         }
@@ -2301,9 +2485,18 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
 
     /// Selects the default camera source, preferring a presenter-flagged camera region covering master timestamp `timeSeconds`.
     public func defaultCameraSourceID(at timeSeconds: Double? = nil) -> String? {
-        let activeCameras = sources.filter { $0.role == .camera && isSourceActive($0, at: timeSeconds) }
-        if let presenter = activeCameras.first(where: { $0.region?.isPresenter == true }) {
+        let activeCameras = sources.filter { src in
+            guard src.role == .camera && isSourceActive(src, at: timeSeconds) else { return false }
+            return CompositeRegions.isSourceAllowedWhenHidingOthers(src, in: self, atMasterSeconds: timeSeconds)
+        }
+        if let presenter = activeCameras.first(where: { CompositeRegions.isConfirmedPresenter($0, in: self) }) {
             return presenter.id
+        }
+        if hideIgnoredRegions {
+            if let nonRegional = activeCameras.first(where: { $0.region == nil }) {
+                return nonRegional.id
+            }
+            return nil
         }
         if let firstActive = activeCameras.first {
             return firstActive.id
@@ -2316,8 +2509,11 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
 
     /// Selects the default secondary content/screen source excluding `focusID`, optionally scoped to master timestamp `timeSeconds`.
     public func defaultSecondarySourceID(excluding focusID: String?, at timeSeconds: Double? = nil) -> String? {
-        let candidates = sources.filter {
-            ($0.role == .content || $0.role == .screen) && $0.id != focusID && isSourceActive($0, at: timeSeconds)
+        let candidates = sources.filter { src in
+            guard (src.role == .content || src.role == .screen) && src.id != focusID && isSourceActive(src, at: timeSeconds) else {
+                return false
+            }
+            return CompositeRegions.isSourceAllowedWhenHidingOthers(src, in: self, atMasterSeconds: timeSeconds)
         }
         return candidates.first?.id
     }

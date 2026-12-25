@@ -146,7 +146,7 @@ enum CollectionCommands {
 
     static func read(_ project: String, _ c: Invocation) async throws -> Snapshot {
         try await ProjectWorkspaceBridge.withLockedProject(at: project, exclusive: false) { opened in
-            try ProjectWorkspaceBridge.validateCommandKind(c.command.id, for: opened.manifest)
+            try ProjectWorkspaceBridge.validateCommandKind(c.command.id, in: opened)
             let state = try await ProjectWorkspaceBridge.hydrateWorkspaceState(from: opened).state
             return Snapshot(state: state, collections: opened.collections ?? ProjectCollections(),
                             media: Set(opened.resolvedMedia.map {
@@ -159,7 +159,7 @@ enum CollectionCommands {
     static func change(_ project: String, _ c: Invocation,
                        _ body: (inout ProjectCollections) throws -> UUID?) async throws -> [String: Any] {
         try await ProjectWorkspaceBridge.withLockedProject(at: project, exclusive: true) { opened in
-            try ProjectWorkspaceBridge.validateCommandKind(c.command.id, for: opened.manifest)
+            try ProjectWorkspaceBridge.validateCommandKind(c.command.id, in: opened)
             var collections = opened.collections ?? ProjectCollections()
             let before = collections
             let id: UUID?

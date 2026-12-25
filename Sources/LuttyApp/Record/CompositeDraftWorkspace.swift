@@ -125,7 +125,9 @@ extension CompositeWorkspace {
     ) -> CompositePlan {
         guard isComparingOriginal else { return compiled }
         let original = try? CompositePlanner.plan(
-            CompositeDraft.turningOff(in: compiled.project),
+            // Comparing must not uncover learners.
+            CompositeDraft.turningOff(
+                CompositeDraftChange.Kind.allCases.filter { $0 != .hideIgnoredRegions }, in: compiled.project),
             sourceDurations: sourceDurations,
             sourceEdits: sourceEdits,
             // Speech was measured in the trimmed voice.
