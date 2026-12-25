@@ -105,6 +105,7 @@ struct AudioMatchTests {
             #expect(measured.clipClass == sound.clipClass, "\(sound.name)")
             #expect((measured.speechFraction >= AudioMatchProfile.speechClassificationThreshold) == (sound.clipClass == .speech),
                     "\(sound.name)")
+            #expect(measured.speechRanges.isEmpty == (sound.clipClass != .speech), "\(sound.name)")
             #expect(sound.rumble.contains(measured.rumbleRatio), "\(sound.name) read rumble \(measured.rumbleRatio)")
             if let lufs = sound.lufs {
                 let integrated = try #require(measured.integratedLUFS)
@@ -113,7 +114,7 @@ struct AudioMatchTests {
         }
 
         let tonal = profile(tone)
-        #expect(tonal.frameCount == 48_000 && tonal.speechLUFS == nil)
+        #expect(tonal.frameCount == 48_000 && tonal.speechLUFS == nil && tonal.speechRanges.isEmpty)
         let tonalPeak = try #require(tonal.truePeakDBTP)
         let tonalFloor = try #require(tonal.noiseFloorLUFS)
         #expect(abs(tonalPeak - AudioTruePeak.measureDBTP(interleaved: tone, channels: 1)) < 1e-9)
@@ -123,7 +124,7 @@ struct AudioMatchTests {
         #expect(silent.clipClass == .silent && silent.isSilent)
         #expect(silent.integratedLUFS == nil && silent.speechLUFS == nil && silent.noiseFloorLUFS == nil)
         #expect(silent.bandLevelsDB == nil && silent.truePeakDBTP == nil)
-        #expect(silent.speechFraction == 0 && silent.rumbleRatio == 0)
+        #expect(silent.speechFraction == 0 && silent.rumbleRatio == 0 && silent.speechRanges.isEmpty)
 
         // One second of speech over a steady bed, then the bed alone: speech and floor are read apart.
         var mixed = Self.scaleToLUFS(Self.makePinkNoise(seconds: 2, seed: 303), targetLUFS: -24)
@@ -131,11 +132,52 @@ struct AudioMatchTests {
         for index in voice.indices { mixed[index] += voice[index] }
         let overBed = profile(mixed)
         #expect(overBed.clipClass == .speech && overBed.speechFraction < 0.9)
+        let firstSpeech = try #require(overBed.speechRanges.first)
+        let lastSpeech = try #require(overBed.speechRanges.last)
+        #expect(firstSpeech.start < 0.3 && lastSpeech.end < 1.5)
         let speechLUFS = try #require(overBed.speechLUFS)
         let floorLUFS = try #require(overBed.noiseFloorLUFS)
         let overallLUFS = try #require(overBed.integratedLUFS)
         #expect(speechLUFS > overallLUFS + 0.5)
         #expect(abs(floorLUFS + 24) < 1.5 && speechLUFS > floorLUFS + 5)
+
+        // Stateless speech-ducking envelope: empty list, touching/overlapping ranges, breath hold, pause release, seek invariance.
+        let emptyDuck = SpeechDuckingEnvelope(speechRanges: [], duckDB: -12)
+        #expect(emptyDuck.isUnity && emptyDuck.gain(at: 0) == 1.0 && emptyDuck.gain(at: 2.5) == 1.0)
+
+        let params = SpeechDuckingParameters.default
+        let duckGain = pow(10.0, -12.0 / 20.0)
+        // Touching/overlapping [0.5, 1.2) + [1.1, 1.5), breath of 0.25 s (< 0.45 s hold) to [1.75, 2.2),
+        // then deliberate 1.2 s pause (> hold + release) before [3.4, 4.0), then medium 0.65 s pause to [4.65, 5.0).
+        let duckEnv = SpeechDuckingEnvelope(
+            speechRanges: [
+                SpeechActivityRange(start: 3.4, end: 4.0),
+                SpeechActivityRange(start: 0.5, end: 1.2),
+                SpeechActivityRange(start: 1.1, end: 1.5),
+                SpeechActivityRange(start: 1.75, end: 2.2),
+                SpeechActivityRange(start: 4.65, end: 5.0),
+            ],
+            duckGain: duckGain,
+            parameters: params
+        )
+        #expect(abs(duckEnv.gain(at: 0.2) - 1.0) < 1e-12)
+        // Mid-attack (0.5 - 0.06 = 0.44)
+        #expect(abs(duckEnv.gain(at: 0.5 - params.attackSeconds * 0.5) - (1.0 + duckGain) * 0.5) < 1e-12)
+        // Active speech & short breath (1.5..<1.75) stay fully ducked.
+        #expect(abs(duckEnv.gain(at: 0.8) - duckGain) < 1e-12)
+        #expect(abs(duckEnv.gain(at: 1.62) - duckGain) < 1e-12)
+        // Hold window after 2.2 (up to 2.65) stays fully ducked.
+        #expect(abs(duckEnv.gain(at: 2.60) - duckGain) < 1e-12)
+        // Long pause (2.2 + 0.45 + 0.50 = 3.15 < 3.22 < 3.4 - 0.12 = 3.28) recovers to unity.
+        #expect(abs(duckEnv.gain(at: 3.22) - 1.0) < 1e-12)
+        // Medium pause (4.0 + 0.45 = 4.45 to 4.65 -> gap 0.20 < release + attack): partial smooth rise without hitting 1.0.
+        let mediumMid = duckEnv.gain(at: 4.60)
+        #expect(mediumMid > duckGain + 0.05 && mediumMid < 1.0 - 0.05)
+        // Stateless seek invariance: order of evaluation never changes the gain.
+        let sampleTimes = [0.0, 0.44, 0.8, 1.62, 2.60, 2.90, 3.22, 3.6, 4.60, 5.6]
+        let forward = sampleTimes.map { duckEnv.gain(at: $0) }
+        let backward = sampleTimes.reversed().map { duckEnv.gain(at: $0) }.reversed()
+        #expect(forward == Array(backward))
 
         for band in AudioEdits.EQBand.allCases {
             let bands = try #require(profile(Self.makeSine(frequency: band.frequencyHz, amplitude: 0.2, seconds: 0.5)).bandLevelsDB)

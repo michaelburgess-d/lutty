@@ -88,7 +88,7 @@ struct AudioContextScopeCard: View {
 struct AudioShotAndJoinCard: View {
     @ObservedObject var workspace: Workspace
 
-    private static let audioCrossfadeRange: ClosedRange<Double> = 0.0...2.5
+    private static let audioCrossfadeRange: ClosedRange<Double> = 0.0...TimelineTransition.maxEffectiveAudioCrossfade
 
     static func selectedCutJoin(in workspace: Workspace) -> TimelineCutJoin? {
         guard workspace.isVideo, workspace.selection != nil,
@@ -194,6 +194,16 @@ struct AudioShotAndJoinCard: View {
 
     private func cutJoinAudioControls(_ join: TimelineCutJoin) -> some View {
         let activeTransition = workspace.grade.timeline.transition(forIncomingSectionID: join.incomingSectionID)
+        let resolvedSpan: ResolvedTransitionSpan? = activeTransition.map { transition in
+            ResolvedTransitionSpan.resolve(
+                transition: transition,
+                outgoing: join.outgoing,
+                incoming: join.incoming,
+                sourceDuration: workspace.sourceDuration,
+                hasAdjacentLeft: join.hasAdjacentLeft,
+                hasAdjacentRight: join.hasAdjacentRight
+            )
+        }
         let splitOffset = activeTransition?.audioSplitOffset ?? 0.0
         let splitReadout = TimelineCutJoin.formattedSplitOffset(splitOffset)
 
@@ -226,6 +236,20 @@ struct AudioShotAndJoinCard: View {
                 )
                 .accessibilityIdentifier("lutty.audio.joinCrossfade")
                 .optionTooltip("Audio Crossfade", detail: "Equal-power audio fade across this cut join.")
+
+                if let resolvedSpan,
+                   effectiveAudioXfade > 0,
+                   resolvedSpan.effectiveAudioCrossfade < effectiveAudioXfade - 0.01 {
+                    LuttyRowNote(
+                        String(
+                            format: "Audio crossfade shortened to %.2f s due to available clip handles.",
+                            locale: Locale(identifier: "en_US_POSIX"),
+                            resolvedSpan.effectiveAudioCrossfade
+                        ),
+                        font: LuttyTheme.captionFont
+                    )
+                    .accessibilityIdentifier("lutty.audio.joinCrossfadeWarning")
+                }
             }
 
             LuttySlider(
@@ -251,6 +275,16 @@ struct AudioShotAndJoinCard: View {
                 "J / L Cut Offset",
                 detail: "Negative values bring incoming audio in early (J-Cut); positive values let outgoing audio trail past the cut (L-Cut)."
             )
+
+            if let resolvedSpan,
+               abs(splitOffset) > TimelineTransition.activeSplitThreshold,
+               abs(resolvedSpan.effectiveAudioSplitOffset) < abs(splitOffset) - 0.05 {
+                LuttyRowNote(
+                    "Audio split clamped to \(TimelineCutJoin.formattedSplitOffset(resolvedSpan.effectiveAudioSplitOffset)) due to available clip handles.",
+                    font: LuttyTheme.captionFont
+                )
+                .accessibilityIdentifier("lutty.audio.joinSplitOffsetWarning")
+            }
         }
     }
 }

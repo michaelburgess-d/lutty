@@ -26,6 +26,8 @@ final class UnifyAudioMixer {
     private let musicFadeIn: Double
     private let musicFadeOut: Double
     private let ducks: Bool
+    /// Stateless speech-driven ducking curve when speech ranges are known; nil falls back to clip-presence ducking.
+    private let duckEnvelope: SpeechDuckingEnvelope?
     private var duck = 1.0
     private var duckTarget = 1.0
     /// The shared look-ahead limiter on the mix bus. Mixing runs `delayLength` frames ahead of `position`
@@ -88,6 +90,7 @@ final class UnifyAudioMixer {
         musicFadeIn = min(plan.duration / 2, max(0.3, plan.segments.first?.fadeIn ?? 0))
         musicFadeOut = min(plan.duration / 2, options.audio.fadeOutSeconds)
         ducks = options.audio.duck
+        duckEnvelope = Self.makeDuckEnvelope(for: clips, ducks: ducks)
     }
 
     private struct MeasuredClip: Sendable {
@@ -147,12 +150,13 @@ final class UnifyAudioMixer {
         musicFadeIn = min(plan.duration / 2, max(0.3, plan.segments.first?.fadeIn ?? 0))
         musicFadeOut = min(plan.duration / 2, options.audio.fadeOutSeconds)
         ducks = options.audio.duck
+        duckEnvelope = Self.makeDuckEnvelope(for: clips, ducks: ducks)
         // Start on one of the export's own chunks, so ducking is decided at the same moments.
         let wanted = min(max(0, Int(seconds * Self.rate)), max(0, totalFrames - 1))
         position = max(0, wanted / Self.chunkFrames * Self.chunkFrames - Self.prerollFrames)
         mixed = position
         if position > 0 {
-            settleDuck()
+            if duckEnvelope == nil { settleDuck() }
             try music?.skip(to: position)
         }
     }
@@ -253,14 +257,14 @@ final class UnifyAudioMixer {
     }
 
     /// The next interleaved stereo chunk, or nil once the whole timeline has been produced.
-    func next() throws -> [Float]? {
+    func next(maxFrames: Int = UnifyAudioMixer.chunkFrames) throws -> [Float]? {
         try Task.checkCancellation()
         guard position < totalFrames else {
             active.removeAll()
             music = nil
             return nil
         }
-        let count = min(Self.chunkFrames, totalFrames - position)
+        let count = min(max(1, maxFrames), totalFrames - position)
         if mixed == position { _ = limit(try mix(bus.delayLength)) }
         let output = limit(try mix(count))
         position += count
@@ -314,24 +318,62 @@ final class UnifyAudioMixer {
         var mix = clipBus
         if let music {
             let block = try music.read(count)
-            let attack = exp(-1 / (0.12 * Self.rate))
-            let release = exp(-1 / (0.6 * Self.rate))
-            for frame in 0..<count {
-                let time = Double(mixed + frame) / Self.rate
-                if frame % Self.duckStep == 0 {
-                    duckTarget = ducks && shouldDuck(at: time) ? Self.duckGain : 1
+            if let duckEnvelope {
+                for frame in 0..<count {
+                    let time = Double(mixed + frame) / Self.rate
+                    var level = musicVolume * duckEnvelope.gain(at: time)
+                    if musicFadeIn > 0 { level *= min(1, time / musicFadeIn) }
+                    if musicFadeOut > 0 { level *= min(1, max(0, (plan.duration - time) / musicFadeOut)) }
+                    if time >= plan.duration { level = 0 }
+                    mix[frame * 2] += Float(level) * block[frame * 2]
+                    mix[frame * 2 + 1] += Float(level) * block[frame * 2 + 1]
                 }
-                let coefficient = duckTarget < duck ? attack : release
-                duck = duckTarget + (duck - duckTarget) * coefficient
-                var level = musicVolume * duck
-                if musicFadeIn > 0 { level *= min(1, time / musicFadeIn) }
-                if musicFadeOut > 0 { level *= min(1, max(0, (plan.duration - time) / musicFadeOut)) }
-                if time >= plan.duration { level = 0 }
-                mix[frame * 2] += Float(level) * block[frame * 2]
-                mix[frame * 2 + 1] += Float(level) * block[frame * 2 + 1]
+            } else {
+                let attack = exp(-1 / (0.12 * Self.rate))
+                let release = exp(-1 / (0.6 * Self.rate))
+                for frame in 0..<count {
+                    let time = Double(mixed + frame) / Self.rate
+                    if frame % Self.duckStep == 0 {
+                        duckTarget = ducks && shouldDuck(at: time) ? Self.duckGain : 1
+                    }
+                    let coefficient = duckTarget < duck ? attack : release
+                    duck = duckTarget + (duck - duckTarget) * coefficient
+                    var level = musicVolume * duck
+                    if musicFadeIn > 0 { level *= min(1, time / musicFadeIn) }
+                    if musicFadeOut > 0 { level *= min(1, max(0, (plan.duration - time) / musicFadeOut)) }
+                    if time >= plan.duration { level = 0 }
+                    mix[frame * 2] += Float(level) * block[frame * 2]
+                    mix[frame * 2 + 1] += Float(level) * block[frame * 2 + 1]
+                }
             }
         }
         return mix
+    }
+
+    /// Builds a stateless speech-driven ducking envelope when at least one playing clip carries
+    /// measured speech ranges; returns nil when ducking is off or speech ranges are unavailable.
+    private static func makeDuckEnvelope(for clips: [ClipVoice], ducks: Bool) -> SpeechDuckingEnvelope? {
+        guard ducks, clips.contains(where: { $0.segment.speechRanges != nil }) else { return nil }
+        var ranges: [SpeechActivityRange] = []
+        for voice in clips {
+            let segment = voice.segment
+            if let localRanges = segment.speechRanges {
+                for range in localRanges {
+                    let start = max(segment.start, segment.start + range.start)
+                    let end = min(segment.end, segment.start + range.end)
+                    if end > start {
+                        ranges.append(SpeechActivityRange(start: start, end: end))
+                    }
+                }
+            } else if segment.end > segment.start {
+                ranges.append(SpeechActivityRange(start: segment.start, end: segment.end))
+            }
+        }
+        return SpeechDuckingEnvelope(
+            speechRanges: ranges,
+            duckGain: Self.duckGain,
+            parameters: .default
+        )
     }
 
     /// Frames between decisions to duck the music.
