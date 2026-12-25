@@ -65,6 +65,18 @@ public struct ProjectClipSequences: Codable, Equatable, Sendable {
         commit("Remove Clip Sequence", path: key, to: nil)
     }
 
+    /// Drops empty sequences and all undo/redo history for films removed from the project, without recording a new step.
+    @discardableResult
+    public mutating func purge(paths: Set<String>) -> Bool {
+        guard !paths.isEmpty else { return false }
+        let keys = Set(paths.map { CanonicalPath.standardized($0) })
+        let beforeItems = items.count, beforeUndo = undoSteps.count, beforeRedo = redoSteps.count
+        items.removeAll { keys.contains($0.path) && $0.clips.isEmpty }
+        undoSteps.removeAll { keys.contains($0.path) }
+        redoSteps.removeAll { keys.contains($0.path) }
+        return items.count != beforeItems || undoSteps.count != beforeUndo || redoSteps.count != beforeRedo
+    }
+
     public mutating func undoStep() -> (label: String, path: String)? {
         guard let step = undoSteps.popLast() else { return nil }
         redoSteps.append(swap(step))

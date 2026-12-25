@@ -938,9 +938,20 @@ public enum ProductionExport {
         package let delivery: DeliveryRecord
     }
 
-    /// Full-film loudness gains and stabilisation lock passed by `ClipExport` so short clips match the full film.
+    /// Full-film loudness/AAC calibration and stabilisation lock passed by `ClipExport` so short clips match the full film.
     struct ClipExportReference: Sendable {
-        var loudnessGains: [Int: (key: AudioDeliveryFormat.Key, gain: Double)] = [:]
+        struct AudioKey: Hashable, Sendable {
+            var ordinal: Int
+            var deliveryKey: AudioDeliveryFormat.Key
+            var aacBitrate: Int?
+        }
+
+        struct AudioValues: Sendable {
+            var gain: Double
+            var calibratedLimiterCeilingDB: Double?
+        }
+
+        var audio: [AudioKey: AudioValues] = [:]
         var preserveStabilisationSolution: Bool = false
     }
 
@@ -1182,14 +1193,17 @@ public enum ProductionExport {
                     // lowers the ceiling, which changes the normalisation gain.
                     let deliveries = try await video.audioDeliveries(for: plan, edits: exportGrade.audio)
                     let precomputedCoversAll: Bool
-                    if let precomputed = clipReference?.loudnessGains, !precomputed.isEmpty, !deliveries.isEmpty {
+                    if let precomputed = clipReference?.audio, !precomputed.isEmpty, !deliveries.isEmpty {
                         let allAudioTracks = try await video.asset.loadTracks(withMediaType: .audio)
                         let ordinalByID = Dictionary(
                             uniqueKeysWithValues: allAudioTracks.enumerated().map { ($0.element.trackID, $0.offset) }
                         )
                         precomputedCoversAll = deliveries.allSatisfy { trackID, delivery in
-                            guard let ordinal = ordinalByID[trackID], let pre = precomputed[ordinal] else { return false }
-                            return pre.key == delivery.key
+                            guard let ordinal = ordinalByID[trackID] else { return false }
+                            let key = ClipExportReference.AudioKey(
+                                ordinal: ordinal, deliveryKey: delivery.key, aacBitrate: delivery.aac?.bitrate
+                            )
+                            return precomputed[key] != nil
                         }
                     } else {
                         precomputedCoversAll = false
@@ -1213,7 +1227,7 @@ public enum ProductionExport {
                     to: encodeDestination, in: folder, configuration: configuration, plan: plan,
                     grade: exportGrade, engine: engine, loudness: loudness, includeLocation: effectiveVideoLocation,
                     audioCalibration: &audioCalibration,
-                    precomputedLoudnessGains: clipReference?.loudnessGains.isEmpty == false ? clipReference?.loudnessGains : nil,
+                    precomputedAudio: clipReference?.audio.isEmpty == false ? clipReference?.audio : nil,
                     progress: progress)
                 warnings = smartMaskWarnings + write.warnings
                 expected = .plan(plan, isVideo: true, audioTracks: write.audioTracks, segments: video.ownerSegments,

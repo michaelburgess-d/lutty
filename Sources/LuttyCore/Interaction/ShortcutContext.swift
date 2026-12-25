@@ -243,7 +243,7 @@ public struct ShortcutContext: Equatable, Sendable {
         // Collections hides the library and clip player so keys can never reach Media's hidden selection.
         if collectionActive { return [.global, .browser, .marks, .collection] }
         // Clip Sequences hides the library, clip player, and timeline so Media shortcuts never leak through.
-        if clipsActive { return [.global, .browser] }
+        if clipsActive { return [.global] }
         var scopes: Set<ShortcutScope> = [.global, .browser]
         if gridShown || page == "media" || page == "batch" { scopes.insert(.grid) }
         switch activeTrayTransport {

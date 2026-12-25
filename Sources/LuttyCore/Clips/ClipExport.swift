@@ -271,12 +271,12 @@ public enum ClipExport {
             if let shapeSolution = reference.stabilisationByShape[item.planned.shape] {
                 clipGrade.stabilisationSolution = shapeSolution
                 itemReference = ProductionExport.ClipExportReference(
-                    loudnessGains: reference.loudnessGains,
+                    audio: reference.audio,
                     preserveStabilisationSolution: true
                 )
-            } else if !reference.loudnessGains.isEmpty {
+            } else if !reference.audio.isEmpty {
                 itemReference = ProductionExport.ClipExportReference(
-                    loudnessGains: reference.loudnessGains,
+                    audio: reference.audio,
                     preserveStabilisationSolution: false
                 )
             }
@@ -338,8 +338,14 @@ public enum ClipExport {
     // MARK: - Full-Film Reference (Loudness & Stabilisation)
 
     private struct FullFilmReference: Sendable {
-        var loudnessGains: [Int: (key: AudioDeliveryFormat.Key, gain: Double)] = [:]
+        var audio: [ProductionExport.ClipExportReference.AudioKey: ProductionExport.ClipExportReference.AudioValues] = [:]
         var stabilisationByShape: [ClipShape: StabilisationSolution] = [:]
+    }
+
+    private struct ClipAudioSpec: Hashable, Sendable {
+        var audioMode: DeliveryBudget.Audio
+        var audioBitrate: Int?
+        var container: String
     }
 
     private static func computeFullFilmReference(
@@ -354,81 +360,214 @@ public enum ClipExport {
     ) async throws -> FullFilmReference {
         guard let firstReady = readyItems.first else { return FullFilmReference() }
         var reference = FullFilmReference()
-
-        // 1. Measure loudness once on the full edited film when Normalize Loudness is enabled.
+        let needsAudioReference = options.preset != "prototype"
         let resolvedFullGrade = ProductionExport.resolvingLoudness(fullGrade, preset: options.preset)
-        if options.preset != "prototype",
-           resolvedFullGrade.audio.normalizeLoudness,
-           !resolvedFullGrade.audio.removed,
-           !resolvedFullGrade.audio.silencesTrack {
+        let wantsLoudnessReference = needsAudioReference
+            && resolvedFullGrade.audio.normalizeLoudness
+            && !resolvedFullGrade.audio.removed
+            && !resolvedFullGrade.audio.silencesTrack
+        let wantsStabilisationReference = fullGrade.stabilisation.enabled
+        let audioProgressCap = wantsStabilisationReference ? 0.08 : 0.15
+        let stabilisationProgressBase = wantsLoudnessReference ? 0.08 : 0.0
+        let stabilisationProgressSpan = wantsLoudnessReference ? 0.07 : 0.15
+
+        // 1. Work out each clip's own audio format from its own duration, then measure loudness (and
+        //    run AAC ceiling calibration on presets that verify AAC) once on the full film per distinct format.
+        if wantsLoudnessReference {
             try Task.checkCancellation()
+            await progress?(0, total, 0)
             let fullRetimed = resolvedFullGrade.timeline.hasRetimeEdits
             let fullVideo = try await ExportVideoSource(film, timeline: resolvedFullGrade.timeline, useNativeRetiming: fullRetimed)
             if !fullVideo.audio.isEmpty {
-                let config = try ProductionExport.Configuration(source: film, preset: options.preset, settings: firstReady.settings)
-                let ext = try config.checkDestination(firstReady.planned.file)
-                let sourceIsHDR = ViewerSurface.isHighDynamicRange(sourceIsTaggedHDR: fullVideo.transfer.isHDR, input: resolvedFullGrade.input)
-                let fullPlan = try config.resolve(
-                    bounds: fullVideo.bounds,
-                    grade: resolvedFullGrade,
-                    aspect: firstReady.aspect,
-                    ext: ext,
-                    duration: fullVideo.duration.seconds,
-                    fps: fullVideo.fps,
-                    audioTrackCount: fullVideo.audio.count,
-                    planningBytes: config.delivery.targetBytes,
-                    sourceWarnings: fullVideo.warnings,
-                    frameDuration: fullVideo.frameDuration,
-                    contentComplexity: nil,
-                    sourceIsHDR: sourceIsHDR
+                let sourceIsHDR = ViewerSurface.isHighDynamicRange(
+                    sourceIsTaggedHDR: fullVideo.transfer.isHDR,
+                    input: resolvedFullGrade.input
                 )
-                if fullPlan.audioMode != .none {
+                var seenSpecs: Set<ClipAudioSpec> = []
+                var audioSpecs: [ClipAudioSpec] = []
+                for item in readyItems {
+                    try Task.checkCancellation()
+                    guard let clipGrade = item.grade else { continue }
+                    let resolvedClipGrade = ProductionExport.resolvingLoudness(clipGrade, preset: options.preset)
+                    guard let config = try? ProductionExport.Configuration(
+                        source: film, preset: options.preset, settings: item.settings
+                    ),
+                          let ext = try? config.checkDestination(item.planned.file),
+                          let clipPlan = try? config.resolve(
+                              bounds: fullVideo.bounds,
+                              grade: resolvedClipGrade,
+                              aspect: item.aspect,
+                              ext: ext,
+                              duration: max(0.01, item.planned.duration),
+                              fps: fullVideo.fps,
+                              audioTrackCount: fullVideo.audio.count,
+                              planningBytes: config.delivery.targetBytes,
+                              sourceWarnings: fullVideo.warnings,
+                              frameDuration: fullVideo.frameDuration,
+                              contentComplexity: nil,
+                              sourceIsHDR: sourceIsHDR
+                          ),
+                          clipPlan.audioMode != .none else { continue }
+                    let spec = ClipAudioSpec(
+                        audioMode: clipPlan.audioMode,
+                        audioBitrate: clipPlan.audioBitrate,
+                        container: clipPlan.container == "mov" ? "mov" : "mp4"
+                    )
+                    if seenSpecs.insert(spec).inserted {
+                        audioSpecs.append(spec)
+                    }
+                }
+
+                if !audioSpecs.isEmpty {
                     let allAudioTracks = try await fullVideo.asset.loadTracks(withMediaType: .audio)
                     let ordinalByID = Dictionary(
                         uniqueKeysWithValues: allAudioTracks.enumerated().map { ($0.element.trackID, $0.offset) }
                     )
                     let transitions = fullVideo.resolvedTransitions(for: resolvedFullGrade.timeline)
-                    if fullRetimed {
-                        let audioPlans = try await fullVideo.audioPlans(for: fullPlan, edits: resolvedFullGrade.audio)
-                        for audioTrack in fullVideo.audio {
+                    let timelineChangesAudio = fullRetimed || fullVideo.timelineChangesPlayback || fullVideo.shotLevels.isActive
+                    var calibration = AudioCalibrationCache()
+                    var audioStaging: ExportStaging?
+                    defer { audioStaging?.finish() }
+                    let totalAudioSteps = max(1, audioSpecs.count * fullVideo.audio.count)
+                    var completedAudioSteps = 0
+
+                    for spec in audioSpecs {
+                        try Task.checkCancellation()
+                        var trackPlans: [CMPersistentTrackID: AudioTrackPlan] = [:]
+                        for track in fullVideo.audio {
                             try Task.checkCancellation()
-                            guard let delivery = audioPlans[audioTrack.trackID]?.processedDelivery,
-                                  let ordinal = ordinalByID[audioTrack.trackID] else { continue }
-                            let trackRange = try await audioTrack.load(.timeRange)
-                            let input = try RetimedAudioExportInput(
-                                asset: fullVideo.original,
-                                track: audioTrack,
-                                segments: fullVideo.ownerSegments,
-                                trackRange: trackRange,
-                                sampleRate: delivery.sampleRate,
-                                transitions: transitions
-                            )
-                            guard input.plan.runs.contains(where: { $0.sourceFrames != nil }) else { continue }
-                            let gain = try await AudioEditing.gain(for: input, edits: resolvedFullGrade.audio, delivery: delivery)
-                            reference.loudnessGains[ordinal] = (key: delivery.key, gain: gain)
-                        }
-                    } else {
-                        let deliveries = try await fullVideo.audioDeliveries(for: fullPlan, edits: resolvedFullGrade.audio)
-                        if !deliveries.isEmpty {
-                            var calibration = AudioCalibrationCache()
-                            for track in fullVideo.audio {
-                                try Task.checkCancellation()
-                                _ = try await calibration.boundaries(for: track, transitions: transitions, levels: fullVideo.shotLevels)
-                            }
-                            if let analysis = try await AudioEditing.measureLoudness(
-                                for: fullVideo.asset,
+                            trackPlans[track.trackID] = try await AudioTrackPlan.resolve(
+                                track: track,
+                                bitrate: spec.audioBitrate,
+                                requestedChannels: spec.audioMode.channelCount,
+                                container: spec.container,
                                 edits: resolvedFullGrade.audio,
-                                deliveries: deliveries,
-                                boundaryPlans: calibration.boundaryPlans,
-                                transitions: transitions,
-                                levels: fullVideo.shotLevels,
-                                tracks: fullVideo.audio,
-                                tapes: calibration.tapes
-                            ) {
-                                for (trackID, delivery) in deliveries {
-                                    if let ordinal = ordinalByID[trackID],
-                                       let gain = analysis.gain(for: trackID, edits: resolvedFullGrade.audio, delivery: delivery) {
-                                        reference.loudnessGains[ordinal] = (key: delivery.key, gain: gain)
+                                timelineChangesPlayback: timelineChangesAudio,
+                                truncated: false
+                            )
+                        }
+
+                        if fullRetimed {
+                            for audioTrack in fullVideo.audio {
+                                try Task.checkCancellation()
+                                guard let trackPlan = trackPlans[audioTrack.trackID],
+                                      let delivery = trackPlan.processedDelivery,
+                                      let ordinal = ordinalByID[audioTrack.trackID] else { continue }
+                                let key = ProductionExport.ClipExportReference.AudioKey(
+                                    ordinal: ordinal, deliveryKey: delivery.key, aacBitrate: delivery.aac?.bitrate
+                                )
+                                if reference.audio[key] == nil {
+                                    let trackRange = try await audioTrack.load(.timeRange)
+                                    let input = try RetimedAudioExportInput(
+                                        asset: fullVideo.original,
+                                        track: audioTrack,
+                                        segments: fullVideo.ownerSegments,
+                                        trackRange: trackRange,
+                                        sampleRate: delivery.sampleRate,
+                                        transitions: transitions
+                                    )
+                                    if input.plan.runs.contains(where: { $0.sourceFrames != nil }) {
+                                        var gain = try await AudioEditing.gain(
+                                            for: input, edits: resolvedFullGrade.audio,
+                                            delivery: delivery, tapes: calibration.tapes
+                                        )
+                                        var calibratedCeiling: Double?
+                                        if trackPlan.verifiesAAC {
+                                            try Task.checkCancellation()
+                                            let staging: ExportStaging
+                                            if let existing = audioStaging {
+                                                staging = existing
+                                            } else {
+                                                let created = try ExportStaging(
+                                                    beside: firstReady.planned.file,
+                                                    prefix: ".lutty-audio-ref-"
+                                                )
+                                                audioStaging = created
+                                                staging = created
+                                            }
+                                            let calibrated = try await AudioCodecCeiling.calibrate(
+                                                trackPlan, retimed: input, edits: resolvedFullGrade.audio,
+                                                gain: gain, timeRange: nil, in: staging,
+                                                stallTimeout: .seconds(45), tapes: calibration.tapes,
+                                                preserveLoudnessGain: false
+                                            )
+                                            gain = calibrated.gain
+                                            calibratedCeiling = calibrated.plan.delivery.limiterCeilingDB
+                                        }
+                                        reference.audio[key] = ProductionExport.ClipExportReference.AudioValues(
+                                            gain: gain, calibratedLimiterCeilingDB: calibratedCeiling
+                                        )
+                                    }
+                                }
+                                completedAudioSteps += 1
+                                let fraction = audioProgressCap * Double(completedAudioSteps) / Double(totalAudioSteps)
+                                await progress?(0, total, min(audioProgressCap, fraction / Double(max(1, total))))
+                            }
+                        } else {
+                            let deliveries = trackPlans.compactMapValues(\.processedDelivery)
+                            if !deliveries.isEmpty {
+                                for track in fullVideo.audio {
+                                    try Task.checkCancellation()
+                                    _ = try await calibration.boundaries(
+                                        for: track, transitions: transitions, levels: fullVideo.shotLevels
+                                    )
+                                }
+                                if let analysis = try await AudioEditing.measureLoudness(
+                                    for: fullVideo.asset,
+                                    edits: resolvedFullGrade.audio,
+                                    deliveries: deliveries,
+                                    boundaryPlans: calibration.boundaryPlans,
+                                    transitions: transitions,
+                                    levels: fullVideo.shotLevels,
+                                    tracks: fullVideo.audio,
+                                    tapes: calibration.tapes
+                                ) {
+                                    for audioTrack in fullVideo.audio {
+                                        try Task.checkCancellation()
+                                        guard let trackPlan = trackPlans[audioTrack.trackID],
+                                              let delivery = trackPlan.processedDelivery,
+                                              let ordinal = ordinalByID[audioTrack.trackID] else { continue }
+                                        let key = ProductionExport.ClipExportReference.AudioKey(
+                                            ordinal: ordinal, deliveryKey: delivery.key, aacBitrate: delivery.aac?.bitrate
+                                        )
+                                        if reference.audio[key] == nil,
+                                           var gain = analysis.gain(
+                                               for: audioTrack.trackID,
+                                               edits: resolvedFullGrade.audio,
+                                               delivery: delivery
+                                           ) {
+                                            var calibratedCeiling: Double?
+                                            if trackPlan.verifiesAAC {
+                                                try Task.checkCancellation()
+                                                let staging: ExportStaging
+                                                if let existing = audioStaging {
+                                                    staging = existing
+                                                } else {
+                                                    let created = try ExportStaging(
+                                                        beside: firstReady.planned.file,
+                                                        prefix: ".lutty-audio-ref-"
+                                                    )
+                                                    audioStaging = created
+                                                    staging = created
+                                                }
+                                                let boundaries = calibration.boundaryPlans[audioTrack.trackID] ?? .empty
+                                                let calibrated = try await AudioCodecCeiling.calibrate(
+                                                    trackPlan, track: audioTrack, asset: fullVideo.asset,
+                                                    edits: resolvedFullGrade.audio, gain: gain, timeRange: nil,
+                                                    boundaries: boundaries, in: staging,
+                                                    stallTimeout: .seconds(45), tapes: calibration.tapes,
+                                                    preserveLoudnessGain: false
+                                                )
+                                                gain = calibrated.gain
+                                                calibratedCeiling = calibrated.plan.delivery.limiterCeilingDB
+                                            }
+                                            reference.audio[key] = ProductionExport.ClipExportReference.AudioValues(
+                                                gain: gain, calibratedLimiterCeilingDB: calibratedCeiling
+                                            )
+                                        }
+                                        completedAudioSteps += 1
+                                        let fraction = audioProgressCap * Double(completedAudioSteps) / Double(totalAudioSteps)
+                                        await progress?(0, total, min(audioProgressCap, fraction / Double(max(1, total))))
                                     }
                                 }
                             }
@@ -439,17 +578,18 @@ public enum ClipExport {
         }
 
         // 2. Analyse stabilisation once on the full film and solve once per distinct exported shape.
-        if fullGrade.stabilisation.enabled {
+        if wantsStabilisationReference {
             try Task.checkCancellation()
             let analyzer = StabilisationAnalyzer.override ?? .shared
-            await progress?(0, total, 0)
+            let totalDouble = Double(max(1, total))
+            await progress?(0, total, stabilisationProgressBase / totalDouble)
             let analysis = try await analyzer.analyze(
                 source: film,
                 includeRollingShutter: fullGrade.stabilisation.rollingShutter != .off,
                 progress: { fraction in
                     let clamped = min(1, max(0, fraction))
-                    let slice = min(0.15, clamped * 0.15 / Double(max(1, total)))
-                    await progress?(0, total, slice)
+                    let slice = (stabilisationProgressBase + clamped * stabilisationProgressSpan) / totalDouble
+                    await progress?(0, total, min(0.15, slice))
                 }
             )
             try Task.checkCancellation()
@@ -469,6 +609,7 @@ public enum ClipExport {
 
                 let config = try ProductionExport.Configuration(source: film, preset: options.preset, settings: item.settings)
                 let ext = try config.checkDestination(item.planned.file)
+                // Only crop geometry is needed here; leave planningBytes nil so per-clip size caps never fail on the full film.
                 let shapePlan = try config.resolve(
                     bounds: extent,
                     grade: shapeFullGrade,
@@ -477,7 +618,7 @@ public enum ClipExport {
                     duration: max(0.01, analysis.track.sourceDuration.seconds),
                     fps: sourceFPS,
                     audioTrackCount: 0,
-                    planningBytes: config.delivery.targetBytes,
+                    planningBytes: nil,
                     sourceWarnings: [],
                     frameDuration: nil,
                     contentComplexity: nil,
@@ -616,7 +757,7 @@ public enum ClipExport {
                     )
                     let alreadyMatchesClip = oldSegments.allSatisfy { segment in
                         if segment.isFreeze {
-                            return segment.sourceStartTime >= startTime && segment.sourceStartTime <= endTime
+                            return segment.sourceStartTime >= startTime && segment.sourceStartTime < endTime
                         }
                         return segment.sourceStartTime >= startTime && segment.sourceEndTime <= endTime
                     }
@@ -763,7 +904,7 @@ public enum ClipExport {
         for segment in segments {
             if segment.isFreeze {
                 guard segment.sourceStartTime >= sourceRange.lowerBound,
-                      segment.sourceStartTime <= sourceRange.upperBound else { continue }
+                      segment.sourceStartTime < sourceRange.upperBound else { continue }
                 earliest = earliest.map { min($0, segment.start) } ?? segment.start
                 latest = latest.map { max($0, segment.end) } ?? segment.end
                 continue
@@ -811,6 +952,16 @@ public enum ClipExport {
             }
             if let origEnd = source.endTime, origEnd > clipEndInFilm + tolerance {
                 clipGrade.videoFX[index].fadeOut = 0
+            }
+        }
+        let originalLayers = Dictionary(uniqueKeysWithValues: original.styleLayers.map { ($0.id, $0) })
+        for index in clipGrade.styleLayers.indices {
+            guard let source = originalLayers[clipGrade.styleLayers[index].id] else { continue }
+            if let origStart = source.startTime, origStart < clipStartInFilm - tolerance {
+                clipGrade.styleLayers[index].fadeIn = 0
+            }
+            if let origEnd = source.endTime, origEnd > clipEndInFilm + tolerance {
+                clipGrade.styleLayers[index].fadeOut = 0
             }
         }
     }

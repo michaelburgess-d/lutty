@@ -201,7 +201,7 @@ struct ExportVideoSource {
     func write(to destination: URL, in staging: ExportStaging, configuration: ProductionExport.Configuration, plan: ProductionExport.Plan,
                grade: Grade, engine: GradeEngine, loudness: AudioEditing.LoudnessAnalysis?, includeLocation: Bool,
                audioCalibration: inout AudioCalibrationCache, stallTimeout: Duration = .seconds(45),
-               precomputedLoudnessGains: [Int: (key: AudioDeliveryFormat.Key, gain: Double)]? = nil,
+               precomputedAudio: [ProductionExport.ClipExportReference.AudioKey: ProductionExport.ClipExportReference.AudioValues]? = nil,
                progress: (@Sendable (ProductionExport.Progress) async -> Void)?) async throws -> (audioTracks: Int, warnings: [String]) {
         let end = exportEnd(configuration: configuration)
         let truncated = end < duration
@@ -280,7 +280,7 @@ struct ExportVideoSource {
         if configuration.id != "prototype", plan.audioMode != .none {
             let plans = try await audioPlans(for: plan, edits: grade.audio, truncated: truncated)
             let tapes = audioCalibration.tapes
-            let allAudioTracks = precomputedLoudnessGains != nil ? (try await asset.loadTracks(withMediaType: .audio)) : []
+            let allAudioTracks = precomputedAudio != nil ? (try await asset.loadTracks(withMediaType: .audio)) : []
             let audioOrdinalByTrackID = Dictionary(
                 uniqueKeysWithValues: allAudioTracks.enumerated().map { ($0.element.trackID, $0.offset) }
             )
@@ -306,9 +306,16 @@ struct ExportVideoSource {
                     retimedInput = input
                     boundaries = .empty
                     route = try AudioPipe.setup(retimed: input, plan: trackPlan, writer: writer, timeRange: range)
-                    if let ordinal = trackOrdinal,
-                       let pre = precomputedLoudnessGains?[ordinal], pre.key == delivery.key {
+                    let audioKey = trackOrdinal.map {
+                        ProductionExport.ClipExportReference.AudioKey(
+                            ordinal: $0, deliveryKey: delivery.key, aacBitrate: delivery.aac?.bitrate
+                        )
+                    }
+                    if let audioKey, let pre = precomputedAudio?[audioKey] {
                         gain = pre.gain
+                        if let calibratedCeiling = pre.calibratedLimiterCeilingDB {
+                            trackPlan.delivery.limiterCeilingDB = calibratedCeiling
+                        }
                         usedPrecomputedGain = true
                     } else {
                         gain = try await AudioEditing.gain(for: input, edits: grade.audio, delivery: delivery, tapes: tapes)
@@ -326,9 +333,16 @@ struct ExportVideoSource {
                     route = try AudioPipe.setup(track: audioTrack, plan: trackPlan, boundaries: boundaries,
                                                 reader: audioReader, writer: writer)
                     if let delivery = route.plan.processedDelivery {
-                        if let ordinal = trackOrdinal,
-                           let pre = precomputedLoudnessGains?[ordinal], pre.key == delivery.key {
+                        let audioKey = trackOrdinal.map {
+                            ProductionExport.ClipExportReference.AudioKey(
+                                ordinal: $0, deliveryKey: delivery.key, aacBitrate: delivery.aac?.bitrate
+                            )
+                        }
+                        if let audioKey, let pre = precomputedAudio?[audioKey] {
                             gain = pre.gain
+                            if let calibratedCeiling = pre.calibratedLimiterCeilingDB {
+                                trackPlan.delivery.limiterCeilingDB = calibratedCeiling
+                            }
                             usedPrecomputedGain = true
                         } else {
                             gain = try await AudioEditing.gain(for: audioTrack, asset: asset, edits: grade.audio,
