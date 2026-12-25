@@ -493,24 +493,33 @@ enum OverlayGlyphs {
         var lines: [String] = []
         var start = 0
         while start < characters.length {
-            let count = CTTypesetterSuggestLineBreak(typesetter, start, Double(width / scale))
-            guard count > 0, !splitsWord(characters, at: start + count) else { return nil }
-            lines.append(characters.substring(with: NSRange(location: start, length: count))
+            // CoreText may turn at a hyphen, or inside a word that is too long. Go back to where the word starts.
+            var end = min(characters.length, start + CTTypesetterSuggestLineBreak(typesetter, start, Double(width / scale)))
+            while end > start, !mayTurn(characters, at: end) { end -= 1 }
+            guard end > start else { return nil }
+            lines.append(characters.substring(with: NSRange(location: start, length: end - start))
                 .trimmingCharacters(in: .whitespacesAndNewlines))
-            start += count
+            start = end
         }
         let result = lines.joined(separator: "\n")
         guard let set = typesetting(overlay, text: result, bounds: bounds) else { return nil }
         return (result, set.raster.height * scale)
     }
 
-    /// True when `index` falls inside a word. Scripts written without spaces, such as Chinese and Thai, turn anywhere.
-    private static func splitsWord(_ text: NSString, at index: Int) -> Bool {
-        guard index > 0, index < text.length else { return false }
-        return [index - 1, index].allSatisfy { position in
+    /// True when a line may end before `index`: at a space, or beside a character that isn't written with spaces.
+    private static func mayTurn(_ text: NSString, at index: Int) -> Bool {
+        guard index > 0, index < text.length else { return true }
+        return [index - 1, index].contains { position in
             guard let scalar = Unicode.Scalar(text.character(at: position)) else { return false }
-            return CharacterSet.alphanumerics.contains(scalar)
-                && (scalar.value < 0x0E00 || (0x1E00...0x1FFF).contains(scalar.value))
+            return CharacterSet.whitespacesAndNewlines.contains(scalar) || isUnspaced(scalar)
+        }
+    }
+
+    /// True for scripts written without spaces between words: Thai, Lao, Burmese, Khmer, Chinese and Japanese.
+    static func isUnspaced(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 0x0E00...0x0EFF, 0x1000...0x109F, 0x1780...0x17FF, 0x2E80...0x9FFF, 0xF900...0xFAFF, 0xFF00...0xFF9F: true
+        default: false
         }
     }
 

@@ -176,6 +176,12 @@ def _check_titles_and_cards(cli, root):
     assert len(_changed_pixels(carded, plain, 0.0)[0]) > 100
     assert len(_changed_pixels(carded, plain, 1.0)[0]) > 100
     assert _changed_pixels(carded, plain, 1.4)[0] == []
+
+    # The second clip starts in the middle of the film. Its card is timed from its own start.
+    later = [Path(result["saved"][1]["file"]) for result in (with_card, without)]
+    assert len(_changed_pixels(*later, 0.0)[0]) > 100
+    assert len(_changed_pixels(*later, 1.0)[0]) > 100
+    assert _changed_pixels(*later, 1.4)[0] == []
     lengths = [float(ffprobe_movie(path)["format"]["duration"]) for path in (carded, plain)]
     assert abs(lengths[0] - lengths[1]) < 0.01, lengths
 
@@ -185,7 +191,8 @@ def _check_titles_and_cards(cli, root):
 
     # A very long title in 9:16 wraps, and stays inside the part of the frame that a Reel leaves clear.
     call("set", film, 1, "--title", "How soft light from one side shows the shape of a face, and why moving the lamp "
-         "a little closer {always} makes the shadows gentler than turning it down")
+         "a little closer makes the shadows gentler than turning it down")
+    call("set", film, 3, "--title", "{always}")
     tall_card = call("export", film, folder / "tall", "--shape", "9x16", "--title-style", "opening-title")
     tall_plain = call("export", film, folder / "tall-plain", "--shape", "9x16", "--title-card", "off")
     marks, width, height = _changed_pixels(
@@ -197,6 +204,10 @@ def _check_titles_and_cards(cli, root):
     assert min(rows) >= height * 0.12 and max(rows) <= height * 0.80, (height, min(rows), max(rows))
     assert max(rows) - min(rows) > height * 0.15, "The title should wrap over several lines."
 
+    # A title is drawn as typed. Read as a token, this one would draw nothing.
+    braces = [Path(result["saved"][2]["file"]) for result in (tall_card, tall_plain)]
+    assert len(_changed_pixels(*braces, 0.1)[0]) > 20
+
     # The contents file has a row for each clip, and is never written over.
     call("set", film, 1, "--title", "Light, from \"one side\"")
     table = folder / "contents.csv"
@@ -204,7 +215,7 @@ def _check_titles_and_cards(cli, root):
     assert written["count"] == 3 and written["output"] == cli_path(table), written
     with table.open(encoding="utf-8-sig", newline="") as handle:
         lines = list(csv.DictReader(handle))
-    assert [line["Title"] for line in lines] == ["Light, from \"one side\"", "Soft light", "Clip 3"], lines
+    assert [line["Title"] for line in lines] == ["Light, from \"one side\"", "Soft light", "{always}"], lines
     assert lines[1]["Start"] == "00:00:02.400" and lines[1]["Files"] == "02 - Soft light.mp4", lines
     call("contents", film, table, expected=("E_EXISTS", 1))
 

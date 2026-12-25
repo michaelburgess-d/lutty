@@ -30,8 +30,10 @@ public enum ClipTitles {
         /// Seconds in the original film.
         var start: Double
         var end: Double
-        /// True when a new speaker starts here, whatever the punctuation says.
+        /// True when a new speaker starts here, or there was a clear pause, whatever the punctuation says.
         var startsSentence = false
+
+        var middle: Double { (start + end) / 2 }
     }
 
     /// Reads a title for each clip without one of its own. Uses a saved transcript, then the film's subtitles, and
@@ -41,24 +43,19 @@ public enum ClipTitles {
         guard let speech = try await loadSpeech(in: film, captionTrack: sequence.captionTrack) else {
             return ClipTitleSuggestions()
         }
-        let (segments, sourceDuration) = try await ClipChapters.editedSegments(of: film, grade: grade)
-        let timeMap = TimelineTimeMap(
-            segments: segments,
-            sourceDuration: sourceDuration,
-            conformedFrameRate: grade.timeline.conformedFrameRate
-        )
-        let sentences = splitSentences(speech.words)
+        let segments = try await ClipChapters.editedSegments(of: film, grade: grade).segments
+        // Only words left in the edited film make its sentences.
+        let sentences = splitSentences(markingPauses(speech.words).filter { word in
+            let middle = TimelineEdits.roundedTime(word.middle)
+            return segments.contains {
+                $0.kind == .clip && $0.sourceStartTime <= middle && middle < $0.sourceEndTime
+            }
+        })
         var suggestions = ClipTitleSuggestions(source: speech.source)
         for clip in sequence.clips where clip.hasAutomaticTitle {
             try Task.checkCancellation()
             let found = firstTitle(in: sentences, english: speech.isEnglish) { word in
-                let middle = (word.start + word.end) / 2
-                guard middle >= clip.start, middle < clip.end else { return false }
-                let start = TimelineEdits.roundedTime(middle)
-                return !timeMap.visibleEditedRanges(
-                    forSourceRange: CMTimeRange(start: start, duration: TimelineEdits.roundedTime(0.01)),
-                    includeFreezes: false
-                ).isEmpty
+                word.middle >= clip.start && word.middle < clip.end
             }
             if let found {
                 suggestions.titles[clip.id] = found
@@ -129,7 +126,7 @@ public enum ClipTitles {
         var text = cue
         for (pattern, replacement) in [
             (#"<[^>]*>|\{[^}]*\}|\[[^\]]*\]|\([^)]*\)|[♪♫]"#, " "),
-            (#"(?m)^\s*(?:[-–—]+|>>+)\s*"#, " \(speakerMark) "),
+            (#"(?m)^\s*(?:[-–—]+(?![\d–—-])|>>+)\s*"#, " \(speakerMark) "),
             ("&nbsp;", " "),
             ("&lt;", "<"),
             ("&gt;", ">"),
@@ -150,17 +147,26 @@ public enum ClipTitles {
 
     // MARK: - Sentences
 
-    /// Splits words where a sentence ends, the speaker changes, or there is a clear pause.
+    /// Marks a word that follows a clear pause. Done before cut words are dropped, so that a cut isn't read as a pause.
+    static func markingPauses(_ words: [Word]) -> [Word] {
+        var marked = words
+        for index in words.indices.dropFirst() where words[index].start - words[index - 1].end >= 0.7 {
+            marked[index].startsSentence = true
+        }
+        return marked
+    }
+
+    /// Splits words where a sentence ends, the speaker changes, or there was a clear pause.
     static func splitSentences(_ words: [Word]) -> [[Word]] {
         var result: [[Word]] = []
         var current: [Word] = []
-        for word in words {
-            if let last = current.last, word.startsSentence || word.start - last.end >= 0.7 {
+        for (index, word) in words.enumerated() {
+            if word.startsSentence, !current.isEmpty {
                 result.append(current)
                 current = []
             }
             current.append(word)
-            if endsSentence(word.text) {
+            if endsSentence(word.text, before: index + 1 < words.count ? words[index + 1].text : nil) {
                 result.append(current)
                 current = []
             }
@@ -169,13 +175,28 @@ public enum ClipTitles {
         return result
     }
 
-    private static let abbreviations: Set<String> = ["mr.", "mrs.", "ms.", "dr.", "prof.", "st.", "vs.", "e.g.", "i.e.", "etc."]
+    private static let abbreviations: Set<String> = ["mr.", "mrs.", "ms.", "dr.", "prof.", "st.", "jr.", "sr.", "vs.", "etc.", "approx."]
+    /// Short for something only before a number: "No. 1", but "No. Try again."
+    private static let numberAbbreviations: Set<String> = ["no.", "nos.", "fig.", "vol.", "ch."]
 
-    private static func endsSentence(_ word: String) -> Bool {
+    /// "J." in a name, or a few letters with full stops, such as "U.S.", "e.g." and "Ph.D.". "I." is a word.
+    private static func isInitials(_ word: String) -> Bool {
+        let parts = word.split(separator: ".", omittingEmptySubsequences: false)
+        guard word != "I.", parts.count > 1, parts.last?.isEmpty == true else { return false }
+        let longest = parts.count > 2 ? 2 : 1
+        return parts.dropLast().allSatisfy { !$0.isEmpty && $0.count <= longest && $0.allSatisfy(\.isLetter) }
+    }
+
+    private static func isNumberAbbreviation(_ word: String, before next: String?) -> Bool {
+        numberAbbreviations.contains(word.lowercased()) && next?.first?.isNumber == true
+    }
+
+    private static func endsSentence(_ word: String, before next: String?) -> Bool {
         let bare = word.trimmingCharacters(in: CharacterSet(charactersIn: "\"'”’»)]"))
         guard let last = bare.last, "?!.。！？".contains(last) else { return false }
         // Three dots are a pause, not an end.
         return !bare.hasSuffix("...") && !abbreviations.contains(bare.lowercased())
+            && !isInitials(bare) && !isNumberAbbreviation(bare, before: next)
     }
 
     /// The first sentence that is mostly heard in the clip, or failing that, whatever part of one is.
@@ -191,12 +212,18 @@ public enum ClipTitles {
     }
 
     static func cleanTitle(_ words: [String], english: Bool) -> String? {
-        let text = joined(withoutOpeningFillers(words, english: english))
-            .trimmingCharacters(in: CharacterSet(charactersIn: " ,;:-–—.…。"))
+        var text = joined(withoutOpeningFillers(words, english: english))
+        // A minus sign or a full stop can belong to the first word: "-14 LUFS", ".srt".
+        let opening = text.prefix { edgeMarks.contains($0) }
+        let isMinus = opening == "-" && text.dropFirst().first?.isNumber == true
+        if opening != ".", !isMinus { text.removeFirst(opening.count) }
+        // "U.S." keeps its last full stop.
+        let last = text.split(separator: " ").last ?? ""
+        if !(last.dropLast().contains(".") && isInitials(String(last))) { text = withoutClosingMarks(text) }
         guard text.contains(where: { $0.isLetter || $0.isNumber }) else { return nil }
         let short = shortened(text)
-        // "iPhone" keeps its small letter.
-        guard short.dropFirst().first?.isUppercase != true else { return short }
+        // "iPhone" and "macOS" keep their small letter.
+        guard !short.prefix(while: { !$0.isWhitespace }).dropFirst().contains(where: \.isUppercase) else { return short }
         return short.prefix(1).uppercased() + short.dropFirst()
     }
 
@@ -214,8 +241,8 @@ public enum ClipTitles {
         while let first = rest.first {
             let word = TranscriptFillerDetector.normalizedWord(first)
             if word.isEmpty { rest = rest.dropFirst(); continue }
-            guard english else { break }
             let next = rest.dropFirst().first
+            guard english, !isNumberAbbreviation(first, before: next) else { break }
             let pair = word + " " + TranscriptFillerDetector.normalizedWord(next ?? "")
             if TranscriptFillerDetector.isFiller(first, language: "en") || openers.contains(word)
                 || (word == "so" && !wordsAfterSo.contains(TranscriptFillerDetector.normalizedWord(next ?? "")))
@@ -234,31 +261,36 @@ public enum ClipTitles {
         word.last.map { ",;:.…!?–—".contains($0) } ?? false
     }
 
+    private static func isUnspaced(_ character: Character?) -> Bool {
+        character?.unicodeScalars.first.map(OverlayGlyphs.isUnspaced) ?? false
+    }
+
+    /// Dropped from both ends of a title.
+    private static let edgeMarks: Set<Character> = Set(" ,;:-–—.…、，。：；")
+
+    private static func withoutClosingMarks(_ text: String) -> String {
+        let marks = text.reversed().prefix { edgeMarks.contains($0) }.count
+        return String(text.dropLast(marks))
+    }
+
     /// Joins words with spaces, except between two characters of a script that doesn't use them.
     private static func joined(_ words: [String]) -> String {
-        func isUnspaced(_ character: Character?) -> Bool {
-            guard let value = character?.unicodeScalars.first?.value else { return false }
-            return (0x0E00...0x0EFF).contains(value) || (0x2E80...0x9FFF).contains(value)
-                || (0xF900...0xFAFF).contains(value) || (0xFF00...0xFF60).contains(value)
-        }
-        return words.reduce(into: "") { text, word in
+        words.reduce(into: "") { text, word in
             if !text.isEmpty, !(isUnspaced(text.last) && isUnspaced(word.first)) { text += " " }
             text += word
         }
     }
 
-    /// Cuts at a word, and marks the cut.
+    /// Cuts at a word, and marks the cut. Text without spaces, or with only an early one, is cut at the limit.
     static func shortened(_ text: String) -> String {
         guard text.count > maximumLength else { return text }
         let head = text.prefix(maximumLength)
-        let cut: Substring
-        if text[head.endIndex].isWhitespace {
-            cut = head
-        } else if let space = head.lastIndex(where: \.isWhitespace) {
+        let next = text[head.endIndex]
+        var cut = head
+        if !next.isWhitespace, !(isUnspaced(head.last) && isUnspaced(next)),
+           let space = head.lastIndex(where: \.isWhitespace), head[..<space].count * 2 >= maximumLength {
             cut = head[..<space]
-        } else {
-            cut = head
         }
-        return cut.trimmingCharacters(in: CharacterSet(charactersIn: " ,;:-–—.…")) + "…"
+        return withoutClosingMarks(String(cut)) + "…"
     }
 }

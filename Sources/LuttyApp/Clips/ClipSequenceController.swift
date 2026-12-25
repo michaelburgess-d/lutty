@@ -277,7 +277,7 @@ final class ClipSequenceController: ObservableObject {
         if let ret = returnFilmURL { returnFilmURL = moves.newURL(for: ret).standardizedFileURL }
         if let exportingURL = exportingFilmURL { exportingFilmURL = moves.newURL(for: exportingURL).standardizedFileURL }
         guard changed else { return }
-        filmGeneration += 1; clearPosters()
+        cancelSuggestTitles(); filmGeneration += 1; clearPosters()
         if isOpen { loadFilmInfo(); loadSubtitleInfo(); scheduleVisiblePosters(); schedulePlanRefresh() }
         workspace?.scheduleProjectSidecarSave()
     }
@@ -345,7 +345,7 @@ final class ClipSequenceController: ObservableObject {
 
     private func applyHistory(isUndo: Bool) -> String? {
         commitPendingGesture()
-        cancelFind()
+        cancelFind(); cancelSuggestTitles()
         if let workspace {
             let present = Set(workspace.media.map { CanonicalPath.standardized($0.path) })
             while let nextPath = isUndo ? store.undoPath : store.redoPath, !present.contains(nextPath) {
@@ -395,7 +395,7 @@ final class ClipSequenceController: ObservableObject {
                                refreshesPosters: Bool = false, refreshesPlan: Bool = true,
                                cancelsFind: Bool = false,
                                _ change: (inout ClipSequence) throws -> Void) {
-        if cancelsFind { cancelFind() }
+        if cancelsFind { cancelFind(); cancelSuggestTitles() }
         if let liveEditLabel, liveEditLabel != label { commitPendingGesture() }
         var working = activeSequence; guard !working.path.isEmpty else { return }
         let before = working
@@ -425,7 +425,7 @@ final class ClipSequenceController: ObservableObject {
     private func editSequenceThrowing(_ label: String, cancelsFind: Bool = false,
                                       _ change: (inout ClipSequence) throws -> Void) throws {
         guard let path = canonicalFilmPath else { throw LuttyError.message("Open a video first.") }
-        if cancelsFind { cancelFind() }
+        if cancelsFind { cancelFind(); cancelSuggestTitles() }
         commitPendingGesture()
         if store[path] != nil { try store.edit(path, label, change) }
         else { var seq = ClipSequence(path: path); try change(&seq); store.set(seq, label) }
