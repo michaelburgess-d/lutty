@@ -37,7 +37,8 @@ extension Workspace {
             removing: files.sorted { $0.path < $1.path },
             reel: activeProject?.kind == .reel && unifyLoaded ? unify.selection : [],
             composite: activeProject?.kind == .composite
-                ? (loadedRecord?.composite.project).map { compositeSourceURLs(from: [$0]) } ?? [] : [])
+                ? (loadedRecord?.composite.project).map { compositeSourceURLs(from: [$0]) } ?? [] : [],
+            collections: collectionsLoaded && supportsCollections ? collections.usedFiles : [])
     }
 
     func removeFromProject(_ files: Set<URL>) {

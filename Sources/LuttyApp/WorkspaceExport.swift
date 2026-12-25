@@ -1514,6 +1514,7 @@ extension Workspace {
             || (unifyLoaded && unify.hasActiveWork)
             || FinishScreen.loaded?.hasPendingReel == true
             || (loadedRecord?.composite.isExporting == true)
+            || (collectionsLoaded && collections.exporting)
     }
 
     /// Wait for every pending export, including its final status update, before replying to a quit request.

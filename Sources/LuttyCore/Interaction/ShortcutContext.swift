@@ -24,6 +24,9 @@ public struct ShortcutContext: Equatable, Sendable {
     public var unifyHasPlan: Bool
     public var recordCompositeActive: Bool
     public var cullMode: Bool
+    public var collectionMode: Bool
+    public var collectionHasSelection: Bool
+    public var collectionCanExport: Bool
     public var cullInGroup: Bool
     public var cullCompareWithBest: Bool
     public var cullCanCompareWithBest: Bool
@@ -75,6 +78,9 @@ public struct ShortcutContext: Equatable, Sendable {
         unifyHasPlan: Bool = false,
         recordCompositeActive: Bool = false,
         cullMode: Bool = false,
+        collectionMode: Bool = false,
+        collectionHasSelection: Bool = false,
+        collectionCanExport: Bool = false,
         cullInGroup: Bool = false,
         cullCompareWithBest: Bool = false,
         cullCanCompareWithBest: Bool = false,
@@ -118,6 +124,9 @@ public struct ShortcutContext: Equatable, Sendable {
         self.unifyHasPlan = unifyHasPlan
         self.recordCompositeActive = recordCompositeActive
         self.cullMode = cullMode
+        self.collectionMode = collectionMode
+        self.collectionHasSelection = collectionHasSelection
+        self.collectionCanExport = collectionCanExport
         self.cullInGroup = cullInGroup
         self.cullCompareWithBest = cullCompareWithBest
         self.cullCanCompareWithBest = cullCanCompareWithBest
@@ -208,7 +217,8 @@ public struct ShortcutContext: Equatable, Sendable {
 
     /// Resolved tray transport for the current page, media, Record subtab, and Capture phase.
     public var activeTrayTransport: TrayTransport {
-        WorkspaceSurface.resolved(page: page).transport(
+        if collectionActive { return .none }
+        return WorkspaceSurface.resolved(page: page).transport(
             video: isVideo,
             page: page,
             recordSection: recordCompositeActive ? .composite : recordSection,
@@ -218,11 +228,15 @@ public struct ShortcutContext: Equatable, Sendable {
 
     /// Cull mode is on and Media is showing it.
     public var cullActive: Bool { page == "media" && cullMode }
+    /// Collections is open on the Media tab.
+    public var collectionActive: Bool { page == "media" && collectionMode }
 
     /// Where commands can claim a key now. The app, the CLI and the shortcut guide all use this.
     public func activeScopes() -> Set<ShortcutScope> {
         // The Hub covers the workspace, so only what works everywhere is left.
         guard page != Self.hubPage else { return [.global] }
+        // Collections hides the library and clip player so keys can never reach Media's hidden selection.
+        if collectionActive { return [.global, .browser, .marks, .collection] }
         var scopes: Set<ShortcutScope> = [.global, .browser]
         if gridShown || page == "media" || page == "batch" { scopes.insert(.grid) }
         switch activeTrayTransport {
@@ -273,6 +287,9 @@ public struct ShortcutContext: Equatable, Sendable {
     }
 
     public var markUnavailableReason: String? {
+        if collectionActive {
+            return collectionHasSelection ? nil : "Select a picture first"
+        }
         guard libraryMarksLoaded else { return "Loading library…" }
         guard page == "media" || page == "batch" else {
             return "Only on the Media or Batch tab"
@@ -359,8 +376,10 @@ public struct ShortcutContext: Equatable, Sendable {
         if action == .enhance { return enhanceUnavailableReason == nil }
         if action == .detectShots { return shotDetectionUnavailableReason == nil }
         if action == .markPick || action == .markReject || action == .clearMark {
+            if collectionActive, action == .markReject { return false }
             return markUnavailableReason == nil
         }
+        if action == .exportCollection { return collectionActive && collectionCanExport }
         if Self.cullShortcutActions.contains(action) {
             return canPerformCullShortcut(action)
         }
@@ -460,8 +479,12 @@ public struct ShortcutContext: Equatable, Sendable {
             return selectedTimelineSegment ? nil : "Needs a selected shot on the timeline"
         case .detectShots:
             return shotDetectionUnavailableReason
-        case .markPick, .markReject, .clearMark:
+        case .markPick, .clearMark:
             return markUnavailableReason
+        case .markReject:
+            return collectionActive ? "Collections don’t have a Reject mark" : markUnavailableReason
+        case .exportCollection:
+            return collectionActive ? (collectionCanExport ? nil : "Add pictures first") : "Open Media › Collections"
         case .previousMedia, .nextMedia, .extendPreviousMedia, .extendNextMedia, .openInPicture,
              .autoFrame, .resetEdits,
              .rotateLeft, .rotateRight, .flipHorizontal, .flipVertical, .resetGeometry,
@@ -529,8 +552,10 @@ public struct ShortcutContext: Equatable, Sendable {
             recordCompositeActive
         case .previousMedia, .nextMedia, .extendPreviousMedia, .extendNextMedia, .openInPicture:
             page == "media" && hasSelection
-        case .markPick, .markReject, .clearMark:
+        case .markPick, .clearMark:
             markUnavailableReason == nil
+        case .markReject:
+            collectionActive ? false : markUnavailableReason == nil
         case .findMoments:
             isVideo && !momentsRunning
         case .goToStart, .goToEnd, .previousEdit, .nextEdit, .backTenFrames, .forwardTenFrames:
@@ -546,7 +571,7 @@ public struct ShortcutContext: Equatable, Sendable {
         case .addTitle, .addText, .addWatermark, .crop, .rotateLeft, .rotateRight, .flipHorizontal, .flipVertical,
              .resetGeometry, .autoFrame, .resetPicture, .resetEdits, .quickLookOriginal,
              .pickFocusPoint, .toggleDepthOverlay, .findSimilar:
-            hasSelection
+            hasSelection && !collectionActive
         case .firstPage, .secondPage, .thirdPage:
             pageUnavailableReason(action) == nil ? nil : false
         case .toggleStabilisation, .previewFrameEffects, .toggleFrameEffectsPreview:
@@ -570,7 +595,7 @@ public struct ShortcutContext: Equatable, Sendable {
             hasLastShareableExport
         case .deleteSection:
             timelineInView ? nil : false
-        case .focusSearch, .freezeFrame, .openSegmentSpeed, .resetSegmentSpeed, .detectShots, .addMoment, .quickExport, .applyBatch,
+        case .focusSearch, .freezeFrame, .openSegmentSpeed, .resetSegmentSpeed, .detectShots, .addMoment, .quickExport, .applyBatch, .exportCollection,
              .toggleStyle, .toggleBrush, .undoStroke, .moveStyleUp, .moveStyleDown,
              .toggleMaskOverlay, .invertMask,
              .findObjects, .toggleStickyBrush, .correctObjectTrack,

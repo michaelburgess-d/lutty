@@ -1460,7 +1460,7 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
     /// Opens a page named at the top of a tab. Cloud AI's and Export's pages are the app's own.
     private mutating func open(_ tabPage: TabPage) async throws {
         let page: String? = switch tabPage {
-        case .media, .cull: "media"
+        case .media, .cull, .collections: "media"
         case .look: "looks"
         case .touchUp: "touchup"
         case .frame: "picture"

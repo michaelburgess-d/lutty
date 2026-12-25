@@ -222,6 +222,37 @@ final class Workspace: ObservableObject {
     let shortcutGuide = ShortcutGuideModel()
     /// The palette's jump to a control or Settings section in progress (PaletteJump.swift).
     let paletteJump = PaletteJumpModel()
+    /// Set once `collections` exists so projects that never open Collections avoid creating it early.
+    private(set) var collectionsLoaded = false
+    /// Project Collections controller (Media › Collections).
+    lazy var collections: CollectionsController = {
+        collectionsLoaded = true
+        let controller = CollectionsController(workspace: self)
+        // What the menus, trays and shortcuts outside the page show.
+        collectionsObserver = Publishers.MergeMany([
+            controller.$isOpen.dropFirst().removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            controller.$nameSheet.dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            controller.$returnCollectionID.dropFirst().removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            controller.$selectedCollectionID.dropFirst().removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            controller.$selectedPlacementIDs.dropFirst().map(\.isEmpty).removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            controller.$liveCollection.dropFirst().map { $0 == nil }.removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            controller.$store.dropFirst().map { [weak self] _ in
+                MainActor.assumeIsolated { self?.lastCommandNotice = nil }
+            }.eraseToAnyPublisher(),
+        ])
+        .sink { [weak self] _ in
+            MainActor.assumeIsolated { self?.objectWillChange.send() }
+        }
+        return controller
+    }()
+    /// True when the active project type offers Collections (Photo & Video and Reel).
+    var supportsCollections: Bool {
+        hasActiveProject && [.mediaEdit, .reel].contains(activeProject?.kind ?? .mediaEdit)
+    }
+    /// True when Media is showing the Collections page.
+    var collectionsActive: Bool {
+        page == .media && collectionsLoaded && collections.isOpen && supportsCollections
+    }
     /// Set once `frameFinder` exists so normal sessions avoid instantiating it eagerly.
     private(set) var frameFinderLoaded = false
     /// Find Frames temporary inspector & candidate review controller (FrameFinder/).
@@ -310,6 +341,8 @@ final class Workspace: ObservableObject {
     }
 
     func openFrameFinder(initialMode: FrameLocateMode?, initialTime: Double?) {
+        // Both take over the preview, so only one can be open.
+        if collectionsLoaded { collections.close() }
         frameFinder.open(initialMode: initialMode, initialTime: initialTime)
     }
 
@@ -328,6 +361,7 @@ final class Workspace: ObservableObject {
             return
         }
         if shotVolumePopoverPresented { shotVolumePopoverPresented = false }
+        if collectionsLoaded { collections.close() }
         goToTimePresented = true
     }
     /// Active Settings subsection, mirrored from `WorkspaceView` so menu bar / palette section commands act on it.
@@ -419,6 +453,7 @@ final class Workspace: ObservableObject {
     private var recordTrayObserver: AnyCancellable?
     private var compositeReturnObserver: AnyCancellable?
     private var cullModeObserver: AnyCancellable?
+    private var collectionsObserver: AnyCancellable?
     private var helpTopicObserver: AnyCancellable?
     private var smartMaskOverlayTutorialObserver: AnyCancellable?
     /// Shared Help › Search Help query & expanded HelpTopic ID (`UX-127`).
@@ -575,7 +610,7 @@ final class Workspace: ObservableObject {
 
     /// Explicit workspace facts fed to the shared Core column-layout resolver (`LuttyCore.PreviewLayout`).
     var columnLayoutInputs: LuttyCore.PreviewLayout.Inputs {
-        let media = PreviewMediaKind(url: selection)
+        let media: PreviewMediaKind = collectionsActive ? .none : PreviewMediaKind(url: selection)
         let durationReady = media == .video && isSourceDurationReady
         let compositeTray = isCompositeActive || isCompositeExportActive
         let layoutPage: String = (compositeTray || isReelExportActive) ? "unify" : page.automationName
@@ -593,7 +628,7 @@ final class Workspace: ObservableObject {
             preferences: layout,
             mode: previewMode,
             media: media,
-            hasLibraryMedia: showsTraySelector,
+            hasLibraryMedia: collectionsActive ? false : showsTraySelector,
             hasStoredMoments: durationReady && hasStoredVisibleMoments,
             durationReady: durationReady,
             recordSection: activeRecordSection,
@@ -665,6 +700,7 @@ final class Workspace: ObservableObject {
     /// or Compose › Composite has discovered session takes), whatever the current tab's filters, so it keeps its
     /// place; a tab whose filters match nothing shows an empty strip. Hidden completely on Record (Capture / Stream).
     var showsTraySelector: Bool {
+        if collectionsActive { return false }
         if frameFinderOpen && isVideo { return true }
         if page == .record { return false }
         if isCompositeActive || isCompositeExportActive {
@@ -2341,6 +2377,7 @@ final class Workspace: ObservableObject {
     @Published var page = Page.media {
         didSet {
             guard oldValue != page, !revertingPageTransition else { return }
+            if oldValue == .media, collectionsLoaded { collections.commitPendingGesture() }
             if oldValue == .picture, cropEditing {
                 if cropDraftChanged {
                     let destination = page

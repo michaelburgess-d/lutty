@@ -20,16 +20,36 @@ import SwiftUI
 
 /// One shown notice: what happened, and the standard undo that reverses it.
 package struct UndoNotice: Identifiable {
+    /// An optional secondary action shown beside Undo (for example "Open" after adding to a collection).
+    package struct Action {
+        package let title: String
+        package let detail: String
+        package let run: @MainActor () -> Void
+
+        package init(title: String, detail: String, run: @escaping @MainActor () -> Void) {
+            self.title = title
+            self.detail = detail
+            self.run = run
+        }
+    }
+
     package let id = UUID()
     /// Past-tense outcome with count, no trailing period: `"Replaced 3 layers"`, `"Removed all text"`.
     package let message: String
     package var systemImage: String?
+    package var secondaryAction: Action?
     /// The standard one-step undo — pass `{ workspace.performHistory(.undo) }`.
     package let onUndo: () -> Void
 
-    package init(message: String, systemImage: String? = nil, onUndo: @escaping () -> Void) {
+    package init(
+        message: String,
+        systemImage: String? = nil,
+        secondaryAction: Action? = nil,
+        onUndo: @escaping () -> Void
+    ) {
         self.message = message
         self.systemImage = systemImage
+        self.secondaryAction = secondaryAction
         self.onUndo = onUndo
     }
 }
@@ -45,8 +65,13 @@ package final class UndoNoticeCenter: ObservableObject {
     private var expiry: Task<Void, Never>?
 
     /// Shows a notice, replacing any current one, and announces it for VoiceOver.
-    package func show(_ message: String, systemImage: String? = nil, onUndo: @escaping () -> Void) {
-        show(UndoNotice(message: message, systemImage: systemImage, onUndo: onUndo))
+    package func show(
+        _ message: String,
+        systemImage: String? = nil,
+        secondaryAction: UndoNotice.Action? = nil,
+        onUndo: @escaping () -> Void
+    ) {
+        show(UndoNotice(message: message, systemImage: systemImage, secondaryAction: secondaryAction, onUndo: onUndo))
     }
 
     package func show(_ notice: UndoNotice) {
@@ -69,6 +94,13 @@ package final class UndoNoticeCenter: ObservableObject {
         notice.onUndo()
     }
 
+    /// Dismisses the current notice and runs its secondary action, if present.
+    package func runSecondary() {
+        guard let notice = current, let action = notice.secondaryAction else { return }
+        dismiss()
+        action.run()
+    }
+
     /// Hides the current notice without undoing. The undo step stays available in History.
     package func dismiss() {
         expiry?.cancel()
@@ -87,6 +119,8 @@ package struct UndoNoticeBanner: View {
     /// Overrides `notice.onUndo` — the center host passes `undoCurrent` so Undo also dismisses. Nil runs the
     /// notice's own undo and leaves visibility to the host.
     package var onUndo: (() -> Void)?
+    /// Overrides `notice.secondaryAction?.run` so the center host dismisses before running it.
+    package var onSecondary: (() -> Void)?
     /// When given, shows a dismiss button. Standalone hosts clear their own notice state here.
     package var onDismiss: (() -> Void)?
 
@@ -103,6 +137,17 @@ package struct UndoNoticeBanner: View {
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 8)
+            if let secondary = notice.secondaryAction {
+                Button(secondary.title) {
+                    if let onSecondary { onSecondary() } else { secondary.run() }
+                }
+                .buttonStyle(LuttyButtonStyle())
+                .font(LuttyTheme.secondaryFont.weight(.semibold))
+                .optionTooltip(secondary.title, detail: secondary.detail)
+                .accessibilityLabel(secondary.title)
+                .accessibilityHint(secondary.detail)
+                .accessibilityIdentifier("lutty.undoNotice.secondary")
+            }
             Button("Undo") {
                 if let onUndo { onUndo() } else { notice.onUndo() }
             }
@@ -138,10 +183,12 @@ package struct UndoNoticeBanner: View {
     package init(
         notice: UndoNotice,
         onUndo: (() -> Void)? = nil,
+        onSecondary: (() -> Void)? = nil,
         onDismiss: (() -> Void)? = nil
     ) {
         self.notice = notice
         self.onUndo = onUndo
+        self.onSecondary = onSecondary
         self.onDismiss = onDismiss
     }
 }
@@ -158,7 +205,12 @@ package struct UndoNoticeHost: ViewModifier {
         content
             .overlay(alignment: alignment) {
                 if let notice = center.current {
-                    UndoNoticeBanner(notice: notice, onUndo: center.undoCurrent, onDismiss: center.dismiss)
+                    UndoNoticeBanner(
+                        notice: notice,
+                        onUndo: center.undoCurrent,
+                        onSecondary: center.runSecondary,
+                        onDismiss: center.dismiss
+                    )
                         .frame(maxWidth: 480)
                         .padding(10)
                         .transition(.opacity)

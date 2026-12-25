@@ -118,7 +118,9 @@ struct MediaPanel: View {
     }
 
     var body: some View {
-        if cull.isCullMode {
+        if workspace.collectionsActive {
+            CollectionsInspector(collections: workspace.collections)
+        } else if cull.isCullMode {
             // section-inventory: header. Inline recovery banner when the user explicitly hid the Media tray (Plan 115 Decision 2A).
             hiddenTrayBanner
             missingMediaSection
@@ -664,6 +666,24 @@ struct MediaPanel: View {
                             detail: "Add every file shown to the selection.",
                             shortcut: .selectVisible, showsTitle: true, action: workspace.selectShown)
                 .disabled(workspace.shownMedia.isEmpty)
+            if workspace.supportsCollections {
+                let targets = Array(workspace.selectedTargets)
+                CollectionAddTrigger(
+                    collections: workspace.collections,
+                    title: "Add to Collection",
+                    emptyTitle: "Add to New Collection…",
+                    detail: "Add the selected photos (or the current video’s shown frame) to a collection.",
+                    disabledReason: targets.isEmpty ? "Select a photo or video first." : nil,
+                    identifier: "lutty.media.selection.addToCollection",
+                    onChooseExisting: { id in
+                        workspace.collections.addFromMedia(files: targets, to: id)
+                    },
+                    onNewCollection: {
+                        workspace.collections.promptNewCollection(pendingMedia: targets)
+                    }
+                )
+                .fixedSize()
+            }
             let removable = workspace.editPasteTargets
             let removeProblem = workspace.removeFromProjectProblem(removable)
             LuttyIconButton(

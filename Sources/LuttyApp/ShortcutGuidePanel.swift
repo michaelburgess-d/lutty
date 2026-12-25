@@ -176,6 +176,7 @@ extension Workspace {
     private var shortcutGuideScreen: ShortcutGuideModel.Screen {
         var changes = [objectWillChange.eraseToAnyPublisher(), LuttySettings.shared.objectWillChange.eraseToAnyPublisher(),
                        cull.objectWillChange.eraseToAnyPublisher()]
+        if collectionsLoaded { changes.append(collections.objectWillChange.eraseToAnyPublisher()) }
         if let loadedRecord { changes.append(loadedRecord.objectWillChange.eraseToAnyPublisher()) }
         return .init(place: .workspace, window: previewWindow, guide: { [weak self] in
             self?.currentShortcutGuide() ?? ShortcutGuide(title: "Shortcuts", onScreen: [])
@@ -195,7 +196,7 @@ extension Workspace {
             tabShortcutBlockedReason(for: $0) != nil || (TabPage.actions.contains($0) && tabPageUnavailableReason($0) != nil)
         }) : []
         return ShortcutGuide(context: shortcutContext, profile: LuttySettings.shared.shortcuts,
-                             place: cullActive ? "Cull" : page.railPage.railLabel(for: activeTabPolicy), hidden: hidden) { [self] action in
+                             place: collectionsActive ? "Collections" : cullActive ? "Cull" : page.railPage.railLabel(for: activeTabPolicy), hidden: hidden) { [self] action in
             tabShortcutBlockedReason(for: action) ?? keyUnavailableReason(action)
         }
     }

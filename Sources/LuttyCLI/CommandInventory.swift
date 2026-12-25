@@ -23,6 +23,7 @@ enum CommandInventory {
         "E_CAMERA_SETTING",
         "E_CANCELLED",
         "E_CARD",
+        "E_COLLECTION",
         "E_COMPOSITE",
         "E_DEVICE",
         "E_DISCONNECTED",
@@ -53,6 +54,7 @@ enum CommandInventory {
         "E_NOT_IMPLEMENTED",
         "E_NOT_SET_UP",
         "E_NO_CAMERA",
+        "E_NO_HISTORY",
         "E_NO_PHOTO",
         "E_OPERATION",
         "E_PERMISSION",
@@ -247,6 +249,10 @@ enum CommandInventory {
         }
         if id.hasPrefix("project ") {
             return readOnlyProjectCommands.contains(id) ? .none : .edits
+        }
+        if id.hasPrefix("collection ") {
+            return ["collection list", "collection show", "collection search", "collection export", "collection proof"]
+                .contains(id) ? .none : .edits
         }
         if id.hasPrefix("unify ") || id.hasPrefix("stream ") || id == "palette search" || id == "ui action" {
             return .none

@@ -150,6 +150,9 @@ extension Workspace {
     /// - `.stream`: `.recordCapture` whenever on Record, `.edits` elsewhere.
     /// The rail arrows, the Edit menu, the History popover, and the keyboard shortcuts all route through this.
     var historyDocument: HistoryDocument {
+        if collectionsActive {
+            return .collections
+        }
         if page == .automation, automation.viewMode == .graph, activeProject?.kind != .stream {
             return .workflowGraph
         }
@@ -222,6 +225,12 @@ extension Workspace {
             guard canApply else { return nil }
             let raw = direction == .undo ? automation.undoGraphTitle : automation.redoGraphTitle
             return formattedDomainHistoryTitle(for: direction, document: .workflowGraph, rawTitle: raw)
+        case .collections:
+            guard collectionsLoaded else { return nil }
+            let canApply = direction == .undo ? collections.canUndo : collections.canRedo
+            guard canApply else { return nil }
+            let raw = direction == .undo ? collections.undoTitle : collections.redoTitle
+            return formattedDomainHistoryTitle(for: direction, document: .collections, rawTitle: raw)
         case .edits:
             if direction == .undo, cropEditing, autoFrameUndo != nil {
                 return formattedPendingAutoFrameUndoTitle()
@@ -244,6 +253,8 @@ extension Workspace {
             activeProject?.kind == .stream ? "Stream Layout" : "Capture Layout"
         case .workflowGraph:
             "Workflow"
+        case .collections:
+            "Collection"
         case .edits:
             "Clip"
         }
@@ -252,6 +263,7 @@ extension Workspace {
         case .composite: "Composite Change"
         case .recordCapture: "Layout Change"
         case .workflowGraph: "Graph Change"
+        case .collections: "Collection Change"
         case .edits: "Edit"
         }
         let action = rawTitle.map { Self.strippingHistoryPrefix($0, direction: direction) } ?? fallbackAction
@@ -350,6 +362,12 @@ extension Workspace {
             if canApply {
                 let action = rawTitle.map { Self.strippingHistoryPrefix($0, direction: direction) } ?? "Graph Change"
                 setHistoryNotice(direction, actionTitle: "Workflow · \(action)")
+            }
+        case .collections:
+            let label = direction == .undo ? collections.undo() : collections.redo()
+            if let label {
+                let action = Self.strippingHistoryPrefix(label, direction: direction)
+                setHistoryNotice(direction, actionTitle: "Collection · \(action)")
             }
         case .edits:
             applyHistory(direction)

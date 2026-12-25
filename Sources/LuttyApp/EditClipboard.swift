@@ -442,7 +442,7 @@ struct EditClipboardCommands: View {
     @ObservedObject var workspace: Workspace
 
     var body: some View {
-        if workspace.loadedExamples, workspace.page.hasEditTargets {
+        if workspace.loadedExamples, workspace.page.hasEditTargets, !workspace.collectionsActive {
             Divider()
             EditClipboardMenuItems(workspace: workspace)
         }

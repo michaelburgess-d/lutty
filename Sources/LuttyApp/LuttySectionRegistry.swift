@@ -30,6 +30,7 @@ import LuttyProject
 /// Compose › Composite, or one Settings subsection.
 enum LuttySectionScope: Hashable, Sendable {
     case page(Page)
+    case collections
     case exportReel
     case exportComposite
     case recordStream
@@ -40,6 +41,7 @@ enum LuttySectionScope: Hashable, Sendable {
     var name: String {
         switch self {
         case .page(let page): "on \(page.rawValue)"
+        case .collections: "on Collections"
         case .exportReel: "on Export Reel"
         case .exportComposite: "on Export Composite"
         case .recordStream: "in Record › Stream"
@@ -149,7 +151,7 @@ enum LuttySectionRegistry {
     /// Every disclosure in an inspector, in panel order within each scope. A new `LuttyDisclosure` in an inspector
     /// is added here with the same id and level.
     static let entries: [LuttySectionEntry] = Array([
-        media, styles, touchUp, picture, video, videoEffects, audio, text, export, exportReel, exportComposite, record, recordStream, composite, unify, batch, generation, workflows, help, updates, settings,
+        media, mediaCollections, styles, touchUp, picture, video, videoEffects, audio, text, export, exportReel, exportComposite, record, recordStream, composite, unify, batch, generation, workflows, help, updates, settings,
     ].joined())
 
     private static let media: [LuttySectionEntry] = [
@@ -165,6 +167,18 @@ enum LuttySectionRegistry {
         .group("media.info.technical", .page(.media)),
         .section("media.examples", .page(.media)),
     ]
+
+    /// Media › Collections sections. Runtime scope is `.collections` so Collections seeds `Picture` and `Looks`
+    /// independently of Media; entries keep `.page(.media)` raw declarations for section-inventory compatibility.
+    private static let mediaCollectionsRaw: [LuttySectionEntry] = [
+        .section("media.collections.picture", .page(.media)),
+        .section("media.collections.looks", .page(.media)),
+        .section("media.collections.saveAs", .page(.media)),
+    ]
+
+    private static let mediaCollections: [LuttySectionEntry] = mediaCollectionsRaw.map {
+        LuttySectionEntry(id: $0.id, scope: .collections, level: $0.level, storage: $0.storage, isPrefix: $0.isPrefix)
+    }
 
     private static let styles: [LuttySectionEntry] = [
         .section("styles.library", .page(.looks)),
@@ -478,6 +492,7 @@ enum LuttySectionRegistry {
         guard let entry = entry(sectionID) else { return nil }
         switch entry.scope {
         case .page(let page): return page
+        case .collections: return .media
         case .exportReel, .exportComposite: return .export
         case .recordStream: return .record
         case .composite: return .unify
@@ -514,6 +529,8 @@ enum LuttySectionRegistry {
         case .page(.media):
             if state.mediaCullActive { return ["media.cull"] }
             return [state.mediaHasUserFolder ? "media.filter" : "media.library"]
+        case .collections:
+            return ["media.collections.picture", "media.collections.looks"]
         // Adjustments opens too: Exposure is the most used control in a photo editor, so it can't start hidden.
         case .page(.looks): return ["styles.library", "styles.controls"]
         case .page(.touchUp): return ["picture.retouch"]
@@ -725,8 +742,12 @@ final class LuttySectionTracker: ObservableObject {
         for page: Page,
         isComposite: Bool = false,
         isRecordStream: Bool = false,
+        isCollections: Bool = false,
         projectKind: ProjectKind? = nil
     ) -> LuttySectionScope {
+        if page == .media && (isCollections || reports.values.contains { LuttySectionRegistry.entry($0.id)?.scope == .collections }) {
+            return .collections
+        }
         if page == .settings { return .settings(settingsSection ?? .interface) }
         if page == .export {
             if let projectKind {

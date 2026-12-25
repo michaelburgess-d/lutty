@@ -6,12 +6,40 @@ This file lists what is still open. Delivered work is in [CHANGELOG.md](CHANGELO
 
 - **The export notice comes too early:** when files and a Reel are exported together, it appears once the files are done, before the Reel is.
 - **Key names:** a few in Style & Send still say Photo when the set has videos.
-- **New controls not tried in the app:** ordering, slide and Reel views, Match Light and several destinations have not been checked on screen or with 300 files.
+- **Match Light can turn a neutral picture green,** because it copies the subject's colour as well as the light. Being fixed on `stream/shoot`.
+- **Slow to show on reopening:** tiles stayed empty for over six seconds after reopening a project, on a very busy Mac. Time it once on a quiet one.
+- **Needs a person:** dragging a tile, its right-click menu, a single video, and a set of 300 files.
 - **Holding ⌥←** refreshes the whole set once for every key repeat.
 - **Not tested:** sending, Stop, Retry, quitting while a Reel is being prepared and switching project have no automated test. Speed with a large set or 4K clips is unknown.
 
+## Collections (Plan 179) · 25 December 2026
+
+- **Needs a person:** dragging, right-click menus, VoiceOver and Full Keyboard Access.
+- **The status bar says "1 selected"** when several pictures are selected with ⇧→.
+- **Automation doesn't record collection changes.** Undo and the command line cover them. Whether it should is the owner's decision.
+- **Proof preview and search have not been opened in the app.**
+- **Picture search in a collection is untested on real footage,** because no search model is installed here. It also loads the whole saved picture index into memory.
+- **⌘Z on a relink** that changed a collection is proved by a test, not in the app.
+
+## Shot volume (Plan 140) · 25 December 2026
+
+- **Needs a person:** listening, hover, the cursor, ⌥-drag, Increase Contrast, VoiceOver, and that dragging while playing never restarts playback.
+- **No test covers** undo within half a second, interrupted drags or switching clips during a drag.
+- **Preview not compared:** exports of clips without shot volumes are identical to v2.2.0, but the preview was not compared.
+
+## Snapshots, workflows and masks (Plans 123, 142 and 144) · 25 December 2026
+
+- **Not tried in the app:** Composite Undo while recording, the mask bar, and ⌘Z after restoring a snapshot.
+- **Snapshots:** undoing the first snapshot of an unedited file leaves an empty saved edit behind. The list can be out of date if a file is relinked while History is open.
+- **Title cards:** a workflow recorded over an existing opening title card replays the card over the recording instead of moving it.
+- **Masks:** a video track that starts late can still be reported as untracked.
+- **`project consolidate --dry-run`** reads the manifest again during a relink.
+- **Not covered by tests:** mask fixes for variable frame rate and late-starting clips, and relink fixes for Shot Match references and paired JPEGs.
+
 ## Relinking and checked exports (Plan 99) · 25 December 2026
 
+- **Moving a file and moving it back strands its edits.** If the file moves while its project is open and is later put back, it opens with no edits or snapshots and no warning. They are still in the project, filed under the other path. Being fixed on `stream/protect`.
+- **A file moved while its project is open isn't found:** Check Missing Media says nothing is missing and the file won't open. `lutty-cli project media status` does find it. Being fixed on `stream/protect`.
 - **Record attachments:** relinking in an open project doesn't change them.
 - **Relinking from the command line** doesn't match `/private` aliases, or names that differ only in upper and lower case.
 - **Not checked after export:** Reel covers, GIF and WebP. The quick check of an MKV doesn't decode its sound, and can take up to 35 seconds.
