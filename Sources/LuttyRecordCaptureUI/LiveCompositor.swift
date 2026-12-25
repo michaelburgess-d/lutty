@@ -483,6 +483,8 @@ package final class LiveCompositor: @unchecked Sendable {
         let sources: SourceFrames
         let registeredFontCount: Int
         var surfaces: [StreamIOSurfaceBox] = []
+        /// When to look again for a picture or font that wasn't there. `nil` when everything loaded.
+        var retryTime: CFTimeInterval?
 
         func isSame(as other: KeptFrame) -> Bool {
             sources.isSame(as: other.sources) && registeredFontCount == other.registeredFontCount
@@ -570,7 +572,7 @@ package final class LiveCompositor: @unchecked Sendable {
             return keys
         }
 
-        /// False while a still, border, part image or font hasn't loaded. Composing tries those again every frame.
+        /// False while a still, border, part image or font hasn't loaded. Composing tries those again.
         func hasLoadedEverything(for configuration: RenderConfiguration) -> Bool {
             for url in [configuration.backgroundURL, configuration.contentURL, configuration.secondaryContentURL] {
                 guard let url = url?.standardizedFileURL, MediaFormats.isStill(url) else { continue }
@@ -1040,8 +1042,10 @@ package final class LiveCompositor: @unchecked Sendable {
             sources: sources,
             registeredFontCount: RecordLayoutAssetStore.registeredFontCount
         )
-        if let kept = renderState.keptFrame, kept.isSame(as: frame) {
+        if let kept = renderState.keptFrame, kept.isSame(as: frame),
+           kept.retryTime.map({ CACurrentMediaTime() < $0 }) ?? true {
             frame.surfaces = kept.surfaces
+            frame.retryTime = kept.retryTime
             if frame.surfaces.count == 2 {
                 // Outputs still get a frame every tick. Taking turns gives layers a surface they aren't showing, as
                 // composing again would.
@@ -1094,7 +1098,9 @@ package final class LiveCompositor: @unchecked Sendable {
         guard isRunning else { return }
         let surfaceBox = StreamIOSurfaceBox(surface: surface, backingBuffer: pixelBuffer)
         frame.surfaces.append(surfaceBox)
-        renderState.keptFrame = renderState.hasLoadedEverything(for: config) ? frame : nil
+        // A file may come back, so a missing one is looked for once a second, not on every frame.
+        frame.retryTime = renderState.hasLoadedEverything(for: config) ? nil : CACurrentMediaTime() + 1
+        renderState.keptFrame = frame
         deliveryHub.publishComposedFrame(surfaceBox)
     }
 

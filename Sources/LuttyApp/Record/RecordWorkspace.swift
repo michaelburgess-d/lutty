@@ -6181,6 +6181,14 @@ extension RecordWorkspace {
         highlightedDropSlotRole = nil
         frozenCameraFrame = nil
         frozenScreenFrame = nil
+        // They belong to the closing project, so the next one mustn't show or record them.
+        let wasLoadingAttachments = loadingSetup
+        loadingSetup = true
+        background = nil
+        content1 = nil
+        content2 = nil
+        loadingSetup = wasLoadingAttachments
+        stream.syncFromRecordState()
         composite.resetForProjectSwitch()
         if isUsingStreamDefaultLayout {
             isUsingStreamDefaultLayout = false

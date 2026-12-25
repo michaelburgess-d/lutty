@@ -73,10 +73,6 @@ None of this has been seen in the open app.
 - **Not tried on real hardware:** losing a camera or screen on air, changing displays, sleep and wake. By hand: attach slides in a new Live Stream project and press ⌘W, which should ask to save; on air, unplug the camera and plug it in; on air, sleep and wake the Mac.
 - **Callouts** don't show in Composite thumbnails, which also show the original while comparing. One exactly at the trim start stays put when the trim is turned off. Selecting a scene doesn't clear a selected callout.
 - **Remove Passage** can't cut a part that crosses a gap or freeze frame made in Video. It hasn't been looked at in the open app, and where the Level Dialogue button appears has no automated test.
-- **All Sources** with Screen set to None records the main display.
-- **Attached slides** aren't cleared when switching projects.
-- **A missing overlay picture** still counts as ready in Stream, and makes it redraw every frame.
-- **`lutty-cli --workflow --workspace`** doesn't pass Video edits to the draft step. Fixed with the take cutting still to come.
 
 ## Level Dialogue, ducking and Composite sound (Plans 21 and 141) · 25 December 2026
 

@@ -241,7 +241,8 @@ public struct QuickCaptureAvailability: Equatable, Sendable {
 /// into a resolved source set and canonical `RecordPlan` (Plan 118).
 ///
 /// Every mode follows one rule. A source someone chose is used, or nothing records and the failure names it. None stays
-/// none. Only a source nobody ever chose gets the default, and it is left out when there is none or it isn't allowed.
+/// none. Only a camera or microphone nobody ever chose gets the default, and it is left out when there is none or it
+/// isn't allowed.
 public enum QuickCaptureResolver {
     public static func resolve(
         mode: QuickCaptureMode,
@@ -360,15 +361,8 @@ public enum QuickCaptureResolver {
                     }
                 }
             } else if mode == .all {
-                // "All sources" always includes a screen. Record starts with None there, so None isn't a refusal.
-                if let mainDisplay, !isPermissionBlocked(screenStatus) {
-                    resolvedScreen = ResolvedScreenMatch(display: mainDisplay)
-                } else if screenStatus == .authorized {
-                    gapsNeedPermission = false
-                    gaps.append(QuickCaptureGap(stream: .screen, message: "no display found"))
-                } else {
-                    gaps.append(QuickCaptureGap(stream: .screen, message: QuickCaptureFailure.permissionMessage(.screen)))
-                }
+                // A screen can show anything, so only a chosen one is ever recorded.
+                gaps.append(QuickCaptureGap(stream: .screen, message: "no screen chosen"))
             }
         }
 
@@ -376,8 +370,9 @@ public enum QuickCaptureResolver {
         if !blocked.isEmpty { return .failure(.permissionRequired(blocked)) }
         if !missing.isEmpty { return .failure(.sourceMissing(missing)) }
         guard resolvedCamera != nil || resolvedMicrophone != nil || resolvedScreen != nil else {
-            return .failure(!gaps.isEmpty && gapsNeedPermission
-                ? .permissionRequired(gaps.map(\.stream))
+            let refused = gaps.map(\.stream).filter { $0 != .screen }
+            return .failure(!refused.isEmpty && gapsNeedPermission
+                ? .permissionRequired(refused)
                 : .noSourcesAvailable("no camera, screen or microphone available"))
         }
 

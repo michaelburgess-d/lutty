@@ -263,7 +263,8 @@ final class StreamWorkspace: ObservableObject {
         }
         let layout = record.activeLayout
         let roles = Set(layout.slots.filter { !$0.isHidden }.map(\.role))
-        let hasVisiblePart = layout.customParts?.contains { !$0.isHidden } ?? false
+        let missingPictures = layout.missingImagePaths()
+        let hasVisiblePart = (layout.customParts ?? []).count { !$0.isHidden } > missingPictures.count
         return StreamReadiness.evaluate(.init(
             camera: cameraState(record),
             screen: screenState(record),
@@ -272,6 +273,7 @@ final class StreamWorkspace: ObservableObject {
             layoutShowsScreenOrContent: roles.contains(.focus) || roles.contains(.secondary),
             hasOwnPicture: hasVisiblePart || roles.contains(.card)
                 || (roles.contains(.background) && record.background != nil),
+            missingPicture: missingPictures.first.map { URL(fileURLWithPath: $0).itemName },
             outputProblem: isOnAir ? nil : outputProblem,
             isOnAir: isOnAir))
     }
