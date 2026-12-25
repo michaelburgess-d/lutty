@@ -1447,6 +1447,148 @@ def audio_replace_voice(cli, root):
     assert cli.call("audio", "replace", "list", "--file", str(clip))["replacements"] == []
 
 
+@scenario(name="replacements_follow_edits", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("picture", "audio", "video"))
+def replacements_follow_edits(cli, root):
+    """After a trim, cut, freeze or speed change, every moment of a replaced screen and voice is the one it was before,
+    in Video's export and in a Composite of the clip."""
+    from array import array
+    import math
+
+    rate, fps, width, height = 48_000, 24, 128, 72
+    film = root / "film.mov"
+
+    # Neighbouring pictures have their bar in a different place, and both sounds rise in pitch, so a wrong moment shows
+    # as well as a wrong source. The film is red and low. The replacements are blue and high.
+    def picture(channel, seconds):
+        bar = "if(eq(floor(X/8),mod(N,16)),40,235)"
+        values = ":".join(f"{name}='{bar if name == channel else 20}'" for name in "rgb")
+        return f"color=c=black:s={width}x{height}:r={fps}:d={seconds},format=gbrp,geq={values}"
+
+    def tone(base, seconds):
+        return f"aevalsrc=0.25*sin(2*PI*({base}*t+40*t*t)):s={rate}:d={seconds}"
+
+    def make(*args):
+        subprocess.run(["ffmpeg", "-v", "error", "-y", *map(str, args)], check=True, timeout=60)
+
+    video = ("-c:v", "libx264", "-crf", "8", "-pix_fmt", "yuv420p")
+    make("-f", "lavfi", "-i", picture("r", 4), "-f", "lavfi", "-i", tone(300, 4), *video, "-c:a", "aac", "-b:a", "192k", "-shortest", film)
+
+    def frames(path):
+        raw = subprocess.run(
+            ["ffmpeg", "-v", "error", "-i", str(path), "-map", "0:v:0", "-fps_mode", "passthrough", "-f", "rawvideo",
+             "-pix_fmt", "rgb24", "-"], check=True, capture_output=True, timeout=60).stdout
+        size = width * height * 3
+        middle = (height // 2) * width * 3
+        return [raw[at + middle:at + middle + width * 3] for at in range(0, len(raw), size)]
+
+    def sound(path):
+        return array("f", subprocess.run(
+            ["ffmpeg", "-v", "error", "-i", str(path), "-map", "0:a:0", "-ac", "1", "-ar", str(rate), "-f", "f32le", "-"],
+            check=True, capture_output=True, timeout=60).stdout)
+
+    def level(samples):
+        return math.sqrt(sum(x * x for x in samples) / max(1, len(samples)))
+
+    def difference(a, b):
+        return sum(abs(x - y) for x, y in zip(a, b)) / len(a)
+
+    def is_blue(row):
+        return sum(row[2::3]) > 3 * sum(row[0::3])
+
+    def export(name):
+        folder = root / name
+        folder.mkdir()
+        result = cli.call("export", "run", folder, "--preset", "original")
+        assert result["failures"] == 0, (name, result)
+        path = Path(result["jobs"][0]["output"])
+        return frames(path), sound(path)
+
+    def middle_shot():
+        shots = cli.call("timeline", "list")["segments"]
+        return next(shot["id"] for shot in shots if abs(shot["sourceStart"] - 1.5) < 0.01)
+
+    def trim():
+        cli.call("timeline", "trim", "0", "--edge", "leading", "--delta", "1", "--retime-overlays")
+
+    def cut():
+        cli.call("timeline", "split", "1.5")
+        cli.call("timeline", "split", "2.5")
+        cli.call("timeline", "delete", middle_shot())
+
+    def freeze():
+        cli.call("timeline", "freeze", "2", "--duration", "0.5", "--retime-overlays")
+
+    def speed():
+        cli.call("timeline", "split", "0.5")
+        cli.call("timeline", "speed", "0", "2", "--retime-overlays")
+
+    # Each gives the time before the edit of a time after it, or None where the two can't be compared.
+    edits = {
+        "trim": (trim, 1, 3, lambda t: t + 1),
+        "cut": (cut, 3, 3, lambda t: t if t < 1.5 else t + 1),
+        "freeze": (freeze, 1, 4.5, lambda t: t if t < 2 else None if t < 2.5 else t - 0.5),
+        "speed": (speed, 2, 3.75, lambda t: None if t < 0.25 else t + 0.25),
+    }
+    cli.call("workspace", "init")
+    cli.call("media", "add", film)
+    # The shorter files run out before the cut and before the trim: the last picture is held, and the voice is silent.
+    for length in (3, 0.4):
+        screen, voice = root / f"screen-{length}.mov", root / f"voice-{length}.wav"
+        make("-f", "lavfi", "-i", picture("b", length), *video, screen)
+        make("-f", "lavfi", "-i", tone(2000, length), "-c:a", "pcm_s16le", voice)
+        cli.call("picture", "replace", "set", "--file", film, "--start", "0.5", "--end", "3.5", "--source", screen)
+        cli.call("audio", "replace", "set", "--file", film, "--start", "0.5", "--end", "3.5", "--source", voice)
+        cli.call("text", "add", "--content", "MMMM", "--y", "0.5", "--start", "2.75", "--end", "3.25")
+        whole_frames, whole_sound = export(f"whole-{length}")
+        assert len(whole_frames) == 4 * fps
+        for index, row in enumerate(whole_frames):
+            assert is_blue(row) == (0.5 <= index / fps < 3.5), ("whole", length, index)
+        titled = [index / fps for index, row in enumerate(whole_frames) if max(row[1::3]) > 150]
+        assert titled and 2.7 < titled[0] and titled[-1] < 3.3, titled
+
+        for name, (edit, steps, duration, before) in edits.items():
+            edit()
+            label = f"{name}-{length}"
+            edited_frames, edited_sound = export(label)
+            assert abs(len(edited_frames) - duration * fps) <= 1, (label, len(edited_frames))
+            for index, row in enumerate(edited_frames):
+                at = before(index / fps + 0.001)
+                if at is None:
+                    # The frozen frame of a replaced screen stays covered.
+                    assert name != "freeze" or is_blue(row), (label, "uncovered", index / fps)
+                    continue
+                wrong = difference(row, whole_frames[min(int(at * fps), len(whole_frames) - 1)])
+                assert wrong < 5, (label, "picture", index / fps, wrong)
+            # In steps of 50 ms, leaving out those beside a join, which fade, and the ends, where the encoder starts.
+            joins = {"trim": (2.5,), "cut": (0.5, 1.5, 2.5), "freeze": (0.5, 2, 2.5, 4), "speed": (0.25, 3.25)}[name]
+            for step in range(2, round(duration * 20) - 2):
+                start = step * 0.05
+                at = before(start + 0.001)
+                if at is None or any(start - 0.051 < join < start + 0.101 for join in joins):
+                    continue
+                mine = edited_sound[round(start * rate):round((start + 0.05) * rate)]
+                first = round((at - 0.001) * rate)
+                theirs = whole_sound[first:first + len(mine)]
+                wrong = level([a - b for a, b in zip(mine, theirs)]) / max(level(theirs), 0.01)
+                assert wrong < 0.15, (label, "sound", start, wrong)
+
+            # Composite refuses a replaced voice, so only the screen is in it.
+            cli.call("audio", "replace", "remove", "--file", film, "--all")
+            composite, movie = root / f"{label}.composite.json", root / f"{label}-composite.mp4"
+            cli.call("composite", "new", composite, "--screen", film, "--layout", "screen", "--width", width,
+                     "--height", height, "--fps", fps)
+            cli.call("composite", "run", movie, composite)
+            composite_frames = frames(movie)
+            assert abs(len(composite_frames) - len(edited_frames)) <= 1, (label, len(composite_frames))
+            for index, (row, other) in enumerate(zip(composite_frames, edited_frames)):
+                assert is_blue(row) == is_blue(other), (label, "composite screen", index / fps)
+                assert difference(row, other) < 6, (label, "composite picture", index / fps, difference(row, other))
+            for _ in range(steps + 1):
+                cli.call("history", "undo")
+        for _ in ("title", "voice", "screen"):
+            cli.call("history", "undo")
+
+
 @scenario(name="picture_replace_screen", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("picture", "video"))
 def picture_replace_screen(cli, root):
     import math
@@ -1645,6 +1787,19 @@ def picture_replace_screen(cli, root):
         cli.call("frames", "extract", clip, extracted, "--at", at, "--render", "edited", "--include-frame-fx")
         [extracted_frame] = [path for path in extracted.rglob("*") if path.suffix in (".jpg", ".png")]
         expect(sample_rgb(extracted_frame, None, 32, 18), f"extracted frame at {at}")
+
+    # Picking the best frame looks at the replacement too. The clip is flat, so a detailed one wins, inside its range.
+    detailed = root / "screen-detailed.mov"
+    subprocess.run(
+        ["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=64x36:rate=30:duration=1", "-c:v", "libx264",
+         "-pix_fmt", "yuv420p", str(detailed)], check=True)
+    cli.call("picture", "replace", "set", "--file", clip, "--start", "0.5", "--end", "1.5", "--source", detailed)
+    picked = cli.call("frames", "extract", clip, root / "picked", "--from", "0.6", "--to", "2.9", "--count", "1",
+                      "--pick", "best", "--render", "edited", "--dry-run")
+    [frame] = picked["picks"]
+    # Edited 0.5 to 1.5 s is 1.0 to 2.0 s in the file.
+    assert 1.0 <= frame["time"] < 2.05, frame
+    cli.call("history", "undo")
 
     removed = cli.call("picture", "replace", "remove", "--file", str(clip), "--all")
     assert removed["removed"] == 1 and removed["replacements"] == [], removed
