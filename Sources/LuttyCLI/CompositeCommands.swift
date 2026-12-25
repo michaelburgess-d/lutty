@@ -1202,6 +1202,122 @@ enum CompositeCommands {
         let regionID = command.arguments[1]
 
         let addSectionRequested = command["add-section"] != nil
+        let reviewRaw = command["review"]
+        if let reviewRaw {
+            let incompatible = ["remove", "add-section", "x", "y", "width", "height", "role", "clear-time-range", "presenter", "label"]
+            if incompatible.contains(where: { command[$0] != nil }) {
+                throw CLIError.usage("Do not combine --review with --remove, --add-section, geometry, --role, --clear-time-range, --presenter, or --label.")
+            }
+            guard let reviewAction = CompositePrivacyReviewAction(rawValue: reviewRaw.lowercased()) else {
+                throw CLIError.usage("--review must be accept or keep-covered.")
+            }
+            let reviewStart = try command["start"].map { try parseFiniteNumber($0, label: "start") }
+            let reviewEnd = try command["end"].map { try parseFiniteNumber($0, label: "end") }
+            if let s = reviewStart, s < 0 { throw CLIError.usage("--start must be non-negative.") }
+            if let e = reviewEnd, e <= 0 { throw CLIError.usage("--end must be positive.") }
+            if let s = reviewStart, let e = reviewEnd, s >= e {
+                throw CLIError.usage("--start (\(s)) must be less than --end (\(e)).")
+            }
+
+            let isUncheckedTarget = regionID.lowercased() == "unchecked"
+            let hasRegion = project.sources.contains(where: { $0.id == regionID && $0.region != nil })
+                || project.ignoreRegions.contains(where: { $0.id == regionID })
+            guard isUncheckedTarget || hasRegion else {
+                throw CLIError.usage("Unknown region id '\(regionID)'. Pass a regionID from privacyIssues or 'unchecked'.")
+            }
+
+            let targetRecordingPath: String? = {
+                if let rawRec = command["recording"] {
+                    return WorkspaceState.path(rawRec)
+                }
+                if let src = project.sources.first(where: { $0.id == regionID }) { return src.path }
+                if let ig = project.ignoreRegions.first(where: { $0.id == regionID }) { return ig.sourcePath }
+                return project.sources.first(where: { $0.region != nil })?.path ?? project.ignoreRegions.first?.sourcePath
+            }()
+
+            project = CompositeRegions.applyingPrivacyReview(
+                reviewAction,
+                to: project,
+                regionID: isUncheckedTarget ? nil : regionID,
+                startSeconds: reviewStart,
+                endSeconds: reviewEnd,
+                sourcePath: targetRecordingPath,
+                baseDirectory: baseDir
+            )
+
+            let hideOthersUpdate = try command["hide-others"].map(parseHideOthers)
+            if let hideOthersUpdate {
+                project.hideIgnoredRegions = hideOthersUpdate.enabled
+                if let style = hideOthersUpdate.style {
+                    for idx in project.ignoreRegions.indices where project.ignoreRegions[idx].kind != .unsure {
+                        project.ignoreRegions[idx].style = style
+                    }
+                }
+            }
+
+            let (naturalSizes, sourceDurations) = await probeNaturalSizesAndDurations(for: project, baseDirectory: baseDir)
+            if let requestedPreset = try command["preset"].map(parseCleanupPreset) {
+                project = CompositeRegions.applyCleanupPreset(requestedPreset, to: project, naturalSizes: naturalSizes)
+            }
+            try saveProject(project, to: projectURL)
+
+            let workflowPath: String?
+            if let rawWorkflow = command["emit-workflow"], let recPath = targetRecordingPath {
+                let stretches = project.reconstructingStretches(
+                    for: recPath,
+                    baseDirectory: baseDir,
+                    naturalSizes: naturalSizes,
+                    sourceDurations: sourceDurations
+                ).stretches
+                let step = AutomationCompositeStep(
+                    title: reviewAction == .keepCovered ? "Keep Section Covered" : "Accept Region Section",
+                    change: .applyRegions(
+                        recordingPath: recPath,
+                        stretches: stretches,
+                        hideIgnoredRegions: project.hideIgnoredRegions,
+                        ignoreStyle: currentIgnoreStyle(in: project)
+                    )
+                )
+                workflowPath = try emitCompositeWorkflowSteps([step], to: rawWorkflow)
+            } else {
+                workflowPath = nil
+            }
+
+            let compiledPlan: CompositePlan
+            do {
+                compiledPlan = try CompositePlanner.plan(project, sourceDurations: sourceDurations)
+            } catch let error as CompositeProjectError {
+                throw mapProjectError(error)
+            } catch {
+                throw CLIError.failed("E_COMPOSITE", error.localizedDescription)
+            }
+
+            let warnings = CompositeRegions.resolutionWarnings(for: compiledPlan, sourceNaturalSizes: naturalSizes)
+            let durationSeconds = durationSecondsMap(from: sourceDurations, project: project, baseDirectory: baseDir)
+            let privacyIssues = CompositeRegions.privacyIssues(
+                in: project,
+                sourceDurations: durationSeconds,
+                baseDirectory: baseDir
+            )
+            let regionEntries = try buildRegionEntries(for: project, baseDirectory: baseDir, naturalSizes: naturalSizes)
+
+            var response: [String: Any] = [
+                "path": projectURL.path,
+                "regionID": regionID,
+                "review": reviewAction.rawValue,
+                "removed": false,
+                "regions": regionEntries,
+                "hideIgnoredRegions": project.hideIgnoredRegions,
+                "ignoreStyle": currentIgnoreStyle(in: project).rawValue,
+                "privacySuggestionActive": !privacyIssues.isEmpty,
+                "privacyIssues": try json(privacyIssues),
+                "resolutionWarnings": try json(warnings),
+                "project": try json(project),
+            ]
+            if let workflowPath { response["workflowPath"] = workflowPath }
+            return response
+        }
+
         if addSectionRequested {
             let incompatible = ["remove", "x", "y", "width", "height", "role", "clear-time-range", "presenter"]
             if incompatible.contains(where: { command[$0] != nil }) {
@@ -1511,10 +1627,16 @@ enum CompositeCommands {
             } else if let iIdx = ignoreIdx {
                 let ignore = project.ignoreRegions[iIdx]
                 if effectiveRole == .ignore {
+                    let geometryOrTimingChanged = updatedRect != ignore.rect
+                        || nextStart != ignore.startSeconds
+                        || nextEnd != ignore.endSeconds
                     project.ignoreRegions[iIdx].rect = updatedRect
                     project.ignoreRegions[iIdx].startSeconds = nextStart
                     project.ignoreRegions[iIdx].endSeconds = nextEnd
                     project.ignoreRegions[iIdx].label = updatedLabel
+                    if geometryOrTimingChanged {
+                        project.ignoreRegions[iIdx].isReviewed = false
+                    }
                 } else if let nextSourceRole = effectiveRole.sourceRole {
                     let ignoreCanonical = CompositeSource.resolveFilePath(ignore.sourcePath, relativeTo: baseDir).standardizedFileURL.path
                     let sibling = project.sources.first {
@@ -2897,6 +3019,9 @@ enum CompositeCommands {
                 "Update the container with `composite output` or use .\(plan.project.output.container.rawValue)."
             )
         }
+        if let blocker = CompositeRegions.exportPrivacyBlocker(for: plan, baseDirectory: prepared.baseDirectory) {
+            throw CLIError.failed("E_PRIVACY_CHECK", blocker.message)
+        }
 
         let targetURL: URL
         let stageForReplace = force
@@ -2935,6 +3060,9 @@ enum CompositeCommands {
         } catch let error as NSError where error.domain == NSPOSIXErrorDomain && error.code == Int(EEXIST) {
             if stageForReplace { try? FileManager.default.removeItem(at: targetURL) }
             throw CLIError.failed("E_EXISTS", "Output already exists at \(outputURL.path).")
+        } catch let refused as CompositeExportPrivacyRefusedError {
+            if stageForReplace { try? FileManager.default.removeItem(at: targetURL) }
+            throw CLIError.failed("E_PRIVACY_CHECK", refused.blocker.message)
         } catch let cliError as CLIError {
             if stageForReplace { try? FileManager.default.removeItem(at: targetURL) }
             throw cliError
@@ -3212,7 +3340,10 @@ enum CompositeCommands {
                         NSLocalizedDescriptionKey: String(cString: strerror(code)),
                     ])
                 }
-            } catch let cliError as CLIError {
+            } catch let refused as CompositeExportPrivacyRefusedError {
+            if stageForReplace { try? FileManager.default.removeItem(at: targetURL) }
+            throw CLIError.failed("E_PRIVACY_CHECK", refused.blocker.message)
+        } catch let cliError as CLIError {
                 try? FileManager.default.removeItem(at: tempURL)
                 throw cliError
             } catch {
@@ -3560,7 +3691,10 @@ enum CompositeCommands {
                         NSLocalizedDescriptionKey: String(cString: strerror(code)),
                     ])
                 }
-            } catch let cliError as CLIError {
+            } catch let refused as CompositeExportPrivacyRefusedError {
+            if stageForReplace { try? FileManager.default.removeItem(at: targetURL) }
+            throw CLIError.failed("E_PRIVACY_CHECK", refused.blocker.message)
+        } catch let cliError as CLIError {
                 try? FileManager.default.removeItem(at: tempURL)
                 throw cliError
             } catch {

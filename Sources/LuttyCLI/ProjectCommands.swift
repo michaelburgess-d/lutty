@@ -1221,6 +1221,8 @@ enum ProjectCommands {
         ) { targetURL in
             do {
                 return try await Unify.render(sources: sources, plan: unifyProject.plan, options: commit.options, to: targetURL)
+            } catch let refused as CompositeExportPrivacyRefusedError {
+                throw CLIError.failed("E_PRIVACY_CHECK", refused.blocker.message)
             } catch let failure as UnifyPublicationFailure where failure.errnoCode == EEXIST {
                 throw CLIError.failed("E_EXISTS", "Output already exists at \(outputURL.path).")
             } catch {
@@ -1305,6 +1307,9 @@ enum ProjectCommands {
         guard compositePlan.duration > .zero else {
             throw CLIError.failed("E_COMPOSITE", "Composite project has zero duration; add media or a timed scene before exporting.")
         }
+        if let blocker = CompositeRegions.exportPrivacyBlocker(for: compositePlan, baseDirectory: baseDirectory) {
+            throw CLIError.failed("E_PRIVACY_CHECK", blocker.message)
+        }
 
         let containerExt = composite.output.container.rawValue
         let outputURL: URL
@@ -1338,6 +1343,8 @@ enum ProjectCommands {
                     sourceEdits: sourceEdits,
                     tokenContext: tokenContext
                 )
+            } catch let refused as CompositeExportPrivacyRefusedError {
+                throw CLIError.failed("E_PRIVACY_CHECK", refused.blocker.message)
             } catch let failure as UnifyPublicationFailure where failure.errnoCode == EEXIST {
                 throw CLIError.failed("E_EXISTS", "Output already exists at \(outputURL.path).")
             } catch {

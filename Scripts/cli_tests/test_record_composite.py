@@ -1751,6 +1751,7 @@ def composite_regions_cli(cli, root):
         "frameHeight": 180,
         "durationSeconds": 2.0,
         "sampleCount": 3,
+        "checkedRanges": [{"startSeconds": 0.0, "endSeconds": 2.0}],
         "stretches": [
             {
                 "id": "stretch-1",
@@ -1815,6 +1816,7 @@ def composite_regions_cli(cli, root):
     assert created["project"]["name"] == "Single Rec Demo", created
     assert created["project"]["hideIgnoredRegions"] is True, created
     assert created["privacySuggestionActive"] is False, created
+    assert created["privacyIssues"] == [], created
     assert isinstance(created["resolutionWarnings"], list), created
     assert len(created["regions"]) == 3, created["regions"]
 
@@ -1918,6 +1920,7 @@ def composite_regions_cli(cli, root):
         without_workspace=True,
     )
     assert off_res["hideIgnoredRegions"] is False and off_res["privacySuggestionActive"] is True, off_res
+    assert len(off_res["privacyIssues"]) >= 1, off_res
     uncovered_png = root / "uncovered-frame.png"
     cli.call("composite", "frame", uncovered_png, proj_path, "--time", "3.5", without_workspace=True)
     uncov_img = read_png_pixels(uncovered_png)
@@ -2037,6 +2040,97 @@ def composite_regions_cli(cli, root):
     )["state"]
     assert pal_state["page"] == "unify" and pal_state["recordSection"] == "composite", pal_state
     assert pal_state["paletteDestination"] == "control:compositeRegions" and pal_state["inspector"], pal_state
+
+    # 13. Privacy refusal & review gate: a tiny class with a brief extra layout is refused while unchecked,
+    #     allows single-frame inspection, then exports cleanly once kept covered with zero extra-layout pixels.
+    class_clip = root / "tiny-class.mp4"
+    class_filter = (
+        "color=c=0x000000:s=160x90:r=24:d=2.0,"
+        "drawbox=x=4:y=4:w=108:h=82:color=0x22DD33:t=fill:enable='not(between(t,0.8,1.2))',"
+        "drawbox=x=10:y=10:w=60:h=30:color=0xEE22EE:t=fill:enable='between(t,0.8,1.2)',"
+        "drawbox=x=90:y=10:w=60:h=30:color=0xEE22EE:t=fill:enable='between(t,0.8,1.2)'"
+    )
+    subprocess.run(
+        [
+            "ffmpeg", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", class_filter,
+            "-c:v", "libx264", "-pix_fmt", "yuv420p",
+            str(class_clip),
+        ],
+        check=True,
+        timeout=30,
+    )
+    class_proj = root / "tiny-class.composite.json"
+    class_created = cli.call(
+        "composite", "new", class_proj,
+        "--recording", class_clip,
+        "--preset", "tidy",
+        "--hide-others", "cover",
+        "--samples", "7",
+        "--width", "160",
+        "--height", "90",
+        "--fps", "24",
+        without_workspace=True,
+    )
+    assert class_created["privacySuggestionActive"] is True, class_created
+    assert len(class_created["privacyIssues"]) >= 1, class_created
+
+    refused_mp4 = root / "tiny-class-refused.mp4"
+    cli.call(
+        "composite", "run", refused_mp4, class_proj,
+        expected=("E_PRIVACY_CHECK", 1),
+        without_workspace=True,
+    )
+    assert not refused_mp4.exists(), "Refused export must not create an output file"
+
+    # Single-frame rendering remains allowed so the person can inspect any moment.
+    check_png = root / "tiny-class-check.png"
+    cli.call("composite", "frame", check_png, class_proj, "--time", "1.0", without_workspace=True)
+    assert check_png.is_file(), "Single-frame check must succeed while export is refused"
+
+    # Check each listed issue by keeping it covered.
+    for issue in class_created["privacyIssues"]:
+        target_id = issue.get("regionID") or "unchecked"
+        args = ["composite", "regions", "set", class_proj, target_id, "--review", "keep-covered"]
+        if not issue.get("regionID"):
+            args += ["--start", str(issue["startSeconds"])]
+            if issue.get("endSeconds") is not None:
+                args += ["--end", str(issue["endSeconds"])]
+        cli.call(*args, without_workspace=True)
+
+    checked_list = cli.call("composite", "regions", "list", class_proj, without_workspace=True)
+    assert checked_list["privacyIssues"] == [] and checked_list["privacySuggestionActive"] is False, checked_list
+
+    clean_mp4 = root / "tiny-class-clean.mp4"
+    cli.call("composite", "run", clean_mp4, class_proj, without_workspace=True)
+    assert clean_mp4.is_file(), "Export must succeed once every issue is checked"
+
+    # Verify zero magenta (extra-layout) pixels reach any exported frame, while the green screen still renders.
+    frames_dir = root / "tiny-class-frames"
+    frames_dir.mkdir()
+    subprocess.run(
+        ["ffmpeg", "-loglevel", "error", "-y", "-i", str(clean_mp4), str(frames_dir / "f-%03d.png")],
+        check=True,
+        timeout=30,
+    )
+    frame_pngs = sorted(frames_dir.glob("f-*.png"))
+    assert len(frame_pngs) >= 24, f"Expected exported frames, got {len(frame_pngs)}"
+    saw_green = False
+    for idx, fpath in enumerate(frame_pngs):
+        img = read_png_pixels(fpath)
+        w, h, bpp, pixels = img
+        magenta = 0
+        green = 0
+        for off in range(0, w * h * bpp, bpp):
+            r, g, b = pixels[off], pixels[off + 1], pixels[off + 2]
+            if r > 150 and b > 140 and g < 110:
+                magenta += 1
+            if g > 150 and r < 90 and b < 90:
+                green += 1
+        assert magenta == 0, f"Exported frame {idx} leaked {magenta} magenta extra-layout pixels"
+        if idx == 0 and green > 500:
+            saw_green = True
+    assert saw_green, "Main green screen layout should still render in exported frame 0"
 
 
 @scenario(name="stream_cli", tier="full", needs_samples=False, needs_ffmpeg=False, tags=("stream",))

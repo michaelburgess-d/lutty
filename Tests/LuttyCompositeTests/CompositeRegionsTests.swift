@@ -110,11 +110,36 @@ struct CompositeRegionsTests {
         let t7 = try #require(basePlan.frameState(at: CMTime(seconds: 7.0, preferredTimescale: 600)))
         #expect(t7.slotSamples[.camera]?.sourceID == "s2-camera-1")
 
-        // 1. Tidy preset: enables Hide Others, applies silence trim, cleans voice
+        // 1. Tidy preset: enables Hide Others, applies silence trim, cleans voice.
+        // Without saved checkedRanges, the honest privacy check still reports the recording as unchecked even with Hide Others on.
         let tidy = CompositeRegions.applyCleanupPreset(.tidy, to: base, silenceTrim: (start: 1.0, end: 9.0))
         try tidy.validate()
         #expect(tidy.hideIgnoredRegions == true)
-        #expect(CompositeRegions.privacySuggestionActive(in: tidy) == false)
+        let uncheckedIssues = CompositeRegions.privacyIssues(in: tidy)
+        #expect(uncheckedIssues.contains(where: { $0.kind == .uncheckedRange }))
+        #expect(CompositeRegions.privacySuggestionActive(in: tidy) == true)
+
+        // When the whole recording was checked, no issues remain; a partial check still flags the unchecked tail.
+        var checkedTidy = tidy
+        checkedTidy.checkedRanges = [
+            CompositeRecordingCheckedRanges(
+                sourcePath: "/tmp/demo.mp4",
+                ranges: [CompositeCheckedTimeRange(startSeconds: 0, endSeconds: 10.0)]
+            ),
+        ]
+        #expect(CompositeRegions.privacyIssues(in: checkedTidy).isEmpty)
+        #expect(CompositeRegions.privacySuggestionActive(in: checkedTidy) == false)
+
+        var partiallyChecked = tidy
+        partiallyChecked.checkedRanges = [
+            CompositeRecordingCheckedRanges(
+                sourcePath: "/tmp/demo.mp4",
+                ranges: [CompositeCheckedTimeRange(startSeconds: 0, endSeconds: 5.0)]
+            ),
+        ]
+        let partialIssues = CompositeRegions.privacyIssues(in: partiallyChecked)
+        #expect(partialIssues.contains(where: { $0.kind == .uncheckedRange && abs($0.startSeconds - 5.0) < 0.1 }))
+        #expect(CompositeRegions.privacySuggestionActive(in: partiallyChecked) == true)
         let tidyPlan = try CompositePlanner.plan(tidy)
         #expect(abs(tidyPlan.duration.seconds - 8.0) < 0.05)
         #expect(tidyPlan.audioVoices.count == 1)
@@ -175,6 +200,205 @@ struct CompositeRegionsTests {
         #expect(deepTrim.scenes.map(\.layoutID) == ["title-card", "camera"])
         #expect(abs(deepTrim.scenes[1].startSeconds - 3.0) < 1e-6)
         #expect(deepTrim.scenes[1].cameraSourceID == "s2-camera-1")
+
+        // 8. A full-screen learner seen in a single sample is kept (not dropped as a glitch), marked unsure,
+        //    widened by one sample interval on both sides, and covered with .cover even when ignoreStyle is .blur.
+        let screenRect = CompositeRect(x: 0.02, y: 0.05, width: 0.70, height: 0.90)
+        let camRect = CompositeRect(x: 0.74, y: 0.08, width: 0.24, height: 0.36)
+        func layoutASample(at t: Double, name: String = "Alex") -> CompositeRegionSampleObservation {
+            CompositeRegionSampleObservation(
+                timeSeconds: t,
+                faces: [CompositeRegionFaceObservation(rect: CompositeRect(x: 0.80, y: 0.16, width: 0.10, height: 0.16), confidence: 0.95)],
+                ocrTexts: [
+                    CompositeRegionOCRText(text: "func main() { print(42) }", rect: CompositeRect(x: 0.06, y: 0.12, width: 0.45, height: 0.06)),
+                    CompositeRegionOCRText(text: name, rect: CompositeRect(x: 0.76, y: 0.38, width: 0.18, height: 0.04)),
+                ],
+                panelMetrics: [
+                    CompositeRegionPanelMetrics(rect: screenRect, flatness: 0.85, edgeSharpness: 0.45, textureEnergy: 0.05),
+                    CompositeRegionPanelMetrics(rect: camRect, flatness: 0.20, edgeSharpness: 0.10, textureEnergy: 0.60),
+                ],
+                predetectedPanels: [screenRect, camRect]
+            )
+        }
+        let learnerSample = CompositeRegionSampleObservation(
+            timeSeconds: 6.0,
+            faces: [CompositeRegionFaceObservation(rect: CompositeRect(x: 0.35, y: 0.20, width: 0.30, height: 0.45), confidence: 0.96)],
+            ocrTexts: [CompositeRegionOCRText(text: "Priya Raman", rect: CompositeRect(x: 0.38, y: 0.85, width: 0.24, height: 0.06))],
+            panelMetrics: [CompositeRegionPanelMetrics(rect: .full, flatness: 0.20, edgeSharpness: 0.10, textureEnergy: 0.65)],
+            predetectedPanels: [.full]
+        )
+        let singleSampleResult = CompositeRegions.analyze(
+            samples: [layoutASample(at: 0), layoutASample(at: 2), layoutASample(at: 4), learnerSample,
+                      layoutASample(at: 8), layoutASample(at: 10), layoutASample(at: 12)],
+            frameSize: CGSize(width: 640, height: 360),
+            durationSeconds: 14.0,
+            recordingPath: "/tmp/class.mp4",
+            boundaryPadSeconds: 2.0
+        )
+        #expect(singleSampleResult.stretches.count == 3)
+        let learnerStretch = singleSampleResult.stretches[1]
+        #expect(learnerStretch.isUnsure == true)
+        #expect(abs(learnerStretch.startSeconds - 2.0) < 1e-6)
+        #expect(abs(learnerStretch.endSeconds - 10.0) < 1e-6)
+        #expect(learnerStretch.regions.allSatisfy { !$0.isPresenter })
+
+        let singleSampleProject = CompositeProject.fromSingleRecording(
+            recordingPath: "/tmp/class.mp4",
+            stretches: singleSampleResult.stretches,
+            durationSeconds: 14.0,
+            hideIgnoredRegions: true,
+            ignoreStyle: .blur,
+            checkedRanges: singleSampleResult.checkedRanges
+        )
+        // Full-frame .cover ignore covers the single-sample learner AND the 2s padded boundaries on both sides.
+        let coverAtLearner = singleSampleProject.ignoreRegions.first {
+            $0.kind == .unsure && $0.style == .cover && $0.rect == .full && $0.covers(timeSeconds: 6.0)
+        }
+        #expect(coverAtLearner != nil)
+        #expect(coverAtLearner?.covers(timeSeconds: 3.0) == true)
+        #expect(coverAtLearner?.covers(timeSeconds: 9.0) == true)
+        #expect(CompositeRegions.privacyIssues(in: singleSampleProject).contains(where: { $0.kind == .needsReview }))
+
+        // 9. An unsure transition gap between two multi-sample layouts is widened by one sample interval on both sides.
+        let layoutBScreen = CompositeRect(x: 0.28, y: 0.05, width: 0.70, height: 0.90)
+        func layoutBSample(at t: Double) -> CompositeRegionSampleObservation {
+            CompositeRegionSampleObservation(
+                timeSeconds: t,
+                ocrTexts: [CompositeRegionOCRText(text: "Slide Deck Title Heading", rect: CompositeRect(x: 0.34, y: 0.14, width: 0.45, height: 0.06))],
+                panelMetrics: [CompositeRegionPanelMetrics(rect: layoutBScreen, flatness: 0.90, edgeSharpness: 0.40, textureEnergy: 0.02)],
+                predetectedPanels: [layoutBScreen]
+            )
+        }
+        let gapResult = CompositeRegions.analyze(
+            samples: [layoutASample(at: 0), layoutASample(at: 2), layoutASample(at: 4),
+                      layoutBSample(at: 8), layoutBSample(at: 10), layoutBSample(at: 12)],
+            frameSize: CGSize(width: 640, height: 360),
+            durationSeconds: 14.0,
+            recordingPath: "/tmp/gap.mp4",
+            boundaryPadSeconds: 2.0
+        )
+        #expect(gapResult.stretches.count == 3)
+        #expect(gapResult.stretches[1].isUnsure == true)
+        #expect(abs(gapResult.stretches[1].startSeconds - 2.0) < 1e-6)
+        #expect(abs(gapResult.stretches[1].endSeconds - 10.0) < 1e-6)
+
+        // 10. Undecodable frame creates an unsure stretch and an unchecked-range privacy issue.
+        let failedResult = CompositeRegions.analyze(
+            samples: [layoutASample(at: 0), layoutASample(at: 2), layoutASample(at: 8), layoutASample(at: 10)],
+            frameSize: CGSize(width: 640, height: 360),
+            durationSeconds: 10.0,
+            recordingPath: "/tmp/corrupt.mp4",
+            failedSampleTimes: [5.0],
+            boundaryPadSeconds: 2.0
+        )
+        #expect(failedResult.stretches.contains(where: { $0.isUnsure && $0.startSeconds <= 5.0 && $0.endSeconds >= 5.0 }))
+
+        // 11. Chat sidebar, name tiles, and a small screen (< 25% of frame) are never accepted as a confident screen.
+        let chatRect = CompositeRect(x: 0.72, y: 0.0, width: 0.28, height: 1.0)
+        let chatClass = CompositeRegions.classifyPanel(
+            rect: chatRect,
+            faces: [],
+            ocrTexts: [CompositeRegionOCRText(text: "Meeting chat", rect: CompositeRect(x: 0.74, y: 0.02, width: 0.20, height: 0.04))],
+            allPanels: [screenRect, chatRect]
+        )
+        #expect(chatClass.role == .ignore)
+
+        let tile1 = CompositeRect(x: 0.75, y: 0.05, width: 0.22, height: 0.25)
+        let tile2 = CompositeRect(x: 0.75, y: 0.35, width: 0.22, height: 0.25)
+        let tile3 = CompositeRect(x: 0.75, y: 0.65, width: 0.22, height: 0.25)
+        let tileClass = CompositeRegions.classifyPanel(
+            rect: tile1,
+            faces: [],
+            ocrTexts: [CompositeRegionOCRText(text: "Sam Lee", rect: CompositeRect(x: 0.77, y: 0.22, width: 0.16, height: 0.04))],
+            allPanels: [tile1, tile2, tile3]
+        )
+        #expect(tileClass.role == .ignore)
+
+        let tinyScreenRect = CompositeRect(x: 0.05, y: 0.05, width: 0.40, height: 0.40) // 16% < 25%
+        let tinyScreenClass = CompositeRegions.classifyPanel(
+            rect: tinyScreenRect,
+            faces: [],
+            ocrTexts: [CompositeRegionOCRText(text: "let x = 1 + 2 + 3 + 4 + 5", rect: CompositeRect(x: 0.06, y: 0.10, width: 0.35, height: 0.05))],
+            allPanels: [tinyScreenRect]
+        )
+        #expect(tinyScreenClass.role != .screen)
+
+        // 12. This Is Me carries across stretches only when the same name label is read there, never by position.
+        let s1Alex = CompositeRegionStretch(
+            id: "stretch-1", startSeconds: 0, endSeconds: 5,
+            regions: [
+                CompositeDetectedRegion(id: "s1-scr", role: .screen, rect: screenRect),
+                CompositeDetectedRegion(id: "s1-cam", role: .camera, rect: camRect, label: "Camera · Alex"),
+            ]
+        )
+        let s2AlexMoved = CompositeRegionStretch(
+            id: "stretch-2", startSeconds: 5, endSeconds: 10,
+            regions: [
+                CompositeDetectedRegion(id: "s2-scr", role: .screen, rect: screenRect),
+                CompositeDetectedRegion(id: "s2-cam", role: .camera, rect: CompositeRect(x: 0.74, y: 0.55, width: 0.24, height: 0.36), label: "Camera · Alex"),
+            ]
+        )
+        let s3PriyaSamePos = CompositeRegionStretch(
+            id: "stretch-3", startSeconds: 10, endSeconds: 15,
+            regions: [
+                CompositeDetectedRegion(id: "s3-scr", role: .screen, rect: screenRect),
+                CompositeDetectedRegion(id: "s3-cam", role: .camera, rect: camRect, label: "Camera · Priya"),
+            ]
+        )
+        let multiNameProject = CompositeProject.fromSingleRecording(
+            recordingPath: "/tmp/names.mp4",
+            stretches: [s1Alex, s2AlexMoved, s3PriyaSamePos],
+            durationSeconds: 15.0,
+            hideIgnoredRegions: true
+        )
+        let confirmed = multiNameProject.settingPresenter(sourceID: "s1-camera-1")
+        #expect(confirmed.source(forID: "s1-camera-1")?.region?.isPresenter == true)
+        #expect(confirmed.source(forID: "s2-camera-1")?.region?.isPresenter == true)
+        #expect(confirmed.source(forID: "s3-camera-1")?.region?.isPresenter == false)
+        #expect(confirmed.ignoreRegions.contains(where: { $0.linkedSourceID == "s3-camera-1" }))
+
+        // 13. Adding a missed section splits the recording and starts fully covered with .cover.
+        let withMissed = CompositeRegions.addingMissedSection(
+            to: checkedTidy,
+            recordingPath: "/tmp/demo.mp4",
+            startSeconds: 2.0,
+            endSeconds: 4.0,
+            sectionID: "missed-1"
+        )
+        try withMissed.project.validate()
+        let missedIgnore = withMissed.project.ignoreRegions.first(where: { $0.id == "missed-1" })
+        #expect(missedIgnore?.kind == .unsure)
+        #expect(missedIgnore?.style == .cover)
+        #expect(missedIgnore?.rect == .full)
+        #expect(CompositeRegions.privacyIssues(in: withMissed.project).contains(where: { $0.kind == .needsReview }))
+        #expect(CompositeRegions.exportPrivacyBlocker(for: withMissed.project) != nil)
+
+        // Keeping the missed section covered clears the blocker; editing its timing requires checking again.
+        let reviewedMissed = CompositeRegions.applyingPrivacyReview(.keepCovered, to: withMissed.project, regionID: "missed-1")
+        #expect(CompositeRegions.exportPrivacyBlocker(for: reviewedMissed) == nil)
+        #expect(reviewedMissed.ignoreRegions.first(where: { $0.id == "missed-1" })?.isReviewed == true)
+
+        // A single-layout recording with one clear shared screen and nobody else asks for nothing.
+        let cleanSingleStretch = CompositeRegionStretch(
+            id: "stretch-1",
+            startSeconds: 0,
+            endSeconds: 10.0,
+            regions: [CompositeDetectedRegion(id: "screen-1", role: .screen, rect: screenRect, confidence: 0.92, label: "Screen")]
+        )
+        let cleanSingleProject = CompositeProject.fromSingleRecording(
+            recordingPath: "/tmp/clean-screen.mp4",
+            stretches: [cleanSingleStretch],
+            durationSeconds: 10.0,
+            hideIgnoredRegions: true,
+            checkedRanges: [CompositeCheckedTimeRange(startSeconds: 0, endSeconds: 10.0)]
+        )
+        #expect(CompositeRegions.privacyIssues(in: cleanSingleProject).isEmpty)
+        #expect(CompositeRegions.exportPrivacyBlocker(for: cleanSingleProject) == nil)
+
+        // With Hide Others off, exportPrivacyBlocker returns nil (exports as before).
+        var hideOff = withMissed.project
+        hideOff.hideIgnoredRegions = false
+        #expect(CompositeRegions.exportPrivacyBlocker(for: hideOff) == nil)
     }
 
     @Test func fastStillRenderCropsVirtualRegionsAndAppliesHideOthersBlurAndCover() async throws {
@@ -292,6 +516,50 @@ struct CompositeRegionsTests {
         // Center seam (x = 32, nx = 0.5) was sharp 255->0 step; blur softens it into mid-grey!
         let seamPx = blurredPx[0.50, 0.50]
         #expect(seamPx.r > 40 && seamPx.r < 215, "Blurred seam should average white and black into mid-grey, got \(seamPx.r)")
+
+        // A lone camera with no shared screen is NOT shown until confirmed across ALL four clean-up presets,
+        // and uses solid .cover even when ignoreStyle is .blur.
+        let loneStretch = CompositeRegionStretch(
+            id: "stretch-1",
+            startSeconds: 0,
+            endSeconds: 5.0,
+            regions: [
+                CompositeDetectedRegion(
+                    id: "cam-1",
+                    role: .camera,
+                    rect: CompositeRect(x: 0.5, y: 0.0, width: 0.5, height: 0.5),
+                    label: "Camera · Learner",
+                    isPresenter: false
+                ),
+            ]
+        )
+        var loneProject = CompositeProject.fromSingleRecording(
+            recordingPath: quadURL.path,
+            stretches: [loneStretch],
+            durationSeconds: 5.0,
+            hasAudio: false,
+            hideIgnoredRegions: true,
+            ignoreStyle: .blur,
+            output: CompositeOutputSettings(width: 64, height: 36)
+        )
+        for idx in loneProject.sources.indices { loneProject.sources[idx].isStillImage = true }
+        for preset in CompositeCleanupPreset.allCases {
+            let styled = CompositeRegions.applyCleanupPreset(preset, to: loneProject)
+            let styledPlan = try CompositePlanner.plan(styled)
+            let sampleT = preset == .presenter ? CMTime(seconds: 3.5, preferredTimescale: 600) : .zero
+            let renderedLone = try await CompositeRender.renderFrame(plan: styledPlan, at: sampleT, engine: engine)
+            let lonePixels = RenderedPixels(renderedLone, canvas: canvas, engine: engine)
+            let redCount = lonePixels.all.count { $0.r > 150 && $0.g < 90 && $0.b < 90 }
+            #expect(redCount == 0, "Lone unconfirmed camera leaked red pixels under preset \(preset.rawValue)")
+        }
+
+        // Once the user confirms "This Is Me", the lone camera renders its red pixels.
+        let confirmedLone = loneProject.settingPresenter(sourceID: "camera-1")
+        let confirmedPlan = try CompositePlanner.plan(confirmedLone)
+        let renderedConfirmed = try await CompositeRender.renderFrame(plan: confirmedPlan, at: .zero, engine: engine)
+        let confirmedPixels = RenderedPixels(renderedConfirmed, canvas: canvas, engine: engine)
+        let confirmedRedCount = confirmedPixels.all.count { $0.r > 150 && $0.g < 90 && $0.b < 90 }
+        #expect(confirmedRedCount > 100, "Confirmed presenter camera should render red pixels")
     }
 
     /// The first region has corners large enough to round, the second has edges that fall inside pixels.
@@ -464,7 +732,8 @@ struct CompositeRegionsTestsMedia {
                 container: .mp4,
                 codec: .h264,
                 videoBitrate: 2_000_000
-            )
+            ),
+            checkedRanges: [CompositeCheckedTimeRange(startSeconds: 0, endSeconds: 1.0)]
         )
         try project.validate()
 
@@ -512,7 +781,8 @@ struct CompositeRegionsTestsMedia {
         func yellowPixels(hidden: Bool) async throws -> [Int] {
             var whole = CompositeProject.fromSingleRecording(
                 recordingPath: recordingURL.path, stretches: [], durationSeconds: 1.0, hasAudio: false,
-                hideIgnoredRegions: hidden, output: project.output
+                hideIgnoredRegions: hidden, output: project.output,
+                checkedRanges: [CompositeCheckedTimeRange(startSeconds: 0, endSeconds: 1.0)]
             )
             whole.customLayouts = [CompositeLayout(id: "whole", name: "Whole", number: 0, slots: [
                 CompositeSlot(id: "focus", role: .focus, frame: .full, shape: .rectangle, fit: .fill, zOrder: 0),
@@ -544,7 +814,94 @@ struct CompositeRegionsTestsMedia {
         #expect(detected.frameWidth == 64 && detected.frameHeight == 36)
         #expect(detected.sampleCount == 3)
         #expect(!detected.stretches.isEmpty)
+        #expect(!detected.checkedRanges.isEmpty)
         #expect(detected.silenceTrimStart == nil && detected.silenceTrimEnd == nil)
+
+        // 4b. A short extra layout in the middle of a clip is refused while unchecked, allows single-frame
+        //     inspection, then exports once kept covered with zero extra-layout pixels reaching the movie.
+        let extraLayoutURL = dir.appendingPathComponent("short-extra-layout.mp4")
+        try await writeTestVideo(
+            to: extraLayoutURL,
+            width: 64,
+            height: 36,
+            frameRate: .rate30,
+            frameCount: 60,
+            colorForPixel: { frameIndex, x, y in
+                // 2px uniform black border so margin detection stays deterministic.
+                guard x >= 2 && x < 62 && y >= 2 && y < 34 else { return (0, 0, 0) }
+                if (27..<33).contains(frameIndex) {
+                    // Short extra layout (0.90s..1.10s): two bright magenta tiles on the top half.
+                    let inLeftTile = (4..<28).contains(x) && (4..<16).contains(y)
+                    let inRightTile = (36..<60).contains(x) && (4..<16).contains(y)
+                    return (inLeftTile || inRightTile) ? (235, 30, 225) : (0, 0, 0)
+                }
+                // Main layout: left green screen panel (65% width x 89% height = 58% area).
+                return x < 44 ? (25, 220, 45) : (0, 0, 0)
+            }
+        )
+        let extraDetected = try await CompositeAnalysis.detectRegions(at: extraLayoutURL, sampleCount: 7)
+        #expect(extraDetected.stretches.count >= 2, "Short extra layout must not be dropped")
+        #expect(extraDetected.stretches.contains(where: \.isUnsure), "Short extra layout and boundaries must be marked unsure")
+
+        let extraProject = CompositeProject.fromSingleRecording(
+            name: "Short Extra Layout",
+            recordingPath: extraLayoutURL.path,
+            stretches: extraDetected.stretches,
+            durationSeconds: 2.0,
+            hasAudio: false,
+            preset: .tidy,
+            hideIgnoredRegions: true,
+            ignoreStyle: .cover,
+            output: project.output,
+            checkedRanges: extraDetected.checkedRanges
+        )
+        let extraDurations = Dictionary(uniqueKeysWithValues: extraProject.sources.map { ($0.id, CMTime(value: 2, timescale: 1)) })
+        let unreviewedPlan = try CompositePlanner.plan(extraProject, sourceDurations: extraDurations)
+        let refusedExportURL = dir.appendingPathComponent("short-extra-refused.mp4")
+
+        // Export MUST be refused while unsure parts remain unchecked, while single-frame rendering still works.
+        await #expect(throws: CompositeExportPrivacyRefusedError.self) {
+            _ = try await CompositeRender.export(plan: unreviewedPlan, to: refusedExportURL)
+        }
+        #expect(!FileManager.default.fileExists(atPath: refusedExportURL.path))
+        let previewFrame = try await CompositeRender.renderFrame(plan: unreviewedPlan, at: CMTime(seconds: 1.0, preferredTimescale: 30), engine: engine)
+        #expect(!previewFrame.extent.isEmpty)
+
+        // Check each issue by keeping it covered; export now succeeds and zero magenta pixels reach any frame.
+        var reviewedExtra = extraProject
+        for issue in CompositeRegions.privacyIssues(in: reviewedExtra) {
+            reviewedExtra = CompositeRegions.applyingPrivacyReview(
+                .keepCovered,
+                to: reviewedExtra,
+                regionID: issue.regionID,
+                startSeconds: issue.startSeconds,
+                endSeconds: issue.endSeconds,
+                sourcePath: issue.sourcePath
+            )
+        }
+        #expect(CompositeRegions.exportPrivacyBlocker(for: reviewedExtra) == nil)
+        let extraPlan = try CompositePlanner.plan(reviewedExtra, sourceDurations: extraDurations)
+        let extraExportURL = dir.appendingPathComponent("short-extra-export.mp4")
+        let extraExport = try await CompositeRender.export(plan: extraPlan, to: extraExportURL)
+        #expect(extraExport.videoFramesWritten == 60)
+
+        let extraPool = try await CompositionSourceReaderPool.open(
+            sources: [CompositionSourceDescriptor(slotID: "extra", url: extraExportURL)],
+            engine: engine
+        )
+        defer { extraPool.close() }
+        var sawGreenInMainLayout = false
+        for frameIdx in 0..<extraExport.videoFramesWritten {
+            let exported = try #require(try extraPool.frame(for: "extra", at: CMTime(value: CMTimeValue(frameIdx), timescale: 30)))
+            let px = RenderedPixels(exported, canvas: canvas, engine: engine)
+            let magentaCount = px.all.count { $0.r > 150 && $0.b > 140 && $0.g < 110 }
+            #expect(magentaCount == 0, "Short extra layout leaked \(magentaCount) magenta pixels at exported frame \(frameIdx)")
+            if frameIdx == 0 {
+                let greenCount = px.all.count { $0.g > 150 && $0.r < 90 && $0.b < 90 }
+                sawGreenInMainLayout = greenCount > 100
+            }
+        }
+        #expect(sawGreenInMainLayout, "Main layout green screen should still render outside the covered extra layout")
 
         // 5. Same video referenced by two sources with distinct trimStartSeconds/offsetSeconds renders cleanly
         let splitTimingProject = CompositeProject(
