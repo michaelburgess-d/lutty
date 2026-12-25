@@ -109,7 +109,10 @@ struct WorkspaceView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .overlay(alignment: .bottom) {
-                    ExportSuccessBanner()
+                    VStack(spacing: 8) {
+                        OriginalLocationNoticeBanner(center: workspace.originalLocationNotices)
+                        ExportSuccessBanner()
+                    }
                 }
                 .overlay(alignment: isLeft ? .topLeading : .topTrailing) {
                     // With no inspector to cover, the guide lies over the edge where it would be.
