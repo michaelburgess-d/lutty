@@ -526,7 +526,7 @@ struct MenuBarPopoverView: View {
                         icon: "video.badge.plus",
                         label: "All Sources",
                         activeAccent: LuttyTheme.railAccent(for: .record),
-                        help: "Record camera, microphone and screen together."
+                        help: "Record the camera, the microphone and the screen chosen in Record."
                     ) {
                         companion.triggerCaptureMode(.all)
                     }

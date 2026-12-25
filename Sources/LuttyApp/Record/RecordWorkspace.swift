@@ -4485,7 +4485,7 @@ final class RecordWorkspace: ObservableObject {
             loadingSetup = prevLoading
             stream.syncFromRecordState()
             // The person isn't looking at Lutty, so a source left out is said out loud and in the menu bar.
-            changedSourcesNotice = ChangedSourcesText.message(skipped: resolution.gaps.map(\.stream))
+            changedSourcesNotice = ChangedSourcesText.message(resolution.gaps)
             plan = resolution.plan
             planError = nil
             lastCaptureWasQuickCapture = true
@@ -6133,6 +6133,13 @@ extension RecordWorkspace {
     func resetForProjectSwitch() {
         stream.goOffAirSynchronously()
         syncSleepGuard()
+        // They belong to the closing project, so the next one mustn't show or record them.
+        let wasLoadingAttachments = loadingSetup
+        loadingSetup = true
+        background = nil
+        content1 = nil
+        content2 = nil
+        loadingSetup = wasLoadingAttachments
         stream.stopContentPlayback()
         stream.detachPreviewTaps()
         composite.pause()

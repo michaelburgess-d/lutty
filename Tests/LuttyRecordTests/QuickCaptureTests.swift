@@ -276,14 +276,30 @@ struct QuickCaptureTests {
         #expect(window.microphone == builtInMic)
 
         let nothingSaved = RecordPlanSettings(sessionsFolder: baseFolder, name: "Studio")
-        let all = try QuickCaptureResolver.resolve(mode: .all, savedSettings: nothingSaved, environment: environment(
+        // With Screen set to None, no display is ever recorded.
+        let withoutScreen = try QuickCaptureResolver.resolve(mode: .all, savedSettings: nothingSaved, environment: environment(
+            cameras: [builtInCamera], microphones: [builtInMic], displays: [secondaryDisplay, mainDisplay]
+        )).get()
+        #expect(withoutScreen.camera == builtInCamera)
+        #expect(withoutScreen.screenDisplay == nil)
+        #expect(withoutScreen.settings.screen == nil)
+        #expect(!withoutScreen.plan.files.map(\.kind).contains(.screen))
+        #expect(withoutScreen.gaps.map(\.message) == ["no screen chosen"])
+        #expect(ChangedSourcesText.message(withoutScreen.gaps) == "Screen isn’t being recorded: none is chosen in Record.")
+        // With no camera connected, the microphone's permission is still what is asked for.
+        #expect(QuickCaptureResolver.resolve(mode: .all, savedSettings: nothingSaved, environment: environment(
+            microphones: [builtInMic], displays: [mainDisplay], permissions: QuickCapturePermissions(microphone: .denied)
+        )) == .failure(.permissionRequired([.microphone])))
+
+        let screenSaved = RecordPlanSettings(screen: .display(id: 1), sessionsFolder: baseFolder, name: "Studio")
+        let all = try QuickCaptureResolver.resolve(mode: .all, savedSettings: screenSaved, environment: environment(
             cameras: [builtInCamera], microphones: [builtInMic], displays: [secondaryDisplay, mainDisplay]
         )).get()
         #expect(all.camera == builtInCamera)
         #expect(all.screenDisplay == mainDisplay)
         #expect(all.microphone == builtInMic)
         #expect(all.gaps.isEmpty)
-        let allButCamera = try QuickCaptureResolver.resolve(mode: .all, savedSettings: nothingSaved, environment: environment(
+        let allButCamera = try QuickCaptureResolver.resolve(mode: .all, savedSettings: screenSaved, environment: environment(
             microphones: [builtInMic], displays: [mainDisplay])).get()
         #expect(allButCamera.camera == nil)
         #expect(allButCamera.screenDisplay == mainDisplay)
