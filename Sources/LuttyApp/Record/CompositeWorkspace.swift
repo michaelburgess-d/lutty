@@ -251,6 +251,7 @@ final class CompositeWorkspace: ObservableObject {
     private struct SpeechAnalysisKey: Equatable, Sendable {
         let primaryVoiceID: String
         let urlPath: String
+        let fingerprint: SourceFingerprint?
         let trimStartSeconds: Double?
         let trimEndSeconds: Double?
         let durationSeconds: Double?
@@ -2706,17 +2707,32 @@ final class CompositeWorkspace: ObservableObject {
                 let editsSnapshot = edits
                 let baseSnapshot = baseDirectory
                 speechActivityTask = Task { [weak self] in
-                    let measured = (try? await CompositeAnalysis.measurePrimaryVoiceSpeechRanges(
-                        for: projectSnapshot,
-                        sourceDurations: durationsSnapshot,
-                        sourceEdits: editsSnapshot,
-                        baseDirectory: baseSnapshot
-                    )) ?? [:]
+                    let result: CompositeAnalysis.PrimaryVoiceSpeechResult
+                    do {
+                        result = try await CompositeAnalysis.measurePrimaryVoiceSpeech(
+                            for: projectSnapshot,
+                            sourceDurations: durationsSnapshot,
+                            sourceEdits: editsSnapshot,
+                            baseDirectory: baseSnapshot
+                        )
+                    } catch is CancellationError {
+                        return
+                    } catch {
+                        result = .failed
+                    }
                     guard !Task.isCancelled, let self, self.primaryVoiceSpeechKey == speechKey else { return }
                     self.playback.isMeasuringSpeech = false
-                    guard !measured.isEmpty else { return }
-                    self.primaryVoiceSpeechRanges = measured
-                    self.replan(notifyPersistence: false)
+                    switch result {
+                    case .measured(let measured):
+                        guard !measured.isEmpty else { return }
+                        self.primaryVoiceSpeechRanges = measured
+                        self.replan(notifyPersistence: false)
+                    case .failed:
+                        // Clear the key and stale ranges so a later change tries again,
+                        // without calling replan() here (which would retry in a loop).
+                        self.primaryVoiceSpeechKey = nil
+                        self.primaryVoiceSpeechRanges = [:]
+                    }
                 }
             }
         }
@@ -2764,10 +2780,12 @@ final class CompositeWorkspace: ObservableObject {
               !source.isStillImage else {
             return nil
         }
+        let url = resolvedURL(for: source)
         let durationSeconds = sourceDurations[primaryVoiceID]?.seconds ?? source.durationSeconds
         return SpeechAnalysisKey(
             primaryVoiceID: primaryVoiceID,
-            urlPath: resolvedURL(for: source).path,
+            urlPath: url.path,
+            fingerprint: SourceFingerprint(url),
             trimStartSeconds: source.trimStartSeconds,
             trimEndSeconds: source.trimEndSeconds,
             durationSeconds: durationSeconds,

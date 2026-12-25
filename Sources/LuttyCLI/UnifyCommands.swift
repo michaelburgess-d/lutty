@@ -362,9 +362,11 @@ enum UnifyCommands {
 
     // MARK: Commands
 
-    static func prepare(_ input: Input, progress: (@Sendable (Double) async -> Void)? = nil) async throws -> UnifyProject {
+    static func prepare(_ input: Input, measuresSpeech: Bool? = nil,
+                        progress: (@Sendable (Double) async -> Void)? = nil) async throws -> UnifyProject {
         do {
-            return try await Unify.prepare(input.sources, options: input.options, progress: progress)
+            return try await Unify.prepare(input.sources, options: input.options,
+                                           measuresSpeech: measuresSpeech, progress: progress)
         } catch is CancellationError {
             throw CLIError.failed("E_CANCELLED", "The Unify job was cancelled.")
         } catch {
@@ -372,12 +374,14 @@ enum UnifyCommands {
         }
     }
 
-    static func prepareCollectingIssues(_ input: Input, progress: (@Sendable (Double) async -> Void)? = nil) async throws -> UnifyProject {
+    static func prepareCollectingIssues(_ input: Input, measuresSpeech: Bool? = nil,
+                                        progress: (@Sendable (Double) async -> Void)? = nil) async throws -> UnifyProject {
         do {
             return try await Unify.prepareCollectingIssues(
                 input.sources,
                 options: input.options,
                 initialIssues: input.preflightIssues,
+                measuresSpeech: measuresSpeech,
                 progress: progress
             )
         } catch is CancellationError {
@@ -444,7 +448,7 @@ enum UnifyCommands {
         }
         try Render.requireNewFile(output)
         let requested = try command["time"].map { try command.number($0, in: 0...86_400, label: "time") }
-        let project = try await prepare(input)
+        let project = try await prepare(input, measuresSpeech: false)
         let plan = project.plan
         // Without --time, show the middle of the first segment, past the opening fade.
         let time = requested ?? plan.segments.first.map { $0.start + $0.duration / 2 } ?? 0
