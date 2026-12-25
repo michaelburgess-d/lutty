@@ -1631,14 +1631,14 @@ def composite_cli(cli, root):
         {"kind": {"kind": "mark"}, "clockNanoseconds": 1800000000},
     ]
     (draft_take_dir / "session.json").write_text(json.dumps(draft_manifest))
-    # Replace voice.wav with 0.45 s silence + 0.70 s 440 Hz tone + 0.45 s silence (1.6 s total)
+    # Replace voice.wav with 0.45 s silence + 0.70 s of a quiet 440 Hz tone + 0.45 s silence (1.6 s total)
     subprocess.run(
         [
             "ffmpeg", "-loglevel", "error", "-y",
             "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono:d=0.45",
             "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=0.70",
             "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono:d=0.45",
-            "-filter_complex", "[0:a][1:a][2:a]concat=n=3:v=0:a=1[a]",
+            "-filter_complex", "[1:a]volume=-25dB[quiet];[0:a][quiet][2:a]concat=n=3:v=0:a=1[a]",
             "-map", "[a]",
             "-c:a", "pcm_s16le",
             str(draft_take_dir / "voice.wav"),
@@ -1686,6 +1686,22 @@ def composite_cli(cli, root):
     draft_plan = cli.call("composite", "plan", draft_proj, without_workspace=True)
     assert [v["sourceID"] for v in draft_plan["audioVoices"]] == ["voice"], draft_plan["audioVoices"]
     assert draft_plan["durationSeconds"] < handover_plan["durationSeconds"], (draft_plan, handover_plan)
+
+    # Replaying the recorded draft on the take as recorded gives the same edit.
+    undrafted = root / "undrafted.composite.json"
+    cli.call("composite", "new", undrafted, "--session", draft_take_dir, without_workspace=True)
+    replayed_plan = cli.call("composite", "plan", undrafted, "--workflow", draft_wf, without_workspace=True)
+    assert abs(replayed_plan["durationSeconds"] - draft_plan["durationSeconds"]) < 1e-6, (replayed_plan, draft_plan)
+    assert replayed_plan["scenes"] == draft_plan["scenes"], (replayed_plan, draft_plan)
+
+    # A change can also be turned off in a draft that was saved with it.
+    turned_off = cli.call(
+        "composite", "draft", draft_proj, "--disable", "trim-leading-silence,trim-trailing-silence", "--changes-only",
+        without_workspace=True,
+    )
+    assert "speech-cleanup" in {c["kind"] for c in turned_off["changes"]}, turned_off
+    assert all(s.get("trimStartSeconds") is None and s.get("trimEndSeconds") is None
+               for s in turned_off["project"]["sources"]), turned_off
 
     draft_no_trim = root / "draft-no-trim.composite.json"
     no_trim_res = cli.call(
