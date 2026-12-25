@@ -31,7 +31,7 @@ public enum ProcessTempFolder {
         }
         cleanStale(in: base)
         let target = base.appending(path: "\(prefix)\(getpid())", directoryHint: .isDirectory)
-        let path = target.path(percentEncoded: false)
+        let path = normalizedPath(target.path(percentEncoded: false))
         var info = stat()
         if lstat(path, &info) != 0 {
             try? FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
@@ -66,10 +66,17 @@ public enum ProcessTempFolder {
         return errno == ESRCH
     }
 
+    /// Strips trailing slashes (keeping `"/"`) so POSIX `lstat` never follows a symlink via a trailing slash.
+    private static func normalizedPath(_ path: String) -> String {
+        var result = path
+        while result.count > 1, result.hasSuffix("/") { result.removeLast() }
+        return result
+    }
+
     /// True only for an actual directory (never follows a symbolic link).
     static func isRealDirectory(_ path: String) -> Bool {
         var info = stat()
-        return lstat(path, &info) == 0 && (info.st_mode & S_IFMT) == S_IFDIR
+        return lstat(normalizedPath(path), &info) == 0 && (info.st_mode & S_IFMT) == S_IFDIR
     }
 
     /// Removes real directories in `base` matching `prefixes` whose owning process no longer exists.
@@ -80,7 +87,7 @@ public enum ProcessTempFolder {
         let currentPID = getpid()
         for name in names {
             guard let pid = parsePID(of: name, prefixes: prefixes), pid != currentPID, isGone(pid) else { continue }
-            let path = base.appending(path: name).path(percentEncoded: false)
+            let path = normalizedPath(base.appending(path: name, directoryHint: .notDirectory).path(percentEncoded: false))
             guard isRealDirectory(path) else { continue }
             try? FileManager.default.removeItem(atPath: path)
         }

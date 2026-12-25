@@ -84,6 +84,9 @@ struct CameraRollTests {
             .init(mount: 2, groupKey: "usb-10-1", url: volB, name: "DJI Avata 2", maker: .dji, locationID: 10, isCard: true),
         ])
         #expect(oneEmpty == [FoundCamera(key: "usb-10-1", name: "DJI Avata 2", link: .storage([volB]), capabilities: .dji)])
+        #expect(StreamingCameraSource.isSony(maker: "Sony", model: "UVC"))
+        #expect(StreamingCameraSource.isSony(maker: "Generic", model: "UVC Camera VendorID_1356 ProductID_1"))
+        #expect(!StreamingCameraSource.isSony(maker: "DJI", model: "UVC Camera VendorID_11427 ProductID_32"))
     }
 
     @Test("A card lists every photo and clip newest first, with only what the files say, and keeps shots that share a name apart")
@@ -192,6 +195,33 @@ struct CameraRollTests {
         let copiedDJI = try await djiRoll.copy(item1, .all, into: djiOut, progress: progress)
         #expect(copiedDJI.map(\.lastPathComponent) == ["DJI_20261225060000_0001_D.MP4"])
         #expect(try FileManager.default.contentsOfDirectory(atPath: djiOut.path) == ["DJI_20261225060000_0001_D.MP4"])
+
+        // DJI still photos ignore XMP camera star ratings (hasCameraStars == false).
+        try card.jpeg("DJI_20261225090000_0004_D.JPG", "2026:12:25 16:00:00", stars: .element(5), in: djiDir)
+        let djiStill = try #require(try await all(VolumeRoll(volume: djiRoot)).first { $0.name == "DJI_20261225090000_0004_D" })
+        #expect(djiStill.kind == .photo && djiStill.rating == 0)
+
+        // MP4Header: DST-aware local conversion, mvhd v1 + 64-bit box (size32 == 1), unknown/corrupt duration sentinels, and readCover: false.
+        let zurich = try #require(TimeZone(identifier: "Europe/Zurich"))
+        let summerUTC = Date(timeIntervalSince1970: 1_784_124_000) // 2026-07-15 14:00:00 UTC -> 16:00:00 CEST
+        let winterHeader = MP4Header(try CardFileReader(clip1URL), zone: zurich)
+        #expect(winterHeader.taken?.description == "2026-12-25T15:00:00" && winterHeader.durationSeconds == 270 && winterHeader.cover != nil)
+        let v1URL = djiRoot.appending(path: "v1-extended.MP4")
+        try CardFixture.mp4(createdUTC: summerUTC, durationSeconds: 90, cover: coverA, version: 1, extendedMoov: true).write(to: v1URL)
+        let v1Header = MP4Header(try CardFileReader(v1URL), zone: zurich)
+        #expect(v1Header.taken?.description == "2026-07-15T16:00:00" && v1Header.durationSeconds == 90 && v1Header.cover != nil)
+        let noCoverHeader = MP4Header(try CardFileReader(v1URL), zone: zurich, readCover: false)
+        #expect(noCoverHeader.taken?.description == "2026-07-15T16:00:00" && noCoverHeader.durationSeconds == 90 && noCoverHeader.cover == nil)
+        for (name, version, rawDuration) in [
+            ("sentinel-v0.MP4", UInt8(0), UInt64(UInt32.max)),
+            ("sentinel-v1.MP4", UInt8(1), UInt64.max),
+            ("huge-v1.MP4", UInt8(1), UInt64(1_000_000_000_000)),
+        ] {
+            let url = djiRoot.appending(path: name)
+            try CardFixture.mp4(createdUTC: utcA, version: version, timescale: 1, rawDuration: rawDuration).write(to: url)
+            let header = MP4Header(try CardFileReader(url), zone: zurich)
+            #expect(header.taken?.description == "2026-12-25T15:00:00" && header.durationSeconds == nil)
+        }
     }
 
     @Test("A list is never short without an error: one caller lists at a time, two lists in a row must agree, and a missing card is no empty card")
@@ -268,9 +298,12 @@ struct CameraRollTests {
         #expect(dualItems.count == 2 && Set(dualItems.map(\.id)).count == 2 && Set(dualItems.map(\.bytes)) == [512, 1024])
         let fromEmptyAndSD = try await all(VolumeRoll(volumes: [emptyVol, sdVol]))
         #expect(fromEmptyAndSD.count == 1 && fromEmptyAndSD[0].bytes == 1024)
-        // If one volume disappears, the remaining one keeps listing and copying, with the same ID.
+        // If one volume disappears mid-listing (between groups() and read()), its items are discarded and the remaining volume keeps its ID.
         let sdItem = try #require(dualItems.first { $0.bytes == 1024 })
+        let midGroups = try dualRoll.groups()
         try FileManager.default.removeItem(at: internalVol)
+        let midRead = try dualRoll.read(midGroups)
+        #expect(midRead.map(\.item) == [sdItem])
         let remaining = try await all(dualRoll)
         #expect(remaining == [sdItem])
         let copyDir = root2.appending(path: "out", directoryHint: .isDirectory)
@@ -279,6 +312,25 @@ struct CameraRollTests {
         // If both disappear, listing fails instead of claiming an empty card.
         try FileManager.default.removeItem(at: sdVol)
         await #expect(throws: CameraError.card(CardAccess.removed)) { _ = try await all(dualRoll) }
+
+        // A two-volume Sony roll never adds a volume tag: Sony photos keep their canonical ID, and exact collisions suffix `#2`.
+        let sonyA = try CardFixture(), sonyB = try CardFixture()
+        defer { sonyA.remove(); sonyB.remove() }
+        try sonyA.jpeg("DSC00001.JPG", "2026:12:22 10:00:00")
+        try sonyB.jpeg("DSC00001.JPG", "2026:12:22 10:00:00")
+        try sonyB.jpeg("DSC00002.JPG", "2026:12:22 10:05:00")
+        let singleSony = try await all(VolumeRoll(volume: sonyA.root))
+        let dualSony = try await all(VolumeRoll(volumes: [sonyA.root, sonyB.root]))
+        let expected1 = try #require(singleSony.first).id
+        let expected2 = RollItem.id(name: "DSC00002", taken: try #require(dualSony.first { $0.name == "DSC00002" }).taken)
+        #expect(Set(dualSony.map(\.id)) == [expected1, "\(expected1)#2", expected2])
+        // Same-volume DJI collisions keep their volume tag on the suffixed ID.
+        var djiIndex = RollIndex<Int>()
+        let sampleClock = CameraClock(milliseconds: 1_798_207_200_000)
+        let taggedID = "\(RollItem.id(name: "DJI_0001", taken: sampleClock))-abcd1234"
+        let taggedItem = RollItem(id: taggedID, name: "DJI_0001", kind: .clip, taken: sampleClock)
+        djiIndex.add([(taggedItem, 1), (taggedItem, 2)])
+        #expect(Set(djiIndex.items.map(\.id)) == [taggedID, "\(taggedID)#2"])
 
         // Per-process temp folders: accept only exact prefixes + plain positive PIDs, skip living processes and symlinks.
         #expect(ProcessTempFolder.parsePID(of: "lutty-simulated-camera-123") == 123)
@@ -311,6 +363,15 @@ struct CameraRollTests {
         #expect(FileManager.default.fileExists(atPath: unrelated.path))
         #expect(FileManager.default.fileExists(atPath: realTarget.path))
         #expect((try? FileManager.default.destinationOfSymbolicLink(atPath: symlinkEntry.path)) != nil)
+        #expect(!ProcessTempFolder.isRealDirectory(symlinkEntry.path))
+        #expect(!ProcessTempFolder.isRealDirectory(symlinkEntry.path + "/"))
+        let pidSymlinkBase = tempBase.appending(path: "pid-link", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: pidSymlinkBase, withIntermediateDirectories: true)
+        let pidSymlink = pidSymlinkBase.appending(path: "\(ProcessTempFolder.simulatedCameraPrefix)\(getpid())")
+        try FileManager.default.createSymbolicLink(at: pidSymlink, withDestinationURL: realTarget)
+        _ = ProcessTempFolder.folder(prefix: ProcessTempFolder.simulatedCameraPrefix, in: pidSymlinkBase)
+        #expect((try? FileManager.default.destinationOfSymbolicLink(atPath: pidSymlink.path)) != nil)
+        #expect(FileManager.default.fileExists(atPath: realTarget.path))
 
         let own1 = ProcessTempFolder.folder(prefix: ProcessTempFolder.simulatedCameraPrefix, in: tempBase)
         let own2 = ProcessTempFolder.folder(prefix: ProcessTempFolder.simulatedCameraPrefix, in: tempBase)

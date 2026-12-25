@@ -253,6 +253,7 @@ struct MP4Header: Equatable, Sendable {
     /// Seconds between 1904-01-01 00:00:00 UTC (MP4 epoch) and 1970-01-01 00:00:00 UTC (Unix epoch).
     static let macEpochOffset: UInt64 = 2_082_844_800
     private static let maxUnixSeconds: UInt64 = 4_102_444_800
+    private static let maxDurationSeconds: Double = 365 * 86_400
     private static let maxTopLevelBoxes = 128
     private static let maxChildBoxes = 256
     private static let maxCoverBytes = 8 << 20
@@ -273,27 +274,31 @@ struct MP4Header: Equatable, Sendable {
 
     init() {}
 
-    /// Reads `mvhd` and `covr` from `file`. Damaged or half-written files produce an empty header rather than throwing.
-    init(_ file: CardFileReader, zone: TimeZone = .current) {
+    /// Reads `mvhd` and optionally `covr` from `file`. Damaged or half-written files produce an empty header rather than throwing.
+    init(_ file: CardFileReader, zone: TimeZone = .current, readCover: Bool = true) {
         let limit = UInt64(max(0, file.size))
         guard limit >= 8,
               let moov = Self.findBox("moov", in: file, range: 0..<limit, maxBoxes: Self.maxTopLevelBoxes) else { return }
         var remaining = Self.maxChildBoxes
         var offset = moov.payloadStart
+        var hasMovieHeader = false
         while offset + 8 <= moov.end, remaining > 0 {
             remaining -= 1
             guard let child = Self.readBox(in: file, at: offset, limit: moov.end) else { break }
             switch child.type {
             case "mvhd":
-                if taken == nil { readMovieHeader(in: file, box: child, zone: zone) }
+                if !hasMovieHeader {
+                    hasMovieHeader = true
+                    readMovieHeader(in: file, box: child, zone: zone)
+                }
             case "udta":
-                if cover == nil { readUserData(in: file, box: child) }
+                if readCover, cover == nil { readUserData(in: file, box: child) }
             case "meta":
-                if cover == nil { readMeta(in: file, box: child) }
+                if readCover, cover == nil { readMeta(in: file, box: child) }
             default:
                 break
             }
-            if taken != nil && cover != nil { break }
+            if hasMovieHeader && (!readCover || cover != nil) { break }
             offset = child.end
         }
     }
@@ -334,8 +339,13 @@ struct MP4Header: Equatable, Sendable {
                 taken = CameraClock(photoDate: Date(timeIntervalSince1970: Double(unix)), zone: zone)
             }
         }
-        if timescale > 0, duration > 0 {
-            durationSeconds = Double(duration) / Double(timescale)
+        let isUnknownDuration = (version == 0 && duration == UInt64(UInt32.max))
+            || (version == 1 && duration == UInt64.max)
+        if timescale > 0, duration > 0, !isUnknownDuration {
+            let seconds = Double(duration) / Double(timescale)
+            if seconds.isFinite, seconds > 0, seconds <= Self.maxDurationSeconds {
+                durationSeconds = seconds
+            }
         }
     }
 
@@ -466,7 +476,7 @@ struct ClipHeader: Equatable, Sendable {
                 }
             }
         }
-        let mp4 = MP4Header(file)
+        let mp4 = MP4Header(file, readCover: false)
         return ClipHeader(taken: mp4.taken, durationSeconds: mp4.durationSeconds)
     }
 }
@@ -498,11 +508,11 @@ enum CardPreview {
     /// Preview for a clip: embedded JPEG (`covr`) inside the MP4, else the companion `.LRF` (its `covr` or a frame),
     /// else a bounded frame of the video. A damaged or half-written clip fails cleanly without hanging.
     static func screen(clip url: URL, fallback lrf: URL? = nil, timeout: Duration = .seconds(5)) async throws -> Data {
-        let file = try await offThread { try CardFileReader(url) }
-        if let cover = try await offThread({ MP4Header.cover(in: file) }) { return cover }
+        if let cover = try await offThread({ MP4Header.cover(in: try CardFileReader(url)) }) { return cover }
         if let lrf {
             if let cover = try await offThread({ (try? CardFileReader(lrf)).flatMap(MP4Header.cover(in:)) }) { return cover }
             if let frame = try? await videoFrame(of: lrf, timeout: timeout) { return frame }
+            try Task.checkCancellation()
         }
         return try await videoFrame(of: url, timeout: timeout)
     }

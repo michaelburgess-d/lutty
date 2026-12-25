@@ -61,8 +61,8 @@ final class CardVolumeSource: PresenceSource, @unchecked Sendable {
         mounts += 1
         let mount = mounts, device = Self.usbDevice(disk)
         let groupKey: String
-        if let identity = device.identity, let locationID = device.locationID {
-            groupKey = volumes.values.first { $0.locationID == locationID && $0.maker == identity.maker }?.groupKey
+        if let identity = device.identity, identity.maker == .dji, let locationID = device.locationID {
+            groupKey = volumes.values.first { $0.locationID == locationID && $0.maker == .dji }?.groupKey
                 ?? "usb-\(locationID)-\(mount)"
         } else {
             groupKey = "vol-\(mount)"
@@ -132,20 +132,36 @@ final class CardVolumeSource: PresenceSource, @unchecked Sendable {
 
     /// The USB device a disk belongs to: the camera or drone itself, or a card reader.
     ///
-    /// Reads only numeric vendor, product and bus-location properties first; queries `USB Product Name` solely for Sony.
+    /// Walks parents once to the nearest `IOUSBHostDevice` and reads all properties from that single entry so values
+    /// never come from a parent hub; queries `USB Product Name` solely for Sony.
     private static func usbDevice(_ disk: DADisk) -> (identity: CardMaker.USBIdentity?, locationID: Int?) {
         let media = DADiskCopyIOMedia(disk)
         guard media != 0 else { return (nil, nil) }
         defer { IOObjectRelease(media) }
+        let device = nearestUSBDevice(for: media)
+        guard device != 0 else { return (nil, nil) }
+        defer { IOObjectRelease(device) }
         func property(_ name: String) -> Any? {
-            IORegistryEntrySearchCFProperty(media, kIOServicePlane, name as CFString, nil,
-                                            IOOptionBits(kIORegistryIterateRecursively | kIORegistryIterateParents))
+            IORegistryEntryCreateCFProperty(device, name as CFString, nil, 0)?.takeRetainedValue()
         }
         guard let vendor = property("idVendor") as? Int else { return (nil, nil) }
         let productID = property("idProduct") as? Int
         let locationID = property("locationID") as? Int
         let sonyProductName = vendor == CardMaker.sonyVendor ? property("USB Product Name") as? String : nil
         return (CardMaker.usbDevice(vendor: vendor, productID: productID, sonyProductName: sonyProductName), locationID)
+    }
+
+    /// Nearest ancestor `IOUSBHostDevice` for `media`, or 0 if not on USB. Caller releases a non-zero return.
+    private static func nearestUSBDevice(for media: io_registry_entry_t) -> io_registry_entry_t {
+        var iterator: io_iterator_t = 0
+        let options = IOOptionBits(kIORegistryIterateRecursively | kIORegistryIterateParents)
+        guard IORegistryEntryCreateIterator(media, kIOServicePlane, options, &iterator) == KERN_SUCCESS else { return 0 }
+        defer { IOObjectRelease(iterator) }
+        while case let entry = IOIteratorNext(iterator), entry != 0 {
+            if IOObjectConformsTo(entry, "IOUSBHostDevice") != 0 { return entry }
+            IOObjectRelease(entry)
+        }
+        return 0
     }
 
     /// Looks for folders of a recognised maker. Cards of unknown makers are left alone.
@@ -168,17 +184,22 @@ final class StreamingCameraSource: PresenceSource, @unchecked Sendable {
             let discovery = AVCaptureDevice.DiscoverySession(deviceTypes: [.external], mediaType: .video, position: .unspecified)
             self.discovery = discovery
             observation = discovery.observe(\.devices, options: [.initial, .new]) { session, _ in
-                report(session.devices.compactMap {
-                    Self.camera(id: $0.uniqueID, name: $0.localizedName, maker: $0.manufacturer, model: $0.modelID)
+                report(session.devices.compactMap { device in
+                    guard Self.isSony(maker: device.manufacturer, model: device.modelID) else { return nil }
+                    return Self.camera(id: device.uniqueID, name: device.localizedName, maker: device.manufacturer, model: device.modelID)
                 })
             }
         }
     }
 
     /// 1356 is Sony's USB vendor number.
+    static func isSony(maker: String, model: String) -> Bool {
+        maker.localizedCaseInsensitiveContains("sony") || model.contains("VendorID_1356 ")
+            || model.hasSuffix("VendorID_1356")
+    }
+
     static func camera(id: String, name: String, maker: String, model: String) -> FoundCamera? {
-        guard maker.localizedCaseInsensitiveContains("sony") || model.contains("VendorID_1356 ")
-                || model.hasSuffix("VendorID_1356") else { return nil }
+        guard isSony(maker: maker, model: model) else { return nil }
         return FoundCamera(key: id, name: FoundCamera.displayName(name), link: .streaming(deviceID: id))
     }
 }

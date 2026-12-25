@@ -125,20 +125,33 @@ struct CardFixture {
     }
 
     /// Tiny valid ISO BMFF box container with `ftyp`, `mdat`, `moov`/`mvhd` (UTC creation time + duration) and optional `covr` JPEG.
-    static func mp4(createdUTC: Date?, durationSeconds: UInt32 = 10, cover: Data? = nil, quickTimeMeta: Bool = false) -> Data {
-        func box(_ type: String, _ payload: Data) -> Data {
-            big(UInt64(8 + payload.count), 4) + Data(type.utf8) + payload
+    static func mp4(createdUTC: Date?, durationSeconds: UInt32 = 10, cover: Data? = nil, quickTimeMeta: Bool = false,
+                    version: UInt8 = 0, timescale: UInt32 = 1_000, rawDuration: UInt64? = nil,
+                    extendedMoov: Bool = false) -> Data {
+        func box(_ type: String, _ payload: Data, extended: Bool = false) -> Data {
+            if extended {
+                return big(1, 4) + Data(type.utf8) + big(UInt64(16 + payload.count), 8) + payload
+            }
+            return big(UInt64(8 + payload.count), 4) + Data(type.utf8) + payload
         }
         let ftyp = box("ftyp", Data("isom".utf8) + big(0, 4) + Data("isommp41".utf8))
         let mdat = box("mdat", Data(repeating: 0, count: 64))
         var moovPayload = Data()
         if let createdUTC {
             let mp4Time = UInt64(max(0, Int64(createdUTC.timeIntervalSince1970))) + MP4Header.macEpochOffset
-            var mvhd = Data([0, 0, 0, 0]) // version 0 + flags
-            mvhd += big(mp4Time, 4) // creation_time (UTC)
-            mvhd += big(mp4Time, 4) // modification_time
-            mvhd += big(1_000, 4) // timescale
-            mvhd += big(UInt64(durationSeconds) * 1_000, 4) // duration
+            let duration = rawDuration ?? (UInt64(durationSeconds) * UInt64(timescale))
+            var mvhd = Data([version, 0, 0, 0])
+            if version == 1 {
+                mvhd += big(mp4Time, 8) // creation_time (UTC)
+                mvhd += big(mp4Time, 8) // modification_time
+                mvhd += big(UInt64(timescale), 4) // timescale
+                mvhd += big(duration, 8) // duration
+            } else {
+                mvhd += big(mp4Time, 4) // creation_time (UTC)
+                mvhd += big(mp4Time, 4) // modification_time
+                mvhd += big(UInt64(timescale), 4) // timescale
+                mvhd += big(duration, 4) // duration
+            }
             mvhd += Data(count: 80) // rest of mvhd
             moovPayload += box("mvhd", mvhd)
         }
@@ -150,7 +163,7 @@ struct CardFixture {
             let metaBox = box("meta", metaPayload)
             moovPayload += box("udta", metaBox)
         }
-        return ftyp + mdat + box("moov", moovPayload)
+        return ftyp + mdat + box("moov", moovPayload, extended: extendedMoov)
     }
 
     private static func tiff(time: String, fraction: String, xmp: Data? = nil, preview: Data? = nil) -> Data {

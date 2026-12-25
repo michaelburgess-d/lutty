@@ -24,7 +24,9 @@ public final class VolumeRoll: CameraRoll {
         var files: [File]
         var sidecar: URL?
         var lrf: URL? = nil
-        /// Non-nil for DJI or multi-volume rolls so same-named files on two volumes never share an ID.
+        /// The mounted volume this group came from, used to drop stale items if one volume disappears mid-listing.
+        var volume: URL? = nil
+        /// Non-nil for DJI rolls so same-named files on two drone storages never share an ID.
         var volumeTag: String?
         /// False when the maker does not store camera-side star ratings.
         var hasCameraStars = true
@@ -103,11 +105,10 @@ public final class VolumeRoll: CameraRoll {
         var groups: [Group] = []
         var readableVolumes = 0
         var lastError: (any Error)?
-        let multiVolume = volumes.count > 1
         for volume in volumes {
             do {
                 let maker = CardMaker.recognise(volume)
-                let tag = (multiVolume || maker == .dji) ? Self.volumeTag(for: volume) : nil
+                let tag = maker == .dji ? Self.volumeTag(for: volume) : nil
                 let hasCameraStars = maker?.capabilities.hasCameraStars ?? true
                 var folders = try CardFolder.entries(volume.appending(path: "DCIM"), on: volume).filter(\.isFolder).map(\.url)
                 if maker != .dji {
@@ -132,7 +133,7 @@ public final class VolumeRoll: CameraRoll {
                     }
                     volumeGroups += byStem.map {
                         Group(stem: $0.key, files: $0.value.sorted { $0.url.path < $1.url.path }, sidecar: sidecars[$0.key],
-                              lrf: lrfs[$0.key], volumeTag: tag, hasCameraStars: hasCameraStars, isDJI: maker == .dji)
+                              lrf: lrfs[$0.key], volume: volume, volumeTag: tag, hasCameraStars: hasCameraStars, isDJI: maker == .dji)
                     }
                 }
                 readableVolumes += 1
@@ -152,19 +153,22 @@ public final class VolumeRoll: CameraRoll {
             let found = Self.read(groups[index])
             results.withLock { $0[index] = found }
         }
-        // One damaged file is normal and is still listed. All volumes going away is an error.
-        var anyVolumePresent = false
+        // One damaged file is normal and is still listed. A volume going away discards its items; all volumes going away is an error.
+        var present: Set<URL> = []
         var lastError: (any Error)?
         for volume in volumes {
             do {
                 try CardFolder.requireVolume(volume)
-                anyVolumePresent = true
+                present.insert(volume)
             } catch {
                 lastError = error
             }
         }
-        guard anyVolumePresent else { throw lastError ?? CameraError.card(CardAccess.removed) }
-        return results.withLock { $0 }.sorted { $0.key < $1.key }.flatMap(\.value).map { (item: $0.0, shot: $0.1) }
+        guard !present.isEmpty else { throw lastError ?? CameraError.card(CardAccess.removed) }
+        return results.withLock { $0 }.sorted { $0.key < $1.key }.flatMap { index, found -> [(RollItem, [File])] in
+            guard let volume = groups[index].volume else { return found }
+            return present.contains(volume) ? found : []
+        }.map { (item: $0.0, shot: $0.1) }
     }
 
     static func read(_ group: Group) -> [(RollItem, [File])] {

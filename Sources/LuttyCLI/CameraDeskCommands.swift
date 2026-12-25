@@ -33,6 +33,12 @@ extension CameraCommands {
         return result
     }
 
+    private static func volumePath(_ volume: URL) -> String {
+        var path = volume.path(percentEncoded: false)
+        while path.count > 1, path.hasSuffix("/") { path.removeLast() }
+        return path
+    }
+
     private static func presenceJSON(_ presence: CameraPresence) -> [String: Any] {
         var row: [String: Any] = ["name": presence.name]
         switch presence.link {
@@ -41,8 +47,8 @@ extension CameraCommands {
             row["next"] = "Every camera command works."
         case .storage(let volumes):
             row["mode"] = "storage"
-            if let first = volumes.first { row["volume"] = first.path(percentEncoded: false) }
-            if volumes.count > 1 { row["volumes"] = volumes.map { $0.path(percentEncoded: false) } }
+            if let first = volumes.first { row["volume"] = volumePath(first) }
+            if volumes.count > 1 { row["volumes"] = volumes.map(volumePath) }
             row["next"] = presence.capabilities.hasConnectionHelp
                 ? "camera card and camera latest read this card. To control the camera, choose Remote Shoot (PC Remote) on it."
                 : "camera card and camera latest read this card, or open the Camera page in Lutty."
@@ -182,7 +188,7 @@ extension CameraCommands {
         var hasProtection: Bool
         var hasShotMarks: Bool
 
-        var volumePaths: [String] { volumes.map { $0.path(percentEncoded: false) } }
+        var volumePaths: [String] { volumes.map(CameraCommands.volumePath) }
 
         func report(_ fields: [String: Any]) -> Report {
             var result: [String: Any] = ["source": "card", "card": name, "volumes": volumePaths]
@@ -218,7 +224,7 @@ extension CameraCommands {
             guard cards.count == 1 else {
                 let names = cards.map { presence -> String in
                     guard case .storage(let urls) = presence.link else { return presence.name }
-                    let paths = urls.map { $0.path(percentEncoded: false) }.joined(separator: ", ")
+                    let paths = urls.map(volumePath).joined(separator: ", ")
                     return "\(presence.name) (\(paths))"
                 }.joined(separator: "; ")
                 throw CLIError.usage("Several cards are connected: \(names). Choose one with --card VOLUME.")

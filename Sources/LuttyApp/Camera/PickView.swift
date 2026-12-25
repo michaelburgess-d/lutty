@@ -212,7 +212,11 @@ struct PickView: View {
                 if let problem = desk.roll.scores[item.id]?.problem { Text(problem).foregroundStyle(LuttyTheme.warning) }
                 if item.hasRAW { Text(item.hasJPEG ? "RAW + JPEG" : "RAW") }
                 if item.kind == .clip {
-                    Text((desk.shown.seconds ?? item.durationSeconds).map { "Clip \(DeskReadout.recordingTime(Int($0.rounded())))" } ?? "Clip")
+                    let duration = (desk.shown.seconds ?? item.durationSeconds).flatMap { seconds -> String? in
+                        guard seconds.isFinite, seconds >= 0, seconds <= 365 * 86_400 else { return nil }
+                        return "Clip \(DeskReadout.recordingTime(Int(seconds.rounded())))"
+                    }
+                    Text(duration ?? "Clip")
                 }
                 if item.isSLog3 { Text("S-Log3") }
                 if desk.roll.done.contains(item.id) { Text("Done").foregroundStyle(LuttyTheme.success) }

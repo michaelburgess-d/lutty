@@ -467,7 +467,7 @@ def dji_drone_card(cli, root):
     for folder in (vol1 / "DCIM/DJI_001", vol2 / "DCIM/DJI_001", empty_vol / "DCIM"):
         folder.mkdir(parents=True, exist_ok=True)
 
-    # Same clip name on both volumes, companion .LRF, orphan .LRF, damaged/half-written MP4, and a still.
+    # Same clip and still names on both volumes, companion .LRF, orphan .LRF, and damaged/half-written MP4.
     (vol1 / "DCIM/DJI_001/DJI_20261225060000_0001_D.MP4").write_bytes(tiny_mp4(1_798_207_200, 120, cover=sample_jpeg))
     (vol1 / "DCIM/DJI_001/DJI_20261225060000_0001_D.LRF").write_bytes(tiny_mp4(1_798_207_200, 120, cover=sample_jpeg))
     (vol1 / "DCIM/DJI_001/DJI_20261225070000_0002_D.MP4").write_bytes(b"\xff\xff\xff\xffmoov" + b"\xaa" * 64)
@@ -475,6 +475,7 @@ def dji_drone_card(cli, root):
     (vol1 / "DCIM/DJI_001/DJI_20261225080000_0003_D.JPG").write_bytes(sample_jpeg)
     (vol2 / "DCIM/DJI_001/DJI_20261225060000_0001_D.MP4").write_bytes(tiny_mp4(1_798_210_800, 60, cover=sample_jpeg) + b"\0" * 32)
     (vol2 / "DCIM/DJI_001/DJI_20261225060000_0001_D.LRF").write_bytes(tiny_mp4(1_798_210_800, 60, cover=sample_jpeg))
+    (vol2 / "DCIM/DJI_001/DJI_20261225080000_0003_D.JPG").write_bytes(sample_jpeg)
 
     def snapshot(folder):
         return {str(p.relative_to(folder)): p.read_bytes() for p in sorted(folder.rglob("*")) if p.is_file()}
@@ -503,12 +504,19 @@ def dji_drone_card(cli, root):
     with_empty = drone_call("detect", kind=f"simulated-storage:{empty_vol}:{vol2}")
     assert with_empty["connections"][0]["name"] == "DJI drone" and fake_serial not in json.dumps(with_empty), with_empty
 
-    # Listing both volumes survives the damaged MP4, ignores .LRF files, leaves both volumes untouched, and leaks no serial word.
+    # Listing both volumes survives the damaged MP4, keeps same-named stills apart, ignores .LRF files, leaves both volumes untouched, and leaks no serial word.
     out = root / "share"
     latest = drone_call("latest", out, kind=drone_kind)
     assert fake_serial not in json.dumps(latest), latest
     assert latest["source"] == "card" and latest["files"][0]["from"] == "DJI_20261225080000_0003_D.JPG", latest
     assert not any(p.suffix.upper() == ".LRF" for p in out.iterdir())
+    many_out = root / "share-all"
+    many = drone_call("latest", many_out, "--count", "9", kind=drone_kind)
+    assert fake_serial not in json.dumps(many), many
+    assert len(many["files"]) == 2 and all(f["from"] == "DJI_20261225080000_0003_D.JPG" for f in many["files"]), many
+    assert len({f["file"] for f in many["files"]}) == 2, many
+    assert not any(p.suffix.upper() == ".LRF" for p in many_out.iterdir())
+    drone_call("latest", root / "share-starred", "--starred", kind=drone_kind, expected=("E_NO_PHOTO", 1))
 
     # camera card days & list across both storages (cabled, reader and --card), ignoring .LRF and leaking no serial word.
     days_res = drone_call("card", "days", kind=drone_kind)
@@ -520,11 +528,11 @@ def dji_drone_card(cli, root):
     assert reader_days["card"] == "DJI drone" and reader_days["volumes"] == [str(vol1)] and fake_serial not in json.dumps(reader_days)
     explicit_days = drone_call("card", "days", "--card", vol2, kind="simulated-none")
     assert explicit_days["source"] == "card" and explicit_days["card"] == "DJI drone" and explicit_days["volumes"] == [str(vol2)]
-    assert len(explicit_days["days"]) == 1, explicit_days
+    assert len(explicit_days["days"]) == 2, explicit_days
 
     listed = drone_call("card", "list", "--from", days[0], "--to", days[-1], kind=drone_kind)
     assert fake_serial not in json.dumps(listed), listed
-    assert listed["source"] == "card" and listed["card"] == "DJI Avata 2" and listed["count"] == 4, listed
+    assert listed["source"] == "card" and listed["card"] == "DJI Avata 2" and listed["count"] == 5, listed
     assert not any(f["name"].upper().endswith(".LRF") for e in listed["entries"] for f in e["files"]), listed
     assert all("rating" not in e and "protected" not in e and "shotMarks" not in e for e in listed["entries"]), listed
     vol1_clip = str(vol1 / "DCIM/DJI_001/DJI_20261225060000_0001_D.MP4")
@@ -532,8 +540,11 @@ def dji_drone_card(cli, root):
     dupes = [e for e in listed["entries"] if e["name"] == "DJI_20261225060000_0001_D"]
     assert len(dupes) == 2 and {e["files"][0]["path"] for e in dupes} == {vol1_clip, vol2_clip}, dupes
 
+    vol1_still = str(vol1 / "DCIM/DJI_001/DJI_20261225080000_0003_D.JPG")
+    vol2_still = str(vol2 / "DCIM/DJI_001/DJI_20261225080000_0003_D.JPG")
     photos = drone_call("card", "list", "--from", days[0], "--to", days[-1], "--kind", "photo", kind=drone_kind)
-    assert [e["name"] for e in photos["entries"]] == ["DJI_20261225080000_0003_D"], photos
+    assert [e["name"] for e in photos["entries"]] == ["DJI_20261225080000_0003_D", "DJI_20261225080000_0003_D"], photos
+    assert {e["files"][0]["path"] for e in photos["entries"]} == {vol1_still, vol2_still}, photos
     clips = drone_call("card", "list", "--from", days[0], "--to", days[-1], "--kind", "clip", kind=drone_kind)
     assert clips["count"] == 3, clips
     assert len(drone_call("card", "list", "--from", days[0], "--to", days[-1], "--limit", "2", kind=drone_kind)["entries"]) == 2
@@ -571,7 +582,7 @@ def dji_drone_card(cli, root):
     assert len(list(pull_dir.iterdir())) == 2
     dry_dir = root / "drone-dry"
     dry = drone_call("card", "pull", dry_dir, "--from", days[0], "--to", days[-1], "--dry-run", kind=drone_kind)
-    assert dry["dryRun"] and dry["count"] == 4 and not dry_dir.exists() and not any(f["name"].upper().endswith(".LRF") for f in dry["files"]), dry
+    assert dry["dryRun"] and dry["count"] == 5 and not dry_dir.exists() and not any(f["name"].upper().endswith(".LRF") for f in dry["files"]), dry
 
     # Thumbnails: ambiguous bare name asks for path; paths select each clip; damaged MP4 fails cleanly.
     by_path = {e["files"][0]["path"]: e for e in listed["entries"]}
