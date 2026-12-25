@@ -830,13 +830,20 @@ public enum CompositePlanner {
             return nil
         }
 
-        // Every moment where the footage under a scene can change stretch: region edges and cuts.
+        // Every moment where the footage under a scene can change stretch: region edges, cuts, and where each scene
+        // started and ended before the cuts.
         var changes: Set<CMTime> = []
         for source in regionSources {
             guard let timeline = clock.source(for: SourceSlotID(source.id)) else { continue }
             let edges = [source.region?.startSeconds, source.region?.endSeconds].compactMap { $0 }
                 .flatMap { timeline.timeMap.editedTimes(forSourceTime: TimelineEdits.roundedTime($0)) }
-            for edited in edges + timeline.timeMap.segments.map(\.startTime) {
+            let offset = TimelineEdits.roundedTime(source.offsetSeconds)
+            let sceneEdges = scenes.flatMap { [$0.startTime, $0.endTime] }.filter { $0 >= offset }.flatMap { time in
+                let played = time - offset
+                let recorded = uncutMaps[source.id].flatMap { $0 }.map { $0.primarySample(atEditedTime: played)?.sourceTime } ?? played
+                return recorded.map { timeline.timeMap.editedTimes(forSourceTime: $0) } ?? []
+            }
+            for edited in edges + sceneEdges + timeline.timeMap.segments.map(\.startTime) {
                 changes.insert(TimelineTimeMath.add(timeline.masterOffset, edited))
             }
         }
