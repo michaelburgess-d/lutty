@@ -447,9 +447,11 @@ public final class PhotosRoll: CameraRoll {
         }
 
         let session = box.session
-        let fileType: AVFileType = session.supportedFileTypes.contains(.mov) ? .mov
-            : (session.supportedFileTypes.contains(.mp4) ? .mp4 : (session.supportedFileTypes.first ?? .mov))
-        let tempExt = fileType == .mp4 ? "mp4" : "mov"
+        guard let fileType = [AVFileType.mov, .mp4].first(where: { session.supportedFileTypes.contains($0) })
+            ?? session.supportedFileTypes.first else {
+            throw PhotosError.unreadable(title)
+        }
+        let tempExt = UTType(fileType.rawValue)?.preferredFilenameExtension ?? (fileType == .mp4 ? "mp4" : "mov")
         let unfinished = url.deletingLastPathComponent().appending(path: ".\(UUID().uuidString).lutty-part.\(tempExt)")
         try? FileManager.default.removeItem(at: unfinished)
         defer { try? FileManager.default.removeItem(at: unfinished) }
@@ -470,9 +472,15 @@ public final class PhotosRoll: CameraRoll {
 
         session.exportAsynchronously {
             switch box.session.status {
-            case .completed: exportGate.resolve(.success(()))
-            case .cancelled: exportGate.cancel()
+            case .completed:
+                if !exportGate.resolve(.success(())) {
+                    try? FileManager.default.removeItem(at: unfinished)
+                }
+            case .cancelled:
+                try? FileManager.default.removeItem(at: unfinished)
+                exportGate.cancel()
             default:
+                try? FileManager.default.removeItem(at: unfinished)
                 let error = box.session.error.map { failure($0, title) } ?? PhotosError.unreadable(title)
                 exportGate.resolve(.failure(error))
             }
@@ -490,11 +498,13 @@ public final class PhotosRoll: CameraRoll {
             throw error
         }
 
+        try Task.checkCancellation()
         var info = stat()
         guard lstat(unfinished.path(percentEncoded: false), &info) == 0,
               info.st_mode & S_IFMT == S_IFREG, info.st_size > 0 else {
             throw PhotosError.unreadable(title)
         }
+        try Task.checkCancellation()
         do { try FileManager.default.moveItem(at: unfinished, to: url) } catch { throw PhotoDownload.failure(title) }
     }
 

@@ -70,6 +70,11 @@ public final class PhoneRoll: CameraRoll {
     /// A camera/phone writes paired files (RAW+JPEG or Live Photo still+clip) within this window.
     private static let pairGap: TimeInterval = 2
 
+    private struct StemKey: Hashable {
+        var folder: String
+        var stem: String
+    }
+
     private struct StillCluster {
         var original: PhoneFile?
         var edited: PhoneFile?
@@ -78,48 +83,169 @@ public final class PhoneRoll: CameraRoll {
         var anchor: PhoneFile? { original ?? raw ?? edited }
         var current: PhoneFile? { edited ?? original ?? raw }
         var date: Date { anchor?.date ?? .distantPast }
+        var stemKey: StemKey? { anchor.map { StemKey(folder: $0.folder, stem: $0.baseStem) } }
     }
 
-    /// Puts the files of one shot together. When in doubt, keeps both pictures rather than dropping one.
+    private struct MoviePair {
+        var anchor: PhoneFile
+        var current: PhoneFile
+
+        var stemKey: StemKey { StemKey(folder: anchor.folder, stem: anchor.baseStem) }
+    }
+
+    /// Puts the files of one shot together as one pure pass over plain file metadata.
+    /// When in doubt, keeps both pictures rather than dropping one.
     /// The short clip of a Live Photo belongs to its still, and is left out only when paired by group ID or capture time.
     static func shots(_ files: [PhoneFile]) -> [(item: RollItem, shot: [PhoneFile])] {
-        var byGroupID: [String: [PhoneFile]] = [:]
-        var groupOrder: [String] = []
-        var byStem: [String: [PhoneFile]] = [:]
-        var stemOrder: [String] = []
+        let kept = files.filter { file in !recordings.contains(where: { file.baseStem.hasPrefix($0) }) }
+        guard !kept.isEmpty else { return [] }
 
-        for file in files {
-            guard !recordings.contains(where: { file.baseStem.hasPrefix($0) }) else { continue }
-            if let groupID = file.groupID {
-                if byGroupID[groupID] == nil { groupOrder.append(groupID) }
-                byGroupID[groupID, default: []].append(file)
-            } else {
-                let key = "\(file.folder)/\(file.baseStem)"
+        // Unite files linked by an explicit ImageCaptureCore group UUID or pairedRawImage reference.
+        var parent = Array(0..<kept.count)
+        func root(_ index: Int) -> Int {
+            var current = index
+            while parent[current] != current {
+                parent[current] = parent[parent[current]]
+                current = parent[current]
+            }
+            return current
+        }
+        func unite(_ a: Int, _ b: Int) {
+            let ra = root(a), rb = root(b)
+            if ra != rb { parent[rb] = ra }
+        }
+
+        var indexByFileID: [String: Int] = [:]
+        var indexByGroupID: [String: Int] = [:]
+        for (index, file) in kept.enumerated() {
+            if let fileID = file.fileID, !fileID.isEmpty, indexByFileID[fileID] == nil {
+                indexByFileID[fileID] = index
+            }
+            if let groupID = file.groupID, !groupID.isEmpty {
+                if let first = indexByGroupID[groupID] {
+                    unite(first, index)
+                } else {
+                    indexByGroupID[groupID] = index
+                }
+            }
+        }
+        for (index, file) in kept.enumerated() {
+            if let rawID = file.pairedRawID, let pairedIndex = indexByFileID[rawID] {
+                unite(index, pairedIndex)
+            }
+        }
+
+        var components: [Int: [PhoneFile]] = [:]
+        var componentOrder: [Int] = []
+        for (index, file) in kept.enumerated() {
+            let groupRoot = root(index)
+            if components[groupRoot] == nil { componentOrder.append(groupRoot) }
+            components[groupRoot, default: []].append(file)
+        }
+
+        var groupedStills: [StillCluster] = []
+        var groupedMovies: [MoviePair] = []
+        var byStem: [StemKey: [PhoneFile]] = [:]
+        var stemOrder: [StemKey] = []
+
+        for groupRoot in componentOrder {
+            guard let bucket = components[groupRoot] else { continue }
+            if bucket.count == 1, let single = bucket.first {
+                // A 1-file explicit bucket (e.g. a lone relatedUUID to a skipped .AAE, or one half of a Live Photo)
+                // falls back to (folder, baseStem) pairing with its companions.
+                let key = StemKey(folder: single.folder, stem: single.baseStem)
                 if byStem[key] == nil { stemOrder.append(key) }
-                byStem[key, default: []].append(file)
+                byStem[key, default: []].append(single)
+            } else {
+                let (stills, movies) = clusterGrouped(bucket)
+                groupedStills += stills
+                groupedMovies += movies
+            }
+        }
+
+        var ungroupedStills: [StillCluster] = []
+        var ungroupedMovies: [MoviePair] = []
+        for key in stemOrder {
+            guard let bucket = byStem[key] else { continue }
+            let stills = bucket.filter { $0.kind != .movie }
+            let movies = bucket.filter { $0.kind == .movie }
+            var clusters: [StillCluster] = []
+
+            for file in stills where !file.isEdited && file.kind != .raw {
+                clusters.append(StillCluster(original: file))
+            }
+            for file in stills where file.kind == .raw {
+                if let idx = clusters.firstIndex(where: { $0.raw == nil && abs($0.date.timeIntervalSince(file.date)) <= pairGap }) {
+                    clusters[idx].raw = file
+                } else if clusters.isEmpty,
+                          let idx = uniqueGroupedStill(for: key, in: groupedStills),
+                          groupedStills[idx].raw == nil,
+                          abs(groupedStills[idx].date.timeIntervalSince(file.date)) <= pairGap {
+                    groupedStills[idx].raw = file
+                } else {
+                    clusters.append(StillCluster(raw: file))
+                }
+            }
+            for file in stills where file.isEdited && file.kind != .raw {
+                if let idx = clusters.firstIndex(where: { $0.edited == nil && abs($0.date.timeIntervalSince(file.date)) <= pairGap }) {
+                    clusters[idx].edited = file
+                } else if file.baseStem.hasPrefix("IMG_"), clusters.count == 1, clusters[0].edited == nil {
+                    clusters[0].edited = file
+                } else if clusters.isEmpty,
+                          let idx = uniqueGroupedStill(for: key, in: groupedStills),
+                          groupedStills[idx].edited == nil,
+                          abs(groupedStills[idx].date.timeIntervalSince(file.date)) <= pairGap || file.baseStem.hasPrefix("IMG_") {
+                    groupedStills[idx].edited = file
+                } else {
+                    clusters.append(StillCluster(edited: file))
+                }
+            }
+            ungroupedStills += clusters
+
+            // A movie is only a Live Photo sidecar when it matches a still's capture time; unrelated clips stay.
+            let standaloneMovies = movies.filter { movie in
+                let matchesLocal = clusters.contains { abs($0.date.timeIntervalSince(movie.date)) <= pairGap }
+                let matchesGrouped = groupedStills.contains {
+                    $0.stemKey == key && abs($0.date.timeIntervalSince(movie.date)) <= pairGap
+                }
+                return !matchesLocal && !matchesGrouped
+            }
+            let originalMovies = standaloneMovies.filter { !$0.isEdited }
+            let editedMovies = standaloneMovies.filter { $0.isEdited }
+            if originalMovies.isEmpty, editedMovies.count == 1, let edit = editedMovies.first,
+               let idx = uniqueGroupedMovie(for: key, in: groupedMovies),
+               !groupedMovies[idx].current.isEdited,
+               abs(groupedMovies[idx].anchor.date.timeIntervalSince(edit.date)) <= pairGap || edit.baseStem.hasPrefix("IMG_") {
+                groupedMovies[idx].current = edit
+            } else {
+                ungroupedMovies += pairMovies(standaloneMovies, allowSinglePair: false)
             }
         }
 
         var result: [(item: RollItem, shot: [PhoneFile])] = []
-        for groupID in groupOrder {
-            if let bucket = byGroupID[groupID] {
-                result += emitGrouped(bucket)
-            }
-        }
-        for key in stemOrder {
-            if let bucket = byStem[key] {
-                result += emitUngrouped(bucket)
-            }
-        }
+        result += groupedStills.compactMap(makeStillShot)
+        result += groupedMovies.map(makeMovieShot)
+        result += ungroupedStills.compactMap(makeStillShot)
+        result += ungroupedMovies.map(makeMovieShot)
         return result
     }
 
-    /// Files sharing an explicit ImageCaptureCore group/related/originating UUID.
-    private static func emitGrouped(_ bucket: [PhoneFile]) -> [(item: RollItem, shot: [PhoneFile])] {
+    private static func uniqueGroupedStill(for key: StemKey, in clusters: [StillCluster]) -> Int? {
+        let matches = clusters.indices.filter { clusters[$0].stemKey == key }
+        return matches.count == 1 ? matches[0] : nil
+    }
+
+    private static func uniqueGroupedMovie(for key: StemKey, in pairs: [MoviePair]) -> Int? {
+        let matches = pairs.indices.filter { pairs[$0].stemKey == key }
+        return matches.count == 1 ? matches[0] : nil
+    }
+
+    /// Files sharing an explicit ImageCaptureCore group UUID or paired RAW reference.
+    private static func clusterGrouped(_ bucket: [PhoneFile]) -> (stills: [StillCluster], movies: [MoviePair]) {
         let stills = bucket.filter { $0.kind != .movie }
         let movies = bucket.filter { $0.kind == .movie }
         guard !stills.isEmpty else {
-            return emitMovies(movies, allowSinglePair: true)
+            return ([], pairMovies(movies, allowSinglePair: true))
         }
         // In an explicit group with a still, the paired movie is a Live Photo clip and stays out.
         var clusters: [StillCluster] = []
@@ -143,72 +269,48 @@ public final class PhoneRoll: CameraRoll {
                 clusters.append(StillCluster(edited: file))
             }
         }
-        return clusters.compactMap(makeStillShot)
+        return (clusters, [])
     }
 
-    /// Files without a group UUID that share folder and base stem: pair only unambiguous edit, RAW, or Live Photo pairs.
-    private static func emitUngrouped(_ bucket: [PhoneFile]) -> [(item: RollItem, shot: [PhoneFile])] {
-        let stills = bucket.filter { $0.kind != .movie }
-        let movies = bucket.filter { $0.kind == .movie }
-        var clusters: [StillCluster] = []
-
-        for file in stills where !file.isEdited && file.kind != .raw {
-            clusters.append(StillCluster(original: file))
-        }
-        for file in stills where file.kind == .raw {
-            if let idx = clusters.firstIndex(where: { $0.raw == nil && abs($0.date.timeIntervalSince(file.date)) <= pairGap }) {
-                clusters[idx].raw = file
-            } else {
-                clusters.append(StillCluster(raw: file))
-            }
-        }
-        for file in stills where file.isEdited && file.kind != .raw {
-            if let idx = clusters.firstIndex(where: { $0.edited == nil && abs($0.date.timeIntervalSince(file.date)) <= pairGap }) {
-                clusters[idx].edited = file
-            } else if file.baseStem.hasPrefix("IMG_"), clusters.count == 1, clusters[0].edited == nil {
-                clusters[0].edited = file
-            } else {
-                clusters.append(StillCluster(edited: file))
-            }
-        }
-
-        var result = clusters.compactMap(makeStillShot)
-        // A movie is only a Live Photo sidecar when it matches a still's capture time; unrelated clips stay.
-        let standaloneMovies = movies.filter { movie in
-            !clusters.contains { abs($0.date.timeIntervalSince(movie.date)) <= pairGap }
-        }
-        result += emitMovies(standaloneMovies, allowSinglePair: false)
-        return result
-    }
-
-    private static func emitMovies(_ movies: [PhoneFile], allowSinglePair: Bool) -> [(item: RollItem, shot: [PhoneFile])] {
+    private static func pairMovies(_ movies: [PhoneFile], allowSinglePair: Bool) -> [MoviePair] {
         let originals = movies.filter { !$0.isEdited }
         let edited = movies.filter { $0.isEdited }
-        var pairs: [(anchor: PhoneFile, current: PhoneFile)] = originals.map { ($0, $0) }
+        var pairs = originals.map { MoviePair(anchor: $0, current: $0) }
         for edit in edited {
             if let idx = pairs.firstIndex(where: { !$0.current.isEdited && abs($0.anchor.date.timeIntervalSince(edit.date)) <= pairGap }) {
                 pairs[idx].current = edit
             } else if (allowSinglePair || edit.baseStem.hasPrefix("IMG_")), pairs.count == 1, !pairs[0].current.isEdited {
                 pairs[0].current = edit
             } else {
-                pairs.append((edit, edit))
+                pairs.append(MoviePair(anchor: edit, current: edit))
             }
         }
-        return pairs.map { pair in
-            let taken = CameraClock(photoDate: pair.anchor.date)
-            let name = pair.anchor.baseStem
-            let item = RollItem(id: RollItem.id(name: name, taken: taken), name: name, kind: .clip, taken: taken,
-                                hasRAW: false, hasJPEG: false, bytes: pair.current.size, canOpen: true)
-            return (item: item, shot: [pair.current])
+        return pairs
+    }
+
+    private static func makeMovieShot(_ pair: MoviePair) -> (item: RollItem, shot: [PhoneFile]) {
+        let taken = CameraClock(photoDate: pair.anchor.date)
+        let name = pair.anchor.baseStem
+        var current = pair.current
+        if current.isEdited, current.baseStem != name {
+            let ext = (current.savedName as NSString).pathExtension
+            current.savedName = ext.isEmpty ? name : "\(name).\(ext)"
         }
+        let item = RollItem(id: RollItem.id(name: name, taken: taken), name: name, kind: .clip, taken: taken,
+                            hasRAW: false, hasJPEG: false, bytes: current.size, canOpen: true)
+        return (item: item, shot: [current])
     }
 
     private static func makeStillShot(_ cluster: StillCluster) -> (item: RollItem, shot: [PhoneFile])? {
-        guard let current = cluster.current, let anchor = cluster.anchor else { return nil }
+        guard var current = cluster.current, let anchor = cluster.anchor else { return nil }
+        let name = anchor.baseStem
+        if current.isEdited, current.baseStem != name {
+            let ext = (current.savedName as NSString).pathExtension
+            current.savedName = ext.isEmpty ? name : "\(name).\(ext)"
+        }
         var shot = [current]
         if let raw = cluster.raw, current.kind != .raw { shot.append(raw) }
         let taken = CameraClock(photoDate: anchor.date)
-        let name = anchor.baseStem
         let hasRAW = cluster.raw != nil
         let hasJPEG = current.kind != .raw
         let canOpen = hasJPEG || shot.contains { $0.isSonyRaw }
@@ -306,6 +408,10 @@ public final class PhoneRoll: CameraRoll {
 struct PhoneFile: @unchecked Sendable {
     /// Nil only where a file is made up.
     var source: ICCameraFile?
+    /// Identity of this file within a listing, for matching `pairedRawID`.
+    var fileID: String?
+    /// The `fileID` of this file's paired RAW image, when ImageCaptureCore links a JPEG/HEIC to its RAW.
+    var pairedRawID: String?
     var folder: String
     /// The file's own name on the phone (e.g. `IMG_E1234.JPG`).
     var name: String
@@ -323,10 +429,18 @@ struct PhoneFile: @unchecked Sendable {
     var isSonyRaw: Bool
 
     /// Nil for what Lutty leaves out: folders, sound, the notes of an edit, and screenshots, which are the only PNGs.
-    init?(_ item: ICCameraItem, groupHint: String? = nil) {
-        guard let file = item as? ICCameraFile, file.fileSize > 0 else { return nil }
-        let ptpName = file.name ?? ""
-        let origName = file.originalFilename ?? ""
+    init?(
+        folder: String = "",
+        name ptpName: String,
+        originalName origName: String = "",
+        size: Int64,
+        date: Date,
+        groupID: String? = nil,
+        fileID: String? = nil,
+        pairedRawID: String? = nil,
+        source: ICCameraFile? = nil
+    ) {
+        guard size > 0 else { return nil }
         let rawName = !ptpName.isEmpty ? ptpName : origName
         guard !rawName.isEmpty else { return nil }
 
@@ -344,33 +458,63 @@ struct PhoneFile: @unchecked Sendable {
         let cleaned = PhotoSources.cleanStem(preferredStem)
         let baseStem = cleaned.isEmpty ? "Photo" : cleaned
 
-        source = file
-        folder = file.parentFolder?.name ?? ""
-        name = rawName.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
+        self.source = source
+        self.fileID = fileID.flatMap { $0.isEmpty ? nil : $0 }
+        self.pairedRawID = pairedRawID.flatMap { $0.isEmpty ? nil : $0 }
+        self.folder = folder
+        self.name = rawName.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
         self.baseStem = baseStem
         savedName = suffix.isEmpty ? baseStem : "\(baseStem).\(suffix)"
-        groupID = [groupHint, file.groupUUID, file.relatedUUID, file.originatingAssetID]
-            .compactMap { $0 }
-            .first { !$0.isEmpty }
+        self.groupID = groupID.flatMap { $0.isEmpty ? nil : $0 }
         self.isEdited = isEdited
         self.kind = kind
-        size = UInt64(file.fileSize)
-        date = file.exifCreationDate ?? file.fileCreationDate ?? file.creationDate ?? .distantPast
+        self.size = UInt64(size)
+        self.date = date
         isSonyRaw = upper == "ARW"
+    }
+
+    init?(_ item: ICCameraItem) {
+        guard let file = item as? ICCameraFile else { return nil }
+        // Leave out `originatingAssetID`: ICCameraFile.h documents it as nil for non-HEIF/HEVC files such as JPEG renders.
+        let groupID = [file.groupUUID, file.relatedUUID].compactMap { $0 }.first { !$0.isEmpty }
+        let fileID = String(UInt(bitPattern: ObjectIdentifier(file)))
+        let pairedRawID = file.pairedRawImage.map { String(UInt(bitPattern: ObjectIdentifier($0))) }
+        self.init(
+            folder: file.parentFolder?.name ?? "",
+            name: file.name ?? "",
+            originalName: file.originalFilename ?? "",
+            size: Int64(file.fileSize),
+            date: file.exifCreationDate ?? file.fileCreationDate ?? file.creationDate ?? .distantPast,
+            groupID: groupID,
+            fileID: fileID,
+            pairedRawID: pairedRawID,
+            source: file
+        )
     }
 }
 
 /// A connected iPhone. It never gets a camera command: nothing here can send one, change a file or delete one.
 final class PhoneLink: NSObject, ICCameraDeviceDelegate, @unchecked Sendable {
+    private enum SessionState {
+        case closed
+        case opening
+        case open
+        case closing
+    }
+
     private struct State {
         var users = 0
-        var isOpen = false
+        var session = SessionState.closed
+        var closeGeneration: UInt64 = 0
         /// The phone has listed everything it holds.
         var isListed = false
         var isGone = false
-        var closing: Task<Void, Never>?
-        /// Pending operations failed immediately if the cable is pulled or the session closes.
-        var waiters: [UUID: @Sendable (PhotosError) -> Void] = [:]
+        /// Callers waiting for the single in-flight `requestOpenSession`.
+        var openWaiters: [UUID: CancellableContinuationGate<Void>] = [:]
+        /// Callers waiting for an in-flight `requestCloseSession` to finish before reopening.
+        var closeWaiters: [UUID: CancellableContinuationGate<Void>] = [:]
+        /// Pending read/thumbnail operations failed immediately if the cable is pulled, locked, or the session closes.
+        var ioWaiters: [UUID: @Sendable (PhotosError) -> Void] = [:]
     }
 
     private struct RawItems: @unchecked Sendable {
@@ -380,54 +524,71 @@ final class PhoneLink: NSObject, ICCameraDeviceDelegate, @unchecked Sendable {
     private final class FileCollector: @unchecked Sendable {
         var files: [PhoneFile] = []
         var seen: Set<ObjectIdentifier> = []
-        var hints: [ObjectIdentifier: String] = [:]
     }
 
     private let device: ICCameraDevice
     private let state = OSAllocatedUnfairLock(uncheckedState: State())
-    private let opening = SingleFlightGroup<String, Bool>()
 
     init(_ device: ICCameraDevice) {
         self.device = device
         super.init()
     }
 
+    deinit {
+        let (openWaiters, closeWaiters, ioWaiters) = state.withLockUnchecked { state
+            -> ([CancellableContinuationGate<Void>], [CancellableContinuationGate<Void>], [@Sendable (PhotosError) -> Void]) in
+            let open = Array(state.openWaiters.values)
+            let close = Array(state.closeWaiters.values)
+            let io = Array(state.ioWaiters.values)
+            state.openWaiters = [:]
+            state.closeWaiters = [:]
+            state.ioWaiters = [:]
+            return (open, close, io)
+        }
+        openWaiters.forEach { $0.resolve(.failure(PhotosError.phoneGone)) }
+        closeWaiters.forEach { $0.resolve(.failure(PhotosError.phoneGone)) }
+        ioWaiters.forEach { $0(.phoneGone) }
+    }
+
     var isGone: Bool { state.withLockUnchecked { $0.isGone } }
-    var isReady: Bool { state.withLockUnchecked { !$0.isGone && $0.isOpen && $0.isListed } }
+    var isReady: Bool { state.withLockUnchecked { !$0.isGone && $0.session == .open && $0.isListed } }
     func isFor(_ other: ICDevice) -> Bool { device === other }
 
-    private func register<T: Sendable>(_ gate: CancellableContinuationGate<T>) throws -> UUID {
+    private func registerIO<T: Sendable>(_ gate: CancellableContinuationGate<T>) throws -> UUID {
         let token = UUID()
-        let gone = state.withLockUnchecked { state -> Bool in
-            if state.isGone { return true }
-            state.waiters[token] = { gate.resolve(.failure($0)) }
-            return false
+        let failure = state.withLockUnchecked { state -> PhotosError? in
+            if state.isGone { return .phoneGone }
+            guard state.session == .open, state.isListed else { return .phoneLocked }
+            state.ioWaiters[token] = { gate.resolve(.failure($0)) }
+            return nil
         }
-        if gone { throw PhotosError.phoneGone }
+        if let failure { throw failure }
         return token
     }
 
-    private func unregister(_ token: UUID) {
-        state.withLockUnchecked { _ = $0.waiters.removeValue(forKey: token) }
-    }
-
-    private func failWaiters(with error: PhotosError) {
-        let waiters = state.withLockUnchecked { state -> [@Sendable (PhotosError) -> Void] in
-            defer { state.waiters = [:] }
-            return Array(state.waiters.values)
-        }
-        waiters.forEach { $0(error) }
+    private func unregisterIO(_ token: UUID) {
+        state.withLockUnchecked { _ = $0.ioWaiters.removeValue(forKey: token) }
     }
 
     /// It was unplugged. Called on the main queue, where macOS also calls the delegate.
     func markGone() {
-        state.withLockUnchecked {
-            $0.isGone = true
-            $0.isOpen = false
-            $0.isListed = false
+        let (openWaiters, closeWaiters, ioWaiters) = state.withLockUnchecked { state
+            -> ([CancellableContinuationGate<Void>], [CancellableContinuationGate<Void>], [@Sendable (PhotosError) -> Void]) in
+            state.isGone = true
+            state.session = .closed
+            state.isListed = false
+            let open = Array(state.openWaiters.values)
+            let close = Array(state.closeWaiters.values)
+            let io = Array(state.ioWaiters.values)
+            state.openWaiters = [:]
+            state.closeWaiters = [:]
+            state.ioWaiters = [:]
+            return (open, close, io)
         }
         device.delegate = nil
-        failWaiters(with: .phoneGone)
+        openWaiters.forEach { $0.resolve(.failure(PhotosError.phoneGone)) }
+        closeWaiters.forEach { $0.resolve(.failure(PhotosError.phoneGone)) }
+        ioWaiters.forEach { $0(.phoneGone) }
     }
 
     // MARK: Session
@@ -436,68 +597,179 @@ final class PhoneLink: NSObject, ICCameraDeviceDelegate, @unchecked Sendable {
 
     /// Closes the session once nobody uses it, so that Lutty holds no phone that is only charging.
     func endUse() {
-        let isLast = state.withLockUnchecked { state in
+        let (closeGeneration, ioWaiters) = state.withLockUnchecked { state -> (UInt64?, [@Sendable (PhotosError) -> Void]) in
             if state.users > 0 { state.users -= 1 }
-            guard state.users == 0, state.isOpen else { return false }
-            state.isOpen = false
+            guard state.users == 0, !state.isGone, state.session == .open else { return (nil, []) }
             state.isListed = false
-            return true
+            state.closeGeneration &+= 1
+            state.session = .closing
+            let io = Array(state.ioWaiters.values)
+            state.ioWaiters = [:]
+            return (state.closeGeneration, io)
         }
-        guard isLast else { return }
-        closeSession()
+        ioWaiters.forEach { $0(.phoneLocked) }
+        if let closeGeneration { startClose(generation: closeGeneration) }
     }
 
-    private func closeSession() {
-        let closing = Task { [self] in
+    private func startClose(generation: UInt64) {
+        DispatchQueue.main.async { [self] in
+            let shouldClose = state.withLockUnchecked { !$0.isGone && $0.session == .closing && $0.closeGeneration == generation }
+            guard shouldClose else {
+                finishClose(generation: generation)
+                return
+            }
             let gate = CancellableContinuationGate<Void>()
             device.requestCloseSession(options: nil) { _ in gate.resolve(.success(())) }
-            try? await gate.wait(within: .seconds(5), or: PhotosError.phoneGone)
+            Task { [self] in
+                try? await gate.wait(within: .seconds(5), or: PhotosError.phoneGone)
+                finishClose(generation: generation)
+            }
         }
-        state.withLockUnchecked { $0.closing = closing }
+    }
+
+    private func finishClose(generation: UInt64) {
+        let (waiters, gone) = state.withLockUnchecked { state -> ([CancellableContinuationGate<Void>], Bool) in
+            guard state.session == .closing, state.closeGeneration == generation else { return ([], state.isGone) }
+            state.session = .closed
+            let waiting = Array(state.closeWaiters.values)
+            state.closeWaiters = [:]
+            return (waiting, state.isGone)
+        }
+        let result: Result<Void, any Error> = gone ? .failure(PhotosError.phoneGone) : .success(())
+        waiters.forEach { $0.resolve(result) }
+    }
+
+    private func startOpen() {
+        DispatchQueue.main.async { [self] in
+            enum Kickoff {
+                case request
+                case abort([CancellableContinuationGate<Void>], any Error)
+                case ignore
+            }
+            let kickoff = state.withLockUnchecked { state -> Kickoff in
+                guard state.session == .opening else { return .ignore }
+                if state.isGone {
+                    state.session = .closed
+                    let waiters = Array(state.openWaiters.values)
+                    state.openWaiters = [:]
+                    return .abort(waiters, PhotosError.phoneGone)
+                }
+                if state.users == 0 {
+                    state.session = .closed
+                    let waiters = Array(state.openWaiters.values)
+                    state.openWaiters = [:]
+                    return .abort(waiters, CancellationError())
+                }
+                return .request
+            }
+            switch kickoff {
+            case .ignore:
+                return
+            case .abort(let waiters, let error):
+                waiters.forEach { $0.resolve(.failure(error)) }
+                return
+            case .request:
+                device.delegate = self
+                device.mediaPresentation = .originalAssets
+                device.requestOpenSession(options: nil) { [self] error in
+                    finishOpen(error: error)
+                }
+            }
+        }
+    }
+
+    private func finishOpen(error: (any Error)?) {
+        enum Action {
+            case fail([CancellableContinuationGate<Void>], any Error)
+            case succeed([CancellableContinuationGate<Void>])
+            case closeAbandoned([CancellableContinuationGate<Void>], UInt64)
+            case ignore
+        }
+        let action = state.withLockUnchecked { state -> Action in
+            guard state.session == .opening else { return .ignore }
+            let waiters = Array(state.openWaiters.values)
+            state.openWaiters = [:]
+            guard !state.isGone else {
+                state.session = .closed
+                return .fail(waiters, PhotosError.phoneGone)
+            }
+            if let error, (error as NSError).code != Self.alreadyOpen {
+                state.session = .closed
+                return .fail(waiters, Self.failure(error))
+            }
+            if state.users == 0 {
+                state.isListed = false
+                state.closeGeneration &+= 1
+                state.session = .closing
+                return .closeAbandoned(waiters, state.closeGeneration)
+            }
+            state.session = .open
+            return .succeed(waiters)
+        }
+        switch action {
+        case .ignore:
+            break
+        case .fail(let waiters, let error):
+            waiters.forEach { $0.resolve(.failure(error)) }
+        case .succeed(let waiters):
+            waiters.forEach { $0.resolve(.success(())) }
+        case .closeAbandoned(let waiters, let generation):
+            waiters.forEach { $0.resolve(.failure(CancellationError())) }
+            startClose(generation: generation)
+        }
     }
 
     private func open() async throws {
-        _ = try await opening.run(key: "open") { [self] in
-            let (isOpen, isGone, closing) = state.withLockUnchecked { ($0.isOpen, $0.isGone, $0.closing) }
-            if isGone { throw PhotosError.phoneGone }
-            if isOpen { return true }
-            await closing?.value
-            try await MainActor.run { [self] in
-                guard !isGone else { throw PhotosError.phoneGone }
-                device.delegate = self
-                device.mediaPresentation = .originalAssets
-            }
-            let gate = CancellableContinuationGate<Void>()
-            let token = try register(gate)
-            defer { unregister(token) }
-            device.requestOpenSession(options: nil) { [self] error in
-                if let error, (error as NSError).code != Self.alreadyOpen {
-                    gate.resolve(.failure(Self.failure(error)))
-                } else {
-                    // If the caller stopped waiting and released the link before open finished, close immediately.
-                    let abandoned = state.withLockUnchecked { $0.users == 0 && !$0.isGone }
-                    if abandoned {
-                        closeSession()
-                        gate.cancel()
-                    } else {
-                        gate.resolve(.success(()))
-                    }
+        enum Step {
+            case gone
+            case abandoned
+            case ready
+            case waitClose(CancellableContinuationGate<Void>, UUID)
+            case waitOpen(CancellableContinuationGate<Void>, UUID, startRequest: Bool)
+        }
+        while true {
+            try Task.checkCancellation()
+            let step = state.withLockUnchecked { state -> Step in
+                if state.isGone { return .gone }
+                if state.users == 0 { return .abandoned }
+                switch state.session {
+                case .open:
+                    return .ready
+                case .closing:
+                    let gate = CancellableContinuationGate<Void>()
+                    let token = UUID()
+                    state.closeWaiters[token] = gate
+                    return .waitClose(gate, token)
+                case .opening:
+                    let gate = CancellableContinuationGate<Void>()
+                    let token = UUID()
+                    state.openWaiters[token] = gate
+                    return .waitOpen(gate, token, startRequest: false)
+                case .closed:
+                    state.session = .opening
+                    let gate = CancellableContinuationGate<Void>()
+                    let token = UUID()
+                    state.openWaiters[token] = gate
+                    return .waitOpen(gate, token, startRequest: true)
                 }
             }
-            // It stays silent while it waits for the person to trust this Mac.
-            try await gate.wait(within: .seconds(15), or: PhotosError.phoneLocked)
-            let outcome = state.withLockUnchecked { state -> PhotosError? in
-                if state.isGone { return .phoneGone }
-                if state.users == 0 { return nil }
-                state.isOpen = true
-                return nil
-            }
-            if let outcome { throw outcome }
-            if state.withLockUnchecked({ $0.users == 0 }) {
-                closeSession()
+            switch step {
+            case .gone:
+                throw PhotosError.phoneGone
+            case .abandoned:
                 throw CancellationError()
+            case .ready:
+                return
+            case .waitClose(let gate, let token):
+                defer { state.withLockUnchecked { _ = $0.closeWaiters.removeValue(forKey: token) } }
+                try await withTaskCancellationHandler { try await gate.wait() } onCancel: { gate.cancel() }
+            case .waitOpen(let gate, let token, let startRequest):
+                if startRequest { startOpen() }
+                defer { state.withLockUnchecked { _ = $0.openWaiters.removeValue(forKey: token) } }
+                // It stays silent while it waits for the person to trust this Mac.
+                try await gate.wait(within: .seconds(15), or: PhotosError.phoneLocked)
+                return
             }
-            return true
         }
     }
 
@@ -519,7 +791,7 @@ final class PhoneLink: NSObject, ICCameraDeviceDelegate, @unchecked Sendable {
         var known = -1, changed = ContinuousClock.now
         while true {
             try Task.checkCancellation()
-            let (isListed, isGone, isOpen) = state.withLockUnchecked { ($0.isListed, $0.isGone, $0.isOpen) }
+            let (isListed, isGone, isOpen) = state.withLockUnchecked { ($0.isListed, $0.isGone, $0.session == .open) }
             if isGone { throw PhotosError.phoneGone }
             if !isOpen { throw PhotosError.phoneLocked }
             let (isRestricted, percent, count) = await MainActor.run { [self] in
@@ -537,7 +809,13 @@ final class PhoneLink: NSObject, ICCameraDeviceDelegate, @unchecked Sendable {
             // After it was unlocked, a phone may list its files without firing the complete-catalog callback again.
             // With files arriving, 1s of quiet at 100% suffices; an empty / iCloud-only phone settles after 3s.
             if isListed || (percent >= 100 && quiet > (count > 0 ? .seconds(1) : .seconds(3))) {
-                state.withLockUnchecked { $0.isListed = true }
+                let failure = state.withLockUnchecked { state -> PhotosError? in
+                    if state.isGone { return .phoneGone }
+                    guard state.session == .open else { return .phoneLocked }
+                    state.isListed = true
+                    return nil
+                }
+                if let failure { throw failure }
                 break
             }
             guard quiet < .seconds(30) else {
@@ -556,20 +834,12 @@ final class PhoneLink: NSObject, ICCameraDeviceDelegate, @unchecked Sendable {
             await MainActor.run {
                 for item in raw.items[start..<end] {
                     guard let file = item as? ICCameraFile else { continue }
-                    let fileID = ObjectIdentifier(file)
-                    var hint = collector.hints[fileID]
-                    if let paired = file.pairedRawImage {
-                        let pairedID = ObjectIdentifier(paired)
-                        let shared = [hint, collector.hints[pairedID], file.groupUUID, paired.groupUUID, file.relatedUUID, paired.relatedUUID]
-                            .compactMap { $0 }.first { !$0.isEmpty } ?? "pair-\(UInt(bitPattern: fileID))"
-                        hint = shared
-                        collector.hints[fileID] = shared
-                        collector.hints[pairedID] = shared
-                        if collector.seen.insert(pairedID).inserted, let parsed = PhoneFile(paired, groupHint: shared) {
-                            collector.files.append(parsed)
-                        }
+                    if collector.seen.insert(ObjectIdentifier(file)).inserted, let parsed = PhoneFile(file) {
+                        collector.files.append(parsed)
                     }
-                    if collector.seen.insert(fileID).inserted, let parsed = PhoneFile(file, groupHint: hint) {
+                    if let paired = file.pairedRawImage,
+                       collector.seen.insert(ObjectIdentifier(paired)).inserted,
+                       let parsed = PhoneFile(paired) {
                         collector.files.append(parsed)
                     }
                 }
@@ -592,21 +862,20 @@ final class PhoneLink: NSObject, ICCameraDeviceDelegate, @unchecked Sendable {
     }
 
     private func answer(_ file: PhoneFile, _ ask: (ICCameraFile, @escaping @Sendable (Data?, (any Error)?) -> Void) -> Void) async throws -> Data {
-        guard !isGone, let source = file.source else { throw PhotosError.phoneGone }
-        guard state.withLockUnchecked({ $0.isOpen }) else { throw PhotosError.phoneLocked }
+        guard let source = file.source else { throw PhotosError.phoneGone }
         let gate = CancellableContinuationGate<Data>()
-        let token = try register(gate)
-        defer { unregister(token) }
+        let token = try registerIO(gate)
+        defer { unregisterIO(token) }
         let problem = PhotosError.phone("\(file.name) could not be read from the iPhone. Keep it unlocked, then try again.")
         ask(source) { data, _ in
             if let data, !data.isEmpty { gate.resolve(.success(data)) } else { gate.resolve(.failure(problem)) }
         }
         do { return try await gate.wait(within: .seconds(30), or: problem) } catch {
-            // The error of a pulled cable can arrive before the news that it was pulled.
+            // The error of a pulled cable or locked screen can arrive before the delegate callback.
             guard (error as? PhotosError) == problem else { throw error }
             try await Task.sleep(for: .milliseconds(300))
             if isGone { throw PhotosError.phoneGone }
-            if !state.withLockUnchecked({ $0.isOpen }) { throw PhotosError.phoneLocked }
+            if !isReady { throw PhotosError.phoneLocked }
             throw problem
         }
     }
@@ -616,26 +885,35 @@ final class PhoneLink: NSObject, ICCameraDeviceDelegate, @unchecked Sendable {
     func deviceDidBecomeReady(withCompleteContentCatalog device: ICCameraDevice) {
         // A locked iPhone reports an empty catalog as complete before it is unlocked.
         guard !device.isAccessRestrictedAppleDevice else { return }
-        state.withLockUnchecked { $0.isListed = true }
+        state.withLockUnchecked {
+            if !$0.isGone && $0.session == .open { $0.isListed = true }
+        }
     }
 
     /// What it listed while it was locked was nothing.
     func cameraDeviceDidRemoveAccessRestriction(_ device: ICDevice) { state.withLockUnchecked { $0.isListed = false } }
 
     func cameraDeviceDidEnableAccessRestriction(_ device: ICDevice) {
-        state.withLockUnchecked { $0.isListed = false }
-        failWaiters(with: .phoneLocked)
+        let ioWaiters = state.withLockUnchecked { state -> [@Sendable (PhotosError) -> Void] in
+            state.isListed = false
+            defer { state.ioWaiters = [:] }
+            return Array(state.ioWaiters.values)
+        }
+        ioWaiters.forEach { $0(.phoneLocked) }
     }
 
     func didRemove(_ device: ICDevice) { markGone() }
 
     func device(_ device: ICDevice, didCloseSessionWithError error: (any Error)?) {
-        let gone = state.withLockUnchecked { state -> Bool in
-            state.isOpen = false
+        let (ioWaiters, gone) = state.withLockUnchecked { state -> ([@Sendable (PhotosError) -> Void], Bool) in
+            if state.session == .open { state.session = .closed }
             state.isListed = false
-            return state.isGone
+            let io = Array(state.ioWaiters.values)
+            state.ioWaiters = [:]
+            return (io, state.isGone)
         }
-        failWaiters(with: gone ? .phoneGone : .phoneLocked)
+        let failure: PhotosError = gone ? .phoneGone : .phoneLocked
+        ioWaiters.forEach { $0(failure) }
     }
 
     func device(_ device: ICDevice, didOpenSessionWithError error: (any Error)?) {}

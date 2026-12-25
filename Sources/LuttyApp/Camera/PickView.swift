@@ -249,8 +249,10 @@ struct PickView: View {
             note(desk.source == .camera ? "Still getting this picture from the camera…" : "Still getting this picture…", isWaiting: true)
         case .quick where desk.shown.isInCloud:
             note("Small preview only. The full \(desk.current?.kind == .clip ? "clip" : "photo") is in iCloud, and is downloaded when you use it.")
-        case .quick where desk.current?.kind == .photo && desk.current?.hasJPEG == false:
+        case .quick where desk.current?.kind == .photo && desk.current?.hasJPEG == false && desk.current?.canOpen == true:
             note("Developing the RAW…", isWaiting: true)
+        case .quick where desk.current?.kind == .photo && desk.current?.canOpen == false:
+            note("Preview only. Import copies the RAW file.")
         case .quick where desk.current?.kind == .clip && desk.source == .iPhone:
             note("A small preview. Import brings the full clip.")
         case .quick where desk.current?.kind == .clip && desk.source == .camera:

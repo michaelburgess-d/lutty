@@ -274,8 +274,8 @@ def camera_receive(cli, root):
 @scenario(name="photos-and-iphone", tier="full", tags=("camera",))
 def photos_and_iphone(cli, root):
     """A made-up roll stands in for Apple Photos and for an iPhone: three photos and a clip, the oldest only in iCloud."""
-    def photos(*args, expected=None, access="allowed"):
-        return cli.call("photos", *args, without_workspace=True, expected=expected,
+    def photos(*args, expected=None, access="allowed", stdin=None):
+        return cli.call("photos", *args, without_workspace=True, expected=expected, stdin=stdin,
                         env_overrides={"LUTTY_CAMERA": "simulated-none", "LUTTY_PHOTOS": access})
 
     def names(*args):
@@ -322,7 +322,7 @@ def photos_and_iphone(cli, root):
     limited = photos("list", access="limited")
     assert limited["access"] == "limited" and limited["count"] == 4, limited
     started = time.monotonic()
-    not_asked = photos("list", expected=("E_PHOTOS_ACCESS", 1), access="not-asked")
+    not_asked = photos("list", expected=("E_PHOTOS_ACCESS", 1), access="not-asked", stdin="")
     assert time.monotonic() - started < 10 and "Privacy & Security" in not_asked, not_asked
 
     # Same-name photos and a RAW + JPEG pair in a pretend roll both survive listing and fetching.

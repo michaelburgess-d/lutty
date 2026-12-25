@@ -289,11 +289,13 @@ final class CameraDesk: ObservableObject {
     }
 
     private func changed(to list: [CameraPresence]) {
-        let gone = Set(presences.map(\.id)).subtracting(list.map(\.id))
+        let previous = Set(presences.map(\.id))
+        let gone = previous.subtracting(list.map(\.id))
+        let arrived = list.filter { !previous.contains($0.id) }
         presences = list
         arrivals.update(list)
         if case .arrived(let presence) = notice, gone.contains(presence.id) { notice = nil }
-        if isOpen { adapt() }
+        if isOpen { adapt(arrived: arrived) }
         react()
     }
 
@@ -512,9 +514,27 @@ final class CameraDesk: ObservableObject {
     }
 
     /// Changes the screen, or the session, to suit what is connected now.
-    private func adapt() {
-        // A camera that comes or goes doesn't take Photos or the iPhone off the screen.
-        guard source == .camera else { return }
+    private func adapt(arrived: [CameraPresence]) {
+        if source != .camera {
+            // Only a newly arrived camera or card switches away from Photos or iPhone, and never changes the remembered source.
+            guard let best = DeskArrivals.best(arrived), sourceLock == nil, library != .asking else { return }
+            endCloseLook()
+            receiver.stop()
+            receiver.closePage()
+            detach()
+            presence = nil
+            clearPictures()
+            hasActed = false
+            autoChoice = nil
+            isLimitedPhotos = false
+            hasChosenCrop = false
+            work = .idle
+            source = .camera
+            library = .ready
+            attach(best)
+            tellIfIdle()
+            return
+        }
         if let presence, presences.contains(presence) {
             // Something better may have joined, such as Remote Shoot after MTP.
             if let best = DeskArrivals.best(presences), best != presence, !screen.showsPictures { attach(best) }

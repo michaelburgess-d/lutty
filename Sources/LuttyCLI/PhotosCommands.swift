@@ -46,7 +46,11 @@ enum PhotosCommands {
                     + "Run the command from an interactive terminal and choose Allow, or turn it on in "
                     + "System Settings › Privacy & Security › Photos. \(PhotosPermission.otherWays)")
             }
-            try await PhotosPermission.ask()
+            if ProcessInfo.processInfo.environment["LUTTY_CAMERA"]?.isEmpty != false {
+                try await PhotosPermission.ask()
+            } else {
+                _ = await sources.requestAccess()
+            }
         }
         guard sources.access().canRead else { throw PhotosError.notAllowed }
         return sources.photos(.init(limit: limit, kind: kind, since: since))

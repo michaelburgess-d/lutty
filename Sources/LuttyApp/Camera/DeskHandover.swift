@@ -36,6 +36,7 @@ final class DeskHandover: ObservableObject {
     private var named: Set<RollItem.ID> = []
     private var opensNow = false
     private var task: Task<Void, Never>?
+    private var activeCopy: Task<[URL], any Error>?
 
     func start() {
         guard progress == nil, let desk, !desk.toStyle.isEmpty else { return }
@@ -49,6 +50,8 @@ final class DeskHandover: ObservableObject {
 
     /// What was copied stays, and is recognised the next time.
     func stop() {
+        activeCopy?.cancel()
+        activeCopy = nil
         task?.cancel()
         task = nil
         progress = nil
@@ -56,7 +59,9 @@ final class DeskHandover: ObservableObject {
 
     /// Opens what is here while the camera is away.
     func openNow() {
-        if progress?.isWaiting == true, progress?.done != 0 { opensNow = true }
+        guard progress?.isWaiting == true, progress?.done != 0 else { return }
+        opensNow = true
+        activeCopy?.cancel()
     }
 
     private func wanted(_ desk: CameraDesk) -> [RollItem] {
@@ -68,12 +73,13 @@ final class DeskHandover: ObservableObject {
         /// Could not be reached because the camera or iPhone was away.
         var stuck: Set<RollItem.ID> = []
         var isRetryingPhone = false
-        while !Task.isCancelled, let desk {
+        while !Task.isCancelled, !opensNow, let desk {
             let wanted = wanted(desk), left = wanted.filter { copies[$0.id] == nil && failures[$0.id] == nil }
             guard !left.isEmpty else { break }
             let isPhone = desk.source == .iPhone
+            let doneCount = wanted.count - left.count, totalCount = wanted.count
             if !isRetryingPhone {
-                show(Progress(done: wanted.count - left.count, total: wanted.count, isPhone: isPhone))
+                show(Progress(done: doneCount, total: totalCount, isPhone: isPhone))
             }
             guard let item = left.first(where: { !stuck.contains($0.id) }) else {
                 show(Progress(done: wanted.count { copies[$0.id] != nil }, total: wanted.count, isWaiting: true, isPhone: isPhone))
@@ -96,7 +102,19 @@ final class DeskHandover: ObservableObject {
                     failures[item.id] = "\(item.name) is in a RAW format Lutty cannot open. Use Import to copy the file instead."
                     continue
                 }
-                let files = try await source.copy(item, .all, into: DeskDelivery.importFolder(for: item.taken)) { _ in }
+                let folder = DeskDelivery.importFolder(for: item.taken)
+                let copy = Task {
+                    try await source.copy(item, .all, into: folder) { [weak self] part in
+                        guard part > 0 else { return }
+                        Task { @MainActor [weak self] in
+                            guard let self, self.progress?.isWaiting == true else { return }
+                            self.show(Progress(done: doneCount, total: totalCount, isWaiting: false, isPhone: isPhone))
+                        }
+                    }
+                }
+                activeCopy = copy
+                defer { activeCopy = nil }
+                let files = try await withTaskCancellationHandler { try await copy.value } onCancel: { copy.cancel() }
                 isRetryingPhone = false
                 guard let best = DeskDelivery.best(files) else {
                     failures[item.id] = "\(item.name) was copied, but Lutty cannot open this kind of file."
@@ -106,9 +124,14 @@ final class DeskHandover: ObservableObject {
                 await place(item, desk.recipe(for: item), engine)
             } catch {
                 if Task.isCancelled { return }
+                if opensNow { break }
                 let phoneAway = (error as? PhotosError)?.isWaitingForPhone == true
                 if phoneAway || await wentAway(item.id) {
-                    stuck.insert(item.id)
+                    if phoneAway || isPhone {
+                        stuck.formUnion(left.map(\.id))
+                    } else {
+                        stuck.insert(item.id)
+                    }
                 } else {
                     isRetryingPhone = false
                     failures[item.id] = "\(item.name) failed: \(FailureText.cameraReason(for: error, doing: isPhone ? "copy a picture from the iPhone" : "copy a picture from the camera"))"
