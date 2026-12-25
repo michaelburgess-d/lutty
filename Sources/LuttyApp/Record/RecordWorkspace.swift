@@ -1659,13 +1659,24 @@ final class RecordWorkspace: ObservableObject {
 
     /// Starts a new Live Stream project on the Screen layout so shared text stays legible,
     /// without overwriting Capture's saved layout choice.
+    /// Keeps the layout people saw, for the next new stream project to start with.
+    func rememberTeachingLayout() {
+        guard LuttySettings.shared.record.teachingLayout != activeLayout else { return }
+        LuttySettings.shared.record.teachingLayout = activeLayout
+    }
+
     func beginNewStream() {
         guard phase == .idle || phase == .review else { return }
         let wasLoading = loadingSetup
         loadingSetup = true
         hasUserChosenLayout = true
         isUsingStreamDefaultLayout = true
-        if let screenLayout = CompositeLayout.builtIn(id: "screen") {
+        if let taught = LuttySettings.shared.record.teachingLayout, Self.layoutOptions.contains(where: { $0.id == taught.id })
+            || userLayouts.contains(where: { $0.id == taught.id }) {
+            layoutID = taught.id
+            activeLayout = taught
+            composite.syncStudioLayoutFromCapture(taught)
+        } else if let screenLayout = CompositeLayout.builtIn(id: "screen") {
             layoutID = screenLayout.id
             activeLayout = screenLayout
             composite.syncLayoutFromCapture(screenLayout.id)
@@ -3775,7 +3786,8 @@ final class RecordWorkspace: ObservableObject {
             hasScreen: hasSelectedScreen,
             screenAuthorizedOrPicker: screenAuthorizedOrPicker,
             streamPreviewActive: section == .stream,
-            streamOnAir: stream.isOnAir
+            streamOnAir: stream.isOnAir,
+            recordedScreenEnded: recordedScreenEnded
         )
         let decision = RecordMonitorPolicy.evaluate(input)
         if previewSuspensionReason != decision.suspensionReason {
@@ -3871,10 +3883,22 @@ final class RecordWorkspace: ObservableObject {
         }
     }
 
+    /// Whether the take being recorded has lost its screen. The take's own capture feeds Stream until then.
+    private var recordedScreenEnded = false
+
+    /// Whether Stream gets the screen from the live preview, rather than from the take being recorded.
+    var previewOwnsScreenFeed: Bool {
+        switch phase {
+        case .idle, .review: true
+        case .recording, .finalising: recordedScreenEnded
+        case .preparing, .countdown, .starting: false
+        }
+    }
+
     /// Restarts the live screen preview for Stream's single automatic retry or manual Restart Screen action.
     /// Returns `false` when no screen feed can be started right now.
     func restartScreenPreviewForStream() -> Bool {
-        guard phase == .idle || phase == .review else { return false }
+        guard previewOwnsScreenFeed else { return false }
         let canRun: Bool = switch screen {
         case .none: false
         case .picker: pickerScreenFilter != nil
@@ -4429,6 +4453,7 @@ final class RecordWorkspace: ObservableObject {
     private func beginCapture() async {
         phase = .starting
         faults = []
+        recordedScreenEnded = false
         acknowledgedFaultIDs = []
         resetMutedSpeech()
         marks = []
@@ -4885,6 +4910,10 @@ final class RecordWorkspace: ObservableObject {
         }
         MenuBarCompanion.shared.refreshFromRecord()
         controls.refresh()
+        if !recordedScreenEnded, !live.contains(.screen), faults.contains(where: { $0.stream == .screen }) {
+            recordedScreenEnded = true
+            stream.recordedScreenEnded()
+        }
         guard live.isEmpty else { return }
         let cause = lastFaultInterruption
         await stopRecording(

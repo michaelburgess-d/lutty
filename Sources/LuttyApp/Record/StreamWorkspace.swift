@@ -286,7 +286,7 @@ final class StreamWorkspace: ObservableObject {
     private func screenState(_ record: RecordWorkspace) -> StreamReadiness.SourceState {
         let name = record.screenDisplayLabel
         let previewFailed: Bool = if case .failed = record.screenPreview.state {
-            record.phase == .idle || record.phase == .review
+            record.previewOwnsScreenFeed
         } else {
             false
         }
@@ -446,7 +446,7 @@ final class StreamWorkspace: ObservableObject {
             }
             objectWillChange.send()
         case .failed(let generation, let reason):
-            guard let record, record.phase == .idle || record.phase == .review else { return }
+            guard let record, record.previewOwnsScreenFeed else { return }
             switch screenFeedRecovery.feedFailed(
                 id: generation,
                 reason: reason,
@@ -468,6 +468,14 @@ final class StreamWorkspace: ObservableObject {
                 reportScreenFeedFailure(reason: failureReason)
             }
         }
+    }
+
+    /// The take being recorded lost its screen, which fed the broadcast too, so the preview takes over once.
+    func recordedScreenEnded() {
+        guard isOnAir, let record else { return }
+        let feed = record.screenPreview.feedGeneration
+        screenFeedRecovery.startFeed(id: feed)
+        handleScreenFeedEvent(.failed(generation: feed, reason: ""))
     }
 
     private func reportScreenFeedFailure(reason: String) {
@@ -633,6 +641,7 @@ final class StreamWorkspace: ObservableObject {
             screenFeedNotice = nil
             screenFeedRecovery.resetRetryBudget()
             isOnAir = true
+            record?.rememberTeachingLayout()
             onAirElapsedSeconds = 0
             lastCueFeedback = nil
 
@@ -713,6 +722,7 @@ final class StreamWorkspace: ObservableObject {
 
     private func tearDownOutput(stopCompositorCompletely: Bool) {
         let previousRoute = activeRoute
+        if isOnAir { record?.rememberTeachingLayout() }
         isOnAir = false
         activeRoute = nil
         screenFeedNotice = nil
@@ -1134,8 +1144,7 @@ final class StreamWorkspace: ObservableObject {
         }
         let hasScreen = record.map {
             let selected = $0.screen == .picker ? $0.pickerScreenFilter != nil : $0.screen != .none
-            let previewOwnsFeed = $0.phase == .idle || $0.phase == .review
-            return selected && !(previewOwnsFeed && screenFailed)
+            return selected && !($0.previewOwnsScreenFeed && screenFailed)
         } ?? false
         let primaryContent: URL?
         let secondaryContent: URL?
