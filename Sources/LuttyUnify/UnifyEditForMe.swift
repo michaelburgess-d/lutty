@@ -154,7 +154,7 @@ extension UnifyEditCandidate {
     /// Reads what is cached about a clip and moves it from the file's own time to the edited timeline.
     fileprivate mutating func readSignals(grade: Grade, saved: ClipMoments) async {
         guard let duration = item.duration, duration.isFinite, duration > 0,
-              let time = await UnifyEditedTime(item.url, timeline: grade.timeline, duration: duration) else { return }
+              let time = await UnifyEditedTime.of(item.url, timeline: grade.timeline, duration: duration) else { return }
         let cached = MomentAnalyzer.cachedResult(for: item.url, committed: saved, timeline: grade.timeline,
                                                  inputProfile: grade.input)
         for moment in ClipMoments.resolve(committed: saved, suggested: cached?.suggested ?? []) {
@@ -206,20 +206,26 @@ extension UnifyEditCandidate {
 }
 
 /// Analyses are timed on the file, and a reel plays the clip as it was cut. This is the one place that converts.
-private struct UnifyEditedTime {
+struct UnifyEditedTime {
     private let duration: Double
     /// Nil for a clip that plays as it was filmed.
     private var map: TimelineTimeMap?
 
+    init(duration: Double) { self.duration = duration }
+
     /// Nil when the clip was edited in a way that can't be followed, so that nothing is misread.
-    init?(_ url: URL, timeline: TimelineEdits, duration: Double) async {
+    init?(timeline: TimelineEdits, filmed: CMTime, duration: Double) {
         self.duration = duration
-        guard timeline.changesPlayback else { return }
-        guard let asset = try? await MediaFormats.prepareVideoAsset(url),
-              let filmed = try? await asset.load(.duration) else { return nil }
         let edited = timeline.timeMap(sourceDuration: filmed)
         guard abs(edited.editedDuration.seconds - duration) < 0.1 else { return nil }
         map = edited
+    }
+
+    static func of(_ url: URL, timeline: TimelineEdits, duration: Double) async -> Self? {
+        guard timeline.changesPlayback else { return Self(duration: duration) }
+        guard let asset = try? await MediaFormats.prepareVideoAsset(url),
+              let filmed = try? await asset.load(.duration) else { return nil }
+        return Self(timeline: timeline, filmed: filmed, duration: duration)
     }
 
     func ranges(from start: CMTime, to end: CMTime) -> [ClosedRange<Double>] {
@@ -633,7 +639,7 @@ private struct UnifyFirstCut {
         }
         if candidate.stars >= 3 { facts.append("\(candidate.stars) stars") }
         let reason = facts.joined(separator: ", ")
-        if !reason.isEmpty { settings.reason = reason.prefix(1).uppercased() + reason.dropFirst() }
+        if !reason.isEmpty { settings.reason = String(reason.prefix(1)).uppercased() + String(reason.dropFirst()) }
         return settings
     }
 }
