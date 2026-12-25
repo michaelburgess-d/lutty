@@ -462,10 +462,9 @@ public enum CompositeDraft {
                 project.sources[index].offsetSeconds = rounded(source.offsetSeconds + cut - trim)
                 continue
             }
-            // Music, backgrounds and a picture shown throughout already cover the start.
-            let fills = source.role == .music || source.role == .background
-                || (source.isStillImage && source.durationSeconds == nil)
-            if source.offsetSeconds > start + epsilon || !fills {
+            // Music, backgrounds and pictures at the start were never moved. Nor was anything on a title card before it.
+            let staysAtStart = source.role == .music || source.role == .background || source.isStillImage
+            if staysAtStart ? source.offsetSeconds > start + epsilon : source.offsetSeconds >= start - epsilon {
                 project.sources[index].offsetSeconds = rounded(source.offsetSeconds + cut)
             }
         }

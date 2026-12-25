@@ -241,7 +241,7 @@ extension Workspace {
         if control?.userPaused == true { return .userPaused }
         if control?.overridePause == true { return nil }
         if let schedulerReason = control?.schedulerPauseReason { return schedulerReason }
-        if playing { return .playbackActive }
+        if liveActivityPauseReason == nil, playing { return .playbackActive }
         return nil
     }
 

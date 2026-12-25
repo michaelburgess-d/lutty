@@ -3618,7 +3618,10 @@ final class CompositeWorkspace: ObservableObject {
                 // Preserve compatible scene settings from an existing non-title-card scene at the same start time.
                 if let matchingExisting = existingNonCards.first(where: { abs($0.startSeconds - scene.startSeconds) <= 0.05 }) {
                     scene.transitionIn = matchingExisting.transitionIn
-                    scene.focusRegion = matchingExisting.focusRegion
+                    // The draft framed the recording as it was, not these regions.
+                    if matchingExisting.focusRegion != project.appliedDraft?.focusRegion {
+                        scene.focusRegion = matchingExisting.focusRegion
+                    }
                     if let existingName = matchingExisting.name, scene.name == nil {
                         scene.name = existingName
                     }
@@ -3679,7 +3682,7 @@ final class CompositeWorkspace: ObservableObject {
             merged.scenes = combinedScenes
             // The draft's changes were made to the regions being replaced.
             merged.appliedDraft = nil
-            merged = merged.takingAnnotations(project.annotations) { sourceIDMap[$0] }
+            merged = merged.takingAnnotations(project.annotations)
             if !keepCustomName {
                 merged.name = rebuilt.name
             }

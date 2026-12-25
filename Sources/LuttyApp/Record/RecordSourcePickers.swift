@@ -34,7 +34,7 @@ struct RecordDevicePicker: View {
                     get: { missing?.id ?? chosen ?? RecordPreferences.none },
                     set: { record.chooseDevice($0 == RecordPreferences.none ? nil : $0, for: stream) }),
                 choices: [LuttyChoice(RecordPreferences.none, "None")]
-                    + [missing].compactMap { $0 }.map { LuttyChoice($0.id, "\($0.name ?? "Your last \(stream.sourceTitle.lowercased())") (not connected)") }
+                    + [missing].compactMap { $0 }.filter { gone in !devices.contains { $0.id == gone.id } }.map { LuttyChoice($0.id, "\($0.name ?? "Your last \(stream.sourceTitle.lowercased())") (not connected)") }
                     + devices.map { LuttyChoice($0.id, $0.name) },
                 disabledReason: device == .camera ? record.cameraSetupLockedReason : record.setupLockedReason)
             if chosen != nil, !allowed {
@@ -109,7 +109,7 @@ private struct RecordScreenControls: View {
     @ObservedObject var record: RecordWorkspace
 
     var body: some View {
-        let locked = record.setupLockedReason
+        let locked = record.screenSetupLockedReason
         let labelText = record.missingScreenMessage ?? (record.screen == .none ? "Choose Screen…" : screenTitle)
         if record.permission(.screen) == .authorized {
             Menu {
@@ -321,7 +321,7 @@ struct RecordScreenFixMenu: View {
         .luttyPressFocus(cornerRadius: radius)
         .accessibilityLabel(title)
         .optionTooltip(title, detail: "Choose a display, window or app to share. Your choice is remembered.")
-        .luttyDisabled(reason: record.setupLockedReason, title: title)
+        .luttyDisabled(reason: record.screenSetupLockedReason, title: title)
         .onAppear {
             if record.permission(.screen) == .authorized, record.screenTargets == nil {
                 record.refreshScreenTargets()

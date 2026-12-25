@@ -1701,9 +1701,10 @@ final class RecordWorkspace: ObservableObject {
         loadingSetup = true
         hasUserChosenLayout = true
         isUsingStreamDefaultLayout = true
-        if let taught = LuttySettings.shared.record.teachingLayout, Self.layoutOptions.contains(where: { $0.id == taught.id })
-            || userLayouts.contains(where: { $0.id == taught.id }) {
-            layoutID = taught.id
+        if let taught = LuttySettings.shared.record.teachingLayout, taught.missingImagePaths().isEmpty,
+           Self.layoutOptions.contains(where: { $0.id == taught.id }) || userLayouts.contains(where: { $0.id == taught.id }) {
+            // Recording plans with a built-in layout. A person's own layout is only ever the active one.
+            layoutID = Self.layoutOptions.contains { $0.id == taught.id } ? taught.id : "screen"
             activeLayout = taught
             composite.syncStudioLayoutFromCapture(taught)
         } else if let screenLayout = CompositeLayout.builtIn(id: "screen") {
@@ -2165,6 +2166,7 @@ final class RecordWorkspace: ObservableObject {
     }
 
     private func persistCaptureActiveLayout() {
+        guard !isUsingStreamDefaultLayout else { return }
         let toSave: CompositeLayout? = hasCustomizedActiveLayout ? activeLayout : nil
         try? RecordLayoutAssetStore.saveCaptureActiveLayout(toSave)
     }
@@ -3140,11 +3142,11 @@ final class RecordWorkspace: ObservableObject {
 
     /// Presents macOS's `SCContentSharingPicker` for per-session screen consent without persistent TCC permission.
     func presentScreenPicker() {
-        guard canChangeSetup else { return }
+        guard screenSetupLockedReason == nil else { return }
         pickerScreenError = nil
         screenSharingPicker.present(
             onSelect: { [weak self] filter in
-                guard let self, self.canChangeSetup else { return }
+                guard let self, self.screenSetupLockedReason == nil else { return }
                 self.pickerScreenFilter = filter
                 self.pickerScreenError = nil
                 if self.screen == .picker {
@@ -3384,7 +3386,10 @@ final class RecordWorkspace: ObservableObject {
         for stream in RecordStreamKind.allCases {
             statuses[stream] = authorizer.authorizationStatus(for: stream)
         }
-        if statuses != permissions { permissions = statuses }
+        guard statuses != permissions else { return }
+        permissions = statuses
+        // People on air must not keep seeing the last picture from a source that is no longer allowed.
+        if !loadingSetup { stream.syncFromRecordState() }
     }
 
     /// Lists cameras and microphones again, keeping each choice. A chosen device that has gone is never replaced:
@@ -3471,8 +3476,9 @@ final class RecordWorkspace: ObservableObject {
 
     /// A choice made in a picker. None may be chosen while the ID is already None, because the chosen device is missing.
     func chooseDevice(_ id: String?, for stream: RecordStreamKind) {
-        // The missing device is still listed. Picking it again can't bring it back.
-        if let id, id == missingDevices[stream]?.id { return }
+        // The missing device is still listed. Picking it again can't bring it back until it is connected.
+        let connected = stream == .camera ? cameras : microphones
+        if let id, id == missingDevices[stream]?.id, !connected.contains(where: { $0.id == id }) { return }
         let wasMissing = missingDevices[stream] != nil
         missingDevices[stream] = nil
         switch stream {
@@ -3745,7 +3751,12 @@ final class RecordWorkspace: ObservableObject {
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                self?.stream.verifyOutputAfterWake()
+                guard let self else { return }
+                if self.finishedForSleep {
+                    self.finishedForSleep = false
+                    self.refreshMonitors()
+                }
+                self.stream.verifyOutputAfterWake()
             }
         })
     }
@@ -3753,6 +3764,8 @@ final class RecordWorkspace: ObservableObject {
     /// Stops and finishes an active recording before macOS completes a forced sleep.
     /// Invoked via `DeskSleep`, which holds sleep back until this returns (up to macOS's 30-second limit).
     private func finishRecordingForSleep() async {
+        // The saved take leads back to setup, which would open the camera and screen just as the Mac sleeps.
+        finishedForSleep = phase != .idle && phase != .review
         switch phase {
         case .recording:
             await stopRecording(
@@ -3827,6 +3840,7 @@ final class RecordWorkspace: ObservableObject {
     /// Keeps all monitors running across `⌘Tab` whenever Lutty's window stays visible; pauses on occlusion,
     /// miniaturization, explicit Pause Preview, leaving Capture, or recording transitions.
     func refreshMonitors() {
+        guard !finishedForSleep else { return }
         let screenAuthorizedOrPicker: Bool = switch screen {
         case .none: false
         case .picker: pickerScreenFilter != nil
@@ -3945,6 +3959,9 @@ final class RecordWorkspace: ObservableObject {
         }
     }
 
+    /// A take was finished because the Mac is going to sleep. Previews stay closed until it wakes.
+    private var finishedForSleep = false
+
     /// Whether the take being recorded has lost its camera. The take's own capture feeds Stream until then.
     private(set) var recordedCameraEnded = false
 
@@ -3966,7 +3983,15 @@ final class RecordWorkspace: ObservableObject {
     }
 
     /// Whether the take being recorded has lost its screen. The take's own capture feeds Stream until then.
-    private var recordedScreenEnded = false
+    private(set) var recordedScreenEnded = false
+
+    /// Why the screen can't be changed now. While on air, a lost recorded screen can be replaced for the broadcast.
+    var screenSetupLockedReason: String? {
+        if stream.isOnAir, recordedScreenEnded, phase == .recording || phase == .finalising {
+            return nil
+        }
+        return setupLockedReason
+    }
 
     /// Whether Stream gets the screen from the live preview, rather than from the take being recorded.
     var previewOwnsScreenFeed: Bool {
@@ -5017,11 +5042,21 @@ final class RecordWorkspace: ObservableObject {
 
     /// Removes a camera lost mid-recording from what people see on air and remembers it in `missingDevices`.
     private func handleRecordedCameraEnded(reason: RecordInterruptionReason?) {
+        stream.clearCameraPicture()
         guard stream.isOnAir else { return }
         let lostID = cameraID
         let lostName = selectedCamera?.name ?? lostID.flatMap { RecordDevicePreferenceStore.deviceNames[$0] }
+        refreshPermissions()
         cameras = discovery.devices(for: .camera).filter(\.isConnected)
-        if let lostID {
+        if let lostID, cameras.contains(where: { $0.id == lostID }) {
+            // Still connected, so nothing would say it returned. The live preview takes over, and says so if it can't.
+            if permission(.camera) == .authorized {
+                refreshMonitors()
+            } else {
+                stream.recordedCameraEnded(
+                    missing: MissingDevice(stream: .camera, id: lostID, name: lostName), reason: .permissionRevoked)
+            }
+        } else if let lostID {
             let missing = MissingDevice(stream: .camera, id: lostID, name: lostName)
             missingDevices[.camera] = missing
             dismissedNoticeIDs.remove(RecordNotice.missingID(.camera))
@@ -5982,10 +6017,10 @@ extension RecordWorkspace {
             if sessionsFolder != resolvedExternal { sessionsFolder = resolvedExternal }
         }
         isUsingStreamDefaultLayout = false
-        if Self.layoutOptions.contains(where: { $0.id == state.layoutID })
-            || userLayouts.contains(where: { $0.id == state.layoutID })
-            || CompositeLayout.builtIn(id: state.layoutID) != nil {
+        if CompositeLayout.builtIn(id: state.layoutID) != nil {
             layoutID = state.layoutID
+        } else if CompositeLayout.builtIn(id: layoutID) == nil {
+            layoutID = "screen"
         }
         if let json = state.customLayoutJSON, let data = json.data(using: .utf8),
            let decoded = try? JSONDecoder().decode(CompositeLayout.self, from: data) {
@@ -6070,7 +6105,9 @@ extension RecordWorkspace {
             let wasLoading = loadingSetup
             loadingSetup = true
             layoutID = restored
-            if let builtIn = CompositeLayout.builtIn(id: restored) {
+            if let saved = try? RecordLayoutAssetStore.loadCaptureActiveLayout() {
+                activeLayout = saved
+            } else if let builtIn = CompositeLayout.builtIn(id: restored) {
                 activeLayout = builtIn
             }
             loadingSetup = wasLoading
@@ -6087,12 +6124,7 @@ extension RecordWorkspace {
             scenes: [initialScene]))
         setProjectTakesDirectory(nil)
         stopMicMonitor()
-        let camera = cameraPreview
-        let screenCapture = screenPreview
-        Task { @MainActor in
-            await camera.stop()
-            await screenCapture.stop(reason: .stopped)
-        }
+        // Stops the previews the next project doesn't need, without cutting off ones it has started.
         refreshMonitors()
     }
 }

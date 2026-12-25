@@ -239,6 +239,13 @@ struct CompositeSessionTests {
         #expect(restored.source(forID: "voice")?.offsetSeconds == 3.1)
         #expect(restored.source(forID: "voice")?.audioEdits == louder)
 
+        // A picture shown first was never moved, so it isn't moved when the silence comes back.
+        var titled = original
+        titled.sources.append(CompositeSource(id: "intro", path: "/orig/intro.png", role: .content, durationSeconds: 3, isStillImage: true))
+        let trimmed = CompositeDraft.apply(try proposal(for: titled, spoken), to: titled)
+        #expect(trimmed.appliedDraft?.startSeconds == 1)
+        #expect(CompositeDraft.turningOff(in: trimmed) == titled)
+
         // What the person already set isn't touched.
         var own = original
         own.sources[voiceIndex].audioEdits = louder

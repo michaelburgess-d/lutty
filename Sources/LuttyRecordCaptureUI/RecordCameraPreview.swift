@@ -3,6 +3,7 @@ import AVFoundation
 @preconcurrency import CoreImage
 import CoreMedia
 import CoreVideo
+import Combine
 import LuttyCore
 import os
 import SwiftUI
@@ -101,6 +102,31 @@ package final class RecordCameraPreview: ObservableObject {
     private let queue = DispatchQueue(label: "lutty.record.camera-preview")
 
     package var session: AVCaptureSession { box.session }
+    private var sessionEvents: Set<AnyCancellable> = []
+
+    package init() {
+        let center = NotificationCenter.default
+        // A camera that stops while running leaves its last picture behind, so it counts as a failure.
+        center.publisher(for: AVCaptureSession.runtimeErrorNotification, object: box.session)
+            .merge(with: center.publisher(for: AVCaptureSession.wasInterruptedNotification, object: box.session))
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, self.deviceID != nil else { return }
+                    self.failure = "The camera stopped."
+                }
+            }
+            .store(in: &sessionEvents)
+        center.publisher(for: AVCaptureSession.interruptionEndedNotification, object: box.session)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, self.deviceID != nil else { return }
+                    self.failure = nil
+                }
+            }
+            .store(in: &sessionEvents)
+    }
 
     /// Installs or removes a zero-MainActor-hop live `CVPixelBuffer` frame tap for Stream.
     /// When `nil`, any `AVCaptureVideoDataOutput` is removed so Capture preview has zero extra overhead.

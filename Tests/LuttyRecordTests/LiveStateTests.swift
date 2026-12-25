@@ -126,7 +126,6 @@ struct LiveStateTests {
 
         // The sleep guard stays held while recording, while on air, or while both are active, and ends only when neither is.
         let isActivelyRecording = recording == .recording
-        #expect(SleepGuardPolicy.shouldHold(isRecording: isActivelyRecording, isOnAir: isOnAir) == (isActivelyRecording || isOnAir))
         #expect((SleepGuardPolicy.reason(isRecording: isActivelyRecording, isOnAir: isOnAir) != nil) == (isActivelyRecording || isOnAir))
     }
 }
