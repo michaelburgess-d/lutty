@@ -401,13 +401,13 @@ private func loudestFrame(in samples: [Float], near second: Double) throws -> In
     while let chunk = try smallChunkMixer.next(maxFrames: 257) { smallChunkPCM += chunk }
     #expect(smallChunkPCM == exportPCM)
 
-    // Live seek parity during breath and pause recovery.
+    // Live seek parity during hold and pause recovery (both with non-zero mixer start frames).
     let dialogueReel = try UnifyLiveReel(sources: dialogueSources, plan: dialoguePlan, options: dialogueOptions,
                                          revisions: [Data([1])], engine: GradeEngine())
-    for start in [1.1, 2.96] {
+    for start in [2.15, 2.96] {
         let live = try await liveMix(dialogueReel, from: start)
         let wanted = Int(start * UnifyAudioMixer.rate) * 2
-        try #require(live.first * 2 <= wanted && live.first * 2 + live.samples.count == exportPCM.count)
+        try #require(live.first > 0 && live.first * 2 <= wanted && live.first * 2 + live.samples.count == exportPCM.count)
         let played = live.samples[(wanted - live.first * 2)...]
         let diff = zip(played, exportPCM[wanted...]).map { abs($0 - $1) }.max() ?? 1
         #expect(diff < 2e-3, "seek at \(start) s differed by \(diff)")
