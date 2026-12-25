@@ -1821,3 +1821,63 @@ def bundled_examples(cli, root):
     preview = root / "flower.jpg"
     cli.call("look", "compare", "normalized", preview)
     assert probe(preview)["width"] >= 4000
+
+
+@scenario(name="export_inspect", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("export",))
+def export_inspect(cli, root):
+    """An exported file is compared with what it was meant to be, so lost sound, a cut-off file and a silence nobody
+    asked for are found, and a pause that was asked for is not."""
+    def ffmpeg(*args):
+        subprocess.run(["ffmpeg", "-v", "error", "-y", *map(str, args)], check=True, timeout=20)
+
+    def checks(report, severity):
+        return [item["check"] for item in report["findings"] if item["severity"] == severity]
+
+    cli.call("workspace", "init")
+    clip = root / "flash-and-tone.mp4"
+    ffmpeg("-f", "lavfi", "-i", "testsrc2=s=160x90:r=25:d=4,drawbox=c=white:t=fill:enable='between(t,2,2.08)'",
+           "-f", "lavfi", "-i", "sine=frequency=450:sample_rate=48000:duration=4",
+           "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", clip)
+    cli.call("media", "add", clip)
+    cli.call("grade", "auto", "off")
+
+    # The export's own check is saved with the job, and a full scan of the untouched file agrees.
+    [job] = cli.call("export", "run", root / "plain", "--preset", "custom")["jobs"]
+    [saved] = job["deliveries"]
+    assert saved["report"]["mode"] == "quick" and saved["report"]["outcome"] == "passed", saved
+    [good] = cli.call("export", "inspect", job["id"], "--full")["files"]
+    assert good["report"]["outcome"] == "passed" and not good["changedSinceExport"], good
+    assert str(root) not in json.dumps(good)
+
+    # Another file in its place gets no benefit from that pass.
+    output = Path(job["output"])
+    original = root / "original.mp4"
+    shutil.copy(output, original)
+    ffmpeg("-i", original, "-an", "-c", "copy", output)
+    [silent] = cli.call("export", "inspect", job["id"])["files"]
+    assert silent["changedSinceExport"] and silent["report"]["outcome"] == "failed", silent
+    assert "stream-inventory" in checks(silent["report"], "failure"), silent
+
+    # A file that stops part-way.
+    cut = root / "cut.mp4"
+    cut.write_bytes(original.read_bytes()[: original.stat().st_size * 6 // 10])
+    assert cli.call("export", "inspect", cut, without_workspace=True)["outcome"] == "failed"
+
+    # A silence nobody asked for is a warning with its time.
+    ffmpeg("-i", original, "-af", "volume=0:enable='between(t,1,2.5)'", "-c:v", "copy", "-c:a", "aac", output)
+    [dropped] = cli.call("export", "inspect", job["id"], "--full")["files"]
+    [gap] = [item for item in dropped["report"]["findings"] if item["check"] == "silent-interval"]
+    assert dropped["report"]["outcome"] == "warnings" and gap["severity"] == "warning", dropped
+    assert abs(gap["range"]["start"] - 1) < 0.15 and abs(gap["range"]["end"] - 2.5) < 0.15, gap
+
+    # A scan that is stopped is never a pass.
+    stopped = cli.call("export", "inspect", original, "--full", "--seconds", 0, without_workspace=True)
+    assert stopped["outcome"] == "cancelled", stopped
+
+    # A pause left in the edit is meant.
+    middle = cli.call("timeline", "split", 1)["splitID"]
+    cli.call("timeline", "split", 2.5)
+    cli.call("timeline", "delete", middle, "--keep-gap")
+    [paused] = cli.call("export", "run", root / "pause", "--preset", "custom")["jobs"]
+    [meant] = cli.call("export", "inspect", paused["id"], "--full")["files"]
+    assert meant["report"]["outcome"] == "passed", meant

@@ -8896,6 +8896,11 @@
       "inCLIdoc": true
     },
     {
+      "id": "export inspect",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
       "id": "export cancel",
       "inCapabilities": true,
       "inCLIdoc": true

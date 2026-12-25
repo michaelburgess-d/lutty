@@ -943,6 +943,8 @@ public enum ProductionExport {
     package struct Published: Sendable {
         package let identity: UnifyFileIdentity
         package let warnings: [String]
+        /// The check of the finished file. It still applies to the file once that has been moved into place.
+        package let delivery: DeliveryRecord
     }
 
     package static func runVerified(source: URL, grade: Grade, destination: URL, preset: String, aspect: String,
@@ -1110,6 +1112,7 @@ public enum ProductionExport {
             }
         }
         var warnings: [String] = smartMaskWarnings
+        var expected: DeliveryExpectation?
         if configuration.outputsVideo {
             let retimed = grade.timeline.hasRetimeEdits
             let video = try await ExportVideoSource(source, timeline: grade.timeline, useNativeRetiming: retimed)
@@ -1185,6 +1188,8 @@ public enum ProductionExport {
                     grade: exportGrade, engine: engine, loudness: loudness, includeLocation: effectiveVideoLocation,
                     audioCalibration: &audioCalibration, progress: progress)
                 warnings = smartMaskWarnings + write.warnings
+                expected = .plan(plan, isVideo: true, audioTracks: write.audioTracks, timeline: exportGrade.timeline,
+                                 sourceDuration: videoDurationForMasks, audio: exportGrade.audio)
                 if let tools {
                     await progress?(.remuxing)
                     _ = try folder.verifiedFile(encodeDestination)
@@ -1284,6 +1289,8 @@ public enum ProductionExport {
                                    sourceIsHDR: posterSourceIsHDR, reusing: &drawn)
                 }
                 try folder.recordWritten(staging)
+                expected = .plan(plan, isVideo: false, audioTracks: 0, timeline: TimelineEdits(), sourceDuration: nil,
+                                 audio: AudioEdits())
                 guard let target = plan.targetBytes else { break }
                 let actual = try folder.verifiedFile(staging).size
                 guard actual > target else { break }
@@ -1313,6 +1320,8 @@ public enum ProductionExport {
                                    includeLocation: includeLocation, reusing: &drawn)
                 }
                 try folder.recordWritten(staging)
+                expected = .plan(plan, isVideo: false, audioTracks: 0, timeline: TimelineEdits(), sourceDuration: nil,
+                                 audio: AudioEdits())
                 guard let target = plan.targetBytes else { break }
                 let actual = try folder.verifiedFile(staging).size
                 guard actual > target else { break }
@@ -1330,12 +1339,14 @@ public enum ProductionExport {
         }
         let encoded = try folder.verifiedFile(staging)
         try Task.checkCancellation()
+        let delivery = try await DeliveryRecord.beforeDelivery(
+            of: staging, expecting: expected ?? DeliveryExpectation(kind: configuration.outputsVideo ? .video : .still))
         if let onStaged {
             await onStaged(staging)
             try Task.checkCancellation()
         }
         let identity = try ExportPublication.publish(staging, expected: encoded.identity, to: destination)
-        return Published(identity: identity, warnings: warnings)
+        return Published(identity: identity, warnings: warnings, delivery: delivery)
     }
 
     private static func outputSize(_ url: URL) throws -> Int64 {

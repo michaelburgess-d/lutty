@@ -82,6 +82,8 @@ public struct CompositionExportResult: Equatable, Sendable {
     public let audioFramesWritten: Int64
     public let fileSizeBytes: Int64
     public let receipt: String
+    /// The check of the finished file.
+    public let delivery: DeliveryRecord
 
     public init(
         destination: URL,
@@ -91,7 +93,8 @@ public struct CompositionExportResult: Equatable, Sendable {
         videoFramesWritten: Int,
         audioFramesWritten: Int64,
         fileSizeBytes: Int64,
-        receipt: String
+        receipt: String,
+        delivery: DeliveryRecord
     ) {
         self.destination = destination
         self.duration = duration
@@ -101,6 +104,7 @@ public struct CompositionExportResult: Equatable, Sendable {
         self.audioFramesWritten = audioFramesWritten
         self.fileSizeBytes = fileSizeBytes
         self.receipt = receipt
+        self.delivery = delivery
     }
 }
 
@@ -352,6 +356,11 @@ public enum CompositionExportPipeline {
         try Task.checkCancellation()
         let verified = try staging.verifiedFile(stagedURL)
         try Task.checkCancellation()
+        let record = try await DeliveryRecord.beforeDelivery(of: stagedURL, expecting: DeliveryExpectation(
+            kind: .video, width: width, height: height, codec: delivery.codec.rawValue,
+            container: delivery.container.rawValue, dynamicRange: delivery.dynamicRange,
+            audioTracks: audioInput == nil ? 0 : 1, duration: duration.seconds,
+            frameDuration: frameRate.frameDuration.seconds))
         let identity = try ExportPublication.publish(stagedURL, expected: verified.identity, to: destination)
 
         await progress?(1.0)
@@ -364,7 +373,8 @@ public enum CompositionExportPipeline {
             videoFramesWritten: videoFramesWrittenLock.withLock { $0 },
             audioFramesWritten: audioFramesWrittenLock.withLock { $0 },
             fileSizeBytes: verified.size,
-            receipt: ExportPublication.receipt(for: identity)
+            receipt: ExportPublication.receipt(for: identity),
+            delivery: record
         )
     }
 

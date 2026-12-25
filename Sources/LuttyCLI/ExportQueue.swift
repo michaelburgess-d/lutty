@@ -229,6 +229,7 @@ enum ExportQueue {
                 switch result {
                 case let .success(output):
                     state[index].metadata = output.metadata
+                    state[index].deliveries = output.deliveries
                     state[index].stagedIdentity = ExportPublication.receipt(for: output.identity)
                     state[index].publicationDestination = destination.path
                     state[index].status = "publishing"
@@ -420,6 +421,7 @@ enum ExportQueue {
         retried.status = "waiting"
         retried.error = nil
         retried.metadata = nil
+        retried.deliveries = nil
         retried.stagedIdentity = nil
         retried.publicationDestination = nil
         var names = ExportNames(jobs: state.jobs)

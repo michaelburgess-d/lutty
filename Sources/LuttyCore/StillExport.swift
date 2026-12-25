@@ -10,6 +10,7 @@ extension ProductionExport {
         package let stagedURL: URL
         package let identity: UnifyFileIdentity
         package let bytes: Int64
+        package let delivery: DeliveryRecord
     }
 
     package struct StagedCarouselSplit: Sendable {
@@ -24,6 +25,7 @@ extension ProductionExport {
         package let destination: URL
         package let identity: UnifyFileIdentity
         package let bytes: Int64
+        package let delivery: DeliveryRecord
     }
 
     package struct PublishedCarouselSplit: Sendable {
@@ -410,8 +412,14 @@ extension ProductionExport {
         }
         let verified = try stagedFiles.map { try folder.verifiedFile($0) }
         try Task.checkCancellation()
-        let slides = zip(stagedFiles, verified).map { url, file in
-            StagedCarouselSlide(stagedURL: url, identity: file.identity, bytes: file.size)
+        var expectation = DeliveryExpectation.plan(initialPlan, isVideo: false, audioTracks: 0, timeline: TimelineEdits(),
+                                                   sourceDuration: nil, audio: AudioEdits())
+        expectation.width = split.slideWidth
+        expectation.height = split.slideHeight
+        var slides: [StagedCarouselSlide] = []
+        for (url, file) in zip(stagedFiles, verified) {
+            let delivery = try await DeliveryRecord.beforeDelivery(of: url, expecting: expectation)
+            slides.append(StagedCarouselSlide(stagedURL: url, identity: file.identity, bytes: file.size, delivery: delivery))
         }
         return StagedCarouselSplit(slides: slides, split: split, warnings: smartMaskWarnings + initialPlan.warnings)
     }
@@ -432,7 +440,8 @@ extension ProductionExport {
             let destination = destinations[index]
             do {
                 let identity = try ExportPublication.publish(slide.stagedURL, expected: slide.identity, to: destination)
-                published.append(PublishedCarouselSlide(destination: destination, identity: identity, bytes: slide.bytes))
+                published.append(PublishedCarouselSlide(destination: destination, identity: identity, bytes: slide.bytes,
+                                                        delivery: slide.delivery))
             } catch let publishError {
                 var remainingPaths: [String] = []
                 for earlier in published {
