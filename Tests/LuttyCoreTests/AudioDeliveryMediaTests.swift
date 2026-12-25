@@ -72,6 +72,32 @@ func exportsKeepEarlyAudioWithAndWithoutNormalize(normalize: Bool) async throws 
     #expect(abs(frequency - 880) < 30, "heard \(frequency) Hz just before the cut")
 }
 
+/// Measuring loudness had no limit of its own, so a read that never returned left the app's export waiting for ever.
+@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1)), arguments: [false, true])
+func anExportStopsWhenItsLoudnessMeasurementStalls(retimed: Bool) async throws {
+    let directory = try scratchDirectory("LuttyStall")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let source = try await makeAudioClip(in: directory, name: "stall", seconds: 2) { frame, _ in tone(frame, amplitude: 0.3) }
+    var grade = Grade()
+    grade.audio.normalizeLoudness = true
+    if retimed {
+        let shot = try #require(grade.timeline.segments(sourceDuration: 2).first).id
+        let half = try #require(RationalRate(numerator: 1, denominator: 2))
+        let slowed = grade.timeline.setSpeed(segmentID: shot, rate: half, audioMode: .varispeed,
+                                             slowMotionMethod: .nearest, sourceDuration: CMTime(value: 2, timescale: 1))
+        try #require(slowed)
+    }
+    let output = directory.appending(path: "stalled.mov")
+    let error = await #expect(throws: LuttyError.self) {
+        _ = try await ProductionExport.runVerified(
+            source: source, grade: grade, destination: output, preset: "high-def-video", aspect: "keep",
+            includeLocation: false, settings: [:], stallTimeout: .nanoseconds(1))
+    }
+    let message = error?.localizedDescription ?? ""
+    #expect(message.contains("measuring loudness") || message.contains("preparing audio"), "\(message)")
+    #expect(!FileManager.default.fileExists(atPath: output.path))
+}
+
 /// The preview once measured loudness as if every cut were plain, and so played at another level than the export.
 @Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1)))
 func loudnessCountsTheSoundTransitionsBringIn() async throws {
