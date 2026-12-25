@@ -202,5 +202,23 @@ struct CaptureNoticesTests {
         let none = CaptureDeviceResolver.resolve(.microphone, wantedID: "shure", wantsNone: true, connected: [builtIn])
         #expect(none.deviceID == nil)
         #expect(none.missing == nil)
+
+        // Using the macOS screen picker without permission keeps any previously saved screen,
+        // while deliberately choosing None clears it.
+        #expect(SavedScreenChoice.valueToSave(
+            selectionSaved: "none", isEphemeralPicker: true, missingScreen: nil, previousSaved: "display:1"
+        ) == "display:1")
+        #expect(SavedScreenChoice.valueToSave(
+            selectionSaved: "none", isEphemeralPicker: true, missingScreen: nil, previousSaved: nil
+        ) == nil)
+        #expect(SavedScreenChoice.valueToSave(
+            selectionSaved: "none", isEphemeralPicker: false, missingScreen: nil, previousSaved: "display:1"
+        ) == "none")
+        #expect(SavedScreenChoice.valueToSave(
+            selectionSaved: "display:2", isEphemeralPicker: false, missingScreen: nil, previousSaved: "display:1"
+        ) == "display:2")
+        #expect(SavedScreenChoice.valueToSave(
+            selectionSaved: "none", isEphemeralPicker: false, missingScreen: "display:1", previousSaved: "display:1"
+        ) == "display:1")
     }
 }

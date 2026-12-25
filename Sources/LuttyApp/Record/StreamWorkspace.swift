@@ -342,7 +342,13 @@ final class StreamWorkspace: ObservableObject {
         case .openCameraSettings: record.openPrivacySettings(.camera)
         case .openScreenSettings: record.openPrivacySettings(.screen)
         case .chooseCamera: record.revealSources()
-        case .chooseScreen: record.presentScreenPicker()
+        case .chooseScreen:
+            if record.permission(.screen) == .authorized {
+                record.refreshScreenTargets()
+                record.revealSources()
+            } else {
+                record.presentScreenPicker()
+            }
         case .chooseLayout: record.revealAndHighlightSection(record.section == .stream ? "record.stream" : "record.layout")
         case .chooseOutput:
             if record.section == .stream {
@@ -500,6 +506,7 @@ final class StreamWorkspace: ObservableObject {
         streamStageVisible = visible
         if visible {
             refreshAvailableDisplays()
+            if record?.screenTargets == nil { record?.refreshScreenTargets() }
         }
         syncCompositorLifecycle()
         record?.refreshMonitors()

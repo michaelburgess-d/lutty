@@ -78,7 +78,8 @@ struct RecordPermissionRow: View {
     }
 }
 
-/// The screen row: Choose Screen… and the menu of recent and listed screens, windows and apps.
+/// The screen row: Lutty's remembered screen list when Screen Recording is allowed, or the macOS picker for
+/// this session otherwise.
 struct RecordScreenPicker: View {
     @ObservedObject var record: RecordWorkspace
 
@@ -87,13 +88,18 @@ struct RecordScreenPicker: View {
             LuttyFormRow("Screen", field: true) { RecordScreenControls(record: record) }
             if record.permission(.screen) != .authorized {
                 LuttyRowNote(
-                    "Choose Screen… shares a display, window or app for this session only, without the Screen Recording permission.",
+                    "Choose Screen… shares a display, window or app for this session only, without Screen Recording permission. Your last saved screen is kept.",
                     font: LuttyTheme.captionFont
                 )
             }
             if let error = record.pickerScreenError {
                 LuttyBanner(severity: .warning, message: error, systemImage: "display.trianglebadge.exclamationmark",
                             dismissal: .dismiss(record.dismissPickerScreenError))
+            }
+        }
+        .onAppear {
+            if record.permission(.screen) == .authorized, record.screenTargets == nil {
+                record.refreshScreenTargets()
             }
         }
     }
@@ -104,101 +110,94 @@ private struct RecordScreenControls: View {
 
     var body: some View {
         let locked = record.setupLockedReason
-        return HStack(spacing: 4) {
-            Button {
-                record.presentScreenPicker()
+        let labelText = record.missingScreenMessage ?? (record.screen == .none ? "Choose Screen…" : screenTitle)
+        if record.permission(.screen) == .authorized {
+            Menu {
+                RecordScreenMenuContent(record: record)
             } label: {
-                HStack(spacing: 5) {
-                    Text(record.missingScreenMessage ?? (record.screen == .none ? "Choose Screen…" : screenTitle))
+                HStack(spacing: 7) {
+                    Text(labelText)
                         .lineLimit(1)
                         .truncationMode(.middle)
                     Spacer(minLength: 0)
                     if record.loadingScreenTargets {
                         ProgressView().controlSize(.mini)
                     }
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(LuttyTheme.microFont.weight(.semibold))
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .accessibilityHidden(true)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .foregroundStyle(LuttyTheme.primary)
+                .padding(.horizontal, 9)
+                .frame(maxWidth: .infinity, minHeight: LuttyTheme.formControlHeight, alignment: .leading)
+                .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius) }
+                .contentShape(Rectangle())
             }
-            .buttonStyle(LuttyButtonStyle())
+            .menuIndicator(.hidden)
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .luttyPressFocus(cornerRadius: LuttyTheme.fieldCornerRadius)
             .accessibilityLabel("Screen")
             .accessibilityValue(record.missingScreenMessage ?? screenTitle)
             .optionTooltip(
                 "Choose Screen…",
-                detail: "Share a display, window or app for this session only, without the Screen Recording permission. Lutty’s own windows are always left out."
+                detail: "Choose a display, window or app to share. Your choice is remembered. Lutty’s own windows are always left out."
             )
-            .luttyDisabled(reason: locked)
-
-            LuttyIconMenu(
-                title: "Screen Options",
-                systemImage: "chevron.down",
-                detail: "Clear screen, pick a recent target, or choose from all screens and windows.",
-                disabledReason: locked
-            ) {
-                screenItem(.none, "None")
+            .luttyDisabled(reason: locked, title: "Screen")
+        } else {
+            HStack(spacing: 4) {
                 Button {
                     record.presentScreenPicker()
                 } label: {
-                    if record.screen == .picker {
-                        Label("Choose Screen…", systemImage: "checkmark")
-                    } else {
-                        Text("Choose Screen…")
-                    }
-                }
-                Divider()
-                if record.permission(.screen) != .authorized {
-                    Button("Allow Persistent List…") { record.requestPermission(.screen) }
-                } else {
-                    if !record.recentScreenTargets.isEmpty {
-                        Section("Recent") {
-                            ForEach(record.recentScreenTargets.prefix(3)) { recent in
-                                screenItem(recent.selection, recent.title)
-                            }
+                    HStack(spacing: 5) {
+                        Text(labelText)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer(minLength: 0)
+                        if record.loadingScreenTargets {
+                            ProgressView().controlSize(.mini)
                         }
-                        Divider()
                     }
-                    if let targets = record.screenTargets {
-                        Menu("All Screens and Windows") {
-                            if !targets.displays.isEmpty {
-                                Section("Displays") {
-                                    ForEach(targets.displays, id: \.displayID) { display in
-                                        screenItem(.display(display.displayID), display.name)
-                                    }
-                                }
-                            }
-                            if !targets.windows.isEmpty {
-                                Section("Windows") {
-                                    ForEach(targets.windows, id: \.windowID) { window in
-                                        screenItem(.window(window.windowID), window.displayName)
-                                    }
-                                }
-                            }
-                            if !targets.applications.isEmpty {
-                                Section("Apps") {
-                                    ForEach(targets.applications, id: \.bundleIdentifier) { app in
-                                        let displayID = record.preferredDisplayID(forApplication: app.bundleIdentifier)
-                                        screenItem(.application(app.bundleIdentifier, displayID: displayID), app.name)
-                                    }
-                                }
-                            }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(LuttyButtonStyle())
+                .accessibilityLabel("Screen")
+                .accessibilityValue(record.missingScreenMessage ?? screenTitle)
+                .optionTooltip(
+                    "Choose Screen…",
+                    detail: "Share a display, window or app for this session only, without Screen Recording permission. Your last saved screen is kept. Lutty’s own windows are always left out."
+                )
+                .luttyDisabled(reason: locked)
+
+                LuttyIconMenu(
+                    title: "Screen Options",
+                    systemImage: "chevron.down",
+                    detail: "Clear screen, or allow Screen Recording so Lutty remembers your choice.",
+                    disabledReason: locked
+                ) {
+                    Button {
+                        record.chooseScreen(.none)
+                    } label: {
+                        if record.screen == .none, record.missingScreen == nil {
+                            Label("None", systemImage: "checkmark")
+                        } else {
+                            Text("None")
+                        }
+                    }
+                    Button {
+                        record.presentScreenPicker()
+                    } label: {
+                        if record.screen == .picker {
+                            Label("Choose Screen…", systemImage: "checkmark")
+                        } else {
+                            Text("Choose Screen…")
                         }
                     }
                     Divider()
-                    Button("Refresh List", action: record.refreshScreenTargets)
+                    Button("Allow Screen Recording…") { record.requestPermission(.screen) }
                 }
             }
-        }
-    }
-
-    private func screenItem(_ selection: RecordScreenSelection, _ title: String) -> some View {
-        Button {
-            record.chooseScreen(selection)
-        } label: {
-            let isSelected: Bool = switch (record.screen, selection) {
-            case let (.application(a, _), .application(b, _)): a == b
-            case (.none, .none): record.missingScreen == nil
-            default: record.screen == selection
-            }
-            if isSelected { Label(title, systemImage: "checkmark") } else { Text(title) }
         }
     }
 
@@ -224,6 +223,110 @@ private struct RecordScreenControls: View {
         guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle) else { return "App" }
         let name = FileManager.default.displayName(atPath: url.path)
         return name.hasSuffix(".app") ? String(name.dropLast(4)) : name
+    }
+}
+
+/// Lutty's own screen list (None, Recent, Displays, Windows, Apps), whose choice is remembered.
+struct RecordScreenMenuContent: View {
+    @ObservedObject var record: RecordWorkspace
+
+    var body: some View {
+        screenItem(.none, "None")
+        if !record.recentScreenTargets.isEmpty {
+            Divider()
+            Section("Recent") {
+                ForEach(record.recentScreenTargets.prefix(3)) { recent in
+                    screenItem(recent.selection, recent.title)
+                }
+            }
+        }
+        if let targets = record.screenTargets {
+            if !targets.displays.isEmpty {
+                Divider()
+                Section("Displays") {
+                    ForEach(targets.displays, id: \.displayID) { display in
+                        screenItem(.display(display.displayID), display.name)
+                    }
+                }
+            }
+            if !targets.windows.isEmpty {
+                Menu("Windows") {
+                    ForEach(targets.windows, id: \.windowID) { window in
+                        screenItem(.window(window.windowID), window.displayName)
+                    }
+                }
+            }
+            if !targets.applications.isEmpty {
+                Menu("Apps") {
+                    ForEach(targets.applications, id: \.bundleIdentifier) { app in
+                        let displayID = record.preferredDisplayID(forApplication: app.bundleIdentifier)
+                        screenItem(.application(app.bundleIdentifier, displayID: displayID), app.name)
+                    }
+                }
+            }
+        } else if record.loadingScreenTargets {
+            Divider()
+            Text("Loading displays and windows…")
+        }
+        Divider()
+        Button("Refresh List", action: record.refreshScreenTargets)
+    }
+
+    private func screenItem(_ selection: RecordScreenSelection, _ title: String) -> some View {
+        Button {
+            record.chooseScreen(selection)
+        } label: {
+            let isSelected: Bool = switch (record.screen, selection) {
+            case let (.application(a, _), .application(b, _)): a == b
+            case (.none, .none): record.missingScreen == nil
+            default: record.screen == selection
+            }
+            if isSelected { Label(title, systemImage: "checkmark") } else { Text(title) }
+        }
+    }
+}
+
+/// Readiness fix button that opens Lutty's own remembered screen list when Screen Recording is allowed.
+struct RecordScreenFixMenu: View {
+    @ObservedObject var record: RecordWorkspace
+    let title: String
+    var prominent = false
+    var compact = false
+
+    var body: some View {
+        let radius = compact ? LuttyTheme.fieldCornerRadius : LuttyTheme.controlCornerRadius
+        let minHeight: CGFloat = compact ? 26 : LuttyTheme.actionMinSize
+        Menu {
+            RecordScreenMenuContent(record: record)
+        } label: {
+            HStack(spacing: 5) {
+                Text(title)
+                Image(systemName: "chevron.down")
+                    .font(LuttyTheme.microFont.weight(.semibold))
+                    .accessibilityHidden(true)
+            }
+            .foregroundStyle(prominent ? LuttyTheme.accentInk : LuttyTheme.primary)
+            .padding(.horizontal, compact ? 9 : 12)
+            .frame(minHeight: minHeight)
+            .background {
+                RoundedRectangle(cornerRadius: radius)
+                    .fill(prominent ? LuttyTheme.accent : LuttyTheme.surface)
+            }
+            .contentShape(Rectangle())
+        }
+        .menuIndicator(.hidden)
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .fixedSize()
+        .luttyPressFocus(cornerRadius: radius)
+        .accessibilityLabel(title)
+        .optionTooltip(title, detail: "Choose a display, window or app to share. Your choice is remembered.")
+        .luttyDisabled(reason: record.setupLockedReason, title: title)
+        .onAppear {
+            if record.permission(.screen) == .authorized, record.screenTargets == nil {
+                record.refreshScreenTargets()
+            }
+        }
     }
 }
 

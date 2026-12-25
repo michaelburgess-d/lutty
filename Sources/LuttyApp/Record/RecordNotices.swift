@@ -92,6 +92,8 @@ struct RecordNotice: Identifiable {
                 actions.append(Action(title: fix.title, isProminent: true) { [weak stream] in
                     switch fix {
                     case .chooseCamera, .chooseLayout, .chooseOutput: showRecord { stream?.perform(fix) }
+                    case .chooseScreen where stream?.record?.permission(.screen) == .authorized:
+                        showRecord { stream?.perform(fix) }
                     default: stream?.perform(fix)
                     }
                 })

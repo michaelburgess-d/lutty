@@ -121,3 +121,20 @@ public enum MissingSourceText {
         }
     }
 }
+
+/// What `RecordPreferences.screen` keeps when the screen choice changes.
+///
+/// The macOS system picker lasts only for the current session, so choosing a screen there leaves any previously
+/// saved screen untouched. Deliberately choosing None clears it.
+public enum SavedScreenChoice {
+    public static func valueToSave(
+        selectionSaved: String,
+        isEphemeralPicker: Bool,
+        missingScreen: String?,
+        previousSaved: String?
+    ) -> String? {
+        if let missingScreen { return missingScreen }
+        if isEphemeralPicker { return previousSaved }
+        return selectionSaved
+    }
+}

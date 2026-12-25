@@ -2852,7 +2852,12 @@ final class RecordWorkspace: ObservableObject {
             }
             prefs.camera = saved(.camera, cameraID, before: prefs.camera, in: cameras)
             prefs.microphone = saved(.microphone, microphoneID, before: prefs.microphone, in: microphones)
-            prefs.screen = missingScreen ?? screen.saved
+            prefs.screen = SavedScreenChoice.valueToSave(
+                selectionSaved: screen.saved,
+                isEphemeralPicker: screen == .picker,
+                missingScreen: missingScreen,
+                previousSaved: prefs.screen
+            )
         }
         prefs.systemAudio = systemAudio
         prefs.separateVoiceFile = separateVoiceFile
