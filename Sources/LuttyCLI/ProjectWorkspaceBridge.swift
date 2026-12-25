@@ -1125,7 +1125,8 @@ enum ProjectWorkspaceBridge {
                 }
                 let didPersist = try await persistWorkspaceState(
                     update, previous: before.state, previousSnapshot: before.snapshot, into: &opened)
-                if command["dry-run"] == nil, didPersist || !moves.isEmpty {
+                // An undo can find its change already made, and still has to move to redo.
+                if command["dry-run"] == nil, didPersist || !moves.isEmpty || id == "history undo" || id == "history redo" {
                     await persistProjectHistory(
                         updated: update,
                         previous: state,

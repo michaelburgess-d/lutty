@@ -322,8 +322,10 @@ struct WorkspaceHistory: Codable {
                 decision.autoBias == (direction == .undo ? after : before)
             case .styles(let before, let after):
                 StylesState(decision).normalizedEquals(direction == .undo ? after : before)
-            // A file that comes back with an old look loses its link outside history, which must not block undo.
-            case .lookLink: true
+            // A file that comes back with an old look loses its link outside history, which must not block undo. One that
+            // has since joined another group must.
+            case .lookLink(let before, let after):
+                decision.lookLink == nil || decision.lookLink == (direction == .undo ? after : before)
             case .picture(let before, let after):
                 (decision.picture ?? PictureAdjustments()) == ((direction == .undo ? after : before) ?? PictureAdjustments())
             case .shotGrades(let before, let after):
