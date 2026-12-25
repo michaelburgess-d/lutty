@@ -13,19 +13,54 @@ public struct UnifyCommit: Codable, Equatable, Sendable {
     public static let filesName = "files.json"
     public static let optionsName = "options.json"
 
-    /// Absolute file URLs in reel order, without repeats (the manifest convention).
+    /// Absolute file URLs in reel order. A file may appear more than once, each with its own shot ID and settings.
     public private(set) var files: [URL]
     /// Options as exported, never the half-size draft variant.
     public private(set) var options: UnifyOptions
 
     public init(files: [URL], options: UnifyOptions) {
-        var seen: Set<String> = []
         // Rebuilt from the standardized path so equal files compare equal whatever base URL they were made with.
-        self.files = files.map { URL(fileURLWithPath: $0.standardizedFileURL.path) }.filter { seen.insert($0.path).inserted }
+        let normalized = files.map { URL(fileURLWithPath: $0.standardizedFileURL.path) }
+        self.files = normalized
         var options = options
         options.draft = false
-        // A shot's settings leave the reel with it, however it was removed.
-        options.shots = options.shots.filter { seen.contains($0.key) }
+
+        let hasRepeats = Set(normalized.map(\.path)).count < normalized.count
+        if hasRepeats {
+            let ids: [String]
+            if let existing = options.shotIDs, existing.count == normalized.count,
+               Set(existing).count == existing.count, existing.allSatisfy({ !$0.isEmpty }) {
+                ids = existing.map { $0.hasPrefix("/") ? URL(fileURLWithPath: $0).standardizedFileURL.path : $0 }
+            } else {
+                var used: Set<String> = []
+                ids = normalized.map { url in
+                    if used.insert(url.path).inserted { return url.path }
+                    let synthetic = UnifyOptions.nextShotID(existing: used)
+                    used.insert(synthetic)
+                    return synthetic
+                }
+            }
+            let liveIDs = Set(ids)
+            options.shotIDs = ids
+            options.shots = options.shots.filter { liveIDs.contains($0.key) }
+        } else {
+            // No file repeats: canonicalise any surviving synthetic ID back to the file's path so a single-use Reel
+            // encodes identically to before without writing `shotIDs`.
+            if let existing = options.shotIDs, existing.count == normalized.count {
+                var migrated: [String: UnifyShotSettings] = [:]
+                for (url, id) in zip(normalized, existing) {
+                    let key = id.hasPrefix("/") ? URL(fileURLWithPath: id).standardizedFileURL.path : id
+                    if let settings = options.shots[key] ?? options.shots[url.path], !settings.isEmpty {
+                        migrated[url.path] = settings
+                    }
+                }
+                options.shots = migrated
+            } else {
+                let livePaths = Set(normalized.map(\.path))
+                options.shots = options.shots.filter { livePaths.contains($0.key) }
+            }
+            options.shotIDs = nil
+        }
         self.options = options
     }
 
@@ -54,9 +89,9 @@ public struct UnifyCommit: Codable, Equatable, Sendable {
     public func label(from previous: UnifyCommit) -> String {
         if files != previous.files {
             let (now, before) = (Set(files), Set(previous.files))
-            if now == before { return "Reorder Unify Media" }
-            if before.isSubset(of: now) { return "Add Unify Media" }
-            if now.isSubset(of: before) { return "Remove Unify Media" }
+            if files.count == previous.files.count && now == before { return "Reorder Unify Media" }
+            if files.count > previous.files.count && before.isSubset(of: now) { return "Add Unify Media" }
+            if files.count < previous.files.count && now.isSubset(of: before) { return "Remove Unify Media" }
             return "Change Unify Media"
         }
         let old = previous.options
@@ -132,12 +167,23 @@ public struct UnifyCommit: Codable, Equatable, Sendable {
             audio["soundtrack"] = URL(fileURLWithPath: expanded, relativeTo: directory).standardizedFileURL.path
             object["audio"] = audio
         }
+        if let rawShotIDs = object["shotIDs"] as? [String] {
+            object["shotIDs"] = rawShotIDs.map { id -> String in
+                guard !id.isEmpty, !UnifyOptions.isSyntheticShotID(id) else { return id }
+                let expanded = (id as NSString).expandingTildeInPath
+                return URL(fileURLWithPath: expanded, relativeTo: directory).standardizedFileURL.path
+            }
+        }
         if let rawShots = object["shots"] as? [String: Any] {
             var resolved: [String: Any] = [:]
             for (path, value) in rawShots where !path.isEmpty {
-                let expanded = (path as NSString).expandingTildeInPath
-                let absolute = URL(fileURLWithPath: expanded, relativeTo: directory).standardizedFileURL.path
-                resolved[absolute] = value
+                if UnifyOptions.isSyntheticShotID(path) {
+                    resolved[path] = value
+                } else {
+                    let expanded = (path as NSString).expandingTildeInPath
+                    let absolute = URL(fileURLWithPath: expanded, relativeTo: directory).standardizedFileURL.path
+                    resolved[absolute] = value
+                }
             }
             object["shots"] = resolved
         }

@@ -87,6 +87,7 @@ public extension Unify {
         let shouldMeasureSpeech = measuresSpeech ?? (options.audio.soundtrack != nil && options.audio.duck)
 
         var items: [UnifyItem] = []
+        var healthyIndices: [Int] = []
         var itemIssues = initialIssues
         async let pendingSoundtrack = analyzeSoundtrack(ifSet: soundtrackURL)
         try await analyzeInOrder(sources, engine: engine, measuresSpeech: shouldMeasureSpeech) { index, result in
@@ -94,6 +95,7 @@ public extension Unify {
             try Task.checkCancellation()
             do {
                 items.append(try result.get())
+                healthyIndices.append(index)
             } catch let error as CancellationError {
                 throw error
             } catch {
@@ -116,7 +118,11 @@ public extension Unify {
 
         let soundtrack = try await pendingSoundtrack
         try Task.checkCancellation()
-        let plan = try plan(items: items, options: options, soundtrack: soundtrack, itemIssues: itemIssues)
+        var effectiveOptions = options
+        if let existingIDs = options.shotIDs, existingIDs.count == sources.count {
+            effectiveOptions.shotIDs = healthyIndices.map { existingIDs[$0] }
+        }
+        let plan = try plan(items: items, options: effectiveOptions, soundtrack: soundtrack, itemIssues: itemIssues)
         await progress?(1)
         try Task.checkCancellation()
         return UnifyProject(items: items, soundtrack: soundtrack, plan: plan)

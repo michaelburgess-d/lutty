@@ -144,7 +144,8 @@ def plan_order_and_options(cli, root):
     manifest = root / "fixture/reordered.json"
     manifest.write_text(dumps(["clip.mp4", "dark.jpg", "clip.mp4", "bright.png"]))
     listed = cli.call("unify", "plan", "--files-from", manifest, without_workspace=True)
-    assert listed["inputs"] == [str(clip), str(dark), str(bright)]
+    assert listed["inputs"] == [str(clip), str(dark), str(clip), str(bright)]
+    assert [segment["item"] for segment in listed["plan"]["segments"]] == [0, 1, 2, 3]
     piped = cli.call("unify", "plan", "--files-from", "-", without_workspace=True, stdin=f"{dark}\0{bright}\0")
     assert piped["inputs"] == [str(dark), str(bright)]
 
@@ -303,6 +304,28 @@ def saved_grades(cli, root):
     swapped_plan = cli.call("unify", "plan", clip_alt["file"], "--options", swapped_opts)
     swapped_seg = swapped_plan["plan"]["segments"][0]
     assert swapped_seg["source"] == str(clip) and abs(swapped_seg["duration"] - clip_alt["duration"]) < 1e-4, swapped_seg
+
+    # A file given twice on the CLI becomes two shots, each keeping its own start/duration across plan and recipe.
+    twice_opts = dumps({
+        "transition": "cut",
+        "shotIDs": [str(clip), "shot:2"],
+        "shots": {
+            str(clip): {"sourceStart": 0.0, "duration": 0.8},
+            "shot:2": {"sourceStart": 1.0, "duration": 0.9},
+        },
+    })
+    twice_plan = cli.call("unify", "plan", clip, clip, "--options", twice_opts, without_workspace=True)
+    assert twice_plan["inputs"] == [str(clip), str(clip)], twice_plan
+    segs = twice_plan["plan"]["segments"]
+    assert len(segs) == 2
+    assert abs(segs[0]["sourceStart"] - 0.0) < 1e-4 and abs(segs[0]["duration"] - 0.8) < 1e-4, segs
+    assert abs(segs[1]["sourceStart"] - 1.0) < 1e-4 and abs(segs[1]["duration"] - 0.9) < 1e-4, segs
+    recipe_dir = root / "twice-recipe"
+    recipe_dir.mkdir()
+    cli.call("unify", "recipe", recipe_dir, clip, clip, "--options", twice_opts, without_workspace=True)
+    replayed = cli.call("unify", "plan", "--files-from", recipe_dir / "files.json",
+                        "--options-file", recipe_dir / "options.json", without_workspace=True)
+    assert replayed["inputs"] == [str(clip), str(clip)] and replayed["plan"] == twice_plan["plan"], replayed
 
 
 @scenario(name="unify-frame", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("unify",), legacy_suite="extension")

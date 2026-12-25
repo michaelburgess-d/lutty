@@ -112,7 +112,7 @@ enum UnifyCommands {
             }
             // Read a streamed manifest before touching the workspace (its producer may need the workspace).
             let readInput = {
-                let files = try manifest.map { try BatchInput.paths(from: $0, interruptible: id == "unify run") }
+                let files = try manifest.map { try BatchInput.paths(from: $0, interruptible: id == "unify run", deduplicate: false) }
                     ?? UnifyCommands.ordered(paths)
                 return (files, try UnifyCommands.options(command))
             }
@@ -148,15 +148,17 @@ enum UnifyCommands {
             let editForMe = command["edit-for-me"] != nil
             if id == "unify plan" || editForMe {
                 var readableFiles: [String] = []
+                var readableIndices: [Int] = []
                 var firstError: Error?
-                for file in files {
+                for (index, file) in files.enumerated() {
                     try Task.checkCancellation()
                     do {
                         try UnifyCommands.checkSource(file)
                         readableFiles.append(file)
+                        readableIndices.append(index)
                     } catch {
                         // Edit for Me leaves out files it can't read, but never a kept shot.
-                        if editForMe, options.shotSettings(for: URL(fileURLWithPath: file))?.kept == true { throw error }
+                        if editForMe, options.shotSettings(at: index, for: URL(fileURLWithPath: file))?.kept == true { throw error }
                         if firstError == nil { firstError = error }
                         preflightIssues.append(UnifyPlan.ItemIssue(
                             file: URL(fileURLWithPath: file).lastPathComponent,
@@ -167,6 +169,9 @@ enum UnifyCommands {
                 if readableFiles.isEmpty {
                     if let firstError { throw firstError }
                     throw CLIError.failed("E_MEDIA", "Choose at least one photo or video for Unify.")
+                }
+                if let ids = options.shotIDs, ids.count == files.count {
+                    options.shotIDs = readableIndices.map { ids[$0] }
                 }
                 files = readableFiles
             } else {
@@ -337,10 +342,9 @@ enum UnifyCommands {
         }
     }
 
-    /// Absolute paths in the given order, without repeats (the manifest convention).
+    /// Absolute paths in the given order, preserving repeated files so a file given twice becomes two shots.
     static func ordered(_ paths: [String]) -> [String] {
-        var seen: Set<String> = []
-        return paths.map(WorkspaceState.path).filter { seen.insert($0).inserted }
+        paths.map(WorkspaceState.path)
     }
 
     static func checkSource(_ file: String) throws {

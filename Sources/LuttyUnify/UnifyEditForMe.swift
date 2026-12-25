@@ -113,7 +113,8 @@ public extension Unify {
     /// The first `reelCount` files are the reel's own, in its order.
     static func editForMePool(_ files: [UnifySource], reelCount: Int, options: UnifyOptions,
                               evidence: [String: UnifyEditEvidence]) async throws -> UnifyEditPool {
-        func isKept(_ url: URL) -> Bool { options.shotSettings(for: url)?.kept == true }
+        let reelURLs = Array(files.prefix(min(reelCount, files.count))).map(\.url)
+        func isKept(_ url: URL) -> Bool { options.hasKeptShot(for: url, in: reelURLs) }
         func evidenceFor(_ url: URL) -> UnifyEditEvidence {
             evidence[url.standardizedFileURL.path] ?? UnifyEditEvidence()
         }
@@ -173,12 +174,13 @@ public extension Unify {
         progress: (@Sendable (UnifyEditProgress) async -> Void)? = nil
     ) async throws -> [UnifyEditCandidate] {
         let measured = Dictionary(items.map { ($0.url.standardizedFileURL.path, $0) }) { first, _ in first }
+        let poolURLs = pool.sources.map(\.url)
         var entries: [(source: UnifySource, item: UnifyItem, known: UnifyEditPool.Known, path: String)] = []
         for source in pool.sources {
             try Task.checkCancellation()
             let path = source.url.standardizedFileURL.path
             guard let item = measured[path], let known = pool.known[path] else {
-                if options.shotSettings(for: source.url)?.kept == true {
+                if options.hasKeptShot(for: source.url, in: poolURLs) {
                     throw LuttyError.message("The kept shot \(source.url.lastPathComponent) can’t be read. Stop keeping it, or relink the file.")
                 }
                 continue
@@ -188,8 +190,10 @@ public extension Unify {
 
         var analyzedMoments: [String: MomentAnalyzer.Result] = [:]
         if findMissingMoments {
+            var seenClipPaths: Set<String> = []
             let clipEntries = entries.filter { entry in
                 entry.item.kind == .clip
+                    && seenClipPaths.insert(entry.path).inserted
                     && !entry.known.moments.moments.contains(where: { $0.state == .kept })
             }
             if !clipEntries.isEmpty {
@@ -228,15 +232,21 @@ public extension Unify {
             }
         }
 
+        var resolvedCandidatesByPath: [String: UnifyEditCandidate] = [:]
         var candidates: [UnifyEditCandidate] = []
         for entry in entries {
             try Task.checkCancellation()
+            if let existing = resolvedCandidatesByPath[entry.path] {
+                candidates.append(existing)
+                continue
+            }
             var candidate = UnifyEditCandidate(item: entry.item, mark: entry.known.mark,
                                                stars: entry.known.stars, cull: entry.known.cull)
             if entry.item.kind == .clip {
                 await candidate.readSignals(grade: entry.source.grade, saved: entry.known.moments,
                                             precomputed: analyzedMoments[entry.path])
             }
+            resolvedCandidatesByPath[entry.path] = candidate
             candidates.append(candidate)
         }
         return candidates
@@ -271,35 +281,152 @@ public extension Unify {
     ) -> UnifyCommit {
         let shotSegments = plan.segments.filter { $0.kind == .photo || $0.kind == .clip }
         guard shotSegments.indices.contains(shotIndex) else { return UnifyCommit(files: files, options: options) }
-        var nextFiles = shotSegments.compactMap { segment -> URL? in
-            if let item = segment.item, files.indices.contains(item) { return files[item] }
-            return segment.source.map { URL(fileURLWithPath: $0) }
+        let sourceIDs = options.resolvedShotIDs(for: files)
+        var nextFiles: [URL] = []
+        var nextIDs: [String] = []
+        for segment in shotSegments {
+            if let item = segment.item, files.indices.contains(item) {
+                nextFiles.append(files[item])
+                nextIDs.append(sourceIDs[item])
+            } else if let source = segment.source {
+                let url = URL(fileURLWithPath: source).standardizedFileURL
+                nextFiles.append(url)
+                nextIDs.append(url.path)
+            }
         }
         guard nextFiles.count == shotSegments.count else { return UnifyCommit(files: files, options: options) }
         var nextOptions = options
         nextOptions.order = .given
         // Preserve every other shot's current planned range and duration so no other shot moves or changes length.
         for (index, segment) in shotSegments.enumerated() where index != shotIndex {
-            let url = nextFiles[index]
-            var settings = nextOptions.shotSettings(for: url) ?? UnifyShotSettings()
+            let id = nextIDs[index]
+            var settings = nextOptions.shotSettings(forID: id) ?? UnifyShotSettings()
             if settings.duration == nil { settings.duration = segment.duration }
             if segment.kind == .clip, settings.sourceStart == nil { settings.sourceStart = segment.sourceStart }
             if settings.reason == nil { settings.reason = segment.reason }
-            nextOptions.setShotSettings(settings, for: url)
+            nextOptions.setShotSettings(settings, forID: id)
         }
+        let oldID = nextIDs[shotIndex]
         let replacedURL = nextFiles[shotIndex]
         let replacementURL = URL(fileURLWithPath: alternative.file).standardizedFileURL
         nextFiles[shotIndex] = replacementURL
-        if replacedURL.standardizedFileURL.path != replacementURL.path {
-            nextOptions.setShotSettings(nil, for: replacedURL)
+        let otherIDs = Set(nextIDs.enumerated().filter { $0.offset != shotIndex }.map(\.element))
+        let newID: String
+        if replacedURL.standardizedFileURL.path == replacementURL.path {
+            // Same recording, different Moment: keep this slot's own shot ID.
+            newID = oldID
+        } else {
+            nextOptions.setShotSettings(nil, forID: oldID)
+            newID = otherIDs.contains(replacementURL.path)
+                ? UnifyOptions.nextShotID(existing: otherIDs)
+                : replacementURL.path
         }
+        nextIDs[shotIndex] = newID
         let newSettings = UnifyShotSettings(
             kept: true,
             sourceStart: alternative.start,
             duration: alternative.duration,
             reason: alternative.reason
         )
-        nextOptions.setShotSettings(newSettings, for: replacementURL)
+        nextOptions.shotIDs = nextIDs
+        nextOptions.setShotSettings(newSettings, forID: newID)
+        return UnifyCommit(files: nextFiles, options: nextOptions)
+    }
+
+    /// Adds the same recording again immediately after `shotIndex` (0-based among shots in play order), starting with
+    /// its next best unused Moment (or the part after this shot when there is no other Moment).
+    static func duplicateShot(
+        at shotIndex: Int,
+        in files: [URL],
+        items: [UnifyItem],
+        options: UnifyOptions,
+        plan: UnifyPlan
+    ) -> UnifyCommit {
+        let shotSegments = plan.segments.filter { $0.kind == .photo || $0.kind == .clip }
+        guard shotSegments.indices.contains(shotIndex) else { return UnifyCommit(files: files, options: options) }
+        let sourceIDs = options.resolvedShotIDs(for: files)
+        var nextFiles: [URL] = []
+        var nextIDs: [String] = []
+        var segmentItems: [UnifyItem?] = []
+        for segment in shotSegments {
+            if let item = segment.item, files.indices.contains(item) {
+                nextFiles.append(files[item])
+                nextIDs.append(sourceIDs[item])
+                segmentItems.append(items.indices.contains(item) ? items[item] : nil)
+            } else if let source = segment.source {
+                let url = URL(fileURLWithPath: source).standardizedFileURL
+                nextFiles.append(url)
+                nextIDs.append(url.path)
+                segmentItems.append(nil)
+            }
+        }
+        guard nextFiles.count == shotSegments.count else { return UnifyCommit(files: files, options: options) }
+
+        var nextOptions = options
+        nextOptions.order = .given
+        let segment = shotSegments[shotIndex]
+        let sourceURL = nextFiles[shotIndex]
+        let sourcePath = sourceURL.standardizedFileURL.path
+        let existingID = nextIDs[shotIndex]
+
+        // Preserve the original shot's current range/duration so it keeps its own window after duplication.
+        var originalSettings = nextOptions.shotSettings(forID: existingID) ?? UnifyShotSettings()
+        if originalSettings.duration == nil { originalSettings.duration = segment.duration }
+        if segment.kind == .clip, originalSettings.sourceStart == nil { originalSettings.sourceStart = segment.sourceStart }
+        if originalSettings.reason == nil { originalSettings.reason = segment.reason }
+        nextOptions.setShotSettings(originalSettings, forID: existingID)
+
+        let newID = UnifyOptions.nextShotID(existing: Set(nextIDs))
+        var duplicateSettings = UnifyShotSettings(duration: segment.duration)
+
+        if segment.kind == .clip, let item = segmentItems[shotIndex],
+           let fullDuration = item.duration, fullDuration.isFinite, fullDuration > 0 {
+            let trimmed = (try? UnifyPlanner.trimmedRange(item, trim: options.trim)) ?? (0...fullDuration)
+            var usedRanges: [ClosedRange<Double>] = []
+            for seg in shotSegments where seg.kind == .clip && seg.source == sourcePath {
+                let start = seg.sourceStart ?? 0
+                let dur = seg.sourceDuration ?? seg.duration
+                if dur > 0 { usedRanges.append(start...(start + dur)) }
+            }
+            let target = options.recipe.targetSeconds ?? UnifyOptions.shortReelSeconds
+            let nextMoment = item.knownMoments.first { moment in
+                guard moment.range.overlaps(trimmed) else { return false }
+                let fitted = moment.range.clamped(to: trimmed)
+                guard fitted.upperBound - fitted.lowerBound >= 0.4 else { return false }
+                return !usedRanges.contains { used in
+                    let overlap = min(fitted.upperBound, used.upperBound) - max(fitted.lowerBound, used.lowerBound)
+                    let shortest = min(fitted.upperBound - fitted.lowerBound, used.upperBound - used.lowerBound)
+                    return shortest > 0 && overlap > shortest * 0.25
+                }
+            }
+            if let moment = nextMoment {
+                let fitted = moment.range.clamped(to: trimmed)
+                let momentLen = fitted.upperBound - fitted.lowerBound
+                duplicateSettings.sourceStart = fitted.lowerBound
+                duplicateSettings.duration = momentLen > target ? target : momentLen
+                duplicateSettings.reason = moment.isSaved ? "Saved Moment" : "Best part"
+            } else {
+                let thisStart = segment.sourceStart ?? 0
+                let thisDur = segment.sourceDuration ?? segment.duration
+                let thisEnd = thisStart + thisDur
+                let remaining = max(0, fullDuration - thisEnd)
+                if remaining >= 0.4 {
+                    duplicateSettings.sourceStart = thisEnd
+                    duplicateSettings.duration = min(remaining, max(0.4, segment.duration))
+                } else if thisStart >= 0.4 {
+                    duplicateSettings.sourceStart = 0
+                    duplicateSettings.duration = min(thisStart, max(0.4, segment.duration))
+                } else {
+                    duplicateSettings.sourceStart = thisStart
+                    duplicateSettings.duration = segment.duration
+                }
+            }
+        }
+
+        nextFiles.insert(sourceURL, at: shotIndex + 1)
+        nextIDs.insert(newID, at: shotIndex + 1)
+        nextOptions.shotIDs = nextIDs
+        nextOptions.setShotSettings(duplicateSettings, forID: newID)
         return UnifyCommit(files: nextFiles, options: nextOptions)
     }
 }
@@ -450,6 +577,8 @@ private struct UnifyFirstCut {
     struct Shot {
         var candidate: UnifyEditCandidate
         var isKept = false
+        /// Stable shot ID preserved from existing kept settings, when any.
+        var keptShotID: String?
         /// Resolved settings for a kept shot, with explicit duration (and sourceStart for clips).
         var keptSettings: UnifyShotSettings?
         /// The part of a clip the shot stays inside, whatever its length.
@@ -460,6 +589,8 @@ private struct UnifyFirstCut {
         var isWholeMoment = false
         /// Shake, faces or a suggested Moment ruled out the rest of the clip.
         var isMeasuredPart = false
+        /// 0 for a recording's primary shot; 1, 2, ... for additional non-overlapping Moments from the same recording.
+        var recordingUseIndex = 0
         var score = 0.0
         /// How far the length may go to fit the target. All three are the same for a kept shot or a whole Moment <= target.
         var shortest: Double
@@ -501,14 +632,93 @@ private struct UnifyFirstCut {
         try options.validate()
         var seen: Set<String> = []
         let files = candidates.filter { seen.insert($0.path).inserted }
-        var kept = files.compactMap { keptShot($0) }
+
+        // Resolve kept shots — supporting multiple kept shots from the same recording via `options.shotIDs`.
+        var kept: [Shot] = []
+        if let explicitIDs = options.shotIDs, !explicitIDs.isEmpty {
+            let reelCount = min(explicitIDs.count, candidates.count)
+            for index in 0..<reelCount {
+                let id = explicitIDs[index]
+                guard let saved = options.shots[id], saved.kept else { continue }
+                let candidate = candidates[index]
+                if let shot = keptShot(candidate, shotID: id, saved: saved) {
+                    kept.append(shot)
+                }
+            }
+            // Also pick up any kept entry keyed by path outside `explicitIDs` (e.g., CLI options).
+            let accountedIDs = Set(kept.compactMap(\.keptShotID))
+            for candidate in files where !accountedIDs.contains(candidate.path) {
+                if let saved = options.shots[candidate.path], saved.kept,
+                   let shot = keptShot(candidate, shotID: candidate.path, saved: saved) {
+                    kept.append(shot)
+                }
+            }
+        } else {
+            for candidate in files {
+                if let saved = options.shots[candidate.path], saved.kept,
+                   let shot = keptShot(candidate, shotID: candidate.path, saved: saved) {
+                    kept.append(shot)
+                }
+            }
+        }
         if options.order == .date {
             let played = UnifyPlanner.playOrder(dates: kept.map(\.date), order: .date, seed: 0)
             kept = played.map { kept[$0] }
         }
-        let keptPaths = Set(kept.map(\.candidate.path))
-        let others = files.filter { !keptPaths.contains($0.path) }.compactMap { newShot($0) }
-        let chosen = choose(from: others.sorted { ranksBefore($0, $1) }, beside: kept)
+
+        // Build primary shots (one per recording not yet in `kept`) and extra non-overlapping Moment shots.
+        var keptRangesByPath: [String: [ClosedRange<Double>]] = [:]
+        var keptCountByPath: [String: Int] = [:]
+        for shot in kept {
+            keptCountByPath[shot.candidate.path, default: 0] += 1
+            if let range = shot.part {
+                keptRangesByPath[shot.candidate.path, default: []].append(range)
+            }
+        }
+
+        var primary: [Shot] = []
+        var extraMoments: [Shot] = []
+        for candidate in files {
+            guard Self.isUsable(mark: candidate.mark, cull: candidate.cull) else { continue }
+            let existingCount = keptCountByPath[candidate.path] ?? 0
+            if candidate.item.kind == .clip,
+               let trimmed = try? UnifyPlanner.trimmedRange(candidate.item, trim: options.trim) {
+                let moments = allMoments(of: candidate, in: trimmed)
+                if !moments.isEmpty {
+                    let keptRanges = keptRangesByPath[candidate.path] ?? []
+                    var pickedRanges: [ClosedRange<Double>] = keptRanges
+                    var useIndex = existingCount
+                    for moment in moments {
+                        let overlapsPicked = pickedRanges.contains { existing in
+                            moment.range.overlaps(existing)
+                        }
+                        if overlapsPicked { continue }
+                        var shot = shotForMoment(moment, of: candidate)
+                        shot.recordingUseIndex = useIndex
+                        if useIndex == 0 {
+                            primary.append(shot)
+                        } else {
+                            extraMoments.append(shot)
+                        }
+                        pickedRanges.append(moment.range)
+                        useIndex += 1
+                    }
+                    continue
+                }
+            }
+            if existingCount == 0, let shot = newShot(candidate) {
+                primary.append(shot)
+            }
+        }
+
+        let rankedPrimary = primary.sorted { ranksBefore($0, $1) }
+        let rankedExtra = extraMoments.sorted { lhs, rhs in
+            if lhs.recordingUseIndex != rhs.recordingUseIndex {
+                return lhs.recordingUseIndex < rhs.recordingUseIndex
+            }
+            return ranksBefore(lhs, rhs)
+        }
+        let chosen = choose(from: rankedPrimary, extras: rankedExtra, beside: kept)
         let shots = insert(kept, into: story(chosen))
         guard !shots.isEmpty else { throw Self.nothingUsable }
 
@@ -516,14 +726,35 @@ private struct UnifyFirstCut {
         next.order = .given
         next.shots = [:]
         let fitted = fittedLengths(of: shots)
-        for (shot, length) in zip(shots, fitted) {
+        var usedIDs: Set<String> = []
+        var shotIDs: [String] = []
+        shotIDs.reserveCapacity(shots.count)
+        for shot in shots {
             let path = shot.candidate.path
-            next.shots[path] = shot.isKept ? (shot.keptSettings ?? options.shots[path]) : settings(for: shot, length: length)
+            let id: String
+            if let preferred = shot.keptShotID, !preferred.isEmpty, usedIDs.insert(preferred).inserted {
+                id = preferred
+            } else if usedIDs.insert(path).inserted {
+                id = path
+            } else {
+                let synthetic = UnifyOptions.nextShotID(existing: usedIDs)
+                usedIDs.insert(synthetic)
+                id = synthetic
+            }
+            shotIDs.append(id)
+        }
+        let hasRepeats = Set(shots.map(\.candidate.path)).count < shots.count
+        next.shotIDs = hasRepeats ? shotIDs : nil
+        for ((shot, id), length) in zip(zip(shots, shotIDs), fitted) {
+            let key = hasRepeats ? id : shot.candidate.path
+            next.shots[key] = shot.isKept ? (shot.keptSettings ?? options.shots[id]) : settings(for: shot, length: length)
         }
         let items = shots.map(\.candidate.item)
         let plan = try Unify.plan(items: items, options: next, soundtrack: soundtrack, itemIssues: itemIssues)
+        let effectiveIDs = hasRepeats ? shotIDs : shots.map(\.candidate.path)
         let shotAlternatives = shots.indices.map { index in
-            alternativesForShot(at: index, in: shots, lengths: fitted, savedSettings: next.shots, pool: files)
+            alternativesForShot(at: index, in: shots, lengths: fitted, shotIDs: effectiveIDs,
+                                savedSettings: next.shots, pool: files)
         }
         return UnifyEditForMeResult(commit: UnifyCommit(files: items.map(\.url), options: next), items: items, plan: plan,
                                     notice: notice(for: shots, reached: plan.duration), alternatives: shotAlternatives)
@@ -542,27 +773,29 @@ private struct UnifyFirstCut {
         for candidate in reel + pool where seen.insert(candidate.path).inserted {
             allCandidates.append(candidate)
         }
+        let reelIDs = options.resolvedShotIDs(for: reel.map(\.item.url))
         let shots: [Shot] = reel.enumerated().map { index, candidate in
+            let id = reelIDs[index]
             let seg = shotSegments.indices.contains(index) ? shotSegments[index] : nil
-            let dur = seg?.duration ?? options.shots[candidate.path]?.duration
+            let dur = seg?.duration ?? options.shots[id]?.duration
                 ?? (candidate.item.kind == .clip ? min(candidate.item.duration ?? recipe.maxClipSeconds, recipe.maxClipSeconds) : recipe.photoSeconds)
-            var shot = Shot(candidate: candidate, isKept: seg?.kept ?? (options.shots[candidate.path]?.kept == true),
-                            shortest: dur, natural: dur, longest: dur)
+            var shot = Shot(candidate: candidate, isKept: seg?.kept ?? (options.shots[id]?.kept == true),
+                            keptShotID: id, shortest: dur, natural: dur, longest: dur)
             if candidate.item.kind == .clip {
-                let start = seg?.sourceStart ?? options.shots[candidate.path]?.sourceStart ?? 0
+                let start = seg?.sourceStart ?? options.shots[id]?.sourceStart ?? 0
                 shot.part = start...(start + dur)
             }
             return shot
         }
         var currentSettings: [String: UnifyShotSettings] = options.shots
-        for (index, candidate) in reel.enumerated() where shotSegments.indices.contains(index) {
+        for (index, id) in reelIDs.enumerated() where shotSegments.indices.contains(index) {
             let seg = shotSegments[index]
-            var entry = currentSettings[candidate.path] ?? UnifyShotSettings()
+            var entry = currentSettings[id] ?? UnifyShotSettings()
             if entry.duration == nil { entry.duration = seg.duration }
             if seg.kind == .clip, entry.sourceStart == nil { entry.sourceStart = seg.sourceStart }
-            currentSettings[candidate.path] = entry
+            currentSettings[id] = entry
         }
-        return alternativesForShot(at: shotIndex, in: shots, lengths: shots.map(\.natural),
+        return alternativesForShot(at: shotIndex, in: shots, lengths: shots.map(\.natural), shotIDs: reelIDs,
                                    savedSettings: currentSettings, pool: allCandidates)
     }
 
@@ -570,6 +803,7 @@ private struct UnifyFirstCut {
         at index: Int,
         in shots: [Shot],
         lengths: [Double],
+        shotIDs: [String],
         savedSettings: [String: UnifyShotSettings],
         pool: [UnifyEditCandidate]
     ) -> [UnifyShotAlternative] {
@@ -581,14 +815,18 @@ private struct UnifyFirstCut {
 
         var rankedChoices: [(shot: Shot, alternative: UnifyShotAlternative)] = []
 
-        // 1. Other Moments from the same recording that don't overlap the current shot.
+        // 1. Other Moments from the same recording that don't overlap any shot of this recording already in the Reel.
         if current.candidate.item.kind == .clip,
            let trimmed = try? UnifyPlanner.trimmedRange(current.candidate.item, trim: options.trim) {
-            let curStart = savedSettings[currentPath]?.sourceStart ?? current.part?.lowerBound ?? trimmed.lowerBound
-            let curLength = savedSettings[currentPath]?.duration ?? lengths[index]
-            let curRange = curStart...(curStart + max(0, curLength))
+            var usedRanges: [ClosedRange<Double>] = []
+            for (shotIdx, shot) in shots.enumerated() where shot.candidate.path == currentPath {
+                let id = shotIDs.indices.contains(shotIdx) ? shotIDs[shotIdx] : currentPath
+                let start = savedSettings[id]?.sourceStart ?? shot.part?.lowerBound ?? trimmed.lowerBound
+                let len = savedSettings[id]?.duration ?? lengths[shotIdx]
+                usedRanges.append(start...(start + max(0, len)))
+            }
             let moments = allMoments(of: current.candidate, in: trimmed)
-            for moment in moments where !Self.rangesSignificantlyOverlap(moment.range, curRange) {
+            for moment in moments where !usedRanges.contains(where: { Self.rangesSignificantlyOverlap(moment.range, $0) }) {
                 let shot = shotForMoment(moment, of: current.candidate)
                 let chosen = settings(for: shot, length: shot.natural)
                 let alt = UnifyShotAlternative(
@@ -634,23 +872,27 @@ private struct UnifyFirstCut {
 
     // MARK: Shots
 
-    private func keptShot(_ candidate: UnifyEditCandidate) -> Shot? {
-        guard let saved = options.shots[candidate.path], saved.kept else { return nil }
+    private func keptShot(_ candidate: UnifyEditCandidate, shotID: String, saved: UnifyShotSettings) -> Shot? {
+        guard saved.kept else { return nil }
         let trimmed = try? UnifyPlanner.trimmedRange(candidate.item, trim: options.trim)
         let clamped = UnifyPlanner.clampedShot(saved, for: candidate.item, trimmedRange: trimmed)
         var resolved = saved
         let length: Double
+        var keptPart: ClosedRange<Double>?
         if candidate.item.kind == .clip {
             if let range = clamped.effectiveRange {
                 let available = Self.length(range)
                 length = clamped.fixedDuration ?? (options.fullClips ? available : min(available, recipe.maxClipSeconds))
                 let fullDuration = candidate.item.duration ?? range.upperBound
+                let resolvedStart: Double
                 if let explicitStart = clamped.explicitStart {
-                    resolved.sourceStart = min(max(0, explicitStart), max(0, fullDuration - length))
+                    resolvedStart = min(max(0, explicitStart), max(0, fullDuration - length))
                 } else {
-                    resolved.sourceStart = UnifyPlanner.defaultClipWindowStart(length: length, in: range, item: candidate.item)
+                    resolvedStart = UnifyPlanner.defaultClipWindowStart(length: length, in: range, item: candidate.item)
                 }
+                resolved.sourceStart = resolvedStart
                 resolved.duration = length
+                keptPart = resolvedStart...(resolvedStart + length)
             } else {
                 length = clamped.fixedDuration ?? recipe.maxClipSeconds
             }
@@ -658,7 +900,7 @@ private struct UnifyFirstCut {
             length = clamped.fixedDuration ?? min(UnifyOptions.photoSecondsRange.upperBound, recipe.photoSeconds)
             resolved.duration = length
         }
-        return Shot(candidate: candidate, isKept: true, keptSettings: resolved,
+        return Shot(candidate: candidate, isKept: true, keptShotID: shotID, keptSettings: resolved, part: keptPart,
                     shortest: length, natural: length, longest: length)
     }
 
@@ -949,45 +1191,62 @@ private struct UnifyFirstCut {
 
     private func playsBefore(_ left: Shot, _ right: Shot) -> Bool {
         let (a, b) = (left.date ?? .distantFuture, right.date ?? .distantFuture)
-        return a == b ? left.candidate.path < right.candidate.path : a < b
+        if a != b { return a < b }
+        if left.candidate.path != right.candidate.path { return left.candidate.path < right.candidate.path }
+        return (left.part?.lowerBound ?? 0) < (right.part?.lowerBound ?? 0)
     }
 
-    /// Takes the best shots until the reel is long enough, leaving out copies of shots already in it.
-    private func choose(from ranked: [Shot], beside kept: [Shot]) -> [Shot] {
+    /// Takes the best shots until the reel is long enough, preferring distinct recordings first and then drawing
+    /// additional non-overlapping Moments from recordings when more material is needed.
+    private func choose(from primary: [Shot], extras: [Shot], beside kept: [Shot]) -> [Shot] {
         var chosen: [Shot] = []
-        for shot in ranked {
-            let reel = kept + chosen
-            if !reel.isEmpty {
-                if total(reel.map(\.natural)) >= target { break }
-                if total((reel + [shot]).map(\.shortest)) > target { continue }
-                if reel.contains(where: { isCopy(shot, of: $0) }) { continue }
+        func consider(_ candidates: [Shot]) {
+            for shot in candidates {
+                let reel = kept + chosen
+                if !reel.isEmpty {
+                    if total(reel.map(\.natural)) >= target { break }
+                    if total((reel + [shot]).map(\.shortest)) > target { continue }
+                    if reel.contains(where: { isCopy(shot, of: $0) }) { continue }
+                }
+                chosen.append(shot)
             }
-            chosen.append(shot)
         }
+        consider(primary)
+        consider(extras)
         return chosen
     }
 
     private func isCopy(_ shot: Shot, of other: Shot) -> Bool {
+        guard shot.candidate.path != other.candidate.path else { return false }
         guard let left = shot.candidate.cull?.featurePrintData, let right = other.candidate.cull?.featurePrintData,
               let distance = CullGrouper.visionFeatureDistance(left, right) else { return false }
         return distance <= CullSensitivity.normal.distanceThreshold
     }
 
-    /// Plays shots in the order they were taken, but opens on the best wide one of the first half and ends on the best
-    /// one of the second.
+    /// Plays shots in the order they were taken, opens on the best wide one of the first half, ends on the best
+    /// one of the second, and keeps multiple shots from the same recording in the order they were filmed.
     private func story(_ chosen: [Shot]) -> [Shot] {
         var shots = chosen.sorted { playsBefore($0, $1) }
-        guard shots.count >= 3 else { return shots }
-        let earlier = 0..<((shots.count + 1) / 2)
-        let wide = earlier.filter { isWide(shots[$0]) }
-        if let opening = wide.min(by: { ranksBefore(shots[$0], shots[$1]) }) {
-            let shot = shots.remove(at: opening)
-            shots.insert(shot, at: 0)
+        if shots.count >= 3 {
+            let earlier = 0..<((shots.count + 1) / 2)
+            let wide = earlier.filter { isWide(shots[$0]) }
+            if let opening = wide.min(by: { ranksBefore(shots[$0], shots[$1]) }) {
+                let shot = shots.remove(at: opening)
+                shots.insert(shot, at: 0)
+            }
+            let later = (shots.count / 2)..<shots.count
+            if let ending = later.min(by: { ranksBefore(shots[$0], shots[$1]) }) {
+                let shot = shots.remove(at: ending)
+                shots.append(shot)
+            }
         }
-        let later = (shots.count / 2)..<shots.count
-        if let ending = later.min(by: { ranksBefore(shots[$0], shots[$1]) }) {
-            let shot = shots.remove(at: ending)
-            shots.append(shot)
+        // Shots from the same recording always play in the order they were filmed.
+        let indicesByPath = Dictionary(grouping: shots.indices, by: { shots[$0].candidate.path })
+        for indices in indicesByPath.values where indices.count > 1 {
+            let ordered = indices.map { shots[$0] }.sorted { ($0.part?.lowerBound ?? 0) < ($1.part?.lowerBound ?? 0) }
+            for (slot, shot) in zip(indices, ordered) {
+                shots[slot] = shot
+            }
         }
         return shots
     }

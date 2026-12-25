@@ -199,7 +199,9 @@ public struct AutomationUnifyStep: Codable, Identifiable, Equatable, Sendable {
     public var namesFiles: Bool {
         switch change {
         case .sources: true
-        case let .options(options, names): names.contains("shots") && !options.shots.isEmpty
+        case let .options(options, names):
+            (names.contains("shots") && !options.shots.isEmpty)
+                || (names.contains("shotIDs") && options.shotIDs != nil)
         case .style, .styleDefaults: false
         }
     }
@@ -271,8 +273,11 @@ public struct AutomationUnifyStep: Codable, Identifiable, Equatable, Sendable {
 
     private static func copying(_ names: [String], from source: UnifyOptions, to options: UnifyOptions) -> UnifyOptions {
         var result = options
-        for field in fields where names.contains(field.name) && field.name != "shots" { field.copy(&result, source) }
+        for field in fields where names.contains(field.name) && field.name != "shots" && field.name != "shotIDs" {
+            field.copy(&result, source)
+        }
         result.releaseShots(ifPacingChangedFrom: options)
+        if names.contains("shotIDs") { result.shotIDs = source.shotIDs }
         if names.contains("shots") { result.shots = source.shots }
         return result
     }
@@ -295,13 +300,17 @@ public struct AutomationUnifyStep: Codable, Identifiable, Equatable, Sendable {
             if names.contains("audio.soundtrack"), let soundtrack = options.audio.soundtrack, !soundtrack.path.hasPrefix("/") {
                 throw LuttyError.message("A Reel soundtrack in a workflow must be an absolute path.")
             }
-            if names.contains("shots"), !options.shots.keys.allSatisfy({ $0.hasPrefix("/") }) {
-                throw LuttyError.message("Reel shots in a workflow must be absolute paths.")
+            if names.contains("shots"),
+               !options.shots.keys.allSatisfy({ $0.hasPrefix("/") || UnifyOptions.isSyntheticShotID($0) }) {
+                throw LuttyError.message("Reel shots in a workflow must be absolute paths or shot identifiers.")
+            }
+            if names.contains("shotIDs"), let ids = options.shotIDs,
+               !ids.allSatisfy({ $0.hasPrefix("/") || UnifyOptions.isSyntheticShotID($0) }) {
+                throw LuttyError.message("Reel shot identifiers in a workflow must be absolute paths or shot identifiers.")
             }
         case let .sources(urls):
-            guard urls.count <= MediaFiles.limit, urls.allSatisfy({ $0.isFileURL && $0.path.hasPrefix("/") }),
-                  Set(urls.map(\.path)).count == urls.count else {
-                throw LuttyError.message("Reel media in a workflow must be distinct absolute paths.")
+            guard urls.count <= MediaFiles.limit, urls.allSatisfy({ $0.isFileURL && $0.path.hasPrefix("/") }) else {
+                throw LuttyError.message("Reel media in a workflow must be absolute paths.")
             }
         }
     }
@@ -377,7 +386,7 @@ public struct AutomationUnifyStep: Codable, Identifiable, Equatable, Sendable {
             Field("seed", \.seed), Field("styling", \.styling), Field("vibeStrength", \.vibeStrength),
             Field("beforeAfter", \.beforeAfter), Field("beatSync", \.beatSync), Field("title", \.title),
             Field("endCard", \.endCard), Field("captions", \.captions), Field("targetSeconds", \.targetSeconds),
-            Field("codec", \.codec), Field("shots", \.shots),
+            Field("codec", \.codec), Field("shots", \.shots), Field("shotIDs", \.shotIDs),
             Field("audio.clipAudio", \.audio.clipAudio), Field("audio.normalize", \.audio.normalize),
             Field("audio.noiseReduction", \.audio.noiseReduction), Field("audio.soundtrack", \.audio.soundtrack),
             Field("audio.soundtrackVolume", \.audio.soundtrackVolume), Field("audio.duck", \.audio.duck),

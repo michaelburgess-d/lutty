@@ -61,7 +61,8 @@ struct UnifyPlanner {
         var warnings: [String] = []
         let order = orderedIndices()
         let ranges = try order.map { try Self.trimmedRange(items[$0], trim: options.trim) }
-        let shotConfigs: [UnifyShotSettings?] = order.map { options.shotSettings(for: items[$0].url) }
+        let resolvedIDs = options.resolvedShotIDs(for: items.map(\.url))
+        let shotConfigs: [UnifyShotSettings?] = order.map { options.shotSettings(forID: resolvedIDs[$0]) }
 
         var fixedDurations: [Double?] = Array(repeating: nil, count: order.count)
         var explicitStarts: [Double?] = Array(repeating: nil, count: order.count)

@@ -272,11 +272,69 @@ public struct UnifyOptions: Codable, Equatable, Sendable {
     public var codec: Codec = .h264
     /// Half-size, lower-bitrate render for quick previews.
     public var draft = false
-    /// Saved per-shot pin state, chosen clip window, duration, and short reason, keyed by standardized file path.
+    /// Prefix for deterministic synthetic shot IDs used when the same file appears more than once in a reel.
+    public static let syntheticShotIDPrefix = "shot:"
+
+    /// Saved per-shot pin state, chosen clip window, duration, and short reason, keyed by shot ID
+    /// (the standardized file path for single-use files, or an entry in `shotIDs` when a file repeats).
     public var shots: [String: UnifyShotSettings] = [:]
+    /// Optional per-shot IDs parallel to `UnifyCommit.files`, present only when a file appears more than once.
+    public var shotIDs: [String]? = nil
 
     public init(style: UnifyStyle = .slideshow) {
         self.style = style
+    }
+
+    public static func isSyntheticShotID(_ id: String) -> Bool {
+        id.hasPrefix(syntheticShotIDPrefix)
+    }
+
+    /// Lowest unused deterministic synthetic ID (`shot:2`, `shot:3`, ...).
+    public static func nextShotID(existing: Set<String>) -> String {
+        var number = 2
+        while existing.contains("\(syntheticShotIDPrefix)\(number)") { number += 1 }
+        return "\(syntheticShotIDPrefix)\(number)"
+    }
+
+    /// Stable per-shot IDs parallel to `files`: uses `shotIDs` when valid for `files`, otherwise the first
+    /// occurrence of each file uses its standardized path and repeats get deterministic synthetic IDs.
+    public func resolvedShotIDs(for files: [URL]) -> [String] {
+        if let shotIDs, shotIDs.count == files.count,
+           Set(shotIDs).count == shotIDs.count,
+           shotIDs.allSatisfy({ !$0.isEmpty }) {
+            return shotIDs
+        }
+        var used: Set<String> = []
+        return files.map { url in
+            let path = url.standardizedFileURL.path
+            if used.insert(path).inserted { return path }
+            let id = Self.nextShotID(existing: used)
+            used.insert(id)
+            return id
+        }
+    }
+
+    public func shotID(at index: Int, for url: URL) -> String {
+        if let shotIDs, shotIDs.indices.contains(index), !shotIDs[index].isEmpty {
+            return shotIDs[index]
+        }
+        return url.standardizedFileURL.path
+    }
+
+    public func shotSettings(forID id: String) -> UnifyShotSettings? {
+        shots[id]
+    }
+
+    public func shotSettings(at index: Int, for url: URL) -> UnifyShotSettings? {
+        shots[shotID(at: index, for: url)]
+    }
+
+    public mutating func setShotSettings(_ settings: UnifyShotSettings?, forID id: String) {
+        if let settings, !settings.isEmpty {
+            shots[id] = settings
+        } else {
+            shots.removeValue(forKey: id)
+        }
     }
 
     public func shotSettings(for url: URL) -> UnifyShotSettings? {
@@ -284,12 +342,17 @@ public struct UnifyOptions: Codable, Equatable, Sendable {
     }
 
     public mutating func setShotSettings(_ settings: UnifyShotSettings?, for url: URL) {
-        let key = url.standardizedFileURL.path
-        if let settings, !settings.isEmpty {
-            shots[key] = settings
-        } else {
-            shots.removeValue(forKey: key)
+        setShotSettings(settings, forID: url.standardizedFileURL.path)
+    }
+
+    /// True if any shot referencing `url` in `files` is kept.
+    public func hasKeptShot(for url: URL, in files: [URL]) -> Bool {
+        let target = url.standardizedFileURL.path
+        let ids = resolvedShotIDs(for: files)
+        for (file, id) in zip(files, ids) where file.standardizedFileURL.path == target {
+            if shots[id]?.kept == true { return true }
         }
+        return shots[target]?.kept == true
     }
 
     /// Let the pacing controls set every shot that isn't kept.
@@ -309,7 +372,7 @@ public struct UnifyOptions: Codable, Equatable, Sendable {
     private static let keys = [
         "style", "canvas", "fps", "framing", "photoSeconds", "maxClipSeconds", "fullClips", "trim", "transition",
         "transitionSeconds", "motion", "order", "seed", "styling", "vibeStrength", "beforeAfter", "beatSync", "title",
-        "endCard", "captions", "audio", "targetSeconds", "codec", "draft", "shots",
+        "endCard", "captions", "audio", "targetSeconds", "codec", "draft", "shots", "shotIDs",
     ]
 
     public init(from decoder: Decoder) throws {
@@ -345,6 +408,12 @@ public struct UnifyOptions: Codable, Equatable, Sendable {
             normalizedShots[key] = settings
         }
         shots = normalizedShots
+        let rawShotIDs: [String]? = try json.optional("shotIDs")
+        shotIDs = rawShotIDs.map { ids in
+            ids.map { id in
+                id.hasPrefix("/") ? URL(fileURLWithPath: id).standardizedFileURL.path : id
+            }
+        }
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -375,6 +444,9 @@ public struct UnifyOptions: Codable, Equatable, Sendable {
         try container.encode(draft, forKey: "draft")
         if !shots.isEmpty {
             try container.encode(shots, forKey: "shots")
+        }
+        if let shotIDs, !shotIDs.isEmpty {
+            try container.encode(shotIDs, forKey: "shotIDs")
         }
     }
 
@@ -547,6 +619,10 @@ public struct UnifyOptions: Codable, Equatable, Sendable {
                 try check(duration.isFinite && duration > 0 && duration <= 7_200,
                           "Shot duration must be more than zero and at most 2 hours.")
             }
+        }
+        if let shotIDs {
+            try check(!shotIDs.isEmpty && shotIDs.allSatisfy { !$0.isEmpty } && Set(shotIDs).count == shotIDs.count,
+                      "Shot identifiers must be distinct and non-empty.")
         }
     }
 }

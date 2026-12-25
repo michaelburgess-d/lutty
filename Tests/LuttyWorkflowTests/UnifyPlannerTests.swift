@@ -273,6 +273,91 @@ private func activity(duration: Double, loud: ClosedRange<Double>) -> UnifyActiv
     let swapWrap = Unify.applySwap(at: clipIdx, to: ring[0], in: swap2.files, options: swap2.options, plan: swap2Plan)
     #expect(swapWrap.files[clipIdx].path == originalChoice.file)
     #expect(near(swapWrap.options.shotSettings(for: swapWrap.files[clipIdx])?.sourceStart ?? -1, originalChoice.start ?? -2, 1e-6))
+
+    // Multiple shots from one recording: Edit for Me prefers distinct recordings when enough exist, takes multiple
+    // non-overlapping Moments from one recording when needed, and plays same-recording shots in filmed order.
+    var richClip = UnifyEditCandidate(item: clip("rich", duration: 30), stars: 5)
+    richClip.suggestedMoments = [18...23, 2...7, 10...14] // intentionally out of chronological order
+    richClip.suggestedMomentScores = [0.95, 0.85, 0.80]
+    var secondClip = UnifyEditCandidate(item: clip("second", duration: 20), stars: 4)
+    secondClip.suggestedMoments = [4...9]
+    secondClip.suggestedMomentScores = [0.75]
+    var preferDistinctOpts = UnifyOptions(style: .slideshow)
+    preferDistinctOpts.transition = .cut
+    preferDistinctOpts.targetSeconds = 10
+    let distinctCut = try Unify.editForMe([richClip, secondClip], options: preferDistinctOpts)
+    #expect(Set(distinctCut.items.map(\.url)) == Set([richClip.item.url, secondClip.item.url]))
+    #expect(distinctCut.items.count == 2 && distinctCut.commit.options.shotIDs == nil)
+
+    var multiShotOpts = UnifyOptions(style: .slideshow)
+    multiShotOpts.transition = .cut
+    multiShotOpts.targetSeconds = 15
+    let multiShotCut = try Unify.editForMe([richClip], options: multiShotOpts)
+    #expect(multiShotCut.items.count == 3)
+    #expect(multiShotCut.commit.options.shotIDs?.count == 3)
+    let filmedStarts = multiShotCut.plan.segments.compactMap(\.sourceStart)
+    #expect(filmedStarts.count == 3 && near(filmedStarts[0], 2, 1e-6) && near(filmedStarts[1], 10, 1e-6) && near(filmedStarts[2], 18, 1e-6))
+
+    // Duplicate Shot, moving a repeated file's shots, saving/reopening, and Undo all keep each shot's own range.
+    let dupClip = UnifyItem(
+        url: URL(fileURLWithPath: "/media/dup-source.mov"),
+        kind: .clip,
+        width: 1920,
+        height: 1080,
+        duration: 30,
+        fps: 30,
+        knownMoments: [
+            UnifyKnownMoment(start: 2, end: 7, isSaved: false, score: 0.9),
+            UnifyKnownMoment(start: 14, end: 19, isSaved: false, score: 0.8),
+        ]
+    )
+    var dupBaseOpts = UnifyOptions(style: .slideshow)
+    dupBaseOpts.transition = .cut
+    dupBaseOpts.setShotSettings(UnifyShotSettings(sourceStart: 2, duration: 5), for: dupClip.url)
+    let dupBaseCommit = UnifyCommit(files: [dupClip.url], options: dupBaseOpts)
+    let dupBasePlan = try Unify.plan(items: [dupClip], options: dupBaseCommit.options)
+    let duplicated = Unify.duplicateShot(at: 0, in: dupBaseCommit.files, items: [dupClip],
+                                         options: dupBaseCommit.options, plan: dupBasePlan)
+    #expect(duplicated.files == [dupClip.url, dupClip.url])
+    let dupPlan = try Unify.plan(items: [dupClip, dupClip], options: duplicated.options)
+    #expect(near(dupPlan.segments[0].sourceStart ?? -1, 2, 1e-6) && near(dupPlan.segments[0].duration, 5, 1e-6))
+    #expect(near(dupPlan.segments[1].sourceStart ?? -1, 14, 1e-6) && near(dupPlan.segments[1].duration, 5, 1e-6))
+
+    // Duplicating a third time (no unused Moments left) takes the part right after the duplicated shot.
+    let duplicatedAgain = Unify.duplicateShot(at: 1, in: duplicated.files, items: [dupClip, dupClip],
+                                              options: duplicated.options, plan: dupPlan)
+    let dupAgainPlan = try Unify.plan(items: [dupClip, dupClip, dupClip], options: duplicatedAgain.options)
+    #expect(near(dupAgainPlan.segments[2].sourceStart ?? -1, 19, 1e-6) && near(dupAgainPlan.segments[2].duration, 5, 1e-6))
+
+    // Move shot 1 (14...19) before shot 0 (2...7): each shot keeps its own range across move, save/reopen and Undo.
+    var movedOpts = duplicated.options
+    let origIDs = try #require(movedOpts.shotIDs)
+    movedOpts.shotIDs = [origIDs[1], origIDs[0]]
+    let movedCommit = UnifyCommit(files: [dupClip.url, dupClip.url], options: movedOpts)
+    let movedPlan = try Unify.plan(items: [dupClip, dupClip], options: movedCommit.options)
+    #expect(near(movedPlan.segments[0].sourceStart ?? -1, 14, 1e-6) && near(movedPlan.segments[1].sourceStart ?? -1, 2, 1e-6))
+
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys]
+    let reopened = try JSONDecoder().decode(UnifyCommit.self, from: try encoder.encode(movedCommit))
+    #expect(reopened == movedCommit)
+    let reopenedPlan = try Unify.plan(items: [dupClip, dupClip], options: reopened.options)
+    #expect(near(reopenedPlan.segments[0].sourceStart ?? -1, 14, 1e-6) && near(reopenedPlan.segments[1].sourceStart ?? -1, 2, 1e-6))
+
+    var history = UnifyHistory()
+    #expect(history.record(from: duplicated, to: movedCommit, label: "Reorder Reel Media"))
+    let undone = try #require(history.undo(from: movedCommit)?.state)
+    let undonePlan = try Unify.plan(items: [dupClip, dupClip], options: undone.options)
+    #expect(near(undonePlan.segments[0].sourceStart ?? -1, 2, 1e-6) && near(undonePlan.segments[1].sourceStart ?? -1, 14, 1e-6))
+
+    // An old saved Reel without `shotIDs` decodes and encodes unchanged (no `shotIDs` key written).
+    let legacyCommit = UnifyCommit(files: [dupClip.url], options: dupBaseOpts)
+    let legacyData = try encoder.encode(legacyCommit)
+    let legacyJSON = try #require(String(data: legacyData, encoding: .utf8))
+    #expect(!legacyJSON.contains("\"shotIDs\""))
+    let legacyReopened = try JSONDecoder().decode(UnifyCommit.self, from: legacyData)
+    #expect(legacyReopened == legacyCommit)
+    #expect(try encoder.encode(legacyReopened) == legacyData)
 }
 
 @Test(.fastTest, .timeLimit(.minutes(1))) func unifyOrdersByDateAndShufflesDeterministically() throws {
