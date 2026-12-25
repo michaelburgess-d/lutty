@@ -45,7 +45,9 @@ private struct SaveCompositeLessonThemeSheet: View {
 
     var body: some View {
         let trimmed = nameText.value.trimmingCharacters(in: .whitespacesAndNewlines)
-        let summary = composite.lessonThemeSummaryForSaving()
+        let preview = composite.lessonThemePreviewForSaving()
+        let summary = preview.summary == "Default look" ? "default look" : preview.summary
+        let keptNames = preview.keptUserNames
         let confirmingReplace = pendingReplaceName.value != nil
 
         LuttySheet(
@@ -77,6 +79,14 @@ private struct SaveCompositeLessonThemeSheet: View {
                         }
                         .accessibilityLabel("Theme name")
                         .accessibilityIdentifier("lutty.composite.themeSheet.saveName")
+                }
+
+                if !keptNames.isEmpty {
+                    Text("Names kept in this theme: \(keptNames.joined(separator: ", "))")
+                        .font(LuttyTheme.captionFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("lutty.composite.themeSheet.keptNames")
                 }
 
                 if let existing = pendingReplaceName.value {

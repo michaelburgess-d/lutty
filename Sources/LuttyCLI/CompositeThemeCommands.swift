@@ -24,7 +24,7 @@ enum CompositeThemeCommands {
         do {
             let themes = try store.load()
             return [
-                "themes": try themes.map { try savedThemePayload($0, store: store) },
+                "themes": try themes.map { try savedThemePayload($0) },
                 "count": themes.count,
             ]
         } catch {
@@ -39,7 +39,7 @@ enum CompositeThemeCommands {
             guard let saved = store.theme(named: name) else {
                 throw CLIError.failed("E_COMPOSITE", "There is no saved theme named “\(name)”.")
             }
-            return try savedThemePayload(saved, store: store)
+            return try savedThemePayload(saved)
         } catch {
             throw mapThemeError(error)
         }
@@ -49,7 +49,7 @@ enum CompositeThemeCommands {
         do {
             let previous = command.arguments[0]
             let updated = try store.rename(previous, to: command.arguments[1])
-            var payload = try savedThemePayload(updated, store: store)
+            var payload = try savedThemePayload(updated)
             payload["previousName"] = previous
             return payload
         } catch {
@@ -60,7 +60,7 @@ enum CompositeThemeCommands {
     static func remove(_ command: Invocation, store: CompositeLessonThemeStore = .shared) throws -> [String: Any] {
         do {
             let removed = try store.remove(named: command.arguments[0])
-            return ["removed": try savedThemePayload(removed, store: store)]
+            return ["removed": try savedThemePayload(removed)]
         } catch {
             throw mapThemeError(error)
         }
@@ -106,7 +106,7 @@ enum CompositeThemeCommands {
                 named: command.arguments[0],
                 replace: command["replace"] != nil
             )
-            var payload = try savedThemePayload(saved, store: store)
+            var payload = try savedThemePayload(saved)
             payload["from"] = fromLabel
             payload["replaced"] = command["replace"] != nil
             return payload
@@ -132,7 +132,7 @@ enum CompositeThemeCommands {
             throw mapThemeError(error)
         }
 
-        let missingList = store.missingFonts(for: saved)
+        let missingList = saved.theme.missingFonts()
         var fontReplacements: [String: String] = [:]
         var overrideAllFontsWith: String?
 
@@ -182,7 +182,7 @@ enum CompositeThemeCommands {
 
             do {
                 applyResult = try store.apply(
-                    saved,
+                    saved.theme,
                     to: beforeProject,
                     fontReplacements: fontReplacements,
                     overrideAllFontsWith: overrideAllFontsWith
@@ -223,7 +223,7 @@ enum CompositeThemeCommands {
             beforeProject = try CompositeCommands.loadProject(at: projectURL.path).project
             do {
                 applyResult = try store.apply(
-                    saved,
+                    saved.theme,
                     to: beforeProject,
                     fontReplacements: fontReplacements,
                     overrideAllFontsWith: overrideAllFontsWith
@@ -244,7 +244,7 @@ enum CompositeThemeCommands {
             try CompositeCommands.emitCompositeWorkflowStep(
                 AutomationCompositeStep(
                     title: "Apply Theme \(saved.name)",
-                    change: .lessonTheme(applyResult.resolvedTheme, fontReplacements: applyResult.replacedFonts)
+                    change: .lessonTheme(applyResult.replayTheme)
                 ),
                 to: $0
             )
@@ -257,10 +257,14 @@ enum CompositeThemeCommands {
             "project": try json(applyResult.project),
             "updatedLayouts": applyResult.updatedLayoutIDs,
             "preservedCustomScenes": applyResult.preservedCustomSceneIDs,
+            "keptCustomSceneCount": applyResult.preservedCustomSceneIDs.count,
             "keptUnmatchedScenes": applyResult.keptUnmatchedSceneIDs,
             "updatedTitleCards": applyResult.updatedTitleCardCount,
             "updatedBackground": applyResult.updatedBackground,
         ]
+        if let note = applyResult.keptOwnLayoutMessage {
+            response["note"] = note
+        }
         if let projectURL {
             response["path"] = projectURL.path
         }
@@ -275,10 +279,7 @@ enum CompositeThemeCommands {
 
     // MARK: - Payloads & Error Mapping
 
-    static func savedThemePayload(
-        _ saved: SavedCompositeLessonTheme,
-        store: CompositeLessonThemeStore
-    ) throws -> [String: Any] {
+    static func savedThemePayload(_ saved: SavedCompositeLessonTheme) throws -> [String: Any] {
         var payload: [String: Any] = [
             "name": saved.name,
             "summary": saved.theme.summary,
@@ -289,7 +290,7 @@ enum CompositeThemeCommands {
             "fonts": saved.theme.referencedFonts(),
             "theme": try json(saved.theme),
         ]
-        let missing = store.missingFonts(for: saved)
+        let missing = saved.theme.missingFonts()
         if !missing.isEmpty {
             payload["missingFonts"] = missing
         }

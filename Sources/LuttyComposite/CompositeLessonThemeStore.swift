@@ -1,4 +1,5 @@
-import CryptoKit
+import CoreGraphics
+@preconcurrency import CoreImage
 import Darwin
 import Foundation
 import ImageIO
@@ -48,8 +49,8 @@ public struct CompositeLessonThemeExistsError: LocalizedError, Equatable, Sendab
     }
 }
 
-/// Persistent store for named `CompositeLessonTheme` entries at `LessonThemes.json` with immutable copied
-/// image and font assets in a sibling `LessonThemeAssets/` folder.
+/// Persistent store for named `CompositeLessonTheme` entries at `LessonThemes.json` with immutable,
+/// metadata-free PNG image copies in a sibling `LessonThemeAssets/` folder.
 ///
 /// Mirrors `CollectionPageStyleStore`: short in-memory reads use `OSAllocatedUnfairLock`, while disk
 /// reads and atomic writes are serialised by `writeLock` and a cross-process `POSIXFileLock`.
@@ -62,25 +63,6 @@ public final class CompositeLessonThemeStore: Sendable {
     private struct DiskDocument: Codable {
         var version: Int
         var themes: [SavedCompositeLessonTheme]
-
-        init(version: Int = CompositeLessonThemeStore.currentVersion, themes: [SavedCompositeLessonTheme] = []) {
-            self.version = version
-            self.themes = themes
-        }
-
-        private enum CodingKeys: String, CodingKey {
-            case version, themes
-        }
-
-        init(from decoder: Decoder) throws {
-            let container = try decoder.container(keyedBy: CodingKeys.self)
-            version = try container.decode(Int.self, forKey: .version)
-            guard (1...CompositeLessonThemeStore.currentVersion).contains(version) else {
-                themes = []
-                return
-            }
-            themes = try container.decodeIfPresent([SavedCompositeLessonTheme].self, forKey: .themes) ?? []
-        }
     }
 
     private struct State {
@@ -102,10 +84,6 @@ public final class CompositeLessonThemeStore: Sendable {
         self.fileURL = fileURL.standardizedFileURL
         let initial = Self.loadInitialState(from: self.fileURL)
         self.state = OSAllocatedUnfairLock(initialState: initial)
-    }
-
-    public convenience init(directory: URL) {
-        self.init(fileURL: directory.appending(path: "LessonThemes.json"))
     }
 
     private static let storeCache = OSAllocatedUnfairLock<[String: CompositeLessonThemeStore]>(initialState: [:])
@@ -189,10 +167,6 @@ public final class CompositeLessonThemeStore: Sendable {
         return state.withLock { $0.themes.first { Self.normalizedName($0.name) == key } }
     }
 
-    public func contains(named name: String) -> Bool {
-        theme(named: name) != nil
-    }
-
     /// Reloads state from disk under the file lock.
     public func reload() throws {
         try writeLock.withLock {
@@ -209,7 +183,7 @@ public final class CompositeLessonThemeStore: Sendable {
         }
     }
 
-    /// Captures the appearance of `project` (copying referenced images and custom fonts into the store)
+    /// Captures the appearance of `project` (re-encoding referenced images as metadata-free PNGs in the store)
     /// and saves it under `name`.
     @discardableResult
     public func save(
@@ -228,40 +202,11 @@ public final class CompositeLessonThemeStore: Sendable {
             }
 
             let captured = try CompositeLessonTheme.capturing(from: project) { rawPath, kind in
-                try self.importAssetLocked(rawPath: rawPath, kind: kind, baseDirectory: baseDirectory)
+                try self.importImageAssetLocked(rawPath: rawPath, kind: kind, baseDirectory: baseDirectory)
             }
             let validTheme = try captured.validated(requireStoreRelativeAssets: true)
             let entry = SavedCompositeLessonTheme(name: validName, theme: validTheme)
             if let existingIndex {
-                next[existingIndex] = entry
-            } else {
-                next.append(entry)
-            }
-            let sorted = Self.sortThemes(next)
-            try writeDocument(themes: sorted)
-            var updated = snapshot
-            updated.themes = sorted
-            return (entry, updated)
-        }
-    }
-
-    /// Saves an already-prepared `CompositeLessonTheme` whose assets already live in this store.
-    @discardableResult
-    public func save(
-        _ theme: CompositeLessonTheme,
-        named name: String,
-        replace: Bool = false
-    ) throws -> SavedCompositeLessonTheme {
-        let validName = try SavedCompositeLessonTheme.validateName(name)
-        let validTheme = try theme.validated(requireStoreRelativeAssets: true)
-        let key = Self.normalizedName(validName)
-        return try withLockedTransaction { snapshot in
-            var next = snapshot.themes
-            let entry = SavedCompositeLessonTheme(name: validName, theme: validTheme)
-            if let existingIndex = next.firstIndex(where: { Self.normalizedName($0.name) == key }) {
-                guard replace else {
-                    throw CompositeLessonThemeExistsError(existingName: next[existingIndex].name)
-                }
                 next[existingIndex] = entry
             } else {
                 next.append(entry)
@@ -345,37 +290,29 @@ public final class CompositeLessonThemeStore: Sendable {
         return target
     }
 
-    /// Returns distinct fonts referenced by `saved` that are not installed on this Mac (registering any
-    /// bundled font files stored alongside `LessonThemes.json` first).
-    public func missingFonts(for saved: SavedCompositeLessonTheme) -> [String] {
-        saved.theme.missingFonts { rawPath in
-            try? self.assetURL(for: rawPath)
-        }
-    }
-
-    /// Applies `saved` to `project`, resolving every copied image/font asset to its immutable store path.
+    /// Applies `theme` to `project`, resolving every copied image asset to its verified store path.
     public func apply(
-        _ saved: SavedCompositeLessonTheme,
+        _ theme: CompositeLessonTheme,
         to project: CompositeProject,
         fontReplacements: [String: String] = [:],
         overrideAllFontsWith: String? = nil
     ) throws -> CompositeLessonTheme.ApplyResult {
-        try saved.theme.applying(
+        try theme.applying(
             to: project,
             fontReplacements: fontReplacements,
             overrideAllFontsWith: overrideAllFontsWith
         ) { rawPath in
             let url = try self.assetURL(for: rawPath)
-            guard FileManager.default.fileExists(atPath: url.path) else {
-                throw LuttyError.message("A saved image or font for theme “\(saved.name)” is missing from the themes folder.")
+            guard FileManager.default.isReadableFile(atPath: url.path) else {
+                throw LuttyError.message("Saved theme image “\(url.lastPathComponent)” is missing or unreadable.")
             }
             return url.path
         }
     }
 
-    // MARK: - Asset Import
+    // MARK: - Image Asset Import (Orientation Applied, Metadata Stripped)
 
-    private func importAssetLocked(
+    private func importImageAssetLocked(
         rawPath: String,
         kind: CompositeLessonTheme.AssetKind,
         baseDirectory: URL?
@@ -385,15 +322,14 @@ public final class CompositeLessonThemeStore: Sendable {
             throw LuttyError.message("A theme image path is empty.")
         }
 
-        // Resolve the source file the same way Composite resolves it when rendering.
         let sourceURL: URL
         if trimmed.hasPrefix("\(CompositeLessonTheme.assetsDirectoryName)/"),
            let existingInStore = try? assetURL(for: trimmed),
-           FileManager.default.fileExists(atPath: existingInStore.path) {
+           FileManager.default.isReadableFile(atPath: existingInStore.path) {
             sourceURL = existingInStore
         } else if kind == .titleCardImage || kind == .backgroundImage {
             let direct = CompositeSource.resolveFilePath(trimmed, relativeTo: baseDirectory)
-            if FileManager.default.fileExists(atPath: direct.path) {
+            if FileManager.default.isReadableFile(atPath: direct.path) {
                 sourceURL = direct
             } else {
                 sourceURL = RecordLayoutAssetStore.resolveAssetURL(trimmed, relativeTo: baseDirectory)
@@ -403,8 +339,10 @@ public final class CompositeLessonThemeStore: Sendable {
         }
 
         var isDir: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: sourceURL.path, isDirectory: &isDir), !isDir.boolValue else {
-            throw LuttyError.message("Can’t save the theme because “\(sourceURL.lastPathComponent)” is missing.")
+        guard FileManager.default.fileExists(atPath: sourceURL.path, isDirectory: &isDir),
+              !isDir.boolValue,
+              FileManager.default.isReadableFile(atPath: sourceURL.path) else {
+            throw LuttyError.message("Can’t save the theme because “\(sourceURL.lastPathComponent)” is missing or unreadable.")
         }
 
         let sourceData: Data
@@ -423,28 +361,7 @@ public final class CompositeLessonThemeStore: Sendable {
             throw LuttyError.message("The file “\(sourceURL.lastPathComponent)” is empty.")
         }
 
-        let ext = sourceURL.pathExtension.lowercased()
-        let payloadData: Data
-        let finalExt: String
-
-        if kind == .font {
-            payloadData = sourceData
-            finalExt = ext.isEmpty ? "ttf" : Self.sanitizedExtension(ext, fallback: "ttf")
-        } else if ext == "svg" || ext == "pdf" {
-            guard let rasterized = RecordLayoutAssetStore.rasterizeVectorAsset(at: sourceURL),
-                  let pngData = RecordLayoutAssetStore.encodePNGData(for: rasterized) else {
-                throw LuttyError.message("Couldn’t convert “\(sourceURL.lastPathComponent)” for the theme.")
-            }
-            payloadData = pngData
-            finalExt = "png"
-        } else {
-            let imageSource = CGImageSourceCreateWithData(sourceData as CFData, nil)
-            guard imageSource.map({ CGImageSourceGetCount($0) > 0 }) ?? false else {
-                throw LuttyError.message("“\(sourceURL.lastPathComponent)” isn’t a supported image.")
-            }
-            payloadData = sourceData
-            finalExt = Self.sanitizedExtension(ext, fallback: "png")
-        }
+        let payloadData = try Self.reencodeMetadataFreePNG(from: sourceData, sourceURL: sourceURL)
 
         try Self.validateNotSymlink(at: directory, expectDirectory: true)
         try FileManager.default.createDirectory(
@@ -460,25 +377,57 @@ public final class CompositeLessonThemeStore: Sendable {
         )
 
         // Content-addressed filename with no original path or lesson filename stem.
-        let hash = Self.contentHash(payloadData)
-        let fileName = "\(kind.rawValue)-\(hash).\(finalExt)"
+        let hash = String(SHA256Hex.hash(payloadData).prefix(16))
+        let fileName = "\(kind.rawValue)-\(hash).png"
         let destination = assetsDirectory.appending(path: fileName).standardizedFileURL
         try Self.validateNotSymlink(at: destination, expectDirectory: false)
-        if !FileManager.default.fileExists(atPath: destination.path) {
+        if !FileManager.default.isReadableFile(atPath: destination.path) {
             try Self.writePrivateAtomicFile(payloadData, to: destination, in: assetsDirectory, tempPrefix: ".LessonThemeAsset")
         }
         return "\(CompositeLessonTheme.assetsDirectoryName)/\(fileName)"
     }
 
-    private static func contentHash(_ data: Data) -> String {
-        let digest = SHA256.hash(data: data)
-        return digest.prefix(8).map { String(format: "%02x", $0) }.joined()
-    }
+    /// Re-encodes any supported image as an upright PNG with all EXIF, GPS, XMP, and PNG text metadata stripped.
+    private static func reencodeMetadataFreePNG(from sourceData: Data, sourceURL: URL) throws -> Data {
+        let ext = sourceURL.pathExtension.lowercased()
+        let uprightImage: CGImage
 
-    private static func sanitizedExtension(_ raw: String, fallback: String) -> String {
-        let allowed = CharacterSet.alphanumerics
-        let cleaned = String(raw.unicodeScalars.filter { allowed.contains($0) }).lowercased()
-        return cleaned.isEmpty ? fallback : String(cleaned.prefix(8))
+        if ext == "svg" || ext == "pdf" {
+            guard let rasterized = RecordLayoutAssetStore.rasterizeVectorAsset(at: sourceURL) else {
+                throw LuttyError.message("Couldn’t convert “\(sourceURL.lastPathComponent)” for the theme.")
+            }
+            uprightImage = rasterized
+        } else {
+            guard let imageSource = CGImageSourceCreateWithData(sourceData as CFData, nil),
+                  CGImageSourceGetCount(imageSource) > 0,
+                  let decoded = CGImageSourceCreateImageAtIndex(imageSource, 0, nil) else {
+                throw LuttyError.message("“\(sourceURL.lastPathComponent)” isn’t a supported image.")
+            }
+            let props = CGImageSourceCopyPropertiesAtIndex(imageSource, 0, nil) as? [CFString: Any]
+            let rawOrientation = (props?[kCGImagePropertyOrientation] as? NSNumber)?.uint32Value
+                ?? CGImagePropertyOrientation.up.rawValue
+            let orientation = CGImagePropertyOrientation(rawValue: rawOrientation) ?? .up
+            if orientation != .up {
+                let oriented = CIImage(cgImage: decoded).oriented(orientation)
+                let context = CIContext(options: [.workingColorSpace: GradeEngine.sRGB])
+                guard let baked = context.createCGImage(
+                    oriented,
+                    from: oriented.extent,
+                    format: .RGBA8,
+                    colorSpace: GradeEngine.sRGB
+                ) else {
+                    throw LuttyError.message("Couldn’t orient “\(sourceURL.lastPathComponent)” for the theme.")
+                }
+                uprightImage = baked
+            } else {
+                uprightImage = decoded
+            }
+        }
+
+        guard let pngData = RecordLayoutAssetStore.encodePNGData(for: uprightImage) else {
+            throw LuttyError.message("Couldn’t encode “\(sourceURL.lastPathComponent)” as PNG.")
+        }
+        return pngData
     }
 
     // MARK: - Disk I/O

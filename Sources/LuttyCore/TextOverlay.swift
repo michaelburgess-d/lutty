@@ -419,8 +419,17 @@ enum OverlayGlyphs {
         let cache = NSCache<AnyObject, CGImage>()
         cache.totalCostLimit = 24 * 1024 * 1024
         cache.countLimit = 48
+        // Installing or registering a font can change how any title or overlay resolves its name.
+        _ = NotificationCenter.default.addObserver(
+            forName: Notification.Name(kCTFontManagerRegisteredFontsChangedNotification as String),
+            object: nil, queue: nil
+        ) { _ in clearCache() }
         return cache
     }()
+
+    static func clearCache() {
+        cache.removeAllObjects()
+    }
 
     static func shadowMetrics(fontSize: CGFloat, explicitShadowOpacity: Double = 0) -> (offset: CGSize, blur: CGFloat, alpha: CGFloat) {
         let scale = fontSize / 81 // Default 7.5% text size on a 1080 px short edge.

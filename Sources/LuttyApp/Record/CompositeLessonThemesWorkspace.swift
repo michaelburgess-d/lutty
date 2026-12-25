@@ -34,41 +34,9 @@ extension CompositeWorkspace {
         savedLessonThemes = store.allThemes()
     }
 
-    /// Plain-English summary of what saving a theme from the current lesson will capture, without writing files.
-    func lessonThemeSummaryForSaving() -> String {
-        var layoutIDs: Set<String> = []
-        var imageCount = 0
-
-        func absorb(_ layout: CompositeLayout) {
-            guard layoutIDs.insert(layout.id).inserted else { return }
-            imageCount += (layout.customParts ?? []).count { $0.isImage }
-        }
-
-        for layout in project.customLayouts {
-            absorb(layout)
-        }
-        for scene in project.scenes.sorted(by: { $0.startSeconds < $1.startSeconds }) {
-            guard let custom = scene.customLayout else { continue }
-            if let builtIn = CompositeLayout.builtIn(id: custom.id), custom == builtIn {
-                continue
-            }
-            absorb(custom)
-        }
-
-        var parts: [String] = []
-        if !layoutIDs.isEmpty {
-            parts.append(layoutIDs.count == 1 ? "1 layout" : "\(layoutIDs.count) layouts")
-        }
-        if imageCount > 0 {
-            parts.append(imageCount == 1 ? "1 image" : "\(imageCount) images")
-        }
-        if project.scenes.contains(where: { $0.titleCard != nil }) {
-            parts.append("title card")
-        }
-        if project.sources.contains(where: { $0.role == .background && $0.isStillImage }) {
-            parts.append("background")
-        }
-        return parts.isEmpty ? "default look" : parts.joined(separator: " · ")
+    /// Preview of what saving a theme from the current lesson will capture, using the same capture logic as save.
+    func lessonThemePreviewForSaving() -> CompositeLessonTheme {
+        (try? CompositeLessonTheme.capturing(from: project) { rawPath, _ in rawPath }) ?? CompositeLessonTheme()
     }
 
     func promptSaveLessonTheme() {
@@ -124,49 +92,66 @@ extension CompositeWorkspace {
     func requestApplyLessonTheme(_ saved: SavedCompositeLessonTheme) {
         refreshSavedLessonThemes()
         guard lessonThemesLoadError == nil else { return }
-        let missing = CompositeLessonThemeStore.shared.missingFonts(for: saved)
-        if !missing.isEmpty {
-            lessonThemeSheet = .replaceMissingFonts(saved: saved, missingFonts: missing)
+        guard let fresh = CompositeLessonThemeStore.shared.theme(named: saved.name) else {
+            setNotice("Theme “\(saved.name)” is no longer in your saved themes. Your lesson is unchanged.")
+            luttyAnnounce("Theme \(saved.name) is no longer saved")
             return
         }
-        applyLessonTheme(saved)
+        let missing = fresh.theme.missingFonts()
+        if !missing.isEmpty {
+            lessonThemeSheet = .replaceMissingFonts(saved: fresh, missingFonts: missing)
+            return
+        }
+        applyLessonTheme(fresh)
     }
 
     func applyLessonTheme(
         _ saved: SavedCompositeLessonTheme,
         fontReplacements: [String: String] = [:]
     ) {
+        refreshSavedLessonThemes()
+        guard lessonThemesLoadError == nil else { return }
+        guard let fresh = CompositeLessonThemeStore.shared.theme(named: saved.name) else {
+            setNotice("Theme “\(saved.name)” is no longer in your saved themes. Your lesson is unchanged.")
+            luttyAnnounce("Theme \(saved.name) is no longer saved")
+            return
+        }
+        let unresolvedFonts = fresh.theme.missingFonts().filter { font in
+            !fontReplacements.keys.contains { $0.caseInsensitiveCompare(font) == .orderedSame }
+        }
+        if !unresolvedFonts.isEmpty {
+            lessonThemeSheet = .replaceMissingFonts(saved: fresh, missingFonts: unresolvedFonts)
+            return
+        }
         if isPlaying { pause() }
         do {
             let result = try CompositeLessonThemeStore.shared.apply(
-                saved,
+                fresh.theme,
                 to: project,
                 fontReplacements: fontReplacements
             )
             try result.project.validate()
             let before = project
-            commit("Apply Theme \(saved.name)") { $0 = result.project }
+            commit("Apply Theme \(fresh.name)") { $0 = result.project }
             if project != before {
                 emitAutomationStep(
-                    "Apply Theme \(saved.name)",
-                    change: .lessonTheme(result.resolvedTheme, fontReplacements: result.replacedFonts)
+                    "Apply Theme \(fresh.name)",
+                    change: .lessonTheme(result.replayTheme)
                 )
                 if result.updatedBackground {
                     probeAllSources()
                 }
             }
-            if !result.preservedCustomSceneIDs.isEmpty {
-                let count = result.preservedCustomSceneIDs.count
-                let sceneWord = count == 1 ? "scene" : "scenes"
-                setNotice("Applied theme “\(saved.name)”. Kept hand-edited layouts on \(count) \(sceneWord).")
+            if let keptNote = result.keptOwnLayoutMessage {
+                setNotice("Applied theme “\(fresh.name)”. \(keptNote).")
             } else {
-                setNotice("Applied theme “\(saved.name)”.")
+                setNotice("Applied theme “\(fresh.name)”.")
             }
-            luttyAnnounce("Applied theme \(saved.name)")
+            luttyAnnounce("Applied theme \(fresh.name)")
         } catch {
             let reason = FailureText.plainReason(for: error)
-            setNotice("Couldn’t apply theme “\(saved.name)”: \(reason) Your lesson is unchanged.")
-            luttyAnnounce("Couldn’t apply theme \(saved.name)")
+            setNotice("Couldn’t apply theme “\(fresh.name)”: \(reason) Your lesson is unchanged.")
+            luttyAnnounce("Couldn’t apply theme \(fresh.name)")
         }
     }
 }

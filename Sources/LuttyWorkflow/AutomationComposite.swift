@@ -51,8 +51,8 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
         case improveDraft(CompositeDraftProposal)
         /// The draft's own changes to take back.
         case turnOffDraft([CompositeDraftChange.Kind])
-        /// A saved lesson theme applied to the project's appearance without changing timing or words.
-        case lessonTheme(CompositeLessonTheme, fontReplacements: [String: String] = [:])
+        /// A saved lesson theme (with store-relative image paths and chosen fonts already set).
+        case lessonTheme(CompositeLessonTheme)
 
         private enum CodingKeys: String, CodingKey {
             case kind
@@ -82,7 +82,6 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             case draft
             case draftChanges
             case theme
-            case fontReplacements
         }
 
         private enum Kind: String, Codable {
@@ -176,9 +175,7 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             case .turnOffDraft:
                 self = .turnOffDraft(try container.decode([CompositeDraftChange.Kind].self, forKey: .draftChanges))
             case .lessonTheme:
-                let theme = try container.decode(CompositeLessonTheme.self, forKey: .theme)
-                let replacements = try container.decodeIfPresent([String: String].self, forKey: .fontReplacements) ?? [:]
-                self = .lessonTheme(theme, fontReplacements: replacements)
+                self = .lessonTheme(try container.decode(CompositeLessonTheme.self, forKey: .theme))
             }
         }
 
@@ -240,12 +237,9 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             case let .turnOffDraft(kinds):
                 try container.encode(Kind.turnOffDraft, forKey: .kind)
                 try container.encode(kinds, forKey: .draftChanges)
-            case let .lessonTheme(theme, fontReplacements):
+            case let .lessonTheme(theme):
                 try container.encode(Kind.lessonTheme, forKey: .kind)
                 try container.encode(theme, forKey: .theme)
-                if !fontReplacements.isEmpty {
-                    try container.encode(fontReplacements, forKey: .fontReplacements)
-                }
             }
         }
     }
@@ -404,15 +398,15 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             }
         case .turnOffDraft:
             break
-        case let .lessonTheme(theme, _):
-            _ = try theme.validated(requireStoreRelativeAssets: false)
+        case let .lessonTheme(theme):
+            _ = try theme.validated(requireStoreRelativeAssets: true)
         }
     }
 
     /// Replays this single step deterministically onto `project`.
     /// `sourceEdits` are the recordings' own edits from Video, which the improved draft works around.
     public func applying(to project: CompositeProject,
-                         sourceEdits: [String: CompositeSourceEditOverrides] = [:]) -> CompositeProject {
+                         sourceEdits: [String: CompositeSourceEditOverrides] = [:]) throws -> CompositeProject {
         switch change {
         case let .layout(layoutID, atSeconds):
             guard project.layout(forID: layoutID) != nil else { return project }
@@ -627,16 +621,14 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             return CompositeDraft.apply(proposal, to: project, sourceEdits: sourceEdits)
         case let .turnOffDraft(kinds):
             return CompositeDraft.turningOff(kinds, in: project)
-        case let .lessonTheme(theme, fontReplacements):
-            let store = CompositeLessonThemeStore.shared
-            let applied = try? theme.applying(to: project, fontReplacements: fontReplacements) { rawPath in
-                if rawPath.hasPrefix("\(CompositeLessonTheme.assetsDirectoryName)/"),
-                   let url = try? store.assetURL(for: rawPath) {
-                    return url.path
-                }
-                return rawPath
+        case let .lessonTheme(theme):
+            let missingFonts = theme.missingFonts()
+            if !missingFonts.isEmpty {
+                let names = missingFonts.map { "“\($0)”" }.joined(separator: ", ")
+                let verb = missingFonts.count == 1 ? "is" : "are"
+                throw LuttyError.message("Font \(names) \(verb) not installed on this Mac.")
             }
-            return applied?.project ?? project
+            return try CompositeLessonThemeStore.shared.apply(theme, to: project).project
         }
     }
 
@@ -667,9 +659,9 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
 public extension CompositeProject {
     /// Replays `steps` sequentially onto this Composite project, returning the resulting project.
     func applying(_ steps: [AutomationCompositeStep],
-                  sourceEdits: [String: CompositeSourceEditOverrides] = [:]) -> CompositeProject {
-        steps.reduce(self) { current, step in
-            step.applying(to: current, sourceEdits: sourceEdits)
+                  sourceEdits: [String: CompositeSourceEditOverrides] = [:]) throws -> CompositeProject {
+        try steps.reduce(self) { current, step in
+            try step.applying(to: current, sourceEdits: sourceEdits)
         }
     }
 }
@@ -682,7 +674,7 @@ public extension AutomationWorkflow {
                            sourceEdits: [String: CompositeSourceEditOverrides] = [:]) throws -> CompositeProject {
         try validate()
         try project.validate()
-        let result = project.applying(composite, sourceEdits: sourceEdits)
+        let result = try project.applying(composite, sourceEdits: sourceEdits)
         try result.validate()
         return result
     }

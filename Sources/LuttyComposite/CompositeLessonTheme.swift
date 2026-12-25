@@ -140,11 +140,12 @@ public struct CompositeLessonTheme: Codable, Equatable, Hashable, Sendable {
     /// Outcome of applying a lesson theme to a `CompositeProject`.
     public struct ApplyResult: Equatable, Sendable {
         public let project: CompositeProject
-        /// Theme with asset paths resolved and font replacements applied, suitable for deterministic replay.
-        public let resolvedTheme: CompositeLessonTheme
+        /// Theme with store-relative image paths and chosen replacement fonts already applied,
+        /// suitable for saving in an Automation workflow without leaking home paths.
+        public let replayTheme: CompositeLessonTheme
         /// Layout IDs added or updated in `project.customLayouts`.
         public let updatedLayoutIDs: [String]
-        /// Scene IDs whose hand-edited `customLayout` was left unchanged.
+        /// Scene IDs whose own `customLayout` was kept because it could hold hand-made changes.
         public let preservedCustomSceneIDs: [String]
         /// Scene IDs whose layout was not present in the theme and kept their own layout.
         public let keptUnmatchedSceneIDs: [String]
@@ -154,13 +155,27 @@ public struct CompositeLessonTheme: Codable, Equatable, Hashable, Sendable {
         public let updatedBackground: Bool
         /// Missing fonts that were replaced (original font name -> replacement font name).
         public let replacedFonts: [String: String]
+
+        /// Plain-English note when scenes kept their own layout, or `nil` when none were kept.
+        public var keptOwnLayoutMessage: String? {
+            guard !preservedCustomSceneIDs.isEmpty else { return nil }
+            let count = preservedCustomSceneIDs.count
+            return count == 1 ? "1 scene kept its own layout" : "\(count) scenes kept their own layout"
+        }
+    }
+
+    public enum AssetKind: String, Sendable {
+        case overlayImage = "image"
+        case border = "border"
+        case titleCardImage = "card"
+        case backgroundImage = "background"
     }
 
     /// Custom layouts and customised appearances of built-in layouts captured from the source lesson.
     public var layouts: [CompositeLayout]
     /// Title-card appearance captured from the source lesson, if it had a title card.
     public var titleCardStyle: TitleCardStyle?
-    /// Store-relative (or resolved) asset path for a still-image background source, if present.
+    /// Store-relative asset path for a still-image background source, if present.
     public var backgroundImage: String?
 
     public init(
@@ -173,11 +188,7 @@ public struct CompositeLessonTheme: Codable, Equatable, Hashable, Sendable {
         self.backgroundImage = backgroundImage
     }
 
-    public var isEmpty: Bool {
-        layouts.isEmpty && titleCardStyle == nil && backgroundImage == nil
-    }
-
-    /// One-line plain-English summary for menus and CLI output.
+    /// One-line plain-English summary for menus, sheets and CLI output.
     public var summary: String {
         var parts: [String] = []
         if !layouts.isEmpty {
@@ -198,6 +209,30 @@ public struct CompositeLessonTheme: Codable, Equatable, Hashable, Sendable {
         return parts.isEmpty ? "Default look" : parts.joined(separator: " · ")
     }
 
+    /// Distinct user-typed names kept in this theme (custom layout names and text part names),
+    /// shown in the Save sheet so nothing personal is saved unseen.
+    public var keptUserNames: [String] {
+        var names: [String] = []
+        var seen: Set<String> = []
+        func append(_ raw: String) {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return }
+            let key = Self.normalizedPartName(trimmed)
+            if seen.insert(key).inserted {
+                names.append(trimmed)
+            }
+        }
+        for layout in layouts {
+            if CompositeLayout.builtIn(id: layout.id) == nil {
+                append(layout.name)
+            }
+            for part in layout.customParts ?? [] where part.isText {
+                append(part.name)
+            }
+        }
+        return names
+    }
+
     public func validated(requireStoreRelativeAssets: Bool = false) throws -> CompositeLessonTheme {
         var seenLayoutIDs: Set<String> = []
         for layout in layouts {
@@ -209,32 +244,18 @@ public struct CompositeLessonTheme: Codable, Equatable, Hashable, Sendable {
             guard seenLayoutIDs.insert(layout.id).inserted else {
                 throw LuttyError.message("The theme contains duplicate layout “\(layout.id)”.")
             }
-            for slot in layout.slots {
-                if let path = slot.visualBorder?.relativePath {
-                    try Self.validateAssetPath(path, requireStoreRelative: requireStoreRelativeAssets, label: "border image")
-                }
-            }
-            if let variants = layout.aspectVariants {
-                for variantSlots in variants.values {
-                    for slot in variantSlots {
-                        if let path = slot.visualBorder?.relativePath {
-                            try Self.validateAssetPath(path, requireStoreRelative: requireStoreRelativeAssets, label: "border image")
-                        }
-                    }
-                }
+            var checkCopy = layout
+            try checkCopy.mapImagePaths { path, isBorder in
+                try Self.validateAssetPath(
+                    path,
+                    requireStoreRelative: requireStoreRelativeAssets,
+                    label: isBorder ? "border image" : "overlay image"
+                )
+                return path
             }
             for part in layout.customParts ?? [] {
-                if let path = part.visualBorder?.relativePath {
-                    try Self.validateAssetPath(path, requireStoreRelative: requireStoreRelativeAssets, label: "border image")
-                }
-                switch part.content {
-                case let .image(path, _):
-                    try Self.validateAssetPath(path, requireStoreRelative: requireStoreRelativeAssets, label: "overlay image")
-                case let .text(spec):
+                if case let .text(spec) = part.content {
                     _ = try Self.validateOptionalFontName(spec.fontName, label: "overlay font")
-                    if let fontPath = spec.fontAssetPath {
-                        try Self.validateAssetPath(fontPath, requireStoreRelative: requireStoreRelativeAssets, label: "font file")
-                    }
                 }
             }
         }
@@ -264,8 +285,7 @@ public struct CompositeLessonTheme: Codable, Equatable, Hashable, Sendable {
             guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
                 return
             }
-            let key = trimmed.lowercased()
-            if seen.insert(key).inserted {
+            if seen.insert(trimmed.lowercased()).inserted {
                 result.append(trimmed)
             }
         }
@@ -286,31 +306,7 @@ public struct CompositeLessonTheme: Codable, Equatable, Hashable, Sendable {
         RecordLayoutAssetStore.systemFontNames()
     }
 
-    /// Checks whether a font family, PostScript name, or full name is installed on this Mac.
-    public static func isFontInstalled(_ name: String) -> Bool {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return true }
-        let families = installedFontFamilies()
-        if families.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) {
-            return true
-        }
-        let font = CTFontCreateWithName(trimmed as CFString, 12, nil)
-        let psName = CTFontCopyPostScriptName(font) as String
-        if psName.caseInsensitiveCompare(trimmed) == .orderedSame {
-            return true
-        }
-        let familyName = CTFontCopyFamilyName(font) as String
-        if familyName.caseInsensitiveCompare(trimmed) == .orderedSame {
-            return true
-        }
-        let fullName = CTFontCopyFullName(font) as String
-        if fullName.caseInsensitiveCompare(trimmed) == .orderedSame {
-            return true
-        }
-        return false
-    }
-
-    /// Resolves a user-supplied font name to an installed canonical family or PostScript name, or returns `nil`.
+    /// Resolves a font family, PostScript name, or full name to an installed canonical name, or returns `nil`.
     public static func resolveInstalledFontName(_ raw: String) -> String? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
@@ -334,29 +330,26 @@ public struct CompositeLessonTheme: Codable, Equatable, Hashable, Sendable {
         return nil
     }
 
-    /// Distinct font names referenced by this theme that are not installed on this Mac (after registering
-    /// any bundled custom font assets that exist via `resolveAsset`).
-    public func missingFonts(resolveAsset: ((String) -> URL?)? = nil) -> [String] {
-        // Register any custom font files carried by the theme before checking availability.
-        for layout in layouts {
-            for part in layout.customParts ?? [] {
-                if case let .text(spec) = part.content,
-                   let fontPath = spec.fontAssetPath?.trimmingCharacters(in: .whitespacesAndNewlines),
-                   !fontPath.isEmpty {
-                    let url = resolveAsset?(fontPath) ?? RecordLayoutAssetStore.resolveAssetURL(fontPath)
-                    if FileManager.default.fileExists(atPath: url.path) {
-                        _ = RecordLayoutAssetStore.registerFontIfNeeded(at: url)
-                    }
-                }
-            }
-        }
-        return referencedFonts().filter { !Self.isFontInstalled($0) }
+    /// Checks whether a font family, PostScript name, or full name is installed on this Mac.
+    public static func isFontInstalled(_ name: String) -> Bool {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return true }
+        return resolveInstalledFontName(trimmed) != nil
+    }
+
+    /// Distinct font names referenced by this theme that are not installed on this Mac.
+    public func missingFonts() -> [String] {
+        referencedFonts().filter { !Self.isFontInstalled($0) }
     }
 
     // MARK: - Text Token Sanitization
 
-    /// Keeps purely token-driven text (such as `"{title}"` or `"{title} · {date}"`), and clears typed words
-    /// so a saved theme never carries words, names, or captions from the originating lesson.
+    private static let validDateTimeSymbols: Set<Unicode.Scalar> = Set(
+        "GyYuUrQqMLwWdDFgEecabBhHKkjJCmsSAzZOvVXx".unicodeScalars
+    )
+
+    /// Keeps purely token-driven text (such as `"{title}"` or `"{title} · {date:yyyy-MM-dd}"`), and clears
+    /// typed words so a saved theme never carries words, names, or captions from the originating lesson.
     public static func sanitizedOverlayText(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "" }
@@ -368,7 +361,6 @@ public struct CompositeLessonTheme: Codable, Equatable, Hashable, Sendable {
             let next = trimmed.index(after: index)
             if ch == "{" {
                 if next < trimmed.endIndex, trimmed[next] == "{" {
-                    // Escaped literal brace — not a token.
                     return ""
                 }
                 guard let close = findTokenClose(in: trimmed, from: next) else {
@@ -413,23 +405,39 @@ public struct CompositeLessonTheme: Codable, Equatable, Hashable, Sendable {
             name = inner
             pattern = nil
         }
-        guard let kind = TextTokens.Kind(rawValue: name.lowercased()) else {
+        guard let kind = TextTokens.Kind(rawValue: String(name)) else {
             return false
         }
         if let pattern {
-            guard (kind == .date || kind == .time), !pattern.isEmpty, pattern.count <= TextTokens.maxPatternLength else {
+            guard (kind == .date || kind == .time),
+                  !pattern.isEmpty,
+                  pattern.count <= TextTokens.maxPatternLength else {
                 return false
             }
+            var hasFieldSymbol = false
+            for scalar in pattern.unicodeScalars {
+                if CharacterSet.controlCharacters.contains(scalar)
+                    || scalar == "'"
+                    || scalar == "\""
+                    || CharacterSet.decimalDigits.contains(scalar) {
+                    return false
+                }
+                if CharacterSet.letters.contains(scalar) {
+                    guard validDateTimeSymbols.contains(scalar) else { return false }
+                    hasFieldSymbol = true
+                }
+            }
+            return hasFieldSymbol
         }
         return true
     }
 
     // MARK: - Capture From Project
 
-    /// Extracts a `CompositeLessonTheme` from `project`, copying every referenced image/font asset through
+    /// Extracts a `CompositeLessonTheme` from `project`, copying every referenced image asset through
     /// `copyAsset` so the theme remains self-contained after original files are moved or deleted.
     ///
-    /// `copyAsset` receives `(rawPath, kind, isTitleCardBackground)` and returns a store-relative asset path.
+    /// Pass `{ rawPath, _ in rawPath }` for a read-only preview capture (such as in the Save sheet).
     public static func capturing(
         from project: CompositeProject,
         copyAsset: (_ rawPath: String, _ kind: AssetKind) throws -> String
@@ -439,41 +447,34 @@ public struct CompositeLessonTheme: Codable, Equatable, Hashable, Sendable {
 
         func sanitizeLayout(_ layout: CompositeLayout) throws -> CompositeLayout {
             var copy = layout
-            for idx in copy.slots.indices {
-                if let path = copy.slots[idx].visualBorder?.relativePath?.trimmingCharacters(in: .whitespacesAndNewlines),
-                   !path.isEmpty {
-                    copy.slots[idx].visualBorder?.relativePath = try copyAsset(path, .border)
-                }
+            // Built-in layouts keep their own built-in name so no custom label leaks.
+            if let builtIn = CompositeLayout.builtIn(id: copy.id) {
+                copy.name = builtIn.name
             }
-            if var variants = copy.aspectVariants {
-                for key in variants.keys {
-                    guard var variantSlots = variants[key] else { continue }
-                    for idx in variantSlots.indices {
-                        if let path = variantSlots[idx].visualBorder?.relativePath?.trimmingCharacters(in: .whitespacesAndNewlines),
-                           !path.isEmpty {
-                            variantSlots[idx].visualBorder?.relativePath = try copyAsset(path, .border)
-                        }
-                    }
-                    variants[key] = variantSlots
-                }
-                copy.aspectVariants = variants
+            try copy.mapImagePaths { path, isBorder in
+                try copyAsset(path, isBorder ? .border : .overlayImage)
             }
             if var parts = copy.customParts {
-                for idx in parts.indices {
-                    if let path = parts[idx].visualBorder?.relativePath?.trimmingCharacters(in: .whitespacesAndNewlines),
-                       !path.isEmpty {
-                        parts[idx].visualBorder?.relativePath = try copyAsset(path, .border)
+                let imageTotal = parts.count { $0.isImage }
+                var imageIndex = 0
+                var usedIDs = Set(copy.slots.map(\.id))
+                if let variants = copy.aspectVariants {
+                    for variant in variants.values {
+                        usedIDs.formUnion(variant.map(\.id))
                     }
+                }
+                for part in parts where part.isText {
+                    usedIDs.insert(part.id)
+                }
+                for idx in parts.indices {
                     switch parts[idx].content {
-                    case let .image(path, fit):
-                        let copied = try copyAsset(path, .overlayImage)
-                        parts[idx].content = .image(path: copied, fit: fit)
+                    case .image:
+                        imageIndex += 1
+                        parts[idx].name = imageTotal == 1 ? "Image" : "Image \(imageIndex)"
+                        parts[idx].id = Self.uniquePartID(preferring: "image-\(imageIndex)", used: &usedIDs)
                     case var .text(spec):
                         spec.text = sanitizedOverlayText(spec.text)
-                        if let fontPath = spec.fontAssetPath?.trimmingCharacters(in: .whitespacesAndNewlines),
-                           !fontPath.isEmpty {
-                            spec.fontAssetPath = try copyAsset(fontPath, .font)
-                        }
+                        spec.fontAssetPath = nil
                         parts[idx].content = .text(spec)
                     }
                 }
@@ -488,7 +489,7 @@ public struct CompositeLessonTheme: Codable, Equatable, Hashable, Sendable {
             capturedLayouts.append(try sanitizeLayout(layout))
         }
 
-        // 2. Also capture customised layouts stored on scenes (for example a built-in layout modified in Layout Studio).
+        // 2. Also capture customised layouts stored on scenes (e.g. a built-in layout edited in Layout Studio).
         let orderedScenes = project.scenes.sorted { $0.startSeconds < $1.startSeconds }
         for scene in orderedScenes {
             guard let custom = scene.customLayout else { continue }
@@ -539,18 +540,11 @@ public struct CompositeLessonTheme: Codable, Equatable, Hashable, Sendable {
         ).validated(requireStoreRelativeAssets: false)
     }
 
-    public enum AssetKind: String, Sendable {
-        case overlayImage = "image"
-        case border = "border"
-        case titleCardImage = "card"
-        case backgroundImage = "background"
-        case font = "font"
-    }
-
     // MARK: - Applying To Project
 
     /// Applies this theme's appearance to `project`, keeping scene order, timing, cuts, source bindings,
-    /// typed title-card/text words, hand-customised scene layouts, and scenes whose layout the theme lacks.
+    /// typed title-card/text words, extra lesson overlay parts, scenes whose layout the theme lacks,
+    /// and any scene whose `customLayout` could hold hand-made changes.
     public func applying(
         to project: CompositeProject,
         fontReplacements: [String: String] = [:],
@@ -563,119 +557,102 @@ public struct CompositeLessonTheme: Codable, Equatable, Hashable, Sendable {
         )
         var usedReplacements: [String: String] = [:]
 
-        func resolveFont(_ original: String) -> (name: String, replaced: Bool) {
+        func resolveFont(_ original: String) -> String {
             let trimmed = original.trimmingCharacters(in: .whitespacesAndNewlines)
             if let replacement = replacementLookup[trimmed.lowercased()] {
                 usedReplacements[trimmed] = replacement
-                return (replacement, true)
+                return replacement
             }
             if let overrideAllFontsWith {
-                return (overrideAllFontsWith, true)
+                return overrideAllFontsWith
             }
-            return (original, false)
+            return original
         }
 
         let beforeProject = project
         var updated = project
 
-        // Gather existing non-empty typed words from Lesson 2's layouts so text parts of the same name keep their words.
-        struct ExistingTextLookup {
-            var byName: [String: String] = [:]
-            var byID: [String: String] = [:]
-
-            mutating func absorb(_ layout: CompositeLayout?) {
-                for part in layout?.customParts ?? [] {
-                    guard case let .text(spec) = part.content else { continue }
-                    let trimmed = spec.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !trimmed.isEmpty else { continue }
-                    let nameKey = CompositeLessonTheme.normalizedPartName(part.name)
-                    if !nameKey.isEmpty, byName[nameKey] == nil {
-                        byName[nameKey] = spec.text
-                    }
-                    if byID[part.id] == nil {
-                        byID[part.id] = spec.text
-                    }
-                }
-            }
-        }
-
-        // Resolve theme layouts (for both deterministic replay and applying to `updated`).
-        var resolvedThemeLayouts: [CompositeLayout] = []
+        var replayLayouts: [CompositeLayout] = []
         var updatedLayoutIDs: [String] = []
         var themeLayoutIDs: Set<String> = []
 
         for themeLayout in layouts {
             themeLayoutIDs.insert(themeLayout.id)
 
-            // Collect existing text words on this layout ID in the target project.
-            var existingText = ExistingTextLookup()
-            existingText.absorb(beforeProject.layout(forID: themeLayout.id))
-            for scene in beforeProject.scenes where scene.layoutID == themeLayout.id {
-                if let sceneCustom = scene.customLayout, sceneCustom == beforeProject.layout(forID: themeLayout.id) {
-                    existingText.absorb(sceneCustom)
-                }
-            }
-
-            var resolvedLayout = themeLayout
-            for idx in resolvedLayout.slots.indices {
-                if let path = resolvedLayout.slots[idx].visualBorder?.relativePath?.trimmingCharacters(in: .whitespacesAndNewlines),
-                   !path.isEmpty {
-                    resolvedLayout.slots[idx].visualBorder?.relativePath = try resolveAsset(path)
-                }
-            }
-            if var variants = resolvedLayout.aspectVariants {
-                for key in variants.keys {
-                    guard var variantSlots = variants[key] else { continue }
-                    for idx in variantSlots.indices {
-                        if let path = variantSlots[idx].visualBorder?.relativePath?.trimmingCharacters(in: .whitespacesAndNewlines),
-                           !path.isEmpty {
-                            variantSlots[idx].visualBorder?.relativePath = try resolveAsset(path)
-                        }
-                    }
-                    variants[key] = variantSlots
-                }
-                resolvedLayout.aspectVariants = variants
-            }
-
-            var appliedLayout = resolvedLayout
-            if var resolvedParts = resolvedLayout.customParts {
-                var appliedParts = resolvedParts
-                for idx in resolvedParts.indices {
-                    if let path = resolvedParts[idx].visualBorder?.relativePath?.trimmingCharacters(in: .whitespacesAndNewlines),
-                       !path.isEmpty {
-                        let resolved = try resolveAsset(path)
-                        resolvedParts[idx].visualBorder?.relativePath = resolved
-                        appliedParts[idx].visualBorder?.relativePath = resolved
-                    }
-                    switch resolvedParts[idx].content {
-                    case let .image(path, fit):
-                        let resolved = try resolveAsset(path)
-                        resolvedParts[idx].content = .image(path: resolved, fit: fit)
-                        appliedParts[idx].content = .image(path: resolved, fit: fit)
-                    case var .text(spec):
-                        let fontResult = resolveFont(spec.fontName)
-                        spec.fontName = fontResult.name
-                        if fontResult.replaced {
-                            spec.fontAssetPath = nil
-                        } else if let fontPath = spec.fontAssetPath?.trimmingCharacters(in: .whitespacesAndNewlines),
-                                  !fontPath.isEmpty {
-                            spec.fontAssetPath = try resolveAsset(fontPath)
-                        }
-                        resolvedParts[idx].content = .text(spec)
-
-                        var targetSpec = spec
-                        let nameKey = Self.normalizedPartName(appliedParts[idx].name)
-                        if let preserved = existingText.byName[nameKey] ?? existingText.byID[appliedParts[idx].id] {
-                            targetSpec.text = preserved
-                        }
-                        appliedParts[idx].content = .text(targetSpec)
+            // Build the replay layout (keeps store-relative image paths, puts chosen fonts in).
+            var replayLayout = themeLayout
+            if var replayParts = replayLayout.customParts {
+                for idx in replayParts.indices {
+                    if case var .text(spec) = replayParts[idx].content {
+                        spec.fontName = resolveFont(spec.fontName)
+                        spec.fontAssetPath = nil
+                        replayParts[idx].content = .text(spec)
                     }
                 }
-                resolvedLayout.customParts = resolvedParts
-                appliedLayout.customParts = appliedParts
+                replayLayout.customParts = replayParts
+            }
+            replayLayouts.append(replayLayout)
+
+            // Resolve image paths for applying to the target project.
+            var appliedLayout = replayLayout
+            try appliedLayout.mapImagePaths { path, _ in try resolveAsset(path) }
+
+            // Match text parts by name only (never by ID, never overwriting tokens), and carry over
+            // any lesson-owned text or image parts that the theme does not provide.
+            let existingParts = beforeProject.layout(forID: themeLayout.id)?.customParts ?? []
+            var existingTextByName: [String: (id: String, text: String)] = [:]
+            for existing in existingParts {
+                if case let .text(spec) = existing.content {
+                    let key = Self.normalizedPartName(existing.name)
+                    if !key.isEmpty, existingTextByName[key] == nil {
+                        existingTextByName[key] = (existing.id, spec.text)
+                    }
+                }
             }
 
-            resolvedThemeLayouts.append(resolvedLayout)
+            var matchedExistingIDs: Set<String> = []
+            var appliedParts = appliedLayout.customParts ?? []
+            for idx in appliedParts.indices {
+                guard case var .text(spec) = appliedParts[idx].content else { continue }
+                let nameKey = Self.normalizedPartName(appliedParts[idx].name)
+                let hasToken = !spec.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                if let matched = existingTextByName[nameKey] {
+                    matchedExistingIDs.insert(matched.id)
+                    // Never overwrite a theme token (such as `{title}`); only restore typed words
+                    // into a styled placeholder that left words out.
+                    if !hasToken, !matched.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        spec.text = matched.text
+                        appliedParts[idx].content = .text(spec)
+                    }
+                }
+            }
+
+            // Carry over lesson's own text and image parts not matched by the theme.
+            var usedIDs = Set(appliedLayout.slots.map(\.id))
+            if let variants = appliedLayout.aspectVariants {
+                for variant in variants.values {
+                    usedIDs.formUnion(variant.map(\.id))
+                }
+            }
+            usedIDs.formUnion(appliedParts.map(\.id))
+
+            for existing in existingParts {
+                switch existing.content {
+                case .text:
+                    guard !matchedExistingIDs.contains(existing.id) else { continue }
+                    var carried = existing
+                    carried.id = Self.uniquePartID(preferring: existing.id, used: &usedIDs)
+                    appliedParts.append(carried)
+                case let .image(path, _):
+                    guard !Self.isThemeStoreAssetPath(path) else { continue }
+                    var carried = existing
+                    carried.id = Self.uniquePartID(preferring: existing.id, used: &usedIDs)
+                    appliedParts.append(carried)
+                }
+            }
+
+            appliedLayout.customParts = appliedParts.isEmpty ? nil : appliedParts
+
             if let existingIdx = updated.customLayouts.firstIndex(where: { $0.id == appliedLayout.id }) {
                 updated.customLayouts[existingIdx] = appliedLayout
             } else {
@@ -684,21 +661,20 @@ public struct CompositeLessonTheme: Codable, Equatable, Hashable, Sendable {
             updatedLayoutIDs.append(appliedLayout.id)
         }
 
-        // Preserve hand-edited per-scene customLayouts and scenes whose layout the theme lacks.
+        // Preserve any scene whose `customLayout` could hold hand-made edits (Layout Studio and `--scene`
+        // write to both `scene.customLayout` and `project.customLayouts`, so any non-default `customLayout`
+        // is kept rather than risking loss of a hand-made layout).
         var preservedCustomSceneIDs: [String] = []
         var keptUnmatchedSceneIDs: [String] = []
         for idx in updated.scenes.indices {
             let scene = updated.scenes[idx]
             let hasThemeLayout = themeLayoutIDs.contains(scene.layoutID)
             if let sceneCustom = scene.customLayout {
-                let baseline = beforeProject.layout(forID: scene.layoutID)
-                if sceneCustom != baseline {
-                    preservedCustomSceneIDs.append(scene.id)
-                } else if hasThemeLayout {
-                    // Was an unmodified snapshot of the project's shared layout — clear so the theme takes effect.
+                let isUntouchedBuiltIn = CompositeLayout.builtIn(id: scene.layoutID).map { sceneCustom == $0 } ?? false
+                if isUntouchedBuiltIn && hasThemeLayout {
                     updated.scenes[idx].customLayout = nil
                 } else {
-                    keptUnmatchedSceneIDs.append(scene.id)
+                    preservedCustomSceneIDs.append(scene.id)
                 }
             } else if !hasThemeLayout && scene.titleCard == nil {
                 keptUnmatchedSceneIDs.append(scene.id)
@@ -706,9 +682,17 @@ public struct CompositeLessonTheme: Codable, Equatable, Hashable, Sendable {
         }
 
         // Apply title-card style to existing title-card scenes, preserving all words.
-        var resolvedCardStyle = titleCardStyle
+        var replayCardStyle = titleCardStyle
         var updatedTitleCardCount = 0
         if var cardStyle = titleCardStyle {
+            if let explicitFont = cardStyle.fontName {
+                cardStyle.fontName = resolveFont(explicitFont)
+            } else if let overrideAllFontsWith {
+                cardStyle.fontName = overrideAllFontsWith
+            }
+            // `replayCardStyle` keeps the store-relative `.image(assetPath:)` for workflow replay.
+            replayCardStyle = cardStyle
+
             let resolvedCardBackground: CompositeTitleCardBackground
             switch cardStyle.background {
             case let .solid(hex):
@@ -716,9 +700,7 @@ public struct CompositeLessonTheme: Codable, Equatable, Hashable, Sendable {
             case let .gradient(topHex, bottomHex):
                 resolvedCardBackground = .gradient(topHex: topHex, bottomHex: bottomHex)
             case let .image(assetPath):
-                let resolvedPath = try resolveAsset(assetPath)
-                cardStyle.background = .image(assetPath: resolvedPath)
-                resolvedCardBackground = .image(path: resolvedPath)
+                resolvedCardBackground = .image(path: try resolveAsset(assetPath))
             case let .blurredSource(preferredRole):
                 let matchedSource = preferredRole.flatMap { role in
                     updated.sources.first { $0.role == role && $0.role.isVisual }
@@ -729,14 +711,6 @@ public struct CompositeLessonTheme: Codable, Equatable, Hashable, Sendable {
                     resolvedCardBackground = .solid(hex: CompositeTitleCardBackground.standardHex)
                 }
             }
-
-            if let explicitFont = cardStyle.fontName {
-                let fontResult = resolveFont(explicitFont)
-                cardStyle.fontName = fontResult.name
-            } else if let overrideAllFontsWith {
-                cardStyle.fontName = overrideAllFontsWith
-            }
-            resolvedCardStyle = cardStyle
 
             for idx in updated.scenes.indices {
                 guard var card = updated.scenes[idx].titleCard else { continue }
@@ -751,14 +725,20 @@ public struct CompositeLessonTheme: Codable, Equatable, Hashable, Sendable {
             }
         }
 
-        // Apply still-image background if the theme includes one.
-        var resolvedBackground: String?
+        // Apply still-image background if the theme includes one, resetting any stale crop/profile/label/times.
         var updatedBackground = false
         if let backgroundImage {
             let resolvedPath = try resolveAsset(backgroundImage)
-            resolvedBackground = resolvedPath
             if let existingStillIndex = updated.sources.firstIndex(where: { $0.role == .background && $0.isStillImage }) {
-                updated.sources[existingStillIndex].path = resolvedPath
+                let existingID = updated.sources[existingStillIndex].id
+                updated.sources[existingStillIndex] = CompositeSource(
+                    id: existingID,
+                    path: resolvedPath,
+                    role: .background,
+                    label: "Theme Background",
+                    isStillImage: true,
+                    hasAudio: false
+                )
                 updatedBackground = true
             } else if !updated.sources.contains(where: { $0.role == .background }) {
                 let existingIDs = Set(updated.sources.map(\.id))
@@ -768,8 +748,6 @@ public struct CompositeLessonTheme: Codable, Equatable, Hashable, Sendable {
                     path: resolvedPath,
                     role: .background,
                     label: "Theme Background",
-                    offsetSeconds: 0,
-                    durationSeconds: nil,
                     isStillImage: true,
                     hasAudio: false
                 ))
@@ -777,15 +755,15 @@ public struct CompositeLessonTheme: Codable, Equatable, Hashable, Sendable {
             }
         }
 
-        let resolvedTheme = CompositeLessonTheme(
-            layouts: resolvedThemeLayouts,
-            titleCardStyle: resolvedCardStyle,
-            backgroundImage: resolvedBackground
+        let replayTheme = CompositeLessonTheme(
+            layouts: replayLayouts,
+            titleCardStyle: replayCardStyle,
+            backgroundImage: backgroundImage
         )
 
         return ApplyResult(
             project: updated,
-            resolvedTheme: resolvedTheme,
+            replayTheme: replayTheme,
             updatedLayoutIDs: updatedLayoutIDs,
             preservedCustomSceneIDs: preservedCustomSceneIDs,
             keptUnmatchedSceneIDs: keptUnmatchedSceneIDs,
@@ -795,11 +773,30 @@ public struct CompositeLessonTheme: Codable, Equatable, Hashable, Sendable {
         )
     }
 
-    // MARK: - Private Validation Helpers
+    // MARK: - Private Validation & Naming Helpers
 
     private static func normalizedPartName(_ name: String) -> String {
         name.trimmingCharacters(in: .whitespacesAndNewlines)
             .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+    }
+
+    private static func uniquePartID(preferring preferred: String, used: inout Set<String>) -> String {
+        if used.insert(preferred).inserted {
+            return preferred
+        }
+        var n = 2
+        while used.contains("\(preferred)-\(n)") {
+            n += 1
+        }
+        let candidate = "\(preferred)-\(n)"
+        used.insert(candidate)
+        return candidate
+    }
+
+    private static func isThemeStoreAssetPath(_ path: String) -> Bool {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.hasPrefix("\(assetsDirectoryName)/")
+            || trimmed.contains("/\(assetsDirectoryName)/")
     }
 
     private static func isNonEmptyColorHex(_ raw: String) -> Bool {
@@ -837,6 +834,43 @@ public struct CompositeLessonTheme: Codable, Equatable, Hashable, Sendable {
                   !trimmed.split(separator: "/").contains("..") else {
                 throw LuttyError.message("The \(label) path must stay inside the saved themes folder.")
             }
+        }
+    }
+}
+
+private extension CompositeLayout {
+    /// Walks and rewrites every visual-border and overlay-image path across slots, aspect variants, and custom parts.
+    mutating func mapImagePaths(_ transform: (_ path: String, _ isBorder: Bool) throws -> String) rethrows {
+        for idx in slots.indices {
+            if let path = slots[idx].visualBorder?.relativePath?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !path.isEmpty {
+                slots[idx].visualBorder?.relativePath = try transform(path, true)
+            }
+        }
+        if var variants = aspectVariants {
+            for key in variants.keys {
+                guard var variantSlots = variants[key] else { continue }
+                for idx in variantSlots.indices {
+                    if let path = variantSlots[idx].visualBorder?.relativePath?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       !path.isEmpty {
+                        variantSlots[idx].visualBorder?.relativePath = try transform(path, true)
+                    }
+                }
+                variants[key] = variantSlots
+            }
+            aspectVariants = variants
+        }
+        if var parts = customParts {
+            for idx in parts.indices {
+                if let path = parts[idx].visualBorder?.relativePath?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !path.isEmpty {
+                    parts[idx].visualBorder?.relativePath = try transform(path, true)
+                }
+                if case let .image(path, fit) = parts[idx].content {
+                    parts[idx].content = .image(path: try transform(path, false), fit: fit)
+                }
+            }
+            customParts = parts
         }
     }
 }

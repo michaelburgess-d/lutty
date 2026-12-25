@@ -41,7 +41,7 @@ struct AutomationCompositeTests {
         let callout = CompositeAnnotation.makeDefault(
             id: "note", kind: .highlight, anchor: .source(sourceID: "elsewhere"), startSeconds: 1
         )
-        let called = AutomationCompositeStep(title: "Add Highlight", change: .annotations([callout])).applying(to: base)
+        let called = try AutomationCompositeStep(title: "Add Highlight", change: .annotations([callout])).applying(to: base)
         #expect(called.annotations.map(\.anchor) == [.source(sourceID: main)])
 
         // The improved draft replays exactly on the recordings it was measured in. Others keep their length and framing.
@@ -109,7 +109,7 @@ struct AutomationCompositeTests {
         let first = try workflow.applyingComposite(to: base)
         try first.validate()
         #expect(try workflow.applyingComposite(to: base) == first)
-        #expect(first == base.applying(workflow.composite))
+        #expect(first == (try base.applying(workflow.composite)))
         #expect(first.output == output)
         #expect(first.audio.primaryVoiceSourceID == nil) // sanitized missing source reference
         #expect(first.audio.musicDuckDB == -18.0)
