@@ -559,6 +559,22 @@ extension Workspace {
             }
             projectSession.finishInitialMediaLoad()
         }
+        var sliceURLs = explicitURLs + projectSession.unresolvedMedia.missingURLs
+        if let unifyState = opened.unifyState {
+            sliceURLs += unifyState.commit.files
+        }
+        if let composite = opened.compositeProject {
+            sliceURLs += compositeSourceURLs(from: [composite])
+        }
+        if let savedCollections = opened.collections {
+            sliceURLs += savedCollections.files
+        }
+        if let savedClips = opened.clips {
+            sliceURLs += savedClips.files
+        }
+        // The folder is read while the rest of the project opens, and its edits replace the ones here. Files used only in a
+        // Reel, Composite, Collection or Clip Sequence would lose theirs until the project is opened again.
+        projectSession.filesUsedOnOpening = sliceURLs
         if let linkedFolder = opened.resolvedLinkedFolder {
             projectSession.isLoadingInitialMedia = true
             openFolder(linkedFolder, opensProject: true) { [weak self] in
@@ -586,19 +602,6 @@ extension Workspace {
             currentFolder = nil
         }
 
-        var sliceURLs = explicitURLs + projectSession.unresolvedMedia.missingURLs
-        if let unifyState = opened.unifyState {
-            sliceURLs += unifyState.commit.files
-        }
-        if let composite = opened.compositeProject {
-            sliceURLs += compositeSourceURLs(from: [composite])
-        }
-        if let savedCollections = opened.collections {
-            sliceURLs += savedCollections.files
-        }
-        if let savedClips = opened.clips {
-            sliceURLs += savedClips.files
-        }
         if !sliceURLs.isEmpty {
             await loadLibrarySlice(forFiles: sliceURLs)
         }

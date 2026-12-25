@@ -167,57 +167,78 @@ public struct TimelineRetimingMap: Sendable {
         return updated
     }
 
-    /// Moves voice replacements with the footage under them. If the leading edge is trimmed away, `sourceStart`
-    /// advances by the trimmed amount so the remaining words stay aligned. Replacements whose footage has all gone
-    /// are dropped.
+    /// Moves voice replacements with the footage under them. `sourceStart` advances past any part of the take whose
+    /// footage has gone. One that loses footage from its middle, or gets a freeze there, becomes two, so the words after
+    /// the join stay on their frames. Replacements whose footage has all gone are dropped.
     public func remap(_ replacements: [VoiceReplacement]) -> [VoiceReplacement] {
-        remapPassages(replacements, minimumDuration: VoiceReplacement.minimumDurationSeconds,
-                      start: \.start, end: \.end, sourceStart: \.sourceStart)
+        remapPassages(replacements, minimumDuration: VoiceReplacement.minimumDurationSeconds, coversNewFreezes: false,
+                      id: \.id, start: \.start, end: \.end, sourceStart: \.sourceStart)
     }
 
-    /// Moves picture replacements with the footage under them, advancing `sourceStart` when the leading edge is trimmed.
+    /// Moves picture replacements as `remap(_:)` moves voice replacements. A new freeze inside one stays covered, so the
+    /// frame it holds never shows the picture that was replaced.
     public func remap(_ replacements: [PictureReplacement]) -> [PictureReplacement] {
-        remapPassages(replacements, minimumDuration: PictureReplacement.minimumDurationSeconds,
-                      start: \.start, end: \.end, sourceStart: \.sourceStart)
+        remapPassages(replacements, minimumDuration: PictureReplacement.minimumDurationSeconds, coversNewFreezes: true,
+                      id: \.id, start: \.start, end: \.end, sourceStart: \.sourceStart)
     }
 
     private func remapPassages<Item>(
         _ replacements: [Item],
         minimumDuration: Double,
+        coversNewFreezes: Bool,
+        id: WritableKeyPath<Item, UUID>,
         start: WritableKeyPath<Item, Double>,
         end: WritableKeyPath<Item, Double>,
         sourceStart: WritableKeyPath<Item, Double>
     ) -> [Item] {
         guard !replacements.isEmpty, !pieces.isEmpty else { return replacements }
-        return replacements.compactMap { item in
+        return replacements.flatMap { item -> [Item] in
             let from = max(0, item[keyPath: start])
             let to = max(from, item[keyPath: end])
             if from >= oldDuration - Self.epsilon {
                 let delta = newDuration - oldDuration
                 let newStart = moved(from, to: from + delta)
                 let newEnd = moved(to, to: to + delta)
-                guard newEnd - newStart >= minimumDuration else { return nil }
+                guard newEnd - newStart >= minimumDuration else { return [] }
                 var updated = item
                 updated[keyPath: start] = newStart
                 updated[keyPath: end] = newEnd
+                return [updated]
+            }
+
+            // Pieces that still follow each other as they did play the take straight through.
+            var runs: [(oldStart: Double, oldEnd: Double, newStart: Double, newEnd: Double)] = []
+            for piece in pieces where piece.oldEnd > from + Self.epsilon && piece.oldStart < to - Self.epsilon {
+                let oldStart = max(from, piece.oldStart), oldEnd = min(to, piece.oldEnd)
+                let newStart = piece.newTime(oldStart), newEnd = piece.newTime(oldEnd)
+                guard let last = runs.last else {
+                    runs.append((oldStart, oldEnd, holdStart(newStart), newEnd))
+                    continue
+                }
+                if abs(oldStart - last.oldEnd) <= Self.shortestSpan, abs(newStart - last.newEnd) <= Self.shortestSpan {
+                    runs[runs.count - 1].oldEnd = oldEnd
+                    runs[runs.count - 1].newEnd = newEnd
+                    continue
+                }
+                if coversNewFreezes, holdStart(newStart) < newStart { runs[runs.count - 1].newEnd = newStart }
+                runs.append((oldStart, oldEnd, newStart, newEnd))
+            }
+
+            var isFirst = true
+            return runs.compactMap { run in
+                let newStart = moved(run.oldStart, to: run.newStart)
+                let newEnd = moved(abs(to - run.oldEnd) <= Self.epsilon ? to : run.oldEnd, to: run.newEnd)
+                guard newEnd - newStart >= minimumDuration else { return nil }
+                var updated = item
+                if !isFirst { updated[keyPath: id] = UUID() }
+                isFirst = false
+                updated[keyPath: start] = newStart
+                updated[keyPath: end] = newEnd
+                if run.oldStart - from > Self.epsilon {
+                    updated[keyPath: sourceStart] = item[keyPath: sourceStart] + run.oldStart - from
+                }
                 return updated
             }
-            guard let first = pieces.firstIndex(where: { $0.oldEnd > from + Self.epsilon }),
-                  let last = pieces.lastIndex(where: { $0.oldStart < to - Self.epsilon }),
-                  first <= last else { return nil }
-            let firstPiece = pieces[first]
-            let clampedOldStart = max(from, firstPiece.oldStart)
-            let trimmedLead = max(0, clampedOldStart - from)
-            let newStart = moved(from, to: holdStart(firstPiece.newTime(from)))
-            let newEnd = moved(to, to: pieces[last].newTime(to))
-            guard newEnd - newStart >= minimumDuration else { return nil }
-            var updated = item
-            updated[keyPath: start] = newStart
-            updated[keyPath: end] = newEnd
-            if trimmedLead > Self.epsilon {
-                updated[keyPath: sourceStart] = item[keyPath: sourceStart] + trimmedLead
-            }
-            return updated
         }
     }
 

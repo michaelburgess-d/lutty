@@ -125,6 +125,8 @@ final class ProjectSessionStore {
     @ObservationIgnored var failedActions: Set<String> = []
     /// Files the project lists that aren't in the Media Tray, so saving doesn't drop them.
     @ObservationIgnored var unresolvedMedia = UnresolvedProjectMedia()
+    /// Every file the project's own documents used when it opened, so reading its folder keeps their edits.
+    @ObservationIgnored var filesUsedOnOpening: [URL] = []
     @ObservationIgnored var isLoadingInitialMedia = false
     @ObservationIgnored private var initialMediaWaiters: [CheckedContinuation<Void, Never>] = []
 
@@ -260,6 +262,7 @@ final class ProjectSessionStore {
         lockHandle = nil
         activeLibraryStore = nil
         unresolvedMedia = UnresolvedProjectMedia()
+        filesUsedOnOpening = []
         mountID = UUID()
         relinks = ProjectPathRemap()
         relinkedFiles = [:]

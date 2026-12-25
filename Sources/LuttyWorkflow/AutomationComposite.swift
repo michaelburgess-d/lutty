@@ -621,6 +621,14 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
                     for idx in updated.redoMarkers.indices where updated.redoMarkers[idx].timeSeconds >= existingShift - epsilon {
                         updated.redoMarkers[idx].timeSeconds = max(0, updated.redoMarkers[idx].timeSeconds + delta)
                     }
+                    for idx in updated.annotations.indices
+                        where updated.annotations[idx].anchor.isCanvas
+                            && updated.annotations[idx].startSeconds >= existingShift - epsilon {
+                        let start = max(0, updated.annotations[idx].startSeconds + delta)
+                        updated.annotations[idx].startSeconds = start
+                        updated.annotations[idx].endSeconds = max(start + CompositeAnnotation.minimumDurationSeconds,
+                                                                  updated.annotations[idx].endSeconds + delta)
+                    }
                 }
             }
             // Another project may not have these sources. Its own defaults take their place.

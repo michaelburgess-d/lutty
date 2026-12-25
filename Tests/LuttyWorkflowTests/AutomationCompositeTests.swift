@@ -220,6 +220,12 @@ struct AutomationCompositeTests {
             ),
             AutomationCompositeStep(title: "Change Title Card Length", change: .titleCardLength(seconds: 4, atSeconds: 0)),
         ])
+        // What is drawn on the canvas moves along with the recordings.
+        let drawn = base.addingAnnotation(CompositeAnnotation(
+            id: "note", kind: .highlight, anchor: .canvas, startSeconds: 1, endSeconds: 2,
+            rect: CompositeRect(x: 0.1, y: 0.1, width: 0.2, height: 0.2)))
+        let replayedOverDrawn = try overExistingOpening.applyingComposite(to: drawn)
+        #expect(replayedOverDrawn.annotations.map(\.startSeconds) == [5] && replayedOverDrawn.annotations.map(\.endSeconds) == [6])
         let replayedOverFresh = try overExistingOpening.applyingComposite(to: base)
         #expect(replayedOverFresh.scenes.first?.titleCard?.title == "Chapter 2")
         #expect(replayedOverFresh.scenes.first?.durationSeconds == 4)

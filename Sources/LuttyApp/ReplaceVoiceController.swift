@@ -511,9 +511,12 @@ extension Workspace {
                 var next = self.grade
                 next.audio.voiceReplacements[currentIndex].sourcePath = newPath
                 next.audio.voiceReplacements = next.audio.voiceReplacements.movingReferences(remap)
-                self.edit("Relink Replacement Voice", scope: .audio, grade: next)
-
-                // Follow the relinked take across undo steps, virtual copies, and other clips in the project.
+                // Follow the relinked take across undo steps, virtual copies, and other clips in the project. The steps
+                // follow it too, so the relink isn't one of them.
+                let wasApplying = self.applyingEditHistory
+                self.applyingEditHistory = true
+                self.grade = next
+                self.applyingEditHistory = wasApplying
                 self.editHistory.moveReferences(from: URL(fileURLWithPath: oldKey), to: URL(fileURLWithPath: newPath))
                 let pathRemap = ProjectPathRemap(files: [oldKey: newPath])
                 for (url, decision) in self.decisions where url != selectedClip {
