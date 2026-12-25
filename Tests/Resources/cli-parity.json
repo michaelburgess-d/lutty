@@ -7689,6 +7689,61 @@
   ],
   "commands": [
     {
+      "id": "clips find",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "clips show",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "clips add",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "clips set",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "clips move",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "clips split",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "clips merge",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "clips remove",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "clips undo",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "clips redo",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "clips export",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
       "id": "collection list",
       "inCapabilities": true,
       "inCLIdoc": true
