@@ -7,7 +7,7 @@ import SwiftUI
 @MainActor
 struct CompositeDraftToolbarControls: View {
     @ObservedObject var composite: CompositeWorkspace
-    @State private var showingChanges = false
+    @StateObject private var showingChanges = ValueBox(false)
 
     var body: some View {
         let changes = composite.draftChanges
@@ -54,10 +54,10 @@ struct CompositeDraftToolbarControls: View {
                     PreviewTopStripButton(
                         "Review Changes (\(changes.count))",
                         systemImage: "checklist",
-                        isSelected: showingChanges,
+                        isSelected: showingChanges.value,
                         accessibilityLabel: "Review Changes, \(changes.count) active"
                     ) {
-                        showingChanges.toggle()
+                        showingChanges.value.toggle()
                     }
                     .fixedSize()
                     .accessibilityIdentifier("lutty.composite.draft.reviewChanges")
@@ -65,11 +65,11 @@ struct CompositeDraftToolbarControls: View {
                         "Review Changes",
                         detail: "See what was improved in this draft and turn off any change you don’t want."
                     )
-                    .popover(isPresented: $showingChanges, arrowEdge: .bottom) {
+                    .popover(isPresented: $showingChanges.value, arrowEdge: .bottom) {
                         CompositeDraftChangesPopover(
                             composite: composite,
                             changes: changes,
-                            onClose: { showingChanges = false }
+                            onClose: { showingChanges.value = false }
                         )
                     }
                 }
