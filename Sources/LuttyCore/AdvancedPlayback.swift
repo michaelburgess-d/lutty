@@ -98,6 +98,46 @@ public actor VideoFrameTimeline {
         return try sampleTime(from: clamped.seconds, by: frames)
     }
 
+    /// Returns an actual video presentation sample boundary at or adjacent to `time`,
+    /// including `durationTime` as an exclusive track-end endpoint when rounding up.
+    package func frameBoundary(at time: CMTime, roundingUp: Bool) throws -> CMTime {
+        guard TimelineTimeMath.isTimelineTime(time) else {
+            throw LuttyError.message("Video time must be finite.")
+        }
+        if time <= range.start { return range.start }
+        if time >= durationTime { return durationTime }
+        if !edits.isEmpty, let earlier = sampleInEdits(at: time, by: 0) {
+            if !roundingUp {
+                if earlier > time { return range.start }
+                return min(max(range.start, earlier), durationTime)
+            }
+            if earlier >= time {
+                return min(earlier, durationTime)
+            }
+            let probe = min(earlier + CMTime(value: 1, timescale: 1_000_000_000), durationTime)
+            if let later = sampleInEdits(at: probe, by: 1, exactStep: true), later > earlier {
+                return min(later, durationTime)
+            }
+            return durationTime
+        }
+        let frameSeconds = max(sourceFrameDuration.seconds, 1.0 / max(fps, 1.0))
+        let offset = max(0, (time - range.start).seconds)
+        let index = roundingUp ? ceil(offset / frameSeconds - 1e-9) : floor(offset / frameSeconds + 1e-9)
+        let candidate = range.start + TimelineEdits.roundedTime(index * frameSeconds)
+        return min(max(range.start, candidate), durationTime)
+    }
+
+    /// Approximate whole video frame count spanning a source range `[lowerBound, upperBound)`.
+    package func frameCount(in span: Range<CMTime>) -> Int {
+        guard TimelineTimeMath.isTimelineTime(span.lowerBound),
+              TimelineTimeMath.isTimelineTime(span.upperBound),
+              span.lowerBound < span.upperBound else { return 0 }
+        let seconds = (span.upperBound - span.lowerBound).seconds
+        let frameStep = max(sourceFrameDuration.seconds, 1.0 / max(fps, 1.0))
+        guard seconds.isFinite, seconds > 0, frameStep.isFinite, frameStep > 0 else { return 0 }
+        return max(1, Int((seconds / frameStep).rounded()))
+    }
+
     public func nearestCut(to editedTime: Double, edits: TimelineEdits, sourceDuration: Double) throws -> Double? {
         guard let sourceTime = edits.sourceTime(at: editedTime, sourceDuration: sourceDuration) else { return nil }
         let earlier = try steppedTime(from: sourceTime, by: 0)
