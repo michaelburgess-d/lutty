@@ -188,11 +188,21 @@ internal final class LibraryDatabase {
         }
 
         if isInUse {
-            // Lutty has this database open, so it is sound and in its final form. SQLite keeps a reader apart from the
-            // writer, and a connection that can't write never checkpoints or removes the writer's log.
+            // Lutty has this database open, so it is sound and in its final form. When no non-empty -wal exists,
+            // `immutable=1` prevents SQLite from creating `-wal`/`-shm` sidecars; otherwise read-only avoids checkpoints.
+            let walInfo = try Self.inspectSidecar(atPath: canonicalFile.path + "-wal")
             var reader: OpaquePointer?
-            let result = canonicalFile.withUnsafeFileSystemRepresentation {
-                sqlite3_open_v2($0, &reader, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_NOFOLLOW, nil)
+            let result: Int32
+            if walInfo.exists && walInfo.size > 0 {
+                result = canonicalFile.withUnsafeFileSystemRepresentation {
+                    sqlite3_open_v2($0, &reader, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_NOFOLLOW, nil)
+                }
+            } else {
+                let uri = Self.sqliteImmutableURI(for: canonicalFile.path)
+                result = sqlite3_open_v2(
+                    uri, &reader,
+                    SQLITE_OPEN_READONLY | SQLITE_OPEN_URI | SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_NOFOLLOW, nil
+                )
             }
             guard result == SQLITE_OK, let reader else {
                 if let reader { sqlite3_close(reader) }

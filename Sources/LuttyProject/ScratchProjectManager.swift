@@ -170,6 +170,21 @@ public enum ScratchProjectManager: Sendable {
         return (trashed as URL).standardizedFileURL
     }
 
+    /// Trash mover honouring `LUTTY_TRASH_DIR` in tests and CLI scenarios so they never touch the real Trash.
+    public static func defaultTrash(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> TrashOperation {
+        guard let raw = environment["LUTTY_TRASH_DIR"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else { return systemTrash }
+        let trashRoot = URL(fileURLWithPath: raw, isDirectory: true).standardizedFileURL
+        return { url in
+            try ProjectPackageStore.ensureNonSymlinkDirectory(at: trashRoot)
+            let target = ProjectDraftStore.uniquePackageURL(stem: url.deletingPathExtension().lastPathComponent, in: trashRoot).url
+            try FileManager.default.moveItem(at: url, to: target)
+            return target
+        }
+    }
+
     /// Moves any project file to the Trash. `libraryStore` is closed for good first and project files are only
     /// written into a folder that exists, so nothing can write to `packageURL` afterwards. Throws, leaving the
     /// project in place, when it can't be moved.

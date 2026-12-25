@@ -5,43 +5,18 @@ import LuttyFoundation
 
 /// Small metadata file (`draft.json`) stored inside a `.luttyproj` package while it waits in Drafts.
 public struct ProjectDraftMetadata: Codable, Equatable, Sendable {
-    public static let currentSchemaVersion = 1
-
-    public var schemaVersion: Int
     public var asked: String
     public var decided: String
     public var ready: Bool
-    public var updatedAt: Date
 
-    public init(schemaVersion: Int = Self.currentSchemaVersion, asked: String, decided: String = "",
-                ready: Bool = false, updatedAt: Date = Date()) {
-        self.schemaVersion = schemaVersion
-        self.asked = asked
-        self.decided = decided
-        self.ready = ready
-        self.updatedAt = updatedAt
-    }
-
-    private enum CodingKeys: String, CodingKey { case schemaVersion, asked, decided, ready, updatedAt }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        let version = try c.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? Self.currentSchemaVersion
-        guard (1...Self.currentSchemaVersion).contains(version) else {
-            throw ProjectError.unsupportedSchemaVersion(found: version, maxSupported: Self.currentSchemaVersion)
-        }
-        schemaVersion = version
-        asked = try c.decode(String.self, forKey: .asked)
-        decided = try c.decodeIfPresent(String.self, forKey: .decided) ?? ""
-        ready = try c.decodeIfPresent(Bool.self, forKey: .ready) ?? false
-        updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
+    public init(asked: String, decided: String = "", ready: Bool = false) {
+        self.asked = asked; self.decided = decided; self.ready = ready
     }
 }
 
 /// Snapshot of one entry in the Drafts folder, including damaged entries with their problem.
 public struct ProjectDraftSummary: Equatable, Identifiable, Sendable {
     public var id: String { packageURL.path }
-    public var projectID: UUID?
     public var name: String
     public var kind: ProjectKind?
     public var packageURL: URL
@@ -49,38 +24,32 @@ public struct ProjectDraftSummary: Equatable, Identifiable, Sendable {
     public var decided: String
     public var ready: Bool
     public var modifiedAt: Date
-    public var mediaCount: Int
     public var pictureURL: URL?
-    public var pictureNote: String?
     public var problem: String?
     public var isDamaged: Bool { problem != nil }
 
-    public init(projectID: UUID? = nil, name: String, kind: ProjectKind? = nil, packageURL: URL,
-                asked: String = "", decided: String = "", ready: Bool = false, modifiedAt: Date,
-                mediaCount: Int = 0, pictureURL: URL? = nil, pictureNote: String? = nil, problem: String? = nil) {
-        self.projectID = projectID; self.name = name; self.kind = kind
-        self.packageURL = packageURL.standardizedFileURL; self.asked = asked; self.decided = decided
-        self.ready = ready; self.modifiedAt = modifiedAt; self.mediaCount = mediaCount
-        self.pictureURL = pictureURL; self.pictureNote = pictureNote; self.problem = problem
+    public init(name: String, kind: ProjectKind? = nil, packageURL: URL, asked: String = "", decided: String = "",
+                ready: Bool = false, modifiedAt: Date, pictureURL: URL? = nil, problem: String? = nil) {
+        self.name = name; self.kind = kind; self.packageURL = packageURL.standardizedFileURL
+        self.asked = asked; self.decided = decided; self.ready = ready
+        self.modifiedAt = modifiedAt; self.pictureURL = pictureURL; self.problem = problem
     }
 }
 
-/// Result of keeping a draft, holding everything needed to undo it.
+/// Result of keeping a draft, holding everything needed to put it back.
 public struct KeptDraft: Codable, Equatable, Sendable {
     public var projectID: UUID
     public var name: String
-    public var kind: ProjectKind
     public var fromURL: URL
     public var destinationURL: URL
     public var renamedForCollision: Bool
-    public var recentAdded: Bool
     public var draft: ProjectDraftMetadata
 
-    public init(projectID: UUID, name: String, kind: ProjectKind, fromURL: URL, destinationURL: URL,
-                renamedForCollision: Bool, recentAdded: Bool, draft: ProjectDraftMetadata) {
-        self.projectID = projectID; self.name = name; self.kind = kind
+    public init(projectID: UUID, name: String, fromURL: URL, destinationURL: URL,
+                renamedForCollision: Bool, draft: ProjectDraftMetadata) {
+        self.projectID = projectID; self.name = name
         self.fromURL = fromURL.standardizedFileURL; self.destinationURL = destinationURL.standardizedFileURL
-        self.renamedForCollision = renamedForCollision; self.recentAdded = recentAdded; self.draft = draft
+        self.renamedForCollision = renamedForCollision; self.draft = draft
     }
 }
 
@@ -101,54 +70,76 @@ public struct DiscardedDraft: Codable, Equatable, Sendable {
 public enum ProjectDraftStore: Sendable {
     private static let maximumDraftJSONBytes = 1024 * 1024
 
-    // MARK: - Metadata I/O
+    // MARK: - Folders & Naming
+
+    public static func defaultProjectsDirectory(environment: [String: String] = ProcessInfo.processInfo.environment) -> URL {
+        if let path = nonEmptyEnv("LUTTY_PROJECTS_DIR", in: environment) {
+            return URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL
+        }
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true).appending(path: "Documents", directoryHint: .isDirectory)
+        return docs.appending(path: "Lutty Projects", directoryHint: .isDirectory).standardizedFileURL
+    }
+
+    public static func draftsDirectory(environment: [String: String] = ProcessInfo.processInfo.environment) -> URL {
+        defaultProjectsDirectory(environment: environment).appending(path: "Drafts", directoryHint: .isDirectory).standardizedFileURL
+    }
+
+    public static func pictureCacheDirectory(environment: [String: String] = ProcessInfo.processInfo.environment) -> URL {
+        let base = nonEmptyEnv("LUTTY_CACHE_DIR", in: environment).map { URL(fileURLWithPath: $0, isDirectory: true) }
+            ?? URL.cachesDirectory.appending(path: "Lutty", directoryHint: .isDirectory)
+        return base.appending(path: "Drafts", directoryHint: .isDirectory).standardizedFileURL
+    }
+
+    /// Returns `true` when `packageURL` is a direct child of `draftsDirectory`.
+    public static func isInDraftsDirectory(_ packageURL: URL, draftsDirectory: URL = Self.draftsDirectory()) -> Bool {
+        let parent = packageURL.standardizedFileURL.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
+        let root = draftsDirectory.standardizedFileURL.resolvingSymlinksInPath().standardizedFileURL
+        return LibraryPathKey.normalizedFolderPath(parent.path) == LibraryPathKey.normalizedFolderPath(root.path)
+    }
+
+    /// Picks `<stem>.luttyproj` inside `directory`, or `<stem> 2.luttyproj`, `<stem> 3.luttyproj`, … if taken.
+    public static func uniquePackageURL(stem: String, in directory: URL) -> (url: URL, didCollide: Bool) {
+        let safeStem = ProjectExportPlan.sanitisedStem(stem, fallback: "Untitled Project")
+        let folder = directory.standardizedFileURL, ext = ProjectPackageLayout.fileExtension
+        let first = folder.appending(path: "\(safeStem).\(ext)", directoryHint: .isDirectory).standardizedFileURL
+        if FileStatIdentity.stat(at: first) == nil { return (first, false) }
+        var suffix = 2
+        while true {
+            let candidate = folder.appending(path: "\(safeStem) \(suffix).\(ext)", directoryHint: .isDirectory).standardizedFileURL
+            if FileStatIdentity.stat(at: candidate) == nil { return (candidate, true) }
+            suffix += 1
+        }
+    }
+
+    // MARK: - Metadata I/O & Resolution
 
     public static func readMetadata(in packageURL: URL) throws -> ProjectDraftMetadata {
         let fileURL = packageURL.standardizedFileURL.appending(path: ProjectPackageLayout.draftFileName)
         guard let data = try ProjectPackageStore.readRegularFileNoFollowIfPresent(
             at: fileURL, fileName: ProjectPackageLayout.draftFileName, maxBytes: maximumDraftJSONBytes
-        ) else {
-            throw ProjectError.invalidPackage("Missing \(ProjectPackageLayout.draftFileName).")
-        }
-        do {
-            let decoder = JSONDecoder()
-            decoder.dateDecodingStrategy = .iso8601
-            return try decoder.decode(ProjectDraftMetadata.self, from: data)
-        } catch let error as ProjectError {
-            throw error
-        } catch {
-            throw ProjectError.corruptFile(name: ProjectPackageLayout.draftFileName, detail: error.localizedDescription)
-        }
+        ) else { throw ProjectError.invalidPackage("Missing \(ProjectPackageLayout.draftFileName).") }
+        do { return try JSONDecoder().decode(ProjectDraftMetadata.self, from: data) }
+        catch { throw ProjectError.corruptFile(name: ProjectPackageLayout.draftFileName, detail: error.localizedDescription) }
     }
 
     public static func writeMetadata(_ metadata: ProjectDraftMetadata, in packageURL: URL) throws {
         let standardized = packageURL.standardizedFileURL
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        encoder.dateEncodingStrategy = .iso8601
-        var data = try encoder.encode(metadata)
-        data.append(0x0A)
+        let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        var data = try encoder.encode(metadata); data.append(0x0A)
         guard data.count <= maximumDraftJSONBytes else {
             throw ProjectError.corruptFile(name: ProjectPackageLayout.draftFileName, detail: "Encoded file exceeds the 1 MiB limit.")
         }
-        try ProjectPackageStore.writePrivateAtomicData(
-            data, to: standardized.appending(path: ProjectPackageLayout.draftFileName), in: standardized
-        )
+        try ProjectPackageStore.writePrivateAtomicData(data, to: standardized.appending(path: ProjectPackageLayout.draftFileName), in: standardized)
     }
 
-    // MARK: - Resolution & Contained Media
-
-    /// Resolves a draft path or name inside `draftsDirectory`, rejecting anything outside Drafts.
-    public static func resolveDraftURL(
-        _ rawTarget: String,
-        draftsDirectory: URL = ProjectFolders.draftsDirectory()
-    ) throws -> URL {
+    public static func resolveDraftURL(_ rawTarget: String, draftsDirectory: URL = Self.draftsDirectory()) throws -> URL {
         let trimmed = rawTarget.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw ProjectError.invalidPackage("Draft name or path must not be empty.") }
         let root = draftsDirectory.standardizedFileURL
         if trimmed.contains("/") || trimmed.hasPrefix("~") {
             let candidate = URL(fileURLWithPath: (trimmed as NSString).expandingTildeInPath, isDirectory: true).standardizedFileURL
-            guard ProjectFolders.isInDraftsDirectory(candidate, draftsDirectory: root) else {
+            guard isInDraftsDirectory(candidate, draftsDirectory: root) else {
                 throw ProjectError.invalidPackage("‘\(trimmed)’ is outside the Drafts folder.")
             }
             guard FileStatIdentity.stat(at: candidate) != nil else {
@@ -156,51 +147,41 @@ public enum ProjectDraftStore: Sendable {
             }
             return candidate
         }
-
         let ext = ProjectPackageLayout.fileExtension
-        let names = [
+        let candidates = [
             trimmed.lowercased().hasSuffix(".\(ext)") ? trimmed : "\(trimmed).\(ext)",
-            "\(ProjectFolders.sanitisedPackageStem(trimmed)).\(ext)",
+            "\(ProjectExportPlan.sanitisedStem(trimmed, fallback: "Untitled Project")).\(ext)",
         ]
-        for fileName in names {
-            let candidate = root.appending(path: fileName, directoryHint: .isDirectory).standardizedFileURL
-            if ProjectFolders.isInDraftsDirectory(candidate, draftsDirectory: root),
-               FileStatIdentity.stat(at: candidate) != nil {
-                return candidate
-            }
+        for fileName in candidates {
+            let url = root.appending(path: fileName, directoryHint: .isDirectory).standardizedFileURL
+            if isInDraftsDirectory(url, draftsDirectory: root), FileStatIdentity.stat(at: url) != nil { return url }
         }
-        if let entries = try? FileManager.default.contentsOfDirectory(
-            at: root, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
-        ) {
-            let matches = entries.filter { entry in
-                entry.pathExtension.caseInsensitiveCompare(ext) == .orderedSame
-                    && (try? ProjectPackageStore.readValidatedManifest(in: entry).name)?
-                        .caseInsensitiveCompare(trimmed) == .orderedSame
+        if let entries = try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
+            let matches = entries.filter {
+                $0.pathExtension.caseInsensitiveCompare(ext) == .orderedSame
+                    && (try? ProjectPackageStore.readValidatedManifest(in: $0).name)?.caseInsensitiveCompare(trimmed) == .orderedSame
             }
             if matches.count == 1 { return matches[0].standardizedFileURL }
-            if matches.count > 1 {
-                throw ProjectError.invalidPackage("More than one draft is named ‘\(trimmed)’. Pass its path instead.")
-            }
+            if matches.count > 1 { throw ProjectError.invalidPackage("More than one draft is named ‘\(trimmed)’. Pass its path instead.") }
         }
         throw ProjectError.invalidPackage("Draft ‘\(trimmed)’ was not found in Drafts.")
     }
 
-    /// Lists regular files inside `<package>/media/` and `<package>/takes/` that may be the only copy of media.
+    /// Regular files inside `<package>/media/` and `<package>/takes/` that may be the only copy of media.
     public static func containedMediaPaths(in packageURL: URL) -> [String] {
         let standardized = packageURL.standardizedFileURL
         guard let rootStat = FileStatIdentity.stat(at: standardized), (rootStat.mode & S_IFMT) == S_IFDIR else { return [] }
         let prefix = standardized.path.hasSuffix("/") ? standardized.path : standardized.path + "/"
         var found: [String] = []
-        for folderName in [ProjectPackageLayout.mediaDirectoryName, ProjectPackageLayout.takesDirectoryName] {
-            let subdir = standardized.appending(path: folderName, directoryHint: .isDirectory)
+        for folder in [ProjectPackageLayout.mediaDirectoryName, ProjectPackageLayout.takesDirectoryName] {
+            let subdir = standardized.appending(path: folder, directoryHint: .isDirectory)
             guard let subStat = FileStatIdentity.stat(at: subdir), (subStat.mode & S_IFMT) == S_IFDIR,
-                  let enumerator = FileManager.default.enumerator(
-                      at: subdir, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
-                  ) else { continue }
+                  let enumerator = FileManager.default.enumerator(at: subdir, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) else { continue }
             for case let itemURL as URL in enumerator {
                 let item = itemURL.standardizedFileURL
-                guard let info = FileStatIdentity.stat(at: item), (info.mode & S_IFMT) == S_IFREG else { continue }
-                found.append(item.path.hasPrefix(prefix) ? String(item.path.dropFirst(prefix.count)) : "\(folderName)/\(item.lastPathComponent)")
+                if let info = FileStatIdentity.stat(at: item), (info.mode & S_IFMT) == S_IFREG {
+                    found.append(item.path.hasPrefix(prefix) ? String(item.path.dropFirst(prefix.count)) : "\(folder)/\(item.lastPathComponent)")
+                }
             }
         }
         return found.sorted()
@@ -208,160 +189,128 @@ public enum ProjectDraftStore: Sendable {
 
     // MARK: - List (strictly read-only)
 
-    /// Lists every `.luttyproj` entry in `draftsDirectory`, newest first, without changing any project.
     public static func list(
-        in draftsDirectory: URL = ProjectFolders.draftsDirectory(),
-        cacheDirectory: URL = ProjectFolders.draftPictureCacheDirectory(),
+        in draftsDirectory: URL = Self.draftsDirectory(),
+        cacheDirectory: URL = Self.pictureCacheDirectory(),
         includePictures: Bool = true
     ) async -> [ProjectDraftSummary] {
         let root = draftsDirectory.standardizedFileURL
         guard let rootStat = FileStatIdentity.stat(at: root), (rootStat.mode & S_IFMT) == S_IFDIR,
-              let children = try? FileManager.default.contentsOfDirectory(
-                  at: root, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
-              ) else { return [] }
-
+              let children = try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) else {
+            return []
+        }
         let ext = ProjectPackageLayout.fileExtension
-        let candidates = children.map(\.standardizedFileURL)
-            .filter { $0.pathExtension.caseInsensitiveCompare(ext) == .orderedSame }
         var results: [ProjectDraftSummary] = []
-        for packageURL in candidates {
-            results.append(await inspectEntry(at: packageURL, cacheDirectory: cacheDirectory, includePictures: includePictures))
+        for url in children.map(\.standardizedFileURL) where url.pathExtension.caseInsensitiveCompare(ext) == .orderedSame {
+            results.append(await inspectEntry(at: url, cacheDirectory: cacheDirectory, includePictures: includePictures))
         }
-        return results.sorted { lhs, rhs in
-            lhs.modifiedAt != rhs.modifiedAt ? lhs.modifiedAt > rhs.modifiedAt : lhs.packageURL.path < rhs.packageURL.path
-        }
+        return results.sorted { $0.modifiedAt != $1.modifiedAt ? $0.modifiedAt > $1.modifiedAt : $0.packageURL.path < $1.packageURL.path }
     }
 
-    private static func inspectEntry(
-        at packageURL: URL, cacheDirectory: URL, includePictures: Bool
-    ) async -> ProjectDraftSummary {
+    private static func inspectEntry(at packageURL: URL, cacheDirectory: URL, includePictures: Bool) async -> ProjectDraftSummary {
         let fallbackName = packageURL.deletingPathExtension().lastPathComponent
         let fsModified = entryModificationDate(at: packageURL)
-
-        guard let statInfo = FileStatIdentity.stat(at: packageURL) else {
-            return ProjectDraftSummary(name: fallbackName, packageURL: packageURL, modifiedAt: fsModified,
-                                       pictureNote: "No picture could be made because this draft is missing.",
-                                       problem: "Draft package could not be found.")
+        func damaged(_ problem: String, manifest: ProjectManifest? = nil, metadata: ProjectDraftMetadata? = nil) -> ProjectDraftSummary {
+            let trimmed = manifest?.name.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return ProjectDraftSummary(
+                name: trimmed.isEmpty ? fallbackName : trimmed, kind: manifest?.kind, packageURL: packageURL,
+                asked: metadata?.asked ?? "", decided: metadata?.decided ?? "", ready: metadata?.ready ?? false,
+                modifiedAt: max(fsModified, manifest?.modifiedAt ?? .distantPast), problem: problem
+            )
         }
-        let fileType = statInfo.mode & S_IFMT
-        if fileType == S_IFLNK {
-            return ProjectDraftSummary(name: fallbackName, packageURL: packageURL, modifiedAt: fsModified,
-                                       pictureNote: "No picture could be made because symbolic links aren’t supported.",
-                                       problem: "Symbolic links aren’t supported in Drafts.")
-        }
-        guard fileType == S_IFDIR else {
-            return ProjectDraftSummary(name: fallbackName, packageURL: packageURL, modifiedAt: fsModified,
-                                       pictureNote: "No picture could be made because this item is not a project package.",
-                                       problem: "Expected a project package directory.")
-        }
+        guard let info = FileStatIdentity.stat(at: packageURL) else { return damaged("Draft package could not be found.") }
+        if (info.mode & S_IFMT) == S_IFLNK { return damaged("Symbolic links aren’t supported in Drafts.") }
+        guard (info.mode & S_IFMT) == S_IFDIR else { return damaged("Expected a project package directory.") }
 
         var problems: [String] = []
-        var manifest: ProjectManifest?
-        do { manifest = try ProjectPackageStore.readValidatedManifest(in: packageURL) }
-        catch { problems.append(error.localizedDescription) }
-
         var metadata: ProjectDraftMetadata?
-        do { metadata = try readMetadata(in: packageURL) }
-        catch { problems.append(error.localizedDescription) }
-
-        if problems.isEmpty {
+        do { metadata = try readMetadata(in: packageURL) } catch { problems.append(error.localizedDescription) }
+        var opened: OpenedProjectPackage?
+        var snapshot: LibrarySnapshot?
+        do {
+            let pkg = try await ProjectPackageStore.open(at: packageURL, readOnly: true, isInUse: true)
             let editsURL = packageURL.appending(path: ProjectPackageLayout.editsDatabaseFileName)
             if let editsStat = FileStatIdentity.stat(at: editsURL) {
                 if (editsStat.mode & S_IFMT) != S_IFREG {
+                    await pkg.libraryStore.close()
                     problems.append("Invalid \(ProjectPackageLayout.editsDatabaseFileName) in draft package.")
                 } else {
-                    let store = LibraryStore(file: editsURL, isReadOnly: true, isInUse: true)
-                    do { _ = try await store.loadGlobalState(); await store.close() }
-                    catch { await store.close(); problems.append("Could not read edits database: \(error.localizedDescription)") }
+                    do { snapshot = try await pkg.libraryStore.loadSnapshot(); opened = pkg }
+                    catch { await pkg.libraryStore.close(); problems.append("Could not read edits database: \(error.localizedDescription)") }
                 }
+            } else {
+                snapshot = LibrarySnapshot(); opened = pkg
             }
+        } catch {
+            problems.append(error.localizedDescription)
         }
 
-        let trimmedName = manifest?.name.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let name = trimmedName.isEmpty ? fallbackName : trimmedName
-        let modifiedAt = max(fsModified, max(manifest?.modifiedAt ?? .distantPast, metadata?.updatedAt ?? .distantPast))
         var pictureURL: URL?
-        var pictureNote: String? = problems.isEmpty ? nil : "No picture could be made because this draft is damaged."
         if problems.isEmpty && includePictures {
-            let rendered = await ProjectDraftPicture.cachedPicture(for: packageURL, cacheDirectory: cacheDirectory)
-            pictureURL = rendered.url
-            pictureNote = rendered.note
+            pictureURL = await ProjectDraftPicture.cachedPicture(
+                for: packageURL, opened: opened, snapshot: snapshot, cacheDirectory: cacheDirectory
+            )
         }
+        if let opened { await opened.libraryStore.close() }
+        if !problems.isEmpty {
+            return damaged(problems.joined(separator: " "), manifest: opened?.manifest, metadata: metadata)
+        }
+        guard let manifest = opened?.manifest else { return damaged("Draft package could not be opened.") }
+        let trimmed = manifest.name.trimmingCharacters(in: .whitespacesAndNewlines)
         return ProjectDraftSummary(
-            projectID: manifest?.id, name: name, kind: manifest?.kind, packageURL: packageURL,
+            name: trimmed.isEmpty ? fallbackName : trimmed, kind: manifest.kind, packageURL: packageURL,
             asked: metadata?.asked ?? "", decided: metadata?.decided ?? "", ready: metadata?.ready ?? false,
-            modifiedAt: modifiedAt, mediaCount: manifest?.mediaItems.count ?? 0,
-            pictureURL: pictureURL, pictureNote: pictureNote,
-            problem: problems.isEmpty ? nil : problems.joined(separator: " ")
+            modifiedAt: max(fsModified, manifest.modifiedAt), pictureURL: pictureURL
         )
     }
 
     // MARK: - Update, Keep, Discard & Undo
 
     public static func update(
-        at packageURL: URL, draftsDirectory: URL = ProjectFolders.draftsDirectory(),
+        at packageURL: URL, draftsDirectory: URL = Self.draftsDirectory(),
         asked: String? = nil, decided: String? = nil, ready: Bool? = nil
     ) async throws -> ProjectDraftSummary {
         let standardized = try requireDraftPackage(packageURL, in: draftsDirectory)
         let lock = try ProjectPackageStore.acquireLock(for: standardized, exclusive: true, timeout: .milliseconds(250))
         defer { lock.release() }
-
         var manifest = try ProjectPackageStore.readValidatedManifest(in: standardized)
         var metadata = try readMetadata(in: standardized)
         if let asked { metadata.asked = asked }
         if let decided { metadata.decided = decided }
         if let ready { metadata.ready = ready }
-        let now = Date()
-        metadata.updatedAt = now
         try writeMetadata(metadata, in: standardized)
+        let now = Date()
         manifest.modifiedAt = now
         try ProjectPackageStore.saveManifest(manifest, in: standardized)
-
-        return ProjectDraftSummary(
-            projectID: manifest.id, name: manifest.name, kind: manifest.kind, packageURL: standardized,
-            asked: metadata.asked, decided: metadata.decided, ready: metadata.ready,
-            modifiedAt: now, mediaCount: manifest.mediaItems.count
-        )
+        return ProjectDraftSummary(name: manifest.name, kind: manifest.kind, packageURL: standardized,
+                                   asked: metadata.asked, decided: metadata.decided, ready: metadata.ready, modifiedAt: now)
     }
 
     public static func keep(
-        at packageURL: URL,
-        draftsDirectory: URL = ProjectFolders.draftsDirectory(),
-        projectsDirectory: URL = ProjectFolders.defaultProjectsDirectory(),
-        recentStore: RecentProjectsStore = .shared
+        at packageURL: URL, draftsDirectory: URL = Self.draftsDirectory(),
+        projectsDirectory: URL = Self.defaultProjectsDirectory(), recentStore: RecentProjectsStore = .shared
     ) async throws -> KeptDraft {
         let standardized = try requireDraftPackage(packageURL, in: draftsDirectory)
         let lock = try ProjectPackageStore.acquireLock(for: standardized, exclusive: true, timeout: .milliseconds(250))
         defer { lock.release() }
-
         let manifest = try ProjectPackageStore.readValidatedManifest(in: standardized)
         let metadata = try readMetadata(in: standardized)
-        let preferredStem = manifest.name.trimmingCharacters(in: .whitespacesAndNewlines)
         try ProjectPackageStore.ensureNonSymlinkDirectory(at: projectsDirectory)
-        let target = ProjectFolders.uniquePackageURL(
-            stem: preferredStem.isEmpty ? standardized.deletingPathExtension().lastPathComponent : preferredStem,
-            in: projectsDirectory
-        )
-        let movedManifest = try await ProjectPackageStore.movePackage(from: standardized, to: target.url, holdLock: false)
+        let preferred = manifest.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let target = uniquePackageURL(stem: preferred.isEmpty ? standardized.deletingPathExtension().lastPathComponent : preferred, in: projectsDirectory)
+        let moved = try await ProjectPackageStore.movePackage(from: standardized, to: target.url, holdLock: false)
         try ProjectPackageStore.removeRegularFileNoFollowIfPresent(at: target.url.appending(path: ProjectPackageLayout.draftFileName))
-        let recentAdded = (try? await recentStore.recordOpen(manifest: movedManifest, packageURL: target.url)) != nil
-
-        return KeptDraft(
-            projectID: movedManifest.id, name: movedManifest.name, kind: movedManifest.kind,
-            fromURL: standardized, destinationURL: target.url,
-            renamedForCollision: target.didCollide, recentAdded: recentAdded, draft: metadata
-        )
+        _ = try? await recentStore.recordOpen(manifest: moved, packageURL: target.url)
+        return KeptDraft(projectID: moved.id, name: moved.name, fromURL: standardized, destinationURL: target.url,
+                         renamedForCollision: target.didCollide, draft: metadata)
     }
 
     public static func undoKeep(
-        _ kept: KeptDraft,
-        draftsDirectory: URL = ProjectFolders.draftsDirectory(),
-        recentStore: RecentProjectsStore = .shared
+        _ kept: KeptDraft, draftsDirectory: URL = Self.draftsDirectory(), recentStore: RecentProjectsStore = .shared
     ) async throws -> URL {
         let source = kept.destinationURL.standardizedFileURL
         let lock = try ProjectPackageStore.acquireLock(for: source, exclusive: true, timeout: .milliseconds(250))
         defer { lock.release() }
-
         let restoreURL = try restoreDestination(preferred: kept.fromURL, fallbackStem: kept.name, in: draftsDirectory)
         _ = try await ProjectPackageStore.movePackage(from: source, to: restoreURL, holdLock: false)
         try writeMetadata(kept.draft, in: restoreURL)
@@ -371,35 +320,34 @@ public enum ProjectDraftStore: Sendable {
     }
 
     public static func discard(
-        at packageURL: URL,
-        draftsDirectory: URL = ProjectFolders.draftsDirectory(),
-        moveToTrash: ScratchProjectManager.TrashOperation? = nil
+        at packageURL: URL, draftsDirectory: URL = Self.draftsDirectory(),
+        allowContainedMedia: Bool = false, moveToTrash: ScratchProjectManager.TrashOperation? = nil
     ) async throws -> DiscardedDraft {
         let standardized = try requireDraftPackage(packageURL, in: draftsDirectory)
         try requirePackageDirectory(at: standardized)
         let lock = try ProjectPackageStore.acquireLock(for: standardized, exclusive: true, timeout: .milliseconds(250))
         defer { lock.release() }
-
-        let manifestName = (try? ProjectPackageStore.readValidatedManifest(in: standardized).name)?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let name = manifestName.isEmpty ? standardized.deletingPathExtension().lastPathComponent : manifestName
         let contained = containedMediaPaths(in: standardized)
-        let trashOperation = moveToTrash ?? ProjectFolders.defaultTrashOperation()
+        if !contained.isEmpty && !allowContainedMedia {
+            let count = contained.count
+            let sample = contained.prefix(3).joined(separator: ", ") + (count > 3 ? " and \(count - 3) more" : "")
+            throw ProjectError.invalidPackage(
+                "This draft holds \(count) media \(count == 1 ? "file" : "files") inside its package (\(sample)), which may be the only copy. Pass --confirm to move it to the Trash."
+            )
+        }
+        let manifestName = (try? ProjectPackageStore.readValidatedManifest(in: standardized).name)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let name = manifestName.isEmpty ? standardized.deletingPathExtension().lastPathComponent : manifestName
         let trashURL: URL
-        do { trashURL = try trashOperation(standardized) }
+        do { trashURL = try (moveToTrash ?? ScratchProjectManager.defaultTrash())(standardized) }
         catch { throw ProjectError.ioFailed("Could not move draft to the Trash: \(error.localizedDescription)") }
         return DiscardedDraft(name: name, fromURL: standardized, trashURL: trashURL, containedMediaPaths: contained)
     }
 
-    public static func undoDiscard(
-        _ discarded: DiscardedDraft,
-        draftsDirectory: URL = ProjectFolders.draftsDirectory()
-    ) async throws -> URL {
+    public static func undoDiscard(_ discarded: DiscardedDraft, draftsDirectory: URL = Self.draftsDirectory()) async throws -> URL {
         let source = discarded.trashURL.standardizedFileURL
         try requirePackageDirectory(at: source)
         let lock = try ProjectPackageStore.acquireLock(for: source, exclusive: true, timeout: .milliseconds(250))
         defer { lock.release() }
-
         let restoreURL = try restoreDestination(preferred: discarded.fromURL, fallbackStem: discarded.name, in: draftsDirectory)
         if (try? ProjectPackageStore.readValidatedManifest(in: source)) != nil {
             _ = try await ProjectPackageStore.movePackage(from: source, to: restoreURL, holdLock: false)
@@ -414,7 +362,7 @@ public enum ProjectDraftStore: Sendable {
 
     private static func requireDraftPackage(_ url: URL, in draftsDirectory: URL) throws -> URL {
         let standardized = url.standardizedFileURL
-        guard ProjectFolders.isInDraftsDirectory(standardized, draftsDirectory: draftsDirectory) else {
+        guard isInDraftsDirectory(standardized, draftsDirectory: draftsDirectory) else {
             throw ProjectError.invalidPackage("‘\(standardized.lastPathComponent)’ is outside the Drafts folder.")
         }
         return standardized
@@ -434,26 +382,21 @@ public enum ProjectDraftStore: Sendable {
     private static func restoreDestination(preferred: URL, fallbackStem: String, in draftsDirectory: URL) throws -> URL {
         let root = draftsDirectory.standardizedFileURL
         try ProjectPackageStore.ensureNonSymlinkDirectory(at: root)
-        if ProjectFolders.isInDraftsDirectory(preferred, draftsDirectory: root), FileStatIdentity.stat(at: preferred) == nil {
-            return preferred
-        }
-        return ProjectFolders.uniquePackageURL(stem: fallbackStem, in: root).url
+        if isInDraftsDirectory(preferred, draftsDirectory: root), FileStatIdentity.stat(at: preferred) == nil { return preferred }
+        return uniquePackageURL(stem: fallbackStem, in: root).url
     }
 
     private static func entryModificationDate(at packageURL: URL) -> Date {
-        let urls = [
-            packageURL,
-            packageURL.appending(path: ProjectPackageLayout.manifestFileName),
-            packageURL.appending(path: ProjectPackageLayout.draftFileName),
-            packageURL.appending(path: ProjectPackageLayout.editsDatabaseFileName),
-        ]
-        var latest = Date.distantPast
-        for url in urls {
-            if let info = FileStatIdentity.stat(at: url) {
-                let date = Date(timeIntervalSince1970: TimeInterval(info.mtimeSeconds) + TimeInterval(info.mtimeNanoseconds) / 1_000_000_000)
-                if date > latest { latest = date }
-            }
-        }
-        return latest == .distantPast ? Date() : latest
+        let urls = [packageURL, packageURL.appending(path: ProjectPackageLayout.manifestFileName),
+                    packageURL.appending(path: ProjectPackageLayout.draftFileName),
+                    packageURL.appending(path: ProjectPackageLayout.editsDatabaseFileName)]
+        return urls.compactMap { FileStatIdentity.stat(at: $0) }
+            .map { Date(timeIntervalSince1970: TimeInterval($0.mtimeSeconds) + TimeInterval($0.mtimeNanoseconds) / 1_000_000_000) }
+            .max() ?? Date()
+    }
+
+    private static func nonEmptyEnv(_ key: String, in env: [String: String]) -> String? {
+        let trimmed = env[key]?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (trimmed?.isEmpty == false) ? trimmed : nil
     }
 }

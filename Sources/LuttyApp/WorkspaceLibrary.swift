@@ -823,46 +823,7 @@ extension Workspace {
     }
 
     func savedGrade(_ edit: LibrarySnapshot.Edit, for file: URL) -> Grade {
-        var restored = Grade()
-        // Log profiles return for video and RAW scene development for a Sony RAW still.
-        restored.input = (InputProfile(rawValue: edit.input) ?? .display).supported(for: file)
-        if GradeEngine.isVideo(file) {
-            restored.technicalLook = libraryStyle(edit.technical)
-        }
-        if restored.technicalLook == nil { restored.unresolvedTechnicalStyle = edit.technical }
-        restored.rendering = edit.rendering.flatMap(LogRendering.init(rawValue:)) ?? .standard
-        restored.look = libraryStyle(edit.look)
-        if restored.look == nil { restored.unresolvedCreativeStyle = edit.look }
-        restored.lookLink = edit.lookLink
-        restored.strength = edit.strength
-        restored.crop = FrameCrop(rawValue: edit.crop) ?? .original
-        restored.cropRectangle = edit.rectangle
-        // A saved ratio outside the accepted range restores as unset, the crop controls' own default.
-        restored.customCropRatio = FrameCrop.validCustomRatio(edit.customCropRatio)
-        restored.cropVariants = edit.cropVariants ?? [:]
-        restored.geometry = edit.geometry ?? PictureGeometry()
-        restored.autoMode = AutoMode(rawValue: edit.auto) ?? .folderDefault
-        restored.autoBias = edit.autoBias
-        restored.shotMatch = edit.shotMatch
-        restored.picture = edit.picture ?? PictureAdjustments()
-        restored.retouch = edit.retouch ?? []
-        restored.retouchOperations = edit.retouchOperations ?? []
-        restored.styleLayers = edit.styleLayers ?? []
-        restored.textOverlays = edit.textOverlays ?? []
-        restored.timeline = edit.timeline ?? TimelineEdits()
-        restored.shotGrades = edit.shotGrades ?? ShotGrades()
-        restored.audio = edit.audio ?? AudioEdits()
-        if GradeEngine.isVideo(file), let stabilisation = edit.stabilisation {
-            restored.stabilisation = stabilisation.clamped
-        }
-        if GradeEngine.isVideo(file), let clipMotion = edit.clipMotion {
-            restored.clipMotion = clipMotion
-        }
-        if GradeEngine.isVideo(file), let videoFX = edit.videoFX {
-            restored.videoFX = videoFX
-        }
-        restored.reelCover = edit.reelCover
-        return restored
+        edit.grade(for: file) { libraryStyle($0) }
     }
 
     private func libraryStyle(_ token: String?) -> Cube? {

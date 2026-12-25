@@ -118,12 +118,19 @@ public actor RecentProjectsStore {
         case corrupt(String)
     }
 
+    public static func stateDirectory(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> URL {
+        if let raw = environment["LUTTY_STATE_DIR"]?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
+            return URL(fileURLWithPath: raw, isDirectory: true).standardizedFileURL
+        }
+        return URL.applicationSupportDirectory.appending(path: "Lutty", directoryHint: .isDirectory).standardizedFileURL
+    }
+
     public static func defaultFileURL(
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> URL {
-        ProjectFolders.stateDirectory(environment: environment)
-            .appending(path: "recent-projects.json")
-            .standardizedFileURL
+        stateDirectory(environment: environment).appending(path: "recent-projects.json").standardizedFileURL
     }
 
     public init(

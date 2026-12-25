@@ -734,87 +734,67 @@ public enum ProjectPackageStore: Sendable {
 
     // MARK: - Move, Save As, Consolidate & Spawn
 
-    /// Moves a `.luttyproj` package to a new path without replacing anything, refreshing sibling-relative
-    /// paths and remapping package-internal paths in `edits.sqlite` and sidecars so links and edits keep working.
+    /// Moves a `.luttyproj` package without replacing anything, refreshing sibling-relative paths
+    /// and remapping package-internal paths in `edits.sqlite` and sidecars so links and edits keep working.
     public static func movePackage(
         from sourceURL: URL,
         to destinationURL: URL,
         holdLock: Bool = true
     ) async throws -> ProjectManifest {
-        let standardizedSource = sourceURL.standardizedFileURL
-        let standardizedDestination = destinationURL.standardizedFileURL
-
-        try validatePackageDirectory(at: standardizedSource, mustExist: true)
-        if standardizedSource == standardizedDestination {
-            return try readValidatedManifest(in: standardizedSource)
-        }
-        let sourcePrefix = standardizedSource.path == "/" ? "/" : standardizedSource.path + "/"
-        if standardizedDestination.path.hasPrefix(sourcePrefix) {
+        let source = sourceURL.standardizedFileURL
+        let destination = destinationURL.standardizedFileURL
+        try validatePackageDirectory(at: source, mustExist: true)
+        if source == destination { return try readValidatedManifest(in: source) }
+        let sourcePrefix = source.path == "/" ? "/" : source.path + "/"
+        if destination.path.hasPrefix(sourcePrefix) {
             throw ProjectError.ioFailed("Destination cannot be placed inside the source project package.")
         }
-        try validateDestinationForReplace(at: standardizedDestination, overwrite: false)
-
-        let destinationParent = standardizedDestination.deletingLastPathComponent()
+        try validateDestinationForReplace(at: destination, overwrite: false)
+        let destinationParent = destination.deletingLastPathComponent()
         try ensureNonSymlinkDirectory(at: destinationParent)
 
-        let lock: ProjectPackageLockHandle? = holdLock
-            ? try acquireLock(for: standardizedSource, exclusive: true)
-            : nil
+        let lock: ProjectPackageLockHandle? = holdLock ? try acquireLock(for: source, exclusive: true) : nil
         defer { lock?.release() }
 
-        let opened = try await open(at: standardizedSource, readOnly: false)
-        do {
-            var updatedManifest = opened.manifest
-            updatedManifest.mediaItems = updatedManifest.mediaItems.map { ref in
-                var copy = ref
-                if ref.packageRelativePath == nil,
-                   let targetURL = ProjectPathResolver.resolve(
-                       mediaRef: ref,
-                       packageURL: standardizedSource,
-                       checkSymlinkEscape: true
-                   ).resolvedURL {
-                    copy.siblingRelativePath = ProjectPathResolver.relativePath(
-                        from: destinationParent,
-                        to: targetURL
-                    )
-                }
-                return copy
-            }
-            if var folderRef = updatedManifest.linkedFolder,
-               let folderURL = ProjectPathResolver.resolve(
-                   folderRef: folderRef,
-                   packageURL: standardizedSource
-               ).url {
-                folderRef.siblingRelativePath = ProjectPathResolver.relativePath(
-                    from: destinationParent,
-                    to: folderURL
-                )
-                updatedManifest.linkedFolder = folderRef
-            }
-            if updatedManifest != opened.manifest {
-                try saveManifest(updatedManifest, in: standardizedSource)
-            }
-            await opened.libraryStore.checkpointAndClose()
-        } catch {
-            await opened.libraryStore.checkpointAndClose()
-            throw error
+        let oldManifest = try readValidatedManifest(in: source)
+        var updatedManifest = oldManifest
+        refreshSiblingPaths(in: &updatedManifest, from: source, to: destinationParent)
+        let pathsFrom = oldManifest.packagePath ?? storedPackagePath(source)
+        if updatedManifest != oldManifest {
+            try writeManifest(updatedManifest, pathsFrom: pathsFrom, in: source)
         }
-
         do {
-            try FileManager.default.moveItem(at: standardizedSource, to: standardizedDestination)
+            try FileManager.default.moveItem(at: source, to: destination)
         } catch {
+            if updatedManifest != oldManifest { try? writeManifest(oldManifest, pathsFrom: pathsFrom, in: source) }
             throw ProjectError.ioFailed(
-                "Could not move project package to '\(standardizedDestination.lastPathComponent)': \(error.localizedDescription)"
+                "Could not move project package to ‘\(destination.lastPathComponent)’: \(error.localizedDescription)"
             )
         }
-
         do {
-            let reopened = try await open(at: standardizedDestination, readOnly: false)
+            let reopened = try await open(at: destination, readOnly: false)
             await reopened.libraryStore.checkpointAndClose()
             return reopened.manifest
         } catch {
-            try? FileManager.default.moveItem(at: standardizedDestination, to: standardizedSource)
+            try? FileManager.default.moveItem(at: destination, to: source)
+            if updatedManifest != oldManifest { try? writeManifest(oldManifest, pathsFrom: pathsFrom, in: source) }
             throw error
+        }
+    }
+
+    private static func refreshSiblingPaths(in manifest: inout ProjectManifest, from source: URL, to destinationParent: URL) {
+        manifest.mediaItems = manifest.mediaItems.map { ref in
+            var copy = ref
+            if ref.packageRelativePath == nil,
+               let target = ProjectPathResolver.resolve(mediaRef: ref, packageURL: source, checkSymlinkEscape: true).resolvedURL {
+                copy.siblingRelativePath = ProjectPathResolver.relativePath(from: destinationParent, to: target)
+            }
+            return copy
+        }
+        if var folder = manifest.linkedFolder,
+           let target = ProjectPathResolver.resolve(folderRef: folder, packageURL: source).url {
+            folder.siblingRelativePath = ProjectPathResolver.relativePath(from: destinationParent, to: target)
+            manifest.linkedFolder = folder
         }
     }
 
@@ -891,33 +871,7 @@ public enum ProjectPackageStore: Sendable {
         // Recompute sibling-relative paths relative to the new destination's parent directory.
         // Everything inside the package keeps its previous full path here. `open(at:)` updates them all, because the
         // manifest still says which package they point into.
-        manifest.mediaItems = manifest.mediaItems.map { ref in
-            var copy = ref
-            if ref.packageRelativePath == nil {
-                let resolved = ProjectPathResolver.resolve(
-                    mediaRef: ref,
-                    packageURL: standardizedSource,
-                    checkSymlinkEscape: true
-                )
-                if let targetURL = resolved.resolvedURL {
-                    copy.siblingRelativePath = ProjectPathResolver.relativePath(
-                        from: destinationParent,
-                        to: targetURL
-                    )
-                }
-            }
-            return copy
-        }
-        if var folderRef = manifest.linkedFolder {
-            let resolvedFolder = ProjectPathResolver.resolve(folderRef: folderRef, packageURL: standardizedSource)
-            if let folderURL = resolvedFolder.url {
-                folderRef.siblingRelativePath = ProjectPathResolver.relativePath(
-                    from: destinationParent,
-                    to: folderURL
-                )
-            }
-            manifest.linkedFolder = folderRef
-        }
+        refreshSiblingPaths(in: &manifest, from: standardizedSource, to: destinationParent)
 
         try writeManifest(
             manifest,

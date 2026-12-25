@@ -359,6 +359,64 @@ public struct LibrarySnapshot: Sendable, Equatable {
             self.unknownFields = unknownFields
         }
 
+        /// Reconstructs a `Grade` for `file` from this saved edit record.
+        public func grade(for file: URL, resolveStyle: (String) -> Cube?) -> Grade {
+            var restored = Grade()
+            restored.input = (InputProfile(rawValue: input) ?? .display).supported(for: file)
+            if GradeEngine.isVideo(file) {
+                restored.technicalLook = technical.flatMap(resolveStyle)
+            }
+            if let technical, let cube = restored.technicalLook, StockLook(rawValue: technical) == nil {
+                restored.layerStyles[technical] = cube
+            } else if restored.technicalLook == nil {
+                restored.unresolvedTechnicalStyle = technical
+            }
+            restored.rendering = rendering.flatMap(LogRendering.init(rawValue:)) ?? .standard
+            restored.look = look.flatMap(resolveStyle)
+            if let look, let cube = restored.look, StockLook(rawValue: look) == nil {
+                restored.layerStyles[look] = cube
+            } else if restored.look == nil {
+                restored.unresolvedCreativeStyle = look
+            }
+            restored.lookLink = lookLink
+            restored.strength = strength
+            if let named = FrameCrop(rawValue: crop == "original" ? FrameCrop.original.rawValue : crop) {
+                restored.crop = named
+                restored.customCropRatio = FrameCrop.validCustomRatio(customCropRatio)
+            } else if let ratio = FrameCrop.parseRatio(crop) {
+                restored.crop = .custom
+                restored.customCropRatio = FrameCrop.validCustomRatio(customCropRatio ?? ratio)
+            } else {
+                restored.crop = .original
+                restored.customCropRatio = FrameCrop.validCustomRatio(customCropRatio)
+            }
+            restored.cropRectangle = rectangle
+            restored.cropVariants = cropVariants ?? [:]
+            restored.geometry = geometry ?? PictureGeometry()
+            restored.autoMode = AutoMode(rawValue: auto) ?? .folderDefault
+            restored.autoBias = autoBias
+            restored.shotMatch = shotMatch
+            restored.picture = picture ?? PictureAdjustments()
+            restored.retouch = retouch ?? []
+            restored.retouchOperations = retouchOperations ?? []
+            restored.styleLayers = styleLayers ?? []
+            for key in Set(restored.styleLayers.compactMap(\.styleKey))
+                where StockLook(rawValue: key) == nil && restored.layerStyles[key] == nil {
+                if let cube = resolveStyle(key) { restored.layerStyles[key] = cube }
+            }
+            restored.textOverlays = textOverlays ?? []
+            restored.timeline = timeline ?? TimelineEdits()
+            restored.shotGrades = shotGrades ?? ShotGrades()
+            restored.audio = audio ?? AudioEdits()
+            if GradeEngine.isVideo(file) {
+                if let stabilisation { restored.stabilisation = stabilisation.clamped }
+                if let clipMotion { restored.clipMotion = clipMotion }
+                if let videoFX { restored.videoFX = videoFX }
+            }
+            restored.reelCover = reelCover
+            return restored
+        }
+
         private enum CodingKeys: String, CodingKey, CaseIterable {
             case bookmark
             case input

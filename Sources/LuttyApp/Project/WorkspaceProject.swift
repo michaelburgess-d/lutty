@@ -370,7 +370,7 @@ extension Workspace {
                     let editWord = opened.remappedEditCount == 1 ? "edit" : "edits"
                     status = "Relinked \(opened.remappedEditCount) saved \(editWord) to media in its new location."
                 }
-                let isDraft = ProjectFolders.isInDraftsDirectory(standardized)
+                let isDraft = ProjectDraftStore.isInDraftsDirectory(standardized)
                 if !scratch && !readOnly && !isDraft, let current = projectSession.activeProject {
                     _ = try? await RecentProjectsStore.shared.recordOpen(
                         manifest: current.manifest,
@@ -1263,7 +1263,7 @@ extension Workspace {
         }) {
             return firstMedia.deletingLastPathComponent().deletingLastPathComponent()
         }
-        return ProjectFolders.defaultProjectsDirectory()
+        return ProjectDraftStore.defaultProjectsDirectory()
     }
 
     private func makeScratchPackageURL() -> URL {
@@ -2475,12 +2475,12 @@ extension Workspace {
             do {
                 let kept = try await ProjectDraftStore.keep(at: draft.packageURL)
                 succeeded(doing: "keep the draft")
-                let keptFileName = kept.destinationURL.deletingPathExtension().lastPathComponent
-                status = kept.renamedForCollision
-                    ? "Kept ‘\(kept.name)’ as ‘\(keptFileName)’."
-                    : "Kept ‘\(kept.name)’."
+                let keptFile = kept.destinationURL.deletingPathExtension().lastPathComponent
+                status = kept.renamedForCollision ? "Kept ‘\(kept.name)’ as ‘\(keptFile)’." : "Kept ‘\(kept.name)’."
                 ProjectUndoNotices.shared.show("Kept ‘\(kept.name)’", systemImage: "checkmark.circle") { [weak self] in
-                    self?.undoKeptDraft(kept)
+                    self?.putDraftBack(name: kept.name, unaffected: "It is still in your projects folder.") {
+                        _ = try await ProjectDraftStore.undoKeep(kept)
+                    }
                 }
                 await refreshProjectHubState()
             } catch {
@@ -2489,37 +2489,17 @@ extension Workspace {
         }
     }
 
-    private func undoKeptDraft(_ kept: KeptDraft) {
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            await withProjectTransition {
-                do {
-                    _ = try await ProjectDraftStore.undoKeep(kept)
-                    succeeded(doing: "put the draft back")
-                    status = "Put ‘\(kept.name)’ back in Drafts."
-                } catch {
-                    presentProjectError(error, doing: "put the draft back", unaffected: "It is still in your projects folder.")
-                }
-                await refreshProjectHubState()
-            }
-        }
-    }
-
-    /// Moves a draft to the Trash (never deletes permanently), confirming first if it holds media copies inside
-    /// the package, and offers Undo afterwards.
+    /// Moves a draft to the Trash (never deletes permanently), confirming first if it holds media inside the package.
     func discardDraft(_ draft: ProjectDraftSummary) async {
         let contained = ProjectDraftStore.containedMediaPaths(in: draft.packageURL)
-        if !contained.isEmpty {
+        if !contained.isEmpty && !ProjectPackageStore.isLockedExclusively(at: draft.packageURL) {
             let count = contained.count
-            let fileWord = count == 1 ? "media file" : "media files"
-            let copyWord = count == 1 ? "that copy" : "those copies"
             let alert = NSAlert()
             alert.alertStyle = .warning
             alert.messageText = "Discard ‘\(draft.name)’?"
-            alert.informativeText = "This draft holds \(count) \(fileWord) inside the package. "
-                + "Moving it to the Trash moves \(copyWord) too. "
-                + "Original photos and videos outside the package aren’t affected. "
-                + "You can undo this or put the draft back from the Trash."
+            alert.informativeText = "This draft holds \(count) media \(count == 1 ? "file" : "files") inside the package, "
+                + "which may be the only copy. Moving it to the Trash moves \(count == 1 ? "that copy" : "those copies") too. "
+                + "Original photos and videos outside the package aren’t affected. You can undo this or put the draft back from the Trash."
             let cancelButton = alert.addButton(withTitle: "Cancel")
             let discardButton = alert.addButton(withTitle: "Move to Trash")
             discardButton.hasDestructiveAction = true
@@ -2527,11 +2507,15 @@ extension Workspace {
         }
         await withProjectTransition {
             do {
-                let discarded = try await ProjectDraftStore.discard(at: draft.packageURL)
+                let discarded = try await ProjectDraftStore.discard(
+                    at: draft.packageURL, allowContainedMedia: !contained.isEmpty
+                )
                 succeeded(doing: "discard the draft")
                 status = "Moved ‘\(discarded.name)’ to the Trash."
                 ProjectUndoNotices.shared.show("Moved ‘\(discarded.name)’ to the Trash", systemImage: "trash") { [weak self] in
-                    self?.undoDiscardedDraft(discarded)
+                    self?.putDraftBack(name: discarded.name, unaffected: "It is still in the Trash.") {
+                        _ = try await ProjectDraftStore.undoDiscard(discarded)
+                    }
                 }
                 await refreshProjectHubState()
             } catch {
@@ -2540,16 +2524,16 @@ extension Workspace {
         }
     }
 
-    private func undoDiscardedDraft(_ discarded: DiscardedDraft) {
+    private func putDraftBack(name: String, unaffected: String, restore: @escaping @Sendable () async throws -> Void) {
         Task { @MainActor [weak self] in
             guard let self else { return }
             await withProjectTransition {
                 do {
-                    _ = try await ProjectDraftStore.undoDiscard(discarded)
+                    try await restore()
                     succeeded(doing: "put the draft back")
-                    status = "Put ‘\(discarded.name)’ back in Drafts."
+                    status = "Put ‘\(name)’ back in Drafts."
                 } catch {
-                    presentProjectError(error, doing: "put the draft back", unaffected: "It is still in the Trash.")
+                    presentProjectError(error, doing: "put the draft back", unaffected: unaffected)
                 }
                 await refreshProjectHubState()
             }

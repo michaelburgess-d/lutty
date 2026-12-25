@@ -6449,7 +6449,8 @@
         "draft list",
         "draft update",
         "draft keep",
-        "draft discard"
+        "draft discard",
+        "draft undo"
       ],
       "status": "covered",
       "history": "n/a",
@@ -9760,6 +9761,11 @@
     },
     {
       "id": "draft discard",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "draft undo",
       "inCapabilities": true,
       "inCLIdoc": true
     }
