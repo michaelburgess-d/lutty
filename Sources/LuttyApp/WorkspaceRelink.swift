@@ -209,7 +209,8 @@ extension Workspace {
         }
         return ProjectRelink.useProblem(
             replacement, reel: unifyLoaded ? unify.commit : nil, composite: loadedRecord?.composite.project,
-            compositeFolder: loadedRecord?.composite.baseDirectory)
+            compositeFolder: loadedRecord?.composite.baseDirectory,
+            record: loadedRecord?.recordStateForRelinkCheck)
     }
 
     /// Whether anything has been done to `file` in this session.
@@ -282,11 +283,12 @@ extension Workspace {
         relinkCompositions(relink.pathRemap)
     }
 
-    /// Points the project's Reel and Composite at the new files, along with the steps to undo in them.
+    /// Points the project's Reel, Composite and Record attachments at the new files, along with the steps to undo in them.
     private func relinkCompositions(_ moves: ProjectPathRemap) {
         projectSession.relinks = projectSession.relinks.followed(by: moves)
         if unifyLoaded { unify.relink(moves) }
         loadedRecord?.composite.relink(moves)
+        loadedRecord?.relink(moves)
     }
 
     // MARK: Undo and Redo

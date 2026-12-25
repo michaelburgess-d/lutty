@@ -227,14 +227,41 @@ struct ProjectWorkSafetyTests {
             var refs = old.map { ProjectMediaRef(absolutePath: $0.path, roleHint: "camera", addedIndividually: true) }
             // The replacement is in the project already, as when its folder is linked.
             refs.append(ProjectMediaRef(absolutePath: new[0].path))
+            let overlayPart = CompositeOverlayPart(
+                id: "overlay-1",
+                name: "Overlay",
+                content: .image(path: old[0].path, fit: .fit),
+                frame: CompositeRect(x: 0.1, y: 0.1, width: 0.2, height: 0.2)
+            )
+            let customLayout = CompositeLayout.builtIn[0].addingCustomPart(overlayPart)
+            let customLayoutJSON = try #require(String(data: try JSONEncoder().encode(customLayout), encoding: .utf8))
+            let recordState = ProjectRecordState(
+                layoutID: customLayout.id,
+                customLayoutJSON: customLayoutJSON,
+                attachments: [
+                    "background": ProjectMediaRef(
+                        packageRelativePath: "media/a.mov",
+                        siblingRelativePath: "../Old/a.mov",
+                        absolutePath: old[0].path,
+                        bookmarkData: Data("old-bg".utf8)
+                    ),
+                    "content1": ProjectMediaRef(absolutePath: old[1].path),
+                ]
+            )
             var opened = try await ProjectPackageStore.create(
                 at: package, manifest: ProjectManifest(name: "Trip", kind: .reel, mediaItems: refs),
                 unifyState: ProjectUnifyState(commit: UnifyCommit(files: old, options: UnifyOptions())),
                 compositeProject: CompositeProject(
                     name: "Trip", sources: [CompositeSource(id: "camera", path: "a.mov", role: .camera)],
-                    sourceSessionDirectory: root.appending(path: "Old").path))
+                    sourceSessionDirectory: root.appending(path: "Old").path),
+                recordState: recordState)
             try await opened.libraryStore.saveMutations(.edit("film", for: old[0]))
             try await opened.libraryStore.saveMutations(.edit("other", for: new[2]))
+            let recordConflict = ProjectRecordState(attachments: [
+                "background": ProjectMediaRef(absolutePath: new[0].path),
+            ])
+            #expect(ProjectRelink.useProblem(
+                new[0], reel: nil, composite: nil, compositeFolder: nil, record: recordConflict) != nil)
             func savedManifest() throws -> ProjectManifest {
                 let decoder = JSONDecoder()
                 decoder.dateDecodingStrategy = .iso8601
@@ -256,6 +283,18 @@ struct ProjectWorkSafetyTests {
                 #expect(project.resolvedMedia.map { $0.resolvedURL?.libraryKey } == new.prefix(2).map(\.libraryKey))
                 #expect(project.unifyState?.commit.files.map(\.libraryKey) == new.prefix(2).map(\.libraryKey))
                 #expect(project.compositeProject?.sources.map(\.path) == [new[0].libraryKey])
+                let bg = try #require(project.recordState?.attachments["background"])
+                #expect(bg.absolutePath == new[0].libraryKey)
+                #expect(bg.packageRelativePath == nil && bg.siblingRelativePath == nil && bg.bookmarkData == nil)
+                #expect(project.recordState?.attachments["content1"]?.absolutePath == new[1].libraryKey)
+                let layoutData = try #require(project.recordState?.customLayoutJSON?.data(using: .utf8))
+                let decodedLayout = try JSONDecoder().decode(CompositeLayout.self, from: layoutData)
+                let decodedOverlay = try #require(decodedLayout.customParts?.first)
+                if case let .image(path, _) = decodedOverlay.content {
+                    #expect(path == new[0].libraryKey)
+                } else {
+                    Issue.record("Expected relinked image overlay part.")
+                }
                 let look = try await project.libraryStore.look(of: new[0])
                 let left = try await project.libraryStore.look(of: old[0])
                 #expect(look == "film" && left == nil)
