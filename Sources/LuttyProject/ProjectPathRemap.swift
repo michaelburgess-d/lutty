@@ -110,6 +110,10 @@ public struct ProjectPathRemap: Codable, Equatable, Sendable {
     public func updated(_ state: ProjectRecordState) throws -> ProjectRecordState? {
         guard var next: ProjectRecordState = try updatedPaths(state) else { return nil }
         for (key, ref) in next.attachments where ref.absolutePath != state.attachments[key]?.absolutePath {
+            if let oldPath = state.attachments[key].map({ LibraryPathKey.normalizedFilePath($0.absolutePath) }),
+               files[oldPath] != nil {
+                next.attachments[key]?.packageRelativePath = nil
+            }
             next.attachments[key]?.siblingRelativePath = nil
             next.attachments[key]?.bookmarkData = nil
         }

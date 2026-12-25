@@ -164,9 +164,13 @@ extension Workspace {
             return LibraryPathKey.parentDirectoryPath(forFilePath: path) == folderPath
         }
         let previousPostNotes = librarySlice.postNotes
+        let previousSnapshots = librarySlice.edits.compactMapValues(\.snapshots)
         librarySlice = overlaid
         if previousPostNotes != overlaid.postNotes {
             postNotesRevision += 1
+        }
+        if previousSnapshots != overlaid.edits.compactMapValues(\.snapshots) {
+            snapshotsRevision += 1
         }
         var loaded = prepared.extraPaths
         loaded.formUnion(prepared.foundMediaPaths)
@@ -263,6 +267,9 @@ extension Workspace {
         let copies = Set(loaded.edits.keys).union(effective.upsertEdits.keys).union(effective.deleteEdits)
             .filter { VirtualCopyKey.parts(of: $0).map { files.contains($0.source) } == true }
         let keys = files.union(copies)
+        let previousSnapshots = keys.reduce(into: [String: [EditSnapshot]]()) { result, key in
+            if let list = librarySlice.edits[key]?.snapshots { result[key] = list }
+        }
         let overlaid = loaded.applying(effective) { keys.contains($0) }
         librarySlice.merge(overlaid)
         for path in effective.deleteEdits where keys.contains(path) {
@@ -288,6 +295,12 @@ extension Workspace {
         }
         if librarySlice.postNotes != previousPostNotes {
             postNotesRevision += 1
+        }
+        let nextSnapshots = keys.reduce(into: [String: [EditSnapshot]]()) { result, key in
+            if let list = librarySlice.edits[key]?.snapshots { result[key] = list }
+        }
+        if nextSnapshots != previousSnapshots {
+            snapshotsRevision += 1
         }
         picturesChanged()
     }
@@ -1293,7 +1306,9 @@ extension Workspace {
         let standardized = missing.standardizedFileURL
         let key = LibraryPathKey.normalizedFilePath(standardized.path)
         libraryBookmarkTasks.removeValue(forKey: key)?.task.cancel()
-        librarySlice.edits.removeValue(forKey: key)
+        if !(librarySlice.edits.removeValue(forKey: key)?.snapshots ?? []).isEmpty {
+            snapshotsRevision += 1
+        }
         librarySlice.momentsByFile.removeValue(forKey: key)
         librarySlice.inheritedDefaults.removeValue(forKey: key)
         if librarySlice.enhanceByFile.removeValue(forKey: key) != nil {

@@ -192,6 +192,7 @@ public struct ReelCover: Equatable, Codable, Sendable {
         public let bytes: Int64
         public let resolvedTime: ResolvedTime
         public let warnings: [String]
+        public let delivery: DeliveryRecord?
 
         public init(
             destination: URL,
@@ -199,7 +200,8 @@ public struct ReelCover: Equatable, Codable, Sendable {
             height: Int,
             bytes: Int64,
             resolvedTime: ResolvedTime,
-            warnings: [String]
+            warnings: [String],
+            delivery: DeliveryRecord? = nil
         ) {
             self.destination = destination
             self.width = width
@@ -207,6 +209,7 @@ public struct ReelCover: Equatable, Codable, Sendable {
             self.bytes = bytes
             self.resolvedTime = resolvedTime
             self.warnings = warnings
+            self.delivery = delivery
         }
     }
 
@@ -314,6 +317,17 @@ public struct ReelCover: Equatable, Codable, Sendable {
         )
         try staging.recordWritten(staged)
         let verified = try staging.verifiedFile(staged)
+        try Task.checkCancellation()
+        let delivery = try await DeliveryRecord.beforeDelivery(
+            of: staged,
+            expecting: DeliveryExpectation(
+                kind: .still,
+                width: plan.width,
+                height: plan.height,
+                container: "jpeg",
+                stillColorSpace: .sRGB
+            )
+        )
         try staging.publish(staged, to: destination)
 
         return ExportedCover(
@@ -322,7 +336,8 @@ public struct ReelCover: Equatable, Codable, Sendable {
             height: plan.height,
             bytes: verified.size,
             resolvedTime: resolved,
-            warnings: warnings
+            warnings: warnings,
+            delivery: delivery.published(at: destination)
         )
     }
 }

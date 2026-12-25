@@ -48,16 +48,19 @@ public enum ProjectRelink {
         return nil
     }
 
-    /// Why `replacement` can't be used because the project's Reel or Composite plays it already. Undo could not tell
-    /// the two files apart afterwards.
+    /// Why `replacement` can't be used because the project's Reel, Composite or Record setup uses it already.
+    /// Undo could not tell the two files apart afterwards.
     public static func useProblem(
-        _ replacement: URL, reel: UnifyCommit?, composite: CompositeProject?, compositeFolder: URL?
+        _ replacement: URL, reel: UnifyCommit?, composite: CompositeProject?, compositeFolder: URL?,
+        record: ProjectRecordState? = nil
     ) -> String? {
         let probe = ProjectPathRemap(files: [LibraryPathKey.normalizedFilePath(replacement.path): "/"])
         let place: String? = if let reel, (try? probe.updated(reel)) != nil {
             "Reel"
         } else if let composite, (try? probe.updated(composite, relativeTo: compositeFolder)) != nil {
             "Composite"
+        } else if let record, (try? probe.updated(record)) != nil {
+            "Record setup"
         } else {
             nil
         }
@@ -83,7 +86,8 @@ public enum ProjectRelink {
                 throw ProjectRelinkRefusal(ownWorkProblem(move.replacement))
             }
             if let problem = useProblem(move.replacement, reel: opened.unifyState?.commit,
-                                        composite: opened.compositeProject, compositeFolder: opened.compositeFolder) {
+                                        composite: opened.compositeProject, compositeFolder: opened.compositeFolder,
+                                        record: opened.recordState) {
                 throw ProjectRelinkRefusal(problem)
             }
         }
