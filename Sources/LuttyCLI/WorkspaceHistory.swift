@@ -563,7 +563,7 @@ struct WorkspaceHistory: Codable {
                  "style layers move", "style layers remove",
                  "mask set", "mask click", "mask correct", "mask track", "mask duplicate-inverted", "mask track-brush", "mask clear": self = .styles
             case "audio set", "audio preset", "audio match": self = .audio
-            case "timeline split", "timeline speed", "timeline volume", "timeline ramp", "timeline conform", "timeline freeze",
+            case "timeline split", "timeline speed", "timeline volume", "timeline level-dialogue", "timeline ramp", "timeline conform", "timeline freeze",
                  "timeline trim", "timeline remove-cut", "timeline close-gap", "timeline delete", "timeline reset",
                  "timeline transition set", "timeline transition clear", "timeline audio-split set",
                  "shots split", "media moments keep-only":
@@ -1462,6 +1462,7 @@ struct WorkspaceHistory: Codable {
                     let label: String = switch id {
                     case "timeline speed": "Set Speed"
                     case "timeline volume": Self.timelineVolumeLabel(for: command)
+                    case "timeline level-dialogue": "Level Dialogue"
                     case "timeline ramp": "Set Speed Ramp"
                     case "timeline conform": "Conform Frame Rate"
                     case "timeline freeze": "Insert Freeze Frame"
@@ -1498,7 +1499,11 @@ struct WorkspaceHistory: Codable {
                 let (nextSequence, overflow) = history.sequence.addingReportingOverflow(1)
                 guard !overflow else { throw CLIError.failed("E_HISTORY", "Workspace edit history is out of sequence numbers.") }
                 history.sequence = nextSequence
-                let fieldLabel = id == "timeline volume" ? Self.timelineVolumeLabel(for: command) : nil
+                let fieldLabel: String? = switch id {
+                case "timeline volume": Self.timelineVolumeLabel(for: command)
+                case "timeline level-dialogue": "Level Dialogue"
+                default: nil
+                }
                 history.append(Entry(sequence: history.sequence, command: id, field: field, patches: patches, label: fieldLabel))
                 after.history = history
                 return

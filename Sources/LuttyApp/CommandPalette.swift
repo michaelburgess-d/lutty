@@ -152,6 +152,8 @@ enum PaletteCommand: Sendable {
     case applyShotVolumeToAll
     /// Resets every shot's volume to 0 dB, including Silent shots.
     case resetAllShotVolumes
+    /// Levels speech loudness across shots by setting per-shot volumes.
+    case levelDialogue
     /// Opens the Activity delivery report for the most recent completed export.
     case inspectLastExport
 }
@@ -604,7 +606,7 @@ extension Workspace {
         case .tab, .exportPreset, .userExportPreset, .textPreset, .unifyStyle, .media:
             return cropDraftNeedsConfirmation
         case .style, .recipe, .shellLayout, .externalViewerDisplay, .recordSteps, .selectPicks,
-             .applyShotVolumeToAll, .resetAllShotVolumes:
+             .applyShotVolumeToAll, .resetAllShotVolumes, .levelDialogue:
             return false
         }
     }
@@ -797,6 +799,8 @@ extension Workspace {
             applyShotVolumeToAll()
         case .resetAllShotVolumes:
             resetAllShotVolumes()
+        case .levelDialogue:
+            levelDialogue()
         case .inspectLastExport:
             inspectLastExport()
         }
@@ -1158,6 +1162,8 @@ extension Workspace {
             return applyShotVolumeToAllDisabledReason()
         case .resetAllShotVolumes:
             return resetAllShotVolumesDisabledReason
+        case .levelDialogue:
+            return levelDialogueDisabledReason
         case .inspectLastExport:
             return jobs.latestInspectableExportJobID == nil ? "Export a file first" : nil
         }
@@ -1428,6 +1434,16 @@ extension Workspace {
             disabledReason: paletteUnavailableReason(.resetAllShotVolumes)
         )
         entries.append((resetAllShotVolumesEntry, .resetAllShotVolumes))
+
+        let levelDialogueEntry = PaletteEntry(
+            id: "action.levelDialogue",
+            kind: .action,
+            title: "Level Dialogue",
+            keywords: ["level dialogue", "level speech", "dialogue", "speech", "shot volume", "loudness", "balance", "audio", "voice"],
+            suggestedAction: "Run",
+            disabledReason: paletteUnavailableReason(.levelDialogue)
+        )
+        entries.append((levelDialogueEntry, .levelDialogue))
 
         let inspectLastExportEntry = PaletteEntry(
             id: "action.inspectLastExport",

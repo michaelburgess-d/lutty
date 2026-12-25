@@ -177,6 +177,8 @@ extension WorkspaceOperation {
         var keptVolumeMessage: String?
         var closedGapID: UUID?
         var transitionSectionID: UUID?
+        var dialogueLevelResult: DialogueLevelling.Result?
+        var dialogueLevelDryRun = false
         switch id {
         case "timeline split":
             let time = try command.number(args[0], in: 0...previousDuration, label: "time")
@@ -226,6 +228,37 @@ extension WorkspaceOperation {
                 guard timeline.setShotVolume(segmentID: targetSegment.id, gainDB: gainDB, sourceDuration: sourceTime) else {
                     throw CLIError.usage("Choose a clip ID, index, or all and a volume from -24 to 12 dB.")
                 }
+            }
+        case "timeline level-dialogue":
+            let dryRun = command["dry-run"] != nil
+            dialogueLevelDryRun = dryRun
+            let levelling: DialogueLevelling.Result
+            do {
+                levelling = try await DialogueLevelling.analyze(url: video, timeline: timeline)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let error as AudioTrackSelection.SelectionError {
+                switch error {
+                case .ambiguous(let clipURL, let candidates):
+                    let detail = candidates.map { info in
+                        let state = info.isEnabled ? "enabled" : "disabled"
+                        return "track \(info.trackID) (\(info.channelCount)ch, \(info.formatFourCC), \(state))"
+                    }.joined(separator: ", ")
+                    throw CLIError.failed(
+                        "E_AMBIGUOUS_AUDIO_TRACK",
+                        "Multiple candidate audio tracks in \(clipURL.lastPathComponent): \(detail)."
+                    )
+                case .invalidPreferredTrack:
+                    throw CLIError.usage(error.localizedDescription)
+                }
+            } catch let error as CLIError {
+                throw error
+            } catch {
+                throw CLIError.failed("E_MEDIA", "\(video.lastPathComponent): \(error.localizedDescription)")
+            }
+            dialogueLevelResult = levelling
+            if !dryRun, levelling.hasChanges {
+                levelling.apply(to: &timeline, sourceDuration: sourceTime)
             }
         case "timeline ramp":
             let section = UUID(uuidString: args[0])
@@ -572,6 +605,41 @@ extension WorkspaceOperation {
         if let keptVolumeMessage { result["message"] = keptVolumeMessage }
         if let closedGapID { result["closedGapID"] = closedGapID.uuidString }
         if let transitionSectionID { result["transitionSectionID"] = transitionSectionID.uuidString }
+        if let levelling = dialogueLevelResult {
+            result["dryRun"] = dialogueLevelDryRun
+            result["applied"] = !dialogueLevelDryRun && timeline != previous
+            result["changed"] = levelling.hasChanges
+            result["changedCount"] = levelling.changedCount
+            result["speechShotCount"] = levelling.speechShotCount
+            result["clipShotCount"] = levelling.clipShotCount
+            result["targetSpeechLUFS"] = levelling.targetSpeechLUFS ?? NSNull()
+            result["truePeakCeilingDB"] = levelling.truePeakCeilingDB
+            result["maxBoostDB"] = levelling.maxBoostDB
+            result["maxCutDB"] = levelling.maxCutDB
+            result["deadbandDB"] = levelling.deadbandDB
+            result["message"] = levelling.summaryMessage
+            result["shots"] = levelling.shots.map { shot -> [String: Any] in
+                [
+                    "id": shot.id.uuidString,
+                    "index": shot.index,
+                    "kind": shot.kind.rawValue,
+                    "start": shot.editedRange.start,
+                    "end": shot.editedRange.end,
+                    "hasClearSpeech": shot.hasClearSpeech,
+                    "speechFraction": shot.speechFraction,
+                    "speechLUFSBefore": shot.speechLUFSBefore ?? NSNull(),
+                    "speechLUFSAfter": shot.speechLUFSAfter ?? NSNull(),
+                    "truePeakBeforeDBTP": shot.truePeakBeforeDBTP ?? NSNull(),
+                    "truePeakAfterDBTP": shot.truePeakAfterDBTP ?? NSNull(),
+                    "currentGainDB": shot.currentGainDB,
+                    "suggestedGainDB": shot.suggestedGainDB,
+                    "changed": shot.changed,
+                    "reason": shot.leaveAloneReason?.rawValue ?? NSNull(),
+                    "reasonMessage": shot.reasonMessage ?? NSNull(),
+                    "flags": shot.flags.map(\.rawValue),
+                ]
+            }
+        }
         guard id != "timeline list", timeline != previous else { return (result, nil) }
         decision.timeline = timeline
         if var shotGrades = decision.shotGrades, !shotGrades.isEmpty {

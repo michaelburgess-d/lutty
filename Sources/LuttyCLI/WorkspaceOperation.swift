@@ -80,6 +80,10 @@ struct WorkspaceOperation {
         if id == "timeline inspect" {
             return try await inspectTimeline()
         }
+        if id == "timeline level-dialogue", command["dry-run"] != nil {
+            var operation = self
+            return try await operation.editTimeline()
+        }
         if id == "motion show" {
             return try await MotionCommands.run(command, state: state)
         }
@@ -327,7 +331,7 @@ struct WorkspaceOperation {
                 throw CLIError.failed("E_OPERATION", error.localizedDescription)
             }
             return (["saved": RecipeLibraryCommands.describe(saved), "recipe": try json(saved.recipe)], nil)
-        case "timeline list", "timeline split", "timeline speed", "timeline volume", "timeline ramp", "timeline conform", "timeline freeze",
+        case "timeline list", "timeline split", "timeline speed", "timeline volume", "timeline level-dialogue", "timeline ramp", "timeline conform", "timeline freeze",
              "timeline trim", "timeline remove-cut", "timeline close-gap", "timeline delete", "timeline reset",
              "timeline transition set", "timeline transition clear", "timeline audio-split set":
             return try await editTimeline()

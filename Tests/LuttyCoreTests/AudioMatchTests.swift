@@ -260,6 +260,105 @@ struct AudioMatchTests {
         // A silent reference falls back to the target.
         let fallback = AudioMatch.solve([louder, .silent], options: .init(mode: .levels, referenceIndex: 1, speechTargetLUFS: -18))
         #expect(abs(fallback[0].gainDB + 2) < 1e-6 && fallback[1].isNeutral)
+
+        // Dialogue Levelling (Plan 21 step 2): median speech target, non-speech untouched, peak/gain limits, idempotence.
+        func dialogueShot(
+            index: Int,
+            kind: DialogueLevelling.ShotKind = .clip,
+            audioMode: SegmentAudioSpeedMode = .keepPitch,
+            currentGainDB: Double = 0,
+            profile: AudioMatchProfile?
+        ) -> DialogueLevelling.ShotMeasurement {
+            DialogueLevelling.ShotMeasurement(
+                index: index,
+                kind: kind,
+                audioMode: audioMode,
+                editedRange: .init(start: Double(index) * 2.0, end: Double(index + 1) * 2.0),
+                currentGainDB: currentGainDB,
+                profile: profile
+            )
+        }
+
+        let quietSpeech = AudioMatchProfile(clipClass: .speech, integratedLUFS: -26, speechLUFS: -25, speechFraction: 0.7, truePeakDBTP: -14)
+        let loudSpeech = AudioMatchProfile(clipClass: .speech, integratedLUFS: -16, speechLUFS: -15, speechFraction: 0.8, truePeakDBTP: -5)
+        let nonSpeech = AudioMatchProfile(clipClass: .ambience, integratedLUFS: -28, speechLUFS: nil, speechFraction: 0.02, truePeakDBTP: -12)
+
+        let mixedShots = [
+            dialogueShot(index: 0, profile: quietSpeech),
+            dialogueShot(index: 1, profile: loudSpeech),
+            dialogueShot(index: 2, currentGainDB: -2.0, profile: nonSpeech),
+            dialogueShot(index: 3, audioMode: .mute, currentGainDB: -3.0, profile: nil),
+            dialogueShot(index: 4, kind: .freeze, profile: nil),
+            dialogueShot(index: 5, kind: .gap, profile: nil),
+        ]
+        let levelled = DialogueLevelling.suggest(shots: mixedShots)
+        #expect(levelled.targetSpeechLUFS == -20.0)
+        #expect(levelled.changedCount == 2 && levelled.speechShotCount == 2 && levelled.clipShotCount == 4)
+        #expect(levelled.shots[0].suggestedGainDB == 5.0 && levelled.shots[0].changed)
+        #expect(levelled.shots[0].speechLUFSBefore == -25.0 && levelled.shots[0].speechLUFSAfter == -20.0)
+        #expect(levelled.shots[1].suggestedGainDB == -5.0 && levelled.shots[1].changed)
+        #expect(levelled.shots[1].speechLUFSBefore == -15.0 && levelled.shots[1].speechLUFSAfter == -20.0)
+        #expect(levelled.shots[2].suggestedGainDB == -2.0 && !levelled.shots[2].changed && levelled.shots[2].leaveAloneReason == .noClearSpeech)
+        #expect(levelled.shots[3].suggestedGainDB == -3.0 && !levelled.shots[3].changed && levelled.shots[3].leaveAloneReason == .mutedShot)
+        #expect(levelled.shots[4].suggestedGainDB == 0.0 && !levelled.shots[4].changed && levelled.shots[4].leaveAloneReason == .freezeFrame)
+        #expect(levelled.shots[5].suggestedGainDB == 0.0 && !levelled.shots[5].changed && levelled.shots[5].leaveAloneReason == .gap)
+        #expect(levelled.summaryMessage == "Levelled 2 of 4 shots. 1 has no clear speech.")
+
+        // Running a second time with the applied volumes changes nothing.
+        let secondPassInput = zip(mixedShots, levelled.shots).map { input, result in
+            DialogueLevelling.ShotMeasurement(
+                id: input.id,
+                index: input.index,
+                kind: input.kind,
+                audioMode: input.audioMode,
+                editedRange: input.editedRange,
+                currentGainDB: result.suggestedGainDB,
+                profile: input.profile
+            )
+        }
+        let secondPass = DialogueLevelling.suggest(shots: secondPassInput)
+        #expect(!secondPass.hasChanges && secondPass.changedCount == 0)
+        #expect(secondPass.shots[0].suggestedGainDB == 5.0 && secondPass.shots[0].leaveAloneReason == .alreadyLevel)
+        #expect(secondPass.shots[1].suggestedGainDB == -5.0 && secondPass.shots[1].leaveAloneReason == .alreadyLevel)
+        #expect(secondPass.shots[0].speechLUFSBefore == -20.0 && secondPass.shots[0].speechLUFSAfter == -20.0)
+
+        // Small differences under 1 dB are ignored.
+        let nearLevel = DialogueLevelling.suggest(shots: [
+            dialogueShot(index: 0, profile: AudioMatchProfile(clipClass: .speech, integratedLUFS: -20.4, speechLUFS: -20.4, speechFraction: 0.7, truePeakDBTP: -10)),
+            dialogueShot(index: 1, profile: AudioMatchProfile(clipClass: .speech, integratedLUFS: -19.6, speechLUFS: -19.6, speechFraction: 0.7, truePeakDBTP: -10)),
+        ])
+        #expect(!nearLevel.hasChanges && nearLevel.shots.allSatisfy { $0.suggestedGainDB == 0 && $0.leaveAloneReason == .alreadyLevel })
+
+        // True-peak ceiling holds boosts back (floored to 0.1 dB), gain limit caps extreme deltas, and flags report quiet/clipped/limited shots.
+        let constrained = DialogueLevelling.suggest(shots: [
+            dialogueShot(index: 0, profile: AudioMatchProfile(clipClass: .speech, integratedLUFS: -26, speechLUFS: -26, speechFraction: 0.7, truePeakDBTP: -4.26)),
+            dialogueShot(index: 1, profile: AudioMatchProfile(clipClass: .speech, integratedLUFS: -20, speechLUFS: -20, speechFraction: 0.7, truePeakDBTP: -6.0)),
+            dialogueShot(index: 2, profile: AudioMatchProfile(clipClass: .speech, integratedLUFS: -38, speechLUFS: -38, speechFraction: 0.7, truePeakDBTP: -25.0)),
+            dialogueShot(index: 3, profile: AudioMatchProfile(clipClass: .speech, integratedLUFS: -14, speechLUFS: -14, speechFraction: 0.7, truePeakDBTP: -0.1)),
+            dialogueShot(index: 4, profile: AudioMatchProfile(clipClass: .speech, integratedLUFS: -12, speechLUFS: -12, speechFraction: 0.7, truePeakDBTP: -5.0)),
+        ])
+        #expect(constrained.targetSpeechLUFS == -20.0)
+        // Shot 0 wants +6 dB, headroom to -1.0 dBTP is 3.26 dB -> floored to +3.2 dB so true peak stays <= -1.0 dBTP.
+        #expect(constrained.shots[0].suggestedGainDB == 3.2)
+        #expect((constrained.shots[0].truePeakAfterDBTP ?? 0) <= AudioTruePeak.defaultCeilingDB + 1e-9)
+        #expect(constrained.shots[0].flags == [.heldBackByPeakLimit])
+        // Shot 1 sits on median -> unchanged.
+        #expect(!constrained.shots[1].changed && constrained.shots[1].leaveAloneReason == .alreadyLevel)
+        // Shot 2 is unusually quiet and hits the +9 dB gain ceiling.
+        #expect(constrained.shots[2].suggestedGainDB == DialogueLevelling.defaultMaxBoostDB)
+        #expect(constrained.shots[2].flags.contains(.unusuallyQuiet) && constrained.shots[2].flags.contains(.heldBackByGainLimit))
+        // Shot 3 is already clipped and gets attenuated to -6 dB.
+        #expect(constrained.shots[3].suggestedGainDB == -6.0 && constrained.shots[3].flags == [.alreadyClipped])
+
+        // An already-clipped quiet shot is never boosted past 0 dB and reports peak headroom reason.
+        let clippedQuiet = DialogueLevelling.suggest(shots: [
+            dialogueShot(index: 0, profile: AudioMatchProfile(clipClass: .speech, integratedLUFS: -25, speechLUFS: -25, speechFraction: 0.7, truePeakDBTP: -0.2)),
+            dialogueShot(index: 1, profile: AudioMatchProfile(clipClass: .speech, integratedLUFS: -15, speechLUFS: -15, speechFraction: 0.7, truePeakDBTP: -5.0)),
+        ])
+        #expect(clippedQuiet.shots[0].suggestedGainDB == 0.0 && !clippedQuiet.shots[0].changed)
+        #expect(clippedQuiet.shots[0].leaveAloneReason == .peakHeadroomLimit)
+        #expect(clippedQuiet.shots[0].flags.contains(.alreadyClipped) && clippedQuiet.shots[0].flags.contains(.heldBackByPeakLimit))
+        #expect(clippedQuiet.shots[1].suggestedGainDB == -5.0 && clippedQuiet.shots[1].changed)
     }
 
     @Test func toneMatchingCleansOnlyWhatNeedsIt() {
