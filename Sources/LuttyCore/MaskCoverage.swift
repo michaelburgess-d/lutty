@@ -2,17 +2,19 @@ import CoreMedia
 import Foundation
 
 /// Where an edit shows frames in which a tracked mask picks nothing out, so its layer isn't applied.
-struct MaskCoverage {
+package struct MaskCoverage {
     /// In seconds of the edited clip. Anything shorter than `shortest` is left out.
-    var missing: [DeliveryRange] = []
+    package private(set) var missing: [DeliveryRange] = []
     /// Nothing is found in any frame the edit shows.
-    var isEmpty = false
+    package private(set) var isEmpty = false
 
     /// A shorter gap is hard to see, and one dropped frame isn't worth a warning.
     private static let shortest = 0.2
     private static let maximumSamples = 40_000.0
 
-    init(track: MaskTrackHandle, config: SmartMaskConfig, timeline: TimelineEdits, duration: Double) {
+    /// - Parameter countsUntracked: a frame nobody has tracked yet counts as one where nothing is found.
+    package init(track: MaskTrackHandle, config: SmartMaskConfig, timeline: TimelineEdits, duration: Double,
+                 countsUntracked: Bool = true) {
         guard duration.isFinite, duration > 0 else { return }
         let map = timeline.timeMap(sourceDuration: CMTime(seconds: duration, preferredTimescale: TimelineEdits.timeScale))
         let excluded = Set(config.excludedSegments)
@@ -34,7 +36,10 @@ struct MaskCoverage {
             let shown = map.samples(atEditedTime: CMTime(
                 seconds: min(time + step / 2, length), preferredTimescale: TimelineEdits.timeScale
             )).filter { $0.kind != .gap && !unmasked.contains($0.segmentID) }
-            let isBlank = shown.contains { track.isBlank(atSourceTime: $0.sourceTime, known: &known) }
+            let isBlank = shown.contains {
+                (countsUntracked || track.covers(sourceSeconds: $0.sourceTime.seconds))
+                    && track.isBlank(atSourceTime: $0.sourceTime, known: &known)
+            }
             if !shown.isEmpty { shows = true }
             if !shown.isEmpty, !isBlank { finds = true }
             if isBlank { start = start ?? time } else { finish(at: time) }

@@ -724,6 +724,10 @@ struct StyleMaskQuickActionsMenu: View {
         let objectRequiredReason = isTracking
             ? "Wait for object tracking to finish."
             : "Bind an object mask on this layer first."
+        let hasProblems = workspace.hasMaskProblems(on: layer.id)
+        let problemHelp = hasProblems
+            ? "Go to the next place where this mask finds nothing."
+            : "This mask has no known gaps. Select its layer and track it first."
         let cameraMattes = workspace.smartMaskSession.availableCameraMattes.filter(\.isCameraAuxiliary)
         let reusableMasks = workspace.grade.styleLayers.filter {
             $0.id != layer.id && $0.mask == .smart && $0.smartMask != nil
@@ -832,6 +836,11 @@ struct StyleMaskQuickActionsMenu: View {
             }
             .disabled(!isObjectBound || isTracking)
             .help(isObjectBound && !isTracking ? "Click the object on this frame to fix the track from here." : objectRequiredReason)
+            Button("Next Mask Problem") {
+                workspace.goToNextMaskProblem()
+            }
+            .disabled(!hasProblems)
+            .help(problemHelp)
         }
         Divider()
         Button {
@@ -892,6 +901,10 @@ struct StyleViewerContextMenu {
         let objectRequiredReason = isTracking
             ? "Wait for object tracking to finish."
             : "Bind an object mask on this layer first."
+        let hasProblems = workspace.hasMaskProblems(on: layer.id)
+        let problemHelp = hasProblems
+            ? "Go to the next place where this mask finds nothing."
+            : "This mask has no known gaps. Select its layer and track it first."
 
         LuttyNativeMenu.addItem(to: menu, title: "Whole Frame", checked: !isCameraMatte && layer.maskChoice == .whole) { [workspace, id = layer.id] in
             workspace.setStyleLayerMaskChoice(id, to: .whole)
@@ -956,6 +969,14 @@ struct StyleViewerContextMenu {
                 toolTip: canTrackOrCorrect ? "Click the object on this frame to fix the track from here." : objectRequiredReason
             ) { [workspace, id = layer.id] in
                 workspace.correctObjectTrackHere(id)
+            }
+            LuttyNativeMenu.addItem(
+                to: menu,
+                title: "Next Mask Problem",
+                enabled: hasProblems,
+                toolTip: problemHelp
+            ) { [workspace] in
+                workspace.goToNextMaskProblem()
             }
         }
         LuttyNativeMenu.addSeparator(to: menu)

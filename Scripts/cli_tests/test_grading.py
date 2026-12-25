@@ -1014,6 +1014,7 @@ def smart_masks(cli, root):
     tracked_status = cli.call("mask", "status", "--layer", "0")
     assert tracked_status["tracked"] is True, tracked_status
     assert tracked_status["trackedFrames"] == tracked["framesTracked"], tracked_status
+    assert all(0 <= gap["start"] < gap["end"] for gap in tracked_status["missing"]), tracked_status
 
     tracked_png = root / "tracked-frame.png"
     exported_tracked = cli.call("mask", "export", "--layer", "0", "--time", "0.25", tracked_png)
