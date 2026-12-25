@@ -114,23 +114,41 @@ extension Workspace {
         }
     }
 
-    /// Reopens a shared item with its edit inside a single project transition.
+    /// A shared item whose project is open, waiting for its file and its edit to be put back there.
+    private struct SharedItemInProject {
+        var item: SharedItem
+        var originalURL: URL
+        /// Where the original was when it was shared, if it is somewhere else now.
+        var oldURL: URL?
+        /// The Shared list doesn't have `originalURL` yet: it was moved, or the person has just chosen it.
+        var isNewOriginal: Bool
+        /// The project this belongs in. Nothing more is done once another one is open.
+        var mountID: UUID
+    }
+
+    /// Reopens a shared item with its edit. Finding the original and opening its project is one project transition.
+    /// The file and its edit go back into that project afterwards, because nothing can be relinked during a transition.
     ///
     /// - Checks size first and then capture date when both are known; if the file at the old path isn't the
     ///   original, tries the bookmark, then reports missing and offers Relink (never accepting a finished copy).
     /// - If its project still exists with the same ID, opens that project, waits for folder-backed media to
     ///   finish loading, selects the file (or shows the JPEG beside its RAW if the edit was made on the JPEG),
-    ///   and puts the shared edit back as one undo step if it changed.
+    ///   and puts the shared edit back as one undo step if it changed. A moved original is relinked first, as its
+    ///   own undo step. If that is refused, says why and changes nothing.
     /// - Read-only projects are never mutated: selects the file and says the shared edit can't be put back.
     /// - Otherwise makes a new project like a dropped photo with the file and its shared edit.
     func openSharedItem(_ resolved: ResolvedSharedItem) async {
         guard !projectSession.isTransitioning else { return }
+        var opened: SharedItemInProject?
         await withProjectTransition {
-            await self.performOpenSharedItem(resolved)
+            opened = await self.openProjectOfSharedItem(resolved)
         }
+        if let opened { await restoreSharedItem(opened) }
     }
 
-    private func performOpenSharedItem(_ resolved: ResolvedSharedItem) async {
+    /// Opens the project `resolved` was shared from. Returns nil when there is nothing left to do: a new project was made
+    /// for the file, the person cancelled, or a problem was shown.
+    private func openProjectOfSharedItem(_ resolved: ResolvedSharedItem) async -> SharedItemInProject? {
         let item = resolved.item
         let fresh = await Task.detached(priority: .userInitiated) {
             await SharedHistoryStore.shared.resolveForOpen(item)
@@ -141,96 +159,111 @@ extension Workspace {
                 "This original isn’t on this Mac.",
                 doing: Self.openingSharedItem
             )
-            return
+            return nil
         }
 
-        var originalURL: URL
-        var wasRelinked = false
+        let originalURL: URL
         if let found = fresh.resolvedOriginalURL {
             originalURL = found
-            if let oldPath = item.originalPath,
-               LibraryPathKey.normalizedFilePath(oldPath) != LibraryPathKey.normalizedFilePath(found.path) {
-                wasRelinked = true
-                Task.detached(priority: .utility) {
-                    _ = try? await SharedHistoryStore.shared.updateOriginal(id: item.id, url: found)
-                }
-            }
         } else {
-            guard let relinked = promptRelinkSharedOriginal(item: item, isUnmountedVolume: fresh.isOriginalUnmountedVolume) else {
-                return
+            guard let chosen = promptRelinkSharedOriginal(item: item, isUnmountedVolume: fresh.isOriginalUnmountedVolume) else {
+                return nil
             }
-            originalURL = relinked
-            wasRelinked = true
-            _ = try? await SharedHistoryStore.shared.updateOriginal(id: item.id, url: relinked)
-            await refreshProjectHubState()
+            originalURL = chosen
         }
-
-        // Verify whether the recorded project still exists AND has the same project ID.
-        let projectAlreadyOpen = item.projectID != nil && activeProject?.id == item.projectID
-        var matchingProjectURL: URL?
-        if !projectAlreadyOpen, let candidateURL = fresh.resolvedProjectURL {
-            let matchesID = await Self.projectPackageMatchesID(at: candidateURL, expectedID: item.projectID)
-            if matchesID {
-                matchingProjectURL = candidateURL
-            }
+        var oldURL: URL?
+        if let oldPath = item.originalPath,
+           LibraryPathKey.normalizedFilePath(oldPath) != LibraryPathKey.normalizedFilePath(originalURL.path) {
+            oldURL = URL(fileURLWithPath: oldPath).standardizedFileURL
         }
+        let isNewOriginal = oldURL != nil || fresh.resolvedOriginalURL == nil
 
-        if projectAlreadyOpen || matchingProjectURL != nil {
-            if !projectAlreadyOpen, let projectURL = matchingProjectURL {
-                await openProject(at: projectURL)
-                guard activeProject?.packageURL == projectURL.standardizedFileURL else {
-                    // User cancelled closing unsaved work, or opening failed.
-                    return
-                }
-                if let expectedID = item.projectID, activeProject?.id != expectedID {
-                    await openSharedItemInNewProject(originalURL: originalURL, edit: item.edit)
-                    return
-                }
+        // The recorded project has to exist still AND have the same project ID.
+        var isOpen = item.projectID != nil && activeProject?.id == item.projectID
+        if !isOpen, let projectURL = fresh.resolvedProjectURL,
+           await Self.projectPackageMatchesID(at: projectURL, expectedID: item.projectID) {
+            await openProject(at: projectURL)
+            guard activeProject?.packageURL == projectURL.standardizedFileURL else {
+                // User cancelled closing unsaved work, or opening failed.
+                return nil
             }
+            isOpen = item.projectID == nil || activeProject?.id == item.projectID
+        }
+        guard isOpen else {
+            if isNewOriginal { rememberSharedOriginal(originalURL, of: item) }
+            await openSharedItemInNewProject(originalURL: originalURL, edit: item.edit)
+            return nil
+        }
+        return SharedItemInProject(item: item, originalURL: originalURL, oldURL: oldURL,
+                                   isNewOriginal: isNewOriginal, mountID: projectSession.mountID)
+    }
 
-            // Wait until a folder-backed project has finished listing its files before touching selection or media.
-            await projectSession.waitForInitialMediaLoad()
+    /// Selects the file of a shared item in its open project and puts its edit back. Stops without a word when another
+    /// project is opened meanwhile.
+    private func restoreSharedItem(_ opened: SharedItemInProject) async {
+        let originalURL = opened.originalURL
+        let edit = opened.item.edit
+        func isStillOpen() -> Bool { projectSession.mountID == opened.mountID }
 
-            if activeProject?.isReadOnly == true {
-                handleReadOnlySharedOpen(originalURL: originalURL, edit: item.edit)
-                return
-            }
+        // Wait until a folder-backed project has finished listing its files before touching selection or media.
+        guard isStillOpen() else { return }
+        await projectSession.waitForInitialMediaLoad()
+        guard isStillOpen() else { return }
 
-            if wasRelinked, let oldPath = item.originalPath {
-                let oldURL = URL(fileURLWithPath: oldPath).standardizedFileURL
-                if oldURL != originalURL, isMissing(oldURL) {
-                    _ = await relinkFiles([.init(missing: oldURL, replacement: originalURL)])
-                }
-            }
-
-            await ensureReferencedStylesLoaded(for: item.edit)
-
-            if !media.contains(originalURL) {
-                await addAndWait([originalURL], preservingOrder: true)
-            }
-            guard media.contains(originalURL) else {
-                presentSharedMessage(
-                    "Lutty couldn’t open ‘\(originalURL.lastPathComponent)’ in this project.",
-                    doing: Self.openingSharedItem
-                )
-                return
-            }
-
-            let outcome = restoreSharedEdit(item.edit.withoutBookmark(), onto: originalURL, recordUndo: true)
-            if outcome.changed {
-                let notice = "This is the edit you shared. Undo brings back the later one."
-                status = notice
-                lastCommandNotice = notice
-            }
-
-            succeeded(doing: Self.openingSharedItem)
-            projectSession.clearError(doing: Self.openingSharedItem)
+        if activeProject?.isReadOnly == true {
+            handleReadOnlySharedOpen(originalURL: originalURL, edit: edit)
             return
         }
 
-        await openSharedItemInNewProject(originalURL: originalURL, edit: item.edit)
+        if let oldURL = opened.oldURL, isMissing(oldURL) {
+            let result = await relinkFiles([.init(missing: oldURL, replacement: originalURL)])
+            guard isStillOpen() else { return }
+            // The project may have found the file by itself meanwhile. While it is still missing, adding the original
+            // would list it twice. With no refusal, `relinkFiles` has reported the failure.
+            guard !isMissing(oldURL) else {
+                if let reason = result.refusals.first {
+                    presentSharedMessage(reason, doing: Self.openingSharedItem)
+                }
+                return
+            }
+        }
+        // Only now: after a refusal, the old place is what lets the next try relink instead of adding the file.
+        if opened.isNewOriginal { rememberSharedOriginal(originalURL, of: opened.item) }
+
+        await ensureReferencedStylesLoaded(for: edit)
+        guard isStillOpen() else { return }
+
+        if !media.contains(originalURL) {
+            await addAndWait([originalURL], preservingOrder: true)
+            guard isStillOpen() else { return }
+        }
+        guard media.contains(originalURL) else {
+            presentSharedMessage(
+                "Lutty couldn’t open ‘\(originalURL.lastPathComponent)’ in this project.",
+                doing: Self.openingSharedItem
+            )
+            return
+        }
+
+        let outcome = restoreSharedEdit(edit.withoutBookmark(), onto: originalURL, recordUndo: true)
+        if outcome.changed {
+            let notice = "This is the edit you shared. Undo brings back the later one."
+            status = notice
+            lastCommandNotice = notice
+        }
+        succeeded(doing: Self.openingSharedItem)
+        projectSession.clearError(doing: Self.openingSharedItem)
     }
 
+    /// Saves where the original of a shared item is now, and shows it in the Shared list.
+    private func rememberSharedOriginal(_ originalURL: URL, of item: SharedItem) {
+        Task { @MainActor [weak self] in
+            _ = try? await SharedHistoryStore.shared.updateOriginal(id: item.id, url: originalURL)
+            await self?.refreshProjectHubState()
+        }
+    }
+
+    /// Runs inside the transition, so nobody can edit the file before its shared edit is there: this isn't undoable.
     private func openSharedItemInNewProject(originalURL: URL, edit: LibrarySnapshot.Edit) async {
         guard await createProject(kind: .mediaEdit, mediaURLs: [originalURL]) != nil else {
             return
