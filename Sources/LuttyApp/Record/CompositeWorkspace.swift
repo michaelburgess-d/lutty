@@ -208,6 +208,11 @@ final class CompositeWorkspace: ObservableObject {
     @Published var exportError: String?
     @Published private(set) var notice: String?
 
+    // Saved lesson themes state (Plan 157)
+    @Published var lessonThemeSheet: LessonThemeSheet?
+    @Published var savedLessonThemes: [SavedCompositeLessonTheme] = []
+    @Published var lessonThemesLoadError: String?
+
     // Ephemeral draft improvement, Compare Original, and Review Changes state (Plan 178 item 2; never saved/exported)
     @Published var isImprovingDraft = false
     @Published var isComparingOriginal = false
@@ -716,6 +721,7 @@ final class CompositeWorkspace: ObservableObject {
         exportError = nil
         retryLastExport = nil
         notice = nil
+        lessonThemeSheet = nil
         exportProgress = 0
         planError = nil
         suggestedRoleSourceIDs = []

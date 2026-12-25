@@ -62,6 +62,10 @@ enum ProjectWorkspaceBridge {
         "unify styles",
         "composite layouts",
         "composite layout style list",
+        "composite theme list",
+        "composite theme show",
+        "composite theme rename",
+        "composite theme remove",
         "stream sizes",
         "stream help",
         "record devices",
@@ -81,6 +85,7 @@ enum ProjectWorkspaceBridge {
     static let readOnlyCompositeCommands: Set<String> = [
         "composite plan", "composite frame", "composite run", "composite layout inspect",
         "composite regions detect", "composite regions list",
+        "composite theme save",
     ]
 
     static let workspaceOnlyExportCommands: Set<String> = [
@@ -985,7 +990,8 @@ enum ProjectWorkspaceBridge {
             }
         }
         if id.hasPrefix("composite ") {
-            if id == "composite layouts" || id == "composite layout style list" {
+            if id == "composite layouts" || id == "composite layout style list"
+                || CompositeThemeCommands.storeOnlyCommandIDs.contains(id) {
                 return try await CompositeCommands.run(command, workspace: nil)
             }
             let mutating = !readOnlyCompositeCommands.contains(id)

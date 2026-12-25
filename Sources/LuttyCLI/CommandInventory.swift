@@ -140,6 +140,9 @@ enum CommandInventory {
         "auto bias save-from",
         "cache clear",
         "record session recover",
+        "composite theme save",
+        "composite theme rename",
+        "composite theme remove",
     ]
 
     /// Workspace commands whose read-only vs mutating behaviour depends on positional arguments
@@ -259,8 +262,11 @@ enum CommandInventory {
             return .none
         }
         if id.hasPrefix("composite ") {
-            // These two need no project at all.
-            if id == "composite layouts" || id == "composite layout style list" { return .none }
+            // Catalog and read-only theme queries need no project at all.
+            if id == "composite layouts" || id == "composite layout style list"
+                || CompositeThemeCommands.readOnlyStoreCommandIDs.contains(id) {
+                return .none
+            }
             return ProjectWorkspaceBridge.readOnlyCompositeCommands.contains(id) ? .none : .edits
         }
         if id.hasPrefix("record ") {
