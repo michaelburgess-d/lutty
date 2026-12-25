@@ -1076,8 +1076,8 @@ enum ProjectCommands {
 
         for (index, spec) in specs.enumerated() {
             let sourceURL = URL(fileURLWithPath: spec.sourcePath)
-            guard FileManager.default.isReadableFile(atPath: sourceURL.path) else {
-                throw CLIError.failed("E_MEDIA", "Media file is missing or unreadable: \(sourceURL.path).")
+            guard FileManager.default.isReadableFile(atPath: sourceURL.mediaFile.path) else {
+                throw CLIError.failed("E_MEDIA", "Media file is missing or unreadable: \(sourceURL.mediaFile.path).")
             }
             let formats = try ProductionExport.outputExtensions(
                 source: sourceURL,
@@ -1109,7 +1109,7 @@ enum ProjectCommands {
                     }
                     targetURL = explicitOutputFileURL
                 } else {
-                    let baseStem = sourceURL.deletingPathExtension().lastPathComponent
+                    let baseStem = sourceURL.itemStem
                         + "__" + ProductionExport.presetFilenameSlug(spec.presetID)
                     let rawDest: URL
                     if settings.mode == .carousel {
@@ -1438,9 +1438,9 @@ enum ProjectCommands {
             let scopedPaths = resolveMediaEditScopedPaths(config: config, state: state)
             let scopedFiles = scopedPaths.map { path in
                 let url = URL(fileURLWithPath: path)
-                return ProjectExportScopedFile(name: url.lastPathComponent, isVideo: GradeEngine.isVideo(url))
+                return ProjectExportScopedFile(name: url.itemName, isVideo: GradeEngine.isVideo(url))
             }
-            let currentName = state.current.map { URL(fileURLWithPath: $0).lastPathComponent }
+            let currentName = state.current.map { URL(fileURLWithPath: $0).itemName }
             let selectedSet = config.mediaEdit.selectedExportSetID.flatMap { ExportSetStore.shared.set(id: $0) }
             return ProjectExportPlan.resolveMediaEdit(
                 projectName: opened.manifest.name,

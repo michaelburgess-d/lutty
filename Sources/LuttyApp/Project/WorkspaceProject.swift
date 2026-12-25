@@ -593,6 +593,7 @@ extension Workspace {
         let url = resolved.first(where: { $0.ref.id == selectedID })?.resolvedURL
             ?? manifest.mediaItems.first(where: { $0.id == selectedID })
                 .map { URL(fileURLWithPath: $0.absolutePath).standardizedFileURL }
+            ?? media.first { VirtualCopyKey.parts(of: $0.path)?.id == selectedID }
         guard let url, media.contains(url) else { return }
         select(url)
     }
@@ -653,6 +654,9 @@ extension Workspace {
         }
         for ref in manifest.mediaItems where urlByID[ref.id] == nil {
             urlByID[ref.id] = URL(fileURLWithPath: ref.absolutePath).standardizedFileURL
+        }
+        for copy in media {
+            if let id = VirtualCopyKey.parts(of: copy.path)?.id { urlByID[id] = copy }
         }
         batchSelection = Set(state.selectedMediaIDs.compactMap { urlByID[$0] })
         batchApplyKind = batchApplyKind(fromProjectValue: state.applyKind)
@@ -2157,7 +2161,7 @@ extension Workspace {
             idByPath[LibraryPathKey.normalizedFilePath(ref.absolutePath)] = ref.id
         }
         let selectedIDs = batchSelection.compactMap {
-            idByPath[LibraryPathKey.normalizedFilePath($0.standardizedFileURL.path)]
+            VirtualCopyKey.parts(of: $0.path)?.id ?? idByPath[LibraryPathKey.normalizedFilePath($0.standardizedFileURL.path)]
         }
         return ProjectBatchState(
             selectedMediaIDs: selectedIDs,
@@ -2212,6 +2216,7 @@ extension Workspace {
         // The saved selection is restored once the files are in.
         if !unresolved.isLoading {
             viewState.selectedMediaID = selection.flatMap { selected in
+                if let id = VirtualCopyKey.parts(of: selected.path)?.id { return id }
                 let key = LibraryPathKey.normalizedFilePath(selected.standardizedFileURL.path)
                 return items.first(where: { LibraryPathKey.normalizedFilePath($0.absolutePath) == key })?.id
             }

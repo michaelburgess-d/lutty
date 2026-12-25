@@ -279,6 +279,20 @@ enum ProjectWorkspaceBridge {
         }
         state.removed = opened.manifest.removedMedia.isEmpty ? nil : opened.manifest.removedMedia.map(\.path)
 
+        // Other kinds of project use whole files, so a copy that an earlier kind left behind stays saved but unlisted.
+        let copies = snapshot.edits.compactMap { path, edit in
+            edit.virtualCopy.map { (LibraryPathKey.normalizedFilePath(path), $0) }
+        }
+        if !copies.isEmpty {
+            state.virtualCopies = Dictionary(copies) { $1 }
+            if opened.manifest.kind == .mediaEdit { state.showVirtualCopies() }
+            for file in state.files {
+                guard let id = VirtualCopyKey.parts(of: file)?.id else { continue }
+                idToPath[id] = file
+                seenFiles.insert(file)
+            }
+        }
+
         var selected: [String] = []
         if let selectedIDs = opened.batchState?.selectedMediaIDs, !selectedIDs.isEmpty {
             var seenSelected: Set<String> = []
@@ -305,15 +319,6 @@ enum ProjectWorkspaceBridge {
         for (rawPath, edit) in snapshot.edits {
             let key = LibraryPathKey.normalizedFilePath(rawPath)
             state.decisions[key] = decision(from: edit)
-        }
-
-        // Other kinds of project use whole files, so a copy that an earlier kind left behind stays saved but unlisted.
-        let copies = snapshot.edits.compactMap { path, edit in
-            edit.virtualCopy.map { (LibraryPathKey.normalizedFilePath(path), $0) }
-        }
-        if !copies.isEmpty {
-            state.virtualCopies = Dictionary(copies) { $1 }
-            if opened.manifest.kind == .mediaEdit { state.showVirtualCopies() }
         }
 
         if let momentsByFile = snapshot.momentsByFile, !momentsByFile.isEmpty {
@@ -655,6 +660,10 @@ enum ProjectWorkspaceBridge {
             if individual.contains(path) { ref.addedIndividually = true }
             nextMediaItems.append(ref)
             pathToID[path] = ref.id
+        }
+        // A selected copy is saved by its own ID.
+        for path in updated.files.map(LibraryPathKey.normalizedFilePath) {
+            if let id = VirtualCopyKey.parts(of: path)?.id { pathToID[path] = id }
         }
 
         var nextManifest = opened.manifest

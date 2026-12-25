@@ -516,6 +516,11 @@ def virtual_copies(cli, root):
     dark = [data for name, data in made.items() if name.startswith("IMG_0001 - Dark")]
     assert len(made) == 2 and len(dark) == 1 and len(set(made.values())) == 2, sorted(made)
 
+    # The copy is still the current file for the next command, so an edit can't land on the original by mistake.
+    assert call("picture", "show")["picture"]["exposure"] == -2
+    exported = call("project", "export", "--destination", root / "all")
+    assert any(path.name.startswith("IMG_0001 - Dark") for path in (root / "all").iterdir()), exported
+
     # A reset leaves the copy in place, and a file that is missing takes its copy along when it is found.
     call("media", "mark", "reject", "--scope", "current")
     call("edit", "reset", "--file", copy)
