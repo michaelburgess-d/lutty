@@ -6907,6 +6907,43 @@
       "reason": ""
     },
     {
+      "kind": "workspaceMethod",
+      "id": "CompositeWorkspace.startImmediateDraftPlaybackAndImprovement",
+      "where": "Sources/LuttyApp/Record/CompositeDraftWorkspace.swift",
+      "cli": [
+        "composite draft"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "CompositeWorkspace.turnOffDraftChange",
+      "where": "Sources/LuttyApp/Record/CompositeDraftWorkspace.swift",
+      "cli": [
+        "composite draft"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "CompositeWorkspace.toggleCompareOriginal",
+      "where": "Sources/LuttyApp/Record/CompositeDraftWorkspace.swift",
+      "cli": [],
+      "status": "none",
+      "history": "n/a",
+      "missing": "Temporary preview/listen comparison without draft improvements.",
+      "decision": "exempt",
+      "reason": "App-only temporary preview toggle that is never saved or exported; CLI inspects draft changes via composite draft --changes-only."
+    },
+    {
       "kind": "uiAction",
       "id": "stream.on-air",
       "where": "Sources/LuttyCLI/UIActions.swift",
@@ -9230,6 +9267,11 @@
     },
     {
       "id": "composite new",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "composite draft",
       "inCapabilities": true,
       "inCLIdoc": true
     },

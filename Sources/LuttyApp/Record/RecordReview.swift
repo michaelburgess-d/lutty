@@ -646,7 +646,7 @@ struct RecordReviewSection: View {
                     title: "Edit This Take",
                     systemImage: "rectangle.3.group",
                     prominent: true,
-                    detail: "Open it in Composite, in this project, with its layout and cues in place.",
+                    detail: "Open it in Composite, play right away with its layout, marks and sound, and improve speech and framing in the background.",
                     menuTitle: "Other Ways to Edit",
                     menuDetail: "Put this take in a project of its own.",
                     actionIdentifier: "lutty.record.review.continueComposite",
@@ -654,7 +654,13 @@ struct RecordReviewSection: View {
                     action: { record.continueInComposite() },
                     menuContent: {
                         Button("Edit in a New Project", systemImage: "plus.rectangle.on.rectangle") {
-                            Task { await workspace.spawnCompositeProjectFromTake(review) }
+                            Task {
+                                await workspace.spawnCompositeProjectFromTake(review)
+                                if let dir = review.takeDirectory,
+                                   workspace.record.composite.project.sourceSessionDirectory == dir.standardizedFileURL.path {
+                                    workspace.record.composite.startImmediateDraftPlaybackAndImprovement()
+                                }
+                            }
                         }
                     }
                 )
@@ -663,11 +669,17 @@ struct RecordReviewSection: View {
                 LuttyIconButton(
                     title: "Edit This Take",
                     systemImage: "rectangle.3.group",
-                    detail: "Open it in a new Talk & Composite project, with its layout and cues in place.",
+                    detail: "Open it in a new Talk & Composite project, play right away with its layout, marks and sound, and improve speech and framing in the background.",
                     prominent: true,
                     showsTitle: true
                 ) {
-                    Task { await workspace.spawnCompositeProjectFromTake(review) }
+                    Task {
+                        await workspace.spawnCompositeProjectFromTake(review)
+                        if let dir = review.takeDirectory,
+                           workspace.record.composite.project.sourceSessionDirectory == dir.standardizedFileURL.path {
+                            workspace.record.composite.startImmediateDraftPlaybackAndImprovement()
+                        }
+                    }
                 }
                 .luttyDisabled(reason: blockedReason)
                 .accessibilityIdentifier("lutty.record.review.createCompositeProject")

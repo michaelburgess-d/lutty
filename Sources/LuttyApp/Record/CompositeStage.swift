@@ -97,7 +97,7 @@ struct CompositeStage: View {
             if isExportPreview {
                 exportPreviewToolbar
             } else if !composite.isEditingRegions && hasContent {
-                RecordLayoutStudioToolbar(studio: studio, showsLayoutMenu: false)
+                RecordLayoutStudioToolbar(studio: studio, showsLayoutMenu: false, compositeDraft: composite)
             }
 
             ZStack {
@@ -109,7 +109,7 @@ struct CompositeStage: View {
                 // Direct-manipulation Layout Studio overlay aligned to the letterboxed Metal canvas rect.
                 // Hidden while playing, editing single-recording Regions, or drawing a Focus Region.
                 // In Export preview mode (`isExportPreview`), interactivity is disabled so only passive guides show.
-                if hasContent && !composite.isPlaying && !composite.isEditingRegions && !composite.isEditingFocusRegion {
+                if hasContent && !composite.isPlaying && !composite.isEditingRegions && !composite.isEditingFocusRegion && !composite.isComparingOriginal {
                     GeometryReader { geo in
                         let fitted = CGSize(width: logicalW, height: logicalH).aspectFit(in: geo.size)
                         let fittedSize = CGSize(width: max(1, fitted.width), height: max(1, fitted.height))
@@ -193,6 +193,34 @@ struct CompositeStage: View {
                                     dismissal: .whileTrue("Clears when the edited sound is ready."))
                             .frame(maxWidth: 460)
                             .padding(10)
+                    }
+                } else if !isExportPreview, !composite.isEditingRegions, composite.isComparingOriginal {
+                    VStack {
+                        Spacer()
+                        LuttyBanner(
+                            message: "Comparing original — preview and sound only. Exports always use your edited project.",
+                            systemImage: "arrow.left.arrow.right",
+                            actionTitle: "Back to Draft",
+                            action: { composite.setCompareOriginal(false) },
+                            dismissal: .whileTrue("Clears when you stop comparing the original.")
+                        )
+                        .frame(maxWidth: 480)
+                        .padding(10)
+                        .accessibilityIdentifier("lutty.composite.draft.comparingBanner")
+                    }
+                } else if !isExportPreview, !composite.isEditingRegions, let draftNotice = composite.draftAnalysisNotice {
+                    VStack {
+                        Spacer()
+                        LuttyBanner(
+                            severity: composite.draftAnalysisDidFail ? .warning : .info,
+                            message: draftNotice,
+                            actionTitle: composite.hasPendingDraftProposal ? "Apply Draft" : nil,
+                            action: composite.hasPendingDraftProposal ? { composite.applyPendingDraftProposal() } : nil,
+                            dismissal: .dismiss { composite.dismissDraftAnalysisNotice() }
+                        )
+                        .frame(maxWidth: 480)
+                        .padding(10)
+                        .accessibilityIdentifier("lutty.composite.draft.noticeBanner")
                     }
                 }
             }
