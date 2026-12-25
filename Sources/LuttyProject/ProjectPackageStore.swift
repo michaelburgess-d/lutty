@@ -210,57 +210,73 @@ public enum ProjectPackageStore: Sendable {
         let effectiveExport = exportConfiguration ?? ProjectExportConfiguration.newProject(validatedManifest.kind)
 
         try validateDestinationForReplace(at: standardizedPackage, overwrite: overwrite)
-        try ensureNonSymlinkDirectory(at: standardizedPackage.deletingLastPathComponent())
-        let replaced = overwrite ? try setAside(standardizedPackage) : nil
+        let parentDirectory = standardizedPackage.deletingLastPathComponent()
+        try ensureNonSymlinkDirectory(at: parentDirectory)
+        let stagingURL = parentDirectory.appending(
+            path: ".lutty-create-\(UUID().uuidString).tmp",
+            directoryHint: .isDirectory
+        )
 
-        var createdFresh = true
+        var stagingPublished = false
         defer {
-            if createdFresh {
-                try? FileManager.default.removeItem(at: standardizedPackage)
-                putBack(replaced, at: standardizedPackage)
+            if !stagingPublished {
+                try? FileManager.default.removeItem(at: stagingURL)
             }
         }
-        try createPrivateDirectory(at: standardizedPackage)
+        try createPrivateDirectory(at: stagingURL)
 
         try writeJSON(
             validatedManifest,
-            to: standardizedPackage.appending(path: ProjectPackageLayout.manifestFileName),
-            in: standardizedPackage,
+            to: stagingURL.appending(path: ProjectPackageLayout.manifestFileName),
+            in: stagingURL,
             fileName: ProjectPackageLayout.manifestFileName
         )
         try writeJSON(
             effectiveExport,
-            to: standardizedPackage.appending(path: ProjectPackageLayout.exportConfigFileName),
-            in: standardizedPackage,
+            to: stagingURL.appending(path: ProjectPackageLayout.exportConfigFileName),
+            in: stagingURL,
             fileName: ProjectPackageLayout.exportConfigFileName
         )
         if let unifyState {
             try writeJSON(
                 unifyState,
-                to: standardizedPackage.appending(path: ProjectPackageLayout.unifyStateFileName),
-                in: standardizedPackage,
+                to: stagingURL.appending(path: ProjectPackageLayout.unifyStateFileName),
+                in: stagingURL,
                 fileName: ProjectPackageLayout.unifyStateFileName
             )
         }
         if let compositeProject {
-            try saveCompositeProject(compositeProject, in: standardizedPackage)
+            try saveCompositeProject(compositeProject, in: stagingURL)
         }
         if let recordState {
             try writeJSON(
                 recordState,
-                to: standardizedPackage.appending(path: ProjectPackageLayout.recordStateFileName),
-                in: standardizedPackage,
+                to: stagingURL.appending(path: ProjectPackageLayout.recordStateFileName),
+                in: stagingURL,
                 fileName: ProjectPackageLayout.recordStateFileName
             )
         }
         if let batchState {
             try writeJSON(
                 batchState,
-                to: standardizedPackage.appending(path: ProjectPackageLayout.batchStateFileName),
-                in: standardizedPackage,
+                to: stagingURL.appending(path: ProjectPackageLayout.batchStateFileName),
+                in: stagingURL,
                 fileName: ProjectPackageLayout.batchStateFileName
             )
         }
+
+        let stagedEditsURL = stagingURL.appending(path: ProjectPackageLayout.editsDatabaseFileName)
+        let stagedLibraryStore = LibraryStore(file: stagedEditsURL)
+        do {
+            _ = try await stagedLibraryStore.loadGlobalState()
+        } catch {
+            await stagedLibraryStore.close()
+            throw ProjectError.ioFailed("Could not initialise project edits database: \(error.localizedDescription)")
+        }
+        await stagedLibraryStore.checkpointAndClose()
+
+        let replaced = try publish(stagingURL, at: standardizedPackage, overwrite: overwrite)
+        stagingPublished = true
 
         let editsURL = standardizedPackage.appending(path: ProjectPackageLayout.editsDatabaseFileName)
         let libraryStore = LibraryStore(file: editsURL)
@@ -268,6 +284,11 @@ public enum ProjectPackageStore: Sendable {
             _ = try await libraryStore.loadGlobalState()
         } catch {
             await libraryStore.close()
+            if let replaced {
+                putBack(replaced, at: standardizedPackage)
+            } else {
+                try? FileManager.default.removeItem(at: standardizedPackage)
+            }
             throw ProjectError.ioFailed("Could not initialise project edits database: \(error.localizedDescription)")
         }
 
@@ -277,7 +298,6 @@ public enum ProjectPackageStore: Sendable {
             ProjectPathResolver.resolve(folderRef: $0, packageURL: standardizedPackage).url
         }
 
-        createdFresh = false
         var opened = OpenedProjectPackage(
             packageURL: standardizedPackage,
             manifest: validatedManifest,
@@ -810,8 +830,11 @@ public enum ProjectPackageStore: Sendable {
         do {
             opened = try await open(at: standardizedDestination, readOnly: false)
         } catch {
-            if replaced == nil { try? FileManager.default.removeItem(at: standardizedDestination) }
-            putBack(replaced, at: standardizedDestination)
+            if let replaced {
+                putBack(replaced, at: standardizedDestination)
+            } else {
+                try? FileManager.default.removeItem(at: standardizedDestination)
+            }
             throw error
         }
         opened.replacedPackageURL = replaced
@@ -831,8 +854,11 @@ public enum ProjectPackageStore: Sendable {
     /// Removes a copy that was never used, and puts back the project it replaced.
     public static func discardCopy(_ copy: OpenedProjectPackage) async {
         await copy.libraryStore.retire()
-        try? FileManager.default.removeItem(at: copy.packageURL)
-        putBack(copy.replacedPackageURL, at: copy.packageURL)
+        if let replaced = copy.replacedPackageURL {
+            putBack(replaced, at: copy.packageURL)
+        } else {
+            try? FileManager.default.removeItem(at: copy.packageURL)
+        }
     }
 
     /// Fills in a project made with `keepsReplaced`. If that fails, it is removed and the project it replaced is back.
@@ -850,18 +876,23 @@ public enum ProjectPackageStore: Sendable {
         return project
     }
 
+    /// Trades places atomically between two items on the same volume.
+    private static func swapItems(_ first: URL, _ second: URL) -> Bool {
+        let result = first.withUnsafeFileSystemRepresentation { from in
+            second.withUnsafeFileSystemRepresentation { to in
+                from.flatMap { from in to.map { renamex_np(from, $0, UInt32(RENAME_SWAP)) } } ?? -1
+            }
+        }
+        return result == 0
+    }
+
     /// Puts a finished package at `destination`. With `overwrite` it trades places with a project already there in one
     /// step, so there is a whole project at that address at every moment. Returns where the old one is now.
     private static func publish(_ staged: URL, at destination: URL, overwrite: Bool) throws -> URL? {
         if overwrite, FileStatIdentity.stat(at: destination) != nil {
             let aside = destination.deletingLastPathComponent().appending(
                 path: ".lutty-replaced-\(UUID().uuidString).tmp", directoryHint: .isDirectory)
-            let swapped = staged.withUnsafeFileSystemRepresentation { from in
-                destination.withUnsafeFileSystemRepresentation { to in
-                    from.flatMap { from in to.map { renamex_np(from, $0, UInt32(RENAME_SWAP)) } } ?? -1
-                }
-            }
-            if swapped == 0 {
+            if swapItems(staged, destination) {
                 do { try FileManager.default.moveItem(at: staged, to: aside) } catch { return staged }
                 return aside
             }
@@ -891,10 +922,16 @@ public enum ProjectPackageStore: Sendable {
         return aside
     }
 
-    /// Puts a replaced project back, in place of anything that got as far as its old address.
+    /// Puts a replaced project back, trading places atomically with whatever is at `destination` when the volume allows it.
     private static func putBack(_ replaced: URL?, at destination: URL) {
-        guard let replaced else { return }
-        try? FileManager.default.removeItem(at: destination)
+        guard let replaced, FileStatIdentity.stat(at: replaced) != nil else { return }
+        if FileStatIdentity.stat(at: destination) != nil {
+            if swapItems(replaced, destination) {
+                try? FileManager.default.removeItem(at: replaced)
+                return
+            }
+            try? FileManager.default.removeItem(at: destination)
+        }
         try? FileManager.default.moveItem(at: replaced, to: destination)
     }
 
@@ -1208,7 +1245,7 @@ public enum ProjectPackageStore: Sendable {
 
         var seenPaths: Set<String> = []
         let canonicalURLs: [URL] = selectedURLs.compactMap { url in
-            let normalized = LibraryPathKey.normalizedFilePath(url.standardizedFileURL.path)
+            let normalized = LibraryPathKey.normalizedFilePath(url.mediaFile.standardizedFileURL.path)
             guard !normalized.isEmpty, seenPaths.insert(normalized).inserted else { return nil }
             return URL(fileURLWithPath: normalized)
         }
@@ -1245,10 +1282,11 @@ public enum ProjectPackageStore: Sendable {
             guard !canonicalURLs.isEmpty else { return }
             let paths = canonicalURLs.map(\.path)
             let parentFolders = Set(paths.map(LibraryPathKey.parentDirectoryPath(forFilePath:)))
-            let slice: LibraryFolderSlice
+            var slice: LibraryFolderSlice
             let folderDefaults: [String: LibrarySnapshot.FolderSettings]
             do {
                 slice = try await sourceLibraryStore.loadFiles(paths)
+                if kind != .mediaEdit { slice.removeVirtualCopies() }
                 folderDefaults = try await sourceLibraryStore.loadGlobalState().defaults
                     .filter { parentFolders.contains($0.key) }
             } catch {

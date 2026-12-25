@@ -78,7 +78,8 @@ extension Workspace {
         let returned = Set(added).intersection(removedMedia)
         guard !returned.isEmpty else { return }
         removedMedia.removeAll(where: returned.contains)
-        editHistory.record(media.enumerated().filter { returned.contains($0.element) }.map {
+        let restored = coveringVirtualCopies(returned)
+        editHistory.record(media.enumerated().filter { restored.contains($0.element) }.map {
             EditHistoryMembershipChange(media: $0.element, isAdded: true, position: $0.offset)
         }, label: "Add to Project")
         scheduleProjectSidecarSave()

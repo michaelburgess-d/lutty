@@ -28,6 +28,27 @@ public enum VirtualCopyKey {
     /// The file on disk that `path` stands for, which is `path` itself unless it is a copy's.
     public static func sourcePath(of path: String) -> String { parts(of: path)?.source ?? path }
 
+    /// The path `path` moves to when `old` is relinked to `new`, or nil when `path` is neither `old` nor a copy of it.
+    public static func relinkedPath(for path: String, from old: String, to new: String) -> String? {
+        if path == old { return new }
+        guard let parts = parts(of: path), parts.source == old else { return nil }
+        return self.path(copying: new, id: parts.id)
+    }
+
+    /// `relinkedPath(for:from:to:)` for file URLs.
+    public static func relinkedURL(for url: URL, from old: URL, to new: URL) -> URL? {
+        relinkedPath(for: url.path, from: old.path, to: new.path).map(URL.init(fileURLWithPath:))
+    }
+
+    /// The real files behind `urls`, in order, each once.
+    public static func mediaFiles(of urls: [URL]) -> [URL] {
+        var seen: Set<String> = []
+        return urls.compactMap { url in
+            let file = url.mediaFile
+            let key = CanonicalPath.standardized(file.path)
+            return seen.insert(key).inserted ? file : nil
+        }
+    }
 }
 
 public extension URL {
@@ -42,8 +63,14 @@ public extension URL {
 public enum VirtualCopyNames {
     private static let names = OSAllocatedUnfairLock(initialState: [String: String]())
 
-    public static func set(_ name: String, for copy: String) { names.withLock { $0[copy] = name } }
-    static func name(of copy: String) -> String { names.withLock { $0[copy] } ?? "Copy" }
+    private static func key(for copy: String) -> String {
+        let standardized = CanonicalPath.standardized(copy)
+        let isAlias = ["/private/var/", "/private/tmp/", "/private/etc/"].contains { standardized.hasPrefix($0) }
+        return isAlias ? String(standardized.dropFirst("/private".count)) : standardized
+    }
+
+    public static func set(_ name: String, for copy: String) { names.withLock { $0[key(for: copy)] = name } }
+    static func name(of copy: String) -> String { names.withLock { $0[key(for: copy)] } ?? "Copy" }
 }
 
 public extension URL {

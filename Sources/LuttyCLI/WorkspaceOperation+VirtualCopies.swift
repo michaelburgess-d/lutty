@@ -1,5 +1,6 @@
 import Foundation
 import LuttyCore
+import LuttyFoundation
 import LuttyProject
 
 extension WorkspaceOperation {
@@ -42,6 +43,20 @@ extension WorkspaceOperation {
 }
 
 extension WorkspaceState {
+    /// Whether the workspace lists `file` or keeps any work for it or its virtual copies.
+    func hasReference(to file: String) -> Bool {
+        let matches: (String) -> Bool = { VirtualCopyKey.sourcePath(of: $0) == file }
+        return files.contains(where: matches)
+            || decisions.keys.contains(where: matches)
+            || inheritedDefaults?.keys.contains(where: matches) == true
+            || momentsByFile?.keys.contains(where: matches) == true
+            || enhanceByFile?.keys.contains(where: matches) == true
+            || marks?.keys.contains(where: matches) == true
+            || postNotes?.keys.contains(where: matches) == true
+            || editSnapshots?.keys.contains(where: matches) == true
+            || virtualCopies?.keys.contains(where: matches) == true
+    }
+
     /// The copies of `file`, oldest first.
     func virtualCopyPaths(of file: String) -> [String] {
         (virtualCopies ?? [:]).filter { VirtualCopyKey.sourcePath(of: $0.key) == file }

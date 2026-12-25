@@ -2,6 +2,7 @@ import CoreMedia
 import Darwin
 import Foundation
 import LuttyCore
+import LuttyFoundation
 import LuttyUnify
 import LuttyComposite
 import LuttyProject
@@ -577,7 +578,10 @@ enum ProjectCommands {
     private static func mediaRelink(_ command: Invocation, projectPath: String) async throws -> [String: Any] {
         let rawOld = command.arguments[0]
         let oldNormalized = LibraryPathKey.normalizedFilePath(WorkspaceState.path(rawOld))
-        let newNormalized = LibraryPathKey.normalizedFilePath(WorkspaceState.path(command.arguments[1]))
+        if VirtualCopyKey.isCopy(oldNormalized) {
+            throw CLIError.failed("E_MEDIA", "A virtual copy can’t be relinked on its own. Relink its file instead.")
+        }
+        let newNormalized = LibraryPathKey.normalizedFilePath(WorkspaceState.mediaPath(command.arguments[1]))
         let newURL = URL(fileURLWithPath: newNormalized)
 
         var info = Darwin.stat()
@@ -590,26 +594,34 @@ enum ProjectCommands {
 
         return try await ProjectWorkspaceBridge.withLockedProject(at: projectPath, exclusive: true) { opened in
             let oldUUID = UUID(uuidString: rawOld)
-            guard let index = opened.manifest.mediaItems.indices.first(where: { idx in
-                let ref = opened.manifest.mediaItems[idx]
-                if let oldUUID, ref.id == oldUUID { return true }
-                if ref.absolutePath == rawOld || LibraryPathKey.normalizedFilePath(ref.absolutePath) == oldNormalized {
-                    return true
+            let index: Int?
+            if let oldUUID {
+                index = opened.manifest.mediaItems.indices.first { opened.manifest.mediaItems[$0].id == oldUUID }
+            } else {
+                let candidatePaths = opened.manifest.mediaItems.enumerated().flatMap { idx, ref -> [String] in
+                    var paths = [ref.absolutePath]
+                    if idx < opened.resolvedMedia.count, let resolvedURL = opened.resolvedMedia[idx].resolvedURL {
+                        paths.append(resolvedURL.path)
+                    }
+                    return paths
                 }
-                if idx < opened.resolvedMedia.count,
-                   let resolvedURL = opened.resolvedMedia[idx].resolvedURL,
-                   LibraryPathKey.normalizedFilePath(resolvedURL.path) == oldNormalized {
-                    return true
+                if let matched = CanonicalPath.match(rawOld, in: candidatePaths) {
+                    index = opened.manifest.mediaItems.indices.first { idx in
+                        opened.manifest.mediaItems[idx].absolutePath == matched
+                            || (idx < opened.resolvedMedia.count && opened.resolvedMedia[idx].resolvedURL?.path == matched)
+                    }
+                } else {
+                    index = nil
                 }
-                return false
-            }) else {
+            }
+            guard let index else {
                 throw CLIError.failed("E_MEDIA", "Media item '\(rawOld)' was not found in this project.")
             }
 
             let oldRef = opened.manifest.mediaItems[index]
             let oldAbs = LibraryPathKey.normalizedFilePath(oldRef.absolutePath)
             var remappedEditCount = 0
-            if oldAbs != newNormalized {
+            if !CanonicalPath.matches(oldAbs, newNormalized) {
                 do {
                     remappedEditCount = try await ProjectRelink.perform(
                         [.init(missing: URL(fileURLWithPath: oldAbs), replacement: newURL)], in: &opened)
@@ -1085,7 +1097,7 @@ enum ProjectCommands {
                 settings: spec.presetSettings
             )
             guard !formats.isEmpty else {
-                throw CLIError.failed("E_EXPORT", "Preset '\(spec.presetID)' does not support \(sourceURL.lastPathComponent).")
+                throw CLIError.failed("E_EXPORT", "Preset '\(spec.presetID)' does not support \(sourceURL.itemName).")
             }
             if explicitOutputFileURL != nil, formats.count > 1 {
                 throw CLIError.usage("Preset '\(spec.presetID)' writes multiple files; use --destination DIR instead of a single OUTPUT file.")
@@ -1118,7 +1130,7 @@ enum ProjectCommands {
                     } else {
                         rawDest = destinationDirURL.appending(path: "\(baseStem).\(ext)")
                     }
-                    targetURL = overwrite ? rawDest : names.allocate(rawDest)
+                    targetURL = names.allocate(rawDest, overwritingExisting: overwrite)
                 }
 
                 let published = try await runProductionExportWithOverwrite(

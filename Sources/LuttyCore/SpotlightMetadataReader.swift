@@ -268,7 +268,7 @@ public struct CoreServicesSpotlightProvider: SpotlightAttributeProvider {
         guard let rawDict = MDItemCopyAttributes(item, requestedKeys as CFArray) as? [String: Any],
               !rawDict.isEmpty else { return nil }
 
-        let creationDate = try? fileURL.resourceValues(forKeys: [.creationDateKey]).creationDate
+        let creationDate = try? fileURL.mediaFile.resourceValues(forKeys: [.creationDateKey]).creationDate
         return SpotlightAttributes(
             contentCreationDate: rawDict[kMDItemContentCreationDate as String] as? Date,
             durationSeconds: doubleValue(rawDict[kMDItemDurationSeconds as String]),

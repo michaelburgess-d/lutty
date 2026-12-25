@@ -1,6 +1,7 @@
 import CoreMedia
 import Foundation
 import LuttyCore
+import LuttyFoundation
 import LuttyTestSupport
 import Testing
 
@@ -437,6 +438,36 @@ struct EditHistoryTests {
         #expect(blocked.entry?.id == relinkStep.id && blocked.reason?.contains(asset.lastPathComponent) == true)
         let refused = session.history.perform(.undo, scope: .media, current: { session.grades[$0] }, currentMark: { _ in nil })
         #expect(refused == nil)
+
+        // Deleted virtual copies and their history entries follow their file across relink, undo and redo.
+        let copyID = UUID()
+        let assetCopy = URL(fileURLWithPath: VirtualCopyKey.path(copying: asset.path, id: copyID))
+        let movedCopy = URL(fileURLWithPath: VirtualCopyKey.path(copying: moved.path, id: copyID))
+        session = Session()
+        session.record(.init(media: assetCopy, before: Grade(), after: exposed), label: "Exposure", scope: .styles)
+        session.history.record([EditHistoryMembershipChange(media: assetCopy, isAdded: false, position: 1)],
+                               label: "Delete Virtual Copy")
+        session.relink(from: asset, to: moved)
+        let copyRelinked = session.history.record([EditHistoryRelinkChange(from: asset, to: moved)], label: "Relink File")
+        #expect(copyRelinked)
+        #expect(session.history.entries.map(\.media) == [[movedCopy], [movedCopy], [moved]])
+        let copyBack = try session.replay(.undo)
+        #expect(copyBack.relinks == [EditHistoryRelinkChange(from: moved, to: asset)])
+        #expect(session.history.entries.map(\.media) == [[assetCopy], [assetCopy], [asset]])
+        _ = try session.replay(.redo)
+        #expect(session.history.entries.map(\.media) == [[movedCopy], [movedCopy], [moved]])
+        // A copy added or edited on the missing file also blocks undoing the relink onto it.
+        var copyBlocked = session
+        copyBlocked.record(.init(media: assetCopy, before: Grade(), after: exposed), label: "Exposure", scope: .styles)
+        #expect(!copyBlocked.history.availability(.undo, scope: .media).canApply)
+        // Undoing Delete Virtual Copy after a relink puts the copy back under the relinked file's path.
+        var afterRelink = Session()
+        afterRelink.record(.init(media: assetCopy, before: Grade(), after: exposed), label: "Exposure", scope: .styles)
+        afterRelink.history.record([EditHistoryMembershipChange(media: assetCopy, isAdded: false, position: 1)],
+                                   label: "Delete Virtual Copy")
+        afterRelink.relink(from: asset, to: moved)
+        let restored = try afterRelink.replay(.undo)
+        #expect(restored.membership == [EditHistoryMembershipChange(media: movedCopy, isAdded: true, position: 1)])
     }
 
     @Test func marksUndoAndRedoWithTheirTable() throws {

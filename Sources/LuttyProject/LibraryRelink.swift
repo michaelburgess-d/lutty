@@ -40,7 +40,10 @@ public struct LibraryRelink: Equatable, Sendable {
             || (saved?.hasMark == true && !pending.deleteMarks.contains(to))
         let hasPostNotes = pending.upsertPostNotes[to] != nil || slice.postNotes[to] != nil
             || (saved?.hasPostNotes == true && !pending.deletePostNotes.contains(to))
-        if hasEdit || hasMoments || hasEnhance || hasMark || hasPostNotes { return true }
+        let hasCopy = pending.upsertEdits.keys.contains { VirtualCopyKey.parts(of: $0)?.source == to }
+            || slice.edits.keys.contains { VirtualCopyKey.parts(of: $0)?.source == to && !pending.deleteEdits.contains($0) }
+            || saved?.hasVirtualCopies == true
+        if hasEdit || hasMoments || hasEnhance || hasMark || hasPostNotes || hasCopy { return true }
 
         guard !pending.deleteInheritedDefaults.contains(to),
               let own = pending.upsertInheritedDefaults[to] ?? slice.inheritedDefaults[to] ?? saved?.inheritedDefaults
@@ -61,6 +64,13 @@ public struct LibraryRelink: Equatable, Sendable {
             guard let parts = VirtualCopyKey.parts(of: copy), parts.source == from else { continue }
             move(copy, to: VirtualCopyKey.path(copying: to, id: parts.id), in: &slice, pending: &pending,
                  bookmark: bookmark, dropsOldBookmark: dropsOldBookmark)
+        }
+        // Other files' edits and snapshots can also name the moved file (for example, as a Shot Match reference).
+        let remap = pathRemap
+        for (path, edit) in slice.edits {
+            guard let updated = try? remap.updated(edit) else { continue }
+            slice.edits[path] = updated
+            pending.setEdit(updated, forFilePath: path)
         }
     }
 

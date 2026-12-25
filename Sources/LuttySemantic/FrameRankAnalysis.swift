@@ -626,8 +626,8 @@ package enum FrameRankAnalysis {
     ) async throws -> FrameRankReferenceProfile {
         try Task.checkCancellation()
         let standardized = url.standardizedFileURL
-        guard FileManager.default.fileExists(atPath: standardized.path) else {
-            throw LuttyError.message("Reference image not found at \(standardized.path).")
+        guard FileManager.default.fileExists(atPath: standardized.mediaFile.path) else {
+            throw LuttyError.message("Reference image not found at \(standardized.mediaFile.path).")
         }
 
         let poster = try await PreviewMedia.poster(from: standardized, longEdge: analysisLongEdge)
@@ -635,13 +635,13 @@ package enum FrameRankAnalysis {
 
         let extracted: (fp: [Float], visual: FrameRankVisualProfile, luma: Float, cgImageForCLIP: CGImage?) = try autoreleasepool {
             guard let cgImage = renderToSRGBCGImage(poster.image) else {
-                throw LuttyError.message("Could not decode reference image \(standardized.lastPathComponent).")
+                throw LuttyError.message("Could not decode reference image \(standardized.itemName).")
             }
             let cull = try CullAnalyzer.analyzeImage(cgImage)
             guard let fpData = cull.featurePrintData,
                   let fpVec = CullGrouper.decodeFeaturePrintVector(fpData),
                   !fpVec.isEmpty else {
-                throw LuttyError.message("Could not compute Vision feature print for reference image \(standardized.lastPathComponent).")
+                throw LuttyError.message("Could not compute Vision feature print for reference image \(standardized.itemName).")
             }
             let visual = extractVisualProfile(from: cgImage)
             return (fpVec, visual, cull.meanLuminance, semanticModel != nil ? cgImage : nil)
@@ -667,7 +667,7 @@ package enum FrameRankAnalysis {
         var seen: Set<URL> = []
 
         func appendIfStill(_ url: URL) {
-            let canonical = url.resolvingSymlinksInPath().standardizedFileURL
+            let canonical = url.mediaFile.resolvingSymlinksInPath().standardizedFileURL
             guard GradeEngine.isStill(canonical),
                   manager.isReadableFile(atPath: canonical.path),
                   seen.insert(canonical).inserted else {
@@ -677,7 +677,7 @@ package enum FrameRankAnalysis {
         }
 
         for rawURL in inputs {
-            let standardized = rawURL.standardizedFileURL
+            let standardized = rawURL.mediaFile.standardizedFileURL
             var isDir: ObjCBool = false
             guard manager.fileExists(atPath: standardized.path, isDirectory: &isDir) else { continue }
             if isDir.boolValue {

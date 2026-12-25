@@ -91,6 +91,9 @@ struct WorkspaceOperation {
         if id == "timeline inspect" {
             return try await inspectTimeline()
         }
+        if id == "transcript analyze" || id == "transcript show" || id == "transcript review" {
+            return try await TranscriptCommands.run(command, state: state)
+        }
         if id == "motion show" {
             return try await MotionCommands.run(command, state: state)
         }
@@ -125,6 +128,8 @@ struct WorkspaceOperation {
             return try await ShotGradingCommands.run(command, state: state)
         case "text add", "text set", "text remove":
             return try await TextCommands.run(command, state: state)
+        case "transcript apply":
+            return try await TranscriptCommands.run(command, state: state)
         case "style layers add", "style layers add-adjustment", "style layers move-adjustments",
              "style layers set", "style layers move", "style layers remove",
              "style custom save", "style custom apply", "style custom rename", "style custom delete":

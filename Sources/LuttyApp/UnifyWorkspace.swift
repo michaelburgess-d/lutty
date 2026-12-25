@@ -2,6 +2,7 @@ import AppKit
 @preconcurrency import AVFoundation
 import CoreImage
 import LuttyCore
+import LuttyFoundation
 import Observation
 import SwiftUI
 import LuttyUnify
@@ -762,6 +763,8 @@ final class UnifyWorkspace: ObservableObject {
     /// Replace the selection and options with `recorded`, such as a reel recipe read with `UnifyCommit.read(from:)`
     /// or the result of a workflow's Unify steps. It is one undoable step named `label`, and is recorded as one.
     func replay(_ recorded: UnifyCommit, label: String = "Open Reel Settings") {
+        var recorded = recorded
+        recorded.files = VirtualCopyKey.mediaFiles(of: recorded.files)
         let previous = commit
         guard history.record(from: previous, to: recorded, label: label) else { return }
         restore(recorded)

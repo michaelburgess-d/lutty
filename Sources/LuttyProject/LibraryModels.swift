@@ -611,6 +611,16 @@ public struct LibraryFolderSlice: Equatable, Sendable {
         for (path, facts) in other.cameraFacts { cameraFacts[path] = facts }
     }
 
+    public mutating func removeVirtualCopies() {
+        edits = edits.filter { !VirtualCopyKey.isCopy($0.key) }
+        momentsByFile = momentsByFile.filter { !VirtualCopyKey.isCopy($0.key) }
+        marks = marks.filter { !VirtualCopyKey.isCopy($0.key) }
+        enhanceByFile = enhanceByFile.filter { !VirtualCopyKey.isCopy($0.key) }
+        inheritedDefaults = inheritedDefaults.filter { !VirtualCopyKey.isCopy($0.key) }
+        postNotes = postNotes.filter { !VirtualCopyKey.isCopy($0.key) }
+        cameraFacts = cameraFacts.filter { !VirtualCopyKey.isCopy($0.key) }
+    }
+
     public func merged(with other: LibraryFolderSlice) -> LibraryFolderSlice {
         var copy = self
         copy.merge(other)
@@ -709,6 +719,7 @@ public struct LibraryFileRecordPresence: Equatable, Sendable {
     public var hasEnhance: Bool
     public var inheritedDefaults: LibrarySnapshot.FolderSettings?
     public var hasPostNotes: Bool
+    public var hasVirtualCopies: Bool
 
     public init(
         hasEdit: Bool = false,
@@ -716,7 +727,8 @@ public struct LibraryFileRecordPresence: Equatable, Sendable {
         hasMark: Bool = false,
         hasEnhance: Bool = false,
         inheritedDefaults: LibrarySnapshot.FolderSettings? = nil,
-        hasPostNotes: Bool = false
+        hasPostNotes: Bool = false,
+        hasVirtualCopies: Bool = false
     ) {
         self.hasEdit = hasEdit
         self.hasMoments = hasMoments
@@ -724,10 +736,11 @@ public struct LibraryFileRecordPresence: Equatable, Sendable {
         self.hasEnhance = hasEnhance
         self.inheritedDefaults = inheritedDefaults
         self.hasPostNotes = hasPostNotes
+        self.hasVirtualCopies = hasVirtualCopies
     }
 
     public var hasAnyDecision: Bool {
-        hasEdit || hasMoments || hasMark || hasEnhance || hasPostNotes ||
+        hasEdit || hasMoments || hasMark || hasEnhance || hasPostNotes || hasVirtualCopies ||
             (inheritedDefaults != nil && inheritedDefaults != LibrarySnapshot.FolderSettings())
     }
 }

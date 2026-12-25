@@ -289,7 +289,7 @@ public actor SemanticIndexer {
             asset = prep.makeAsset()
         } else {
             prepared = nil
-            asset = AVURLAsset(url: url, options: [
+            asset = AVURLAsset(url: url.mediaFile, options: [
                 AVURLAssetReferenceRestrictionsKey: AVAssetReferenceRestrictions.forbidAll.rawValue,
             ])
         }

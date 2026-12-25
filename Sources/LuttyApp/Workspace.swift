@@ -884,6 +884,8 @@ final class Workspace: ObservableObject {
         momentsLoaded = true
         return MomentsController(workspace: self)
     }()
+    /// On-device transcript editing and filler/pause review (Plan 20).
+    private(set) lazy var transcript = TranscriptController(workspace: self)
     /// Visual similarity search (plan 50 Stage 1): Find Similar via Apple Vision.
     private(set) var semanticLoaded = false
     private(set) lazy var semantic: SemanticSearchController = {
