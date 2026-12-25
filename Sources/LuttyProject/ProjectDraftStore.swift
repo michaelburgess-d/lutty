@@ -295,33 +295,61 @@ public enum ProjectDraftStore: Sendable {
 
     // MARK: - Create
 
-    /// Makes a Photo & Video draft from files that stay where they are, and closes it. `fill` saves the edits in
-    /// `libraryStore`. If anything fails, no draft is left behind.
+    /// Makes a Photo & Video draft and closes it. `fill` saves the edits in `libraryStore`, under the paths in `media`.
+    /// With `copiesMedia` the files are copied into the package, for a card or phone that will be disconnected.
+    /// The draft appears in Drafts only when it is complete. If anything fails, nothing is left behind.
     public static func create(
-        name: String, media: [URL], metadata: ProjectDraftMetadata,
+        name: String, media: [URL], metadata: ProjectDraftMetadata, projectID: UUID = UUID(), copiesMedia: Bool = false,
         exportConfiguration: ProjectExportConfiguration = .newProject(.mediaEdit),
         draftsDirectory: URL = Self.draftsDirectory(),
         fill: @Sendable (inout OpenedProjectPackage) async throws -> Void = { _ in }
     ) async throws -> URL {
         try validateDraftsDirectory(draftsDirectory)
         try ProjectPackageStore.ensureNonSymlinkDirectory(at: draftsDirectory)
-        let packageURL = uniquePackageURL(stem: name, in: draftsDirectory).url
-        var refs = ProjectPathResolver.makeMediaRefs(for: media, packageURL: packageURL)
+        removeUnfinishedDrafts(in: draftsDirectory)
+        let staging = draftsDirectory.appending(path: "\(unfinishedPrefix)\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: staging) }
+
+        let stagedURL = uniquePackageURL(stem: name, in: staging).url
+        var refs = ProjectPathResolver.makeMediaRefs(for: media, packageURL: stagedURL)
         for index in refs.indices { refs[index].addedIndividually = true }
-        var manifest = ProjectManifest(
-            name: name, kind: .mediaEdit, mediaStorageMode: .referenced, linkedFolder: nil, mediaItems: refs
-        )
+        var manifest = ProjectManifest(id: projectID, name: name, kind: .mediaEdit, mediaItems: refs)
         manifest.viewState.selectedMediaID = refs.first?.id
         let created = try await ProjectPackageStore.create(
-            at: packageURL, manifest: manifest, exportConfiguration: exportConfiguration,
-            batchState: ProjectBatchState(), keepsReplaced: true
+            at: stagedURL, manifest: manifest, exportConfiguration: exportConfiguration, batchState: ProjectBatchState()
         )
         let opened = try await ProjectPackageStore.complete(created) { opened in
             try writeMetadata(metadata, in: opened.packageURL)
             try await fill(&opened)
+            guard copiesMedia else { return }
+            let result = try await ProjectPackageStore.consolidateMedia(in: opened.packageURL, libraryStore: opened.libraryStore)
+            // A file that has gone is skipped above, so every copy is compared with its original.
+            for ref in refs {
+                guard let copy = result.updatedManifest.mediaItems.first(where: { $0.id == ref.id }),
+                      copy.packageRelativePath != nil,
+                      FileManager.default.contentsEqual(atPath: ref.absolutePath, andPath: copy.absolutePath) else {
+                    throw ProjectError.ioFailed("Could not copy ‘\(URL(fileURLWithPath: ref.absolutePath).lastPathComponent)’ into the draft.")
+                }
+            }
         }
         await opened.libraryStore.checkpointAndClose()
-        return opened.packageURL
+        let packageURL = uniquePackageURL(stem: name, in: draftsDirectory).url
+        _ = try await ProjectPackageStore.movePackage(from: stagedURL, to: packageURL)
+        return packageURL
+    }
+
+    private static let unfinishedPrefix = ".lutty-draft-"
+
+    /// Drafts cut off by a crash would keep their copies for ever. A day is longer than any draft takes to make.
+    private static func removeUnfinishedDrafts(in draftsDirectory: URL) {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: draftsDirectory.path)) ?? []
+        for name in names where name.hasPrefix(unfinishedPrefix) {
+            let folder = draftsDirectory.appending(path: name, directoryHint: .isDirectory)
+            guard let info = FileStatIdentity.stat(at: folder), (info.mode & S_IFMT) == S_IFDIR,
+                  Date().timeIntervalSince1970 - TimeInterval(info.mtimeSeconds) > 86_400 else { continue }
+            try? FileManager.default.removeItem(at: folder)
+        }
     }
 
     // MARK: - Update, Keep, Discard & Undo
