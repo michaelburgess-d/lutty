@@ -247,7 +247,7 @@ enum TranscriptCommands {
         let decision = state.decision(file)
         let previousTimeline = decision.timeline ?? TimelineEdits()
         let frames = try await loadFrames(for: url)
-        let sourceDuration = frames.durationTime
+        let sourceDuration = await frames.durationTime
 
         let regenerated: TranscriptReview
         do {
@@ -341,7 +341,7 @@ enum TranscriptCommands {
         timeline: TimelineEdits,
         frames: VideoFrameTimeline
     ) async throws -> [TimelineSegment] {
-        let sourceDuration = frames.durationTime
+        let sourceDuration = await frames.durationTime
         if timeline.hasRetimeEdits {
             return try await frames.retimedSegments(for: timeline)
         }
