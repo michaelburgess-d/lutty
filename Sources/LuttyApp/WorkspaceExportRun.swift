@@ -15,6 +15,8 @@ struct ExportRunResult: Identifiable {
     let canRetry: Bool
     let projectID: UUID?
     let findingsCount: Int
+    let checkState: ExportSuccessNotice.CheckState
+    let hasDeliveries: Bool
     /// The Activity row representing this export run (the group ID for combined exports, or the single job ID).
     let activityJobID: UUID?
 }
@@ -265,7 +267,9 @@ extension Workspace {
         guard jobs.allSatisfy({ $0.status != .waiting && $0.status != .rendering }) else { return }
         let done = jobs.filter { $0.status == .done }
         let outputs = done.flatMap { exportActivityShareableOutputs(for: $0) }
-        let findingsCount = done.flatMap(\.deliveries).reduce(0) { $0 + $1.findingAlertCount }
+        let deliveries = done.flatMap(\.deliveries)
+        let findingsCount = deliveries.reduce(0) { $0 + $1.findingAlertCount }
+        let checkState = ExportSuccessNotice.checkState(for: deliveries, outputs: outputs)
         let activityJobID = job.isCombinedGroup ? job.groupID : job.id
         let report = ExportRunReport(
             outputs: outputs,
@@ -283,6 +287,8 @@ extension Workspace {
             canRetry: jobs.contains { [.failed, .cancelled].contains($0.status) && $0.grade != nil },
             projectID: activeProject?.id,
             findingsCount: findingsCount,
+            checkState: checkState,
+            hasDeliveries: !deliveries.isEmpty,
             activityJobID: activityJobID
         )
         lastExportRun = report.outcome == .cancelled ? nil : result
@@ -302,8 +308,18 @@ extension Workspace {
 
     private func announceExportRun(_ result: ExportRunResult) {
         guard result.report.outcome != .cancelled else { return }
-        lastCommandNotice = result.report.sentence
-        let seeReport: (() -> Void)? = (result.findingsCount > 0 && result.activityJobID != nil) ? { [weak self] in
+        let checkNote: String? = if result.report.done > 0 && result.findingsCount == 0 {
+            switch result.checkState {
+            case .checked: nil
+            case .notChecked: "Not checked."
+            case .partlyChecked: "Partly checked."
+            }
+        } else {
+            nil
+        }
+        lastCommandNotice = [result.report.sentence, checkNote].compactMap { $0 }.joined(separator: " ")
+        let needsReport = result.findingsCount > 0 || result.checkState != .checked
+        let seeReport: (() -> Void)? = (needsReport && result.hasDeliveries && result.activityJobID != nil) ? { [weak self] in
             if let jobID = result.activityJobID {
                 self?.jobs.requestShowDeliveryReport(for: jobID)
             }
@@ -313,8 +329,8 @@ extension Workspace {
             retry: result.canRetry ? { [weak self] in self?.retryExportRun(result) } : nil,
             seeReport: seeReport
         )
-        // Finder comes forward only when everything worked with nothing to check; otherwise it would cover what needs checking.
-        guard result.report.outcome == .done, result.findingsCount == 0 else { return }
+        // Finder comes forward only when everything worked, was checked and passed; otherwise it would cover what needs checking.
+        guard result.report.outcome == .done, result.findingsCount == 0, result.checkState == .checked else { return }
         revealAfterExport(result.outputs)
     }
 

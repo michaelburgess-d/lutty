@@ -342,7 +342,7 @@ private struct UnifyExportCompletionObserver: View {
                     if tracker.ids.insert(item.id).inserted {
                         workspace.handleCompletedReelExport(
                             output: item.output,
-                            findingsCount: item.delivery?.findingAlertCount ?? 0,
+                            delivery: item.delivery,
                             jobID: item.job
                         )
                     }
@@ -368,7 +368,7 @@ private struct CompositeExportCompletionObserver: View {
                 tracker.handledURL = nextURL
                 workspace.handleCompletedCompositeExport(
                     output: nextURL,
-                    findingsCount: composite.lastExportDelivery?.findingAlertCount ?? 0,
+                    delivery: composite.lastExportDelivery,
                     jobID: composite.lastCompletedExportJobID
                 )
             }

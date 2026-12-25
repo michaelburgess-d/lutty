@@ -20,7 +20,8 @@ enum DeliveryCommands {
             let url = URL(fileURLWithPath: output)
             let record = job.deliveries.flatMap { $0.indices.contains(index) ? $0[index] : nil }
             let found = try await report(on: url, expecting: record?.expectation, full: full, seconds: seconds)
-            files.append(["index": index, "changedSinceExport": record.map { !$0.report.applies(to: url) } ?? false,
+            files.append(["index": index, "output": output,
+                          "changedSinceExport": record.map { !$0.report.applies(to: url) } ?? false,
                           "report": try json(found)])
         }
         return ["job": job.id, "files": files] as [String: Any]

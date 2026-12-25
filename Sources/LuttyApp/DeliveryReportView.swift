@@ -707,8 +707,8 @@ struct DeliveryReportView: View {
 
     @ViewBuilder
     private var coverageSection: some View {
-        let hasCoverage = entry.deliveries.contains { !$0.record.report.coverage.isEmpty }
-        if hasCoverage && !isSingleFileReplaced && !areAllFilesReplaced {
+        let unchangedFiles = entry.deliveries.filter { $0.fileState == .unchanged && !$0.record.report.coverage.isEmpty }
+        if !unchangedFiles.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
                 Button {
                     luttyWithAnimation(.easeInOut(duration: 0.16)) {
@@ -729,7 +729,7 @@ struct DeliveryReportView: View {
 
                 if viewState.showsCoverage {
                     VStack(alignment: .leading, spacing: 6) {
-                        ForEach(entry.deliveries) { file in
+                        ForEach(unchangedFiles) { file in
                             if entry.deliveries.count > 1 {
                                 Text(file.url.lastPathComponent)
                                     .font(LuttyTheme.captionFont.weight(.semibold))

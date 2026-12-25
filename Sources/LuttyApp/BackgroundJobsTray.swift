@@ -1001,7 +1001,7 @@ private struct JobRow: View {
 
                 Text(effectiveStatusLine)
                     .font(LuttyTheme.captionFont.monospacedDigit())
-                    .foregroundStyle((entry.state == .failed || entry.deliveryHasFault) ? LuttyTheme.error : LuttyTheme.secondary)
+                    .foregroundStyle((entry.state == .failed || (activeDeliveryScan == nil && entry.deliveryHasFault)) ? LuttyTheme.error : LuttyTheme.secondary)
                     .lineLimit(2)
 
                 if entry.state == .running {
@@ -1028,7 +1028,7 @@ private struct JobRow: View {
     private var rowInlinePills: some View {
         if isExportCategory {
             if !entry.state.isInFlight && !entry.deliveries.isEmpty {
-                if activeDeliveryScan == nil && !entry.allDeliveredFilesMissing && !entry.hasReplacedDeliveredFile {
+                if activeDeliveryScan == nil && !entry.allDeliveredFilesMissing {
                     if entry.deliveryHasFault {
                         LuttyStatusPill(
                             "Faulty",
@@ -1043,7 +1043,7 @@ private struct JobRow: View {
                             tint: LuttyTheme.warning,
                             style: .badge
                         )
-                    } else if let warnings = attachment?.warningCount, warnings > 0 {
+                    } else if !entry.hasReplacedDeliveredFile, let warnings = attachment?.warningCount, warnings > 0 {
                         LuttyStatusPill(
                             warnings == 1 ? "1 warning" : "\(warnings) warnings",
                             icon: "exclamationmark.triangle",

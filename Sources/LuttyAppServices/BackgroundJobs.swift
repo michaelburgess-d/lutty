@@ -559,10 +559,12 @@ package final class BackgroundJobs: ObservableObject {
         sourceDestination: BackgroundJob.SourceDestination? = nil,
         deduplicationKey: String? = nil,
         pauseControls: BackgroundJob.PauseControls? = nil,
+        id: UUID = UUID(),
         cancellation: (() -> Void)? = nil
     ) -> UUID {
         let isResumable = resumable || (pauseControls?.hasAnyHandler == true)
         var candidate = BackgroundJob(
+            id: id,
             title: title,
             kind: kind,
             detail: detail,
@@ -1046,6 +1048,19 @@ package final class BackgroundJobs: ObservableObject {
         job.deliveries = deliveries
         job.exportWarnings = exportWarnings
         let effectiveOutputURL = job.outputURL
+        var writtenURLs = Set(deliveries.map(\.url))
+        if state == .completed, let effectiveOutputURL {
+            writtenURLs.insert(effectiveOutputURL.standardizedFileURL)
+        }
+        if !writtenURLs.isEmpty {
+            for rowIndex in updated.indices where !updated[rowIndex].state.isInFlight && !updated[rowIndex].deliveries.isEmpty {
+                for fileIndex in updated[rowIndex].deliveries.indices
+                    where writtenURLs.contains(updated[rowIndex].deliveries[fileIndex].url) {
+                    updated[rowIndex].deliveries[fileIndex].fileState = .replaced
+                    updated[rowIndex].deliveries[fileIndex].cancelledScan = nil
+                }
+            }
+        }
         updated.insert(job, at: 0)
         clearHandlers(for: id)
         if let actions { rowActions[id] = actions }
