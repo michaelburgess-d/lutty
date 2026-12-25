@@ -17,6 +17,7 @@ from lutty_dev.lock import acquire_build_slot  # noqa: E402
 
 SNAP = ROOT / "iPhone" / "LuttySnap"
 C = ROOT / "Sources" / "CRNNoise"
+PLUGINS = Path("/Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/usr/lib/swift/host/plugins")
 # In build order, each with the modules it needs.
 MODULES = {
     "LuttyFoundation": [],
@@ -53,10 +54,10 @@ def build(out, target, extra, product):
              "-I", out, "-I", C / "include", "-j4", "-num-threads", "4", "-O", "-wmo",
              "-Xcc", "-DCI_SILENCE_GL_DEPRECATION", "-Xcc", "-DACCELERATE_NEW_LAPACK"]
     objects = []
-    for source in sorted((C / "src").glob("*.c")):
+    for source in sorted([*(C / "src").glob("*.c"), *(C / "src").glob("*.m")]):
         output = out / f"c-{source.stem}.o"
         if not output.exists() or output.stat().st_mtime < source.stat().st_mtime:
-            run(["clang", "-target", target, "-isysroot", sdk, "-O2", "-DDISABLE_DEBUG_FLOAT=1", "-DRNNOISE_BUILD",
+            run(["clang", "-target", target, "-isysroot", sdk, "-O2", "-DDISABLE_DEBUG_FLOAT=1", "-DRNNOISE_BUILD", "-fobjc-arc", "-fmodules",
                  f"-I{C / 'src'}", f"-I{C / 'include'}", "-c", source, "-o", output], out / f"c-{source.stem}.log")
         objects.append(output)
     run(["libtool", "-static", "-o", out / "libCRNNoise.a", *objects], out / "CRNNoise.log")
@@ -72,9 +73,15 @@ def build(out, target, extra, product):
             stamp.write_text(wanted)
         print(f"{name}: builds", flush=True)
     sources = [*sorted((SNAP / "Kit").glob("*.swift")), *sorted((SNAP / product).glob("*.swift"))]
+    if product == "Screens":
+        sources += [file for file in sorted((SNAP / "App").glob("*.swift")) if file.name != "LuttySnapApp.swift"]
     # Snap is outside Lutty's package, so it may use only what the core makes public.
-    name = {"App": "LuttySnap", "Checks": "snap-checks"}[product]
-    run([*swift, "-module-name", name.replace("-", "_"), *(["-parse-as-library"] if product == "App" else []),
+    name = {"App": "LuttySnap", "Checks": "snap-checks", "Screens": "SnapScreens"}[product]
+    # SwiftUI's own macros come only with Xcode. The core and the checks don't need them.
+    macros = PLUGINS / "libSwiftUIMacros.dylib"
+    if product != "Checks" and not macros.exists():
+        raise Failed(f"{name} needs Xcode for SwiftUI's macros: {macros} is missing.")
+    run([*swift, *(["-plugin-path", PLUGINS] if macros.exists() else []), "-module-name", name.replace("-", "_"), *([] if product == "Checks" else ["-parse-as-library"]),
          "-L", out, "-lCRNNoise", *[f"-l{module}" for module in MODULES], "-lc++",
          "-o", out / name, *sources], out / f"{name}.log")
     print(f"{name}: builds, {out / name}")
@@ -83,6 +90,7 @@ def build(out, target, extra, product):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--checks", action="store_true", help="build the checks instead of the app")
+    parser.add_argument("--screens", action="store_true", help="build the program that draws Snap's screens")
     parser.add_argument("--mac", action="store_true", help="build the checks for the Mac, to compare with")
     args = parser.parse_args()
     if args.mac and not args.checks:
@@ -95,7 +103,7 @@ def main():
                                        "-L", f"{support}/usr/lib/swift", "-L", f"{support}/usr/lib"])
     slot = acquire_build_slot()
     try:
-        build(out, target, extra, "Checks" if args.checks else "App")
+        build(out, target, extra, "Checks" if args.checks else "Screens" if args.screens else "App")
     except Failed as error:
         print(error)
         return 1

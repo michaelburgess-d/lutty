@@ -16,6 +16,14 @@ final class SnapModel {
         var fraction: Double?
     }
 
+    /// The file to share, made before it is asked for.
+    private struct Early {
+        var edit: SnapEdit
+        var folder: URL
+        var task: Task<URL, any Error>
+        var fraction: Double?
+    }
+
     struct Ready: Identifiable {
         let id = UUID()
         var file: URL
@@ -54,6 +62,9 @@ final class SnapModel {
     @ObservationIgnored private var tiling: Task<Void, Never>?
     @ObservationIgnored private var saving: Task<Void, Never>?
     @ObservationIgnored private var makingTask: Task<Void, Never>?
+    @ObservationIgnored private var early: Early?
+    /// What was being made when the owner left Snap: true for Share, false for Save.
+    @ObservationIgnored private var interrupted: Bool?
     @ObservationIgnored private var wantsPicture: (edit: SnapEdit, seconds: Double?)?
 
     var edit: SnapEdit { history.edit }
@@ -134,6 +145,7 @@ final class SnapModel {
         opening?.cancel()
         drawing?.cancel()
         tiling?.cancel()
+        dropEarly()
         (item, source, picture, original, tiles, download, problem) = (next, nil, nil, nil, [:], nil, nil)
         history = SnapHistory(edit ?? habits.edit(isVideo: next.isVideo))
         if panel == .trim, !next.isVideo { panel = .look }
@@ -154,6 +166,7 @@ final class SnapModel {
                 draw()
                 drawTiles()
                 original = try await studio.picture(opened, SnapEdit())
+                makeEarly()
             } catch {
                 guard !Task.isCancelled else { return }
                 download = nil
@@ -209,6 +222,7 @@ final class SnapModel {
             drawTiles()
         }
         guard !isDragging else { return }
+        makeEarly()
         habits.learn(edit, isVideo: item.isVideo)
         let (edit, isVideo) = (edit, item.isVideo)
         let draft = item.id.isEmpty ? nil : SentItem(photo: item.id, isVideo: isVideo, date: .now, edit: edit)
@@ -277,29 +291,78 @@ final class SnapModel {
     func save() { make(isShare: false) }
     func stop() { makingTask?.cancel() }
 
+    /// iOS allows no drawing once the owner has left Snap, so the file is made again when they come back.
+    func leave() {
+        dropEarly()
+        guard let making else { return }
+        interrupted = making.isShare
+        makingTask?.cancel()
+    }
+
+    func comeBack() async {
+        await refresh()
+        await makingTask?.value
+        guard let isShare = interrupted else { return makeEarly() }
+        interrupted = nil
+        make(isShare: isShare)
+    }
+
+    /// Starts on the file as soon as the choices rest, so that Share has little or nothing left to wait for.
+    private func makeEarly() {
+        guard let source, making == nil, early?.edit != edit else { return }
+        dropEarly()
+        // A clip costs more power than a photo.
+        if source.isVideo, ProcessInfo.processInfo.isLowPowerModeEnabled { return }
+        let edit = edit, folder = work.appending(path: "Make/\(UUID().uuidString)")
+        early = Early(edit: edit, folder: folder, task: Task(priority: .utility) { [studio] in
+            try await Task.sleep(for: .milliseconds(700))
+            return try await studio.make(source, edit, for: .share, into: folder) { value in
+                Task { @MainActor in
+                    guard self.early?.folder == folder else { return }
+                    self.early?.fraction = value
+                    if self.making?.isShare == true { self.making?.fraction = value }
+                }
+            }
+        })
+    }
+
+    private func dropEarly() {
+        guard let early else { return }
+        self.early = nil
+        early.task.cancel()
+        // The export clears up after itself first.
+        Task {
+            _ = await early.task.result
+            try? FileManager.default.removeItem(at: early.folder)
+        }
+    }
+
     private func make(isShare: Bool) {
         guard let source, let item, making == nil else { return }
         let edit = edit
-        making = Making(isShare: isShare)
         problem = nil
         notice = nil
-        // iOS gives a little more time when the owner leaves Snap while a file is being made.
-        var pause = UIBackgroundTaskIdentifier.invalid
-        pause = UIApplication.shared.beginBackgroundTask(withName: "Finish") { [weak self] in
-            self?.makingTask?.cancel()
-            UIApplication.shared.endBackgroundTask(pause)
-            pause = .invalid
-        }
-        let folder = work.appending(path: "Make/\(UUID().uuidString)")
+        let started = isShare && early?.edit == edit ? early : nil
+        if started == nil { dropEarly() }
+        making = Making(isShare: isShare, fraction: started?.fraction)
         makingTask = Task {
             defer {
                 making = nil
                 makingTask = nil
-                if pause != .invalid { UIApplication.shared.endBackgroundTask(pause) }
             }
+            let folder = work.appending(path: "Make/\(UUID().uuidString)")
             do {
-                let file = try await studio.make(source, edit, for: isShare ? .share : .save, into: folder) { value in
-                    Task { @MainActor in self.making?.fraction = value }
+                var made: URL?
+                if let started {
+                    made = await withTaskCancellationHandler { try? await started.task.value } onCancel: { started.task.cancel() }
+                    if early?.folder == started.folder { early = nil }
+                }
+                try Task.checkCancellation()
+                let file = if let made { made } else {
+                    // Nothing was started, or it failed. This time a failure is shown.
+                    try await studio.make(source, edit, for: isShare ? .share : .save, into: folder) { value in
+                        Task { @MainActor in self.making?.fraction = value }
+                    }
                 }
                 try Task.checkCancellation()
                 let record = SentItem(photo: item.id, isVideo: item.isVideo, date: .now, edit: edit)

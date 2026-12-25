@@ -18,7 +18,8 @@ struct LuttySnapApp: App {
                     await model.watch()
                 }
                 .onChange(of: phase) { _, now in
-                    if now == .active, model.hasLoaded { Task { await model.refresh() } }
+                    if now == .background { model.leave() }
+                    if now == .active, model.hasLoaded { Task { await model.comeBack() } }
                 }
         }
     }
