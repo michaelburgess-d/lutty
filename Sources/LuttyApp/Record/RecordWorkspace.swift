@@ -1254,6 +1254,8 @@ final class RecordWorkspace: ObservableObject {
     private let screenSharingPicker = RecordScreenSharingPickerController()
     private let globalHotKeys = RecordGlobalHotKeys()
     private let cleanupStorage = CleanupStorage()
+    private var sleepHandler: DeskSleep?
+    private var holdsRecordingSleepGuard = false
     private var coordinator: RecordLiveCaptureCoordinator?
     private var activePlan: RecordPlan?
     /// The take number the coordinator gave the recording, once it started.
@@ -3714,38 +3716,45 @@ final class RecordWorkspace: ObservableObject {
                 }
             })
         }
-        // Forced sleep (lid close or Apple Menu › Sleep) interrupts hardware; finalize cleanly before sleep.
+        // Forced sleep (lid close or Apple Menu › Sleep) interrupts hardware; hold sleep back until files finish.
+        sleepHandler = DeskSleep { [weak self] in
+            await self?.finishRecordingForSleep()
+        }
         let workspaceCenter = NSWorkspace.shared.notificationCenter
         cleanupStorage.addWorkspaceObserver(workspaceCenter.addObserver(
-            forName: NSWorkspace.willSleepNotification, object: nil, queue: .main
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self else { return }
-                switch self.phase {
-                case .recording:
-                    Task { @MainActor [weak self] in
-                        await self?.stopRecording(
-                            interruption: RecordInterruption(
-                                reason: .systemSleep,
-                                detail: "The Mac went to sleep."))
-                    }
-                case .starting:
-                    let startupTask = self.flowTask
-                    Task { @MainActor [weak self] in
-                        await startupTask?.value
-                        guard let self, self.phase == .recording else { return }
-                        await self.stopRecording(
-                            interruption: RecordInterruption(
-                                reason: .systemSleep,
-                                detail: "The Mac went to sleep."))
-                    }
-                case .preparing, .countdown:
-                    self.cancelCountdown()
-                default:
-                    break
-                }
+                self?.stream.verifyOutputAfterWake()
             }
         })
+    }
+
+    /// Stops and finishes an active recording before macOS completes a forced sleep.
+    /// Invoked via `DeskSleep`, which holds sleep back until this returns (up to macOS's 30-second limit).
+    private func finishRecordingForSleep() async {
+        switch phase {
+        case .recording:
+            await stopRecording(
+                interruption: RecordInterruption(
+                    reason: .systemSleep,
+                    detail: "The Mac went to sleep."))
+        case .starting:
+            let startupTask = flowTask
+            await startupTask?.value
+            if phase == .recording {
+                await stopRecording(
+                    interruption: RecordInterruption(
+                        reason: .systemSleep,
+                        detail: "The Mac went to sleep."))
+            }
+        case .finalising:
+            await stopTask?.value
+        case .preparing, .countdown:
+            cancelCountdown()
+        case .idle, .review:
+            break
+        }
     }
 
     // MARK: Live meter and camera preview
@@ -4629,7 +4638,8 @@ final class RecordWorkspace: ObservableObject {
             frozenCameraFrame = nil
             frozenScreenFrame = nil
             phase = .recording
-            beginSleepGuard()
+            holdsRecordingSleepGuard = true
+            syncSleepGuard()
             let cueProfile = LuttySettings.shared.record.globalCues ?? RecordGlobalCueProfile()
             globalHotKeys.start(profile: cueProfile) { [weak self] action in
                 self?.handleGlobalCue(action)
@@ -4726,7 +4736,8 @@ final class RecordWorkspace: ObservableObject {
                 }.value
             }
             self.coordinator = nil
-            self.endSleepGuard()
+            self.holdsRecordingSleepGuard = false
+            self.syncSleepGuard()
             self.pickerExclusionForRecording = false
             self.updatePickerWindowExclusion()
             self.controls.hide()
@@ -4813,6 +4824,8 @@ final class RecordWorkspace: ObservableObject {
             await activeStop.value
         }
         stream.goOffAirSynchronously()
+        holdsRecordingSleepGuard = false
+        syncSleepGuard()
         reviewPlayback.pause()
         reviewPlayer?.pause()
         composite.pause()
@@ -5108,11 +5121,19 @@ final class RecordWorkspace: ObservableObject {
         observedBytesPerMinute = bestRate.isFinite && bestRate > 0 ? bestRate : nil
     }
 
-    private func beginSleepGuard() {
+    func syncSleepGuard() {
+        if let reason = SleepGuardPolicy.reason(isRecording: holdsRecordingSleepGuard, isOnAir: stream.isOnAir) {
+            beginSleepGuard(reason: reason)
+        } else {
+            endSleepGuard()
+        }
+    }
+
+    private func beginSleepGuard(reason: String) {
         guard !cleanupStorage.hasSleepActivity() else { return }
         let activity = ProcessInfo.processInfo.beginActivity(
             options: [.userInitiated, .idleSystemSleepDisabled, .idleDisplaySleepDisabled],
-            reason: "Lutty is recording")
+            reason: reason)
         cleanupStorage.setSleepActivity(activity)
     }
 
@@ -5965,6 +5986,7 @@ extension RecordWorkspace {
     /// previews. Never stops an active recording — project close blocks on that first.
     func resetForProjectSwitch() {
         stream.goOffAirSynchronously()
+        syncSleepGuard()
         stream.stopContentPlayback()
         stream.detachPreviewTaps()
         composite.pause()

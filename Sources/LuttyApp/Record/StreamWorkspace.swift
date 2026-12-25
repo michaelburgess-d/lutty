@@ -721,6 +721,7 @@ final class StreamWorkspace: ObservableObject {
             cameraFeedNotice = nil
             screenFeedRecovery.resetRetryBudget()
             isOnAir = true
+            record?.syncSleepGuard()
             record?.rememberTeachingLayout()
             onAirElapsedSeconds = 0
             lastCueFeedback = nil
@@ -804,6 +805,7 @@ final class StreamWorkspace: ObservableObject {
         let previousRoute = activeRoute
         if isOnAir { record?.rememberTeachingLayout() }
         isOnAir = false
+        record?.syncSleepGuard()
         activeRoute = nil
         screenFeedNotice = nil
         cameraFeedNotice = nil
@@ -846,6 +848,22 @@ final class StreamWorkspace: ObservableObject {
         offAirNotice = reason
         luttyAnnounce(RecordNotice.spoken(.error, title: UnexpectedOffAir.title, message: reason.message), urgent: true)
         MenuBarCompanion.shared.streamWentOffAirUnexpectedly(reason)
+    }
+
+    /// Checks after the Mac wakes that the active output display or window still exists.
+    /// If it vanished during sleep, goes off air with the existing off-air notice.
+    func verifyOutputAfterWake() {
+        guard isOnAir else { return }
+        refreshAvailableDisplays()
+        let onlineIDs = displayBackend.onlineDisplayIDsWithValidBounds()
+        let windowOpen = outputWindowController.isOutputWindowPresent
+        if let reason = UnexpectedOffAir.afterWake(
+            route: activeRoute,
+            onlineDisplayIDs: onlineIDs,
+            outputWindowOpen: windowOpen
+        ) {
+            goOffAirUnexpectedly(reason)
+        }
     }
 
     // MARK: - Size & Frame Rate Controls

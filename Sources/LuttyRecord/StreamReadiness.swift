@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 /// Whether the programme would show anything, what is missing, and how to fix it. "Ready" is only ever said when a
@@ -234,4 +235,24 @@ public enum UnexpectedOffAir: Equatable, Sendable {
     }
 
     public static let actionTitle = "Go On Air Again"
+
+    /// Checks after the Mac wakes whether the active output display or window still exists.
+    /// Returns `nil` when the output is still present, or the off-air reason when it vanished.
+    public static func afterWake(
+        route: StreamOutputRoute?,
+        onlineDisplayIDs: Set<CGDirectDisplayID>,
+        outputWindowOpen: Bool
+    ) -> UnexpectedOffAir? {
+        guard let route else { return .outputWindowClosed }
+        switch route {
+        case .virtualDisplay(let displayID, _, _, _):
+            return (onlineDisplayIDs.contains(displayID) && outputWindowOpen) ? nil : .virtualDisplayClosed
+        case .realDisplay(let displayID, let name, _):
+            return (onlineDisplayIDs.contains(displayID) && outputWindowOpen)
+                ? nil
+                : .outputFailed("\(name) isn’t connected.")
+        case .outputWindow:
+            return outputWindowOpen ? nil : .outputWindowClosed
+        }
+    }
 }

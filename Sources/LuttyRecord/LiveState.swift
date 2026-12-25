@@ -328,3 +328,21 @@ public enum OptionClickOnAirOutcome: Equatable, Sendable {
         isOnAir ? .goOffAir : .showGoOnAir
     }
 }
+
+// MARK: - Sleep guard
+
+/// Whether Lutty should keep the Mac awake for live work. Ends only when neither recording nor broadcast is active.
+public enum SleepGuardPolicy {
+    public static func shouldHold(isRecording: Bool, isOnAir: Bool) -> Bool {
+        isRecording || isOnAir
+    }
+
+    public static func reason(isRecording: Bool, isOnAir: Bool) -> String? {
+        switch (isRecording, isOnAir) {
+        case (true, true): "Lutty is recording and on air"
+        case (true, false): "Lutty is recording"
+        case (false, true): "Lutty is on air"
+        case (false, false): nil
+        }
+    }
+}

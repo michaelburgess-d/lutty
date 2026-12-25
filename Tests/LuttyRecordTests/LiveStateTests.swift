@@ -113,6 +113,11 @@ struct LiveStateTests {
         }
         // Option-click on the menu bar icon ends a broadcast but only offers to begin one.
         #expect(OptionClickOnAirOutcome.resolve(isOnAir: isOnAir) == (isOnAir ? .goOffAir : .showGoOnAir))
+
+        // The sleep guard stays held while recording, while on air, or while both are active, and ends only when neither is.
+        let isActivelyRecording = recording == .recording
+        #expect(SleepGuardPolicy.shouldHold(isRecording: isActivelyRecording, isOnAir: isOnAir) == (isActivelyRecording || isOnAir))
+        #expect((SleepGuardPolicy.reason(isRecording: isActivelyRecording, isOnAir: isOnAir) != nil) == (isActivelyRecording || isOnAir))
     }
 }
 
