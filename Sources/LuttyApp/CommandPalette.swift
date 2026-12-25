@@ -1281,9 +1281,11 @@ extension Workspace {
                 guard collectionsActive, !collections.activePlacements.isEmpty else { return "Open a collection with pictures first" }
                 return nil
             case .pinPicture:
+                guard !collections.isSearchActive else { return "Close the search first" }
                 guard collectionsActive, !collections.selectedPlacementIDs.isEmpty else { return "Select a picture in Collections first" }
                 return nil
             case .repeatPicture:
+                guard !collections.isSearchActive else { return "Close the search first" }
                 guard collectionsActive, collections.currentPlacement != nil else { return "Select a picture in Collections first" }
                 return nil
             }

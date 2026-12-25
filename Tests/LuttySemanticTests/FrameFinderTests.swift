@@ -306,6 +306,16 @@ private func expectProofMatchesPreview(_ original: MediaCollection, renderer: Co
     options.credited = true
     let file = dir.appendingPathComponent("proof.pdf")
     _ = try await CollectionDelivery.proof(collection, using: renderer, to: file, options: options)
+    // A proof that is stopped leaves nothing beside the file.
+    let stopped = dir.appendingPathComponent("stopped", isDirectory: true)
+    let (halfway, chosen) = (collection, options)
+    await #expect(throws: (any Error).self) {
+        try await Task {
+            _ = try await CollectionDelivery.proof(halfway, using: renderer, to: stopped.appendingPathComponent("proof.pdf"),
+                                                   options: chosen) { _, _ in withUnsafeCurrentTask { $0?.cancel() } }
+        }.value
+    }
+    #expect(try FileManager.default.contentsOfDirectory(atPath: stopped.path).isEmpty)
     let document = try #require(CGPDFDocument(file as CFURL))
     func preview(_ collection: MediaCollection, _ position: Int, _ options: CollectionProofOptions) async throws -> CGImage {
         try await CollectionDelivery.proofPreview(collection.placements[position - 1], at: position, in: collection,

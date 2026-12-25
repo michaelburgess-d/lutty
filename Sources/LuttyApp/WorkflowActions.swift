@@ -29,6 +29,8 @@ extension Workspace {
     /// Marks `markTargets` as one undo step and reports how many files changed.
     func markCurrent(_ mark: MediaMark) {
         if collectionsActive {
+            // Search results cover the pictures, so nothing out of sight is changed.
+            guard !collections.isSearchActive else { return }
             switch mark {
             case .pick: collections.setRating(5)
             case .unmarked: collections.setRating(0)

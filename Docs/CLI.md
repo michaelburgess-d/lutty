@@ -140,7 +140,7 @@ lutty-cli --project Book.luttyproj collection export "Autumn Book" ./book --cont
 
 ## Clip sequences
 
-A clip sequence turns one long video in a project into a numbered set of short clips. It is saved in the project and never changes the video. Each command needs `--project`, and the video must already be in the project.
+A clip sequence turns one long video in a project into a numbered set of short clips. It is saved in the project and never changes the video. Each command needs `--project`, and the video must already be in the project. Clip sequences belong to Photo & Video and Reel projects.
 
 ```sh
 lutty-cli --project Lesson.luttyproj clips find Lesson.mp4 --split silence --lead-in 0.4 --lead-out 0.4 --min-length 2 --short merge
@@ -155,7 +155,9 @@ lutty-cli --project Lesson.luttyproj clips export Lesson.mp4 ./clips --name "{in
 - `clips set FILE N [--start S] [--end S] [--title T] [--include on|off]` changes one. N is a position from 1, or a clip's ID.
 - `clips move FILE N --to M` reorders, `clips split FILE N --at S` splits at a time in the video, and `clips merge FILE N` joins a clip to the next when they follow each other in the video.
 - `clips undo` and `clips redo` work on every clip change in the project, and are saved with it.
-- `clips export FILE FOLDER [--preset ID] [--name PATTERN]` exports every included clip with the video's own grade, cuts, speed changes, text and sound. `--dry-run` only lists them. Names can use `{index}`, `{index:02}`, `{title}` and `{source}`. Existing files are never replaced.
+- `clips options FILE [--name PATTERN] [--shape original|9x16|1x1|4x5] [--captions on|off]` shows or saves the name pattern, the shapes (separated by commas) and whether captions are written. It also says whether the video has subtitles.
+- `clips export FILE FOLDER [--preset ID] [--name PATTERN] [--shape original|9x16|1x1|4x5] [--captions on|off] [--dry-run]` exports every included clip in each shape, with the video's own grade, cuts, speed changes, text and sound. With captions on, it writes an `.srt` file beside each video. `--name`, `--shape` and `--captions` apply to that run only. `--dry-run` only lists the files. Names can use `{index}`, `{index:02}`, `{title}`, `{source}` and `{shape}`. With several shapes and no `{shape}`, names end in the shape, such as ` (9x16)`. A shape that the preset can't make is reported as a `problem` and the others go ahead. `original` with a preset of another shape has bars, and a `note` says so. Existing files are never replaced.
+- `clips chapters FILE [OUTPUT.txt]` prints a chapter list for the whole edited film, one `m:ss Title` on each line, starting at `0:00`, or writes it to a new file. It warns about fewer than three chapters, chapters shorter than 10 seconds, and clips that start in the same second, where only the first is kept.
 
 ## Design coverage
 

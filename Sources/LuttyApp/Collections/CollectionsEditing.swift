@@ -223,8 +223,8 @@ extension CollectionsController {
     }
 
     func selectAll() {
-        // The pages preview shows one picture, so nothing out of sight is selected there.
-        guard viewMode != .proof else { return }
+        // The pages preview shows one picture and search results cover them, so nothing out of sight is selected.
+        guard viewMode != .proof, !isSearchActive else { return }
         let ids = activePlacements.map(\.id)
         guard !ids.isEmpty else { return }
         selectedPlacementIDs = Set(ids)

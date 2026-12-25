@@ -589,7 +589,11 @@ extension CollectionDelivery {
         try staging.requireUnused(staged)
         let writer = try ProofPages(layout: pageLayout, at: staged)
         var finished = false
-        defer { if !finished { writer.finish() } }
+        // Only a recorded file is cleared away, so a stopped or failed PDF is recorded too.
+        defer {
+            if !finished { writer.finish() }
+            try? staging.recordWritten(staged)
+        }
 
         var donePictures = 0
         for (pageIndex, page) in plannedPages.enumerated() {

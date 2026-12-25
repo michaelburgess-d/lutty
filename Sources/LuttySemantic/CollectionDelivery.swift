@@ -167,7 +167,7 @@ public enum CollectionDelivery {
         "\(position)  \(source)" + (seconds.map { "  " + FrameSearch.timecode($0) } ?? "")
     }
 
-    static func exists(_ file: URL) -> Bool {
+    package static func exists(_ file: URL) -> Bool {
         var info = stat()
         return lstat(file.path, &info) == 0
     }

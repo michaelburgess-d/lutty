@@ -558,7 +558,7 @@ extension CollectionsController {
     private func freeProofFile(for collection: MediaCollection, in directory: URL) -> URL {
         let name = sanitizedFolderName(collection.name) + " Proof"
         var file = directory.appending(path: name + ".pdf"), number = 2
-        while FileManager.default.fileExists(atPath: file.path) {
+        while CollectionDelivery.exists(file) {
             file = directory.appending(path: "\(name) \(number).pdf")
             number += 1
         }
