@@ -346,3 +346,24 @@ public enum SleepGuardPolicy {
         }
     }
 }
+
+// MARK: - Background analysis pause
+
+/// Plain pause reason for background analysis while Lutty is on air or recording.
+public enum LiveActivityPause: Equatable, Sendable {
+    case onAir
+    case recording
+
+    public var statusLine: String {
+        switch self {
+        case .onAir: "Paused while you’re on air"
+        case .recording: "Paused while recording"
+        }
+    }
+
+    public static func current(isOnAir: Bool, recording: LiveState.Recording) -> LiveActivityPause? {
+        if isOnAir { return .onAir }
+        if recording.isActive { return .recording }
+        return nil
+    }
+}

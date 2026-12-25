@@ -89,6 +89,16 @@ struct LiveStateTests {
             == "Recording mic muted. Your voice will not be recorded.")
         #expect(LiveState(recordsMicrophone: false, recordingMicrophoneMuted: true).mutedRecordingNotice == nil)
         #expect(LiveState().mutedRecordingNotice == nil)
+
+        // Background analysis pauses with a plain reason while on air or recording, and resumes once idle.
+        #expect(LiveActivityPause.current(isOnAir: true, recording: .idle) == .onAir)
+        #expect(LiveActivityPause.current(isOnAir: true, recording: .recording) == .onAir)
+        #expect(LiveActivityPause.current(isOnAir: false, recording: .recording) == .recording)
+        #expect(LiveActivityPause.current(isOnAir: false, recording: .countdown(2)) == .recording)
+        #expect(LiveActivityPause.current(isOnAir: false, recording: .saving) == .recording)
+        #expect(LiveActivityPause.current(isOnAir: false, recording: .idle) == nil)
+        #expect(LiveActivityPause.onAir.statusLine == "Paused while you’re on air")
+        #expect(LiveActivityPause.recording.statusLine == "Paused while recording")
     }
 
     @Test("Stopping a recording never drops a meeting unless Settings says so, and no shortcut starts one", arguments: [

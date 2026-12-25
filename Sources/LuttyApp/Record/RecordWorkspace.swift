@@ -629,17 +629,25 @@ private enum RecordStartRequest {
     case quickCapture(QuickCaptureMode, CGWindowID?)
 }
 
-/// Lets views that outlive the Record tab, such as the top strip, notice when recording is first used.
+/// Lets views and background work outside the Record tab observe live state without loading `RecordWorkspace`.
 @MainActor
 final class LiveRecordLink: ObservableObject {
     static let shared = LiveRecordLink()
     private(set) weak var record: RecordWorkspace?
+    /// Non-nil while Lutty is on air or recording. Reading this never instantiates `RecordWorkspace`.
+    @Published private(set) var pauseReason: LiveActivityPause?
     private init() {}
 
     fileprivate func attach(_ record: RecordWorkspace) {
         self.record = record
+        update(from: record)
         // A view can be what creates the workspace, so tell the others after that update has finished.
         Task { @MainActor in self.objectWillChange.send() }
+    }
+
+    func update(from record: RecordWorkspace) {
+        let next = LiveActivityPause.current(isOnAir: record.stream.isOnAir, recording: record.liveState.recording)
+        if pauseReason != next { pauseReason = next }
     }
 }
 
@@ -812,6 +820,7 @@ final class RecordWorkspace: ObservableObject {
             if !loadingSetup {
                 stream.syncFromRecordState()
             }
+            LiveRecordLink.shared.update(from: self)
             refreshMonitors()
             MenuBarCompanion.shared.refreshFromRecord()
         }
@@ -5122,6 +5131,7 @@ final class RecordWorkspace: ObservableObject {
     }
 
     func syncSleepGuard() {
+        LiveRecordLink.shared.update(from: self)
         if let reason = SleepGuardPolicy.reason(isRecording: holdsRecordingSleepGuard, isOnAir: stream.isOnAir) {
             beginSleepGuard(reason: reason)
         } else {
