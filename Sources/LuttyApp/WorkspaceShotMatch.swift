@@ -585,6 +585,7 @@ extension Workspace {
             self.finishBatchShotMatch(
                 batchOutcome,
                 originals: snapshots,
+                referenceURL: refURL,
                 referenceName: referenceName,
                 jobID: jobID
             )
@@ -1288,6 +1289,7 @@ extension Workspace {
     private func finishBatchShotMatch(
         _ outcome: Result<[(url: URL, result: Result<ShotMatchResult, Error>)], Error>,
         originals: [(url: URL, grade: Grade)],
+        referenceURL: URL,
         referenceName: String,
         jobID: UUID
     ) {
@@ -1378,6 +1380,9 @@ extension Workspace {
             status = summary
             jobs.finish(jobID, detail: summary)
             luttyAnnounce(summary)
+            if tutorials.includesTutorialSamples(Set(originals.map(\.url) + [referenceURL])) {
+                tutorials.perform(.apply)
+            }
             return
         }
 
@@ -1397,6 +1402,9 @@ extension Workspace {
         status = summary
         jobs.finish(jobID, detail: summary)
         luttyAnnounce(summary)
+        if tutorials.includesTutorialSamples(Set(originals.map(\.url) + [referenceURL])) {
+            tutorials.perform(.apply)
+        }
     }
 
     private static func skippedBatchNote(count: Int, reason: String) -> String {

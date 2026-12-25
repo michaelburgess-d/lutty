@@ -748,6 +748,10 @@ extension Workspace {
             // Styles change the selected media; show it on a tab whose stage displays that media.
             if page.surface != .stage || showingGenerationJobPreview { page = .looks }
             activateStyleTile(look, mode: .only)
+            if let stock = look.stockLook, tutorials.expected == .style(stock),
+               let current = selection, tutorials.run?.source == nil || current == tutorials.run?.source {
+                tutorials.perform(.style(stock))
+            }
         case .recipe(let id):
             guard let recipe = workflow.recipes.first(where: { $0.id == id }), let selection else {
                 return "Select a file and a saved recipe."

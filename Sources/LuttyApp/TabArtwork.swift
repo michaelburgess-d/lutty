@@ -65,6 +65,7 @@ struct LuttyPaneMasthead: View {
                 current: nil as TabPage?, fit: mastheadFit, accent: tabAccent,
                 currentValue: "Current page"
             ) { if let target = $0 { workspace.open(target) } }
+                .tutorialTarget(tutorialTarget)
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel(page.railPage.railLabel + " sections")
                 .accessibilityIdentifier("lutty.sections." + page.railPage.automationName)
@@ -116,11 +117,12 @@ struct LuttyPaneMasthead: View {
     private var tutorialTarget: TutorialTarget? {
         let expected = workspace.tutorials.expected
         return switch page {
+        case .media: .cullEnter
         case .looks, .touchUp, .picture: expected == .tab(.touchUp) ? expected : .tab(.picture)
         case .video, .videoEffects, .audio: expected == .tab(.videoEffects) ? expected : .tab(.audio)
         case .batch, .automation: .tab(.automation)
         case .help, .updates: .tab(.updates)
-        case .export: .exportSets
+        case .export: expected == .exportCarousel ? .exportCarousel : .exportSets
         default: nil
         }
     }

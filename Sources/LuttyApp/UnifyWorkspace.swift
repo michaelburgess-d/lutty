@@ -274,6 +274,10 @@ final class UnifyWorkspace: ObservableObject {
     var idlePreviewConditions: (() -> (isOn: Bool, isExporting: Bool))?
     /// Notifies guided tutorials when playback or a full-quality preview begins from the unified transport.
     var onDraftPlay: (() -> Void)?
+    /// Notifies guided tutorials when shots are reordered, transitions are resized on the timeline, or clip audio is muted.
+    var onReorder: (() -> Void)?
+    var onTransitionChanged: (() -> Void)?
+    var onAudioChanged: (() -> Void)?
 
     private let jobs: BackgroundJobs
     /// Only the project's own reel has a storyboard to draw.
@@ -468,6 +472,7 @@ final class UnifyWorkspace: ObservableObject {
         reordered.insert(url, at: to)
         selection = reordered
         scheduleRefresh()
+        onReorder?()
     }
 
     /// Move `url` to sit just before `target`, or to the end when `target` is nil.
@@ -480,6 +485,7 @@ final class UnifyWorkspace: ObservableObject {
         guard reordered != selection else { return }
         selection = reordered
         scheduleRefresh()
+        onReorder?()
     }
 
     func move(_ url: URL, by offset: Int) {
@@ -492,6 +498,7 @@ final class UnifyWorkspace: ObservableObject {
         reordered.insert(url, at: to)
         selection = reordered
         scheduleRefresh()
+        onReorder?()
     }
 
     var stillCount: Int { selection.count(where: GradeEngine.isStill) }
@@ -603,6 +610,7 @@ final class UnifyWorkspace: ObservableObject {
     /// Toggles file audio between Keep and Mute.
     func toggleClipAudioMute() {
         options.audio.clipAudio = keepsClipAudio ? .mute : .keep
+        onAudioChanged?()
     }
 
     // MARK: NLE Timeline Edit Actions
@@ -621,6 +629,7 @@ final class UnifyWorkspace: ObservableObject {
         guard seconds.isFinite, options.recipe.transition != .cut else { return }
         let clamped = min(3.0, max(0.05, (seconds * 20).rounded() / 20))
         options.transitionSeconds = clamped
+        onTransitionChanged?()
     }
 
     /// Updates a title or end card's duration from an NLE timeline edge trim.
@@ -2109,15 +2118,15 @@ final class UnifyWorkspace: ObservableObject {
     /// Render the current storyboard at full size to `destination` as a background job. This entry point
     /// never prompts, so it only ever creates a new file: an existing item makes it fail without touching
     /// anything. Replacing a file requires `chooseExportDestination`, which confirms the exact file.
-    func export(to destination: URL) {
+    func export(to destination: URL, observer: ExportObserver? = nil) {
         let target = destination.standardizedFileURL
         switch UnifyDestination.check(target) {
         case .missing:
-            export(to: target, authorizing: .newFile)
+            export(to: target, authorizing: .newFile, observer: observer)
         case let .unreadable(reason):
-            refuseExport(target, reason)
+            refuseExport(target, reason, observer: observer)
         case .otherItem, .regularFile:
-            refuseExport(target, "\(target.lastPathComponent) already exists. Choose Export to confirm replacing it.")
+            refuseExport(target, "\(target.lastPathComponent) already exists. Choose Export to confirm replacing it.", observer: observer)
         }
     }
 
