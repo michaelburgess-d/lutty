@@ -36,6 +36,10 @@ extension Workspace {
         if page == .record, loadedRecord?.section == .stream { places.insert(.stream) }
         if isCompositeActive, let composite = loadedRecord?.composite, composite.isEditingRegions {
             if composite.selectedRegionID != nil { places.insert(.region) }
+        } else if isCompositeActive, let composite = loadedRecord?.composite,
+                  composite.hasContent, !composite.isPlaying, !composite.isEditingFocusRegion,
+                  composite.titleTyping == nil, composite.selectedAnnotationID != nil {
+            places.insert(.annotation)
         } else if let studio = editableLayoutStudio {
             places.insert(.layoutStudio)
             if let id = studio.selectedPartID {
@@ -103,6 +107,12 @@ extension Workspace {
         case .layoutDuplicate, .layoutDelete:
             guard let studio = editableLayoutStudio, let id = studio.selectedPartID else { return }
             if key == .layoutDuplicate { studio.duplicateCustomPart(id) } else { studio.deleteCustomPart(id) }
+        case .annotationNudge, .annotationNudgeTen:
+            loadedRecord?.composite.nudgeSelectedAnnotation(dxPixels: right, dyPixels: -up)
+        case .annotationDelete:
+            if let composite = loadedRecord?.composite, let id = composite.selectedAnnotationID {
+                composite.deleteAnnotation(id: id)
+            }
         case .regionNudge, .regionNudgeTen:
             guard let composite = loadedRecord?.composite, let id = composite.selectedRegionID,
                   var moved = composite.activeDraftStretch?.regions.first(where: { $0.id == id })?.rect else { return }
@@ -156,6 +166,7 @@ extension Workspace {
         if isCompositeActive, let composite = loadedRecord?.composite {
             if composite.isEditingRegions { return composite.selectedRegionID == nil ? .leaveRegions : .deselectRegion }
             if composite.isEditingFocusRegion { return .leaveFocusRegion }
+            if composite.selectedAnnotationID != nil { return .deselectAnnotation }
         }
         if editableLayoutStudio?.selectedPartID != nil { return .deselectLayoutPart }
         if page == .record, loadedRecord?.isLayoutStudioOpen == true { return .leaveLayoutStudio }
@@ -197,6 +208,7 @@ extension Workspace {
         case .deselectRegion: loadedRecord?.composite.selectedRegionID = nil
         case .leaveRegions: loadedRecord?.composite.cancelRegionEditing()
         case .leaveFocusRegion: loadedRecord?.composite.cancelFocusRegionEditing()
+        case .deselectAnnotation: loadedRecord?.composite.selectAnnotation(nil)
         case .deselectLayoutPart: editableLayoutStudio?.onSelectPart(nil)
         case .leaveLayoutStudio: loadedRecord?.exitLayoutStudio()
         case .leaveMatchReference: endMatchReferenceComparison()

@@ -97,7 +97,13 @@ struct CompositeStage: View {
             if isExportPreview {
                 exportPreviewToolbar
             } else if !composite.isEditingRegions && hasContent {
-                RecordLayoutStudioToolbar(studio: studio, showsLayoutMenu: false)
+                RecordLayoutStudioToolbar(
+                    studio: studio,
+                    showsLayoutMenu: false,
+                    onAddAnnotation: { kind in
+                        composite.addAnnotation(kind: kind)
+                    }
+                )
             }
 
             ZStack {
@@ -131,6 +137,17 @@ struct CompositeStage: View {
                         )
                         .frame(width: fittedSize.width, height: fittedSize.height)
                         .position(x: geo.size.width * 0.5, y: geo.size.height * 0.5)
+
+                        if !isExportPreview && titleTyping == nil && !composite.project.annotations.isEmpty {
+                            CompositeAnnotationsOverlay(
+                                composite: composite,
+                                playback: composite.playback,
+                                canvasSize: fittedSize,
+                                interactive: true
+                            )
+                            .frame(width: fittedSize.width, height: fittedSize.height)
+                            .position(x: geo.size.width * 0.5, y: geo.size.height * 0.5)
+                        }
 
                         if let titleTyping {
                             CompositeTitleTypingView(composite: composite, typing: titleTyping)

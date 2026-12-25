@@ -1122,8 +1122,9 @@ final class CompositePlaybackEngine: ObservableObject {
         let frameState = plan.frameState(at: masterTime)
         if Self.isCrossfading(frameState) || lastDrawnScene != Self.drawnScene(frameState) { return true }
         guard let state = frameState else { return false }
-        // Regions to hide can have start and end times.
+        // Regions to hide and timed teaching annotations can have start and end times.
         if plan.project.hideIgnoredRegions, !plan.project.ignoreRegions.isEmpty { return true }
+        if !plan.project.annotations.isEmpty { return true }
 
         var samples = state.slotSamples.values.map { ($0.sourceID, $0.sampleTime.sourceTime) }
         if case let .blurredSource(id) = state.scene.titleCard?.background {
@@ -1177,6 +1178,12 @@ final class CompositePlaybackEngine: ObservableObject {
             }
         }
 
+        let annotationContext = CompositeAnnotationRenderContext.make(
+            plan: plan,
+            slotSamples: slotSamples,
+            masterTime: masterTime
+        )
+
         return CompositeRenderer.compose(
             layout: scene.layout,
             sources: slotImages,
@@ -1190,6 +1197,7 @@ final class CompositePlaybackEngine: ObservableObject {
             preloadedPartImages: preloadedPartImages,
             baseDirectory: effectiveBase,
             drawShadows: true,
+            annotationContext: annotationContext,
             engine: engine
         )
     }

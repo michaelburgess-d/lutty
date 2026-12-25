@@ -17,6 +17,8 @@ struct RecordLayoutStudioToolbar: View {
     var onDoneStudio: (() -> Void)? = nil
     /// Off where the inspector's Scene section already shows every layout, so there is one place to choose.
     var showsLayoutMenu = true
+    /// Optional Composite teaching callout placement handler (Highlight, Arrow, Step).
+    var onAddAnnotation: ((CompositeAnnotationKind) -> Void)? = nil
 
     @StateObject private var widthBox = ValueBox<CGFloat>(720)
 
@@ -53,6 +55,53 @@ struct RecordLayoutStudioToolbar: View {
             .fixedSize()
             .disabled(!studio.isEditable)
             .optionTooltip("Add Image", detail: "Add a picture or logo over the picture. PNG, WebP and SVG keep their clear areas.")
+
+            if let onAddAnnotation {
+                Menu {
+                    Button {
+                        onAddAnnotation(.highlight)
+                    } label: {
+                        Label("Highlight", systemImage: "rectangle.dashed")
+                    }
+                    Button {
+                        onAddAnnotation(.arrow)
+                    } label: {
+                        Label("Arrow", systemImage: "arrow.up.right")
+                    }
+                    Button {
+                        onAddAnnotation(.step)
+                    } label: {
+                        Label("Step", systemImage: "1.circle")
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "highlighter")
+                            .font(LuttyTheme.captionFont.weight(.medium))
+                            .foregroundStyle(LuttyTheme.secondary)
+                            .accessibilityHidden(true)
+                        if !compactActionTitles {
+                            Text("Callout")
+                                .font(LuttyTheme.secondaryFont.weight(.medium))
+                                .foregroundStyle(LuttyTheme.primary)
+                        }
+                        Image(systemName: "chevron.down")
+                            .font(LuttyTheme.microFont.weight(.semibold))
+                            .foregroundStyle(LuttyTheme.secondary)
+                            .accessibilityHidden(true)
+                    }
+                    .padding(.horizontal, 8)
+                    .frame(minHeight: 24)
+                    .contentShape(Rectangle())
+                }
+                .menuIndicator(.hidden)
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .fixedSize()
+                .disabled(!studio.isEditable)
+                .accessibilityLabel("Add Callout")
+                .accessibilityIdentifier("lutty.composite.toolbar.annotate")
+                .optionTooltip("Add Callout", detail: "Place a Highlight, Arrow, or numbered Step over the picture at the playhead.")
+            }
 
             PreviewTopStripDivider()
 
