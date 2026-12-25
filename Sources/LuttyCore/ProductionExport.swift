@@ -921,6 +921,11 @@ public enum ProductionExport {
                 } else {
                     warnings.append("Layer \(index + 1) \(config.kind.title) smart mask has untracked segments; export will hold the single-frame mask.")
                 }
+            } else if layer.strokes.isEmpty {
+                var track = grade.smartMattes.matte(for: config)?.track
+                if track == nil { track = await resolver.cachedTrack(for: config, source: source, grade: grade) }
+                if let track, let warning = MaskCoverage(track: track, config: config, timeline: grade.timeline, duration: duration)
+                    .warning(layer: index + 1, kind: config.kind) { warnings.append(warning) }
             }
         }
         return warnings
@@ -1101,14 +1106,14 @@ public enum ProductionExport {
                 }
             }
             let matte = grade.smartMattes.matte(for: config)
-            let findsNothing = checksTrack && layer.strokes.isEmpty && matte?.track.map { track in
-                let shown = maskedSegments(of: grade, config: config, duration: videoDurationForMasks ?? matte?.sourceDuration?.seconds)
-                return !shown.isEmpty && !track.findsAnything(in: shown.map {
-                    min($0.sourceStart, $0.sourceEnd)...max($0.sourceStart, $0.sourceEnd)
-                })
-            } == true
-            if matte == nil || matte?.isEmpty == true || findsNothing {
+            let coverage = checksTrack && layer.strokes.isEmpty ? matte?.track.map {
+                MaskCoverage(track: $0, config: config, timeline: grade.timeline,
+                             duration: videoDurationForMasks ?? matte?.sourceDuration?.seconds ?? 0)
+            } : nil
+            if matte == nil || matte?.isEmpty == true || coverage?.isEmpty == true {
                 smartMaskWarnings.append("Layer \(index + 1) \(config.kind.title) mask found no \(config.kind.rawValue); the layer is not applied.")
+            } else if let warning = coverage?.warning(layer: index + 1, kind: config.kind) {
+                smartMaskWarnings.append(warning)
             }
         }
         var warnings: [String] = smartMaskWarnings

@@ -264,24 +264,19 @@ public final class MaskTrackHandle: @unchecked Sendable, Equatable {
         return merged.contains { $0.start <= lo && $0.end >= hi }
     }
 
-    /// Whether the mask picks out anything in the frames shown for these ranges of source seconds. A range without
-    /// length is one held frame.
-    package func findsAnything(in ranges: [ClosedRange<Double>]) -> Bool {
-        var blank: Data?
-        return ranges.contains { range in
-            var index = nearestRecordIndex(to: range.lowerBound, maxDistance: localTolerance(atSeconds: range.lowerBound))
-                ?? records.firstIndex { $0.seconds >= range.lowerBound } ?? records.count
-            let first = index
-            while index < records.count, index == first || records[index].seconds < range.upperBound {
-                defer { index += 1 }
-                // Blank frames are packed alike, so only the first of them is decoded.
-                guard let payload = rawCompressedFrame(at: index)?.payload, payload != blank,
-                      let pixels = decodePixels(at: index) else { continue }
-                if pixels.contains(where: { $0 != 0 }) { return true }
-                blank = payload
-            }
-            return false
+    /// Whether the mask picks nothing out in the frame shown at `time`. A time that was never tracked, such as one where
+    /// an object was lost, has no mask either. `known` keeps the answer for each frame.
+    func isBlank(atSourceTime time: CMTime, known: inout [Int: Bool]) -> Bool {
+        guard time.isNumeric, covers(sourceSeconds: time.seconds),
+              let index = nearestRecordIndex(to: time.seconds, maxDistance: localTolerance(atSeconds: time.seconds)) else {
+            return true
         }
+        if let blank = known[index] { return blank }
+        // A blank frame packs down to almost nothing, so most frames needn't be unpacked.
+        let mayBeBlank = Int(records[index].compressedSize) <= width * height / 16 + 256
+        let blank = mayBeBlank && decodePixels(at: index)?.allSatisfy { $0 == 0 } != false
+        known[index] = blank
+        return blank
     }
 
     /// Extracts the already-compressed chunk payload for `index` so multi-segment pack merges
