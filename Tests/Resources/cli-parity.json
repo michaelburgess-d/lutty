@@ -6441,6 +6441,23 @@
       "reason": ""
     },
     {
+      "kind": "project",
+      "id": "projectDrafts",
+      "where": "Sources/LuttyProject/ProjectDraftStore.swift:1",
+      "cli": [
+        "draft create",
+        "draft list",
+        "draft update",
+        "draft keep",
+        "draft discard"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
       "kind": "workspaceMethod",
       "id": "enqueueCarouselSplit",
       "where": "Sources/LuttyApp/WorkspaceCarousel.swift:113",
@@ -9718,6 +9735,31 @@
     },
     {
       "id": "camera receive status",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "draft create",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "draft list",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "draft update",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "draft keep",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "draft discard",
       "inCapabilities": true,
       "inCLIdoc": true
     }

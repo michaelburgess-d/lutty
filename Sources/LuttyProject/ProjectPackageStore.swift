@@ -23,6 +23,7 @@ public enum ProjectPackageLayout: Sendable {
     public static let batchStateFileName = "batch.json"
     public static let collectionsFileName = "collections.json"
     public static let cliHistoryFileName = "cli-history.json"
+    public static let draftFileName = "draft.json"
     public static let thumbnailFileName = "thumbnail.jpg"
     public static let lockFileName = ".project.lock"
     public static let mediaDirectoryName = "media"
@@ -731,7 +732,91 @@ public enum ProjectPackageStore: Sendable {
         return false
     }
 
-    // MARK: - Save As, Consolidate & Spawn
+    // MARK: - Move, Save As, Consolidate & Spawn
+
+    /// Moves a `.luttyproj` package to a new path without replacing anything, refreshing sibling-relative
+    /// paths and remapping package-internal paths in `edits.sqlite` and sidecars so links and edits keep working.
+    public static func movePackage(
+        from sourceURL: URL,
+        to destinationURL: URL,
+        holdLock: Bool = true
+    ) async throws -> ProjectManifest {
+        let standardizedSource = sourceURL.standardizedFileURL
+        let standardizedDestination = destinationURL.standardizedFileURL
+
+        try validatePackageDirectory(at: standardizedSource, mustExist: true)
+        if standardizedSource == standardizedDestination {
+            return try readValidatedManifest(in: standardizedSource)
+        }
+        let sourcePrefix = standardizedSource.path == "/" ? "/" : standardizedSource.path + "/"
+        if standardizedDestination.path.hasPrefix(sourcePrefix) {
+            throw ProjectError.ioFailed("Destination cannot be placed inside the source project package.")
+        }
+        try validateDestinationForReplace(at: standardizedDestination, overwrite: false)
+
+        let destinationParent = standardizedDestination.deletingLastPathComponent()
+        try ensureNonSymlinkDirectory(at: destinationParent)
+
+        let lock: ProjectPackageLockHandle? = holdLock
+            ? try acquireLock(for: standardizedSource, exclusive: true)
+            : nil
+        defer { lock?.release() }
+
+        let opened = try await open(at: standardizedSource, readOnly: false)
+        do {
+            var updatedManifest = opened.manifest
+            updatedManifest.mediaItems = updatedManifest.mediaItems.map { ref in
+                var copy = ref
+                if ref.packageRelativePath == nil,
+                   let targetURL = ProjectPathResolver.resolve(
+                       mediaRef: ref,
+                       packageURL: standardizedSource,
+                       checkSymlinkEscape: true
+                   ).resolvedURL {
+                    copy.siblingRelativePath = ProjectPathResolver.relativePath(
+                        from: destinationParent,
+                        to: targetURL
+                    )
+                }
+                return copy
+            }
+            if var folderRef = updatedManifest.linkedFolder,
+               let folderURL = ProjectPathResolver.resolve(
+                   folderRef: folderRef,
+                   packageURL: standardizedSource
+               ).url {
+                folderRef.siblingRelativePath = ProjectPathResolver.relativePath(
+                    from: destinationParent,
+                    to: folderURL
+                )
+                updatedManifest.linkedFolder = folderRef
+            }
+            if updatedManifest != opened.manifest {
+                try saveManifest(updatedManifest, in: standardizedSource)
+            }
+            await opened.libraryStore.checkpointAndClose()
+        } catch {
+            await opened.libraryStore.checkpointAndClose()
+            throw error
+        }
+
+        do {
+            try FileManager.default.moveItem(at: standardizedSource, to: standardizedDestination)
+        } catch {
+            throw ProjectError.ioFailed(
+                "Could not move project package to '\(standardizedDestination.lastPathComponent)': \(error.localizedDescription)"
+            )
+        }
+
+        do {
+            let reopened = try await open(at: standardizedDestination, readOnly: false)
+            await reopened.libraryStore.checkpointAndClose()
+            return reopened.manifest
+        } catch {
+            try? FileManager.default.moveItem(at: standardizedDestination, to: standardizedSource)
+            throw error
+        }
+    }
 
     /// Clones the package cleanly to `destinationURL` (excluding `.project.lock` and transient SQLite WAL/SHM
     /// files), assigns a fresh project identity, updates every path that points into the package, and optionally
@@ -1574,7 +1659,7 @@ public enum ProjectPackageStore: Sendable {
         return try validateManifest(raw, supportedCapabilities: ProjectCapability.supported)
     }
 
-    internal static func ensureNonSymlinkDirectory(at url: URL) throws {
+    package static func ensureNonSymlinkDirectory(at url: URL) throws {
         var st = Darwin.stat()
         let rc = url.withUnsafeFileSystemRepresentation { path -> Int32 in
             guard let path else { errno = EINVAL; return -1 }
@@ -1960,6 +2045,7 @@ public enum ProjectPackageStore: Sendable {
         let excludedRootNames: Set<String> = [
             ProjectPackageLayout.lockFileName,
             ProjectPackageLayout.cliHistoryFileName,
+            ProjectPackageLayout.draftFileName,
             // Copied by its own store, so a save can't land halfway through.
             ProjectPackageLayout.editsDatabaseFileName,
             "\(ProjectPackageLayout.editsDatabaseFileName)-wal",

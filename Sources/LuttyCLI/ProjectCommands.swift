@@ -256,16 +256,13 @@ enum ProjectCommands {
                     .standardizedFileURL
                 if targetURL != opened.packageURL {
                     try Render.requireNewFile(targetURL)
-                    do {
-                        try FileManager.default.moveItem(at: opened.packageURL, to: targetURL)
-                    } catch {
-                        throw CLIError.failed("E_IO", "Could not rename project package: \(error.localizedDescription)")
-                    }
+                    _ = try await ProjectPackageStore.movePackage(
+                        from: opened.packageURL,
+                        to: targetURL,
+                        holdLock: false
+                    )
                     finalURL = targetURL
                     didRenamePackage = true
-                    // Reopen briefly so any package-relative managed media paths remap in edits.sqlite.
-                    let reopened = try await ProjectPackageStore.open(at: targetURL, readOnly: false)
-                    await reopened.libraryStore.checkpointAndClose()
                     ProjectWorkspaceBridge.removeProjectHistoryIfPresent(in: targetURL)
                 }
             }
@@ -1633,7 +1630,7 @@ enum ProjectCommands {
     }
 
     /// A new Reel of `sources`, whose shape follows them as it does in the app. An empty one waits for its first media.
-    private static func newReelState(_ sources: [UnifySource]) async -> ProjectUnifyState {
+    static func newReelState(_ sources: [UnifySource]) async -> ProjectUnifyState {
         ProjectUnifyState(commit: UnifyCommit(files: sources.map(\.url), options: await UnifyOptions.newReel(of: sources)),
                           canvasFollowsMedia: sources.isEmpty)
     }
@@ -1739,7 +1736,7 @@ enum ProjectCommands {
         }
     }
 
-    private static func parseKind(_ raw: String) throws -> ProjectKind {
+    static func parseKind(_ raw: String) throws -> ProjectKind {
         guard let kind = ProjectKind(cliName: raw) else {
             throw CLIError.usage("Kind must be one of edit, reel, composite, stream.")
         }
@@ -1785,7 +1782,7 @@ enum ProjectCommands {
         return stem.isEmpty ? kind.untitledName : stem
     }
 
-    private static func requireDirectory(_ url: URL, label: String) throws {
+    static func requireDirectory(_ url: URL, label: String) throws {
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue else {
             throw CLIError.failed("E_MEDIA", "The --\(label) directory does not exist: \(url.path).")
