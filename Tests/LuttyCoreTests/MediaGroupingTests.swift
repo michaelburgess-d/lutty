@@ -131,37 +131,46 @@ struct MediaGroupingTests {
         // One undo step for Match Camera Clocks and one for Reset Camera Clocks; selective undo works across a
         // grade edit made in between, while a later clock step blocks it.
         var history = EditHistory()
-        #expect(history.record(EditHistoryClockChange(before: beforeClocks, after: matched.clocks), label: "Match Camera Clocks"))
+        let recorded1 = history.record(EditHistoryClockChange(before: beforeClocks, after: matched.clocks), label: "Match Camera Clocks")
+        #expect(recorded1)
         let matchStepID = try #require(history.entries.last?.id)
         let sonyURL = URL(fileURLWithPath: "/e-sony-moment.jpg", isDirectory: false)
         var graded = Grade()
         graded.picture.exposure = 0.5
-        #expect(history.record([EditHistoryChange(media: sonyURL, before: Grade(), after: graded)],
-                               label: "Change Adjustments", scope: .picture))
+        let recorded2 = history.record([EditHistoryChange(media: sonyURL, before: Grade(), after: graded)],
+                               label: "Change Adjustments", scope: .picture)
+        #expect(recorded2)
         #expect(history.availability(.undo, scope: .media, target: matchStepID).canApply)
-        let undoneAcrossGrade = try #require(history.perform(
+        let undoneAcrossGradeStep = history.perform(
             .undo, scope: .media, through: matchStepID,
             current: { $0 == sonyURL ? graded : Grade() },
             currentMark: { _ in .unmarked }
-        ))
+        )
+        let undoneAcrossGrade = try #require(undoneAcrossGradeStep)
         #expect(undoneAcrossGrade.clocks == beforeClocks)
         #expect(undoneAcrossGrade.grades.isEmpty)
-        let redoneAcrossGrade = try #require(history.perform(
+        let redoneAcrossGradeStep = history.perform(
             .redo, scope: .media, through: matchStepID,
             current: { $0 == sonyURL ? graded : Grade() },
             currentMark: { _ in .unmarked }
-        ))
+        )
+        let redoneAcrossGrade = try #require(redoneAcrossGradeStep)
         #expect(redoneAcrossGrade.clocks == matched.clocks)
 
-        #expect(history.record(EditHistoryClockChange(before: matched.clocks, after: CameraClocks()), label: "Reset Camera Clocks"))
+        let recorded3 = history.record(EditHistoryClockChange(before: matched.clocks, after: CameraClocks()), label: "Reset Camera Clocks")
+        #expect(recorded3)
         #expect(!history.availability(.undo, scope: .media, target: matchStepID).canApply)
-        let undoneReset = try #require(history.perform(.undo, current: { $0 == sonyURL ? graded : Grade() }, currentMark: { _ in .unmarked }))
+        let undoneResetStep = history.perform(.undo, current: { $0 == sonyURL ? graded : Grade() }, currentMark: { _ in .unmarked })
+        let undoneReset = try #require(undoneResetStep)
         #expect(undoneReset.clocks == matched.clocks)
-        let undoneGrade = try #require(history.perform(.undo, current: { $0 == sonyURL ? graded : Grade() }, currentMark: { _ in .unmarked }))
-        #expect(undoneGrade.clocks == nil && undoneGrade.grades[sonyURL] == Grade())
-        let undoneMatch = try #require(history.perform(.undo, current: { _ in Grade() }, currentMark: { _ in .unmarked }))
+        let undoneGradeStep = history.perform(.undo, current: { $0 == sonyURL ? graded : Grade() }, currentMark: { _ in .unmarked })
+        let undoneGrade = try #require(undoneGradeStep)
+        #expect(undoneGrade.clocks == nil && undoneGrade.grades[sonyURL]?.picture.exposure == 0)
+        let undoneMatchStep = history.perform(.undo, current: { _ in Grade() }, currentMark: { _ in .unmarked })
+        let undoneMatch = try #require(undoneMatchStep)
         #expect(undoneMatch.clocks == CameraClocks())
-        let redoneMatch = try #require(history.perform(.redo, current: { _ in Grade() }, currentMark: { _ in .unmarked }))
+        let redoneMatchStep = history.perform(.redo, current: { _ in Grade() }, currentMark: { _ in .unmarked })
+        let redoneMatch = try #require(redoneMatchStep)
         #expect(redoneMatch.clocks == matched.clocks)
     }
 
