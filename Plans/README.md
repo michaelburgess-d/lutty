@@ -16,12 +16,10 @@ Photos, Video, Reel, Record, Lessons and Collections are activities. Use context
 
 ## What to build first
 
-0. **[188 · Pick, Look, Send](188-pick-look-send-NEXT.md), built, with the real camera left to check.** From a full camera card to finished exports: five-star photos first, pictures that appear at once, and one screen to style and send them.
-1. **[189 · Press ? to see every key](189-shortcut-guide-NEXT.md), built, with checks by a person left.** The keys are in order, every control shows its shortcut, and a panel lists all the keys that work on the current screen.
-2. **Check the recording clocks.** Record one real 30-minute take, as [141](141-edited-sources-and-sync-NEXT.md) sets out. The owner deferred it on 23 December 2026, and it comes next.
-3. **Protect current work.** Baseline the journeys with 97 and 160. Fix wrong output, lost edits, recording sync and silent mask failures in 99, 141 and 144. Begin the Sony and recording hardware checks independently.
-4. **Deliver one complete example per journey.** Use existing culling, Shot Match and Unify for a shoot. Use Composite presets and Clearer Speech for a talk. Use checked Find Frames picks and photos for an ordered collection with a simple PDF proof. Reuse current renderers, preview and CLI operations. None of these first versions requires a new model, an advanced editor or a full indexing pass.
-5. **Remove the most manual work.** Use measured corrections to prioritise the NEXT plans below. Add richer controls only where they help finish the job. Keep the three proposals editable, resumable and useful offline.
+1. **Check the recording clocks.** Record one real 30-minute take, as [141](141-edited-sources-and-sync-NEXT.md) sets out. The owner deferred it on 23 December 2026, and it comes next.
+2. **Protect current work.** Baseline the journeys with [97](97-ui-polish-pass-NEXT.md) and [160](160-workflow-benchmarks-NEXT.md). Fix wrong output, lost edits, recording sync and silent mask failures in [99](99-robustness-performance-and-code-quality-pass-NEXT.md), [141](141-edited-sources-and-sync-NEXT.md) and [144](144-masks-and-portraits-NEXT.md). Begin the Sony and recording hardware checks independently.
+3. **Deliver one complete example per journey.** Use existing culling, Shot Match and Unify for a shoot. Use Composite presets and Clearer Speech for a talk. Use checked Find Frames picks and photos for an ordered collection with a simple PDF proof. Reuse current renderers, preview and CLI operations. None of these first versions requires a new model, an advanced editor or a full indexing pass.
+4. **Remove the most manual work.** Use measured corrections to prioritise the NEXT plans below. Add richer controls only where they help finish the job. Keep the three proposals editable, resumable and useful offline.
 
 ### Where to stop the first implementation
 
@@ -79,7 +77,6 @@ NEXT is the active backlog across these stages. Release scope is decided separat
 | NEXT | What it protects |
 |---|---|
 | [97 · Everyday UX](97-ui-polish-pass-NEXT.md) and [160 · Comparative benchmarks](160-workflow-benchmarks-NEXT.md) | Measure hands-on time, corrections and quality on complete tasks. |
-| [189 · Press ? to see every key](189-shortcut-guide-NEXT.md) | Learn the shortcuts on the screen where they work. |
 | [99 · Recovery and inspection](99-robustness-performance-and-code-quality-pass-NEXT.md) | Checkpoints, safe relinking and verification of delivered files. |
 | [141 · Edited sources and sync](141-edited-sources-and-sync-NEXT.md) | The same edits and timing through Video, Reel and Composite. Validate clock readings on a real 30-minute take before correction. |
 | [125 · Responsiveness](125-performance-overhaul-NEXT.md) | Fast browsing, accurate previews and automatic proxies. |
@@ -88,17 +85,37 @@ NEXT is the active backlog across these stages. Release scope is decided separat
 | [142 · Automation and CLI](142-automation-and-cli-NEXT.md) | Inspect, proof and apply the same decisions in every workflow. |
 | [94 · macOS integration](94-macos-platform-apis-NEXT.md) | Adopt platform capabilities where they remove steps. Signing-dependent extensions stay deferred. |
 
+## Other wanted ideas
+
+Unbuilt follow-ups not covered by a plan above:
+
+- **Fit music to length (musical ending):** shorten a Reel or Composite soundtrack on bar boundaries so its real ending lands on the final cut (`Ending: Fade out / Musical ending`, agreed 4 December 2026).
+- **Write five-star ratings into copied files:** embed Lutty picks as XMP ratings when exporting or copying so other apps see them.
+- **MKV follow-ups:** decide whether to bundle FFmpeg or keep an external install, and whether to add playback for unsupported codecs or retain subtitles and chapters.
+- **Cloud AI follow-ups:** background polling after quit, image streaming, private regional routing and optional local raster-to-vector tracing.
+
 ## DEFER
 
-| Area | Revisit only when the simpler path is insufficient |
-|---|---|
-| Photo and film | [181 · Professional scopes](181-professional-scopes-DEFER.md), [182 · Advanced mastering](182-advanced-mastering-DEFER.md), [52 · Upscaling](52-image-upscaling-LATER.md), burst reconstruction, stitching, focus stacking, specialist printing, a global catalogue and full mobile editing. |
-| Video | [150 · Multi-clip editor in a separate tab](150-multi-clip-editor-DEFER.md), [32 · Extra transitions](32-transitions-LATER.md), [61 · Extended keyframes](61-keyframes-LATER.md), [72 · Comic split-screen](72-unify-comic-split-screen-DEFER.md), [12 · Face redaction](12-face-privacy-LATER.md) and professional interchange. |
-| Teaching and live production | [183 · Stem separation](183-stem-separation-DEFER.md), [122 · Multicam](122-true-multicam-DEFER.md), [120 · Browser sources](120-browser-source-and-tab-capture-DEFERRED.md), direct broadcasting, virtual devices, complex switching and audio routing, hardware controllers and interactive course packages. |
-| Books and infrastructure | Free-form publishing, print production, film databases, cloud collaboration, plug-in architecture, distributed rendering and enterprise asset management. |
+Archived deferred plans (in git history). Revisit only when the simpler path is insufficient:
+
+| Plan | What it is | Why it waits |
+|---|---|---|
+| 12 · Face privacy & redaction | Track and blur faces or regions on export with a review strip | Not needed before core sharing and Hide Others in class recordings settle |
+| 32 · Transitions | Extra transitions and handles at single-clip timeline joins | Current dissolves and hard cuts cover everyday editing |
+| 52 · Still image upscaling | 2×/4× on-device still enlargement for tight crops | Wait until real tight-crop exports show Lanczos isn't enough |
+| 61 · Keyframed adjustments | Animate sliders, style strength, text and audio gain over time | High complexity; simple shot-level controls and Clip Motion cover most needs |
+| 72 · Unify comic split-screen | 3-panel comic cuts alternating with full-screen shots in Reels | Waits behind editable Reel proposals (Plan 146) |
+| 120 · Browser source & tab capture | Capture one browser tab directly as a live source | Detaching a tab into its own window works today with single-window capture |
+| 122 · True multicam | Synced multi-camera recording and live/post angle switching | Waits until Plan 141 proves single-camera sync, recovery and Composite sound |
+| 150 · Multi-clip editor | General non-linear Sequence editor in a separate tab | Owner decision: keep single-video editing simple; no priority plan depends on it |
+| 181 · Professional scopes | Live GPU waveform, parade, vectorscope, false colour and zebras | Plan 60 exposure guidance ships first; revisit only if traces are repeatedly needed |
+| 182 · Advanced wide-gamut mastering | Second wide-gamut mastering pipeline and destination proofing | Plan 147 owns fixes within the current pipeline; revisit only if visible losses remain |
+| 183 · Stem separation | Split a mixed soundtrack into voice, music and ambience stems | Revisit only if Clearer Speech and separate-track ducking (Plan 21) fall short |
+
+Also out of scope for now: burst reconstruction, stitching, focus stacking, specialist printing, a global catalogue, full mobile editing, professional interchange, direct broadcasting, virtual devices, complex audio routing, hardware controllers, interactive course packages, free-form publishing, print production, film databases, cloud collaboration, plug-ins, distributed rendering and enterprise asset management.
 
 Keep full VFX and 3D, general animation or raster authoring, cinema mastering and professional audio workstation features outside this roadmap. Simple instructional graphics and presenter background replacement belong within teaching.
 
 ## Working agreements
 
-Follow [AGENTS.md](../AGENTS.md) and the [UX criteria](../Docs/UX-CRITERIA.md). Every committed edit needs undo, Automation and CLI coverage. Verify results against independent references as well as preview/export agreement. Prefer existing bounded tests and CLI scenarios. Keep hardware runs, model qualification and comparative benchmarks in scripts and human checks. Retain the [UX follow-ups](ux-overhaul/FOLLOWUPS.md), [Sony research](sony-a7c2/README.md) and [DJI research](dji-avata-2/README.md).
+Follow [AGENTS.md](../AGENTS.md) and the [UX criteria](../Docs/UX-CRITERIA.md). Edits to media, timelines and projects need undo, Automation and CLI coverage. Verify results against independent references as well as preview/export agreement. Prefer existing bounded tests and CLI scenarios. Keep hardware runs, model qualification and comparative benchmarks in scripts and human checks. Retain the [Sony notes](sony-a7c2/README.md) and [DJI notes](dji-avata-2/README.md).
