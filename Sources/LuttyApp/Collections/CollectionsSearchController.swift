@@ -212,7 +212,19 @@ extension CollectionsController {
         NSApp.keyWindow?.makeFirstResponder(nil)
     }
 
+    /// Stops looking and keeps what was found, or closes the search when nothing was.
+    func stopSearch() {
+        guard case .searching(let query, _) = searchPhase, let found = searchSoFar else { return closeSearch() }
+        searchGeneration &+= 1
+        searchTask?.cancel()
+        searchSoFar = nil
+        addingSearchMatchIDs = []
+        searchPhase = .results(query: query, result: found)
+        if let collection = activeCollection { announce(found, in: collection) }
+    }
+
     private func forgetSearchResults() {
+        searchSoFar = nil
         searchGeneration &+= 1
         searchedSourceKeys = []
         addingSearchMatchIDs = []
@@ -247,6 +259,7 @@ extension CollectionsController {
                 guard self.searchGeneration == generation,
                       case .searching(let activeQuery, _) = self.searchPhase else { return }
                 switch update {
+                case .subtitles(let result): self.searchSoFar = result
                 case .readingText(let current, let total):
                     let files = total == 1 ? "1 file" : "\(total) files"
                     self.searchPhase = .searching(
@@ -266,6 +279,7 @@ extension CollectionsController {
                 let result = try await withTaskCancellationHandler { try await search.value } onCancel: { search.cancel() }
                 guard let self, self.searchGeneration == generation else { return }
                 self.searchTask = nil
+                self.searchSoFar = nil
                 self.searchPhase = .results(query: query, result: result)
                 self.announce(result, in: collection)
             } catch {

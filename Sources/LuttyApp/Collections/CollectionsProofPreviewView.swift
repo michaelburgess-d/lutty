@@ -91,8 +91,8 @@ struct CollectionsProofPreviewView: View {
                         ? "Page \(numbers) can’t be made"
                         : "Can’t make pages \(numbers)"
                     Button {
-                        if let first = issues.failed.first?.slots.first {
-                            collections.selectProofPage(placementID: first.placement.id)
+                        if let id = issues.failed.first.flatMap({ collections.pictureToSelect(on: $0) }) {
+                            collections.selectProofPage(placementID: id)
                         }
                     } label: {
                         HStack(spacing: 6) {
@@ -228,9 +228,16 @@ struct CollectionsProofPreviewView: View {
         return VStack(spacing: 6) {
             pageSheet(page: page, state: state, width: width, height: height, selectablePage: selectablePage)
                 .contentShape(Rectangle())
-                .onTapGesture {
-                    if selectablePage, let first = page.slots.first {
-                        collections.selectProofPage(placementID: first.placement.id)
+                .onTapGesture { location in
+                    guard selectablePage || page.slots.count > 1 else { return }
+                    // Pictures take their own clicks. A caption belongs to its picture, and a click beside them keeps
+                    // the selection when it is on this page already.
+                    let point = CGPoint(x: location.x / width * page.bounds.width,
+                                        y: (1 - location.y / height) * page.bounds.height)
+                    if let captioned = page.slots.first(where: { $0.captionRect?.contains(point) == true }) {
+                        collections.selectProofPage(placementID: captioned.placement.id)
+                    } else if !pageHasSelection, let id = collections.pictureToSelect(on: page) {
+                        collections.selectProofPage(placementID: id)
                     }
                 }
 
@@ -256,16 +263,6 @@ struct CollectionsProofPreviewView: View {
                     .frame(width: width, height: height)
                     .accessibilityHidden(true)
 
-                slotOverlays(
-                    page: page,
-                    width: width,
-                    height: height,
-                    rendered: rendered,
-                    isLoading: false,
-                    selectablePage: selectablePage,
-                    fills: fills
-                )
-
             case .loading(let last):
                 Rectangle()
                     .fill(LuttyTheme.panel)
@@ -283,16 +280,6 @@ struct CollectionsProofPreviewView: View {
                     }
                     .frame(width: width, height: height)
                     .accessibilityHidden(true)
-
-                slotOverlays(
-                    page: page,
-                    width: width,
-                    height: height,
-                    rendered: last,
-                    isLoading: true,
-                    selectablePage: selectablePage,
-                    fills: fills
-                )
 
             case .failed(let reason):
                 Rectangle()
@@ -325,6 +312,19 @@ struct CollectionsProofPreviewView: View {
                     .frame(width: width, height: height)
                     .accessibilityElement(children: .contain)
                     .accessibilityLabel("Page \(page.pageNumber) can’t be made, \(reason)")
+            }
+
+            // Outside the switch, so a drag goes on while its own changes are being drawn.
+            if let overlay = state.overlay {
+                slotOverlays(
+                    page: page,
+                    width: width,
+                    height: height,
+                    rendered: overlay.rendered,
+                    isLoading: overlay.isLoading,
+                    selectablePage: selectablePage,
+                    fills: fills
+                )
             }
         }
         .frame(width: width, height: height)

@@ -65,6 +65,7 @@ def collections(cli, root):
 
     # On-screen text is read in photos and films, merged across static stretches, and skipped with --no-text.
     sign, slide, slides = root / "sign.png", root / "slide.png", root / "Slides.mov"
+    noted, notes = root / "noted.png", root / "Notes.mov"
     card_script = """
 import CoreGraphics
 import CoreText
@@ -78,7 +79,7 @@ let attrs: [CFString: Any] = [
     kCTFontAttributeName: font,
     kCTForegroundColorAttributeName: CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 1),
 ]
-func writeCard(_ path: String, _ lines: [String]) {
+func writeCard(_ path: String, _ lines: [String], note: String? = nil) {
     let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
                         space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
     ctx.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
@@ -91,6 +92,11 @@ func writeCard(_ path: String, _ lines: [String]) {
                                    y: CGFloat(h) / 2 + CGFloat(lines.count - 1 - index * 2) * 38 - 18)
         CTLineDraw(line, ctx)
     }
+    if let note {
+        let small = [kCTFontAttributeName: CTFontCreateWithName("Helvetica-Bold" as CFString, 16, nil)] as CFDictionary
+        ctx.textPosition = CGPoint(x: 40, y: 30)
+        CTLineDraw(CTLineCreateWithAttributedString(CFAttributedStringCreate(nil, note as CFString, small)!), ctx)
+    }
     let dest = CGImageDestinationCreateWithURL(
         URL(fileURLWithPath: path) as CFURL, UTType.png.identifier as CFString, 1, nil)!
     CGImageDestinationAddImage(dest, ctx.makeImage()!, nil)
@@ -98,8 +104,9 @@ func writeCard(_ path: String, _ lines: [String]) {
 }
 writeCard(CommandLine.arguments[1], ["HARBOUR STATION"])
 writeCard(CommandLine.arguments[2], ["HARBOUR", "STATION"])
+writeCard(CommandLine.arguments[3], ["HARBOUR", "STATION"], note: "KIT")
 """
-    subprocess.run(["swift", "-", str(sign), str(slide)], input=card_script, text=True, check=True, timeout=60)
+    subprocess.run(["swift", "-", str(sign), str(slide), str(noted)], input=card_script, text=True, check=True, timeout=60)
     subprocess.run([
         "ffmpeg", "-v", "error", "-y",
         "-loop", "1", "-t", "3.5", "-r", "24", "-i", slide,
@@ -107,7 +114,13 @@ writeCard(CommandLine.arguments[2], ["HARBOUR", "STATION"])
         "-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0,format=yuv420p",
         "-c:v", "libx264", "-threads", "1", slides,
     ], check=True, timeout=30)
-    _pcall(cli, project, "project", "media", "add", sign, slides)
+    subprocess.run([
+        "ffmpeg", "-v", "error", "-y", "-loop", "1", "-t", "4", "-r", "24", "-i", slide,
+        "-loop", "1", "-t", "4", "-r", "24", "-i", noted,
+        "-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0,format=yuv420p",
+        "-c:v", "libx264", "-threads", "1", notes,
+    ], check=True, timeout=30)
+    _pcall(cli, project, "project", "media", "add", sign, slides, notes)
     call("create", "Slides")
     call("add", "Slides", sign)
     call("add", "Slides", slides, "--at", "5.0")
@@ -124,6 +137,11 @@ writeCard(CommandLine.arguments[2], ["HARBOUR", "STATION"])
     cov = {c["source"]: c for c in text_found["coverage"]}
     assert cov["sign.png"]["textInterval"] == 0 and cov["Slides.mov"]["textInterval"] > 0, cov
     assert call("search", "Slides", "glacier")["matches"] == []
+    # One small word added to a slide is read too.
+    call("create", "Notes")
+    call("add", "Notes", notes, "--at", "1.0")
+    small = call("search", "Notes", "kit")["matches"]
+    assert len(small) == 1 and small[0]["start"] >= 3.7, small
     no_text = call("search", "Slides", "harbour station", "--no-text")
     assert no_text["matches"] == [] and all("textInterval" not in c for c in no_text["coverage"]), no_text
     call("add", "Slides", slides, "--at", str(film_hit["seconds"]))
@@ -232,6 +250,7 @@ writeCard(CommandLine.arguments[2], ["HARBOUR", "STATION"])
     )
     _pcall(cli, project, "collection", "create", "Spring", env_overrides=styles_env)
     _pcall(cli, project, "collection", "add", "Spring", moved, "--plan", styled_plan, env_overrides=styles_env)
+    _pcall(cli, project, "collection", "set", "Spring", 1, "--note", "Private words", env_overrides=styles_env)
     page_set = _pcall(
         cli, project, "collection", "page", "Spring",
         "--page", "a5", "--orientation", "portrait", "--margin", "12", "--captions", "on", "--credits", "on",
@@ -269,6 +288,13 @@ writeCard(CommandLine.arguments[2], ["HARBOUR", "STATION"])
     make_video(film2, "0x308050", duration=0.5)
     cli.call("project", "init", project2, "--kind", "edit", without_workspace=True)
     _pcall(cli, project2, "project", "media", "add", photo2, film2)
+    # A title given after the style was applied uses the style's credit type.
+    _pcall(cli, project2, "collection", "create", "Later", env_overrides=styles_env)
+    _pcall(cli, project2, "collection", "add", "Later", film2, "--at", "0.2", env_overrides=styles_env)
+    _pcall(cli, project2, "collection", "style", "apply", "Monograph", "Later", env_overrides=styles_env)
+    _pcall(cli, project2, "collection", "source", "Later", film2, "--title", "Later Film", env_overrides=styles_env)
+    later = _pcall(cli, project2, "collection", "show", "Later", env_overrides=styles_env)["sources"][0]
+    assert later["creditFont"] == "Helvetica Neue" and abs(later["creditScale"] - 1.2) < 1e-6, later
     _pcall(cli, project2, "collection", "create", "Winter", env_overrides=styles_env)
     _pcall(cli, project2, "collection", "add", "Winter", photo2, env_overrides=styles_env)
     _pcall(cli, project2, "collection", "add", "Winter", film2, "--at", "0.2", env_overrides=styles_env)

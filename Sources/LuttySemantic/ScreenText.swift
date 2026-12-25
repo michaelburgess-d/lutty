@@ -45,13 +45,16 @@ public struct ScreenTextDocument: Codable, Equatable, Sendable {
 public enum ScreenText {
     public static let featureID = "media.screen-text"
     public static let modelID = "apple-vision-recognize-text"
-    public static let schemaVersion = 1
+    public static let schemaVersion = 2
     public static let defaultLongEdge = 1920
-    public static let lumaWidth = 160
-    public static let lumaHeight = 90
-    public static let lumaMeanThreshold = 0.012
-    public static let lumaChangedPixelThreshold = 16
-    public static let lumaChangedFractionThreshold = 0.002
+    /// Frames are compared at this size, where one changed digit in a caption still covers several cells.
+    static let lumaWidth = 480
+    static let lumaHeight = 270
+    static let lumaMeanThreshold = 0.012
+    static let lumaChangedCellThreshold = 10
+    /// This many changed cells close together are read again. Noise and compression change cells here and there.
+    static let lumaBlock = 16
+    static let lumaChangedCellsInBlock = 8
 
     private static let recognitionRevision = VNRecognizeTextRequestRevision3
 
@@ -429,7 +432,7 @@ public enum ScreenText {
                   ) else {
                 return false
             }
-            context.interpolationQuality = .low
+            context.interpolationQuality = .medium
             context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
             return true
         }
@@ -437,20 +440,19 @@ public enum ScreenText {
     }
 
     static func areFramesNearlySame(_ lhs: [UInt8], _ rhs: [UInt8]) -> Bool {
-        guard lhs.count == rhs.count, !lhs.isEmpty else { return false }
-        var totalDiff = 0
-        var changedCount = 0
+        guard lhs.count == rhs.count, lhs.count == lumaWidth * lumaHeight else { return false }
+        let across = (lumaWidth + lumaBlock - 1) / lumaBlock
+        var changed = [Int](repeating: 0, count: across * ((lumaHeight + lumaBlock - 1) / lumaBlock))
+        var total = 0
         for index in lhs.indices {
-            let diff = abs(Int(lhs[index]) - Int(rhs[index]))
-            totalDiff += diff
-            if diff >= lumaChangedPixelThreshold {
-                changedCount += 1
+            let difference = abs(Int(lhs[index]) - Int(rhs[index]))
+            total += difference
+            if difference >= lumaChangedCellThreshold {
+                changed[index / lumaWidth / lumaBlock * across + index % lumaWidth / lumaBlock] += 1
             }
         }
-        let count = Double(lhs.count)
-        let meanDiff = Double(totalDiff) / (count * 255.0)
-        let changedFraction = Double(changedCount) / count
-        return meanDiff < lumaMeanThreshold && changedFraction < lumaChangedFractionThreshold
+        return Double(total) / (Double(lhs.count) * 255) < lumaMeanThreshold
+            && changed.allSatisfy { $0 < lumaChangedCellsInBlock }
     }
 
     static func mergeStretches(_ samples: [(time: Double, lines: [String])]) -> [ScreenTextStretch] {

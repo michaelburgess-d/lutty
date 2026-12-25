@@ -195,12 +195,16 @@ final class CollectionsController: ObservableObject {
     /// Working copy during a slider drag or held Option-arrow reorder; committed on release as one undo step.
     @Published var liveCollection: MediaCollection?
     var liveEditLabel: String?
+    /// The picture whose focal point is being moved. Each picture gets its own undo step.
+    var liveFocalPlacementID: UUID?
     var reorderCommitTask: Task<Void, Never>?
 
     // MARK: - Search State (Transient — never saved or logged)
 
     @Published var searchQuery = ""
     @Published var searchPhase: CollectionSearchPhase = .idle
+    /// Subtitle matches to show while the pictures are still being read.
+    @Published var searchSoFar: CollectionSearchResult?
     @Published var wantsSearchFocus = false
     @Published var addingSearchMatchIDs: Set<Int> = []
     var searchGeneration = 0
@@ -238,6 +242,8 @@ final class CollectionsController: ObservableObject {
     var shownProofPages: [[UUID]: (key: CollectionsProofPageKey, page: CollectionProofPreviewPage)] = [:]
     var proofPageResolutions: [CollectionsProofPageKey: [CollectionProofPreviewPage.SlotResolution]] = [:]
     var proofPageErrors: [CollectionsProofPageKey: String] = [:]
+    /// Which picture stopped a page from being made.
+    var proofPageFailedPictures: [CollectionsProofPageKey: UUID] = [:]
     var proofTasks: [CollectionsProofPageKey: Task<Void, Never>] = [:]
     var largeTask: Task<Void, Never>?
     var stateRefreshTask: Task<Void, Never>?

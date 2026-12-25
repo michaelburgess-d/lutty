@@ -44,6 +44,8 @@ public struct CollectionSearchResult: Codable, Equatable, Sendable {
 
 public enum CollectionSearch {
     public enum Progress: Equatable, Sendable {
+        /// Everything found in subtitles, which takes a moment. Pictures and on-screen text can take minutes.
+        case subtitles(CollectionSearchResult)
         case readingText(current: Int, total: Int)
     }
 
@@ -64,29 +66,6 @@ public enum CollectionSearch {
         var pictures: [CollectionSearchResult.Match] = []
         var coverage: [CollectionSearchResult.Coverage] = []
         var textReadIndex = 0
-
-        var vector: [Float]?
-        var indexed: [String: SemanticIndexStore.StoredItem] = [:]
-        var pictureProblem = "no search model is installed."
-        if let model, !ready.isEmpty {
-            do {
-                _ = try await SemanticIndexer().index(urls: ready.map(\.url), model: model, store: store)
-                // By the file as it is now. A replaced film can still have its old pictures saved under the same path.
-                let wanted = Dictionary(ready.compactMap { source in
-                    (try? SemanticIndexStore.identityHash(for: source.url, modelID: model.modelID, modelVersion: model.modelVersion))
-                        .map { ($0, source.path) }
-                }, uniquingKeysWith: { first, _ in first })
-                for item in try store.fetchAll(modelID: model.modelID, modelVersion: model.modelVersion) {
-                    if let path = wanted[item.identityHash] { indexed[path] = item }
-                }
-                vector = try await model.embedQuery(query)
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                // Subtitles can still be searched.
-                pictureProblem = error.localizedDescription
-            }
-        }
 
         for source in sources {
             try Task.checkCancellation()
@@ -118,11 +97,53 @@ public enum CollectionSearch {
                 }
                 if row.tracks.isEmpty, row.problems.isEmpty { row.problems.append("No subtitles.") }
             }
+        }
+        if !dialogue.isEmpty {
+            var soFar = coverage
+            for index in soFar.indices where readyIDs.contains(sources[index].id) {
+                soFar[index].problems.append("The search was stopped before it read the picture.")
+            }
+            progress?(.subtitles(CollectionSearchResult(matches: dialogue, coverage: soFar)))
+        }
+
+        var vector: [Float]?
+        var indexed: [String: SemanticIndexStore.StoredItem] = [:]
+        var pictureProblem = "no search model is installed."
+        if let model, !ready.isEmpty {
+            do {
+                _ = try await SemanticIndexer().index(urls: ready.map(\.url), model: model, store: store)
+                // By the file as it is now. A replaced film can still have its old pictures saved under the same path.
+                let wanted = Dictionary(ready.compactMap { source in
+                    (try? SemanticIndexStore.identityHash(for: source.url, modelID: model.modelID, modelVersion: model.modelVersion))
+                        .map { ($0, source.path) }
+                }, uniquingKeysWith: { first, _ in first })
+                for item in try store.fetchAll(modelID: model.modelID, modelVersion: model.modelVersion) {
+                    if let path = wanted[item.identityHash] { indexed[path] = item }
+                }
+                vector = try await model.embedQuery(query)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                // Subtitles can still be searched.
+                pictureProblem = error.localizedDescription
+            }
+        }
+
+        for (index, source) in sources.enumerated() where readyIDs.contains(source.id) {
+            try Task.checkCancellation()
+            var row = coverage[index]
+            defer { coverage[index] = row }
+            let placements = collection.placements.filter { $0.sourceID == source.id }
             if includeText {
                 textReadIndex += 1
                 progress?(.readingText(current: textReadIndex, total: ready.count))
                 do {
                     let document = try await ScreenText.read(source.url, kind: source.kind)
+                    // Reading a long film takes minutes, and it may have been replaced meanwhile.
+                    guard source.state() == .ready else {
+                        row.problems.append("The file changed during the search.")
+                        continue
+                    }
                     row.textInterval = document.interval
                     for stretch in document.stretches {
                         guard let matchedLine = try ScreenText.firstMatch(in: stretch, query: query) else { continue }

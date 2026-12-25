@@ -14,6 +14,10 @@ public struct ProjectCollections: Codable, Equatable, Sendable {
         var other: MediaCollection?
         var id: UUID
         var index: Int
+        /// Set when only the page set-up changed. `other` is then nil and `pageStyle` holds the other side, so trying
+        /// page options doesn't push edits to a large collection out of undo.
+        var changesPageStyleOnly: Bool?
+        var pageStyle: CollectionPageStyle?
     }
 
     public var schemaVersion = Self.currentSchemaVersion
@@ -93,7 +97,16 @@ public struct ProjectCollections: Codable, Equatable, Sendable {
 
     private mutating func commit(_ label: String, id: UUID, to collection: MediaCollection?) {
         let index = items.firstIndex { $0.id == id } ?? items.count
-        undoSteps.append(swap(Step(label: label, other: collection, id: id, index: index)))
+        var step = Step(label: label, other: collection, id: id, index: index)
+        if let collection, var before = self[id] {
+            before.pageStyle = collection.pageStyle
+            if before == collection {
+                step.other = nil
+                step.changesPageStyleOnly = true
+                step.pageStyle = collection.pageStyle
+            }
+        }
+        undoSteps.append(swap(step))
         redoSteps = []
         // Bounded by size, not only by count, because each step holds a whole collection.
         var size = 0
@@ -107,7 +120,11 @@ public struct ProjectCollections: Codable, Equatable, Sendable {
     /// Puts the step's side in place and returns the step that goes back.
     private mutating func swap(_ step: Step) -> Step {
         var back = step
-        if let index = items.firstIndex(where: { $0.id == step.id }) {
+        if step.changesPageStyleOnly == true {
+            guard let index = items.firstIndex(where: { $0.id == step.id }) else { return back }
+            back.pageStyle = items[index].pageStyle
+            items[index].pageStyle = step.pageStyle
+        } else if let index = items.firstIndex(where: { $0.id == step.id }) {
             back.other = items[index]
             back.index = index
             if let other = step.other { items[index] = other } else { items.remove(at: index) }
