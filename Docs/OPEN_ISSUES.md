@@ -37,6 +37,15 @@ All are described in [what to fix first](../Plans/scenarios/investigation.md), w
 - **Holding ⌥←** refreshes the whole set once for every key repeat.
 - **Not tested:** sending, Stop, Retry, quitting while a Reel is being prepared and switching project have no automated test. Speed with a large set or 4K clips is unknown.
 
+## Repeated shots, Suggest Ten, Check Exposure and the Shared list · 25 December 2026
+
+None of this has been seen in the open app.
+
+- **Reels:** on a slow beat the end of a clip can freeze for about 0.2 s. The playhead can jump after two shots of one recording change places. Steady, constant sound is scored on picture alone. Edit for Me encodes grades on the main thread, which may stall with many files.
+- **Suggest Ten** hasn't been tried on a real shoot of about 200 photos.
+- **Check Exposure** can count vivid colours in a RAW as lost.
+- **Shared list:** a moved original isn't found when another file has its old place. The edit recorded for a high-frame-rate clip leaves out its speed change. Reopening a shared virtual copy puts its edit on the main photo. Photos sent from the camera can be gone later.
+
 ## Linked looks, colour changes and Remembered Tweaks (Plans 153, 151 and 92) · 25 December 2026
 
 - **Not seen in the app yet:** the link menus, picking a colour, Show Area, the curve, and the tweak chips, suggestion and settings.
