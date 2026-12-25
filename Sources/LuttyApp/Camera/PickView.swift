@@ -79,10 +79,17 @@ struct PickView: View {
             DeskPanel(symbol: "exclamationmark.triangle", title: "Lutty cannot read \(name)", lines: [reason],
                       actionTitle: "Try Again", action: desk.readAgain)
         case .ready:
-            DeskPanel(symbol: "photo.on.rectangle.angled", title: "No pictures \(desk.source.place)", lines: [
-                desk.source == .photos ? "Screenshots and screen recordings are left out."
-                    : "Photos that are only in iCloud are not on the iPhone. Choose Photos for those.",
-            ])
+            if desk.source == .photos, desk.isLimitedPhotos {
+                DeskPanel(symbol: "lock", title: "Lutty can only see selected photos", lines: [
+                    "Photos access is set to Selected Photos, so new pictures do not appear here.",
+                    "Allow Full Access for Lutty in System Settings, under Privacy & Security › Photos, then try again.",
+                ], actionTitle: "Open Privacy Settings", action: desk.openPhotosSettings, others: [.init("Try Again", desk.tryAgain)])
+            } else {
+                DeskPanel(symbol: "photo.on.rectangle.angled", title: "No pictures \(desk.source.place)", lines: [
+                    desk.source == .photos ? "Screenshots and screen recordings are left out."
+                        : "Photos that are only in iCloud are not on the iPhone. Choose Photos for those.",
+                ])
+            }
         }
     }
 
@@ -216,6 +223,9 @@ struct PickView: View {
             } else {
                 note(reason, [.init("Try Again", desk.readAgain)])
             }
+        } else if desk.source == .photos, desk.isLimitedPhotos {
+            note("Photos access is limited to selected photos. New photos will not appear until you allow Full Access.",
+                 [.init("Open Privacy Settings", desk.openPhotosSettings)])
         }
     }
 
@@ -434,8 +444,9 @@ struct DeskBar<Extra: View>: View {
 
             extra()
             Spacer(minLength: 4)
-            if handover.progress?.isWaiting == true {
-                Text("The camera is disconnected. The rest follows when it is back.")
+            if let progress = handover.progress, progress.isWaiting {
+                Text(progress.isPhone ? "The iPhone is disconnected. The rest follows when it is back."
+                     : "The camera is disconnected. The rest follows when it is back.")
                     .font(LuttyTheme.secondaryFont).lineLimit(2).multilineTextAlignment(.trailing)
                     .accessibilityIdentifier("lutty.camera.waiting")
             }

@@ -51,12 +51,12 @@ public final class RollFileCache: Sendable {
         return root.appending(path: name, directoryHint: .isDirectory)
     }
 
-    /// The cached file, if it is complete. Without a `size`, a file that has its name is complete.
+    /// The cached file, if it is complete. Without a `size`, any non-empty file with its name is complete.
     func existing(_ item: RollItem.ID, name: String, size: UInt64?) -> URL? {
         let url = folder(item).appending(path: name)
         var info = stat()
         guard lstat(url.path(percentEncoded: false), &info) == 0, info.st_mode & S_IFMT == S_IFREG,
-              size == nil || size == UInt64(info.st_size) else { return nil }
+              size.map({ info.st_size >= 0 && UInt64(info.st_size) == $0 }) ?? (info.st_size > 0) else { return nil }
         try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: folder(item).path(percentEncoded: false))
         return url
     }

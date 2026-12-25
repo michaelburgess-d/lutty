@@ -35,13 +35,17 @@ public enum PhotosError: LocalizedError, Equatable, Sendable {
 }
 
 /// Whether this program may read Apple Photos.
-public enum PhotosAccess: Sendable {
-    case allowed, refused, notAsked
+public enum PhotosAccess: Equatable, Sendable {
+    case allowed, limited, refused, notAsked
+
+    /// True when Photos lets Lutty read at least some items.
+    public var canRead: Bool { self == .allowed || self == .limited }
 
     /// Shows nothing to the person.
     public static func current() -> PhotosAccess {
         switch PHPhotoLibrary.authorizationStatus(for: .readWrite) {
-        case .authorized, .limited: .allowed
+        case .authorized: .allowed
+        case .limited: .limited
         case .notDetermined: .notAsked
         case .denied, .restricted: .refused
         @unknown default: .refused
@@ -59,23 +63,61 @@ public enum PhotosAccess: Sendable {
     }
 }
 
+/// Filters applied when listing Apple Photos so large libraries skip unrelated assets early.
+public struct PhotosQuery: Sendable {
+    public var limit: Int
+    public var kind: RollItem.Kind?
+    public var since: CameraClock?
+
+    public init(limit: Int = 500, kind: RollItem.Kind? = nil, since: CameraClock? = nil) {
+        self.limit = limit
+        self.kind = kind
+        self.since = since
+    }
+}
+
 /// Apple Photos and an iPhone on a cable, or what stands in for them. Making a roll asks for nothing yet.
 public struct PhotoSources: Sendable {
     public var access: @Sendable () -> PhotosAccess
     public var requestAccess: @Sendable () async -> PhotosAccess
-    /// The newest `limit` photos and clips in Photos.
-    public var photos: @Sendable (_ limit: Int) -> any CameraRoll
+    /// The newest photos and clips in Photos matching the query.
+    public var photos: @Sendable (PhotosQuery) -> any CameraRoll
     public var iPhone: @Sendable () -> any CameraRoll
+    /// True when an iPhone is connected by USB right now. Never opens a session.
+    public var isPhoneAvailable: @Sendable () -> Bool
 
     static let real = PhotoSources(access: { PhotosAccess.current() }, requestAccess: { await PhotosAccess.request() },
-                                   photos: { PhotosRoll(limit: $0) }, iPhone: { PhoneRoll() })
+                                   photos: { PhotosRoll(limit: $0.limit, kind: $0.kind, since: $0.since) },
+                                   iPhone: { PhoneRoll() },
+                                   isPhoneAvailable: { ImageCaptureConnector.shared.hasPhone })
 
-    /// One made-up roll for both. The oldest photo is only in iCloud. With `isRefused`, Photos may not be read and the
+    /// One made-up roll for both. The oldest photo is only in iCloud. With `.refused`, Photos may not be read and the
     /// iPhone is locked.
-    static func pretend(isRefused: Bool, stock: @escaping @Sendable () -> [SimulatedCamera.Stock]) -> PhotoSources {
-        PhotoSources(access: { isRefused ? .refused : .allowed }, requestAccess: { isRefused ? .refused : .allowed },
-                     photos: { PretendPhotosRoll(stock(), limit: $0, problem: isRefused ? .notAllowed : nil, hasCloud: true) },
-                     iPhone: { PretendPhotosRoll(stock(), problem: isRefused ? .phoneLocked : nil) })
+    static func pretend(access: PhotosAccess, stock: @escaping @Sendable () -> [SimulatedCamera.Stock]) -> PhotoSources {
+        let isBlocked = !access.canRead
+        return PhotoSources(
+            access: { access },
+            requestAccess: { access },
+            photos: { PretendPhotosRoll(stock(), query: $0, problem: isBlocked ? .notAllowed : nil, hasCloud: true) },
+            iPhone: { PretendPhotosRoll(stock(), query: .init(limit: .max), problem: access == .refused ? .phoneLocked : nil) },
+            isPhoneAvailable: { access != .refused }
+        )
+    }
+
+    /// Turns a photo or clip filename stem into a safe, source-independent name (stripping iOS's `IMG_E` edit prefix).
+    static func cleanStem(_ raw: String) -> String {
+        let base = raw.hasPrefix("IMG_E") ? "IMG_\(raw.dropFirst(5))" : raw
+        return base.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
+    }
+}
+
+extension CameraClock {
+    /// Whole-second local clock from a `Date`, shared by `PhotosRoll` and `PhoneRoll` so the same picture gets the same ID.
+    init(photoDate date: Date, zone: TimeZone = .current) {
+        let seconds = floor(date.timeIntervalSince1970)
+        let whole = Date(timeIntervalSince1970: seconds)
+        let local = max(0, seconds + Double(zone.secondsFromGMT(for: whole)))
+        self.init(milliseconds: UInt64(local) * 1000)
     }
 }
 
@@ -103,36 +145,48 @@ extension VerifiedCopy {
 
 /// Stands in for Photos and for an iPhone, so that no test and no screenshot reaches the person's own pictures.
 final class PretendPhotosRoll: CameraRoll {
-    private let stock: [SimulatedCamera.Stock]
+    private let listed: [RollItem]
+    private let filesByID: [RollItem.ID: [(kind: CardFile.Kind, url: URL)]]
     private let problem: PhotosError?
     /// The items that have to be downloaded first.
     private let inCloud: OSAllocatedUnfairLock<Set<RollItem.ID>>
 
-    init(_ stock: [SimulatedCamera.Stock], limit: Int = .max, problem: PhotosError?, hasCloud: Bool = false) {
-        let sorted = stock.sorted { $0.item.taken > $1.item.taken }
-        self.stock = Array(sorted.prefix(limit))
+    init(_ stock: [SimulatedCamera.Stock], query: PhotosQuery = .init(limit: .max), problem: PhotosError?, hasCloud: Bool = false) {
+        var full = RollIndex<[(kind: CardFile.Kind, url: URL)]>()
+        full.add(stock.map { ($0.item, $0.files) })
+        let oldest = hasCloud ? full.items.last { $0.kind == .photo }?.id : nil
+        let filtered = full.items.filter { item in
+            if let kind = query.kind, item.kind != kind { return false }
+            if let since = query.since, item.taken < since { return false }
+            return true
+        }
+        listed = Array(filtered.prefix(query.limit))
+        var map: [RollItem.ID: [(kind: CardFile.Kind, url: URL)]] = [:]
+        for item in full.items {
+            if let files = full[item.id] { map[item.id] = files }
+        }
+        filesByID = map
         self.problem = problem
-        let oldest = hasCloud ? sorted.last { $0.item.kind == .photo } : nil
-        inCloud = OSAllocatedUnfairLock(initialState: Set([oldest?.item.id].compactMap { $0 }))
+        inCloud = OSAllocatedUnfairLock(initialState: Set([oldest].compactMap { $0 }))
     }
 
     func items() -> AsyncThrowingStream<[RollItem], any Error> {
         AsyncThrowingStream { continuation in
             if let problem { return continuation.finish(throwing: problem) }
-            continuation.yield(stock.map(\.item))
+            continuation.yield(listed)
             continuation.finish()
         }
     }
 
-    private func find(_ item: RollItem) throws -> SimulatedCamera.Stock {
-        guard let found = stock.first(where: { $0.item.id == item.id }) else { throw PhotosError.missing(item.name) }
+    private func find(_ item: RollItem) throws -> [(kind: CardFile.Kind, url: URL)] {
+        guard let found = filesByID[item.id] else { throw PhotosError.missing(item.name) }
         return found
     }
 
     func needsDownload(_ item: RollItem) async -> Bool { inCloud.withLock { $0.contains(item.id) } }
 
     func preview(_ item: RollItem, _ size: RollPreview, _ urgency: RollUrgency) async throws -> Data {
-        guard let file = RollFile.quick.choose(from: try find(item).files, kind: { $0.kind }).first else { throw PhotosError.unreadable(item.name) }
+        guard let file = RollFile.quick.choose(from: try find(item), kind: { $0.kind }).first else { throw PhotosError.unreadable(item.name) }
         let isSmall = await needsDownload(item)
         let screen = file.kind == .movie ? try await CardPreview.screen(clip: file.url)
             : try await offThread { try CardPreview.screen(photo: file.url) }
@@ -141,7 +195,7 @@ final class PretendPhotosRoll: CameraRoll {
     }
 
     func files(_ item: RollItem, _ which: RollFile, progress: @escaping @Sendable (Double) -> Void) async throws -> [URL] {
-        let files = which.choose(from: try find(item).files, kind: { $0.kind })
+        let files = which.choose(from: try find(item), kind: { $0.kind })
         if await needsDownload(item) {
             for step in 1...4 {
                 try await Task.sleep(for: .milliseconds(100))

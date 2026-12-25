@@ -56,7 +56,7 @@ extension CameraDeskServices {
             }
         }
         var photos = CameraHardware.current.photos
-        if folder != nil, photos.access() == .allowed {
+        if folder != nil, photos.access().canRead {
             photos.photos = { _ in roll }
             photos.iPhone = { roll }
         }

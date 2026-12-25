@@ -127,6 +127,9 @@ public final class ImageCaptureConnector: NSObject, CameraConnector, ICDeviceBro
         vendor == appleVendor && transport == ICDeviceTransport.transportTypeUSB.rawValue
     }
 
+    /// True when an iPhone or iPad is currently connected by USB. Opens no session.
+    var hasPhone: Bool { state.withLockUnchecked { !$0.phones.isEmpty } }
+
     /// The connected phone, or an error once `limit` has passed without one. macOS takes a moment to list it.
     func phone(within limit: Duration) async throws -> PhoneLink {
         startBrowsing()

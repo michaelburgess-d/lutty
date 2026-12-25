@@ -52,7 +52,13 @@ public struct CameraHardware: Sendable {
             watcher = SimulatedWatcher(link)
         }
         cameraOnUSB = { value == "simulated-blocked" ? "Sony A7C II" : nil }
-        photos = .pretend(isRefused: environment["LUTTY_PHOTOS"] == "refused") {
+        let photosAccess: PhotosAccess = switch environment["LUTTY_PHOTOS"] {
+        case "refused": .refused
+        case "limited": .limited
+        case "not-asked": .notAsked
+        default: .allowed
+        }
+        photos = .pretend(access: photosAccess) {
             folder.map(SimulatedCamera.stock) ?? SimulatedCamera.phoneStock()
         }
         connector = SimulatedConnector(SimulatedCamera(isPlugged: link == .remote) {
@@ -84,9 +90,9 @@ extension SimulatedCamera {
             guard let kind = CardFile.Kind(fileExtension: url.pathExtension), let reader = try? CardFileReader(url) else { continue }
             let stem = url.deletingPathExtension().lastPathComponent
             let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-            // The card has one folder here, so a name counts once.
-            guard groups[stem]?.files.contains(where: { $0.kind == kind }) != true else { continue }
-            groups[stem, default: .init(stem: stem, files: [])].files.append(
+            let key = "\(url.deletingLastPathComponent().path)/\(stem)"
+            guard groups[key]?.files.contains(where: { $0.kind == kind }) != true else { continue }
+            groups[key, default: .init(stem: stem, files: [])].files.append(
                 .init(url: url, kind: kind, size: UInt64(reader.size), modified: modified, isLocked: false))
         }
         return groups.values.flatMap(VolumeRoll.read).map { item, files in Stock(item: item, files: files.map { ($0.kind, $0.url) }) }

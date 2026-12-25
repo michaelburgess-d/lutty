@@ -72,21 +72,24 @@ extension CameraCommands {
         var which: RollFile
 
         /// Stops listing as soon as the answer cannot change: lists arrive newest first.
-        func fetch(from roll: some CameraRoll, called words: (subject: String, place: String) = ("The card", "on the card"))
+        func fetch(from roll: some CameraRoll, called words: (subject: String, place: String) = ("The card", "on the card"),
+                   hasCameraStars: Bool = true)
             async throws -> (photos: [Fetched], reason: String, listing: Double) {
             let start = ContinuousClock.now
             var photos: [RollItem] = [], starred: [RollItem] = []
             // Stars given and pictures rejected in Lutty count as they do on the Camera page.
             let marks = await RollMarkStore.standard.all()
             func mark(_ item: RollItem) -> MediaMark { MediaMark(chosen: marks[item.id], cameraStars: item.rating) }
+            // Photos and iPhones carry no camera-side stars, so without Lutty picks the newest photos decide at once.
+            let mayHaveStars = !ignoresStars && (hasCameraStars || marks.values.contains(.pick))
             for try await items in roll.items() {
                 photos = items.filter { $0.kind == .photo && mark($0) != .reject }
                 if onlyNew {
                     let new = await RollHistoryStore.standard.isNew(photos)
                     photos.removeAll { !new.contains($0.id) }
                 }
-                starred = ignoresStars ? [] : photos.filter { mark($0) == .pick }
-                if starred.count >= count || (ignoresStars && photos.count >= count) { break }
+                starred = mayHaveStars ? photos.filter { mark($0) == .pick } : []
+                if starred.count >= count || (!mayHaveStars && photos.count >= count) { break }
             }
             let chosen = (starred.isEmpty ? photos : starred).prefix(count)
             guard !chosen.isEmpty else {
@@ -96,8 +99,15 @@ extension CameraCommands {
             let listing = CameraCommands.seconds(.now - start)
             var fetched: [Fetched] = []
             for item in chosen {
+                guard item.canOpen else {
+                    throw CLIError.failed("E_OPERATION", "\(item.name) is in a RAW format Lutty cannot open. Use photos fetch to copy the file instead.")
+                }
                 let start = ContinuousClock.now
-                guard let file = try await roll.files(item, which, progress: { _ in }).first else {
+                var file = try await roll.files(item, which, progress: { _ in }).first
+                if let candidate = file, which == .best, !GradeEngine.isStill(candidate) {
+                    file = try await roll.files(item, .quick, progress: { _ in }).first
+                }
+                guard let file else {
                     throw CameraError.card("\(item.name) has no file Lutty can use.")
                 }
                 fetched.append(Fetched(item: item, mark: mark(item), file: file, seconds: CameraCommands.seconds(.now - start)))
@@ -123,7 +133,10 @@ extension CameraCommands {
             let from = try PhotosCommands.source(name, c)
             source = from.rawValue
             notRestored = []
-            do { found = try await choice.fetch(from: try await PhotosCommands.roll(from), called: from.words) } catch { throw failure(error) }
+            do {
+                found = try await choice.fetch(from: try await PhotosCommands.roll(from, kind: .photo),
+                                               called: from.words, hasCameraStars: false)
+            } catch { throw failure(error) }
         } else if let volume = try await cardVolume(c) {
             source = "card"
             notRestored = []

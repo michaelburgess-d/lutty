@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import LuttyCamera
 import LuttyCore
@@ -33,13 +34,22 @@ enum PhotosCommands {
         Source(rawValue: try c.choice(name, from: Source.allCases.map(\.rawValue), label: "from")) ?? .photos
     }
 
-    /// The roll to read. For Photos this asks macOS for access if nobody has been asked yet.
-    static func roll(_ source: Source, limit: Int = 5_000) async throws -> any CameraRoll {
+    /// The roll to read. For Photos this asks macOS for access when run from a terminal, and fails fast otherwise.
+    static func roll(_ source: Source, limit: Int = 5_000, kind: RollItem.Kind? = nil,
+                     since: CameraClock? = nil) async throws -> any CameraRoll {
         let sources = CameraHardware.current.photos
         guard source == .photos else { return sources.iPhone() }
-        if sources.access() == .notAsked { try await PhotosPermission.ask() }
-        guard sources.access() == .allowed else { throw PhotosError.notAllowed }
-        return sources.photos(limit)
+        if sources.access() == .notAsked {
+            guard isatty(STDIN_FILENO) != 0 else {
+                throw CLIError.failed(PhotosPermission.code,
+                    "Photos has not been allowed for this app yet, and there is no terminal here to answer macOS. "
+                    + "Run the command from an interactive terminal and choose Allow, or turn it on in "
+                    + "System Settings › Privacy & Security › Photos. \(PhotosPermission.otherWays)")
+            }
+            try await PhotosPermission.ask()
+        }
+        guard sources.access().canRead else { throw PhotosError.notAllowed }
+        return sources.photos(.init(limit: limit, kind: kind, since: since))
     }
 
     /// `PhotosError` as the command line says it. macOS counts the app that started the command, not Lutty.
@@ -124,23 +134,49 @@ enum PhotosCommands {
     // MARK: Commands
 
     private static func list(_ c: Invocation) async throws -> Any {
-        let choice = try Choice(c, count: 20), roll = try await roll(choice.source, limit: choice.limit)
+        let choice = try Choice(c, count: 20)
+        let roll = try await roll(choice.source, limit: choice.limit, kind: choice.kind, since: choice.since)
         let items = try await choice.items(in: roll)
         let new = await RollHistoryStore.standard.isNew(items), marks = await RollMarkStore.standard.all()
+        let inCloud: [RollItem.ID: Bool]
+        if choice.source == .photos {
+            inCloud = await withTaskGroup(of: (RollItem.ID, Bool).self) { group in
+                var pending = items.makeIterator()
+                for _ in 0..<8 {
+                    if let item = pending.next() {
+                        group.addTask { (item.id, await roll.needsDownload(item)) }
+                    }
+                }
+                var map: [RollItem.ID: Bool] = [:]
+                for await (id, needs) in group {
+                    map[id] = needs
+                    if let item = pending.next() {
+                        group.addTask { (item.id, await roll.needsDownload(item)) }
+                    }
+                }
+                return map
+            }
+        } else {
+            inCloud = [:]
+        }
         var rows: [[String: Any]] = []
         for item in items {
             var row = row(item)
             row["new"] = new.contains(item.id)
             row["mark"] = marks[item.id]?.rawValue
-            if choice.source == .photos { row["inCloud"] = await roll.needsDownload(item) }
+            if choice.source == .photos { row["inCloud"] = inCloud[item.id] ?? false }
             rows.append(row)
         }
-        return ["from": choice.source.rawValue, "items": rows, "count": rows.count] as [String: Any]
+        var result: [String: Any] = ["from": choice.source.rawValue, "items": rows, "count": rows.count]
+        if choice.source == .photos, CameraHardware.current.photos.access() == .limited {
+            result["access"] = "limited"
+        }
+        return result
     }
 
     private static func fetch(_ c: Invocation) async throws -> Any {
         let choice = try Choice(c, count: 1), folder = CameraCommands.url(c.arguments[0])
-        let roll = try await roll(choice.source, limit: choice.limit)
+        let roll = try await roll(choice.source, limit: choice.limit, kind: choice.kind, since: choice.since)
         let items = try await choice.items(in: roll)
         guard !items.isEmpty else {
             throw CLIError.failed("E_NO_PHOTO", "Nothing \(choice.source.words.place) matches\(choice.onlyNew ? " that is still new" : "").")
@@ -202,7 +238,10 @@ enum PhotosPermission {
                 + "gives no reason for reading them. Start it from a terminal app that does, such as Ghostty. \(otherWays)")
         }
         // The answer takes a moment to reach this process.
-        for _ in 0..<20 where PhotosAccess.current() == .notAsked { try await Task.sleep(for: .milliseconds(100)) }
+        for _ in 0..<20 {
+            if PhotosAccess.current() != .notAsked { break }
+            try await Task.sleep(for: .milliseconds(100))
+        }
         if PhotosAccess.current() == .notAsked { throw unanswered }
     }
 

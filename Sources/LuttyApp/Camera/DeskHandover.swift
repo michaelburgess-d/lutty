@@ -12,12 +12,13 @@ final class DeskHandover: ObservableObject {
         /// How many are on this Mac.
         var done: Int
         var total: Int
-        /// The camera went away, and the rest follows when it is back.
+        /// The camera or iPhone went away, and the rest follows when it is back.
         var isWaiting = false
+        var isPhone = false
 
         var title: String {
             if !isWaiting { return "Copying \(min(total, done + 1)) of \(total)" }
-            return done == 0 ? "Waiting for the Camera" : "Open \(done) Now"
+            return done == 0 ? (isPhone ? "Waiting for the iPhone" : "Waiting for the Camera") : "Open \(done) Now"
         }
     }
 
@@ -42,7 +43,7 @@ final class DeskHandover: ObservableObject {
         failures = [:]
         opensNow = false
         named = Set(desk.toStyle.map(\.id))
-        progress = Progress(done: 0, total: desk.toStyle.count)
+        progress = Progress(done: 0, total: desk.toStyle.count, isPhone: desk.source == .iPhone)
         task = Task { [weak self] in await self?.run() }
     }
 
@@ -64,22 +65,39 @@ final class DeskHandover: ObservableObject {
 
     private func run() async {
         let engine = GradeEngine()
-        /// Could not be reached because the camera was away.
+        /// Could not be reached because the camera or iPhone was away.
         var stuck: Set<RollItem.ID> = []
+        var isRetryingPhone = false
         while !Task.isCancelled, let desk {
             let wanted = wanted(desk), left = wanted.filter { copies[$0.id] == nil && failures[$0.id] == nil }
             guard !left.isEmpty else { break }
-            show(Progress(done: wanted.count - left.count, total: wanted.count))
+            let isPhone = desk.source == .iPhone
+            if !isRetryingPhone {
+                show(Progress(done: wanted.count - left.count, total: wanted.count, isPhone: isPhone))
+            }
             guard let item = left.first(where: { !stuck.contains($0.id) }) else {
-                show(Progress(done: wanted.count { copies[$0.id] != nil }, total: wanted.count, isWaiting: true))
-                try? await Task.sleep(for: .milliseconds(300))
+                show(Progress(done: wanted.count { copies[$0.id] != nil }, total: wanted.count, isWaiting: true, isPhone: isPhone))
+                try? await Task.sleep(for: isPhone ? .seconds(1) : .milliseconds(300))
                 if opensNow { break }
-                if !desk.isAway(item: left[0].id) { stuck = [] }
+                if isPhone {
+                    if desk.services.photos.isPhoneAvailable() {
+                        stuck = []
+                        isRetryingPhone = true
+                    }
+                } else if !desk.isAway(item: left[0].id) {
+                    stuck = []
+                }
                 continue
             }
             do {
                 guard let source = desk.originals(item.id) else { throw CameraError.disconnected }
+                guard item.canOpen else {
+                    isRetryingPhone = false
+                    failures[item.id] = "\(item.name) is in a RAW format Lutty cannot open. Use Import to copy the file instead."
+                    continue
+                }
                 let files = try await source.copy(item, .all, into: DeskDelivery.importFolder(for: item.taken)) { _ in }
+                isRetryingPhone = false
                 guard let best = DeskDelivery.best(files) else {
                     failures[item.id] = "\(item.name) was copied, but Lutty cannot open this kind of file."
                     continue
@@ -88,8 +106,12 @@ final class DeskHandover: ObservableObject {
                 await place(item, desk.recipe(for: item), engine)
             } catch {
                 if Task.isCancelled { return }
-                if await wentAway(item.id) { stuck.insert(item.id) } else {
-                    failures[item.id] = "\(item.name) failed: \(FailureText.cameraReason(for: error, doing: "copy a picture from the camera"))"
+                let phoneAway = (error as? PhotosError)?.isWaitingForPhone == true
+                if phoneAway || await wentAway(item.id) {
+                    stuck.insert(item.id)
+                } else {
+                    isRetryingPhone = false
+                    failures[item.id] = "\(item.name) failed: \(FailureText.cameraReason(for: error, doing: isPhone ? "copy a picture from the iPhone" : "copy a picture from the camera"))"
                 }
             }
         }
@@ -98,7 +120,9 @@ final class DeskHandover: ObservableObject {
 
     private func show(_ new: Progress) {
         guard new != progress else { return }
-        if new.isWaiting, progress?.isWaiting != true { luttyAnnounce("The camera is disconnected.", urgent: true) }
+        if new.isWaiting, progress?.isWaiting != true {
+            luttyAnnounce(new.isPhone ? "The iPhone is disconnected." : "The camera is disconnected.", urgent: true)
+        }
         progress = new
     }
 

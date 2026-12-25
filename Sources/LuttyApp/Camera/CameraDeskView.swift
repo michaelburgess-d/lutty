@@ -165,15 +165,16 @@ private struct DeskTopBar: View {
                     .frame(width: 150)
                     .accessibilityIdentifier("lutty.camera.screens")
             }
-            LuttyPicker("Pictures From", selection: Binding(get: { desk.source }, set: { desk.choose($0) }),
-                        choices: CameraDesk.Source.allCases.map { LuttyChoice($0, $0.rawValue) }, showsTitle: false,
-                        disabledReason: desk.sourceLock)
-                .fixedSize()
+            LuttySegments(title: "Pictures From", selection: Binding(get: { desk.source }, set: { desk.choose($0) }),
+                          choices: CameraDesk.Source.allCases.map { LuttyChoice($0, $0.rawValue) }, showsTitle: true,
+                          detail: sourceDetail)
+                .frame(width: 210)
+                .luttyDisabled(reason: desk.sourceLock, title: "Pictures From")
                 .accessibilityIdentifier("lutty.camera.source")
             status
             Spacer(minLength: 8)
             ReceiveControl(desk: desk, receiver: desk.receiver)
-            if desk.screen == .pick, !desk.roll.items.isEmpty { piles }
+            if desk.screen == .pick, desk.library == .ready, !desk.roll.items.isEmpty { piles }
             LuttyCloseButton(label: "Leave Camera",
                              detail: desk.source == .camera ? "Go back to Lutty. The camera's settings go back too." : "Go back to Lutty.",
                              accessibilityIdentifier: "lutty.camera.leave", key: ControlKey.camera(.leave), action: desk.leave)
@@ -255,6 +256,14 @@ private struct DeskTopBar: View {
         }
         .monospacedDigit()
         .fixedSize()
+    }
+
+    private func sourceDetail(_ source: CameraDesk.Source) -> String {
+        switch source {
+        case .camera: "A connected Sony camera or its memory card."
+        case .photos: "The newest photos and clips in Apple Photos."
+        case .iPhone: "Photos and clips on an iPhone connected by cable."
+        }
     }
 
     private func tooltip(_ pile: PickPile) -> String {
