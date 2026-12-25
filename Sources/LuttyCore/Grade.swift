@@ -202,6 +202,8 @@ public struct Grade: Sendable {
     /// Library reference retained while the creative style cannot be loaded.
     public var unresolvedCreativeStyle: String?
     public var strength: Double = 1
+    /// Files with the same id share their whole-frame look. Never enters render keys, caches or recipes.
+    public var lookLink: UUID?
     public var crop: FrameCrop = .original
     public var cropRectangle: CGRect?
     public var customCropRatio: Double?
