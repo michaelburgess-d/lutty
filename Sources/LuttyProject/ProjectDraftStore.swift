@@ -293,6 +293,37 @@ public enum ProjectDraftStore: Sendable {
         throw ProjectError.projectLocked(packageURL.lastPathComponent)
     }
 
+    // MARK: - Create
+
+    /// Makes a Photo & Video draft from files that stay where they are, and closes it. `fill` saves the edits in
+    /// `libraryStore`. If anything fails, no draft is left behind.
+    public static func create(
+        name: String, media: [URL], metadata: ProjectDraftMetadata,
+        exportConfiguration: ProjectExportConfiguration = .newProject(.mediaEdit),
+        draftsDirectory: URL = Self.draftsDirectory(),
+        fill: @Sendable (inout OpenedProjectPackage) async throws -> Void = { _ in }
+    ) async throws -> URL {
+        try validateDraftsDirectory(draftsDirectory)
+        try ProjectPackageStore.ensureNonSymlinkDirectory(at: draftsDirectory)
+        let packageURL = uniquePackageURL(stem: name, in: draftsDirectory).url
+        var refs = ProjectPathResolver.makeMediaRefs(for: media, packageURL: packageURL)
+        for index in refs.indices { refs[index].addedIndividually = true }
+        var manifest = ProjectManifest(
+            name: name, kind: .mediaEdit, mediaStorageMode: .referenced, linkedFolder: nil, mediaItems: refs
+        )
+        manifest.viewState.selectedMediaID = refs.first?.id
+        let created = try await ProjectPackageStore.create(
+            at: packageURL, manifest: manifest, exportConfiguration: exportConfiguration,
+            batchState: ProjectBatchState(), keepsReplaced: true
+        )
+        let opened = try await ProjectPackageStore.complete(created) { opened in
+            try writeMetadata(metadata, in: opened.packageURL)
+            try await fill(&opened)
+        }
+        await opened.libraryStore.checkpointAndClose()
+        return opened.packageURL
+    }
+
     // MARK: - Update, Keep, Discard & Undo
 
     public static func update(
