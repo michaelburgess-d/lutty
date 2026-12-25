@@ -1304,6 +1304,8 @@ extension Workspace {
                 var warnings: [String] = []
                 var coverOutput: URL?
                 var deliveries: [DeliveredFile] = []
+                // The Shared list keeps the edit the file was made with, slowed down or not.
+                var renderedGrade = grade
                 let outcome = await ExportJobOutcome.run(destination: job.destination, scratch: storage.scratchParent) {
                     if !job.carouselSplitOutputs.isEmpty {
                         let result = try await ProductionExport.runCarouselSplitVerified(
@@ -1340,6 +1342,7 @@ extension Workspace {
                                 }
                             }
                         }
+                        renderedGrade = exportGrade
                         let result = try await ProductionExport.runVerified(
                             source: job.source, grade: exportGrade, destination: job.destination, preset: job.preset.rawValue,
                             aspect: job.aspect.rawValue, includeLocation: job.location, settings: job.settings,
@@ -1390,7 +1393,7 @@ extension Workspace {
                 let publishedCover = outcome.state == .done ? coverOutput : nil
                 let publishedDeliveries = outcome.state == .done ? deliveries : []
                 await self?.finishExport(job.id, outcome, warnings: published, coverOutput: publishedCover,
-                                         deliveries: publishedDeliveries)
+                                         deliveries: publishedDeliveries, grade: renderedGrade)
             }
         }
         exporting = !exportTasks.isEmpty
@@ -1569,7 +1572,8 @@ extension Workspace {
         _ outcome: ExportJobOutcome,
         warnings reported: [String] = [],
         coverOutput: URL? = nil,
-        deliveries reportedDeliveries: [DeliveredFile] = []
+        deliveries reportedDeliveries: [DeliveredFile] = [],
+        grade exportedGrade: Grade
     ) {
         exportTasks[id] = nil
         exportJobProgress[id] = nil
@@ -1615,7 +1619,7 @@ extension Workspace {
                         completedJob.effectivePresetID,
                         kind: GradeEngine.isVideo(completedJob.source) ? .video : .photo)
                 }
-                if !isCaptureSession, let exportedGrade = completedJob.grade {
+                if !isCaptureSession {
                     let outputs = completedJob.carouselSplitOutputs.isEmpty
                         ? [completedJob.destination]
                         : completedJob.carouselSplitOutputs

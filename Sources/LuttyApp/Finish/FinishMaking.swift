@@ -467,15 +467,15 @@ extension FinishScreen {
         made.contains(.files) && destinations == [.whatsApp] && outcome?.copyable.isEmpty == false
     }
 
-    @discardableResult
-    func copyFinished(to pasteboard: NSPasteboard? = nil) -> Bool {
-        guard let files = outcome?.copyable, !files.isEmpty else { return false }
+    func copyFinished(to pasteboard: NSPasteboard? = nil) {
+        guard let files = outcome?.copyable, !files.isEmpty else { return }
         let board = pasteboard ?? (workspace.isCaptureSession
             ? NSPasteboard(name: .init("LuttyCaptureSession"))
             : .general)
-        let result = ExportClipboard.copy(files, to: board)
-        say(result.message)
-        return result.succeeded
+        Task { [weak self] in
+            guard let result = await ExportClipboard.copy(files, to: board) else { return }
+            self?.say(result.message)
+        }
     }
 
     // MARK: Progress

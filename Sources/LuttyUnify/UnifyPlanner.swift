@@ -223,10 +223,11 @@ struct UnifyPlanner {
                 if let grid = BeatGrid(soundtrack) {
                     let synced = sync(list, grid: grid, layout: layout)
                     for index in list.indices where list[index].kind == .clip && !list[index].locksLength {
-                        let shrink = list[index].duration - synced.durations[index]
-                        if shrink > 0, let range = list[index].range {
-                            list[index].windowStart = min(max(range.lowerBound, list[index].windowStart + shrink / 2),
-                                                          range.upperBound - synced.durations[index])
+                        // A shorter clip keeps its middle. A longer one starts earlier when its end isn't long enough.
+                        let shrink = max(0, list[index].duration - synced.durations[index])
+                        if let range = list[index].range {
+                            list[index].windowStart = max(range.lowerBound, min(list[index].windowStart + shrink / 2,
+                                                                                range.upperBound - synced.durations[index]))
                         }
                     }
                     for index in list.indices { list[index].duration = synced.durations[index] }
@@ -241,7 +242,7 @@ struct UnifyPlanner {
             }
         }
 
-        let segments = buildSegments(list, layout: layout, beats: beats, warnings: &warnings)
+        let segments = buildSegments(list, layout: layout, beats: beats, shotIDs: resolvedIDs, warnings: &warnings)
         guard let last = segments.last, last.end > 0 else {
             throw LuttyError.message("The reel would have no length.")
         }
@@ -476,9 +477,11 @@ struct UnifyPlanner {
                 earliest = max(earliest, cursor + shortest - 1e-9)
             }
             let first = grid.firstIndex(after: earliest)
-            // A clip with a chosen range, or one beside a locked shot, can't stretch to reach a beat.
+            // A clip with a chosen range, one beside a locked shot, or one with no more footage can't stretch to reach a beat.
+            let footage = list[index].range.map { $0.upperBound - $0.lowerBound } ?? .infinity
             if list[index].kind == .clip, grid.time(first) > target + 1e-9,
-               list[index].explicitStart != nil || settledIn > 0 || settledOut > 0 {
+               list[index].explicitStart != nil || settledIn > 0 || settledOut > 0
+                || list[index].duration + grid.time(first) - target > footage + 1e-9 {
                 counts.append(nil)
                 cursor = target
                 boundaries.append(cursor)
@@ -500,6 +503,16 @@ struct UnifyPlanner {
             let settled = settledOverlap(index)
             transitions[index] = settled > 0 ? settled : clampedTransition(slots[index - 1], slots[index])
         }
+        // A longer neighbour can make a transition longer too. A clip with no footage left for that keeps the old length.
+        if kind.overlaps {
+            for index in list.indices where list[index].kind == .clip && !list[index].locksLength {
+                guard let range = list[index].range else { continue }
+                let sides = [index, index + 1].filter { $0 > 0 && $0 < list.count }
+                let length = slots[index] + sides.reduce(0) { $0 + transitions[$1] / 2 }
+                guard length > range.upperBound - range.lowerBound + 1e-9 else { continue }
+                for side in sides { transitions[side] = min(transitions[side], layout.transitions[side]) }
+            }
+        }
         let overlaps = list.indices.map { kind.overlaps && $0 > 0 ? transitions[$0] : 0 } + [0]
         let durations = list.indices.map { index in
             list[index].locksLength ? list[index].duration : slots[index] + overlaps[index] / 2 + overlaps[index + 1] / 2
@@ -510,7 +523,7 @@ struct UnifyPlanner {
 
     // MARK: Segments
 
-    private func buildSegments(_ list: [Entry], layout: Layout, beats: [Int?],
+    private func buildSegments(_ list: [Entry], layout: Layout, beats: [Int?], shotIDs: [String],
                                warnings: inout [String]) -> [UnifyPlan.Segment] {
         let kind = recipe.transition
         let firstItem = list.first(where: { $0.item != nil })?.item
@@ -538,6 +551,7 @@ struct UnifyPlanner {
             }
             var segment = UnifyPlan.Segment(
                 index: index, kind: entry.kind, item: entry.item, source: entry.item.map { items[$0].url.path },
+                shotID: entry.item.map { shotIDs[$0] },
                 start: layout.starts[index], duration: duration, transition: transitionIn,
                 transitionSeconds: transitionSeconds, fadeIn: fadeIn, fadeOut: fadeOut, lookTitle: "",
                 playsAudio: false, beats: beats[index], reason: entry.reason, kept: entry.kept)

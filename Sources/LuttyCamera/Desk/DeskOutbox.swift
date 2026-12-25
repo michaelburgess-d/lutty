@@ -37,27 +37,46 @@ public struct DeskOutbox: Sendable {
 }
 
 public enum DeskClipboard {
-    /// Puts each file on the pasteboard as a file and, for a picture, as image data as well. Chats and Finder take
-    /// the file. Editors and web pages that only accept images take the data.
-    @discardableResult
-    public static func copy(_ files: [URL], to pasteboard: NSPasteboard = .general) -> Bool {
+    /// A file and, for a JPEG, its data.
+    public struct Contents: Sendable {
+        let file: URL
+        let jpeg: Data?
+    }
+
+    /// Reads what `write` puts on the pasteboard, or nil when a file is missing. A JPEG can be large and its disk slow,
+    /// so the app calls this off the main thread.
+    public static func read(_ files: [URL]) -> [Contents]? {
         guard !files.isEmpty,
               files.allSatisfy({ url in
                   guard url.isFileURL else { return false }
                   var isDirectory: ObjCBool = false
                   return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) && !isDirectory.boolValue
               }) else {
-            return false
+            return nil
         }
-        let items = files.map { file in
+        return files.map { file in
+            let isJPEG = ["jpg", "jpeg"].contains(file.pathExtension.lowercased())
+            return Contents(file: file, jpeg: isJPEG ? try? Data(contentsOf: file) : nil)
+        }
+    }
+
+    /// Puts each file on the pasteboard as a file and, for a picture, as image data as well. Chats and Finder take
+    /// the file. Editors and web pages that only accept images take the data.
+    @discardableResult
+    public static func write(_ contents: [Contents], to pasteboard: NSPasteboard = .general) -> Bool {
+        let items = contents.map { content in
             let item = NSPasteboardItem()
-            item.setString(file.absoluteURL.absoluteString, forType: .fileURL)
-            if ["jpg", "jpeg"].contains(file.pathExtension.lowercased()), let data = try? Data(contentsOf: file) {
-                item.setData(data, forType: NSPasteboard.PasteboardType("public.jpeg"))
-            }
+            item.setString(content.file.absoluteURL.absoluteString, forType: .fileURL)
+            if let data = content.jpeg { item.setData(data, forType: NSPasteboard.PasteboardType("public.jpeg")) }
             return item
         }
         pasteboard.clearContents()
         return pasteboard.writeObjects(items)
+    }
+
+    /// Reads and writes in one go, for the command line.
+    @discardableResult
+    public static func copy(_ files: [URL], to pasteboard: NSPasteboard = .general) -> Bool {
+        read(files).map { write($0, to: pasteboard) } ?? false
     }
 }

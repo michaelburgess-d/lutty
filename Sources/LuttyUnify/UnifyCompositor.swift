@@ -49,6 +49,7 @@ package struct UnifyPosterRenderer: Sendable {
             normalized.index = 0
             normalized.start = 0
             normalized.item = nil
+            normalized.shotID = nil
             normalized.backdropItem = nil
             normalized.audio = nil
             var key = (try? encoder.encode(normalized)) ?? Data()
