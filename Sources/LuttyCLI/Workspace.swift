@@ -32,6 +32,7 @@ struct Decision: Codable, Equatable {
     var timeline: TimelineEdits?
     var shotGrades: ShotGrades?
     var audio: AudioEdits?
+    var pictureReplacements: [PictureReplacement]?
     var reelCover: ReelCover?
 
     /// The default decision for an unedited file. A video takes its camera log tag (Apple Log) once
@@ -97,6 +98,7 @@ struct Decision: Codable, Equatable {
         grade.timeline = timeline ?? TimelineEdits()
         grade.shotGrades = shotGrades ?? ShotGrades()
         grade.audio = audio ?? AudioEdits()
+        grade.pictureReplacements = pictureReplacements ?? []
         grade.reelCover = reelCover
         return grade
     }
@@ -154,6 +156,8 @@ struct WorkspaceState: Codable {
     var virtualCopies: [String: VirtualCopy]?
     /// Custom Profile Grid drag order keyed by folder path (plan 86).
     var profileGridOrder: [String: [String]]?
+    /// Per-camera clock offsets in seconds, keyed by normalised camera identity.
+    var cameraClocks: [String: Double]?
     var filter = Filter()
     var view = ViewState()
     var transport = Transport()
@@ -172,7 +176,7 @@ struct WorkspaceState: Codable {
     enum CodingKeys: String, CodingKey {
         case folder, files, dropped, removed, selected, current, looks, decisions, history, momentsByFile, filter, view, transport, jobs
         case recentFolders, folderDefaults, inheritedDefaults, pausedExportVolumes, marks, cameraLogTags, enhanceByFile, placeNames
-        case postNotes, editSnapshots, virtualCopies, profileGridOrder, cameraFacts, stream, compositeProject, recordAttachments
+        case postNotes, editSnapshots, virtualCopies, profileGridOrder, cameraClocks, cameraFacts, stream, compositeProject, recordAttachments
         case storedLastExport = "lastExport"
     }
 
@@ -353,6 +357,9 @@ struct WorkspaceState: Codable {
         var groupName: String? = nil
         /// Saved to `state.lastExport` when this job finishes, so failed or queued runs never overwrite it early.
         var pendingLastExport: QuickExportConfiguration? = nil
+        /// The project the export came from, for the Shared list.
+        var projectID: UUID? = nil
+        var projectPath: String? = nil
     }
 
     static func path(_ value: String) -> String { CanonicalPath.standardized(value) }
@@ -522,7 +529,7 @@ struct WorkspaceState: Codable {
         var addedFiles: [String] = []
         for url in additions {
             guard MediaFiles.isMedia(url) else {
-                throw CLIError.failed("E_MEDIA", "Unsupported media item \(url.lastPathComponent).")
+                throw CLIError.failed("E_MEDIA", "Unsupported media item \(url.itemName).")
             }
             let path = url.path
             if takenOut.remove(path) != nil { removed?.removeAll { $0 == path } }
@@ -674,6 +681,10 @@ struct WorkspaceState: Codable {
         return (layout, files)
     }
 
+    var resolvedCameraClocks: CameraClocks {
+        CameraClocks(cameraClocks)
+    }
+
     func scope(_ name: String) throws -> [String] {
         switch name {
         case "current": [try item()]
@@ -683,6 +694,20 @@ struct WorkspaceState: Codable {
         case "all": pictures
         default: throw CLIError.usage("Scope must be current, selection, filtered, picked, or all.")
         }
+    }
+
+    /// Resolves `name`, ordering `picked` by Style & Send's saved order and then corrected capture time.
+    /// Callers where order does not matter should use `scope(_:)` to avoid needless metadata reads.
+    func orderedScope(_ name: String) async throws -> [String] {
+        let raw = try scope(name)
+        guard name == "picked", raw.count > 1 else { return raw }
+        let urls = raw.map { URL(fileURLWithPath: $0) }
+        let savedOrder = profileGridOrder?[CameraClocks.finishOrderKey] ?? []
+        let unordered = CameraClocks.unorderedPicks(urls, savedOrder: savedOrder)
+        let metadata: [URL: MediaMetadata] = unordered.count > 1
+            ? await CameraClocks.readDates(for: unordered)
+            : [:]
+        return resolvedCameraClocks.orderedPicks(urls, savedOrder: savedOrder) { metadata[$0] }.map(\.path)
     }
 }
 

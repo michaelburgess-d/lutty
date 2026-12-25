@@ -265,6 +265,22 @@ public struct TranscriptAnalysisResult: Sendable {
 
 // MARK: - On-Device Speech & Audio Activity Analyzer
 
+/// Transcription can't start until the person changes a setting in System Settings.
+public struct TranscriptSetupError: LocalizedError, Equatable, Sendable {
+    public enum Setting: Sendable { case dictation, speechRecognition }
+
+    public let setting: Setting
+    public let message: String
+    public var errorDescription: String? { message }
+
+    public var settingsURL: URL? {
+        switch setting {
+        case .dictation: URL(string: "x-apple.systempreferences:com.apple.Keyboard-Settings.extension?Dictation")
+        case .speechRecognition: URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition")
+        }
+    }
+}
+
 public enum TranscriptAnalyzer {
     public static let featureID = "speech.transcript"
     public static let schemaVersion = 1
@@ -535,7 +551,7 @@ public enum TranscriptAnalyzer {
         case .authorized:
             return
         case .denied:
-            throw LuttyError.message("Speech recognition is denied. Enable Speech Recognition in System Settings › Privacy & Security.")
+            throw TranscriptSetupError(setting: .speechRecognition, message: "Speech recognition is denied. Enable Speech Recognition in System Settings › Privacy & Security.")
         case .restricted:
             throw LuttyError.message("Speech recognition is restricted on this Mac.")
         case .notDetermined:
@@ -548,7 +564,7 @@ public enum TranscriptAnalyzer {
                 }
             }
             guard granted == .authorized else {
-                throw LuttyError.message("Speech recognition permission was not granted. Enable it in System Settings › Privacy & Security.")
+                throw TranscriptSetupError(setting: .speechRecognition, message: "Speech recognition permission was not granted. Enable it in System Settings › Privacy & Security.")
             }
         @unknown default:
             throw LuttyError.message("Speech recognition is unavailable on this Mac.")
@@ -560,7 +576,7 @@ public enum TranscriptAnalyzer {
             throw LuttyError.message("Apple Speech does not support the language '\(locale.identifier)'.")
         }
         guard recognizer.supportsOnDeviceRecognition else {
-            throw LuttyError.message("On-device speech transcription is not installed for '\(locale.identifier)'. Enable Dictation for that language in System Settings › Keyboard.")
+            throw TranscriptSetupError(setting: .dictation, message: "On-device speech transcription is not installed for '\(locale.identifier)'. Enable Dictation for that language in System Settings › Keyboard.")
         }
         guard recognizer.isAvailable else {
             throw LuttyError.message("On-device speech transcription is temporarily unavailable for '\(locale.identifier)'.")
@@ -957,7 +973,7 @@ public enum TranscriptAnalyzer {
                             if Task.isCancelled || nsError.code == 301 || (nsError.domain == "kAFAssistantErrorDomain" && nsError.code == 216) {
                                 continuation.resume(throwing: CancellationError())
                             } else {
-                                continuation.resume(throwing: LuttyError.message(Self.speechFailureMessage(for: nsError)))
+                                continuation.resume(throwing: Self.speechFailure(for: nsError))
                             }
                         }
                         return
@@ -991,16 +1007,16 @@ public enum TranscriptAnalyzer {
         }
     }
 
-    private static func speechFailureMessage(for error: NSError) -> String {
+    private static func speechFailure(for error: NSError) -> any Error {
         switch (error.domain, error.code) {
         case ("kLSRErrorDomain", 102):
-            "On-device speech assets are not installed for this language. Enable Dictation for it in System Settings › Keyboard."
+            TranscriptSetupError(setting: .dictation, message: "On-device speech assets are not installed for this language. Enable Dictation for it in System Settings › Keyboard.")
         case ("kLSRErrorDomain", 201):
-            "On-device speech transcription requires Dictation to be enabled in System Settings › Keyboard."
+            TranscriptSetupError(setting: .dictation, message: "On-device speech transcription requires Dictation to be enabled in System Settings › Keyboard.")
         case ("kAFAssistantErrorDomain", 1700):
-            "Speech recognition is not authorised. Enable Speech Recognition in System Settings › Privacy & Security."
+            TranscriptSetupError(setting: .speechRecognition, message: "Speech recognition is not authorised. Enable Speech Recognition in System Settings › Privacy & Security.")
         default:
-            "On-device speech transcription failed for this clip."
+            LuttyError.message("On-device speech transcription failed for this clip.")
         }
     }
 

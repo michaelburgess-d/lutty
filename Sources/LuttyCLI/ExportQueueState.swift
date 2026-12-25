@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import LuttyCore
+import LuttyFoundation
 import os
 
 /// The part of the workspace that the export worker changes.
@@ -76,6 +77,9 @@ final class ExportQueueStore {
         let (file, current) = try WorkspaceRevision.open(url.path)
         guard revision != current else { return }
         state = try WorkspaceLock.decodeSnapshot(file.readToEnd() ?? Data())
+        if let copies = state.virtualCopies {
+            for (path, copy) in copies { VirtualCopyNames.set(copy.name, for: path) }
+        }
         queue = ExportQueueState(
             jobs: state.jobs,
             pausedExportVolumes: state.pausedExportVolumes,

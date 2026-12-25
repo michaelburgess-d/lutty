@@ -36,6 +36,16 @@ public struct MomentAudioSignals: Codable, Equatable, Sendable {
         max(loudnessNovelty.count, speech.count, laughter.count, shout.count, noisePenalty.count)
     }
 
+    /// True when at least one bin carries a positive audio signal. Clips without sound or with a completely silent
+    /// track have all-zero signals and are judged on picture alone.
+    public var hasSoundSignal: Bool {
+        func anyPositive(_ values: [Float]) -> Bool {
+            values.contains { $0.isFinite && $0 > 0 }
+        }
+        return anyPositive(speech) || anyPositive(laughter) || anyPositive(shout)
+            || anyPositive(loudnessNovelty) || anyPositive(noisePenalty)
+    }
+
     public static func silent(duration: Double, binDuration: Double = 0.5) -> MomentAudioSignals {
         let safeDuration = duration.isFinite ? max(0, duration) : 0
         let step = binDuration.isFinite && binDuration > 0 ? binDuration : 0.5

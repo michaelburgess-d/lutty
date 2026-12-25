@@ -697,7 +697,9 @@ extension GradeEngine {
                 }
             }
         }
-        return SmartMaskOverlayRenderer.apply(highlight.mode, mask: mask, to: result)
+        return highlight.mode == .ruby
+            ? SmartMaskOverlayRenderer.paint(mask, on: result)
+            : SmartMaskOverlayRenderer.apply(highlight.mode, mask: mask, to: result)
     }
 
     // MARK: - Sampling

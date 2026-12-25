@@ -654,6 +654,7 @@ extension Workspace {
         if let highlight = viewerColourHighlight {
             return StyleMaskOverlay(layerID: highlight.change.id, colourHighlight: highlight)
         }
+        if let lostDetailOverlay { return lostDetailOverlay }
         guard page == .looks,
               exportPreviewPlan == nil,
               compareMode == nil,
@@ -2303,7 +2304,7 @@ extension Workspace {
             jobTitle,
             kind: .analysis,
             detail: initialStage,
-            scope: asset.lastPathComponent,
+            scope: asset.itemName,
             resumable: false,
             sourceDestination: .picture(file: asset, section: "styles.mask"),
             deduplicationKey: dedupKey,
@@ -2565,7 +2566,7 @@ extension Workspace {
             jobTitle,
             kind: .analysis,
             detail: initialStage,
-            scope: asset.lastPathComponent,
+            scope: asset.itemName,
             resumable: true,
             sourceDestination: .picture(file: asset, section: "styles.mask"),
             deduplicationKey: dedupKey,
@@ -3021,7 +3022,7 @@ extension Workspace {
             jobTitle,
             kind: .analysis,
             detail: initialStage,
-            scope: asset.lastPathComponent,
+            scope: asset.itemName,
             resumable: true,
             sourceDestination: .picture(file: asset, section: "styles.mask"),
             deduplicationKey: dedupKey,

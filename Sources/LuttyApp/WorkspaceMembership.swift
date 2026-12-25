@@ -62,7 +62,7 @@ extension Workspace {
             luttyAnnounce(status)
             return
         }
-        let name = shown.count == 1 ? shown[0].lastPathComponent : "\(shown.count) files"
+        let name = shown.count == 1 ? shown[0].itemName : "\(shown.count) files"
         status = "Removed \(name) from the project. The \(changes.count == 1 ? "original and its" : "originals and their") "
             + "edits are kept."
         luttyAnnounce(status)
@@ -88,11 +88,14 @@ extension Workspace {
     }
 
     /// Why Undo or Redo can't change which files are in the project, or nil.
-    func historyMembershipProblem(_ changes: [EditHistoryMembershipChange]) -> String? {
+    func historyMembershipProblem(
+        _ changes: [EditHistoryMembershipChange], renames: [URL: String] = [:]
+    ) -> String? {
         if activeProject?.kind != .mediaEdit, changes.contains(where: { VirtualCopyKey.isCopy($0.media.path) }) {
             return "Virtual copies only work in a photo and video project. Change the project type back first."
         }
-        return returningCopyNameProblem(changes) ?? projectUseProblem(Set(changes.filter { !$0.isAdded }.map(\.media)))
+        return returningCopyNameProblem(changes, renames: renames)
+            ?? projectUseProblem(Set(changes.filter { !$0.isAdded }.map(\.media)))
     }
 
     /// Whether a file going back into the project hasn't had its saved edits read. Shown without them, it would look
@@ -123,7 +126,8 @@ extension Workspace {
         let leaving = Set(changes.filter { !$0.isAdded }.map(\.media))
         takeOutOfProject(leaving.intersection(present))
         // Undoing past a copy's creation while its file was out of the project. The copy isn't on show, but it is saved.
-        forgetVirtualCopies(leaving.subtracting(present))
+        let forgotten = Set(changes.filter { !$0.isAdded && !$0.keepsSavedCopy }.map(\.media))
+        forgetVirtualCopies(forgotten.subtracting(present))
         var files = media
         var returned: Set<URL> = []
         var lost: [URL] = []
@@ -162,6 +166,7 @@ extension Workspace {
         forgetVirtualCopies(files)
         media.removeAll(where: files.contains)
         if clipsLoaded { clips.purgeRemovedMedia(files) }
+        if unifyLoaded { unify.dropFromEditForMePool(files) }
         for file in files { projectSession.unresolvedMedia.forget(file) }
     }
 }

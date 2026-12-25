@@ -94,10 +94,10 @@ extension FrameCommands {
             let document: FrameSubtitles
             do { document = try await FrameSearch.load(file, track: track) }
             catch where input.hasDirectoryPath && !Task.isCancelled {
-                warnings.append("\(file.lastPathComponent): \(error.localizedDescription)")
+                warnings.append("\(file.itemName): \(error.localizedDescription)")
                 continue
             }
-            warnings += document.warnings.map { "\(file.lastPathComponent): \($0)" }
+            warnings += document.warnings.map { "\(file.itemName): \($0)" }
             let ordered = document.cues.sorted { $0.start < $1.start }
             let byID = Dictionary(uniqueKeysWithValues: ordered.enumerated().map { ($1.id, $0) })
             for hit in try hits(c, subtitles: document) {

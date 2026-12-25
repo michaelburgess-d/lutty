@@ -159,6 +159,13 @@ package final class ExportStaging: Sendable {
         if clean { removeOwnedFiles() }
     }
 
+    /// Cleans up partial files and nested staging folders after an abandoned attempt whose own cleanup
+    /// never ran. Only touches entries inside this intact private folder.
+    package func discardAbandoned() {
+        finish()
+        folder.removeAbandonedScratch()
+    }
+
     private func removeOwnedFiles() {
         for (name, identity) in owned.withLock({ $0 }) {
             folder.remove(name, ifIdentity: identity)

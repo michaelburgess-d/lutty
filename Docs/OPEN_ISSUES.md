@@ -9,9 +9,9 @@ All are described in [what to fix first](../Plans/scenarios/investigation.md), w
 - **Don't share a tidied class recording.** With Hide Others on, learners' faces and names can still appear full size. Being fixed on `stream/recording`.
 - **Cutting a break out of a class** can leave minutes of black picture, reported as a success. Being fixed on `stream/recording`.
 - **Cutting one file of a take** puts camera and screen out of step, without a warning. Being fixed on `stream/recording`.
-- **An export that stops making progress** never ends by itself. Being fixed on `stream/protect`.
+- **An export that stops making progress in the app** never ends by itself while Lutty measures its loudness. Queued command-line exports are retried once, then fail, except with `--export-cover` or when a network disk hangs while the finished file is moved. A stuck analysis can hold up later analysis in the same worker.
 - **Drone clips:** Lutty offers to stabilise clips the drone already steadied, which makes them worse. Silent clips are marked down when finding Moments. Originals dragged out of Media still hold the location and serial number.
-- **Style & Send orders two cameras by file name,** not by the time taken. Being fixed on `stream/shoot`.
+- **Style & Send waits for the capture times** before it shows any tiles. The fix is written on the Shoot stream, not built yet.
 
 ## Lutty Snap for iPhone (Plan 190) · 25 December 2026
 
@@ -36,6 +36,15 @@ All are described in [what to fix first](../Plans/scenarios/investigation.md), w
 - **Needs a person:** dragging a tile, its right-click menu, a single video, and a set of 300 files.
 - **Holding ⌥←** refreshes the whole set once for every key repeat.
 - **Not tested:** sending, Stop, Retry, quitting while a Reel is being prepared and switching project have no automated test. Speed with a large set or 4K clips is unknown.
+
+## Repeated shots, Suggest Ten, Check Exposure and the Shared list · 25 December 2026
+
+None of this has been seen in the open app.
+
+- **Reels:** on a slow beat the end of a clip can freeze for about 0.2 s. The playhead can jump after two shots of one recording change places. Steady, constant sound is scored on picture alone. Edit for Me encodes grades on the main thread, which may stall with many files.
+- **Suggest Ten** hasn't been tried on a real shoot of about 200 photos.
+- **Check Exposure** can count vivid colours in a RAW as lost.
+- **Shared list:** a moved original isn't found when another file has its old place. The edit recorded for a high-frame-rate clip leaves out its speed change. Reopening a shared virtual copy puts its edit on the main photo. Photos sent from the camera can be gone later.
 
 ## Linked looks, colour changes and Remembered Tweaks (Plans 153, 151 and 92) · 25 December 2026
 
@@ -96,13 +105,26 @@ All are described in [what to fix first](../Plans/scenarios/investigation.md), w
 - **Collections** can't show a virtual copy's edits. They refuse it and say so.
 - **Takes recorded as separate files:** ordinary timeline cuts still put one file out of step with the others. Transcript cuts refuse, unless the file was copied out of its take's folder.
 - **Two exports at once** can leave the older one's preset as the one Quick Export repeats.
-- **Quick export with `--project`** says no previous export is saved. Use `export run`.
 - **Undoing Unlink Look** links the files again even if their looks have since been changed separately.
-- **A virtual copy can be lost through History:** jump back to before it was made while its original is out of the project, then jump forward again. Fixed in Protect's next batch.
+- **Export reports** are lost when Lutty closes. Reel and Composite exports have no Show Last Export Report, their banner doesn't mention warnings (Activity does), and a Composite exported to the same file again shows no message.
+- **The "To check" badge** disappears on the Project Hub. In full-screen preview, See Report opens only after leaving it.
+- **A file that failed its check and wasn't saved:** the message can still say to play it, and a batch in Activity doesn't name the file.
+- **`lutty-cli --project X export inspect JOB`** can't find the job; give it the file. Reel, Composite and cover exports leave the check out of their JSON.
+- **Slow or sleeping disks** can pause the Export tab, which looks for its files while drawing.
+- **A queued export of a virtual copy with `{name}` text** uses the new name if the copy is renamed before it renders.
+- **Save Captions stays off** if every word's picture is cut, even when an L cut leaves words audible.
+- **A Swift test run hung once** on 25 December, using no processor time for 20 minutes. It hasn't come back, and the test isn't known.
 - **Transcript editing, virtual copies, following moved files and undo between commands** haven't been tried by a person in the app.
 - **Very large photos** are decoded in full to check them, on the shared thread pool.
 - **Reports** are lost when Lutty quits.
 - **Needs a person:** Escape in the Activity popover, quitting and then cancelling, read-only projects, and originals on a disconnected disk.
+
+## Replacing a passage and Drafts (Plan 167) · 25 December 2026
+
+- **Replace Screen:** a replacement video moved in Finder isn't followed; use Relink. A replaced range left over a gap has no special handling.
+- **Replace Voice:** Audio Match and Level Dialogue still measure the old words. Captions over a replaced passage are refused: export the video, then transcribe that file. Reel and Composite exports refuse these clips: export the clip first.
+- **Replace Voice recording:** if the microphone is unplugged or the disk fills during a take, Lutty says so but deletes the unfinished take. Pressing Stop can drop the last moment of a take. Both are next on Protect's list.
+- **Replace Screen, Replace Voice and Drafts** haven't been tried in the running app, including recording.
 
 ## Shortcut guide (Plan 189) · 23 December 2026
 

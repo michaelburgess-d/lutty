@@ -291,14 +291,14 @@ enum CollectionCommands {
         }
         guard frames ? files.count == 1 && films.count == 1 : films.isEmpty else {
             throw CLIError.usage(frames ? "Give one film with --at or --plan."
-                : "Choose frames of \(films[0].lastPathComponent) with --at TIME or --plan FILE, one film at a time.")
+                : "Choose frames of \(films[0].itemName) with --at TIME or --plan FILE, one film at a time.")
         }
         let position = try c["position"].map { try c.integer($0, in: 1...Int(Int32.max), label: "position") }
         let edits = try toggle(c, "edits")
         let snapshot = try await read(project, c)
         let collection = try find(c.arguments[0], in: snapshot.collections)
         if let file = files.first(where: { !snapshot.media.contains($0.mediaFile.path) }) {
-            throw CLIError.failed("E_MEDIA", "\(file.lastPathComponent) is not in this project. Add it with project media add first.")
+            throw CLIError.failed("E_MEDIA", "\(file.itemName) is not in this project. Add it with project media add first.")
         }
         let additions: [CollectionAddition]
         if let raw = c["at"] {

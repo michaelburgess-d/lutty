@@ -425,6 +425,8 @@ extension Workspace {
             folder: folder, opensProject: opensProject, completion: completion,
             interrupted: interrupted ?? (current?.folder == folder ? current?.interrupted : current))
         folderOpening = opening
+        // The project's own folder isn't being read any more, so nothing should go on waiting for it.
+        if !opensProject { projectSession.finishInitialMediaLoad() }
         let scan = Task.detached(priority: .utility) {
             let files = try MediaFiles.scan(folder, recursive: recursive)
             try Task.checkCancellation()
@@ -1582,7 +1584,7 @@ extension Workspace {
                 if readsFrameTimes { startFrameTimeline(for: url) }
                 if preparingMatroska {
                     status = prepared.warnings.isEmpty
-                        ? missingStyleWarning(for: grade) ?? url.lastPathComponent
+                        ? missingStyleWarning(for: grade) ?? url.itemName
                         : prepared.warnings.joined(separator: " ")
                 }
                 if let background { jobs.finish(background, detail: prepared.warnings.first) }

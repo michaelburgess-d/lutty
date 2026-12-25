@@ -199,6 +199,19 @@ package extension BackgroundJob {
         if let activeScan {
             return "Inspecting · \(activeScan.percent)%"
         }
+        if allDeliveredFilesMissing {
+            return deliveries.count == 1 ? "File moved or deleted" : "Files moved or deleted"
+        }
+        if deliveryHasFault {
+            return deliveries.count == 1 ? "The file has a fault. Export it again." : "A file has a fault. Export it again."
+        }
+        let warnings = deliveryWarningCount
+        if warnings > 0 {
+            if deliveries.count == 1 {
+                return "\(DeliveredFile.thingsToCheckPhrase(warnings)) in the file"
+            }
+            return DeliveredFile.thingsToCheckPhrase(warnings)
+        }
         if deliveries.contains(where: { $0.fileState == .missing }) {
             return "File moved or deleted"
         }
@@ -208,20 +221,10 @@ package extension BackgroundJob {
         if let cancelled = deliveries.compactMap(\.cancelledScan).last {
             return "Inspection cancelled at \(cancelled.percent)%"
         }
-        if deliveryHasFault {
-            return "The file has a fault. Export it again."
-        }
-        let warnings = deliveryWarningCount
-        if warnings > 0 {
-            if deliveries.count == 1 {
-                return "\(DeliveredFile.thingsToCheckPhrase(warnings)) in the file"
-            }
-            return DeliveredFile.thingsToCheckPhrase(warnings)
-        }
         if deliveries.allSatisfy(\.isNotChecked) {
             return "Not checked"
         }
-        if deliveries.contains(where: \.isPartlyChecked) {
+        if deliveries.contains(where: { $0.isNotChecked || $0.isPartlyChecked || $0.record.report.outcome != .passed }) {
             return "Partly checked"
         }
         if deliveries.allSatisfy(\.isFullScanned) {
@@ -233,13 +236,10 @@ package extension BackgroundJob {
     /// Concise VoiceOver value for the row's "See Report" button.
     func deliveryReportAccessibilityValue(activeScan: ActiveDeliveryScan?) -> String {
         if let activeScan {
-            return "Inspecting, \(activeScan.percent)%"
+            return "Inspecting, \(activeScan.percent) per cent"
         }
-        if deliveries.contains(where: { $0.fileState == .missing }) {
-            return "File moved or deleted"
-        }
-        if deliveries.contains(where: { $0.fileState == .replaced }) {
-            return "File changed since it was checked"
+        if allDeliveredFilesMissing {
+            return deliveries.count == 1 ? "File moved or deleted" : "Files moved or deleted"
         }
         if deliveryHasFault {
             return "Faulty"
@@ -247,6 +247,12 @@ package extension BackgroundJob {
         let warnings = deliveryWarningCount
         if warnings > 0 {
             return "\(warnings) to check"
+        }
+        if deliveries.contains(where: { $0.fileState == .missing }) {
+            return "File moved or deleted"
+        }
+        if deliveries.contains(where: { $0.fileState == .replaced }) {
+            return "File changed since it was checked"
         }
         return deliveryStatusPhrase(activeScan: nil)
     }
@@ -260,6 +266,7 @@ extension BackgroundJobs {
 
     /// Requests Activity to open straight to the delivery report for `jobID`, optionally starting a full scan.
     package func requestShowDeliveryReport(for jobID: UUID, startFullScan: Bool = false) {
+        pendingDeliveryReportRequest = (jobID, startFullScan)
         var userInfo: [AnyHashable: Any] = [
             Self.reportJobIDUserInfoKey: jobID,
             Self.reportStartScanUserInfoKey: startFullScan,

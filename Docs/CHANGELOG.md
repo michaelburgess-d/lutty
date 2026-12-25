@@ -4,6 +4,24 @@ Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet u
 
 ## Unreleased
 
+- **Drafts on the Project Hub** — Agents can leave projects in a Drafts folder with what was asked and decided. Open, keep or discard them from the Project Hub, with Undo.
+- **Replace Screen** — Replace the picture of a passage with another video and keep the sound and length.
+- **Replace Voice** — Replace the sound of a passage with a file or a new recording. The rest of the clip's sound stays as it was.
+- **Virtual copy names** — Copies show as "photo-1.jpg · Warm" everywhere.
+- **Transcribe** — Says when Dictation is off and opens the setting. It is disabled for clips without sound.
+- **Exports that stop are retried** — A queued command-line export that stops making progress is tried once more, then fails and names the file and stage.
+- **Choose the file to export** — `export run` and `export quick` take `--file`, and quick export works with a project.
+- **Export check on the result card** — The card, Activity and export queue show what the check found, or say that the file wasn't checked. File > Show Last Export Report opens the latest report.
+- **Rename virtual copies** — Rename a copy, or make one from a snapshot in History.
+- **Save captions and transcripts** — Save captions (.vtt) or the words (.md) from Text > Transcript, matched to what is heard after your edits.
+- **Export a course clip** — `lutty-cli export course` puts a clip, its captions, transcript and poster in a ts-builder course.
+- **Reels with repeated shots** — Use one clip several times, each with its own part. Swap or duplicate a shot, keep whole Moments with Beat Sync, and put shots in the order they were filmed.
+- **Suggest Ten** — Cull suggests ten good photos, without near copies.
+- **Check Exposure** — See what is lost in bright and dark areas, and fix it where the file allows.
+- **Shared list** — The Project Hub lists what you exported or copied, and reopens each one with the edit it was shared with.
+- **Two cameras in the right order** — Style & Send, exports, carousels and new Reels follow the time each photo was taken.
+- **Match Camera Clocks** — When one camera's clock was wrong, choose a photo or video of the same moment from each, and Lutty lines up the rest. Your files are not changed.
+- **Show Area** — Paints the part of the picture that a colour changes.
 - **Remove Passage** — Cuts a part out of every recording of a Composite take at once, and the layout moves with it.
 - **Level Dialogue is easier to find** — It now appears in Audio and Video › Edit whenever a clip has more than one shot, without selecting a shot first.
 - **Three guides for whole jobs** — Trim & Send a Clip, Snap & Send, and Teach on Zoom or Teams go from start to finish, with full Help pages and `lutty-cli help examples`. The teaching guide uses your own Live Stream project, keeps your choices and never goes on air by itself.

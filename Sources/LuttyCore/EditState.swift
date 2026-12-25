@@ -148,6 +148,7 @@ public enum EditState {
             || !grade.textOverlays.isEmpty
             || grade.timeline.hasEdits
             || !grade.audio.isNeutral
+            || !grade.pictureReplacements.isEmpty
             || grade.reelCover != nil
     }
 }

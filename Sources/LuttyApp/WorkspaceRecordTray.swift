@@ -55,7 +55,7 @@ extension Workspace {
             case .still: if !isStill { return false }
             }
             if !search.isEmpty {
-                let matchesFile = url.lastPathComponent.localizedCaseInsensitiveContains(search)
+                let matchesFile = url.itemName.localizedCaseInsensitiveContains(search)
                 let matchesParent = url.deletingLastPathComponent().lastPathComponent.localizedCaseInsensitiveContains(search)
                 if !matchesFile && !matchesParent { return false }
             }
@@ -96,11 +96,11 @@ extension Workspace {
         let standardized = url.standardizedFileURL
         loadedRecord?.composite.pause()
         compositeReturn.returnSourceURL = standardized
-        compositeReturn.returnLabel = standardized.lastPathComponent
+        compositeReturn.returnLabel = standardized.itemName
         let targetURL = media.first(where: { $0.standardizedFileURL == standardized }) ?? standardized
         select(targetURL)
         page = targetPage
-        status = "Editing \(standardized.lastPathComponent) from Composite."
+        status = "Editing \(standardized.itemName) from Composite."
     }
 
     /// Returns from `Styles`/`Picture`/`Audio` back to `Compose › Composite` and invalidates cached

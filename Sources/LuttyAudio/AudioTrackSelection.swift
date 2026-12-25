@@ -2,6 +2,7 @@ import AudioToolbox
 @preconcurrency import AVFoundation
 @preconcurrency import CoreMedia
 import Foundation
+import LuttyFoundation
 
 /// Deterministic primary audio track selection for Match Audio profiling and multi-track clips.
 ///
@@ -61,13 +62,13 @@ public enum AudioTrackSelection {
             switch self {
             case .ambiguous(let url, let candidates):
                 let summary = candidates.map(Self.describeTrack).joined(separator: ", ")
-                return "Multiple candidate audio tracks in \(url.lastPathComponent): \(summary). Specify a preferred track ID."
+                return "Multiple candidate audio tracks in \(url.itemName): \(summary). Specify a preferred track ID."
             case .invalidPreferredTrack(let url, let trackID, let available):
                 if available.isEmpty {
-                    return "Requested audio track \(trackID) was not found in \(url.lastPathComponent) (no audio tracks available)."
+                    return "Requested audio track \(trackID) was not found in \(url.itemName) (no audio tracks available)."
                 }
                 let summary = available.map(Self.describeTrack).joined(separator: ", ")
-                return "Requested audio track \(trackID) was not found in \(url.lastPathComponent). Available tracks: \(summary)."
+                return "Requested audio track \(trackID) was not found in \(url.itemName). Available tracks: \(summary)."
             }
         }
 

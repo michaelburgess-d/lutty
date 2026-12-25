@@ -170,6 +170,9 @@ final class Workspace: ObservableObject {
         unifyLoaded = true
         let model = UnifyWorkspace(jobs: jobs)
         model.grades = { [weak self] files in self?.unifyGrades(for: files) ?? [] }
+        model.clipMoments = { [weak self] url in self?.clipMoments(for: url) ?? ClipMoments() }
+        model.editForMeEvidence = { [weak self] files in await self?.unifyEditForMeEvidence(for: files) ?? [:] }
+        model.cameraClocks = { [weak self] in self?.cameraClocks ?? CameraClocks() }
         model.onCommit = { [weak self] before, after, label, coalesces in
             if self?.lastCommandNotice != nil { self?.lastCommandNotice = nil }
             self?.automation.captureUnify(before: before, after: after, title: label, mergeKey: coalesces ? label : nil)
@@ -532,6 +535,11 @@ final class Workspace: ObservableObject {
     var colourPickTask: Task<Void, Never>? {
         didSet { teardownBag.track("colourPickTask", task: colourPickTask) }
     }
+    /// The answer of Check Exposure for the file, edit and frame on screen (`ExposureCheckControls.swift`).
+    @Published var exposureCheck: ShownExposureCheck?
+    @Published var exposureCheckTask: Task<Void, Never>? {
+        didSet { teardownBag.track("exposureCheckTask", task: exposureCheckTask) }
+    }
     /// One-shot flag consumed by `StylesPanel` to jump straight to `+ Add Mask › Brush` presets (Plan 106 / Plan 108).
     @Published var pendingOpenBrushPresets: Bool = false
 
@@ -822,6 +830,7 @@ final class Workspace: ObservableObject {
                 quickLookOriginalSelectionChanged()
                 clearBrushTileGuardNotice()
                 endPickingColour()
+                clearExposureCheck()
                 if stylesDrilledMaskID != nil { stylesDrilledMaskID = nil }
                 carouselSplitFocusSlide = nil
                 exportSelectionChanged()
@@ -1232,7 +1241,7 @@ final class Workspace: ObservableObject {
             ordered.reserveCapacity(1 + semantic.rankedMatches.count)
             var seen: Set<URL> = []
             if available.contains(anchor),
-               kindFilter.matches(name: anchor.lastPathComponent, isVideo: GradeEngine.isVideo(anchor), mark: .unmarked),
+               kindFilter.matches(name: anchor.itemName, isVideo: GradeEngine.isVideo(anchor), mark: .unmarked),
                seen.insert(anchor).inserted {
                 ordered.append(anchor)
             }
@@ -1314,7 +1323,7 @@ final class Workspace: ObservableObject {
         case "SLog3-Cine-MovingChart": "Moving colour chart"
         case "Sony-a7IV": "Sony a7 IV · RAW"
         case "Sony-RX100V-Flower": "Sony RX100 V · RAW"
-        default: url.deletingPathExtension().lastPathComponent
+        default: url.itemStem
         }
     }
 
@@ -2155,6 +2164,7 @@ final class Workspace: ObservableObject {
     @Published var exportReelCover = false
     @Published var exportWriteCaptionSidecar = false
     @Published var profileGridOrderRevision = 0
+    @Published var cameraClocksRevision = 0
     @Published var postNotesRevision = 0
     @Published var snapshotsRevision = 0
     @Published var lastCompletedExportOutputs: [URL] = [] {
@@ -2316,6 +2326,30 @@ final class Workspace: ObservableObject {
     /// RNNoise and Apple Sound Isolation availability, probed off the main thread for each clip.
     @Published var audioEngines: AudioCleanupEngines?
     @Published var audioPlaybackSession: AudioEditing.PlaybackSession?
+    /// In-progress voice replacement auditioned in the Replace Voice sheet before Keep.
+    @Published var voiceReplacementPreview: VoiceReplacement? = nil {
+        didSet {
+            if voiceReplacementPreview != oldValue {
+                refreshAudioMix()
+            }
+        }
+    }
+    /// True while Replace Voice is starting or recording from the microphone.
+    @Published var isRecordingVoiceTake = false
+    /// Stops an in-progress Replace Voice take before closing the project or quitting.
+    var stopVoiceTakeForClose: (@MainActor () async -> Void)?
+    /// In-progress screen replacement previewed in the Replace Screen sheet before Keep.
+    @Published var pictureReplacementPreview: PictureReplacement? = nil {
+        didSet {
+            if pictureReplacementPreview != oldValue {
+                preloadPictureReplacements()
+                viewerRedraw.send()
+            }
+        }
+    }
+    /// Preview-owned screen replacement decoders, cleared when the clip or project changes.
+    let previewPictureReplacements = PictureReplacementSession(mode: .preview)
+    var pictureReplacementPreloadTask: Task<Void, Never>?
     weak var audioPlaybackItem: AVPlayerItem?
     var audioPlaybackTransitions: [ResolvedTransitionSpan] = []
     var retimedCarrier: RetimedPlaybackCarrier?
@@ -2445,6 +2479,7 @@ final class Workspace: ObservableObject {
     @Published var playing = false {
         didSet {
             if playing {
+                clearExposureCheck()
                 frameFXPreview.exitLoop(workspace: self, redraw: false)
                 frameFXPreview.cancelPausedRender()
             } else if oldValue != playing {
@@ -2594,6 +2629,7 @@ final class Workspace: ObservableObject {
     }
 
     private func gradeDidChange(from oldValue: Grade) {
+        clearExposureCheck()
         do {
             if oldValue.timeline != grade.timeline {
                 refreshTimelineSegments()
@@ -2652,7 +2688,11 @@ final class Workspace: ObservableObject {
                 oldValue.styleLayers != grade.styleLayers || oldValue.textOverlays != grade.textOverlays ||
                 oldValue.timeline != grade.timeline || oldValue.audio != grade.audio ||
                 oldValue.clipMotion != grade.clipMotion || oldValue.videoFX != grade.videoFX ||
+                oldValue.pictureReplacements != grade.pictureReplacements ||
                 oldValue.reelCover != grade.reelCover {
+                if oldValue.pictureReplacements != grade.pictureReplacements {
+                    preloadPictureReplacements()
+                }
                 if !switchingMedia, !applyingEditHistory, let selection {
                     let intent = editIntent.map { (label: $0.label, scope: $0.scope) } ?? labelEdit(from: oldValue)
                     let merge: String? = if let editIntent {
@@ -2730,6 +2770,7 @@ final class Workspace: ObservableObject {
             let changed = playbackPosition.seconds != newValue
             playbackPosition.seconds = newValue
             if changed {
+                clearExposureCheck()
                 frameFXPreview.schedulePausedPreviewIfNeeded(workspace: self)
             }
         }
@@ -3267,6 +3308,17 @@ final class Workspace: ObservableObject {
             }
         }
         teardownBag.storeNotificationObserver("autoBiasStoreChange", token: autoBiasObserver)
+        let sharedHistoryObserver = NotificationCenter.default.addObserver(
+            forName: .luttySharedHistoryDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, !self.hasActiveProject else { return }
+                self.projectSession.sharedItems = await SharedHistoryStore.shared.resolvedEntries()
+            }
+        }
+        teardownBag.storeNotificationObserver("sharedHistoryChange", token: sharedHistoryObserver)
         loadExportSets()
         loadUserExportPresets()
     }
@@ -3396,6 +3448,7 @@ final class Workspace: ObservableObject {
             return grade.reelCover == nil ? ("Clear Reel Cover", .timeline) : ("Set Reel Cover", .timeline)
         }
         if original.audio != grade.audio { return ("Adjust Audio", .audio) }
+        if original.pictureReplacements != grade.pictureReplacements { return ("Replace Screen", .timeline) }
         if original.textOverlays != grade.textOverlays { return ("Edit Text Overlays", .text) }
         if original.geometry.normalized != grade.geometry.normalized {
             if original.geometry.straighten != grade.geometry.straighten { return ("Straighten", .picture) }

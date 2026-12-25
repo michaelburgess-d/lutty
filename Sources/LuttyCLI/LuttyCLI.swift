@@ -186,7 +186,7 @@ struct LuttyCLI {
             let profile = try command.choice(name, from: InputProfile.allCases.map(\.cliName), label: "input")
             let input = InputProfile(cliName: profile) ?? .display
             guard input.supported(for: file) == input else {
-                throw CLIError.usage("\(file.lastPathComponent) cannot use the \(profile) input.")
+                throw CLIError.usage("\(file.itemName) cannot use the \(profile) input.")
             }
             grade.input = input
         } else {
@@ -226,6 +226,12 @@ struct LuttyCLI {
         if command.command.id.hasPrefix("clips ") {
             return try await ClipCommands.run(command, project: project)
         }
+        if command.command.id.hasPrefix("draft ") {
+            guard project == nil, workspace == nil else {
+                throw CLIError.usage("\(command.command.id) does not take --project or --workspace.")
+            }
+            return try await DraftCommands.run(command)
+        }
         if command.command.id.hasPrefix("project ") {
             if ProjectCommands.directCommandIDs.contains(command.command.id) {
                 guard project == nil, workspace == nil else {
@@ -237,6 +243,9 @@ struct LuttyCLI {
                 throw CLIError.usage("Provide --project PATH.luttyproj before \(command.command.id).")
             }
             return try await ProjectCommands.runWithProject(command, projectPath: project)
+        }
+        if command.command.id.hasPrefix("shared ") {
+            return try await SharedCommands.run(command, project: project)
         }
         if let project {
             let id = command.command.id
@@ -418,7 +427,7 @@ struct LuttyCLI {
             let snapshot = try WorkspaceLock.loadSnapshot(at: URL(fileURLWithPath: path))
             return try await WorkspaceOperation(command: command, state: snapshot, manifestFiles: manifest).run().0
         }
-        if id == "media cull auto-pick" || id == "media cull reject-flagged" {
+        if id == "media cull auto-pick" || id == "media cull suggest" || id == "media cull reject-flagged" {
             let snapshot = try WorkspaceLock.loadSnapshot(at: URL(fileURLWithPath: path))
             try await CullCommands.warmCache(command, state: snapshot)
         }
@@ -514,6 +523,7 @@ struct LuttyCLI {
 
     private static let readOnlySnapshotCommands: Set<String> = [
         "media list",
+        "media clock list",
         "media index",
         "media moments analyze",
         "media moments list",
@@ -521,6 +531,7 @@ struct LuttyCLI {
         "shots grade list",
         "shots grade show",
         "picture show",
+        "picture check",
         "picture colour list",
         "text list",
         "look links",
@@ -537,6 +548,7 @@ struct LuttyCLI {
         "transcript analyze",
         "transcript show",
         "transcript review",
+        "transcript export",
         "motion show",
         "fx list",
         "history list",
@@ -544,8 +556,11 @@ struct LuttyCLI {
         "edit snapshot list",
         "media copy list",
         "audio profile",
+        "audio replace list",
+        "picture replace list",
         "grade match show",
         "export preflight",
+        "export course",
         "media cull analyze",
         "media cull list",
         "media cull groups",
@@ -564,12 +579,17 @@ struct LuttyCLI {
         "picture curve",
         "picture auto-frame",
         "audio match",
+        "audio replace set",
+        "audio replace remove",
+        "picture replace set",
+        "picture replace remove",
         "export quick",
         "export split",
         "grade match apply",
         "grade match set",
         "grade match remove",
         "media cull auto-pick",
+        "media cull suggest",
         "media cull reject-flagged",
         "media moments keep-only",
         "media missing relink-folder",
@@ -581,7 +601,8 @@ struct LuttyCLI {
     static func isGlobalOnlyCommand(_ id: String) -> Bool {
         if id.hasPrefix("settings ") || id.hasPrefix("export sets ") || id.hasPrefix("export presets ")
             || id.hasPrefix("models ") || id.hasPrefix("analysis ") || id.hasPrefix("shortcuts ")
-            || id.hasPrefix("tutorial ") || id.hasPrefix("updates ") || id.hasPrefix("photos ") {
+            || id.hasPrefix("tutorial ") || id.hasPrefix("updates ") || id.hasPrefix("photos ")
+            || id.hasPrefix("shared ") {
             return true
         }
         switch id {

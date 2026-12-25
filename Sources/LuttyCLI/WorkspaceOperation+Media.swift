@@ -221,7 +221,8 @@ extension WorkspaceOperation {
                 cullScore: cullScore,
                 burstGroupID: burstGroupID,
                 burstRank: burstRank,
-                stars: state.mark(for: file.path).stars(camera: cameraStars[file.path] ?? 0)
+                stars: state.mark(for: file.path).stars(camera: cameraStars[file.path] ?? 0),
+                cameraClocks: state.resolvedCameraClocks
             )
         }.filter { item in
             guard metadataFilter.matches(item) else { return false }
@@ -320,7 +321,7 @@ extension WorkspaceOperation {
         case .all: "All"
         case .undated: "Undated"
         case .day(let day): String(format: "%04d-%02d-%02d", day.year, day.month, day.day)
-        case .event(let first): "From \(first.lastPathComponent)"
+        case .event(let first): "From \(first.itemName)"
         case .camera(let make, let model):
             make == nil && model == nil ? "Unknown camera" : [make, model].compactMap { $0 }.joined(separator: " ")
         case .orientation(let value): value?.rawValue.capitalized ?? "Unknown orientation"

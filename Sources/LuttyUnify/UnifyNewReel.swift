@@ -80,19 +80,13 @@ extension UnifyOptions {
     }
 
     /// These options held to `shortReelSeconds`. A reel that is short already keeps its own pace, because a target
-    /// length would stretch it.
+    /// length would stretch it. Whole Highlights Moments keep their natural length when the reel fits.
     public func keptShort(for items: [UnifyItem]) throws -> UnifyOptions {
-        // The same pace in a style without a target length of its own.
         var paced = self
         let own = style.recipe
-        paced.style = .slideshow
         paced.targetSeconds = nil
-        paced.photoSeconds = photoSeconds ?? own.photoSeconds
-        paced.maxClipSeconds = maxClipSeconds ?? own.maxClipSeconds
-        paced.transition = recipe.transition
-        paced.transitionSeconds = recipe.transitionSeconds
         paced.beatSync = false
-        let length = try Unify.plan(items: items, options: paced).duration
+        let length = try UnifyPlanner(items: items, options: paced, soundtrack: nil, ignoresStyleTarget: true).plan().duration
         var options = self
         options.targetSeconds = length > Self.shortReelSeconds ? Self.shortReelSeconds
             : own.targetSeconds == nil ? nil : max(Self.targetSecondsRange.lowerBound, length)

@@ -347,7 +347,7 @@ extension Workspace {
         enhanceSpinnerTask = BackgroundJobs.scheduleDelayed(after: .milliseconds(500)) { [weak self] in
             guard let self, self.enhanceRequest == request, self.enhancingAsset == asset else { return }
             self.enhanceSpinner = true
-            self.status = "Enhancing \(asset.lastPathComponent)…"
+            self.status = "Enhancing \(asset.itemName)…"
         }
         enhanceTask = Task { [weak self] in
             // The analysis runs off the main actor; cancelling this task cancels it, as Auto Frame's does.

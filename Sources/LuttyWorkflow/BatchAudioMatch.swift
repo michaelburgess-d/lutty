@@ -260,39 +260,39 @@ public enum BatchAudioMatch {
             case .invalidClipURL(let url):
                 return "Clip URL is not a valid local file URL: \(url.absoluteString)."
             case .duplicateScopeClip(let url):
-                return "Duplicate clip in batch scope: \(url.lastPathComponent)."
+                return "Duplicate clip in batch scope: \(url.itemName)."
             case .duplicateInputKey(let url):
-                return "Conflicting duplicate input entries for clip: \(url.lastPathComponent)."
+                return "Conflicting duplicate input entries for clip: \(url.itemName)."
             case .missingProfile(let url):
-                return "Audio profile is missing for clip: \(url.lastPathComponent)."
+                return "Audio profile is missing for clip: \(url.itemName)."
             case .invalidProfile(let url):
-                return "Audio profile is invalid for clip: \(url.lastPathComponent)."
+                return "Audio profile is invalid for clip: \(url.itemName)."
             case .missingAudioEdits(let url):
-                return "Audio edits are missing for clip: \(url.lastPathComponent)."
+                return "Audio edits are missing for clip: \(url.itemName)."
             case .invalidAudioEdits(let url):
-                return "Audio edits are invalid for clip: \(url.lastPathComponent)."
+                return "Audio edits are invalid for clip: \(url.itemName)."
             case .missingGrade(let url):
-                return "Clip grade is missing for clip: \(url.lastPathComponent)."
+                return "Clip grade is missing for clip: \(url.itemName)."
             case .missingClipIdentity(let url):
-                return "Source and timeline identity is missing for clip: \(url.lastPathComponent)."
+                return "Source and timeline identity is missing for clip: \(url.itemName)."
             case .unavailableSourceValidation(let url):
-                return "Source revision or snapshot validation is unavailable for clip: \(url.lastPathComponent)."
+                return "Source revision or snapshot validation is unavailable for clip: \(url.itemName)."
             case .invalidOptions:
                 return "Match Audio options contain an out-of-range or non-finite value."
             case .referenceNotInScope(let url):
-                return "Reference clip is not in the captured batch scope: \(url.lastPathComponent)."
+                return "Reference clip is not in the captured batch scope: \(url.itemName)."
             case .silentReferenceClip(let url):
-                return "Reference clip has no measurable audio: \(url.lastPathComponent)."
+                return "Reference clip has no measurable audio: \(url.itemName)."
             case .scopeChanged:
                 return "Batch scope changed after Match Audio was prepared."
             case .staleScopeSnapshot:
                 return "Batch snapshot changed after Match Audio was prepared."
             case .staleSourceIdentity(let url):
-                return "Source file or snapshot changed for clip: \(url.lastPathComponent)."
+                return "Source file or snapshot changed for clip: \(url.itemName)."
             case .staleTimeline(let url):
-                return "Timeline edits changed for clip: \(url.lastPathComponent)."
+                return "Timeline edits changed for clip: \(url.itemName)."
             case .staleAudioEdits(let url):
-                return "Audio edits changed for clip: \(url.lastPathComponent)."
+                return "Audio edits changed for clip: \(url.itemName)."
             case .invalidPreview:
                 return "Batch Match Audio preview failed integrity validation."
             case .invalidTransaction:

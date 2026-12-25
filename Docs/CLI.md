@@ -221,6 +221,11 @@ lutty-cli --project Lesson.luttyproj clips export Lesson.mp4 ./clips --name "{in
 - **Transitions, motion & FX:** J/L `--audio-split` runs `-3.0…+3.0` s in linear light. Clip Motion edge-clamp concatenates into `FrameTransformStack`.
 - **Audio:** `audio waveform` uses edited time (retimed PCM; holds and gaps are flat). Normalized `loudnessTarget`: `social` (−14 LUFS), `podcast` (−16 LUFS), `broadcast` (−23 LUFS), or `automatic`/`null` (Social for YouTube/Instagram/WhatsApp, Podcast elsewhere). `audio preset clearer-speech` normalizes, isolates voice, and applies speech EQ (rejects `--channel`); task presets include `voice`, `lessboomy` (legacy `lessBoomy`), `brighter`, `warmer`, and `flat`, and `audio show` reports `eqPresetID` when active bands match. Audio cleanup runs locally. EQ bands (`bassDB`, `lowMidDB`, `midDB`, `highMidDB`, `trebleDB`) apply to both channels unless overridden in `leftEQ`/`rightEQ` (`null` inherits); `highPassHz` is `20–200` Hz or `null`. `audio profile` and `audio match --dry-run` are lock-free and measure edited sound including transitions, speed changes, and Silent shots. Ambiguous multi-track clips fail closed until `--track` specifies a track ID or JSON `{pathOrBasename: trackID}` map. `--keep-reference` requires `--reference` (enforced automatically when the reference is outside `--scope`). Applying `audio match` revalidates source revisions and snapshots before committing one `audio` history entry (no-op leaves history unchanged).
 
+### Replacing a passage
+
+- `picture replace list|set|remove` replaces the picture of a passage on an SDR clip and keeps its sound, length, crop, looks and text. `--start` and `--end` snap to frames. It refuses HDR, missing or unreadable videos, and ranges that overlap a transition.
+- `audio replace list|set|remove` replaces the sound of a passage on a mono or stereo clip with one audio track. Nothing outside the range changes. It refuses ranges touching transitions, J/L cuts, gaps, frozen frames or changed speed. `--project` copies the file into the package; `--workspace` leaves it in place.
+
 ## Viewer, transport, shortcuts, settings, and UI automation
 
 - **Viewer & layout:** Page aliases: `styles`/`looks`, `touchup`, `picture`, `video` (Video › Edit), `video-effects` (Video › Effects), `automation`/`workflows`, `help`, `updates`/`changelog`. Zoom accepts `fit`, `actual`, `toggle`, or `1–8`; pan is viewport pixels (positive Y up). Layout is a setting (not undoable, not recorded by Automation). Grid `--fraction` runs `0.2–0.8` (default `0.45`, ≥ 160 pt grid, ≥ 120 pt preview). `--inspector-width` is `300–520` or `auto`. `view gallery filmstrip|grid` aliases `view selector strip|rows`. Multi preview requires ≥ 2 selected files on stage tabs (falls back to Single when current isn't selected or on Picture with a current file), showing filtered selected files first then hidden selected ones; pages are 1-based. `view overlay` accepts `info` only (`controls` is `E_USAGE`), with 9 `--anchor` values: `topLeading`, `top`, `topTrailing`, `leading`, `center`, `trailing`, `bottomLeading`, `bottom`, `bottomTrailing`. `view layout --record-section`/`--record-phase` require `--page record` or active `record` page (`capture` idle/countdown/recording/finalising and `stream` report `trayTransport: "none"`, `selectorRole: "recordAttachments"`, `lanesHeight: 0`; `capture` `review` reports `trayTransport: "recordReview"`, `lanesHeight: 44`; `composite` reports `trayTransport: "composite"`, `selectorRole: "compositeSources"`, `lanesHeight: 122`; Unify uses `storyboardMembership`); `timelineHeightClass` is `compact` when height < 800 else `standard`; `pictureAnchor` is `bottom` when lanes or Media Tray show else `center` (shared by `view render`); `settings`/`help`/`updates` start with clip lanes hidden without mutating stored preferences, and `view page settings` temporarily reveals a hidden inspector and restores hidden state on leaving. `lastExport.preset` is only consulted when `safeZoneGuide` is `follow-export-preset`. `view layout-reset` restores all defaults (`side: left`, `multiStyle: compare`, `profileGridAspect: 3:4`, `safeZoneGuide: off`, `showReelGridCrop: true`, `inspectorWidth: auto`).
@@ -231,17 +236,25 @@ lutty-cli --project Lesson.luttyproj clips export Lesson.mp4 ./clips --name "{in
 
 ### Virtual copies
 
-`media copy list|create|delete` keeps second versions of a file, each with its own edit, in a Photo & Video project. `media copy create --name Mono --file PATH` starts one from the file's edit; without `--name` it is called Copy 1, Copy 2 and so on. The reply gives each copy a `file`. Use that wherever a command takes a file of the project, such as `picture set --file`, `media select` or `export`. A copy exports as `NAME - Mono`. `media copy delete --name Mono --file PATH` deletes the copy and its edit, never the file.
+`media copy list|create|rename|delete` keeps second versions of a file, each with its own edit, in a Photo & Video project. `media copy create --name Mono --file PATH` starts one from the file's edit; without `--name` it is called Copy 1, Copy 2 and so on. The reply gives each copy a `file`. Use that wherever a command takes a file of the project, such as `picture set --file`, `media select` or `export`. A copy exports as `NAME - Mono`. `media copy delete --name Mono --file PATH` deletes the copy and its edit, never the file. `--from-snapshot NAME` starts the copy from that snapshot's edit, and takes its name if `--name` is left out. `media copy rename --name NAME --to NEW_NAME` refuses a name that another copy of the file has.
 
 ### Transcript editing
 
 `transcript analyze [--file PATH] [--language auto|BCP47] [--engine auto|apple] [--force]` transcribes a video on this Mac and keeps the result. `transcript show [--after TOKEN_ID] [--limit N]` lists the words with their times in the file and in the edited video. `transcript review fillers|pauses|selection [--min-pause SEC] [--from ID] [--through ID]` suggests cuts and changes nothing. Save its JSON, then `transcript apply REVIEW_PATH --ids ID,ID [--accept-estimated]` makes the chosen cuts as one undo step. A review is refused once the timeline or the transcript has changed, and so is one file of a take that was recorded as separate files.
+
+`transcript export --format vtt|markdown --output PATH` saves captions or the transcript, with the words and times heard in the edited video. Nothing is saved when the sound is muted or removed, or no words are left.
 
 ## Export, batch, carousels, and post notes
 
 `export run --copy` puts the finished files on the clipboard and returns `copied` and `copiedFiles`. It can't be used with `--enqueue`, and copies nothing if any export failed. Instagram photo presets fill the frame (`--aspect set`) unless `--aspect`, `fill` or `fillColor` is given. The `whatsapp` preset accepts 24, 25 or 30 fps, and a clip over 16 MB comes with a warning.
 
 `--enqueue` returns at once with no outputs. `export quick` uses an export's settings only once a file has been written.
+
+A queued export that makes no progress is retried once, then fails with the file and stage. The limit is 60 seconds for stages that report progress, and 10 minutes for preparation, analysis and stills. Mac sleep doesn't count.
+
+`--file PATH` on `export run` and `export quick` exports one file, or virtual copy, without changing which is current. With `--project`, `export quick` repeats that project's last export. `export inspect JOB` returns `files[]` with `index`, `output`, `changedSinceExport` and `report` for each file.
+
+`export course MEDIA_FOLDER --id ID --title TITLE` exports a transcribed clip to a ts-builder media folder as `ID.mp4`, `ID.vtt`, `ID.md` and `ID.png`, updates its `media.toml` entry, and returns the line for the lesson. It never replaces an entry or file that isn't its own. The files hold no location, serial number, recording date or look name.
 
 ```sh
 "$cli" --workspace "$session" export batch "$scratch/out" \
@@ -482,6 +495,17 @@ dist/lutty-cli project validate ~/Projects/Autumn.luttyproj
 ### Undo between commands
 
 Undo and redo steps are saved in the project's `cli-history.json` (100 steps, 4 MiB; the oldest go first). They belong to that project only: Save As leaves them behind, and renaming the package, changing its kind, removing media, relinking, consolidating, or files being found in a new place clears them. If the same edit was changed in Lutty since, `history undo` refuses with `E_HISTORY`. Relinks, Record attachments and Composite steps that write another file aren't kept.
+
+## Drafts
+
+Drafts are ordinary `.luttyproj` packages in `<Lutty Projects>/Drafts/` (or `$LUTTY_PROJECTS_DIR/Drafts/`). Each has a `draft.json` saying what was asked, what was decided and whether it is ready. Edit one with the usual `--project PATH.luttyproj` commands. `project save-as` leaves `draft.json` out.
+
+- `draft create NAME --asked TEXT` creates a draft. `--kind` is `edit` unless you set it. `--media-mode managed` copies the media into the package.
+- `draft list` lists every draft without changing any. It gives a preview picture path, `busy: true` when another program is writing to the draft, and `problem` for a damaged one.
+- `draft update DRAFT` changes what was asked or decided, or whether the draft is ready.
+- `draft keep DRAFT` moves it into `<Lutty Projects>/` under a free name and adds it to recent projects.
+- `draft discard DRAFT` moves it to the Trash. If it holds media that may be the only copy, it refuses without `--confirm`.
+- `draft undo [PATH]` puts the last kept or discarded draft, or the one at `PATH`, back into `Drafts/`.
 
 ## Tutorials, updates, and generated docs
 

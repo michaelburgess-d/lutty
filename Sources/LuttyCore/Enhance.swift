@@ -188,7 +188,9 @@ public enum Enhance {
         public var frameAdvice: @Sendable (URL, Grade, AutoFrameMode) async throws -> FrameAdvice
         public var measureLoudness: @Sendable (URL, TimelineEdits, AudioEdits) async throws -> LoudnessMeasurement
         public var hasAudioTrack: @Sendable (URL, TimelineEdits) async throws -> Bool
-        public var cameraStabilisation: @Sendable (URL) async -> CameraStabilisation?
+        /// A `Bool` on purpose: as an `async` closure returning `CameraStabilisation?`, calling it aborted in Swift 6.4
+        /// debug builds ("freed pointer was not the last allocation").
+        public var isSteadiedInCamera: @Sendable (URL) async throws -> Bool
 
         public init(
             estimateStyleControls: @escaping @Sendable (URL, Grade, StyleAutoMethod) async throws -> StyleAutoEstimate = { _, _, method in
@@ -198,7 +200,7 @@ public enum Enhance {
             frameAdvice: @escaping @Sendable (URL, Grade, AutoFrameMode) async throws -> FrameAdvice,
             measureLoudness: @escaping @Sendable (URL, TimelineEdits, AudioEdits) async throws -> LoudnessMeasurement,
             hasAudioTrack: (@Sendable (URL, TimelineEdits) async throws -> Bool)? = nil,
-            cameraStabilisation: @escaping @Sendable (URL) async -> CameraStabilisation? = { await CameraStabilisation.read($0) }
+            isSteadiedInCamera: @escaping @Sendable (URL) async throws -> Bool = { await CameraStabilisation.read($0) != nil }
         ) {
             self.estimateStyleControls = estimateStyleControls
             self.frameAdvice = frameAdvice
@@ -208,7 +210,7 @@ public enum Enhance {
                 if case .noAudio = result { return false }
                 return true
             }
-            self.cameraStabilisation = cameraStabilisation
+            self.isSteadiedInCamera = isSteadiedInCamera
         }
 
         public static func live(engine: GradeEngine) -> Self {
@@ -617,6 +619,20 @@ public enum Enhance {
         return Proposal(grade: next, outcome: .init(.clarity, .applied, "Added subtle clarity and detail."))
     }
 
+    private static func proposeStabilisation(grade: Grade, source: URL, analyzers: Analyzers) async throws -> Proposal {
+        let isSteadied = try await analyzers.isSteadiedInCamera(source)
+        try Task.checkCancellation()
+        guard !isSteadied else {
+            return Proposal(grade: grade,
+                            outcome: .init(.stabilise, .unavailable, CameraStabilisation.alreadyStabilisedNotice))
+        }
+        var next = grade
+        next.stabilisation.enabled = true
+        next.stabilisation.mode = .smooth
+        next.stabilisation.strength = StabilisationSettings.defaultStrength
+        return Proposal(grade: next, outcome: .init(.stabilise, .applied, "Turned on smooth video stabilisation."))
+    }
+
     private static func proposeNonPictureStep(
         _ step: EnhanceStep,
         grade: Grade,
@@ -677,18 +693,7 @@ public enum Enhance {
                 return Proposal(grade: next, outcome: .init(step, .applied, "Enabled background noise reduction and 80 Hz rumble filter."))
 
             case .stabilise:
-                if await analyzers.cameraStabilisation(source) != nil {
-                    try Task.checkCancellation()
-                    return Proposal(
-                        grade: grade,
-                        outcome: .init(step, .unavailable, CameraStabilisation.alreadyStabilisedNotice)
-                    )
-                }
-                try Task.checkCancellation()
-                next.stabilisation.enabled = true
-                next.stabilisation.mode = .smooth
-                next.stabilisation.strength = StabilisationSettings.defaultStrength
-                return Proposal(grade: next, outcome: .init(step, .applied, "Turned on smooth video stabilisation."))
+                return try await proposeStabilisation(grade: grade, source: source, analyzers: analyzers)
 
             case .tone, .whiteBalance, .vibrance, .clarity:
                 return Proposal(grade: grade, outcome: .init(step, .ok, noChangeSummary(for: step)))

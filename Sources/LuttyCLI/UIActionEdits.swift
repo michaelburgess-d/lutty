@@ -680,7 +680,7 @@ struct UIActionEdits {
             duration: TimelineEdits.roundedTime(seconds), sourceDuration: duration, using: frames
         ), let freeze = try await frames.retimedSegments(for: next.timeline).first(where: { $0.id == hold }) else { return nil }
         TimelineEdits.syncShotGrades(&next.shotGrades, from: previous.timeline, to: next.timeline)
-        if retimeOverlays { next.keepTimedItemsInStep(from: previous.timeline, sourceDuration: duration) }
+        next.keepTimedItemsInStep(from: previous.timeline, sourceDuration: duration, includeOverlays: retimeOverlays)
         guard record(file, previous: previous, next: next, label: "Insert Freeze Frame", scope: .timeline) else { return nil }
         return freeze.start
     }
@@ -709,7 +709,7 @@ struct UIActionEdits {
         ) else {
             throw CLIError.usage("Could not set speed on this shot.")
         }
-        if edit.retimeOverlays { next.keepTimedItemsInStep(from: previous.timeline, sourceDuration: duration) }
+        next.keepTimedItemsInStep(from: previous.timeline, sourceDuration: duration, includeOverlays: edit.retimeOverlays)
         guard record(file, previous: previous, next: next, label: "Set Speed", scope: .timeline) else { return nil }
         return sourceTime.flatMap { next.timeline.editedTime(forSourceTime: $0, sourceDuration: duration.seconds) }
             ?? next.timeline.segments(sourceDuration: duration).first(where: { $0.id == target.id })?.start
@@ -739,7 +739,7 @@ struct UIActionEdits {
         ) else {
             throw CLIError.usage("Could not apply a speed ramp to this shot.")
         }
-        if edit.retimeOverlays { next.keepTimedItemsInStep(from: previous.timeline, sourceDuration: duration) }
+        next.keepTimedItemsInStep(from: previous.timeline, sourceDuration: duration, includeOverlays: edit.retimeOverlays)
         let label = edit.ramp == nil ? "Clear Speed Ramp" : "Set Speed Ramp"
         guard record(file, previous: previous, next: next, label: label, scope: .timeline) else { return nil }
         return sourceTime.flatMap { next.timeline.editedTime(forSourceTime: $0, sourceDuration: duration.seconds) }
@@ -765,7 +765,7 @@ struct UIActionEdits {
         ) else {
             throw CLIError.usage("Could not conform \(sourceFPS) fps clip to \(edit.target?.title ?? "original") fps.")
         }
-        if edit.retimeOverlays { next.keepTimedItemsInStep(from: previous.timeline, sourceDuration: duration) }
+        next.keepTimedItemsInStep(from: previous.timeline, sourceDuration: duration, includeOverlays: edit.retimeOverlays)
         guard record(file, previous: previous, next: next, label: "Conform Frame Rate", scope: .timeline) else { return nil }
         return sourceTime.flatMap { next.timeline.editedTime(forSourceTime: $0, sourceDuration: duration.seconds) } ?? 0
     }

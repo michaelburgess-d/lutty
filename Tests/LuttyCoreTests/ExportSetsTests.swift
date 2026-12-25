@@ -204,7 +204,8 @@ struct ExportSetsMediaTests {
         #expect(earlyRGB.r > 180 && earlyRGB.g < 80 && earlyRGB.b < 80)
         let earlyPreview = try await ProductionExport.posterVideoFrame(source: clip, grade: baseGrade, settings: ["time": "0.2"])
         #expect(!earlyPreview.isGap)
-        #expect(abs(earlyPreview.time - 0.2) < 1e-4)
+        // 0.2 s is inside frame 4 at 24 fps, and the time reported is that frame's own.
+        #expect(abs(earlyPreview.time - 4.0 / 24) < 1e-4)
 
         // 3. Time > duration clamps cleanly to the end -> blue
         let clampedOut = dir.appending(path: "clamped.png")

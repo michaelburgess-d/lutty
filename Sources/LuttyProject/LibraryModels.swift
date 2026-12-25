@@ -100,6 +100,8 @@ public enum LibraryCapability: Sendable {
     public static let videoFXAndMotionV1 = "videoFXAndMotion.v1"
     public static let editSnapshotsV1 = "editSnapshots.v1"
     public static let virtualCopiesV1 = "virtualCopies.v1"
+    public static let voiceReplacementsV1 = "voiceReplacements.v1"
+    public static let pictureReplacementsV1 = "pictureReplacements.v1"
 
     public static let supported: Set<String> = [
         smartMasksV1,
@@ -111,6 +113,8 @@ public enum LibraryCapability: Sendable {
         videoFXAndMotionV1,
         editSnapshotsV1,
         virtualCopiesV1,
+        voiceReplacementsV1,
+        pictureReplacementsV1,
     ]
 
     /// Lists a library no longer keeps. One that still names them opens, and forgets them at its next save.
@@ -147,6 +151,12 @@ public enum LibraryCapability: Sendable {
         }
         if edit.virtualCopy != nil {
             result.insert(virtualCopiesV1)
+        }
+        if let audio = edit.audio, audio.hasVoiceReplacements {
+            result.insert(voiceReplacementsV1)
+        }
+        if let replacements = edit.pictureReplacements, !replacements.isEmpty {
+            result.insert(pictureReplacementsV1)
         }
         return result
     }
@@ -291,6 +301,7 @@ public struct LibrarySnapshot: Sendable, Equatable {
         public var stabilisation: StabilisationSettings?
         public var clipMotion: ClipMotion?
         public var videoFX: [VideoFXSpan]?
+        public var pictureReplacements: [PictureReplacement]?
         public var reelCover: ReelCover?
         /// Named copies of earlier edits. Anything that saves a new edit for a file has to keep these.
         public var snapshots: [EditSnapshot]?
@@ -326,6 +337,7 @@ public struct LibrarySnapshot: Sendable, Equatable {
             stabilisation: StabilisationSettings? = nil,
             clipMotion: ClipMotion? = nil,
             videoFX: [VideoFXSpan]? = nil,
+            pictureReplacements: [PictureReplacement]? = nil,
             reelCover: ReelCover? = nil,
             unknownFields: [String: LibraryJSONValue] = [:]
         ) {
@@ -355,8 +367,68 @@ public struct LibrarySnapshot: Sendable, Equatable {
             self.stabilisation = stabilisation
             self.clipMotion = clipMotion
             self.videoFX = videoFX
+            self.pictureReplacements = pictureReplacements
             self.reelCover = reelCover
             self.unknownFields = unknownFields
+        }
+
+        /// Reconstructs a `Grade` for `file` from this saved edit record.
+        public func grade(for file: URL, resolveStyle: (String) -> Cube?) -> Grade {
+            var restored = Grade()
+            restored.input = (InputProfile(rawValue: input) ?? .display).supported(for: file)
+            if GradeEngine.isVideo(file) {
+                restored.technicalLook = technical.flatMap(resolveStyle)
+            }
+            if let technical, let cube = restored.technicalLook, StockLook(rawValue: technical) == nil {
+                restored.layerStyles[technical] = cube
+            } else if restored.technicalLook == nil {
+                restored.unresolvedTechnicalStyle = technical
+            }
+            restored.rendering = rendering.flatMap(LogRendering.init(rawValue:)) ?? .standard
+            restored.look = look.flatMap(resolveStyle)
+            if let look, let cube = restored.look, StockLook(rawValue: look) == nil {
+                restored.layerStyles[look] = cube
+            } else if restored.look == nil {
+                restored.unresolvedCreativeStyle = look
+            }
+            restored.lookLink = lookLink
+            restored.strength = strength
+            if let named = FrameCrop(rawValue: crop == "original" ? FrameCrop.original.rawValue : crop) {
+                restored.crop = named
+                restored.customCropRatio = FrameCrop.validCustomRatio(customCropRatio)
+            } else if let ratio = FrameCrop.parseRatio(crop) {
+                restored.crop = .custom
+                restored.customCropRatio = FrameCrop.validCustomRatio(customCropRatio ?? ratio)
+            } else {
+                restored.crop = .original
+                restored.customCropRatio = FrameCrop.validCustomRatio(customCropRatio)
+            }
+            restored.cropRectangle = rectangle
+            restored.cropVariants = cropVariants ?? [:]
+            restored.geometry = geometry ?? PictureGeometry()
+            restored.autoMode = AutoMode(rawValue: auto) ?? .folderDefault
+            restored.autoBias = autoBias
+            restored.shotMatch = shotMatch
+            restored.picture = picture ?? PictureAdjustments()
+            restored.retouch = retouch ?? []
+            restored.retouchOperations = retouchOperations ?? []
+            restored.styleLayers = styleLayers ?? []
+            for key in Set(restored.styleLayers.compactMap(\.styleKey))
+                where StockLook(rawValue: key) == nil && restored.layerStyles[key] == nil {
+                if let cube = resolveStyle(key) { restored.layerStyles[key] = cube }
+            }
+            restored.textOverlays = textOverlays ?? []
+            restored.timeline = timeline ?? TimelineEdits()
+            restored.shotGrades = shotGrades ?? ShotGrades()
+            restored.audio = audio ?? AudioEdits()
+            if GradeEngine.isVideo(file) {
+                if let stabilisation { restored.stabilisation = stabilisation.clamped }
+                if let clipMotion { restored.clipMotion = clipMotion }
+                if let videoFX { restored.videoFX = videoFX }
+                if let pictureReplacements { restored.pictureReplacements = pictureReplacements }
+            }
+            restored.reelCover = reelCover
+            return restored
         }
 
         private enum CodingKeys: String, CodingKey, CaseIterable {
@@ -386,6 +458,7 @@ public struct LibrarySnapshot: Sendable, Equatable {
             case stabilisation
             case clipMotion
             case videoFX
+            case pictureReplacements
             case reelCover
             case snapshots
             case virtualCopy
@@ -421,6 +494,7 @@ public struct LibrarySnapshot: Sendable, Equatable {
             stabilisation = try container.decodeIfPresent(StabilisationSettings.self, forKey: .stabilisation)
             clipMotion = try container.decodeIfPresent(ClipMotion.self, forKey: .clipMotion)
             videoFX = try container.decodeIfPresent([VideoFXSpan].self, forKey: .videoFX)
+            pictureReplacements = try container.decodeIfPresent([PictureReplacement].self, forKey: .pictureReplacements)
             reelCover = try container.decodeIfPresent(ReelCover.self, forKey: .reelCover)
             snapshots = try container.decodeIfPresent([EditSnapshot].self, forKey: .snapshots)
             virtualCopy = try container.decodeIfPresent(VirtualCopy.self, forKey: .virtualCopy)
@@ -464,6 +538,9 @@ public struct LibrarySnapshot: Sendable, Equatable {
             }
             if let videoFX, !videoFX.isEmpty {
                 try container.encode(videoFX, forKey: .videoFX)
+            }
+            if let pictureReplacements, !pictureReplacements.isEmpty {
+                try container.encode(pictureReplacements, forKey: .pictureReplacements)
             }
             try container.encodeIfPresent(reelCover, forKey: .reelCover)
             try container.encodeIfPresent(snapshots, forKey: .snapshots)
@@ -509,6 +586,7 @@ public struct LibrarySnapshot: Sendable, Equatable {
     public var placeNames: [String: String]?
     public var marks: [String: MediaMark]?
     public var profileGridOrder: [String: [String]]?
+    public var cameraClocks: [String: Double]?
     public var postNotes: [String: PostNotes]?
     /// What the camera wrote in each photo. A photo with an entry is never read again.
     public var cameraFacts: [String: CameraFacts]?
@@ -525,6 +603,7 @@ public struct LibrarySnapshot: Sendable, Equatable {
         placeNames: [String: String]? = nil,
         marks: [String: MediaMark]? = nil,
         profileGridOrder: [String: [String]]? = nil,
+        cameraClocks: [String: Double]? = nil,
         postNotes: [String: PostNotes]? = nil,
         cameraFacts: [String: CameraFacts]? = nil
     ) {
@@ -539,6 +618,7 @@ public struct LibrarySnapshot: Sendable, Equatable {
         self.placeNames = placeNames
         self.marks = marks
         self.profileGridOrder = profileGridOrder
+        self.cameraClocks = cameraClocks
         self.postNotes = postNotes
         self.cameraFacts = cameraFacts
     }
@@ -552,6 +632,7 @@ public struct LibraryGlobalState: Equatable, Sendable {
     public var page: String?
     public var placeNames: [String: String]?
     public var profileGridOrder: [String: [String]]?
+    public var cameraClocks: [String: Double]?
     public var requiredCapabilities: Set<String>
 
     public init(
@@ -561,6 +642,7 @@ public struct LibraryGlobalState: Equatable, Sendable {
         page: String? = nil,
         placeNames: [String: String]? = nil,
         profileGridOrder: [String: [String]]? = nil,
+        cameraClocks: [String: Double]? = nil,
         requiredCapabilities: Set<String> = []
     ) {
         self.recentFolders = recentFolders
@@ -569,6 +651,7 @@ public struct LibraryGlobalState: Equatable, Sendable {
         self.page = page
         self.placeNames = placeNames
         self.profileGridOrder = profileGridOrder
+        self.cameraClocks = cameraClocks
         self.requiredCapabilities = requiredCapabilities
     }
 }
@@ -806,6 +889,7 @@ public struct LibraryMutationBatch: Equatable, Sendable {
     public var styles: [String]?
     public var page: String??
     public var profileGridOrder: [String: [String]]??
+    public var cameraClocks: [String: Double]??
     public var extraRequiredCapabilities: Set<String>
 
     public init(
@@ -832,6 +916,7 @@ public struct LibraryMutationBatch: Equatable, Sendable {
         styles: [String]? = nil,
         page: String?? = nil,
         profileGridOrder: [String: [String]]?? = nil,
+        cameraClocks: [String: Double]?? = nil,
         extraRequiredCapabilities: Set<String> = []
     ) {
         self.upsertEdits = upsertEdits
@@ -857,6 +942,7 @@ public struct LibraryMutationBatch: Equatable, Sendable {
         self.styles = styles
         self.page = page
         self.profileGridOrder = profileGridOrder
+        self.cameraClocks = cameraClocks
         self.extraRequiredCapabilities = extraRequiredCapabilities
     }
 
@@ -884,6 +970,7 @@ public struct LibraryMutationBatch: Equatable, Sendable {
             styles == nil &&
             page == nil &&
             profileGridOrder == nil &&
+            cameraClocks == nil &&
             extraRequiredCapabilities.isEmpty
     }
 
@@ -1097,6 +1184,9 @@ public struct LibraryMutationBatch: Equatable, Sendable {
         }
         if let value = newer.profileGridOrder {
             profileGridOrder = value
+        }
+        if let value = newer.cameraClocks {
+            cameraClocks = value
         }
         extraRequiredCapabilities.formUnion(newer.extraRequiredCapabilities)
     }

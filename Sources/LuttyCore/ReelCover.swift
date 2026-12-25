@@ -257,12 +257,16 @@ public struct ReelCover: Equatable, Codable, Sendable {
         )
 
         try Task.checkCancellation()
+        let replacementSession = try await PictureReplacementRenderer.openForExport(of: grade, clipURL: video)
+        defer { replacementSession?.close() }
+
         let rawFrame = try await engine.editedVideoFrameWithSourceTime(from: video, at: resolved.editedSeconds, with: grade)
         var decision: Grade
         if rawFrame.isGap {
             decision = MultiPreviewCell.gapGrade(grade)
         } else {
             decision = try await engine.preparedGrade(for: video, with: grade)
+            decision.pictureReplacementSession = replacementSession
         }
         if decision.textTokenContext == nil,
            decision.textOverlays.contains(where: { TextTokens.containsTokens($0.content) }) {
@@ -282,6 +286,7 @@ public struct ReelCover: Equatable, Codable, Sendable {
             pictureOwner: rawFrame.isGap ? nil : rawFrame.pictureOwner,
             sourceTime: rawFrame.isGap ? .invalid : rawFrame.sourceTime
         )
+        try replacementSession?.checkFailure()
         let mapped = StillGamutMapping.apply(plan.viewingTransform.apply(to: rendered), to: .sRGB)
         let quantized = ExportDither.apply8Bit(mapped, in: StillColorSpace.sRGB.cgColorSpace, seed: 0)
         let targetBounds = CGRect(x: 0, y: 0, width: plan.width, height: plan.height)

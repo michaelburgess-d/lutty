@@ -39,7 +39,7 @@ public enum CollectionIntake {
         try requireOwnEdits(file, showsEdits: showsEdits)
         let file = file.mediaFile
         guard MediaFormats.isStill(file) else {
-            throw LuttyError.message("\(file.lastPathComponent) is not a photo.")
+            throw LuttyError.message("\(file.itemName) is not a photo.")
         }
         let source = CollectionSource(path: path(file), kind: .photo, revision: try CollectionRevision.of(file))
         return CollectionAddition(source: source, placement: CollectionPlacement(sourceID: source.id, showsEdits: showsEdits))
@@ -54,7 +54,7 @@ public enum CollectionIntake {
         return try await times.asyncMap { time in
             guard (0..<duration).contains(time),
                   let frame = try await timeline.nearestFrame(to: time, within: 0..<duration, excluding: []) else {
-                throw LuttyError.message("\(film.lastPathComponent) has no frame at \(FrameSearch.timecode(max(0, time))).")
+                throw LuttyError.message("\(film.itemName) has no frame at \(FrameSearch.timecode(max(0, time))).")
             }
             return CollectionAddition(source: source, placement: CollectionPlacement(
                 sourceID: source.id, frame: CollectionFrame(value: frame.value, timescale: frame.timescale),
@@ -87,7 +87,7 @@ public enum CollectionIntake {
             let chosen = CMTime(value: pick.value, timescale: pick.timescale)
             guard let frame = try await timeline.nearestFrame(to: pick.source, within: 0..<duration, excluding: []),
                   plan.options.edited || frame == chosen else {
-                throw LuttyError.message("\(film.lastPathComponent) has no frame at \(FrameSearch.timecode(pick.source)).")
+                throw LuttyError.message("\(film.itemName) has no frame at \(FrameSearch.timecode(pick.source)).")
             }
             // A blended picture is no single frame of the film, so taking the nearest would give a different one.
             if let retimed, try await timeline.resolvedTick(at: pick.time, map: retimed)?.source != frame {
@@ -142,7 +142,7 @@ public enum CollectionIntake {
 
     private static func filmSource(_ film: URL) throws -> CollectionSource {
         let film = film.mediaFile
-        guard MediaFormats.isVideo(film) else { throw LuttyError.message("\(film.lastPathComponent) is not a video.") }
+        guard MediaFormats.isVideo(film) else { throw LuttyError.message("\(film.itemName) is not a video.") }
         return CollectionSource(path: path(film), kind: .film, revision: try CollectionRevision.of(film))
     }
 

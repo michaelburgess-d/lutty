@@ -220,7 +220,7 @@ public enum UnifyNLEAdapter {
                     isLocked: isLocked,
                     canTrim: segment.kind != .clip,
                     hasWarning: hasWarning,
-                    hasPerShotOverride: false,
+                    hasPerShotOverride: segment.kept,
                     shotIndex: shotIndex
                 )
             )
@@ -289,7 +289,7 @@ public enum UnifyNLEAdapter {
             if let custom = input.sourceTitles[url], !custom.isEmpty {
                 return custom
             }
-            return url.deletingPathExtension().lastPathComponent
+            return url.itemStem
         }
         if let shotIndex {
             return "Shot \(shotIndex)"
@@ -299,6 +299,19 @@ public enum UnifyNLEAdapter {
 
     private static func segmentBadges(for segment: UnifyPlan.Segment, isCard: Bool) -> [NLEEffectBadge] {
         var badges: [NLEEffectBadge] = []
+        if !isCard && segment.kept {
+            badges.append(
+                NLEEffectBadge(
+                    id: "unify.kept.\(segment.index)",
+                    category: .retime,
+                    label: "Kept",
+                    shortCode: "PIN",
+                    detail: segment.reason.map { "Kept · \($0)" } ?? "Kept across Edit for Me",
+                    targetInspectorSection: "unify.reel",
+                    scope: .shot
+                )
+            )
+        }
         if !isCard {
             let trimmedLook = segment.lookTitle.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmedLook.isEmpty && trimmedLook != "No Look" {
@@ -418,7 +431,7 @@ public enum UnifyNLEAdapter {
         for segment in input.plan.segments where segment.playsAudio {
             let range = NLETimeRange(start: segment.start, end: segment.start + segment.duration)
             let url = Self.resolveSourceURL(for: segment, in: input)
-            let title = url.map { input.sourceTitles[$0] ?? $0.deletingPathExtension().lastPathComponent } ?? "Clip Audio"
+            let title = url.map { input.sourceTitles[$0] ?? $0.itemStem } ?? "Clip Audio"
 
             var samples: [Float] = []
             if let itemIdx = segment.item,

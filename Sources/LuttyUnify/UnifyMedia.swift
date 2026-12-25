@@ -223,6 +223,7 @@ extension Grade {
         grade.picture = PictureAdjustments()
         grade.styleLayers = []
         grade.textOverlays = []
+        grade.pictureReplacements = []
         return grade
     }
 

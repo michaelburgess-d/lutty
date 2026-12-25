@@ -308,7 +308,9 @@ struct CameraRollTests {
         #expect(remaining == [sdItem])
         let copyDir = root2.appending(path: "out", directoryHint: .isDirectory)
         let copiedSD = try await dualRoll.copy(sdItem, .all, into: copyDir, progress: progress)
-        #expect(copiedSD.count == 1 && (try Data(contentsOf: copiedSD[0])) == Data(repeating: 0x22, count: 1024))
+        #expect(copiedSD.count == 1)
+        let copiedBytes = try Data(contentsOf: #require(copiedSD.first))
+        #expect(copiedBytes == Data(repeating: 0x22, count: 1024))
         // If both disappear, listing fails instead of claiming an empty card.
         try FileManager.default.removeItem(at: sdVol)
         await #expect(throws: CameraError.card(CardAccess.removed)) { _ = try await all(dualRoll) }

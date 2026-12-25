@@ -36,7 +36,7 @@ extension FrameFinder {
         try input.options.credit?.validate()
         var plan = input
         plan.setNumber = nil
-        let stem = String(source.deletingPathExtension().lastPathComponent.prefix(48).map {
+        let stem = String(source.itemStem.prefix(48).map {
             $0.isLetter || $0.isNumber || $0 == "-" ? $0 : "_"
         })
         let ext = plan.options.format == "jpeg" ? "jpg" : plan.options.format

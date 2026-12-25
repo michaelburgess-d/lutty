@@ -22,7 +22,7 @@ public enum EditorLabels {
     /// Where a media file comes from, for tooltips and VoiceOver: its full file name and its folder, with the home
     /// folder shortened to `~`. Bundled examples say so instead of naming the app bundle.
     public static func mediaOrigin(_ url: URL, isExample: Bool, home: URL? = nil) -> String {
-        let name = url.lastPathComponent
+        let name = url.itemName
         if isExample { return "\(name) · Lutty example" }
         return "\(name) · \(shortened(url.deletingLastPathComponent(), home: home))"
     }

@@ -101,7 +101,7 @@ public enum SingleClipNLEAdapter {
     public static func project(_ input: SingleClipNLEInput) -> NLETimelineSnapshot {
         let grade = input.grade
         let safeFPS = input.frameRate.isFinite && input.frameRate > 0 ? input.frameRate : 30.0
-        let clipTitle = input.sourceURL?.lastPathComponent ?? (input.isVideo ? "Clip" : "Still")
+        let clipTitle = input.sourceURL?.itemName ?? (input.isVideo ? "Clip" : "Still")
 
         let capabilities: NLETimelineCapabilities = input.isVideo ? .singleClipVideo : .singleClipStill
         let resolvedSegments: [TimelineSegment]
