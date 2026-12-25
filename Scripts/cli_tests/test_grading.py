@@ -2470,3 +2470,81 @@ def text_tokens(cli, root):
     edited_listed = cli.call("text", "list")
     edited_resolved = next(item for item in edited_listed["resolved"] if item["id"] == preset_id)
     assert edited_resolved["placeholder"] is False, edited_resolved
+
+
+@scenario(name="drone_eis_stabilisation", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("grading", "video"))
+def drone_eis_stabilisation(cli, root):
+    expected_notice = "Already stabilised by the drone. Doing it again crops the picture and can add wobble."
+
+    def make_clip(name: str, comment: str | None) -> Path:
+        path = root / name
+        cmd = [
+            "ffmpeg", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", "color=c=0x305070:s=64x36:r=24:d=0.4",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p",
+        ]
+        if comment is not None:
+            cmd += ["-metadata", f"comment={comment}"]
+        cmd.append(str(path))
+        subprocess.run(cmd, check=True, timeout=30)
+        return path
+
+    rocksteady = make_clip("rocksteady.mp4", "EIS:RS;FOV:Linear;")
+    horizonsteady = make_clip("horizonsteady.mp4", "EIS:HS;FOV:Linear;")
+    eis_off = make_clip("eis_off.mp4", "EIS:Off;FOV:Wide;")
+    plain = make_clip("plain.mp4", None)
+    damaged = root / "damaged.mp4"
+    damaged.write_bytes(b"\x00\x00\x00\x10ftypisom\x00\x00\x00\x00\xff\xff\xff\xffmoov\x00")
+
+    cli.call("workspace", "init")
+    cli.call("media", "add", rocksteady, horizonsteady, eis_off, plain, damaged)
+
+    # 1. media info reports cameraStabilisation only for EIS:RS / EIS:HS clips.
+    assert cli.call("media", "info", rocksteady).get("cameraStabilisation") == "rocksteady"
+    assert cli.call("media", "info", horizonsteady).get("cameraStabilisation") == "horizonsteady"
+    assert "cameraStabilisation" not in cli.call("media", "info", eis_off)
+    assert "cameraStabilisation" not in cli.call("media", "info", plain)
+
+    # 2. picture stabilize --status reports cameraStabilisation and note for EIS clips, and handles damaged MP4.
+    rs_status = cli.call("picture", "stabilize", "--status", "--file", rocksteady)
+    assert rs_status.get("cameraStabilisation") == "rocksteady", rs_status
+    assert rs_status.get("note") == expected_notice, rs_status
+
+    hs_status = cli.call("picture", "stabilize", "--status", "--file", horizonsteady)
+    assert hs_status.get("cameraStabilisation") == "horizonsteady", hs_status
+    assert hs_status.get("note") == expected_notice, hs_status
+
+    for clip in (eis_off, plain, damaged):
+        st = cli.call("picture", "stabilize", "--status", "--file", clip)
+        assert "cameraStabilisation" not in st and "note" not in st, st
+
+    # 3. Enhance refuses to turn on stabilisation for EIS:RS and EIS:HS clips, and warns in plan even when unchecked.
+    dry_run = cli.call("edit", "enhance", "--dry-run", "--file", rocksteady)
+    dry_plan = next(p for p in dry_run["results"][0]["plan"] if p["step"] == "stabilise")
+    assert dry_plan["enabled"] is False, dry_plan
+    assert dry_plan["summary"] == expected_notice, dry_plan
+
+    for clip in (rocksteady, horizonsteady):
+        enhanced = cli.call("edit", "enhance", "--steps", "stabilise", "--file", clip)
+        item = enhanced["results"][0]
+        assert item["steps"][0]["step"] == "stabilise", item
+        assert item["steps"][0]["state"] == "unavailable", item
+        assert item["steps"][0]["summary"] == expected_notice, item
+        assert item["decision"].get("stabilisation") is None, item
+        stab_plan = next(p for p in item["plan"] if p["step"] == "stabilise")
+        assert stab_plan["summary"] == expected_notice, stab_plan
+
+    # 4. Unsteadied, plain, and damaged clips still behave as normal.
+    for clip in (eis_off, plain, damaged):
+        enhanced = cli.call("edit", "enhance", "--steps", "stabilise", "--file", clip)
+        item = enhanced["results"][0]
+        assert item["steps"][0]["state"] == "applied", item
+        assert item["decision"]["stabilisation"]["enabled"] is True, item
+
+    # 5. If the person turns stabilisation on themselves, Enhance leaves it on.
+    cli.call("media", "select", rocksteady)
+    cli.call("edit", "recipe", json.dumps({"stabilisation": {"enabled": True, "mode": "smooth", "strength": 0.5, "maxZoom": 1.25}}))
+    kept = cli.call("edit", "enhance", "--steps", "stabilise", "--file", rocksteady)
+    kept_item = kept["results"][0]
+    assert kept_item["steps"][0]["state"] == "ok", kept_item
+    assert kept_item["decision"]["stabilisation"]["enabled"] is True, kept_item

@@ -241,6 +241,7 @@ struct SonyFilesTests {
             guard let movie = try SonyMP4(source) else { return }
             _ = try movie.firstFrame()?.colour
             _ = try movie.videoTiming()
+            _ = try movie.comment()
             _ = try movie.item(named: SonyEmbeddedLook.itemName, limit: 1 << 16)
         }
     }

@@ -104,6 +104,8 @@ final class Workspace: ObservableObject {
     let jobs = BackgroundJobs()
     /// Failures and results for the status bar. Report failures through `report(_:doing:)` (WorkspaceNotices.swift).
     let notices = WorkspaceNotices()
+    /// Privacy notice shown when original files holding a location leave Lutty (OriginalLocationNotice.swift).
+    let originalLocationNotices = OriginalLocationNoticeCenter()
     /// Per-project session state (Plan 101.2): the active `.luttyproj`, its project-scoped library store
     /// and lock, Project Hub lists, and transient save/error banners. Isolated as an `@Observable` store so
     /// project bookkeeping never re-renders unrelated workspace views.

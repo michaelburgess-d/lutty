@@ -26,6 +26,7 @@ enum StabilisationCommands {
 
         let originalDecision = state.decision(file)
         let originalSettings = originalDecision.stabilisation ?? StabilisationSettings()
+        let cameraStabilisation = await CameraStabilisation.read(url)
 
         if isStatus {
             let track = await StabilisationAnalyzer.shared.cachedTrack(
@@ -48,14 +49,16 @@ enum StabilisationCommands {
             } else {
                 solutionJSON = NSNull()
             }
-            return ([
+            var payload: [String: Any] = [
                 "file": file,
                 "cached": track != nil,
                 "analysisMilliseconds": 0.0,
                 "settings": try json(originalSettings),
                 "solution": solutionJSON,
                 "motion": formatMotion(track),
-            ] as [String: Any], nil)
+            ]
+            addCameraStabilisation(cameraStabilisation, to: &payload)
+            return (payload, nil)
         }
 
         if isOff {
@@ -72,14 +75,16 @@ enum StabilisationCommands {
                 for: url,
                 includeRollingShutter: nextSettings.rollingShutter != .off
             )
-            return ([
+            var payload: [String: Any] = [
                 "file": file,
                 "cached": track != nil,
                 "analysisMilliseconds": 0.0,
                 "settings": try json(nextSettings),
                 "solution": NSNull(),
                 "motion": formatMotion(track),
-            ] as [String: Any], changed ? nextState : nil)
+            ]
+            addCameraStabilisation(cameraStabilisation, to: &payload)
+            return (payload, changed ? nextState : nil)
         }
 
         // Enable and/or update stabilisation settings.
@@ -170,7 +175,7 @@ enum StabilisationCommands {
             nextState.decisions[file] = nextDecision
         }
 
-        let payload: [String: Any] = [
+        var payload: [String: Any] = [
             "file": file,
             "cached": analysis.cached,
             "analysisMilliseconds": (analysis.elapsedMilliseconds * 10).rounded() / 10,
@@ -178,7 +183,14 @@ enum StabilisationCommands {
             "solution": formatSolution(solution),
             "motion": formatMotion(analysis.track),
         ]
+        addCameraStabilisation(cameraStabilisation, to: &payload)
         return (payload, changed ? nextState : nil)
+    }
+
+    private static func addCameraStabilisation(_ stabilisation: CameraStabilisation?, to payload: inout [String: Any]) {
+        guard let stabilisation else { return }
+        payload["cameraStabilisation"] = stabilisation.rawValue
+        payload["note"] = CameraStabilisation.alreadyStabilisedNotice
     }
 
     /// Where the motion came from: `camera` for data the camera recorded, `picture` for analysis of the frames. `note`

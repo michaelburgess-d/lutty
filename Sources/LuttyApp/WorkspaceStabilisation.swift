@@ -22,8 +22,11 @@ final class StabilisationSession: ObservableObject {
     /// Live solver preview updated during `cropEditing` handle drags and geometry slider drags.
     @Published var previewSolution: StabilisationSolution?
     @Published var lastElapsedMilliseconds: Double?
+    /// In-camera stabilisation already applied to `source` (`EIS:RS` / `EIS:HS`), read off the main thread.
+    @Published var cameraStabilisation: CameraStabilisation? = nil
 
     var source: URL?
+    var cameraStabilisationTask: Task<Void, Never>?
     var cachedTrack: StabilisationMotionTrack?
     var cachedFingerprint: UnifyFileFingerprint?
     var cachedIncludesRollingShutter = false
@@ -59,6 +62,8 @@ final class StabilisationSession: ObservableObject {
 
     func reset(jobs: BackgroundJobs) {
         cancelAnalysis(jobs: jobs)
+        cameraStabilisationTask?.cancel()
+        cameraStabilisationTask = nil
         source = nil
         cachedTrack = nil
         cachedFingerprint = nil
@@ -68,6 +73,7 @@ final class StabilisationSession: ObservableObject {
         exportPreviewSolutionCache = nil
         if previewSolution != nil { previewSolution = nil }
         lastElapsedMilliseconds = nil
+        if cameraStabilisation != nil { cameraStabilisation = nil }
         if state != .idle { state = .idle }
         solutionRevision &+= 1
     }
@@ -187,8 +193,13 @@ extension Workspace {
             stabilisationSession.reset(jobs: jobs)
             stabilisationSession.source = asset
         }
+        if let cached = CameraStabilisation.cached(for: asset),
+           stabilisationSession.cameraStabilisation != cached {
+            stabilisationSession.cameraStabilisation = cached
+        }
 
         if checkStabilisationSourceStaleness() {
+            startCameraStabilisationRead(for: asset)
             return
         }
 
@@ -200,6 +211,7 @@ extension Workspace {
                 stabilisationSession.solutionRevision &+= 1
                 requestViewerRedraw()
             }
+            startCameraStabilisationRead(for: asset)
             return
         }
 
@@ -214,6 +226,7 @@ extension Workspace {
             if stabilisationSession.previewSolution != nil {
                 stabilisationSession.previewSolution = nil
             }
+            startCameraStabilisationRead(for: asset)
             return
         }
 
@@ -221,15 +234,18 @@ extension Workspace {
         if let track = stabilisationSession.cachedTrack,
            (!needsRollingShutter || track.includesRollingShutter) {
             applySolvedStabilisation(from: track, cached: currentStabilisationCachedFlag)
+            startCameraStabilisationRead(for: asset)
             return
         }
 
         if case .failed = stabilisationSession.state,
            stabilisationSession.failedRollingShutterLevel == grade.stabilisation.rollingShutter {
+            startCameraStabilisationRead(for: asset)
             return
         }
 
         if stabilisationSession.isAnalysing {
+            startCameraStabilisationRead(for: asset)
             return
         }
 
@@ -239,6 +255,7 @@ extension Workspace {
             force: false,
             enableOnCompletion: false
         )
+        startCameraStabilisationRead(for: asset)
     }
 
     // MARK: - User Actions
@@ -735,6 +752,27 @@ extension Workspace {
     }
 
     // MARK: - Private Analysis & Solver Internals
+
+    private func startCameraStabilisationRead(for asset: URL) {
+        if let cached = CameraStabilisation.cached(for: asset) {
+            if stabilisationSession.cameraStabilisation != cached {
+                stabilisationSession.cameraStabilisation = cached
+            }
+            return
+        }
+        guard stabilisationSession.cameraStabilisationTask == nil else { return }
+        let task = Task { @MainActor [weak self] in
+            let detected = await CameraStabilisation.read(asset)
+            guard !Task.isCancelled, let self,
+                  self.selection == asset, self.stabilisationSession.source == asset else { return }
+            self.stabilisationSession.cameraStabilisationTask = nil
+            if self.stabilisationSession.cameraStabilisation != detected {
+                self.stabilisationSession.cameraStabilisation = detected
+            }
+        }
+        stabilisationSession.cameraStabilisationTask = task
+        teardownBag.replace("cameraStabilisation", task: task)
+    }
 
     private var currentStabilisationCachedFlag: Bool {
         if case .ready(let cached) = stabilisationSession.state { return cached }

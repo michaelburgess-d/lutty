@@ -281,7 +281,7 @@ private struct MediaRowTile: View, Equatable {
         }
         .buttonStyle(.plain)
         .simultaneousGesture(TapGesture(count: 2).onEnded { openForEditing() })
-        .onDrag { NSItemProvider(object: url as NSURL) }
+        .onDrag { workspace.dragOriginalFromMedia(url) }
         .luttyContextMenu {
             CanonicalMediaThumbnailMenu.nsMenu(workspace: workspace, url: url, inCull: false, selectable: true)
         }

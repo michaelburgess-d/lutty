@@ -432,10 +432,20 @@ struct StagePreviewTopStrip: View {
 private struct StageEnhanceControl: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var settings: LuttySettings
+    @ObservedObject private var stabilisationSession: StabilisationSession
     let modeLockReason: String?
     let compact: Bool
 
+    init(workspace: Workspace, settings: LuttySettings, modeLockReason: String?, compact: Bool) {
+        self.workspace = workspace
+        self.settings = settings
+        _stabilisationSession = ObservedObject(wrappedValue: workspace.stabilisationSession)
+        self.modeLockReason = modeLockReason
+        self.compact = compact
+    }
+
     var body: some View {
+        let _ = stabilisationSession.cameraStabilisation
         EnhanceControl(
             model: workspace.enhancePresentation(
                 stillSteps: EnhancePreferences.encode(Set(settings.enhanceStillSteps)),
