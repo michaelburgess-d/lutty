@@ -15,12 +15,21 @@ struct CollectionsPageView: View {
         VStack(spacing: 0) {
             topStrip
             LuttyDivider()
+            if let collection = collections.activeCollection,
+               !collection.sources.isEmpty,
+               collections.viewMode == .grid {
+                CollectionsSearchBar(collections: collections, collection: collection)
+                LuttyDivider()
+            }
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(LuttyTheme.canvas)
         }
         .onAppear { collections.pageAppeared() }
-        .onDisappear { collections.pageDisappeared() }
+        .onDisappear {
+            collections.pageDisappeared()
+            collections.cancelSearchThumbnails()
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             collections.refreshSourceStates()
         }
@@ -33,12 +42,13 @@ struct CollectionsPageView: View {
 
     private var topStrip: some View {
         let canStep: Bool = {
-            guard collections.selectedPlacementIDs.count == 1,
+            guard !collections.isSearchActive,
+                  collections.selectedPlacementIDs.count == 1,
                   let placement = collections.currentPlacement,
                   let source = collections.activeCollection?.source(of: placement) else { return false }
             return source.kind == .film && collections.state(for: placement) == .ready
         }()
-        let hasSelection = !collections.selectedPlacementIDs.isEmpty
+        let hasSelection = !collections.isSearchActive && !collections.selectedPlacementIDs.isEmpty
         return PreviewTopStripBar {
             HStack(spacing: PreviewTopStripMetrics.itemSpacing) {
                 PreviewTopStripButton(
@@ -96,7 +106,7 @@ struct CollectionsPageView: View {
                 }
             }
         } trailing: {
-            if !collections.activePlacements.isEmpty {
+            if !collections.activePlacements.isEmpty, !collections.isSearchActive {
                 let modes = collections.availableViewModes
                 LuttySegments(
                     title: "View",
@@ -126,6 +136,8 @@ struct CollectionsPageView: View {
                 CollectionsProofPreviewView(collections: collections, collection: collection)
             } else if collections.viewMode == .large {
                 CollectionsLargeView(collections: collections, collection: collection)
+            } else if collections.isSearchActive {
+                CollectionsSearchResultsView(collections: collections, collection: collection)
             } else {
                 CollectionsGridView(collections: collections, collection: collection)
             }

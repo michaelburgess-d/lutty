@@ -167,6 +167,28 @@ final class CollectionsController: ObservableObject {
     var liveEditLabel: String?
     var reorderCommitTask: Task<Void, Never>?
 
+    // MARK: - Search State (Transient — never saved or logged)
+
+    @Published var searchQuery = ""
+    @Published var searchPhase: CollectionSearchPhase = .idle
+    @Published var searchThumbRevision = 0
+    @Published var wantsSearchFocus = false
+    @Published var addingSearchMatchIDs: Set<String> = []
+    var searchGeneration = 0
+    var searchedCollectionID: UUID?
+    var searchedSourceKeys: [CollectionSearchSourceKey] = []
+    var searchTask: Task<Void, Never>?
+    var searchTaskIsDebouncing = false
+    var searchThumbCache: [CollectionSearchThumbKey: CGImage] = [:]
+    var searchThumbOrder: [CollectionSearchThumbKey] = []
+    var searchThumbTasks: [CollectionSearchThumbKey: Task<Void, Never>] = [:]
+    var failedSearchThumbKeys: Set<CollectionSearchThumbKey> = []
+    var visibleSearchItems: [CollectionSearchMatchItem] = []
+    var resolvedAddedPlacementIDs: [String: UUID] = [:]
+    var cachedSearchModel: SemanticModel?
+    var hasResolvedSearchModel = false
+    let searchTimelineCache = CollectionSearchTimelineCache()
+
     // MARK: - Render & Cache State
 
     @Published var thumbRevision = 0
@@ -296,6 +318,7 @@ final class CollectionsController: ObservableObject {
         destinationDirectory = nil
         viewMode = .grid
         proofFacingPages = false
+        resetSearch()
         clearCaches()
 
         if case .string(let rawID) = viewState.unknownFields["selectedCollectionID"],
@@ -367,6 +390,7 @@ final class CollectionsController: ObservableObject {
         lastExportCompletion = nil
         recentCollectionIDs = []
         visiblePlacementIDs = []
+        resetSearch()
         clearCaches()
         LayoutUndoNotices.shared.dismiss()
     }
@@ -377,6 +401,7 @@ final class CollectionsController: ObservableObject {
         store = updated
         hasStoredCollections = true
         clearCaches()
+        handleCollectionChangedForSearch(relinked: true)
         refreshSourceStates()
         refreshLargeImage()
         refreshProofPreview()
@@ -387,6 +412,7 @@ final class CollectionsController: ObservableObject {
         editsRevision &+= 1
         renderFailures = [:]
         dropRenderer()
+        refreshSearchThumbnailsAfterEdits()
         scheduleVisibleThumbnails()
         refreshLargeImage()
         refreshProofPreview()
@@ -423,6 +449,7 @@ final class CollectionsController: ObservableObject {
         guard isOpen else { return }
         isOpen = false
         viewMode = .grid
+        resetSearch()
         clearLargeImage()
         cancelProofTasks()
         workspace?.scheduleProjectSidecarSave(marksChange: false)
@@ -458,6 +485,7 @@ final class CollectionsController: ObservableObject {
         exportError = nil
         lastExportCompletion = nil
         viewMode = output == .proof && !(id.flatMap { store[$0]?.placements.isEmpty } ?? true) ? .proof : .grid
+        resetSearch()
         syncSelectionToActiveCollection()
         refreshSourceStates()
         scheduleVisibleThumbnails()
@@ -473,6 +501,8 @@ final class CollectionsController: ObservableObject {
             selectedPlacementIDs = [first]
             selectionAnchorID = first
         }
+        // Results show in place of the grid, so a search can’t stay on behind another view.
+        if mode != .grid { resetSearch() }
         viewMode = mode
         refreshLargeImage()
         refreshProofPreview()
@@ -654,6 +684,7 @@ final class CollectionsController: ObservableObject {
             selectedCollectionID = store.items.first?.id
         }
         syncSelectionToActiveCollection()
+        handleCollectionChangedForSearch(relinked: false)
         refreshSourceStatesIfNeeded()
         scheduleVisibleThumbnails()
         if viewMode == .large { refreshLargeImage() }

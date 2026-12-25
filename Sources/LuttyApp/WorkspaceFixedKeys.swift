@@ -13,7 +13,9 @@ extension Workspace {
     var fixedKeyPlaces: Set<FixedKey.Place> {
         var places: Set<FixedKey.Place> = []
         if collectionsActive {
-            places.insert(.collection)
+            if !collections.isSearchActive {
+                places.insert(.collection)
+            }
             return places
         }
         if page == .touchUp, retouchEditing {
@@ -177,7 +179,11 @@ extension Workspace {
         if semanticLoaded, semantic.similarAnchor != nil { return .clearSimilar }
         if page == .looks, stylesDrilledMaskID != nil { return .leaveMaskDetails }
         if cullActive { return cull.compareWithBest ? .leaveCompareWithBest : .leaveCull }
-        if collectionsActive { return collections.viewMode == .large ? .closeCollectionLarge : .leaveCollections }
+        if collectionsActive {
+            if collections.viewMode == .large { return .closeCollectionLarge }
+            if collections.isSearchActive { return .clearCollectionSearch }
+            return .leaveCollections
+        }
         return nil
     }
 
@@ -216,6 +222,7 @@ extension Workspace {
         case .leaveCompareWithBest: toggleCompareWithBest()
         case .leaveCull: setCullMode(false)
         case .closeCollectionLarge: collections.setViewMode(.grid)
+        case .clearCollectionSearch: collections.clearSearch()
         case .leaveCollections: collections.close()
         }
     }

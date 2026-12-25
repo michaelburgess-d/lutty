@@ -88,7 +88,7 @@ extension Workspace {
             recordCompositeActive: isCompositeActive,
             cullMode: cullOn,
             collectionMode: collectionsActive,
-            collectionHasSelection: collectionsActive && !collections.selectedPlacementIDs.isEmpty,
+            collectionHasSelection: collectionsActive && !collections.isSearchActive && !collections.selectedPlacementIDs.isEmpty,
             collectionCanExport: collectionsActive && collections.canExport,
             cullInGroup: cullOn && selection.flatMap(cull.group(for:)) != nil,
             cullCompareWithBest: cullOn && cull.compareWithBest,
@@ -251,7 +251,7 @@ extension Workspace {
         return switch action {
         case .playPause: page == .unify ? unify.canTogglePlayback : true
         // Settings focuses its search bar; Styles and Media focus their inspector's search; every other tab with media focuses the media selector's.
-        case .focusSearch: !collectionsActive && (page == .settings || page == .media || page == .looks || showsTraySelector)
+        case .focusSearch: (collectionsActive && collections.canSearch) || (!collectionsActive && (page == .settings || page == .media || page == .looks || showsTraySelector))
         case .deleteSection: timelineDeleteTarget != nil
         case .trimStartToPlayhead, .trimEndToPlayhead: shotToTrimAtPlayhead != nil
         case .trimStartEarlier, .trimStartLater, .trimEndEarlier, .trimEndLater: shotToTrimByFrame != nil
@@ -527,6 +527,10 @@ extension Workspace {
         case .extendPreviousMedia: navigateMedia(by: -1, extending: true)
         case .extendNextMedia: navigateMedia(by: 1, extending: true)
         case .focusSearch:
+            if collectionsActive {
+                collections.focusSearchField()
+                return
+            }
             if page == .settings {
                 showLayoutRegion(.inspector)
                 LuttySettingsFocusBus.shared.focusSearch()
@@ -898,7 +902,7 @@ extension Workspace {
         }
         if page == .unify, !isCompositeActive, action.scope == .video { return "Only playback controls work on Reel" }
         return switch action {
-        case .focusSearch: "Needs media in the library"
+        case .focusSearch: collectionsActive ? "Add pictures to this collection first" : "Needs media in the library"
         case .findSimilar: selection == nil ? "Needs selected media" : nil
         case .previousMedia, .nextMedia, .extendPreviousMedia, .extendNextMedia, .openInPicture:
             "Needs selected media on the Media tab"
