@@ -180,7 +180,7 @@ public enum EscapeStep: String, CaseIterable, Codable, Hashable, Sendable {
     case closeGoToTime, closeShotVolume, closeFrameFinder, leaveWorkflowGraph, stopEditingText
     case deselectRegion, leaveRegions, leaveFocusRegion, deselectLayoutPart, leaveLayoutStudio
     case leaveMatchReference, leaveSectionCompare
-    case stopChoosingFocus, stopEffectsPreview, stopPickingFocusPoint, stopPickingDepth
+    case stopChoosingFocus, stopEffectsPreview, stopPickingFocusPoint, stopPickingDepth, stopPickingColour
     case cancelObjectBrush, stopBrushing, stopPickingObject
     case clearMaskPreview, clearStylePreview, clearTextPreview, clearSimilar
     case leaveMaskDetails, leaveCompareWithBest, leaveCull
@@ -213,6 +213,7 @@ public enum EscapeStep: String, CaseIterable, Codable, Hashable, Sendable {
         case .stopEffectsPreview: "Stop the Effects Preview"
         case .stopPickingFocusPoint: "Stop Picking a Focus Point"
         case .stopPickingDepth: "Stop Picking a Depth"
+        case .stopPickingColour: "Stop Picking a Colour"
         case .cancelObjectBrush: "Cancel the Object Brush"
         case .stopBrushing: "Stop Brushing"
         case .stopPickingObject: "Stop Clicking the Mask"

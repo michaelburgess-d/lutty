@@ -1032,6 +1032,8 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
     public var title: String
 
     private let picture: [String: Double]?
+    private let selectiveColours: [ColourChange]?
+    private let brightnessCurve: BrightnessCurveChange?
     private let depth: DepthChange?
     private let temporalNoiseReduction: Bool?
     private let retouch: RetouchChange?
@@ -1072,7 +1074,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
     let lutDependencies: [String: [String: String]]?
 
     fileprivate enum CodingKeys: String, CodingKey, CaseIterable {
-        case id, title, picture, depth, temporalNoiseReduction, crop, stabilisation, clipMotion, videoFX, auto, autoBias, input, rendering, technical, look, strength
+        case id, title, picture, selectiveColours, brightnessCurve, depth, temporalNoiseReduction, crop, stabilisation, clipMotion, videoFX, auto, autoBias, input, rendering, technical, look, strength
         case styles, text, timeline, leavesTimedItems, shotGrades, shotMatch, audio, reelCover, moments, momentsAction, styleAuto, enhance, retouch, retouchOperations, dependencyNames, lutDependencies
     }
 
@@ -1096,6 +1098,8 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
         id = try fields.decode(UUID.self, forKey: .id)
         title = try fields.decode(String.self, forKey: .title)
         picture = try fields.decodeIfPresent([String: Double].self, forKey: .picture)
+        selectiveColours = try fields.decodeIfPresent([ColourChange].self, forKey: .selectiveColours)
+        brightnessCurve = try BrightnessCurveChange(from: fields, forKey: .brightnessCurve)
         depth = try DepthChange(from: fields, forKey: .depth)
         temporalNoiseReduction = try fields.decodeIfPresent(Bool.self, forKey: .temporalNoiseReduction)
         retouch = fields.contains(.retouch) ? try fields.decode(RetouchChange.self, forKey: .retouch) : nil
@@ -1544,6 +1548,12 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
             return before.picture[keyPath: field.keyPath] == value ? nil : (field.name, value)
         }
         picture = changedPicture.isEmpty ? nil : Dictionary(uniqueKeysWithValues: changedPicture)
+        let beforeColours = before.picture.colours.map { $0.normalized() }
+        let afterColours = after.picture.colours.map { $0.normalized() }
+        selectiveColours = beforeColours == afterColours ? nil : afterColours
+        let beforeCurve = before.picture.curve?.normalized()
+        let afterCurve = after.picture.curve?.normalized()
+        brightnessCurve = beforeCurve == afterCurve ? nil : BrightnessCurveChange(value: afterCurve)
         let beforeDepth = before.picture.depth?.normalized()
         let afterDepth = after.picture.depth?.normalized()
         depth = beforeDepth == afterDepth ? nil : DepthChange(value: afterDepth)
@@ -1759,6 +1769,12 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
             }
         }
 
+        if let selectiveColours {
+            parts.append(selectiveColours.isEmpty ? "Clear Selective Colour" : "Selective Colour")
+        }
+        if let brightnessCurve {
+            parts.append(brightnessCurve.value == nil ? "Reset Curve" : "Brightness Curve")
+        }
         if let depth {
             parts.append(depth.value == nil ? "Clear Depth" : "Depth Effects")
         }
@@ -1845,6 +1861,8 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
             id: newID,
             title: title,
             picture: picture,
+            selectiveColours: selectiveColours,
+            brightnessCurve: brightnessCurve,
             depth: depth,
             temporalNoiseReduction: temporalNoiseReduction,
             retouch: retouch,
@@ -1881,6 +1899,8 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
         id: UUID,
         title: String,
         picture: [String: Double]?,
+        selectiveColours: [ColourChange]?,
+        brightnessCurve: BrightnessCurveChange?,
         depth: DepthChange?,
         temporalNoiseReduction: Bool?,
         retouch: RetouchChange?,
@@ -1914,6 +1934,8 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
         self.id = id
         self.title = title
         self.picture = picture
+        self.selectiveColours = selectiveColours
+        self.brightnessCurve = brightnessCurve
         self.depth = depth
         self.temporalNoiseReduction = temporalNoiseReduction
         self.retouch = retouch
@@ -1946,7 +1968,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
     }
 
     fileprivate var hasGradeOperations: Bool {
-        picture != nil || depth != nil || temporalNoiseReduction != nil || crop != nil || stabilisation != nil || clipMotion != nil || videoFX != nil || auto != nil || changesAutoBias || input != nil || rendering != nil ||
+        picture != nil || selectiveColours != nil || brightnessCurve != nil || depth != nil || temporalNoiseReduction != nil || crop != nil || stabilisation != nil || clipMotion != nil || videoFX != nil || auto != nil || changesAutoBias || input != nil || rendering != nil ||
             technical != nil || look != nil || strength != nil || styles != nil || text != nil ||
             timeline != nil || shotGrades != nil || shotMatch != nil || audio != nil || reelCover != nil || styleAuto != nil || enhance != nil || changesRetouch || changesRetouchOperations
     }
@@ -1990,6 +2012,17 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
                 Self.pictureFields.first(where: { $0.name == key })?.range.contains(value) == true
             }
             guard valid, !picture.isEmpty else { throw LuttyError.message("The workflow contains invalid Picture values.") }
+        }
+        if let selectiveColours {
+            guard selectiveColours.count <= ColourChange.maxCount,
+                  selectiveColours.allSatisfy(\.hasValidBounds) else {
+                throw LuttyError.message("The workflow contains invalid Selective Colour values.")
+            }
+        }
+        if let brightnessCurve, let value = brightnessCurve.value {
+            guard value.hasValidBounds else {
+                throw LuttyError.message("The workflow contains an invalid Brightness Curve.")
+            }
         }
         if let depth, let value = depth.value {
             guard value.hasValidBounds else {
@@ -2106,6 +2139,12 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
             for field in Self.pictureFields {
                 if let value = picture[field.name] { grade.picture[keyPath: field.keyPath] = value }
             }
+        }
+        if let selectiveColours {
+            grade.picture.colours = Array(selectiveColours.prefix(ColourChange.maxCount)).map { $0.normalized() }
+        }
+        if let brightnessCurve {
+            grade.picture.curve = brightnessCurve.value?.normalized()
         }
         if let depth {
             grade.picture.depth = depth.value?.normalized()
@@ -2252,6 +2291,30 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
     }
 }
 
+/// Recorded Brightness Curve change in an `AutomationStep`. Omitted keeps target curve,
+/// `null` resets the curve, and a `BrightnessCurve` replaces it.
+struct BrightnessCurveChange: Encodable, Sendable {
+    let value: BrightnessCurve?
+
+    init(value: BrightnessCurve?) {
+        self.value = value?.normalized()
+    }
+
+    init?<Key: CodingKey>(from fields: KeyedDecodingContainer<Key>, forKey key: Key) throws {
+        guard fields.contains(key) else { return nil }
+        value = try fields.decodeIfPresent(BrightnessCurve.self, forKey: key)?.normalized()
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        if let value {
+            try container.encode(value)
+        } else {
+            try container.encodeNil()
+        }
+    }
+}
+
 /// Recorded Depth Effects change in an `AutomationStep` (version 16). Omitted keeps target depth,
 /// `null` clears depth effects, and a `DepthAdjustments` object replaces them.
 struct DepthChange: Encodable, Sendable {
@@ -2327,6 +2390,8 @@ extension AutomationStep: Equatable {
               lhs.momentsAction == rhs.momentsAction,
               lhs.dependencyNames == rhs.dependencyNames,
               lhs.lutDependencies == rhs.lutDependencies,
+              lhs.selectiveColours == rhs.selectiveColours,
+              (lhs.brightnessCurve == nil) == (rhs.brightnessCurve == nil),
               (lhs.depth == nil) == (rhs.depth == nil),
               (lhs.retouch == nil) == (rhs.retouch == nil),
               (lhs.retouchOperations == nil) == (rhs.retouchOperations == nil),

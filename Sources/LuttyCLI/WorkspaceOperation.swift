@@ -15,8 +15,9 @@ struct WorkspaceOperation {
 
     func run() async throws -> (Any, WorkspaceState?) {
         if id.hasPrefix("history ") { return try await WorkspaceHistory.run(command, state: state) }
-        if id == "picture show" || (["picture set", "picture reset"].contains(id) && command["dry-run"] != nil) {
-            return try PictureCommands.run(command, state: state)
+        if id == "picture show" || id == "picture colour list"
+            || (["picture set", "picture reset", "picture colour add", "picture curve"].contains(id) && command["dry-run"] != nil) {
+            return try await PictureCommands.run(command, state: state)
         }
         if id == "picture stabilize", command["status"] != nil {
             return try await StabilisationCommands.run(command, state: state)
@@ -109,8 +110,10 @@ struct WorkspaceOperation {
 
     private mutating func execute() async throws -> (Any, WorkspaceState?) {
         switch id {
-        case "picture set", "picture reset":
-            return try PictureCommands.run(command, state: state)
+        case "picture set", "picture reset",
+             "picture colour add", "picture colour set", "picture colour remove",
+             "picture curve":
+            return try await PictureCommands.run(command, state: state)
         case "picture stabilize":
             return try await StabilisationCommands.run(command, state: state)
         case "shots grade set", "shots grade reset":
