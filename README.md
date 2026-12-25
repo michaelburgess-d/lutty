@@ -48,14 +48,14 @@ Common developer workflows (configured in [`Scripts/lutty-dev.toml`](Scripts/lut
 Every editing, project, and export workflow is scriptable from `lutty-cli` using the same engine as the desktop app:
 
 ```sh
-# Create a project, import media, enhance, and export a quick H.264 clip
-lutty-cli --project Shoot.luttyproj project init --kind edit
+# Create a project, add a clip, enhance it and export it
+lutty-cli project init Shoot.luttyproj --kind edit
 lutty-cli --project Shoot.luttyproj media add ~/Movies/clip.mov
-lutty-cli --project Shoot.luttyproj edit enhance --apply
-lutty-cli --project Shoot.luttyproj export quick ~/Desktop/out.mp4
+lutty-cli --project Shoot.luttyproj edit enhance
+lutty-cli --project Shoot.luttyproj export run ~/Desktop
 
-# Assemble a beat-synced vertical reel from a folder of clips
-lutty-cli unify run ~/Movies/trip --style warm --aspect 9:16 --output ~/Desktop/reel.mp4
+# Turn some clips into one video cut to the beat
+lutty-cli unify run ~/Desktop/reel.mp4 ~/Movies/trip/*.mov --style beat-sync
 ```
 
 See [`Docs/CLI.md`](Docs/CLI.md) for the complete command reference.

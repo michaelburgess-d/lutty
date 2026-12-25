@@ -8,7 +8,7 @@ Keep several named, independent versions of one photo's or clip's edit — `Warm
 
 ## Why
 
-Lutty has one edit per item. Trying a second direction (a monochrome pass, a tighter vertical edit of the same take, a client's requested variant) means overwriting the first, leaning on Undo as a versioning system, or saving a recipe and remembering to re-apply it. Recipes ([NEXT-FEATURES](../Docs/NEXT-FEATURES.md)) move settings between items but are not versions *of* an item: applying one replaces what you had. Photographers expect Lightroom-style virtual copies; video editors expect duplicate timelines. Lutty's per-project edit store (plans 101–104) makes this cheap: an edit is data, not pixels.
+Lutty has one edit per item. Trying a second direction (a monochrome pass, a tighter vertical edit of the same take, a client's requested variant) means overwriting the first, leaning on Undo as a versioning system, or saving a recipe and remembering to re-apply it. Recipes move settings between items but are not versions *of* an item: applying one replaces what you had. Photographers expect Lightroom-style virtual copies; video editors expect duplicate timelines. Lutty's per-project edit store (plans 101–104) makes this cheap: an edit is data, not pixels.
 
 ## Experience
 
