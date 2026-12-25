@@ -39,6 +39,31 @@ final class CameraDesk: ObservableObject {
         var isShownInDesk: Bool { if case .notRestored = self { true } else { false } }
     }
 
+    /// Where the pictures on screen come from.
+    enum Source: String, CaseIterable, Identifiable {
+        case camera = "Camera", photos = "Photos", iPhone = "iPhone"
+
+        var id: Self { self }
+        /// For the words that name it: "Nothing changes on the card."
+        var place: String {
+            switch self {
+            case .camera: "on the card"
+            case .photos: "in Photos"
+            case .iPhone: "on the iPhone"
+            }
+        }
+    }
+
+    /// What Photos or the iPhone needs before there is anything to show. Always ready for a camera.
+    enum Library: Equatable {
+        case ready
+        /// macOS is asking the person.
+        case asking
+        case refused
+        /// Lutty carries on by itself once this is done.
+        case waiting(PhotosError)
+    }
+
     /// The picture in view.
     struct Shown {
         enum Stage: Equatable {
@@ -55,6 +80,8 @@ final class CameraDesk: ObservableObject {
         var image: CGImage?
         var stage = Stage.waiting
         var seconds: Double?
+        /// Only its small picture is here. The file is downloaded once the person uses it.
+        var isInCloud = false
     }
 
     /// A part of the picture in view at full size, for as long as Z is held.
@@ -77,6 +104,8 @@ final class CameraDesk: ObservableObject {
 
     @Published private(set) var presences: [CameraPresence] = []
     @Published private(set) var isOpen = false
+    @Published private(set) var source = Source.camera
+    @Published private(set) var library = Library.ready
     @Published private(set) var screen = DeskScreen.connect
     @Published private(set) var presence: CameraPresence?
     @Published private(set) var connection = Connection.none
@@ -377,6 +406,13 @@ final class CameraDesk: ObservableObject {
         detach()
         presence = nil
         screen = .connect
+        source = .camera
+        library = .ready
+        clearPictures()
+        tellIfIdle()
+    }
+
+    private func clearPictures() {
         roll = DeskRoll()
         rows = DeskPile()
         pile = .review
@@ -395,7 +431,6 @@ final class CameraDesk: ObservableObject {
         stopDrawing()
         ready.clear()
         Task { [pictures] in await pictures.close() }
-        tellIfIdle()
     }
 
     /// True while a session is open or still putting settings back, or a port is open. Also while a camera waits for its
@@ -442,11 +477,14 @@ final class CameraDesk: ObservableObject {
 
     func tryAgain() {
         detach()
+        guard source == .camera else { return openLibrary() }
         attach(DeskArrivals.best(presences) ?? presence)
     }
 
     /// Changes the screen, or the session, to suit what is connected now.
     private func adapt() {
+        // A camera that comes or goes doesn't take Photos or the iPhone off the screen.
+        guard source == .camera else { return }
         if let presence, presences.contains(presence) {
             // Something better may have joined, such as Remote Shoot after MTP.
             if let best = DeskArrivals.best(presences), best != presence, !screen.showsPictures { attach(best) }
@@ -572,11 +610,73 @@ final class CameraDesk: ObservableObject {
         }
     }
 
+    // MARK: - Photos and iPhone
+
+    /// How many of the newest items in Photos the page shows.
+    static let photosLimit = 500
+
+    /// Nil: another source can be chosen now.
+    var sourceLock: String? {
+        if shoot.isRecording { return "Stop recording first." }
+        return work.isRunning || handover.progress != nil ? "Wait until the pictures are copied, or press Stop." : nil
+    }
+
+    /// Only ever on the person's own press, and the only place where Lutty asks to read Photos.
+    func choose(_ new: Source) {
+        guard isOpen, new != source, sourceLock == nil else { return }
+        endCloseLook()
+        receiver.stop()
+        receiver.closePage()
+        detach()
+        presence = nil
+        clearPictures()
+        hasActed = false
+        autoChoice = nil
+        work = .idle
+        source = new
+        library = .ready
+        if new == .camera { attach(DeskArrivals.best(presences)) } else { openLibrary() }
+        tellIfIdle()
+    }
+
+    private func openLibrary() {
+        screen = .pick
+        connection = .ready
+        listing = .reading
+        guard source == .photos else {
+            library = .ready
+            sources.use(card: services.photos.iPhone())
+            return read()
+        }
+        let photos = services.photos, access = photos.access()
+        guard access == .notAsked else { return openPhotos(access) }
+        library = .asking
+        sessionTask = Task { [weak self] in
+            let answer = await photos.requestAccess()
+            guard !Task.isCancelled, let self, source == .photos else { return }
+            openPhotos(answer)
+        }
+    }
+
+    private func openPhotos(_ access: PhotosAccess) {
+        guard access == .allowed else {
+            library = .refused
+            return
+        }
+        library = .ready
+        sources.use(card: services.photos.photos(Self.photosLimit))
+        read()
+    }
+
+    func openPhotosSettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Photos") { NSWorkspace.shared.open(url) }
+    }
+
     // MARK: - Screens
 
     var canSwitchScreen: Bool { presence != nil && (screen.showsPictures || screen == .needsRemote) }
     /// The camera whose card is on screen has gone.
-    var isCardGone: Bool { presence == nil && sources.card != nil }
+    var isCardGone: Bool { source == .camera && presence == nil && sources.card != nil }
 
     func show(shooting: Bool) {
         guard let presence else { return }
@@ -613,7 +713,7 @@ final class CameraDesk: ObservableObject {
 
     /// Setting up changes the camera, so it needs the cable and Remote Shoot.
     var canSetUpReceiving: Bool { session != nil && connection == .ready }
-    var canReceiveWithoutCable: Bool { presence == nil && receiver.isSetUp && screen.showsPictures }
+    var canReceiveWithoutCable: Bool { source == .camera && presence == nil && receiver.isSetUp && screen.showsPictures }
 
     /// The card cannot be read because the camera sends its photos instead.
     var offersReceiving: Bool { receiver.isSetUp && canSetUpReceiving }
@@ -636,7 +736,7 @@ final class CameraDesk: ObservableObject {
     }
 
     func receivingChanged() {
-        guard isOpen, presence == nil, receiver.state == .off, roll.items.isEmpty, screen == .pick else { return }
+        guard isOpen, source == .camera, presence == nil, receiver.state == .off, roll.items.isEmpty, screen == .pick else { return }
         screen = .connect
     }
 
@@ -668,6 +768,7 @@ final class CameraDesk: ObservableObject {
                     let list = items + known.filter { item in !ids.contains(item.id) && oldest.map { item.taken < $0 } ?? true }
                     let new = await history.isNew(list)
                     guard let self, !Task.isCancelled else { return }
+                    if library != .ready { library = .ready }
                     sources.list(items, isComplete: false)
                     arrange(list, new: new)
                 }
@@ -679,6 +780,14 @@ final class CameraDesk: ObservableObject {
                 if let ready = readyText { luttyAnnounce(ready) }
             } catch {
                 guard !Task.isCancelled else { return }
+                if let problem = error as? PhotosError, problem.isWaitingForPhone {
+                    guard let self, source == .iPhone else { return }
+                    library = .waiting(problem)
+                    try? await Task.sleep(for: .seconds(1))
+                    if !Task.isCancelled { read() }
+                    return
+                }
+                if self?.library != .ready { self?.library = .ready }
                 self?.listing = .failed(FailureText.cameraReason(for: error, doing: "read the card"))
             }
         }
@@ -696,7 +805,8 @@ final class CameraDesk: ObservableObject {
         roll.replace(items + sources.received(without: items), new: new)
         sort()
         if !hasActed {
-            let first = receiver.isOn ? .all : roll.firstPile
+            // The newest photo in Photos or on the iPhone is what the person came for.
+            let first = receiver.isOn || source != .camera ? .all : roll.firstPile
             // Five-star pictures may only turn up among the older days, while the rest is on screen.
             if first != pile, wasEmpty || rows.pictures.isEmpty || (listing == .reading && first == .picks) {
                 show(first)
@@ -974,6 +1084,8 @@ final class CameraDesk: ObservableObject {
             return stopFetching()
         }
         let photos = roll.items.filter { $0.kind == .photo }
+        // An iPhone would have to send every picture for it, and has no time for that.
+        guard source != .iPhone else { return }
         // A camera answers one request at a time. A card and this Mac's disk serve several.
         let isLocal = session == nil
         scorer.score(photos, first: starred.map(\.id), width: isLocal ? 3 : 1) { [weak self] item in
@@ -1061,6 +1173,10 @@ final class CameraDesk: ObservableObject {
                 // Holding an arrow key never gets further than this.
                 try await Task.sleep(for: .milliseconds(120))
                 if let self, let image = CIImage(data: proof, options: [.applyOrientationProperty: true]) { lookPhoto = lookPhoto(of: image) }
+                if await source.needsDownload(item) {
+                    if let self, !Task.isCancelled, shown.id == item.id { shown.isInCloud = true }
+                    return
+                }
                 // The delivered file settles what is seen. A clip is too big to fetch over the cable just to look at.
                 guard item.kind == .photo || isMounted else { return }
                 try await Task.sleep(for: .milliseconds(180))
@@ -1219,7 +1335,7 @@ final class CameraDesk: ObservableObject {
             }
             // A file that can be read where it is comes first. Over the cable the quickest one is fetched.
             var file = await source.inPlace(item)
-            if file == nil { file = try? await source.files(item, .quick, progress: { _ in }).first }
+            if file == nil, await !source.needsDownload(item) { file = try? await source.files(item, .quick, progress: { _ in }).first }
             if !Task.isCancelled, let file, let image = try? await closer.closeUp(file, look: look, at: point) {
                 self?.showCloseUp(image, of: item.id)
             }
@@ -1430,6 +1546,8 @@ final class CameraDesk: ObservableObject {
         }
         finish(outcome.ids)
         clearRange()
+        // It has been downloaded now.
+        if shown.isInCloud { showCurrent() }
         if let failure = outcome.failure {
             fail(destination, FailureText(doing: destination.doing(count: nil), unaffected: text, reason: failure))
         } else {
@@ -1562,12 +1680,13 @@ final class CameraDesk: ObservableObject {
 
     /// The one solid button on the screen, which Return presses.
     enum SolidButton: Equatable {
-        case tryAgain, readAgain, receive, openCopied, style, deliver, backToPick, privacySettings
+        case tryAgain, readAgain, receive, openCopied, style, deliver, backToPick, privacySettings, photosSettings
         case openRecord(String)
     }
 
     /// Nil: there is none, or it can't be pressed now.
     var solidButton: SolidButton? {
+        if library != .ready { return library == .refused ? .photosSettings : nil }
         switch screen {
         case .pick, .shoot:
             if case .failed = connection { return .tryAgain }
@@ -1596,6 +1715,7 @@ final class CameraDesk: ObservableObject {
         case .deliver: deliver(destination)
         case .backToPick: show(shooting: false)
         case .privacySettings: openPrivacySettings()
+        case .photosSettings: openPhotosSettings()
         case .openRecord(let deviceID): openRecord(deviceID)
         case nil: break
         }

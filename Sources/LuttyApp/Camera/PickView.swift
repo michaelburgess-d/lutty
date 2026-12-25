@@ -67,6 +67,26 @@ struct PickView: View {
     }
 
     @ViewBuilder private var emptyCard: some View {
+        if desk.source == .camera { emptyCamera } else { emptyLibrary }
+    }
+
+    @ViewBuilder private var emptyLibrary: some View {
+        let name = desk.source == .photos ? "Photos" : "the iPhone"
+        switch desk.listing {
+        case .reading:
+            DeskPanel(symbol: "photo.on.rectangle.angled", title: "Reading \(name)…", isWaiting: true, lines: ["The newest pictures come first."])
+        case .failed(let reason):
+            DeskPanel(symbol: "exclamationmark.triangle", title: "Lutty cannot read \(name)", lines: [reason],
+                      actionTitle: "Try Again", action: desk.readAgain)
+        case .ready:
+            DeskPanel(symbol: "photo.on.rectangle.angled", title: "No pictures \(desk.source.place)", lines: [
+                desk.source == .photos ? "Screenshots and screen recordings are left out."
+                    : "Photos that are only in iCloud are not on the iPhone. Choose Photos for those.",
+            ])
+        }
+    }
+
+    @ViewBuilder private var emptyCamera: some View {
         switch desk.listing {
         case .reading:
             DeskPanel(symbol: "sdcard", title: "Reading the card…", isWaiting: true, lines: ["The newest pictures come first."])
@@ -125,7 +145,7 @@ struct PickView: View {
                                 .accessibilityIdentifier("lutty.camera.showReview")
                         }
                         Button("Show All") { desk.choose(.all) }.buttonStyle(LuttyButtonStyle())
-                            .optionTooltip("Show All", detail: "Everything on the card.", key: ControlKey.camera(.pile(.all)))
+                            .optionTooltip("Show All", detail: "Everything \(desk.source.place).", key: ControlKey.camera(.pile(.all)))
                             .accessibilityIdentifier("lutty.camera.showAll")
                     }
                 }
@@ -216,10 +236,14 @@ struct PickView: View {
     @ViewBuilder private var stageNote: some View {
         switch desk.shown.stage {
         case .slow:
-            note("Still getting this picture from the camera…", isWaiting: true)
+            note(desk.source == .camera ? "Still getting this picture from the camera…" : "Still getting this picture…", isWaiting: true)
+        case .quick where desk.shown.isInCloud:
+            note("Small preview only. The full \(desk.current?.kind == .clip ? "clip" : "photo") is in iCloud, and is downloaded when you use it.")
         case .quick where desk.current?.kind == .photo && desk.current?.hasJPEG == false:
             note("Developing the RAW…", isWaiting: true)
-        case .quick where desk.current?.kind == .clip:
+        case .quick where desk.current?.kind == .clip && desk.source == .iPhone:
+            note("A small preview. Import brings the full clip.")
+        case .quick where desk.current?.kind == .clip && desk.source == .camera:
             note("The camera only shows clips this small. Import brings the full clip.")
         case .failed(let reason):
             note(desk.shown.image == nil ? reason : "Small preview only. \(reason)", symbol: "exclamationmark.triangle")
@@ -337,7 +361,7 @@ private struct DeskFilmstrip: View {
             LuttyNativeMenu.addItem(to: menu, title: "Show All \(count) of This Burst", symbol: "square.stack") { desk.openBurst(item.id) }
         }
         LuttyNativeMenu.addItem(to: menu, title: "Mark as Seen", symbol: "eye",
-                                toolTip: "Take it out of To Review. Nothing changes on the card.") { desk.markSeen(item.id) }
+                                toolTip: "Take it out of To Review. Nothing changes \(desk.source.place).") { desk.markSeen(item.id) }
         return menu
     }
 }
