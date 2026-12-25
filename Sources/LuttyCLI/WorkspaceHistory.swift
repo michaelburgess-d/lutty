@@ -1390,8 +1390,10 @@ struct WorkspaceHistory: Codable {
             guard !relinked.isEmpty else { return }
             var history = after.history ?? WorkspaceHistory()
             history.sequence += 1
-            // Steps waiting for Redo follow the files too, so they stay. Redone, they come after the relink.
-            var undone = history.undone
+            // Steps waiting for Redo follow the files too, so they stay. Redone, they come after the relink. One that
+            // relinked a file can't, and nor can those made after it, which come before it here.
+            let lastRelink = history.undone.lastIndex { if case .relink = $0.kind { true } else { false } }
+            var undone = Array(history.undone.suffix(from: lastRelink.map { $0 + 1 } ?? 0))
             history.append(Entry(sequence: history.sequence, command: id, relinkPatches: relinked))
             for index in undone.indices.reversed() {
                 history.sequence += 1
@@ -1578,7 +1580,9 @@ struct WorkspaceHistory: Codable {
                 for patch in patches {
                     let (old, new) = direction == .undo ? (patch.to, patch.from) : (patch.from, patch.to)
                     guard next.files.contains(old), !next.files.contains(new), !history.references(new),
-                          next.decisions[new] == nil, next.marks?[new] == nil, next.momentsByFile?[new] == nil else {
+                          next.decisions[new] == nil, next.marks?[new] == nil, next.momentsByFile?[new] == nil,
+                          next.inheritedDefaults?[new] == nil, next.enhanceByFile?[new] == nil,
+                          next.postNotes?[new] == nil else {
                         throw CLIError.failed("E_HISTORY", "The files changed after they were relinked.")
                     }
                     if direction == .redo, !FileManager.default.isReadableFile(atPath: new) {

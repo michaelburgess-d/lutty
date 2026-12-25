@@ -157,11 +157,9 @@ extension OpenedProjectPackage {
 extension ProjectPathRemap {
     /// `apply(to:)` for relinked files, which a Composite may name by their place in a take.
     func applyRelink(to project: inout OpenedProjectPackage) throws {
-        if let composite = project.compositeProject,
-           let relinked = try updated(composite, relativeTo: project.compositeFolder) {
-            project.compositeProject = relinked
-        }
+        let composite = try project.compositeProject.flatMap { try updated($0, relativeTo: project.compositeFolder) }
         try apply(to: &project)
+        if let composite { project.compositeProject = composite }
     }
 }
 

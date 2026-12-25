@@ -434,8 +434,8 @@ public enum ProjectPackageStore: Sendable {
             isReadOnly: readOnly
         )
         do {
-            if !relinked.isEmpty { try relinked.applyRelink(to: &opened) }
-            try remap.apply(to: &opened)
+            // Once, with both moves in one: a file relinked to where another used to be mustn't follow that one too.
+            try remap.applyRelink(to: &opened)
         } catch {
             throw ProjectError.ioFailed("Could not update where this project’s files are: \(error.localizedDescription)")
         }
@@ -809,6 +809,7 @@ public enum ProjectPackageStore: Sendable {
         do {
             opened = try await open(at: standardizedDestination, readOnly: false)
         } catch {
+            if replaced == nil { try? FileManager.default.removeItem(at: standardizedDestination) }
             putBack(replaced, at: standardizedDestination)
             throw error
         }
@@ -995,7 +996,8 @@ public enum ProjectPackageStore: Sendable {
                 try ensureNonSymlinkDirectory(at: mediaDir)
                 copies.append(destURL)
                 do {
-                    try FileManager.default.copyItem(at: sourceFileURL, to: destURL)
+                    // Copied as it is, a link would still depend on the file outside.
+                    try FileManager.default.copyItem(at: sourceFileURL.resolvingSymlinksInPath(), to: destURL)
                 } catch {
                     throw ProjectError.ioFailed(
                         "Could not copy '\(sourceFileURL.lastPathComponent)' into project media: \(error.localizedDescription)"
@@ -1104,7 +1106,8 @@ public enum ProjectPackageStore: Sendable {
                 do {
                     _ = try await libraryStore.remapFilePaths(pathMapping)
                 } catch {
-                    try saveManifest(original, in: standardizedPackage)
+                    // Without its old list back, the project on disk still names the copies.
+                    do { try saveManifest(original, in: standardizedPackage) } catch { keepsCopies = true }
                     throw ProjectError.ioFailed("Could not remap edits after consolidating media: \(error.localizedDescription)")
                 }
 

@@ -433,7 +433,10 @@ extension Workspace {
             }
             return
         }
-        if let problem = historyMembershipProblem(application.membership)
+        let relinked = Set(application.relinks.flatMap { [$0.from, $0.to] })
+        let mixed = application.membership.contains { relinked.contains($0.media) }
+            ? "A file was relinked and added or removed in these steps. Take them one at a time." : nil
+        if let problem = mixed ?? historyMembershipProblem(application.membership)
             ?? historyRelinkProblem(application.relinks, direction) {
             status = problem
             luttyAnnounce(problem)

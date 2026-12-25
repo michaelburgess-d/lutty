@@ -264,6 +264,10 @@ struct ProjectPackageStoreTests {
                     at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try Data("sound".utf8).write(to: file)
             }
+            // A link is copied as the file it leads to.
+            let linkedTo = externalDir.appending(path: "linked.m4a")
+            try FileManager.default.moveItem(at: song, to: linkedTo)
+            try FileManager.default.createSymbolicLink(at: song, withDestinationURL: linkedTo)
 
             try Self.writeTinyPNG(at: photo1, rgba: (200, 80, 60, 255))
             try Self.writeTinyPNG(at: photo2, rgba: (60, 120, 220, 255))
@@ -287,6 +291,7 @@ struct ProjectPackageStoreTests {
             try ProjectPackageStore.saveCompositeProject(CompositeProject(
                 name: "Archive", sources: [CompositeSource(id: "screen", path: "screen.mov", role: .screen)],
                 sourceSessionDirectory: screen.deletingLastPathComponent().path), in: packageURL)
+            try ProjectPackageStore.saveRecordState(ProjectRecordState(attachments: ["background": refs[0]]), in: packageURL)
 
             // Dry run must not create media/ or styles/ or mutate disk.
             let dryRun = try await ProjectPackageStore.consolidateMedia(
@@ -339,6 +344,10 @@ struct ProjectPackageStoreTests {
             let slice = try await reopened.libraryStore.loadFiles([consolidatedKey])
             #expect(slice.edits[consolidatedKey]?.look == "editorial-film")
             #expect(slice.edits[consolidatedKey]?.strength == 0.9)
+            // Nothing leads back to the original, which would be used instead while it is still there.
+            let background = try #require(reopened.recordState?.attachments["background"])
+            #expect(background.absolutePath == consolidatedKey)
+            #expect(background.siblingRelativePath == nil && background.bookmarkData == nil)
 
             await reopened.libraryStore.close()
         }

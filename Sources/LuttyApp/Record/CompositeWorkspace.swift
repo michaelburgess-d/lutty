@@ -464,6 +464,7 @@ final class CompositeWorkspace: ObservableObject {
         guard steps > 0 else { return }
         lastJoinedEdit = nil
         var applied = 0
+        let sources = project.sources
         for _ in 0..<steps {
             guard let entry = history.undo(current: currentHistorySnapshot) else { break }
             if !undoLabelStack.isEmpty { undoLabelStack.removeLast() }
@@ -479,6 +480,7 @@ final class CompositeWorkspace: ObservableObject {
         guard applied > 0 else { return }
         syncHistoryFlags()
         replan(notifyPersistence: true)
+        readFoundFiles(since: sources)
         notice = nil
     }
 
@@ -490,6 +492,7 @@ final class CompositeWorkspace: ObservableObject {
         guard steps > 0 else { return }
         lastJoinedEdit = nil
         var applied = 0
+        let sources = project.sources
         for _ in 0..<steps {
             guard let entry = history.redo(current: currentHistorySnapshot) else { break }
             if !redoLabelStack.isEmpty { redoLabelStack.removeLast() }
@@ -505,7 +508,17 @@ final class CompositeWorkspace: ObservableObject {
         guard applied > 0 else { return }
         syncHistoryFlags()
         replan(notifyPersistence: true)
+        readFoundFiles(since: sources)
         notice = nil
+    }
+
+    /// Undoing or redoing Find File… gives a source another file.
+    private func readFoundFiles(since before: [CompositeSource]) {
+        let paths = Dictionary(before.map { ($0.id, $0.path) }) { first, _ in first }
+        let changed = project.sources.filter { source in paths[source.id].map { $0 != source.path } ?? false }
+        guard !changed.isEmpty else { return }
+        for source in changed { sourceWaveforms.removeValue(forKey: source.id) }
+        probeAllSources()
     }
 
     private func recordHistorySnapshot(_ snapshot: HistorySnapshot, title: String) {

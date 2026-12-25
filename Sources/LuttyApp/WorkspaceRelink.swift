@@ -43,6 +43,10 @@ extension Workspace {
         let unaffected = "The saved edits are unchanged."
         var result = RelinkResult()
         guard saveEnabled else { return result }
+        guard !projectSession.isTransitioning else {
+            result.refusals = ["Wait until the project has finished opening or closing."]
+            return result
+        }
         guard !holdsProjectSidecarSaves else {
             result.refusals = ["Wait until the media has been copied into the project."]
             return result
@@ -66,21 +70,26 @@ extension Workspace {
              ProjectPathResolver.makeMediaRefs(for: replacements, packageURL: packageURL))
         }.value
         await projectSession.prepareMediaRefs(for: media)
+        func isStillOpen() -> Bool {
+            saveEnabled && projectSession.mountID == mountID && store === activeLibraryStore
+                && !holdsProjectSidecarSaves && !projectSession.isTransitioning
+        }
         let paths = (moves.map(\.missing) + replacements).map { LibraryPathKey.normalizedFilePath($0.path) }
         var saved = LibraryFolderSlice()
         var savedRevision: Int
         repeat {
+            // Reading would open a project's edits again after it was closed.
+            guard isStillOpen() else { return result }
             // A write that ends while these are read would be in neither them nor what is still to be written.
             savedRevision = savedLibraryRevision
             do {
                 saved = try await store.loadFiles(paths)
             } catch {
-                report(error, doing: doing, unaffected: unaffected)
+                if isStillOpen() { report(error, doing: doing, unaffected: unaffected) }
                 return result
             }
         } while savedRevision != savedLibraryRevision
-        guard saveEnabled, projectSession.mountID == mountID, store === activeLibraryStore,
-              !holdsProjectSidecarSaves else { return result }
+        guard isStillOpen() else { return result }
 
         var accepted: [(relink: LibraryRelink, move: ProjectRelink.Move, ref: ProjectMediaRef)] = []
         let unsaved = effectivePendingLibraryMutations
@@ -137,8 +146,19 @@ extension Workspace {
         luttyAnnounce(status)
     }
 
+    /// Whether the project lists `file` and it is gone, which may have happened since the project was opened.
     private func isMissing(_ file: URL) -> Bool {
         missingFiles.contains { $0 == file || $0.standardizedFileURL == file }
+            || (media.contains(file) && !FileManager.default.fileExists(atPath: file.path))
+    }
+
+    /// The file is in neither the tray nor the missing list any more.
+    private func takeOut(_ file: URL) {
+        batchSelection.remove(file)
+        media.removeAll { $0 == file }
+        projectSession.unresolvedMedia.forget(file)
+        missingFiles.removeAll { $0.standardizedFileURL == file }
+        sampleMissingFiles.removeAll { $0.standardizedFileURL == file }
     }
 
     private func relinkedFile(_ move: ProjectRelink.Move, ref: ProjectMediaRef) -> RelinkedFile {
@@ -159,9 +179,7 @@ extension Workspace {
     /// Everything in memory that follows a relink: the edits, the Reel and Composite, the tray and the missing list.
     private func replaceMissingFile(_ move: ProjectRelink.Move, ref: ProjectMediaRef) {
         applyRelink(move.missing, to: move.replacement, bookmark: ref.bookmarkData)
-        projectSession.unresolvedMedia.forget(move.missing)
-        missingFiles.removeAll { $0.standardizedFileURL == move.missing }
-        sampleMissingFiles.removeAll { $0.standardizedFileURL == move.missing }
+        takeOut(move.missing)
         removedMedia.removeAll { $0 == move.replacement }
         if individuallyAddedFiles.remove(move.missing) != nil { individuallyAddedFiles.insert(move.replacement) }
         guard !media.contains(move.replacement) else { return }
@@ -347,8 +365,7 @@ extension Workspace {
         applyRelink(replacement, to: missing, bookmark: file.missingRef?.bookmarkData, dropsOldBookmark: true)
         let position = media.firstIndex(of: replacement)
         if !file.wasInTray {
-            batchSelection.remove(replacement)
-            media.removeAll { $0 == replacement }
+            takeOut(replacement)
             if file.wasRemoved { removedMedia.append(replacement) }
         }
         if !file.replacementWasIndividual { individuallyAddedFiles.remove(replacement) }

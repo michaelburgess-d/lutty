@@ -277,6 +277,18 @@ struct ProjectWorkSafetyTests {
             try await expectRelinked(finished)
             await finished.libraryStore.checkpointAndClose()
 
+            // One file relinked to where the other was: it stops there and doesn't follow the other one on.
+            let chain = root.appending(path: "Chain.luttyproj", directoryHint: .isDirectory)
+            try FileManager.default.copyItem(at: copy, to: chain)
+            let chained = ProjectPathRemap(files: [old[0].libraryKey: new[0].libraryKey, old[1].libraryKey: old[0].libraryKey])
+            #expect(!chained.isSafeToRepeat && cutShort.pendingMoves?.isSafeToRepeat == true)
+            cutShort.pendingMoves = chained
+            try ProjectPackageStore.saveManifest(cutShort, in: chain)
+            let followed = try await ProjectPackageStore.open(at: chain)
+            #expect(followed.unifyState?.commit.files.map(\.libraryKey) == [new[0].libraryKey, old[0].libraryKey])
+            #expect(followed.compositeProject?.sources.map(\.path) == [new[0].libraryKey])
+            await followed.libraryStore.close()
+
             // The whole of it at once gives the same project.
             try FileManager.default.removeItem(at: package)
             try FileManager.default.moveItem(at: copy, to: package)
