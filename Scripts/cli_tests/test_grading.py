@@ -507,6 +507,8 @@ def personal_auto_camera_tags(cli, root):
 
     # Turning tweaks off returns only a slider still where Auto left it
     assert cli.call("auto", "bias", "clear")["cleared"] is False
+    cli.call("auto", "bias", "set", '{"warmth":0.3,"contrast":-0.1}', "--camera-make", "Apple",
+             "--camera-model", "iPhone 17 Pro", "--kind", "still", without_workspace=True)
     cli.call("style", "auto", "--controls", "warmth")
     assert cli.call("auto", "bias", "clear")["cleared"] is True
     assert abs(cli.call("grade", "show").get("picture", {}).get("warmth", 0) - raw_warmth) < 0.001
