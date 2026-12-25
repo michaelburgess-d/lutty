@@ -228,9 +228,6 @@ extension CompositePlanner {
     private static func recordingNames(for recordings: [CompositeSource]) -> [String] {
         let roleCounts = Dictionary(recordings.map { ($0.role, 1) }, uniquingKeysWith: +)
         return recordings.map { source in
-            if let label = source.label?.trimmingCharacters(in: .whitespacesAndNewlines), !label.isEmpty {
-                return label
-            }
             if (roleCounts[source.role] ?? 0) == 1 {
                 switch source.role {
                 case .camera: return "Camera"
@@ -240,6 +237,9 @@ extension CompositePlanner {
                 case .background: return "Background"
                 case .music: return "Music"
                 }
+            }
+            if let label = source.label?.trimmingCharacters(in: .whitespacesAndNewlines), !label.isEmpty {
+                return label
             }
             return URL(fileURLWithPath: source.path).deletingPathExtension().lastPathComponent
         }
