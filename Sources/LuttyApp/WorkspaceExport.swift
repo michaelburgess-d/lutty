@@ -381,7 +381,8 @@ extension Workspace {
             containerExtension: containerExtension,
             dynamicRangeLabel: dynamicRangeLabel,
             missingSourceCount: missingSourceCount,
-            isBundledExample: isBundledExampleMedia(firstCompositeURL)
+            isBundledExample: isBundledExampleMedia(firstCompositeURL),
+            privacyBlockedReason: comp?.exportPrivacyBlocker?.message
         )
     }
 

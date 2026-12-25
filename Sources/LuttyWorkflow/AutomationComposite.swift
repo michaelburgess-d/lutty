@@ -476,15 +476,43 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             return updated
 
         case let .applyRegions(recordingPath, stretches, hideIgnoredRegions, ignoreStyle):
+            let canonicalWorkflowPath = CompositeSource.resolveFilePath(recordingPath).standardizedFileURL.path
+            let existingPrimary = project.sources.first(where: { $0.region != nil })
+                ?? project.sources.first(where: { $0.role.isVisual && !$0.isStillImage })
+            let existingPrimaryCanonical = existingPrimary.map {
+                $0.resolvedURL().standardizedFileURL.path
+            }
+            let isDifferentFile = existingPrimaryCanonical != nil && existingPrimaryCanonical != canonicalWorkflowPath
+            let targetRecordingPath = isDifferentFile ? (existingPrimary?.path ?? recordingPath) : recordingPath
+
+            let effectiveStretches: [CompositeRegionStretch]
+            if isDifferentFile {
+                effectiveStretches = stretches.map { stretch in
+                    var copy = stretch
+                    copy.review = .notChecked
+                    copy.confirmedCameraID = nil
+                    copy.shownScreenID = nil
+                    copy.activeSpeakerRegionID = nil
+                    copy.regions = stretch.regions.map { reg in
+                        var r = reg
+                        r.isPresenter = false
+                        return r
+                    }
+                    return copy
+                }
+            } else {
+                effectiveStretches = stretches
+            }
+
             let existingDuration = project.sources
-                .first(where: { $0.path == recordingPath })?.durationSeconds
-                ?? stretches.map(\.endSeconds).max()
+                .first(where: { $0.path == targetRecordingPath })?.durationSeconds
+                ?? effectiveStretches.map(\.endSeconds).max()
             let existingHasAudio = project.sources
-                .first(where: { $0.path == recordingPath })?.hasAudio ?? true
+                .first(where: { $0.path == targetRecordingPath })?.hasAudio ?? true
             var rebuilt = CompositeProject.fromSingleRecording(
                 name: project.name,
-                recordingPath: recordingPath,
-                stretches: stretches,
+                recordingPath: targetRecordingPath,
+                stretches: effectiveStretches,
                 durationSeconds: existingDuration,
                 hasAudio: existingHasAudio,
                 hideIgnoredRegions: hideIgnoredRegions,
@@ -496,7 +524,14 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             rebuilt.marks = project.marks
             rebuilt.redoMarkers = project.redoMarkers
             rebuilt.sourceSessionDirectory = project.sourceSessionDirectory
-            rebuilt.checkedRanges = project.checkedRanges
+            if isDifferentFile {
+                rebuilt = CompositeRegions.resettingPrivacyChecks(
+                    in: rebuilt,
+                    forSourcePaths: [targetRecordingPath]
+                )
+            } else {
+                rebuilt.checkedRanges = project.checkedRanges
+            }
             return rebuilt
 
         case let .cleanupPreset(preset, silenceTrimStart, silenceTrimEnd, hideIgnoredRegionsOverride):

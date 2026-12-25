@@ -415,7 +415,8 @@ public struct ProjectExportPlan: Codable, Equatable, Sendable {
         containerExtension: String,
         dynamicRangeLabel: String,
         missingSourceCount: Int,
-        isBundledExample: Bool = false
+        isBundledExample: Bool = false,
+        privacyBlockedReason: String? = nil
     ) -> ProjectExportPlan {
         let destination = resolveDestinationLabel(
             configuration: config, projectName: projectName, packageURL: packageURL,
@@ -431,6 +432,8 @@ public struct ProjectExportPlan: Codable, Equatable, Sendable {
             blockedReason = "Missing source file — Open Sources"
         } else if missingSourceCount > 1 {
             blockedReason = "\(missingSourceCount) missing source files — Open Sources"
+        } else if let privacyBlockedReason, !privacyBlockedReason.isEmpty {
+            blockedReason = privacyBlockedReason
         } else {
             blockedReason = nil
         }

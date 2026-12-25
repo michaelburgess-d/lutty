@@ -460,23 +460,49 @@ struct CompositeExportView: View {
         }
 
         if !composite.privacyIssues.isEmpty {
+            let isEditing = composite.isEditingRegions
+            let hasReviewable = composite.privacyIssues.contains { $0.kind == .needsReview || $0.kind == .uncheckedRange }
             VStack(alignment: .leading, spacing: 6) {
-                LuttyGroupLabel("Privacy Check", detail: "\(composite.privacyIssues.count)")
-                ForEach(composite.privacyIssues) { issue in
-                    CompositePrivacyIssueRow(
-                        issue: issue,
-                        onGoTo: {
-                            workspace.openCompositeTab()
-                            LuttySectionRegistry.open("record.composite.regions")
-                            composite.goToPrivacyIssue(issue)
-                        },
-                        onAccept: issue.kind == .visibleRegion ? nil : {
-                            composite.reviewPrivacyIssue(issue, action: .accept)
-                        },
-                        onKeepCovered: issue.kind == .visibleRegion ? nil : {
-                            composite.reviewPrivacyIssue(issue, action: .keepCovered)
+                HStack(spacing: 6) {
+                    LuttyGroupLabel("Privacy Check", detail: "\(composite.privacyIssues.count)")
+                    Spacer(minLength: 0)
+                    if !isEditing && hasReviewable {
+                        Button("Keep All Covered") {
+                            composite.keepAllPrivacyIssuesCovered()
                         }
-                    )
+                        .buttonStyle(LuttyButtonStyle())
+                        .optionTooltip("Keep All Covered", detail: "Keeps every unchecked part covered. Never shows anything new.")
+                    }
+                }
+                if isEditing {
+                    Text("Finish editing regions to check privacy.")
+                        .font(LuttyTheme.captionFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                } else {
+                    ForEach(composite.privacyIssues) { issue in
+                        CompositePrivacyIssueRow(
+                            issue: issue,
+                            onGoTo: {
+                                workspace.openCompositeTab()
+                                LuttySectionRegistry.open("record.composite.regions")
+                                composite.goToPrivacyIssue(issue)
+                            },
+                            onKeepCovered: (issue.kind == .needsReview || issue.kind == .uncheckedRange) ? {
+                                composite.reviewPrivacyIssue(issue, action: .keepCovered)
+                            } : nil,
+                            onShowScreen: (issue.kind == .needsReview && issue.canShowScreen) ? {
+                                composite.reviewPrivacyIssue(issue, action: .showScreen)
+                            } : nil,
+                            onConfirmCamera: (issue.kind == .needsReview && !issue.cameraOptions.isEmpty) ? { camID in
+                                composite.confirmPrivacyIssueCamera(sourceID: camID, issue: issue)
+                            } : nil,
+                            onLookAgain: (issue.kind == .uncheckedRange || issue.kind == .missingRegions) ? {
+                                workspace.openCompositeTab()
+                                LuttySectionRegistry.open("record.composite.regions")
+                                composite.lookAgainForPrivacyIssue(issue)
+                            } : nil
+                        )
+                    }
                 }
             }
             .accessibilityIdentifier("lutty.export.composite.preflight.privacyIssues")
