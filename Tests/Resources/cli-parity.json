@@ -9166,6 +9166,11 @@
       "inCLIdoc": true
     },
     {
+      "id": "export course",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
       "id": "export preview",
       "inCapabilities": true,
       "inCLIdoc": true
