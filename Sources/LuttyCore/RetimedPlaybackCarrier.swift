@@ -138,17 +138,9 @@ package struct RetimedPlaybackCarrier: @unchecked Sendable {
 
     private static func insertPicture(from source: AVAssetTrack, segments: [TimelineSegment],
                                       into carrier: AVMutableComposition) async throws -> [CMTimeRange] {
-        let (range, nativeEdits, transform, minFrameDuration, nominalFrameRate) = try await source.load(
-            .timeRange, .segments, .preferredTransform, .minFrameDuration, .nominalFrameRate)
+        let (range, nativeEdits, transform) = try await source.load(.timeRange, .segments, .preferredTransform)
         let media = nativeEdits.isEmpty ? [CMTimeMapping(source: range, target: range)]
             : nativeEdits.filter { !$0.isEmpty }.map(\.timeMapping)
-        let leadingSpan = LeadingPicture.span(
-            of: source,
-            timeRange: range,
-            segments: nativeEdits,
-            minFrameDuration: minFrameDuration,
-            nominalFrameRate: nominalFrameRate
-        )
         let track = try await addTrack(like: source, to: carrier)
         track.preferredTransform = transform
 
@@ -161,13 +153,8 @@ package struct RetimedPlaybackCarrier: @unchecked Sendable {
                 mediaIndex += 1
             }
             if segment.kind == .freeze {
-                let held: CMTimeRange
-                if segment.sourceStartTime == .zero, let leadingSpan {
-                    held = CMTimeRange(start: leadingSpan.firstStart, end: leadingSpan.firstEnd)
-                } else {
-                    let edit = mediaIndex < media.endIndex ? media[mediaIndex] : nil
-                    held = try holdRange(at: segment.sourceStartTime, in: edit, of: source)
-                }
+                let edit = mediaIndex < media.endIndex ? media[mediaIndex] : nil
+                let held = try holdRange(at: segment.sourceStartTime, in: edit, of: source)
                 try insertPicture(held, from: source, at: segment.startTime, endingAt: segment.endTime, on: track)
                 if anchorSource == nil { anchorSource = held }
             } else {
@@ -177,32 +164,13 @@ package struct RetimedPlaybackCarrier: @unchecked Sendable {
                     guard edit.target.start < cut.end else { break }
                     let available = cut.intersection(edit.target).intersection(range)
                     guard available.isValid, available.duration > .zero else { continue }
-                    var remainder = available
-                    if segment.sourceStartTime == .zero,
-                       let leadingSpan,
-                       available.start <= leadingSpan.firstStart,
-                       leadingSpan.firstStart < available.end,
-                       (track.segments.last?.timeMapping.target.end ?? .zero) <= segment.startTime {
-                        let firstEnd = min(leadingSpan.firstEnd, available.end)
-                        let firstEditedEnd = segment.editedTime(forSourceTime: firstEnd)
-                        if firstEnd > leadingSpan.firstStart,
-                           TimelineTimeMath.isExactTime(firstEditedEnd),
-                           firstEditedEnd > segment.startTime {
-                            let firstRange = CMTimeRange(start: leadingSpan.firstStart, end: firstEnd)
-                            try insertPicture(firstRange, from: source, at: segment.startTime,
-                                              endingAt: firstEditedEnd, on: track)
-                            if anchorSource == nil { anchorSource = firstRange }
-                            remainder = CMTimeRange(start: firstEnd, end: available.end)
-                        }
-                    }
-                    guard remainder.isValid, remainder.duration > .zero else { continue }
                     if segment.ramp != nil {
-                        try insertRampedPicture(remainder, in: segment, from: source, on: track)
+                        try insertRampedPicture(available, in: segment, from: source, on: track)
                     } else {
-                        try insertPicture(remainder, from: source, at: segment.editedTime(forSourceTime: remainder.start),
-                                          endingAt: segment.editedTime(forSourceTime: remainder.end), on: track)
+                        try insertPicture(available, from: source, at: segment.editedTime(forSourceTime: available.start),
+                                          endingAt: segment.editedTime(forSourceTime: available.end), on: track)
                     }
-                    if anchorSource == nil { anchorSource = remainder }
+                    if anchorSource == nil { anchorSource = available }
                 }
             }
         }

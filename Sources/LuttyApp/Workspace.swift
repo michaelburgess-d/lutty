@@ -2839,7 +2839,6 @@ final class Workspace: ObservableObject {
     var videoFrameRate = 30.0
     @Published var nativeSourceFPS = 30.0
     var sourceFrameDuration: CMTime? = nil
-    var leadingPictureStart: CMTime? = nil
     @Published var hasAudioTrack = false
     @Published var showingSegmentSpeedPopover = false
     var loadedExamples: Bool {

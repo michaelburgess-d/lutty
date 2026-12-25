@@ -2228,7 +2228,6 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
         let videoTracks = try await original.loadTracks(withMediaType: .video)
         guard let primaryVideo = videoTracks.first else { throw LuttyError.message("This file has no video track.") }
         let segments = try await snappedSegments(sourceDuration: sourceDuration, track: primaryVideo)
-        let leadingVideoSpan = try await LeadingPicture.span(of: primaryVideo)
         let audio = try await original.loadTracks(withMediaType: .audio)
         let composition = AVMutableComposition()
         for sourceTrack in [primaryVideo] + audio {
@@ -2243,62 +2242,6 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
             track.languageCode = language
             track.extendedLanguageTag = extendedLanguage
             if type == .video { track.preferredTransform = try await sourceTrack.load(.preferredTransform) }
-
-            if type == .video, let leadingVideoSpan {
-                for (index, segment) in segments.enumerated() {
-                    let targetStart = segment.startTime
-                    let targetEnd = segment.endTime
-                    let sourceStart = segment.sourceStartTime
-                    let sourceEnd = segment.sourceEndTime
-                    let available = CMTimeRange(start: sourceStart, end: sourceEnd).intersection(timeRange)
-                    if !segment.isGap, available.isValid, available.duration > .zero {
-                        let firstEnd = min(leadingVideoSpan.firstEnd, available.end)
-                        if index == 0, targetStart == .zero, sourceStart == .zero,
-                           firstEnd > leadingVideoSpan.firstStart {
-                            let firstRange = CMTimeRange(start: leadingVideoSpan.firstStart, end: firstEnd)
-                            let targetFirstEnd = min(segment.editedTime(forSourceTime: firstEnd), targetEnd)
-                            try track.insertTimeRange(firstRange, of: sourceTrack, at: .zero)
-                            let insertedEnd = track.segments.last?.timeMapping.target.end ?? .zero
-                            if insertedEnd > .zero, targetFirstEnd > .zero, targetFirstEnd != insertedEnd {
-                                track.scaleTimeRange(CMTimeRange(start: .zero, duration: insertedEnd), toDuration: targetFirstEnd)
-                            }
-                            if firstEnd < available.end {
-                                let tailStart = track.segments.last?.timeMapping.target.end ?? targetFirstEnd
-                                let tailDuration = min(available.end - firstEnd, targetEnd - tailStart)
-                                if tailDuration > .zero {
-                                    try track.insertTimeRange(
-                                        CMTimeRange(start: firstEnd, duration: tailDuration),
-                                        of: sourceTrack,
-                                        at: tailStart
-                                    )
-                                }
-                            }
-                        } else {
-                            let insertion = segment.editedTime(forSourceTime: available.start)
-                            let contentStart = min(insertion, targetEnd)
-                            let inserted = min(available.duration, targetEnd - contentStart)
-                            if inserted > .zero {
-                                try track.insertTimeRange(
-                                    CMTimeRange(start: available.start, duration: inserted),
-                                    of: sourceTrack,
-                                    at: contentStart
-                                )
-                            }
-                        }
-                    } else if segment.isGap, index == segments.count - 1 {
-                        let anchorDuration = min(CMTime(value: 1, timescale: 30), min(targetEnd - targetStart, timeRange.duration))
-                        let anchorStart = targetEnd - anchorDuration
-                        if anchorDuration > .zero {
-                            try track.insertTimeRange(
-                                CMTimeRange(start: timeRange.end - anchorDuration, duration: anchorDuration),
-                                of: sourceTrack,
-                                at: anchorStart
-                            )
-                        }
-                    }
-                }
-                continue
-            }
 
             var trackSegments: [AVCompositionTrackSegment] = []
             for (index, segment) in segments.enumerated() {

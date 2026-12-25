@@ -128,11 +128,7 @@ final class TrimStagePreview {
         guard !isSeeking, let time = wantedSourceTime, let item = player?.currentItem,
               item.status == .readyToPlay else { return }
         isSeeking = true
-        let target = LeadingPicture.frameTime(
-            for: CMTime(seconds: time, preferredTimescale: 90_000),
-            firstPicture: workspace?.leadingPictureStart
-        )
-        item.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+        item.seek(to: CMTime(seconds: time, preferredTimescale: 90_000), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.player?.currentItem === item else { return }
                 self.isSeeking = false

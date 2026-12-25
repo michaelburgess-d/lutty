@@ -671,11 +671,7 @@ final class MultiPreviewModel: ObservableObject {
                         snappedSegments = timeline.segments(sourceDuration: sourceLengthTime)
                     }
                     try Task.checkCancellation()
-                    let edited: AVAsset = if timeline.changesPlayback {
-                        try await timeline.asset(from: asset)
-                    } else {
-                        try await LeadingPicture.playbackAsset(from: asset)
-                    }
+                    let edited = try await timeline.asset(from: asset)
                     try Task.checkCancellation()
                     let editedItem = AVPlayerItem(asset: edited)
                     editedItem.audioTimePitchAlgorithm = .spectral

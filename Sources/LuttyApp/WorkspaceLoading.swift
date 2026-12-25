@@ -1204,7 +1204,6 @@ extension Workspace {
         sourceDuration = 0
         nativeSourceFPS = 30.0
         sourceFrameDuration = nil
-        leadingPictureStart = nil
         hasAudioTrack = false
         showingSegmentSpeedPopover = false
         gapFrame = false
@@ -1476,18 +1475,13 @@ extension Workspace {
                     playbackEnd = try await composition.load(.duration)
                 } else {
                     transitionMailbox.clear()
-                    let editedAsset: AVAsset = if timeline.changesPlayback {
-                        try await timeline.asset(from: asset)
-                    } else {
-                        try await LeadingPicture.playbackAsset(from: asset)
-                    }
+                    let editedAsset = try await timeline.asset(from: asset)
                     item = AVPlayerItem(asset: editedAsset)
                     item.audioTimePitchAlgorithm = .spectral
                     playbackEnd = if startingAt != nil, timeline.changesPlayback {
                         try await editedAsset.load(.duration)
                     } else { sourceLength }
                 }
-                let leadingPictureStartValue = try? await LeadingPicture.span(of: track)?.firstStart
                 let descriptions = if let properties {
                     properties.4
                 } else {
@@ -1508,7 +1502,6 @@ extension Workspace {
                 let nativeFPS = rate.isFinite && rate > 0 ? rate : 30
                 nativeSourceFPS = nativeFPS
                 sourceFrameDuration = (minFrameDuration?.isNumeric == true && minFrameDuration! > .zero) ? minFrameDuration : nil
-                leadingPictureStart = leadingPictureStartValue
                 hasAudioTrack = clipHasAudio
                 videoFrameRate = timeline.conformedFrameRate?.value ?? nativeFPS
                 sourceSize = geometry.bounds.size
