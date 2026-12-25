@@ -34,10 +34,13 @@ enum CullCommands {
     }
 
     /// Warms `AnalysisCache` on an unlocked workspace snapshot before taking `WorkspaceLock`
-    /// for mutating cull commands (`auto-pick` and `reject-flagged`).
+    /// for mutating cull commands (`auto-pick`, `suggest`, and `reject-flagged`).
     static func warmCache(_ command: Invocation, state: WorkspaceState) async throws {
-        if command.command.id == "media cull auto-pick" {
+        if command.command.id == "media cull auto-pick" || command.command.id == "media cull suggest" {
             _ = try parseSensitivity(command["sensitivity"])
+        }
+        if command.command.id == "media cull suggest" {
+            _ = try parseSuggestCount(command)
         }
         let urls = state.pictures.map { URL(fileURLWithPath: $0) }
         guard !urls.isEmpty else { return }
@@ -59,6 +62,8 @@ enum CullCommands {
             return (try await groups(command, state: state), nil)
         case "media cull auto-pick":
             return try await autoPick(command, state: state)
+        case "media cull suggest":
+            return try await suggest(command, state: state)
         case "media cull reject-flagged":
             return try await rejectFlagged(command, state: state)
         default:
@@ -286,6 +291,55 @@ enum CullCommands {
         return (result, updated)
     }
 
+    private static func suggest(_ command: Invocation, state: WorkspaceState) async throws -> (Any, WorkspaceState?) {
+        let count = try parseSuggestCount(command)
+        let sensitivity = try parseSensitivity(command["sensitivity"])
+        let dryRun = command["dry-run"] != nil
+
+        let urls = state.pictures.map { URL(fileURLWithPath: $0) }
+        let analyzer = CullAnalyzer(cache: AnalysisCache.shared)
+        // Reads from AnalysisCache warmed before locking; only analyzes items that became uncached or changed.
+        let analyses = try await analyzer.analyzeBatch(
+            urls,
+            force: false,
+            inputProfileForURL: inputProfileResolver(for: urls, state: state)
+        )
+        let burstGroups = CullGrouper.group(urls: urls, analyses: analyses, sensitivity: sensitivity)
+        let photoCandidates = candidates(urls, analyses: analyses, groups: burstGroups, state: state)
+        let existingPickCount = photoCandidates.count { $0.mark == .pick && MediaFormats.isStill($0.id) }
+        let changes = CullActions.suggestChanges(photoCandidates, analyses: analyses, count: count)
+
+        let sortedChanges = changes.keys.sorted { $0.path < $1.path }
+        let changeEntries: [[String: Any]] = sortedChanges.compactMap { url in
+            guard let after = changes[url] else { return nil }
+            return [
+                "file": url.path,
+                "before": state.mark(for: url.path).rawValue,
+                "after": after.rawValue,
+            ]
+        }
+
+        let result: [String: Any] = [
+            "aestheticsAvailable": CullScoring.isAestheticsAvailable,
+            "count": count,
+            "sensitivity": sensitivity.rawValue,
+            "dryRun": dryRun,
+            "groupCount": burstGroups.count,
+            "existingPickCount": existingPickCount,
+            "pickCount": changes.count,
+            "changedCount": changes.count,
+            "totalPickCount": existingPickCount + changes.count,
+            "changes": changeEntries,
+        ]
+
+        guard !dryRun, !changes.isEmpty else {
+            return (result, nil)
+        }
+        var updated = state
+        updated.setMark(.pick, files: sortedChanges.map(\.path))
+        return (result, updated)
+    }
+
     private static func rejectFlagged(_ command: Invocation, state: WorkspaceState) async throws -> (Any, WorkspaceState?) {
         let overwrite = command["overwrite"] != nil
         let dryRun = command["dry-run"] != nil
@@ -388,6 +442,11 @@ enum CullCommands {
             }
         }
         return map
+    }
+
+    private static func parseSuggestCount(_ command: Invocation) throws -> Int {
+        guard let raw = command["count"] else { return CullActions.defaultSuggestCount }
+        return try command.integer(raw, in: 1...50, label: "count")
     }
 
     private static func parseSensitivity(_ raw: String?) throws -> CullSensitivity {

@@ -23,7 +23,7 @@ extension Workspace {
         return showsPictureAsEdited
     }
 
-    private var showsPictureAsEdited: Bool {
+    var showsPictureAsEdited: Bool {
         page == .looks && compareMode == nil && matchReferenceSession == nil && exportPreviewPlan == nil
             && !cropEditing && !retouchEditing && !brushEditing
     }

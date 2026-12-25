@@ -220,21 +220,53 @@ struct UnifyTimelineTools: View {
     }
 
     private var shot: some View {
-        let url = unify.inspectedShotURL
-        let index = url.flatMap { unify.selection.firstIndex(of: $0) }
+        let segIndex = unify.inspectedSegment
+        let selIndex = segIndex.flatMap { unify.selectionIndex(forSegmentIndex: $0) }
+        let kept = segIndex.map { unify.isKept(segmentIndex: $0) } ?? false
+        let swapPool = workspace.unifySwapPool
+        let swapUnavailable = segIndex.map {
+            unify.swapShotUnavailableReason(forSegmentIndex: $0, fallbackPool: swapPool)
+        } ?? "Select a shot on the timeline first."
         let ordered = unify.options.order == .given
         let needsShot = "Select a shot on the timeline first."
         let needsOrder = "The reel is ordered by \(unify.options.order == .date ? "date" : "shuffle"). Choose As Selected to move shots yourself."
         return LuttyToolGroup("Selected shot") {
+            LuttyToolButton(
+                kept ? "Kept" : "Keep",
+                title: kept ? "Stop Keeping Shot" : "Keep Shot",
+                systemImage: kept ? "pin.fill" : "pin",
+                detail: kept
+                    ? "Holds this shot’s file, part and place among kept shots when Edit for Me runs again. Click to unpin."
+                    : "Hold this shot’s file, part and place among kept shots when Edit for Me runs again.",
+                isOn: kept,
+                unavailable: selIndex == nil || unify.plan == nil ? needsShot : nil
+            ) {
+                if let segIndex { unify.toggleKeep(segmentIndex: segIndex) }
+            }
+            .accessibilityIdentifier("lutty.unify.timeline.keep")
+
+            LuttyToolButton(
+                "Swap",
+                title: "Swap Shot",
+                systemImage: "arrow.triangle.2.circlepath",
+                detail: "Replace this shot with the next best Moment or unused file without moving other shots. Press again to cycle.",
+                unavailable: swapUnavailable
+            ) {
+                if let segIndex {
+                    unify.swapShot(atSegmentIndex: segIndex, fallbackPool: swapPool)
+                }
+            }
+            .accessibilityIdentifier("lutty.unify.timeline.swap")
+
             LuttyToolButton(
                 "Earlier",
                 title: "Move Shot Earlier",
                 systemImage: "arrow.left.to.line",
                 detail: "Plays the selected shot one place sooner.",
                 rank: .extra,
-                unavailable: !ordered ? needsOrder : index == nil ? needsShot : index == 0 ? "This shot is already first." : nil
+                unavailable: !ordered ? needsOrder : selIndex == nil ? needsShot : selIndex == 0 ? "This shot is already first." : nil
             ) {
-                if let url { unify.move(url, by: -1) }
+                if let segIndex { unify.moveSegment(segIndex, by: -1) }
             }
             .accessibilityIdentifier("lutty.unify.timeline.earlier")
 
@@ -244,10 +276,10 @@ struct UnifyTimelineTools: View {
                 systemImage: "arrow.right.to.line",
                 detail: "Plays the selected shot one place further on.",
                 rank: .extra,
-                unavailable: !ordered ? needsOrder : index == nil ? needsShot
-                    : index == unify.selection.count - 1 ? "This shot is already last." : nil
+                unavailable: !ordered ? needsOrder : selIndex == nil ? needsShot
+                    : selIndex == unify.selection.count - 1 ? "This shot is already last." : nil
             ) {
-                if let url { unify.move(url, by: 1) }
+                if let segIndex { unify.moveSegment(segIndex, by: 1) }
             }
             .accessibilityIdentifier("lutty.unify.timeline.later")
 
@@ -679,8 +711,8 @@ struct UnifyNLETimelineView: View {
             onDeleteItem: { [weak unify] id in
                 Task { @MainActor in
                     guard let unify, let segIndex = UnifyNLEAdapter.segmentIndex(fromItemID: id) else { return }
-                    if let url = unify.sourceURL(forSegmentIndex: segIndex) {
-                        unify.remove(url)
+                    if unify.selectionIndex(forSegmentIndex: segIndex) != nil {
+                        unify.removeShot(atSegmentIndex: segIndex)
                     } else if let plan = unify.plan, plan.segments.indices.contains(segIndex) {
                         switch plan.segments[segIndex].kind {
                         case .title: unify.options.title = nil
@@ -1101,10 +1133,21 @@ struct UnifyNLETimelineView: View {
     private func videoItemAccessibilityLabel(_ item: NLEVideoItem) -> String {
         let start = NLETimelineView.formatDurationShort(item.timeRange.start)
         let dur = NLETimelineView.formatDurationShort(item.timeRange.duration)
+        var parts: [String]
         if let shot = item.shotIndex {
-            return "Shot \(shot), \(item.title), starts at \(start), lasts \(dur)"
+            parts = ["Shot \(shot)", item.title, "starts at \(start)", "lasts \(dur)"]
+        } else {
+            parts = [item.title, "starts at \(start)", "lasts \(dur)"]
         }
-        return "\(item.title), starts at \(start), lasts \(dur)"
+        if let segIndex = UnifyNLEAdapter.segmentIndex(fromItemID: item.id) {
+            if unify.isKept(segmentIndex: segIndex) {
+                parts.append("kept")
+            }
+            if let reason = unify.reason(forSegmentIndex: segIndex), !reason.isEmpty {
+                parts.append(reason)
+            }
+        }
+        return parts.joined(separator: ", ")
     }
 
     private func shotNativeMenu(for item: NLEVideoItem) -> NSMenu? {
@@ -1113,24 +1156,60 @@ struct UnifyNLETimelineView: View {
 
         if let url = unify.sourceURL(forSegmentIndex: segIndex) {
             let canReorder = unify.options.order == .given
-            let isFirst = unify.selection.first == url
-            let isLast = unify.selection.last == url
+            let selIndex = unify.selectionIndex(forSegmentIndex: segIndex)
+            let isFirst = selIndex == 0
+            let isLast = selIndex == unify.selection.count - 1
+            let isKept = unify.isKept(segmentIndex: segIndex)
 
             LuttyNativeMenu.addSectionHeader(
                 to: menu,
                 title: item.shotIndex.map { "Shot \($0) · \(item.title)" } ?? item.title
             )
+            if let reason = unify.reason(forSegmentIndex: segIndex), !reason.isEmpty {
+                LuttyNativeMenu.addSectionHeader(to: menu, title: reason)
+            }
+            LuttyNativeMenu.addItem(
+                to: menu,
+                title: isKept ? "Stop Keeping Shot" : "Keep Shot",
+                symbol: isKept ? "pin.slash" : "pin",
+                checked: isKept
+            ) {
+                unify.toggleKeep(segmentIndex: segIndex)
+            }
+            let swapPool = workspace.unifySwapPool
+            let swapUnavailable = unify.swapShotUnavailableReason(forSegmentIndex: segIndex, fallbackPool: swapPool)
+            LuttyNativeMenu.addItem(
+                to: menu,
+                title: "Swap Shot",
+                symbol: "arrow.triangle.2.circlepath",
+                enabled: swapUnavailable == nil,
+                toolTip: swapUnavailable ?? "Replace this shot with the next best Moment or unused file."
+            ) {
+                unify.swapShot(atSegmentIndex: segIndex, fallbackPool: swapPool)
+            }
+            LuttyNativeMenu.addItem(
+                to: menu,
+                title: "Duplicate Shot",
+                symbol: "plus.square.on.square",
+                enabled: !unify.isUpdating,
+                toolTip: unify.isUpdating
+                    ? "Wait for the reel to finish updating."
+                    : "Add this recording again right after this shot, starting with its next best Moment or the part after it."
+            ) {
+                unify.duplicateShot(atSegmentIndex: segIndex)
+            }
+            LuttyNativeMenu.addSeparator(to: menu)
             LuttyNativeMenu.addItem(to: menu, title: "Move to Start", enabled: canReorder && !isFirst) {
-                unify.move(url, by: -unify.selection.count)
+                unify.moveSegment(segIndex, by: -unify.selection.count)
             }
             LuttyNativeMenu.addItem(to: menu, title: "Move Earlier", enabled: canReorder && !isFirst) {
-                unify.move(url, by: -1)
+                unify.moveSegment(segIndex, by: -1)
             }
             LuttyNativeMenu.addItem(to: menu, title: "Move Later", enabled: canReorder && !isLast) {
-                unify.move(url, by: 1)
+                unify.moveSegment(segIndex, by: 1)
             }
             LuttyNativeMenu.addItem(to: menu, title: "Move to End", enabled: canReorder && !isLast) {
-                unify.move(url, before: nil)
+                unify.moveSegmentToEnd(segIndex)
             }
             if !canReorder {
                 LuttyNativeMenu.addItem(to: menu, title: "Set Order to As Selected") {
@@ -1144,7 +1223,7 @@ struct UnifyNLETimelineView: View {
                 }
             }
             LuttyNativeMenu.addItem(to: menu, title: "Remove from Reel", symbol: "trash") {
-                unify.remove(url)
+                unify.removeShot(atSegmentIndex: segIndex)
             }
             return menu
         }

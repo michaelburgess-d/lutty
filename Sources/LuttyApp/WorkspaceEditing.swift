@@ -583,7 +583,7 @@ extension Workspace {
         }
     }
 
-    private func repairEditSelection() {
+    func repairEditSelection() {
         repairStyleSelection()
         if !grade.textOverlays.contains(where: { $0.id == selectedTextOverlay }) {
             selectedTextOverlay = nil
@@ -1032,10 +1032,12 @@ extension Workspace {
 
     private func runAutomationPrepared(
         _ workflow: AutomationWorkflow,
-        on urls: [URL],
+        on rawURLs: [URL],
         purpose: AutomationRunPurpose,
         objectMaskHandling: BatchObjectMaskHandling? = nil
     ) {
+        var seenURLs: Set<String> = []
+        let urls = rawURLs.filter { seenURLs.insert($0.standardizedFileURL.path).inserted }
         guard !urls.isEmpty, !automation.running, automation.canEdit else { return }
         let usesMoments = workflow.hasMomentSteps
         let usesEnhance = workflow.allSteps.contains { $0.enhance != nil }

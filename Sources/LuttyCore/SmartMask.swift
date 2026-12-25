@@ -455,19 +455,26 @@ public struct StyleMaskOverlay: Equatable, @unchecked Sendable {
     public var previewMatteID: UInt64?
     /// Optional preview-only selective-colour mask highlight; ignored by export.
     public var colourHighlight: ColourHighlightOverlay?
+    /// Optional preview-only marks on the pixels that Check Exposure counts as lost; ignored by export.
+    public var lostDetail: ExposureCheck?
+
+    /// It shows a layer's own mask, not a colour or lost detail.
+    public var isLayerMask: Bool { colourHighlight == nil && lostDetail == nil }
 
     public init(
         layerID: UUID = UUID(),
         mode: MaskOverlayMode = .off,
         previewMatte: CGImage? = nil,
         previewMatteID: UInt64? = nil,
-        colourHighlight: ColourHighlightOverlay? = nil
+        colourHighlight: ColourHighlightOverlay? = nil,
+        lostDetail: ExposureCheck? = nil
     ) {
         self.layerID = layerID
         self.mode = mode
         self.previewMatte = previewMatte
         self.previewMatteID = previewMatteID
         self.colourHighlight = colourHighlight
+        self.lostDetail = lostDetail
     }
 
     public static func == (lhs: Self, rhs: Self) -> Bool {
@@ -475,7 +482,8 @@ public struct StyleMaskOverlay: Equatable, @unchecked Sendable {
             lhs.mode == rhs.mode &&
             lhs.previewMatteID == rhs.previewMatteID &&
             lhs.previewMatte === rhs.previewMatte &&
-            lhs.colourHighlight == rhs.colourHighlight
+            lhs.colourHighlight == rhs.colourHighlight &&
+            lhs.lostDetail == rhs.lostDetail
     }
 }
 
@@ -937,6 +945,11 @@ enum SmartMaskOverlayRenderer {
         case .alpha:
             return alphaKernel?.apply(extent: extent, arguments: [mask]) ?? image
         }
+    }
+
+    /// Paints `area` itself red, where Ruby paints everything a mask leaves out.
+    static func paint(_ area: CIImage, on image: CIImage) -> CIImage {
+        apply(.ruby, mask: area.applyingFilter("CIColorInvert"), to: image)
     }
 
     private static let rubyKernel = CIColorKernel(source: """
