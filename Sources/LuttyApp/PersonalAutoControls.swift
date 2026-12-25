@@ -133,9 +133,6 @@ struct AdjustmentsPersonalAutoBar: View {
         .onChange(of: workspace.mediaInfoRevision) { _, _ in workspace.presentPersonalAuto() }
         .onChange(of: workspace.grade.input) { _, _ in workspace.presentPersonalAuto() }
         .onChange(of: workspace.personalAutoIsOn) { _, _ in workspace.presentPersonalAuto() }
-        .onReceive(NotificationCenter.default.publisher(for: .luttyAutoBiasStoreDidChange)) { _ in
-            workspace.refreshPersonalAutoPreference()
-        }
     }
 }
 
@@ -167,9 +164,6 @@ struct PersonalAutoSuggestionBanner: View {
         .onAppear { syncIfNeeded() }
         .onChange(of: workspace.selection) { _, _ in syncIfNeeded() }
         .onChange(of: workspace.mediaInfoRevision) { _, _ in syncIfNeeded() }
-        .onReceive(NotificationCenter.default.publisher(for: .luttyAutoBiasStoreDidChange)) { _ in
-            workspace.refreshPersonalAutoPreference()
-        }
     }
 
     private func syncIfNeeded() {

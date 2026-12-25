@@ -540,6 +540,7 @@ public extension GradeEngine {
     static func styleControlMeasurementGrade(_ grade: Grade) -> Grade {
         var measured = grade
         measured.picture = PictureAdjustments()
+        measured.autoBias = nil
         measured.look = nil
         measured.styleLayers = []
         measured.textOverlays = []

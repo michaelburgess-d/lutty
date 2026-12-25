@@ -450,7 +450,7 @@ extension Workspace {
         storeEnhanceReceipt(receipt)
         enhanceRunsFinished += 1
 
-        guard !applied.isEmpty else {
+        guard !applied.isEmpty || next.autoBias != current.autoBias else {
             if skippedNewerInputs {
                 reportEnhance("Kept your newer settings. \(ShortcutAction.enhance.pressed("enhance again"))", asset: asset)
             } else if !receipt.chips.contains(where: { steps.contains($0.step) }) {
@@ -465,21 +465,27 @@ extension Workspace {
         let recorded = outcomes.filter { outcome in
             (outcome.state == .applied || outcome.state == .ok) && (outcome.step != .level || !keepDraft)
         }.map(\.step)
-        let recording: EnhanceRecording = if single, let step = applied.first?.step {
+        let recording: EnhanceRecording = if single, let step = applied.first?.step ?? steps.first {
             .toggle(step, enabled: true)
         } else {
             .run(recorded, target)
         }
         commitEnhanceEdit(label, scope: scope, grade: next, touchesFrame: !keepDraft && !levelFields.isEmpty,
                           recording: recording)
-        recordEnhancePersonalAutoBaseline(result: result, acceptedOutcomes: outcomes, nextPicture: next.picture, asset: asset)
+        recordEnhancePersonalAutoBaseline(
+            result: result,
+            acceptedOutcomes: outcomes,
+            nextGrade: next,
+            asset: asset,
+            countsForSuggestions: true
+        )
         EnhanceFrontDoorStore.markSeen(video: GradeEngine.isVideo(asset))
         if asset == tutorials.run?.source { tutorials.perform(single ? .enhanceResult : .enhance) }
         if let postRun = EnhancePresentation.formatPostRunNotice(chips: applied) {
             lastCommandNotice = postRun
             ComparePulseNotifier.shared.pulse()
         }
-        let names = applied.map { $0.step.barTitle }.joined(separator: ", ")
+        let names = applied.isEmpty ? "remembered tweaks" : applied.map { $0.step.barTitle }.joined(separator: ", ")
         let detail = skippedNewerInputs ? " Kept newer settings in the other steps." : ""
         reportEnhance("Applied \(names). Undo restores the previous settings." + detail, notice: skippedNewerInputs)
     }

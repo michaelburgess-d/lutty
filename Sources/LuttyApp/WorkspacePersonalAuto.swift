@@ -7,17 +7,17 @@ extension Notification.Name {
 
 /// The Adjustments values a remembered-tweaks nudge is measured from.
 struct PersonalAutoBaseline: Equatable {
-    let picture: PictureAdjustments
+    var picture: PictureAdjustments
     /// True when this session turned Normalise Source on, ran Auto Adjust, or ran Enhance on the file.
     /// False when Normalise Source was already on when the file was shown, or the user restarted the
     /// measurement: earlier settings from before it are then unknown.
-    let fromEnabling: Bool
-    /// Remembered-tweaks offset applied directly into the Adjustments sliders by Auto Adjust or Enhance
-    /// while Normalise Source is off. Cleared when switched off for this file.
-    var appliedSliderBias: AutoBias? = nil
-    /// Slider values right after Auto Adjust or Enhance applied `appliedSliderBias`, so switching it off
-    /// subtracts only the offset and keeps any later manual nudge.
-    var appliedSliderPicture: PictureAdjustments? = nil
+    var fromEnabling: Bool
+    /// True while direct manual nudges from this baseline count toward Stage 2 suggestions.
+    /// Cleared by Undo, resets, Batch Enhance, Enhance on Open, or already-on Normalise Source.
+    var countsForSuggestions: Bool
+    /// Per-control values left on sliders by Auto Adjust or Enhance while Normalise Source was off.
+    /// Active tweaks are derived directly from the picture rather than remembered separately.
+    var sliderRecord: AutoBiasSliderRecord = AutoBiasSliderRecord()
 }
 
 /// The selected item's resolved preference. It drives the Styles controls only, never rendering.
@@ -84,7 +84,16 @@ fileprivate struct PersonalAutoBatchTarget: Sendable {
     let input: InputProfile
     let kind: AutoBiasKey.Kind
     let startBias: AutoBias?
-    let revision: UnifyFileFingerprint
+}
+
+fileprivate struct PersonalAutoBatchUpdate: Sendable {
+    let target: PersonalAutoBatchTarget
+    let bias: AutoBias?
+}
+
+fileprivate struct PersonalAutoBatchOutput: Sendable {
+    let updates: [PersonalAutoBatchUpdate]
+    let skippedUnread: Int
 }
 
 fileprivate struct CachedPersonalAutoCamera: Sendable {
@@ -237,24 +246,6 @@ extension AutoBias.Control {
         case .tint: "Tint"
         }
     }
-
-    fileprivate var personalAutoKeyPath: WritableKeyPath<PictureAdjustments, Double> {
-        switch self {
-        case .exposure: \.exposure
-        case .contrast: \.contrast
-        case .brilliance: \.brilliance
-        case .blackPoint: \.blackPoint
-        case .highlights: \.highlights
-        case .shadows: \.shadows
-        case .saturation: \.saturation
-        case .vibrance: \.vibrance
-        case .warmth: \.warmth
-        case .tint: \.tint
-        }
-    }
-
-    /// Matches the ranges `AutoBias` clamps to.
-    fileprivate var personalAutoRange: ClosedRange<Double> { self == .exposure ? -4...4 : -1...1 }
 }
 
 enum PersonalAutoText {
@@ -363,14 +354,13 @@ extension Workspace {
     var personalAutoBaseline: PersonalAutoBaseline? { selection.flatMap { personalAutoBaselines[$0] } }
 
     /// The remembered-tweaks offset genuinely active on the selected file right now — either its stored
-    /// `grade.autoBias` (when Normalise Source is on) or the offset Auto Adjust / Enhance applied to its sliders.
+    /// `grade.autoBias` (when Normalise Source is on) or the controls still holding what Auto Adjust / Enhance left.
     var personalAutoActiveItemBias: AutoBias? {
         if personalAutoIsOn {
             guard let itemBias = grade.autoBias, !itemBias.isEmpty else { return nil }
             return itemBias
         }
-        guard let applied = personalAutoBaseline?.appliedSliderBias, !applied.isEmpty else { return nil }
-        return applied
+        return personalAutoBaseline?.sliderRecord.activeBias(in: grade.picture)
     }
 
     /// A saved preference that will apply next time Auto Adjust or Enhance runs on this file, shown quietly only
@@ -405,9 +395,22 @@ extension Workspace {
             presentPersonalAuto()
             return
         }
-        guard grade.autoBias == nil else {
-            personalAutoBaselines[context.source] = PersonalAutoBaseline(picture: grade.picture, fromEnabling: true)
-            grade.autoMode = mode
+        if let existingBias = grade.autoBias {
+            var next = grade
+            next.autoMode = mode
+            if let record = personalAutoBaselines[context.source]?.sliderRecord {
+                next.picture = record.removingActive(overlapping: existingBias, from: next.picture)
+            }
+            personalAutoBaselines[context.source] = PersonalAutoBaseline(
+                picture: next.picture,
+                fromEnabling: true,
+                countsForSuggestions: true
+            )
+            if next.picture != grade.picture {
+                edit("Change Auto", scope: .styles, grade: next)
+            } else {
+                grade.autoMode = mode
+            }
             return
         }
         let request = personalAutoRequest
@@ -425,9 +428,17 @@ extension Workspace {
             var next = self.grade
             next.autoMode = mode
             if case .success(let resolved) = lookup.resolved { next.autoBias = resolved?.offset }
+            if let newBias = next.autoBias,
+               let record = self.personalAutoBaselines[context.source]?.sliderRecord {
+                next.picture = record.removingActive(overlapping: newBias, from: next.picture)
+            }
             // The sliders as they are just before normalisation applies, which is what the user nudges from.
-            self.personalAutoBaselines[context.source] = PersonalAutoBaseline(picture: next.picture, fromEnabling: true)
-            self.grade = next
+            self.personalAutoBaselines[context.source] = PersonalAutoBaseline(
+                picture: next.picture,
+                fromEnabling: true,
+                countsForSuggestions: true
+            )
+            self.edit("Change Auto", scope: .styles, grade: next)
             self.applyPersonalAutoLookup(lookup, context: context)
         }
     }
@@ -442,7 +453,11 @@ extension Workspace {
             return
         }
         if personalAutoIsOn, personalAutoBaselines[context.source] == nil {
-            personalAutoBaselines[context.source] = PersonalAutoBaseline(picture: grade.picture, fromEnabling: false)
+            personalAutoBaselines[context.source] = PersonalAutoBaseline(
+                picture: grade.picture,
+                fromEnabling: false,
+                countsForSuggestions: false
+            )
         }
         if personalAutoPreference.map({ !$0.matches(context) }) ?? false {
             personalAutoPreference = nil
@@ -454,7 +469,11 @@ extension Workspace {
     /// Restarts the measurement from the current Adjustments values, for a file whose earlier baseline is wrong.
     func restartPersonalAutoBaseline() {
         guard let context = personalAutoContext, personalAutoIsOn else { return }
-        personalAutoBaselines[context.source] = PersonalAutoBaseline(picture: grade.picture, fromEnabling: false)
+        personalAutoBaselines[context.source] = PersonalAutoBaseline(
+            picture: grade.picture,
+            fromEnabling: false,
+            countsForSuggestions: false
+        )
         personalAutoNotice = "Remember My Tweaks now measures changes from the current Adjustments values."
     }
 
@@ -567,16 +586,17 @@ extension Workspace {
         if includeFallback { keys.append(AutoBiasKey(kind: review.kind)) }
         let entries = keys.map { AutoBiasStore.Entry(key: $0, offset: review.offset) }
         let title = PersonalAutoText.key(keys[0])
+        let work = enqueueSuggestionStep(priority: .userInitiated) { () async -> String? in
+            do {
+                try AutoBiasStore.shared.set(entries)
+                return nil
+            } catch {
+                return FailureText(doing: "save your remembered tweaks", unaffected: "This file’s edit is unchanged.",
+                                   error: error).text
+            }
+        }
         Task { [weak self] in
-            let failure = await Task.detached(priority: .userInitiated) { () -> String? in
-                do {
-                    try AutoBiasStore.shared.set(entries)
-                    return nil
-                } catch {
-                    return FailureText(doing: "save your remembered tweaks", unaffected: "This file’s edit is unchanged.",
-                                       error: error).text
-                }
-            }.value
+            let failure = await work.value
             guard let self else { return }
             if let failure {
                 self.personalAutoNotice = failure
@@ -586,7 +606,6 @@ extension Workspace {
             self.personalAutoNotice = "Saved remembered tweaks for \(title)."
                 + (includeFallback ? " Also used for other \(PersonalAutoText.kind(review.kind, plural: true))." : "")
             NotificationCenter.default.post(name: .luttyAutoBiasStoreDidChange, object: nil)
-            self.refreshPersonalAutoPreference()
             guard applyHere && self.personalAutoIsOn else { return }
             guard self.personalAutoRequest == request, self.selection == review.source,
                   self.mediaInfoRevision == review.infoRevision, self.personalAutoIsOn,
@@ -598,7 +617,7 @@ extension Workspace {
                 return
             }
             var next = self.grade
-            next.picture = Self.carryingNudge(out: next.picture, baseline: review.baseline.picture)
+            next.picture = AutoBias.resetControls(in: next.picture, to: review.baseline.picture)
             next.autoBias = review.offset
             self.edit("Remember My Tweaks", scope: .styles, grade: next)
         }
@@ -606,7 +625,7 @@ extension Workspace {
 
     /// Switches the active remembered-tweaks offset off for the selected file, as one undoable edit.
     /// Works both when Normalise Source stores `grade.autoBias` and when Auto Adjust or Enhance applied the
-    /// offset directly into the Adjustments sliders.
+    /// offset directly into the Adjustments sliders. Controls the person moved since Auto ran stay untouched.
     func clearItemPersonalAuto() {
         if personalAutoIsOn, grade.autoBias != nil {
             personalAutoRequest += 1
@@ -617,25 +636,11 @@ extension Workspace {
         }
         guard !personalAutoIsOn,
               let asset = selection,
-              var baseline = personalAutoBaselines[asset],
-              let appliedBias = baseline.appliedSliderBias,
-              let appliedPicture = baseline.appliedSliderPicture else { return }
+              let record = personalAutoBaselines[asset]?.sliderRecord,
+              record.activeBias(in: grade.picture) != nil else { return }
         personalAutoRequest += 1
         var next = grade
-        for control in appliedBias.offsets.keys {
-            let keyPath = control.personalAutoKeyPath
-            let range = control.personalAutoRange
-            let delta = appliedPicture[keyPath: keyPath] - baseline.picture[keyPath: keyPath]
-            guard delta != 0 else { continue }
-            let shifted = next.picture[keyPath: keyPath] - delta
-            next.picture[keyPath: keyPath] = min(max(shifted, range.lowerBound), range.upperBound)
-        }
-        baseline.appliedSliderBias = nil
-        baseline.appliedSliderPicture = nil
-        personalAutoBaselines[asset] = baseline
-        if styleAutoReport?.asset == asset {
-            styleAutoReport?.appliedBias = nil
-        }
+        next.picture = record.removingActive(from: grade.picture)
         if next.picture != grade.picture {
             edit("Turn Off Remembered Tweaks for This File", scope: .styles, grade: next)
         }
@@ -657,6 +662,10 @@ extension Workspace {
             guard let self, self.personalAutoRequest == request, self.personalAutoContext == context,
                   self.personalAutoIsOn, self.grade.autoBias == startBias,
                   lookup.isCurrent(for: context.source) else { return }
+            guard lookup.cameraRead.verified else {
+                self.personalAutoNotice = "Couldn’t read metadata for this file, so its remembered tweaks were left unchanged."
+                return
+            }
             self.applyPersonalAutoLookup(lookup, context: context)
             guard case .success(let resolved) = lookup.resolved else { return }
             let offset = resolved?.offset
@@ -681,13 +690,14 @@ extension Workspace {
 
         personalAutoBatchRequest += 1
         let request = personalAutoBatchRequest
+        let startMountID = projectSession.mountID
         personalAutoBatchUpdating = true
         personalAutoBatchSummary = nil
 
         Task { @MainActor [weak self] in
             guard let self else { return }
             await self.loadLibrarySlice(forFiles: ordered)
-            guard self.personalAutoBatchRequest == request else { return }
+            guard self.personalAutoBatchRequest == request, self.projectSession.mountID == startMountID else { return }
             if self.needsSavedEdits(ordered) {
                 self.personalAutoBatchUpdating = false
                 let message = "Couldn’t read the saved edits for every target file, so nothing was changed."
@@ -699,20 +709,19 @@ extension Workspace {
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
                 if self.whenCameraTagsKnown(ordered, { continuation.resume() }) { continuation.resume() }
             }
-            guard self.personalAutoBatchRequest == request else { return }
+            guard self.personalAutoBatchRequest == request, self.projectSession.mountID == startMountID else { return }
 
+            let mediaSet = Set(self.media)
             var snapshots: [PersonalAutoBatchTarget] = []
-            for url in ordered where self.media.contains(url) {
+            for url in ordered where mediaSet.contains(url) {
                 let current = self.resolvedGrade(for: url)
                 let input = current.input.supported(for: url)
-                guard current.autoMode.resolved(for: url, input: input) != .off,
-                      let revision = UnifyFileFingerprint.resolved(url) else { continue }
+                guard current.autoMode.resolved(for: url, input: input) != .off else { continue }
                 snapshots.append(PersonalAutoBatchTarget(
                     url: url,
                     input: input,
                     kind: AutoBiasKey.Kind(source: url),
-                    startBias: current.autoBias,
-                    revision: revision
+                    startBias: current.autoBias
                 ))
             }
             guard !snapshots.isEmpty else {
@@ -726,26 +735,30 @@ extension Workspace {
             }
 
             let targetsToResolve = snapshots
-            let resolvedResult = await Task.detached(priority: .userInitiated) { () -> Result<[(PersonalAutoBatchTarget, AutoBias?)], Error> in
+            let resolvedResult = await Task.detached(priority: .userInitiated) { () -> Result<PersonalAutoBatchOutput, Error> in
                 do {
                     let entries = try AutoBiasStore.shared.entries()
                     let cameraReads = await PersonalAutoReader.cameras(for: targetsToResolve.map(\.url))
-                    var updates: [(PersonalAutoBatchTarget, AutoBias?)] = []
+                    var updates: [PersonalAutoBatchUpdate] = []
+                    var skippedUnread = 0
                     for snap in targetsToResolve {
-                        guard let read = cameraReads[snap.url], read.stable, read.revision == snap.revision else { continue }
+                        guard let read = cameraReads[snap.url], read.stable, read.verified else {
+                            skippedUnread += 1
+                            continue
+                        }
                         let entry = AutoBiasStore.resolve(
                             entries, camera: read.camera, profile: snap.input, kind: snap.kind
                         )
                         let bias = try entry?.resolvedOffset()
-                        updates.append((snap, bias))
+                        updates.append(PersonalAutoBatchUpdate(target: snap, bias: bias))
                     }
-                    return .success(updates)
+                    return .success(PersonalAutoBatchOutput(updates: updates, skippedUnread: skippedUnread))
                 } catch {
                     return .failure(error)
                 }
             }.value
 
-            guard self.personalAutoBatchRequest == request else { return }
+            guard self.personalAutoBatchRequest == request, self.projectSession.mountID == startMountID else { return }
             self.personalAutoBatchUpdating = false
 
             switch resolvedResult {
@@ -759,25 +772,35 @@ extension Workspace {
                 self.personalAutoNotice = message
                 self.status = message
                 luttyAnnounce(message)
-            case .success(let resolved):
+            case .success(let output):
+                let currentMedia = Set(self.media)
                 var changes: [EditHistoryChange] = []
                 var grades: [URL: Grade] = [:]
-                for (snap, bias) in resolved {
-                    guard self.media.contains(snap.url),
-                          UnifyFileFingerprint.resolved(snap.url) == snap.revision else { continue }
+                for item in output.updates {
+                    let snap = item.target
+                    guard currentMedia.contains(snap.url) else { continue }
                     let current = self.resolvedGrade(for: snap.url)
                     let input = current.input.supported(for: snap.url)
                     guard input == snap.input,
                           current.autoMode.resolved(for: snap.url, input: input) != .off,
                           current.autoBias == snap.startBias,
-                          current.autoBias != bias else { continue }
+                          current.autoBias != item.bias else { continue }
                     var next = current
-                    next.autoBias = bias
+                    next.autoBias = item.bias
                     changes.append(EditHistoryChange(media: snap.url, before: current, after: next))
                     grades[snap.url] = next
                 }
+                let skipped = output.skippedUnread
+                let skipSuffix = skipped > 0
+                    ? " Skipped \(skipped) \(skipped == 1 ? "file" : "files") whose metadata couldn’t be read."
+                    : ""
                 guard !changes.isEmpty else {
-                    let message = "Target files already use your latest remembered tweaks."
+                    let message: String
+                    if skipped > 0 && skipped == targetsToResolve.count {
+                        message = "Couldn’t read metadata for \(skipped) \(skipped == 1 ? "file" : "files"), so nothing was changed."
+                    } else {
+                        message = "Target files already use your latest remembered tweaks." + skipSuffix
+                    }
                     self.personalAutoBatchSummary = message
                     self.personalAutoNotice = message
                     self.status = message
@@ -788,7 +811,7 @@ extension Workspace {
                 self.applyGradeChanges(changes, grades: grades, label: "Update Remembered Tweaks", scope: scope)
                 let count = changes.count
                 let noun = count == 1 ? "file" : "files"
-                let message = "Updated remembered tweaks on \(count) \(noun). Undo restores them all."
+                let message = "Updated remembered tweaks on \(count) \(noun). Undo restores them all." + skipSuffix
                 self.personalAutoBatchSummary = message
                 self.personalAutoNotice = message
                 self.status = message
@@ -798,66 +821,149 @@ extension Workspace {
         }
     }
 
-    /// Records the plain-Auto Picture baseline after single-file Enhance applies Tone, White Balance or Vibrance
-    /// while Normalise Source is off, so Remember My Tweaks, per-file switch-off and Stage 2 suggestions work after Enhance.
+    /// Merges the plain-Auto Picture baseline and any slider-offset records for `controls` on `asset`.
+    /// Partial Auto runs update only `controls` and preserve earlier records for other controls.
+    func recordAutoAdjustPersonalAuto(
+        asset: URL,
+        controls: Set<StyleAutoControl>,
+        rawPicture: PictureAdjustments,
+        appliedPicture: PictureAdjustments,
+        normaliseSourceOn: Bool,
+        countsForSuggestions: Bool
+    ) {
+        guard !controls.isEmpty else { return }
+        var baseline = personalAutoBaselines[asset] ?? PersonalAutoBaseline(
+            picture: rawPicture,
+            fromEnabling: countsForSuggestions,
+            countsForSuggestions: countsForSuggestions
+        )
+        for control in StyleAutoControl.allCases where controls.contains(control) {
+            baseline.picture[keyPath: control.keyPath] = rawPicture[keyPath: control.keyPath]
+        }
+        if normaliseSourceOn {
+            baseline.sliderRecord.remove(controls: controls)
+        } else {
+            baseline.sliderRecord.record(controls: controls, withoutBias: rawPicture, withBias: appliedPicture)
+        }
+        if countsForSuggestions {
+            baseline.fromEnabling = true
+            baseline.countsForSuggestions = true
+        } else {
+            baseline.countsForSuggestions = false
+        }
+        personalAutoBaselines[asset] = baseline
+    }
+
+    /// Records the plain-Auto Picture baseline and slider-offset records after Enhance, Batch Enhance or Enhance on Open.
     func recordEnhancePersonalAutoBaseline(
         result: EnhanceResult,
         acceptedOutcomes: [EnhanceOutcome],
-        nextPicture: PictureAdjustments,
-        asset: URL
+        nextGrade: Grade,
+        asset: URL,
+        countsForSuggestions: Bool
     ) {
-        guard selection == asset, !personalAutoIsOn, let raw = result.unbiasedPicture else { return }
-        let pictureSteps: Set<EnhanceStep> = [.tone, .whiteBalance, .vibrance]
-        var acceptedPictureSteps: Set<EnhanceStep> = []
-        for outcome in acceptedOutcomes where outcome.state == .applied || outcome.state == .ok {
-            if pictureSteps.contains(outcome.step) { acceptedPictureSteps.insert(outcome.step) }
-        }
-        guard !acceptedPictureSteps.isEmpty else { return }
-        var baselinePicture = nextPicture
-        for step in acceptedPictureSteps {
-            switch step {
-            case .tone:
-                baselinePicture.exposure = raw.exposure
-                baselinePicture.brilliance = raw.brilliance
-                baselinePicture.contrast = raw.contrast
-                baselinePicture.highlights = raw.highlights
-                baselinePicture.shadows = raw.shadows
-                baselinePicture.blackPoint = raw.blackPoint
-            case .whiteBalance:
-                baselinePicture.warmth = raw.warmth
-                baselinePicture.tint = raw.tint
-            case .vibrance:
-                baselinePicture.vibrance = raw.vibrance
-            default:
-                break
-            }
-        }
-        let appliedBias = (result.appliedAutoBias != nil && baselinePicture != nextPicture) ? result.appliedAutoBias : nil
-        personalAutoBaselines[asset] = PersonalAutoBaseline(
-            picture: baselinePicture,
-            fromEnabling: true,
-            appliedSliderBias: appliedBias,
-            appliedSliderPicture: appliedBias != nil ? nextPicture : nil
+        guard let raw = result.unbiasedPicture else { return }
+        let acceptedSteps = acceptedOutcomes
+            .filter { ($0.state == .applied || $0.state == .ok) && result.estimatedSteps.contains($0.step) }
+            .map(\.step)
+        let controls = Enhance.styleControls(for: acceptedSteps).intersection(result.estimatedControls)
+        guard !controls.isEmpty else { return }
+        let input = nextGrade.input.supported(for: asset)
+        let normaliseOn = nextGrade.autoMode.resolved(for: asset, input: input) != .off
+        recordAutoAdjustPersonalAuto(
+            asset: asset,
+            controls: controls,
+            rawPicture: raw,
+            appliedPicture: nextGrade.picture,
+            normaliseSourceOn: normaliseOn,
+            countsForSuggestions: countsForSuggestions
         )
     }
 
     // MARK: - Stage 2 Suggestions
 
+    private func cancelPersonalAutoSuggestionDebounce() {
+        personalAutoSuggestionDebounceTask?.cancel()
+        personalAutoSuggestionDebounceTask = nil
+    }
+
+    /// Runs Stage 2 suggestion operations strictly one at a time in submission order so a later Undo, Dismiss,
+    /// Accept or Save can never be overwritten by an earlier observation task.
+    private func enqueueSuggestionStep<T: Sendable>(
+        priority: TaskPriority = .userInitiated,
+        _ operation: @escaping @Sendable () async -> T
+    ) -> Task<T, Never> {
+        let previous = personalAutoSuggestionQueue
+        let task = Task.detached(priority: priority) {
+            await previous?.value
+            return await operation()
+        }
+        personalAutoSuggestionQueue = Task {
+            _ = await task.value
+        }
+        return task
+    }
+
+    /// Cancels delayed suggestion recording when the selected file changes.
+    func personalAutoSelectionChanged() {
+        cancelPersonalAutoSuggestionDebounce()
+        personalAutoPendingSuggestionAsset = nil
+    }
+
+    /// Cancels delayed suggestion recording when a slider drag starts so mid-drag values are never written.
+    func personalAutoSliderEditingBegan() {
+        cancelPersonalAutoSuggestionDebounce()
+    }
+
+    /// Stops `asset`'s current Auto result from counting toward suggestions until Auto runs again,
+    /// while leaving `sliderRecord` intact so the chip stays derived from the picture.
+    func personalAutoStopSuggestions(for asset: URL?) {
+        guard let asset else { return }
+        personalAutoBaselines[asset]?.countsForSuggestions = false
+        if personalAutoPendingSuggestionAsset == asset {
+            personalAutoPendingSuggestionAsset = nil
+        }
+        if selection == asset {
+            cancelPersonalAutoSuggestionDebounce()
+        }
+    }
+
+    /// Cancels in-flight Personal Auto requests and clears session-only state on project close or switch.
+    func resetPersonalAutoForProjectSwitch() {
+        personalAutoRequest += 1
+        personalAutoPreferenceRequest += 1
+        personalAutoBatchRequest += 1
+        personalAutoSuggestionRequest += 1
+        cancelPersonalAutoSuggestionDebounce()
+        personalAutoObservationTask?.cancel()
+        personalAutoObservationTask = nil
+        personalAutoPendingSuggestionAsset = nil
+        personalAutoBaselines = [:]
+        personalAutoPreference = nil
+        personalAutoReview = nil
+        personalAutoNotice = nil
+        personalAutoSuggestion = nil
+        personalAutoBatchUpdating = false
+        personalAutoBatchSummary = nil
+    }
+
     /// Observes direct manual Picture tweaks after Auto in this session. Programmatic edits (Auto Adjust, Enhance,
-    /// resets, recipes, paste, Automation, Undo, linked looks) do not count.
+    /// resets, recipes, paste, Automation, Undo, linked looks) and controls outside Personal Auto do not count.
     func personalAutoGradeCommitted(from old: Grade, to new: Grade, asset: URL) {
         guard editIntent == nil, !applyingEditHistory, !switchingMedia,
               recordedStyleAuto == nil, recordedEnhance == nil else { return }
-        guard old.picture != new.picture else { return }
-        guard let baseline = personalAutoBaselines[asset], baseline.fromEnabling else { return }
+        guard AutoBias.controlsChanged(from: old.picture, to: new.picture) else { return }
+        guard let baseline = personalAutoBaselines[asset], baseline.countsForSuggestions else { return }
         if sliderGesture != nil {
+            cancelPersonalAutoSuggestionDebounce()
             personalAutoPendingSuggestionAsset = asset
             return
         }
-        personalAutoSuggestionDebounceTask?.cancel()
+        cancelPersonalAutoSuggestionDebounce()
         personalAutoSuggestionDebounceTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(400))
             guard let self, !Task.isCancelled else { return }
+            self.personalAutoSuggestionDebounceTask = nil
             self.recordPersonalAutoObservation(for: asset)
         }
     }
@@ -869,38 +975,44 @@ extension Workspace {
         recordPersonalAutoObservation(for: asset)
     }
 
-    /// Removes evidence for any file whose edit was undone so undone changes never count toward a suggestion.
+    /// Removes evidence for any file whose edit was undone and stops its current Auto result from counting
+    /// toward suggestions until Auto runs again.
     func personalAutoDidUndo(affected: Set<URL>) {
         guard !affected.isEmpty else { return }
+        for url in affected {
+            personalAutoBaselines[url]?.countsForSuggestions = false
+        }
         if let pending = personalAutoPendingSuggestionAsset, affected.contains(pending) {
             personalAutoPendingSuggestionAsset = nil
         }
         if let selection, affected.contains(selection) {
-            personalAutoSuggestionDebounceTask?.cancel()
+            cancelPersonalAutoSuggestionDebounce()
+            personalAutoObservationTask?.cancel()
+            personalAutoObservationTask = nil
         }
-        let fileIDs = affected.map(AutoBiasSuggestionEvidence.fileIdentifier(for:))
+        let fileIDs = Set(affected.map(AutoBiasSuggestionEvidence.fileIdentifier(for:)))
         let currentSelection = selection
+        personalAutoSuggestionRequest += 1
+        let work = enqueueSuggestionStep(priority: .userInitiated) {
+            try? AutoBiasStore.shared.removeObservedFiles(fileIDs)
+        }
         Task { @MainActor [weak self] in
-            await Task.detached(priority: .utility) {
-                for fileID in fileIDs {
-                    try? AutoBiasStore.shared.removeObservedFile(fileID: fileID)
-                }
-            }.value
+            await work.value
             guard let self, self.selection == currentSelection else { return }
             self.refreshPersonalAutoSuggestion()
         }
     }
 
-    /// Clears Auto baselines for files whose Picture sliders were overwritten externally (paste, recipe, Automation,
-    /// linked looks, Batch Enhance) so those changes are never counted as manual post-Auto tweaks.
+    /// Clears Auto baselines for files whose covered Picture sliders were overwritten externally (paste, recipe,
+    /// Automation, linked looks, Batch Enhance) so those changes never count as manual post-Auto tweaks.
     func personalAutoExternalGradesApplied(_ changes: [EditHistoryChange]) {
-        for change in changes where change.before.picture != change.after.picture {
+        for change in changes where AutoBias.controlsChanged(from: change.before.picture, to: change.after.picture) {
             personalAutoBaselines[change.media] = nil
             if personalAutoPendingSuggestionAsset == change.media {
                 personalAutoPendingSuggestionAsset = nil
             }
             if selection == change.media {
-                personalAutoSuggestionDebounceTask?.cancel()
+                cancelPersonalAutoSuggestionDebounce()
             }
         }
     }
@@ -909,7 +1021,7 @@ extension Workspace {
         guard selection == asset,
               let context = personalAutoContext,
               let baseline = personalAutoBaselines[asset],
-              baseline.fromEnabling else { return }
+              baseline.countsForSuggestions else { return }
         let adjusted = personalAutoIsOn
             ? (grade.autoBias?.applying(to: grade.picture) ?? grade.picture)
             : grade.picture
@@ -919,20 +1031,32 @@ extension Workspace {
         let cachedCamera = cachedPersonalAutoCamera(for: context)
         personalAutoSuggestionRequest += 1
         let request = personalAutoSuggestionRequest
-        Task { @MainActor [weak self] in
-            let suggestion = await Task.detached(priority: .utility) { () -> AutoBiasSuggestion? in
-                let read = await PersonalAutoReader.camera(for: asset, cached: cachedCamera)
-                guard read.stable, let camera = read.camera else { return nil }
-                let key = AutoBiasSuggestionKey(camera: camera, kind: kind)
-                return try? AutoBiasStore.shared.recordObservation(
-                    fileID: fileID,
-                    key: key,
-                    offset: offset.isEmpty ? nil : offset,
-                    source: .manual
-                )
-            }.value
-            guard let self, self.personalAutoSuggestionRequest == request, self.selection == asset else { return }
-            self.personalAutoSuggestion = suggestion
+        personalAutoObservationTask?.cancel()
+        let work = enqueueSuggestionStep(priority: .utility) { () async -> AutoBiasSuggestion? in
+            guard !Task.isCancelled else { return nil }
+            let read = await PersonalAutoReader.camera(for: asset, cached: cachedCamera)
+            guard !Task.isCancelled, read.stable, let camera = read.camera else { return nil }
+            let key = AutoBiasSuggestionKey(camera: camera, kind: kind)
+            return try? AutoBiasStore.shared.recordObservation(
+                fileID: fileID,
+                key: key,
+                offset: offset.isEmpty ? nil : offset
+            )
+        }
+        personalAutoObservationTask = Task { @MainActor [weak self] in
+            let suggestion = await withTaskCancellationHandler {
+                await work.value
+            } onCancel: {
+                work.cancel()
+            }
+            guard let self, !Task.isCancelled,
+                  self.personalAutoSuggestionRequest == request,
+                  self.selection == asset else { return }
+            if let suggestion, self.personalAutoDismissedSuggestionKeys.contains(suggestion.key) {
+                self.personalAutoSuggestion = nil
+            } else {
+                self.personalAutoSuggestion = suggestion
+            }
         }
     }
 
@@ -945,14 +1069,23 @@ extension Workspace {
             return
         }
         let key = AutoBiasSuggestionKey(camera: camera, kind: preference.kind)
+        guard !personalAutoDismissedSuggestionKeys.contains(key) else {
+            personalAutoSuggestion = nil
+            return
+        }
         personalAutoSuggestionRequest += 1
         let request = personalAutoSuggestionRequest
+        let work = enqueueSuggestionStep(priority: .utility) { () async -> AutoBiasSuggestion? in
+            try? AutoBiasStore.shared.suggestion(for: key)
+        }
         Task { @MainActor [weak self] in
-            let suggestion = await Task.detached(priority: .utility) { () -> AutoBiasSuggestion? in
-                try? AutoBiasStore.shared.suggestion(for: key)
-            }.value
+            let suggestion = await work.value
             guard let self, self.personalAutoSuggestionRequest == request, self.selection == asset else { return }
-            self.personalAutoSuggestion = suggestion
+            if let suggestion, self.personalAutoDismissedSuggestionKeys.contains(suggestion.key) {
+                self.personalAutoSuggestion = nil
+            } else {
+                self.personalAutoSuggestion = suggestion
+            }
         }
     }
 
@@ -961,21 +1094,23 @@ extension Workspace {
     func acceptPersonalAutoSuggestion() {
         guard let suggestion = personalAutoSuggestion else { return }
         personalAutoSuggestion = nil
+        personalAutoSuggestionRequest += 1
         let title = PersonalAutoText.key(suggestion.key.autoBiasKey)
         let summary = PersonalAutoText.summary(suggestion.offset)
+        let work = enqueueSuggestionStep(priority: .userInitiated) { () async -> String? in
+            do {
+                try AutoBiasStore.shared.acceptSuggestion(suggestion)
+                return nil
+            } catch {
+                return FailureText(
+                    doing: "save your remembered tweaks",
+                    unaffected: "Your files are unchanged.",
+                    error: error
+                ).text
+            }
+        }
         Task { @MainActor [weak self] in
-            let failure = await Task.detached(priority: .userInitiated) { () -> String? in
-                do {
-                    try AutoBiasStore.shared.acceptSuggestion(suggestion)
-                    return nil
-                } catch {
-                    return FailureText(
-                        doing: "save your remembered tweaks",
-                        unaffected: "Your files are unchanged.",
-                        error: error
-                    ).text
-                }
-            }.value
+            let failure = await work.value
             guard let self else { return }
             if let failure {
                 self.personalAutoNotice = failure
@@ -989,7 +1124,6 @@ extension Workspace {
             self.status = notice
             luttyAnnounce(notice)
             NotificationCenter.default.post(name: .luttyAutoBiasStoreDidChange, object: nil)
-            self.refreshPersonalAutoPreference()
         }
     }
 
@@ -998,21 +1132,10 @@ extension Workspace {
         guard let suggestion = personalAutoSuggestion else { return }
         personalAutoSuggestion = nil
         let key = suggestion.key
-        Task.detached(priority: .utility) {
+        personalAutoDismissedSuggestionKeys.insert(key)
+        personalAutoSuggestionRequest += 1
+        _ = enqueueSuggestionStep(priority: .userInitiated) {
             try? AutoBiasStore.shared.dismissSuggestion(for: key)
         }
-    }
-
-    /// Returns every taught control to its baseline value. With the full offset stored on the file, rendering
-    /// then matches exactly what the user saw, and PictureAdjustments fields it does not carry are untouched.
-    private static func carryingNudge(out picture: PictureAdjustments,
-                                      baseline: PictureAdjustments) -> PictureAdjustments {
-        var result = picture
-        for control in AutoBias.Control.allCases {
-            let keyPath = control.personalAutoKeyPath
-            let range = control.personalAutoRange
-            result[keyPath: keyPath] = min(max(baseline[keyPath: keyPath], range.lowerBound), range.upperBound)
-        }
-        return result
     }
 }

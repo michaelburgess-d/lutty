@@ -20,6 +20,7 @@ struct Decision: Codable, Equatable {
     var auto = "default"
     var autoBias: AutoBias?
     var autoBiasBaseline: PictureAdjustments?
+    var autoBiasSliderRecord: AutoBiasSliderRecord?
     var shotMatch: ShotMatchLayer?
     var inputLut: String?
     var rendering: String?

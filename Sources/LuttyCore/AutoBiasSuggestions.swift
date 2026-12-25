@@ -17,16 +17,6 @@ public struct AutoBiasSuggestionKey: Codable, Hashable, Sendable {
     }
 }
 
-/// Origin of a post-Auto Picture change. Only direct manual adjustments count toward suggestions.
-public enum AutoBiasObservationSource: Sendable {
-    case manual
-    case undone
-    case pasted
-    case recipe
-    case automation
-    case linkedLook
-}
-
 /// A one-time Personal Auto suggestion derived from repeated same-sign tweaks on five or more distinct files
 /// from the same camera and kind.
 public struct AutoBiasSuggestion: Equatable, Sendable {
@@ -123,23 +113,16 @@ public struct AutoBiasSuggestionEvidence: Codable, Equatable, Sendable {
         return String(digest.map { String(format: "%02x", $0) }.joined().prefix(16))
     }
 
-    /// Records a post-Auto change for one file, or removes/ignores it according to `source`.
+    /// Records a post-Auto manual tweak for one file, or removes its observation when `offset` is nil or empty.
     /// Returns `true` if the stored evidence changed.
     @discardableResult
     public mutating func record(
         fileID: String,
         key: AutoBiasSuggestionKey,
         offset: AutoBias?,
-        source: AutoBiasObservationSource,
         existingEntries: [AutoBiasStore.Entry] = []
     ) -> Bool {
         guard !fileID.isEmpty else { return false }
-        switch source {
-        case .undone, .pasted, .recipe, .automation, .linkedLook:
-            return removeObservation(fileID: fileID, in: key)
-        case .manual:
-            break
-        }
         guard !dismissed.contains(key) else { return false }
         guard !existingEntries.contains(where: { $0.key == key.autoBiasKey }) else { return false }
         guard let offset, !offset.isEmpty else {
@@ -170,10 +153,17 @@ public struct AutoBiasSuggestionEvidence: Codable, Equatable, Sendable {
     /// Removes every recorded observation for `fileID` across all camera/kind groups (used on Undo).
     @discardableResult
     public mutating func removeFile(fileID: String) -> Bool {
+        removeFiles([fileID])
+    }
+
+    /// Removes every recorded observation for any file in `fileIDs` across all camera/kind groups.
+    @discardableResult
+    public mutating func removeFiles(_ fileIDs: Set<String>) -> Bool {
+        guard !fileIDs.isEmpty else { return false }
         var changed = false
         for index in groups.indices.reversed() {
             let before = groups[index].observations.count
-            groups[index].observations.removeAll { $0.fileID == fileID }
+            groups[index].observations.removeAll { fileIDs.contains($0.fileID) }
             if groups[index].observations.count != before {
                 changed = true
                 if groups[index].observations.isEmpty {

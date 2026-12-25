@@ -774,6 +774,7 @@ final class Workspace: ObservableObject {
                 if activeSectionCompare != nil { activeSectionCompare = nil }
                 if page == .generation, generationLoaded, selection != nil { generation.clearJobPreview() }
                 enhanceSelectionChanged()
+                personalAutoSelectionChanged()
                 retouchSelectionChanged()
                 shotSelectionChanged()
                 shotMatchSelectionChanged()
@@ -1335,6 +1336,7 @@ final class Workspace: ObservableObject {
         if editing {
             lastSliderGesture += 1
             sliderGesture = lastSliderGesture
+            personalAutoSliderEditingBegan()
         } else {
             sliderGesture = nil
         }
@@ -1648,7 +1650,14 @@ final class Workspace: ObservableObject {
     var personalAutoBatchRequest = 0
     var personalAutoSuggestionRequest = 0
     var personalAutoPendingSuggestionAsset: URL?
-    var personalAutoSuggestionDebounceTask: Task<Void, Never>?
+    var personalAutoSuggestionDebounceTask: Task<Void, Never>? {
+        didSet { teardownBag.track("personalAutoSuggestionDebounce", task: personalAutoSuggestionDebounceTask) }
+    }
+    var personalAutoObservationTask: Task<Void, Never>? {
+        didSet { teardownBag.track("personalAutoObservation", task: personalAutoObservationTask) }
+    }
+    var personalAutoSuggestionQueue: Task<Void, Never>?
+    var personalAutoDismissedSuggestionKeys: Set<AutoBiasSuggestionKey> = []
     @Published var compareMode: String? {
         didSet {
             let previousSection = activeSectionCompare
@@ -3175,6 +3184,16 @@ final class Workspace: ObservableObject {
                 }
             }
         }
+        let autoBiasObserver = NotificationCenter.default.addObserver(
+            forName: .luttyAutoBiasStoreDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.refreshPersonalAutoPreference()
+            }
+        }
+        teardownBag.storeNotificationObserver("autoBiasStoreChange", token: autoBiasObserver)
         loadExportSets()
         loadUserExportPresets()
     }

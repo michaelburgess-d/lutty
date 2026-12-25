@@ -145,7 +145,6 @@ struct StyleAutoReport: Equatable {
     let asset: URL
     let estimate: StyleAutoEstimate
     let controls: Set<StyleAutoControl>
-    var appliedBias: AutoBias? = nil
 
     /// Notes for the controls this run changed, in slider order.
     var notes: [StyleAutoEstimate.Note] {
@@ -683,20 +682,28 @@ extension Workspace {
                     self.status = "Kept your newer Adjustments edit."
                     return
                 }
-                self.styleAutoReport = StyleAutoReport(asset: asset, estimate: estimate, controls: controls, appliedBias: autoBias)
+                self.styleAutoReport = StyleAutoReport(asset: asset, estimate: estimate, controls: controls)
                 var next = self.grade
+                let appliedControls = controls.intersection(estimate.controls)
+                let placement = AutoBias.placement(
+                    saved: autoBias,
+                    for: self.grade,
+                    source: asset,
+                    controls: appliedControls
+                )
                 let rawPicture = estimate.applying(to: next.picture, controls: controls, autoBias: nil)
-                next.picture = estimate.applying(to: next.picture, controls: controls, autoBias: autoBias)
-                if !self.personalAutoIsOn {
-                    let appliedBias = (autoBias != nil && next.picture != rawPicture) ? autoBias : nil
-                    self.personalAutoBaselines[asset] = PersonalAutoBaseline(
-                        picture: rawPicture,
-                        fromEnabling: true,
-                        appliedSliderBias: appliedBias,
-                        appliedSliderPicture: appliedBias != nil ? next.picture : nil
-                    )
-                }
-                guard next.picture != self.grade.picture else {
+                next.picture = estimate.applying(to: next.picture, controls: controls, autoBias: placement.sliderBias)
+                next.autoBias = placement.itemBias
+                let normaliseOn = self.grade.autoMode.resolved(for: asset, input: supportedInput) != .off
+                self.recordAutoAdjustPersonalAuto(
+                    asset: asset,
+                    controls: appliedControls,
+                    rawPicture: rawPicture,
+                    appliedPicture: next.picture,
+                    normaliseSourceOn: normaliseOn,
+                    countsForSuggestions: true
+                )
+                guard next.picture != self.grade.picture || next.autoBias != self.grade.autoBias else {
                     self.status = "\(label) (\(method.title)) found nothing to change."
                     self.performStylesTutorialStep(.autoAdjust) // PICTURE tutorials (round 2)
                     return
@@ -707,7 +714,8 @@ extension Workspace {
                 // PICTURE tutorials (round 2): advance only after the edit, so Auto's own values never count as the
                 // next step's hand-made Light change.
                 self.performStylesTutorialStep(.autoAdjust)
-                let tweaksSuffix = autoBias != nil ? " + my tweaks" : ""
+                let usedTweaks = (normaliseOn && next.autoBias != nil) || (!normaliseOn && next.picture != rawPicture)
+                let tweaksSuffix = usedTweaks ? " + my tweaks" : ""
                 self.status = "\(label) (\(method.title)\(tweaksSuffix)) applied. Undo restores the previous values."
             }
         }

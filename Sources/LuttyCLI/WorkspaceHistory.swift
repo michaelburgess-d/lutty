@@ -76,15 +76,18 @@ struct WorkspaceHistory: Codable {
     struct AutoState: Codable, Equatable {
         let auto: String
         let autoBiasBaseline: PictureAdjustments?
+        let autoBiasSliderRecord: AutoBiasSliderRecord?
 
         init(_ decision: Decision) {
             auto = decision.auto
             autoBiasBaseline = decision.autoBiasBaseline
+            autoBiasSliderRecord = decision.autoBiasSliderRecord
         }
 
         func apply(to decision: inout Decision) {
             decision.auto = auto
             decision.autoBiasBaseline = autoBiasBaseline
+            decision.autoBiasSliderRecord = autoBiasSliderRecord
         }
     }
 
@@ -1256,12 +1259,17 @@ struct WorkspaceHistory: Codable {
         case "auto bias save-from":
             (.styles, "Remember My Tweaks")
         case "auto bias update":
-            (.styles, "Update to Current My Auto")
+            autoBiasUpdateSpec(for: command, patches: patches)
         case "auto bias clear":
             (.styles, "Turn Off Remembered Tweaks for This File")
         default:
             (.media, command.command.id)
         }
+    }
+
+    private static func autoBiasUpdateSpec(for command: Invocation, patches: [CompoundPatch]) -> (scope: EditScope, label: String) {
+        let batchScope = (command["scope"].map { $0 != "current" } ?? false) || patches.count > 1
+        return (batchScope ? .batch : .styles, "Update Remembered Tweaks")
     }
 
     private static func editEnhanceSpec(for command: Invocation, patches: [CompoundPatch]) -> (scope: EditScope, label: String) {

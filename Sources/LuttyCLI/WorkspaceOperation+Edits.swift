@@ -258,13 +258,33 @@ extension WorkspaceOperation {
                     decision.stabilisation = result.after.stabilisation.enabled ? result.after.stabilisation : nil
                 }
             }
+            if decision.autoBias != result.after.autoBias {
+                decision.autoBias = result.after.autoBias
+            }
             if !WorkspaceHistory.decisionsEqual(original, decision) {
-                let appliedAutoPicture = result.outcomes.contains {
-                    $0.state == .applied && ($0.step == .tone || $0.step == .whiteBalance || $0.step == .vibrance)
-                }
-                if !dryRun, appliedAutoPicture, let raw = result.unbiasedPicture,
-                   item.grade.autoMode.resolved(for: source, input: item.grade.input.supported(for: source)) == .off {
-                    decision.autoBiasBaseline = raw
+                let normaliseOn = item.grade.autoMode.resolved(
+                    for: source, input: item.grade.input.supported(for: source)
+                ) != .off
+                if !dryRun, !result.estimatedControls.isEmpty, let raw = result.unbiasedPicture {
+                    var baseline = decision.autoBiasBaseline ?? raw
+                    for control in StyleAutoControl.allCases where result.estimatedControls.contains(control) {
+                        baseline[keyPath: control.keyPath] = raw[keyPath: control.keyPath]
+                    }
+                    decision.autoBiasBaseline = baseline
+                    if normaliseOn {
+                        if var record = decision.autoBiasSliderRecord {
+                            record.remove(controls: result.estimatedControls)
+                            decision.autoBiasSliderRecord = record.isEmpty ? nil : record
+                        }
+                    } else {
+                        var record = decision.autoBiasSliderRecord ?? AutoBiasSliderRecord()
+                        record.record(
+                            controls: result.estimatedControls,
+                            withoutBias: raw,
+                            withBias: decision.picture ?? PictureAdjustments()
+                        )
+                        decision.autoBiasSliderRecord = record.isEmpty ? nil : record
+                    }
                 }
                 changed = true
                 next.decisions[file] = decision

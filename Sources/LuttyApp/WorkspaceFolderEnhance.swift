@@ -209,6 +209,11 @@ extension Workspace {
             if whenCameraTagsKnown(targets, { continuation.resume() }) { continuation.resume() }
         }
 
+        let autoBiasEntries = await Task.detached(priority: .userInitiated) {
+            (try? AutoBiasStore.shared.entries()) ?? []
+        }.value
+        guard folderEnhanceCurrent(request, scan: scan, folder: folder) else { return }
+
         var items: [FolderEnhanceItem] = []
         var failed: [String] = []
         for (index, url) in targets.enumerated() {
@@ -236,7 +241,11 @@ extension Workspace {
             let styleMethod = LuttySettings.shared.styleAutoMethod
             let supportedInput = grade.input.supported(for: url)
             do {
-                let autoBias = await Workspace.resolveAutoBias(for: url, input: supportedInput)
+                let autoBias = await Workspace.resolveAutoBias(
+                    for: url,
+                    input: supportedInput,
+                    preloadedEntries: autoBiasEntries
+                )
                 let result = try await EnhanceAnalysis.run(grade, source: url, steps: steps, declined: declined,
                                                            loudnessTarget: previewLoudnessTarget,
                                                            styleAutoMethod: styleMethod,
@@ -286,6 +295,7 @@ extension Workspace {
         let present = Set(media)
         var changes: [EditHistoryChange] = []
         var grades: [URL: Grade] = [:]
+        var enhanceBaselines: [(url: URL, result: EnhanceResult, outcomes: [EnhanceOutcome], grade: Grade)] = []
         var receipts: [EnhanceReceipt] = []
         var updatedRecords: [String: EnhanceRecord] = [:]
         var marked = false
@@ -322,6 +332,7 @@ extension Workspace {
             }
             changes.append(EditHistoryChange(media: url, before: current, after: next))
             grades[url] = next
+            enhanceBaselines.append((url: url, result: item.result, outcomes: applying.outcomes, grade: next))
             var receipt = EnhanceReceipt(asset: url, fingerprint: item.fingerprint, chips: [])
             for outcome in applying.outcomes where outcome.state != .unavailable {
                 let fields = EnhanceField.changed(for: outcome.step, from: current, to: next)
@@ -349,6 +360,15 @@ extension Workspace {
             if reopenCrop { cancelCrop() }
             applyGradeChanges(changes, grades: grades, label: "Enhance on Open", scope: .batch)
             if reopenCrop, page == .picture { beginCrop() }
+            for entry in enhanceBaselines {
+                recordEnhancePersonalAutoBaseline(
+                    result: entry.result,
+                    acceptedOutcomes: entry.outcomes,
+                    nextGrade: entry.grade,
+                    asset: entry.url,
+                    countsForSuggestions: false
+                )
+            }
             for receipt in receipts { enhanceReceipts[receipt.asset] = receipt }
             // Receipts are a session convenience; keep the store bounded, as the Enhance control does.
             while enhanceReceipts.count > 64,

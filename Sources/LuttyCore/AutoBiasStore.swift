@@ -121,6 +121,31 @@ public struct AutoBiasStore: Sendable {
 
         let version: Int
         let evidence: AutoBiasSuggestionEvidence
+
+        private enum CodingKeys: String, CodingKey {
+            case version, evidence
+        }
+
+        init(version: Int, evidence: AutoBiasSuggestionEvidence) {
+            self.version = version
+            self.evidence = evidence
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            version = try container.decode(Int.self, forKey: .version)
+            guard version == Self.currentVersion else {
+                evidence = AutoBiasSuggestionEvidence()
+                return
+            }
+            evidence = try container.decode(AutoBiasSuggestionEvidence.self, forKey: .evidence)
+        }
+    }
+
+    private enum SuggestionsRead {
+        case loaded(AutoBiasSuggestionEvidence)
+        case damaged
+        case newerVersion
     }
 
     private static let maximumSize = 64 * 1024
@@ -227,18 +252,13 @@ public struct AutoBiasStore: Sendable {
             latest.append(contentsOf: updates)
             try Task.checkCancellation()
             try Self.data(for: latest).write(to: settings, options: .atomic)
-            var evidence = (try? readSuggestions()) ?? AutoBiasSuggestionEvidence()
-            var cleared = false
+            var keysToClear: [AutoBiasSuggestionKey] = []
             for entry in updates where entry.key.profile == nil {
                 if let camera = entry.key.camera, let kind = entry.key.kind {
-                    if evidence.clearGroup(AutoBiasSuggestionKey(camera: camera, kind: kind)) {
-                        cleared = true
-                    }
+                    keysToClear.append(AutoBiasSuggestionKey(camera: camera, kind: kind))
                 }
             }
-            if cleared {
-                try writeSuggestions(evidence)
-            }
+            cleanupSuggestionsBestEffort(clearing: keysToClear)
         }
     }
 
@@ -259,34 +279,51 @@ public struct AutoBiasStore: Sendable {
 
     /// Reads local suggestion evidence from `suggestions.json`. Kept on this Mac and omitted from JSON export.
     public func suggestionEvidence() throws -> AutoBiasSuggestionEvidence {
-        try readSuggestions()
+        switch try readSuggestionsState() {
+        case .loaded(let evidence):
+            return evidence
+        case .damaged:
+            return AutoBiasSuggestionEvidence()
+        case .newerVersion:
+            throw LuttyError.message("The Personal Auto suggestions need a newer Lutty.")
+        }
     }
 
     /// Returns a suggestion for `key` when the local evidence meets the threshold and no camera+kind offset is saved.
     public func suggestion(for key: AutoBiasSuggestionKey) throws -> AutoBiasSuggestion? {
         let currentEntries = try entries()
-        let evidence = try readSuggestions()
+        let evidence = try suggestionEvidence()
         return evidence.suggestion(for: key, existingEntries: currentEntries)
     }
 
-    /// Records or removes one file's post-Auto observation and returns any resulting suggestion for `key`.
+    /// Records or removes one file's post-Auto manual observation and returns any resulting suggestion for `key`.
     @discardableResult
     public func recordObservation(
         fileID: String,
         key: AutoBiasSuggestionKey,
-        offset: AutoBias?,
-        source: AutoBiasObservationSource
+        offset: AutoBias?
     ) throws -> AutoBiasSuggestion? {
         try withLock {
             let currentEntries = try entries()
-            var evidence = try readSuggestions()
-            if evidence.record(
+            var evidence: AutoBiasSuggestionEvidence
+            let forceWrite: Bool
+            switch try readSuggestionsState() {
+            case .loaded(let loaded):
+                evidence = loaded
+                forceWrite = false
+            case .damaged:
+                evidence = AutoBiasSuggestionEvidence()
+                forceWrite = true
+            case .newerVersion:
+                throw LuttyError.message("The Personal Auto suggestions need a newer Lutty.")
+            }
+            let changed = evidence.record(
                 fileID: fileID,
                 key: key,
                 offset: offset,
-                source: source,
                 existingEntries: currentEntries
-            ) {
+            )
+            if changed || forceWrite {
                 try writeSuggestions(evidence)
             }
             return evidence.suggestion(for: key, existingEntries: currentEntries)
@@ -295,11 +332,22 @@ public struct AutoBiasStore: Sendable {
 
     /// Removes every observation recorded for `fileID` (for example after Undo).
     public func removeObservedFile(fileID: String) throws {
-        guard FileManager.default.fileExists(atPath: suggestionsFile.path) else { return }
+        try removeObservedFiles([fileID])
+    }
+
+    /// Removes every observation recorded for any file in `fileIDs` in one locked write.
+    public func removeObservedFiles(_ fileIDs: Set<String>) throws {
+        guard !fileIDs.isEmpty, FileManager.default.fileExists(atPath: suggestionsFile.path) else { return }
         try withLock {
-            var evidence = try readSuggestions()
-            if evidence.removeFile(fileID: fileID) {
-                try writeSuggestions(evidence)
+            switch try readSuggestionsState() {
+            case .loaded(var evidence):
+                if evidence.removeFiles(fileIDs) {
+                    try writeSuggestions(evidence)
+                }
+            case .damaged:
+                try writeSuggestions(AutoBiasSuggestionEvidence())
+            case .newerVersion:
+                throw LuttyError.message("The Personal Auto suggestions need a newer Lutty.")
             }
         }
     }
@@ -307,8 +355,19 @@ public struct AutoBiasStore: Sendable {
     /// Permanently dismisses suggestions for `key`.
     public func dismissSuggestion(for key: AutoBiasSuggestionKey) throws {
         try withLock {
-            var evidence = try readSuggestions()
-            if evidence.dismiss(key) {
+            var evidence: AutoBiasSuggestionEvidence
+            let forceWrite: Bool
+            switch try readSuggestionsState() {
+            case .loaded(let loaded):
+                evidence = loaded
+                forceWrite = false
+            case .damaged:
+                evidence = AutoBiasSuggestionEvidence()
+                forceWrite = true
+            case .newerVersion:
+                throw LuttyError.message("The Personal Auto suggestions need a newer Lutty.")
+            }
+            if evidence.dismiss(key) || forceWrite {
                 try writeSuggestions(evidence)
             }
         }
@@ -325,30 +384,55 @@ public struct AutoBiasStore: Sendable {
             latest.append(entry)
             try Task.checkCancellation()
             try Self.data(for: latest).write(to: settings, options: .atomic)
-            var evidence = try readSuggestions()
-            if evidence.clearGroup(suggestion.key) {
-                try writeSuggestions(evidence)
+            cleanupSuggestionsBestEffort(clearing: [suggestion.key])
+        }
+    }
+
+    private func cleanupSuggestionsBestEffort(clearing keys: [AutoBiasSuggestionKey]) {
+        guard let state = try? readSuggestionsState() else { return }
+        switch state {
+        case .newerVersion:
+            return
+        case .damaged:
+            try? writeSuggestions(AutoBiasSuggestionEvidence())
+        case .loaded(var evidence):
+            var cleared = false
+            for key in keys {
+                if evidence.clearGroup(key) {
+                    cleared = true
+                }
+            }
+            if cleared {
+                try? writeSuggestions(evidence)
             }
         }
     }
 
-    private func readSuggestions() throws -> AutoBiasSuggestionEvidence {
+    private func readSuggestionsState() throws -> SuggestionsRead {
         let data: Data
         do {
             let handle = try FileHandle(forReadingFrom: suggestionsFile)
             defer { try? handle.close() }
             data = try handle.read(upToCount: Self.maximumSize + 1) ?? Data()
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
-            return AutoBiasSuggestionEvidence()
+            return .loaded(AutoBiasSuggestionEvidence())
         }
         guard data.count <= Self.maximumSize else {
-            throw LuttyError.message("The Personal Auto suggestions are too large.")
+            return .damaged
         }
-        let stored = try JSONDecoder().decode(SuggestionSettings.self, from: data)
+        let stored: SuggestionSettings
+        do {
+            stored = try JSONDecoder().decode(SuggestionSettings.self, from: data)
+        } catch {
+            return .damaged
+        }
+        if stored.version > SuggestionSettings.currentVersion {
+            return .newerVersion
+        }
         guard stored.version == SuggestionSettings.currentVersion else {
-            throw LuttyError.message("The Personal Auto suggestions need a newer Lutty.")
+            return .damaged
         }
-        return stored.evidence
+        return .loaded(stored.evidence)
     }
 
     private func writeSuggestions(_ evidence: AutoBiasSuggestionEvidence) throws {

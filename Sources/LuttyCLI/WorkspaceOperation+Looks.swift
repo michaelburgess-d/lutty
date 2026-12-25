@@ -215,12 +215,35 @@ extension WorkspaceOperation {
             let autoBias = try AutoBiasCommands.resolveBias(
                 for: source, input: supportedInput, entries: biasEntries, cameras: cameras
             )
+            let appliedControls = controls.intersection(estimate.controls)
+            let placement = AutoBias.placement(
+                saved: autoBias,
+                for: grade,
+                source: source,
+                controls: appliedControls
+            )
             let rawPicture = estimate.applying(to: grade.picture, controls: controls, autoBias: nil)
-            let picture = estimate.applying(to: grade.picture, controls: controls, autoBias: autoBias)
+            let picture = estimate.applying(to: grade.picture, controls: controls, autoBias: placement.sliderBias)
             decision.picture = picture == PictureAdjustments() && decision.picture == nil ? nil : picture
+            decision.autoBias = placement.itemBias
             if !WorkspaceHistory.decisionsEqual(original, decision) {
-                if grade.autoMode.resolved(for: source, input: supportedInput) == .off {
-                    decision.autoBiasBaseline = rawPicture
+                let normaliseOn = grade.autoMode.resolved(for: source, input: supportedInput) != .off
+                if !appliedControls.isEmpty {
+                    var baseline = decision.autoBiasBaseline ?? rawPicture
+                    for control in StyleAutoControl.allCases where appliedControls.contains(control) {
+                        baseline[keyPath: control.keyPath] = rawPicture[keyPath: control.keyPath]
+                    }
+                    decision.autoBiasBaseline = baseline
+                    if normaliseOn {
+                        if var record = decision.autoBiasSliderRecord {
+                            record.remove(controls: appliedControls)
+                            decision.autoBiasSliderRecord = record.isEmpty ? nil : record
+                        }
+                    } else {
+                        var record = decision.autoBiasSliderRecord ?? AutoBiasSliderRecord()
+                        record.record(controls: appliedControls, withoutBias: rawPicture, withBias: picture)
+                        decision.autoBiasSliderRecord = record.isEmpty ? nil : record
+                    }
                 }
                 state.decisions[file] = decision
                 changed = true

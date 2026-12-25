@@ -86,6 +86,10 @@ public struct EnhanceResult: Sendable {
     public let unbiasedPicture: PictureAdjustments?
     /// The Personal Auto offset that shifted `unbiasedPicture` to `after.picture`, if any.
     public let appliedAutoBias: AutoBias?
+    /// The picture steps (`.tone`, `.whiteBalance`, `.vibrance`) that actually ran through the estimator.
+    public let estimatedSteps: Set<EnhanceStep>
+    /// The `StyleAutoControl`s that actually ran through the estimator.
+    public let estimatedControls: Set<StyleAutoControl>
     private let source: URL
 
     fileprivate init(
@@ -94,7 +98,9 @@ public struct EnhanceResult: Sendable {
         outcomes: [EnhanceOutcome],
         source: URL,
         unbiasedPicture: PictureAdjustments? = nil,
-        appliedAutoBias: AutoBias? = nil
+        appliedAutoBias: AutoBias? = nil,
+        estimatedSteps: Set<EnhanceStep> = [],
+        estimatedControls: Set<StyleAutoControl> = []
     ) {
         self.before = before
         self.after = after
@@ -102,6 +108,8 @@ public struct EnhanceResult: Sendable {
         self.source = source
         self.unbiasedPicture = unbiasedPicture
         self.appliedAutoBias = appliedAutoBias
+        self.estimatedSteps = estimatedSteps
+        self.estimatedControls = estimatedControls
     }
 
     /// Merge onto a newer edit of the same source, omitting outcomes whose inputs are stale.
@@ -115,6 +123,20 @@ public struct EnhanceResult: Sendable {
                 grade = change.grade
             }
             accepted.append(outcome)
+        }
+        if before.autoBias == nil, current.autoBias == nil, let bias = after.autoBias {
+            let input = current.input.supported(for: source)
+            if current.autoMode == before.autoMode,
+               input == before.input.supported(for: source),
+               current.autoMode.resolved(for: source, input: input) != .off {
+                let acceptedSteps = accepted
+                    .filter { ($0.state == .applied || $0.state == .ok) && estimatedSteps.contains($0.step) }
+                    .map(\.step)
+                let acceptedControls = Enhance.styleControls(for: acceptedSteps).intersection(estimatedControls)
+                if let filtered = bias.filtered(to: acceptedControls) {
+                    grade.autoBias = filtered
+                }
+            }
         }
         return (grade, accepted)
     }
@@ -342,6 +364,20 @@ public enum Enhance {
             .replacingOccurrences(of: "Normalization", with: "Normalisation")
     }
 
+    /// Style controls covered by the given Enhance steps (`.tone`, `.whiteBalance`, `.vibrance`).
+    public static func styleControls(for steps: [EnhanceStep]) -> Set<StyleAutoControl> {
+        var controls: Set<StyleAutoControl> = []
+        for step in steps {
+            switch step {
+            case .tone: controls.formUnion(StyleAutoControl.tone)
+            case .whiteBalance: controls.formUnion(StyleAutoControl.temperature)
+            case .vibrance: controls.insert(.vibrance)
+            case .clarity, .level, .audio, .audioClean, .stabilise: break
+            }
+        }
+        return controls
+    }
+
     /// Outcomes that can be determined from the edit alone. Steps that still need analysis are omitted.
     public static func status(for grade: Grade, source: URL, options: Options = .init()) -> [EnhanceOutcome] {
         options.orderedSteps.compactMap { knownOutcome(for: $0, grade: grade, source: source, options: options) }
@@ -399,11 +435,19 @@ public enum Enhance {
         var after = grade
         var outcomes: [EnhanceOutcome] = []
         var unbiasedSteps: [(EnhanceStep, PictureAdjustments)] = []
+        var estimatedSteps: Set<EnhanceStep> = []
+        var estimatedControls: Set<StyleAutoControl> = []
+        var placedItemBias = grade.autoBias
         for step in steps {
             guard let proposal = proposals[step] else { continue }
             let outcome = proposal.outcome
             if let raw = proposal.unbiasedPicture {
                 unbiasedSteps.append((step, raw))
+                estimatedSteps.insert(step)
+                estimatedControls.formUnion(proposal.estimatedControls)
+            }
+            if placedItemBias == nil, let itemBias = proposal.itemBias {
+                placedItemBias = itemBias
             }
             guard outcome.state == .applied else {
                 outcomes.append(outcome)
@@ -421,6 +465,7 @@ public enum Enhance {
                                       changed: change.fields, frameMode: outcome.frameMode))
             }
         }
+        after.autoBias = placedItemBias
         try Task.checkCancellation()
         let finalUnbiased: PictureAdjustments?
         if unbiasedSteps.isEmpty {
@@ -447,11 +492,15 @@ public enum Enhance {
             }
             finalUnbiased = unbiasedPicture
         }
-        let appliedBias: AutoBias? = if let bias = effectiveOptions.autoBias, !bias.isEmpty,
-                                        let finalUnbiased, finalUnbiased != after.picture {
-            bias
+        let normaliseOn = grade.autoMode.resolved(for: source, input: grade.input.supported(for: source)) != .off
+        let appliedBias: AutoBias?
+        if !normaliseOn,
+           let finalUnbiased,
+           let diff = try? AutoBias.difference(from: finalUnbiased, to: after.picture),
+           !diff.isEmpty {
+            appliedBias = diff
         } else {
-            nil
+            appliedBias = nil
         }
         return EnhanceResult(
             before: grade,
@@ -459,7 +508,9 @@ public enum Enhance {
             outcomes: outcomes,
             source: source,
             unbiasedPicture: finalUnbiased,
-            appliedAutoBias: appliedBias
+            appliedAutoBias: appliedBias,
+            estimatedSteps: estimatedSteps,
+            estimatedControls: estimatedControls
         )
     }
 
@@ -467,11 +518,21 @@ public enum Enhance {
         let grade: Grade
         let outcome: EnhanceOutcome
         let unbiasedPicture: PictureAdjustments?
+        let estimatedControls: Set<StyleAutoControl>
+        let itemBias: AutoBias?
 
-        init(grade: Grade, outcome: EnhanceOutcome, unbiasedPicture: PictureAdjustments? = nil) {
+        init(
+            grade: Grade,
+            outcome: EnhanceOutcome,
+            unbiasedPicture: PictureAdjustments? = nil,
+            estimatedControls: Set<StyleAutoControl> = [],
+            itemBias: AutoBias? = nil
+        ) {
             self.grade = grade
             self.outcome = outcome
             self.unbiasedPicture = unbiasedPicture
+            self.estimatedControls = estimatedControls
+            self.itemBias = itemBias
         }
     }
 
@@ -496,39 +557,44 @@ public enum Enhance {
             return steps.map { Proposal(grade: grade, outcome: .init($0, .unavailable, message)) }
         }
         try Task.checkCancellation()
-        let bias = options.autoBias
+        let ranControls = styleControls(for: steps).intersection(estimate.controls)
+        let placement = AutoBias.placement(saved: options.autoBias, for: grade, source: source, controls: ranControls)
+        let sliderBias = placement.sliderBias
         return steps.map { step in
             switch step {
             case .tone:
+                let stepControls = StyleAutoControl.tone.intersection(estimate.controls)
                 let raw = estimate.applying(to: grade.picture, controls: StyleAutoControl.tone, autoBias: nil)
                 var next = grade
-                next.picture = estimate.applying(to: grade.picture, controls: StyleAutoControl.tone, autoBias: bias)
+                next.picture = estimate.applying(to: grade.picture, controls: StyleAutoControl.tone, autoBias: sliderBias)
                 if next.picture == grade.picture {
                     return Proposal(grade: grade, outcome: .init(.tone, .ok, "Tone and exposure already look balanced."),
-                                    unbiasedPicture: raw)
+                                    unbiasedPicture: raw, estimatedControls: stepControls, itemBias: placement.itemBias)
                 }
                 return Proposal(grade: next, outcome: .init(.tone, .applied, "Balanced tone and exposure."),
-                                unbiasedPicture: raw)
+                                unbiasedPicture: raw, estimatedControls: stepControls, itemBias: placement.itemBias)
             case .whiteBalance:
+                let stepControls = StyleAutoControl.temperature.intersection(estimate.controls)
                 let raw = estimate.applying(to: grade.picture, controls: StyleAutoControl.temperature, autoBias: nil)
                 var next = grade
-                next.picture = estimate.applying(to: grade.picture, controls: StyleAutoControl.temperature, autoBias: bias)
+                next.picture = estimate.applying(to: grade.picture, controls: StyleAutoControl.temperature, autoBias: sliderBias)
                 if next.picture == grade.picture {
                     return Proposal(grade: grade, outcome: .init(.whiteBalance, .ok, "White balance already looks neutral."),
-                                    unbiasedPicture: raw)
+                                    unbiasedPicture: raw, estimatedControls: stepControls, itemBias: placement.itemBias)
                 }
                 return Proposal(grade: next, outcome: .init(.whiteBalance, .applied, "Neutralised colour cast."),
-                                unbiasedPicture: raw)
+                                unbiasedPicture: raw, estimatedControls: stepControls, itemBias: placement.itemBias)
             case .vibrance:
+                let stepControls = Set([StyleAutoControl.vibrance]).intersection(estimate.controls)
                 let raw = estimate.applying(to: grade.picture, controls: [.vibrance], autoBias: nil)
                 var next = grade
-                next.picture = estimate.applying(to: grade.picture, controls: [.vibrance], autoBias: bias)
+                next.picture = estimate.applying(to: grade.picture, controls: [.vibrance], autoBias: sliderBias)
                 if next.picture == grade.picture {
                     return Proposal(grade: grade, outcome: .init(.vibrance, .ok, "Colour vibrance already looks balanced."),
-                                    unbiasedPicture: raw)
+                                    unbiasedPicture: raw, estimatedControls: stepControls, itemBias: placement.itemBias)
                 }
                 return Proposal(grade: next, outcome: .init(.vibrance, .applied, "Lifted muted colour vibrance."),
-                                unbiasedPicture: raw)
+                                unbiasedPicture: raw, estimatedControls: stepControls, itemBias: placement.itemBias)
             case .clarity:
                 return proposeClarity(from: estimate, grade: grade)
             case .level, .audio, .audioClean, .stabilise:

@@ -426,6 +426,7 @@ extension Workspace {
         next.picture = PictureAdjustments()
         next.picture.depth = preservedDepth
         edit("Reset Adjustments", scope: .styles, grade: next)
+        personalAutoStopSuggestions(for: selection)
     }
 
     /// Resets one tonal RGB channel, one tonal range, or all tonal RGB ranges on Whole Picture or an adjustment layer

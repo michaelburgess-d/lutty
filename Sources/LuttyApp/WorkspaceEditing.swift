@@ -67,6 +67,7 @@ extension Workspace {
         styleBrush.enabled = false
         let historySequenceBefore = editHistory.entries.last?.sequence
         edit("Revert Edits", scope: .media, grade: reset, resetCuts: true)
+        personalAutoStopSuggestions(for: source)
         if editHistory.entries.last?.sequence != historySequenceBefore {
             lastCommandNotice = "Reverted edits on \(source.lastPathComponent) — Undo restores"
         }

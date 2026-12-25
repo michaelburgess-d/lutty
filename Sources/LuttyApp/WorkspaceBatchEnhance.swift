@@ -218,6 +218,7 @@ extension Workspace {
         }
         var changes: [EditHistoryChange] = []
         var grades: [URL: Grade] = [:]
+        var enhanceBaselines: [(url: URL, result: EnhanceResult, outcomes: [EnhanceOutcome], grade: Grade)] = []
         var receipts: [EnhanceReceipt] = []
         var applied: [EnhanceStep: Int] = [:]
         var unchanged = 0, keptNewer = 0
@@ -260,6 +261,7 @@ extension Workspace {
             }
             changes.append(change)
             grades[url] = next
+            enhanceBaselines.append((url: url, result: result, outcomes: outcomes, grade: next))
             if automation.recordingAsset == url {
                 let steps = outcomes.filter {
                     ($0.state == .applied || $0.state == .ok) && ($0.step != .level || !keepFraming)
@@ -317,6 +319,15 @@ extension Workspace {
             if reopenCrop { cancelCrop() }
             applyGradeChanges(changes, grades: grades, label: "Enhance Selection", scope: .batch, enhance: recording)
             if reopenCrop, page == .picture { beginCrop() }
+            for entry in enhanceBaselines {
+                recordEnhancePersonalAutoBaseline(
+                    result: entry.result,
+                    acceptedOutcomes: entry.outcomes,
+                    nextGrade: entry.grade,
+                    asset: entry.url,
+                    countsForSuggestions: false
+                )
+            }
             for receipt in receipts { enhanceReceipts[receipt.asset] = receipt }
             // Receipts are a session convenience; keep the store bounded, as the Enhance control does.
             while enhanceReceipts.count > 64,
