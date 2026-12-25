@@ -1489,7 +1489,9 @@ final class CameraDesk: ObservableObject {
 
     var styleTitle: String {
         let items = toStyle
-        return "Style \(items.count) " + noun(items).capitalized.replacingOccurrences(of: " And ", with: " and ")
+        // With another pile open, the picture in view need not be one of them.
+        let which = pile == .picks ? "" : "Five-Star "
+        return "Style \(items.count) \(which)" + noun(items).capitalized.replacingOccurrences(of: " And ", with: " and ")
     }
 
     func style() {
