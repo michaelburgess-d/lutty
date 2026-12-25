@@ -62,7 +62,8 @@ let package = Package(
                     "-Xcc", "-DCI_SILENCE_GL_DEPRECATION",
                     "-Xcc", "-DACCELERATE_NEW_LAPACK",
                 ]),
-                .unsafeFlags(["-no-whole-module-optimization", "-incremental"], .when(configuration: .release)),
+                // Xcode builds this target for the iPhone, and its whole-module build fails with these.
+                .unsafeFlags(["-no-whole-module-optimization", "-incremental"], .when(platforms: [.macOS], configuration: .release)),
             ]
         ),
         // Layer 2 — Independent compile-time feature and subsystem modules sitting on top of LuttyCore.

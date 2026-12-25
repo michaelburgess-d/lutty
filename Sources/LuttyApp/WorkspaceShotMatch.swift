@@ -91,6 +91,8 @@ struct ShotMatchWorkspaceState: Equatable {
     var singleLastSummary: String?
     var batchErrorMessage: String?
     var batchLastSummary: String?
+    /// Files left untouched in the last batch run (e.g. Match Light scenes too different).
+    var batchSkippedCount = 0
     /// True while toggling Skin-Aware re-solves off the main actor from cached statistics (`UX-213`, `UX-280`).
     var isUpdatingSkinAware = false
 
@@ -460,6 +462,7 @@ extension Workspace {
         shotMatchState.pickReferenceMode = false
         shotMatchState.batchErrorMessage = nil
         shotMatchState.batchLastSummary = nil
+        shotMatchState.batchSkippedCount = 0
         shotMatchState.phase = .matchingBatch(completed: 0, total: orderedTargets.count)
         shotMatchState.showSpinner = false
 
@@ -514,7 +517,7 @@ extension Workspace {
             let snapshots: [(url: URL, grade: Grade)] = orderedTargets.map { ($0, self.resolvedGrade(for: $0)) }
             let request = Task.detached(priority: .userInitiated) { [weak self] in
                 let matcher = ShotMatcher(engine: GradeEngine(), useCache: true)
-                var resultsByIndex = [Result<ShotMatchLayer, Error>?](repeating: nil, count: snapshots.count)
+                var resultsByIndex = [Result<ShotMatchResult, Error>?](repeating: nil, count: snapshots.count)
                 var completed = 0
                 return await Result {
                     let preparedReference = try await matcher.prepareReference(
@@ -522,7 +525,7 @@ extension Workspace {
                         referenceMode: resolvedReferenceMode,
                         useCache: true
                     )
-                    try await withThrowingTaskGroup(of: (Int, Result<ShotMatchLayer, Error>).self) { group in
+                    try await withThrowingTaskGroup(of: (Int, Result<ShotMatchResult, Error>).self) { group in
                         var nextIndex = 0
                         func enqueueNext() {
                             guard !Task.isCancelled, nextIndex < snapshots.count else { return }
@@ -533,14 +536,14 @@ extension Workspace {
                                 try Task.checkCancellation()
                                 let input = ShotMatchInput(url: entry.url, grade: entry.grade)
                                 do {
-                                    let layer = try await matcher.match(
+                                    let solved = try await matcher.match(
                                         target: input,
                                         preparedReference: preparedReference,
                                         options: options,
                                         skinAwareMode: resolvedSkinAwareMode,
                                         useCache: true
-                                    ).layer
-                                    return (index, .success(layer))
+                                    )
+                                    return (index, .success(solved))
                                 } catch is CancellationError {
                                     throw CancellationError()
                                 } catch {
@@ -571,7 +574,7 @@ extension Workspace {
                     }
                 }
             }
-            let batchOutcome: Result<[(url: URL, result: Result<ShotMatchLayer, Error>)], Error> =
+            let batchOutcome: Result<[(url: URL, result: Result<ShotMatchResult, Error>)], Error> =
                 await withTaskCancellationHandler(
                     operation: { await request.value },
                     onCancel: { request.cancel() }
@@ -595,6 +598,7 @@ extension Workspace {
         cancelShotMatchWork(finishDetail: "Cancelled. Nothing was changed.")
         if wasBatch {
             shotMatchState.batchErrorMessage = nil
+            shotMatchState.batchSkippedCount = 0
             shotMatchState.batchLastSummary = "Shot Match cancelled. Nothing was changed."
         } else {
             shotMatchState.singleErrorMessage = nil
@@ -742,8 +746,11 @@ extension Workspace {
             )
             guard self.shotMatchRuntime.skinAwareRequestID == requestID, !Task.isCancelled else { return }
             self.shotMatchState.isUpdatingSkinAware = false
-            guard self.selection == targetURL,
-                  case .success(let solved) = outcome else { return }
+            guard self.selection == targetURL, case .success(let solved) = outcome else { return }
+            if let reason = solved.skippedReason {
+                self.status = "Match Light kept the match as it was: \(reason)."
+                return
+            }
             // Preserve user's fine-tune offsets while updating computed parameters without stacking an extra undo entry.
             var next = self.grade
             if let targetShotID {
@@ -843,6 +850,7 @@ extension Workspace {
             updated[url] = after
         }
         shotMatchState.batchErrorMessage = nil
+        shotMatchState.batchSkippedCount = 0
         guard !changes.isEmpty else {
             let message = "None of the selected items have a Shot Match."
             shotMatchState.batchLastSummary = message
@@ -1225,6 +1233,18 @@ extension Workspace {
             return
         }
 
+        if let skippedReason = result.skippedReason {
+            let summary = "Left as before: \(skippedReason)."
+            shotMatchState.singleErrorMessage = nil
+            succeeded(doing: "match the frame")
+            shotMatchState.singleLastSummary = summary
+            status = summary
+            delayedJob?.finish(detail: summary)
+            syncMatchReferenceSession()
+            luttyAnnounce(summary)
+            return
+        }
+
         var layer = result.layer
         layer.reference.sourceSummary = reference.displayName
 
@@ -1265,7 +1285,7 @@ extension Workspace {
     }
 
     private func finishBatchShotMatch(
-        _ outcome: Result<[(url: URL, result: Result<ShotMatchLayer, Error>)], Error>,
+        _ outcome: Result<[(url: URL, result: Result<ShotMatchResult, Error>)], Error>,
         originals: [(url: URL, grade: Grade)],
         referenceName: String,
         jobID: UUID
@@ -1275,7 +1295,7 @@ extension Workspace {
         shotMatchState.phase = .idle
         shotMatchState.showSpinner = false
 
-        let items: [(url: URL, result: Result<ShotMatchLayer, Error>)]
+        let items: [(url: URL, result: Result<ShotMatchResult, Error>)]
         switch outcome {
         case .failure(let error):
             if error is CancellationError {
@@ -1295,17 +1315,23 @@ extension Workspace {
         let originalsByURL = Dictionary(uniqueKeysWithValues: originals.map { ($0.url, $0.grade) })
         var changes: [EditHistoryChange] = []
         var updatedGrades: [URL: Grade] = [:]
+        var skipped: [(URL, String)] = []
         var failures: [(URL, String)] = []
 
         for item in items {
             switch item.result {
             case .failure(let error):
                 failures.append((item.url, FailureText.plainReason(for: error)))
-            case .success(var layer):
+            case .success(let solved):
+                if let skippedReason = solved.skippedReason {
+                    skipped.append((item.url, skippedReason))
+                    continue
+                }
                 guard currentLibrary.contains(item.url), let original = originalsByURL[item.url] else {
                     failures.append((item.url, "The file is no longer in the library."))
                     continue
                 }
+                var layer = solved.layer
                 let current = resolvedGrade(for: item.url)
                 var measured = original, now = current
                 if layer.reference.referenceMode == .light {
@@ -1325,7 +1351,7 @@ extension Workspace {
             }
         }
 
-        guard failures.isEmpty, !changes.isEmpty else {
+        guard failures.isEmpty else {
             let reason = failures.first.map {
                 "\(failures.count) of \(originals.count) failed. \($0.0.lastPathComponent): \($0.1)"
             } ?? "No file could be matched."
@@ -1335,17 +1361,53 @@ extension Workspace {
             return
         }
 
+        shotMatchState.batchSkippedCount = skipped.count
+        if changes.isEmpty {
+            guard !skipped.isEmpty else {
+                let failure = FailureText(doing: "match these files", unaffected: "Nothing was changed.",
+                                          reason: "No file could be matched.")
+                shotMatchState.batchErrorMessage = failure.text
+                report(failure, job: jobID)
+                return
+            }
+            let summary = "Nothing was matched. \(Self.skippedBatchNote(count: skipped.count, reason: skipped[0].1))"
+            shotMatchState.batchErrorMessage = nil
+            succeeded(doing: "match these files")
+            shotMatchState.batchLastSummary = summary
+            status = summary
+            jobs.finish(jobID, detail: summary)
+            luttyAnnounce(summary)
+            return
+        }
+
         let count = changes.count
         let label = "Match \(count) \(count == 1 ? "Item" : "Items") to \(referenceName)"
         applyGradeChanges(changes, grades: updatedGrades, label: label, scope: .batch)
         syncMatchReferenceSession()
-        let summary = "Matched \(count) \(count == 1 ? "item" : "items") to \(referenceName). Undo restores them all."
+        let summary: String
+        if skipped.isEmpty {
+            summary = "Matched \(count) \(count == 1 ? "item" : "items") to \(referenceName). Undo restores them all."
+        } else {
+            summary = "Matched \(count) \(count == 1 ? "item" : "items") to \(referenceName). \(Self.skippedBatchNote(count: skipped.count, reason: skipped[0].1))"
+        }
         shotMatchState.batchErrorMessage = nil
         succeeded(doing: "match these files")
         shotMatchState.batchLastSummary = summary
         status = summary
         jobs.finish(jobID, detail: summary)
         luttyAnnounce(summary)
+    }
+
+    private static func skippedBatchNote(count: Int, reason: String) -> String {
+        if count == 1 {
+            return "1 file left as before: \(reason)."
+        }
+        let pluralReason = switch reason {
+        case ShotMatchLightLimits.differentSceneReason: "their scenes are too different"
+        case ShotMatchLightLimits.nothingToCompareReason: "they have nothing to compare"
+        default: reason
+        }
+        return "\(count) files left as before: \(pluralReason)."
     }
 
     private nonisolated static func renderReferencePreviewOffMain(

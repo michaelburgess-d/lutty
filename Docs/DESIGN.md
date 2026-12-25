@@ -649,6 +649,8 @@ These rules hold on every tab. Component rules are in [DESIGN-GUIDE.md](DESIGN-G
 
 **Collections** is the third page in Media, beside Media and Cull. It is saved in the project as `collections.json`, and its preview and export use the same renderer.
 
+**Level Dialogue** writes ordinary shot volumes and uses Match Audio's speech measure, within ±9 dB and a −1 dBTP ceiling.
+
 **Shot volume** is one control, `ShotVolumeControl`, shared by both inspectors and the transport popover. A volume-only edit never reloads playback. The line on the audio lane has a 24 pt grab zone and decides between volume and scrubbing after 3 pt. Reel and Composite lanes show a line that can't be dragged.
 
 Manual moments store exact source times in records beside the grade. The timeline projects each range through retained footage and can draw separate fragments after cuts. The lane fits above the section strip and leaves the Media Tray anchored. Moment and timeline changes share the edit journal. Automation workflow version 4 interleaves moment operations with existing steps and validates each target's footage before saving a batch.

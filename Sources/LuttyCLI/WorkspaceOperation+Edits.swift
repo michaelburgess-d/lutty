@@ -40,6 +40,7 @@ extension WorkspaceOperation {
         guard !edits.isEmpty else { return (output, nil) }
         var update = state
         update.decisions.merge(edits) { _, edit in edit }
+        update.spreadLinkedLooks(from: state, changedFiles: files.filter { edits[$0] != nil })
         return (output, update)
     }
 
@@ -161,6 +162,10 @@ extension WorkspaceOperation {
             var file: String, source: URL, revision: UnifyFileFingerprint, record: EnhanceRecord
             var requested: [EnhanceStep], original: Decision, grade: Grade, options: Enhance.Options
         }
+        let biasEntries = (try? AutoBiasStore.shared.entries()) ?? []
+        let cameras = biasEntries.isEmpty
+            ? [:]
+            : await AutoBiasCommands.readCameraIdentities(for: files.map { URL(fileURLWithPath: $0) })
         var items: [Item] = []
         for file in files {
             let source = URL(fileURLWithPath: file)
@@ -170,7 +175,16 @@ extension WorkspaceOperation {
             if unedited, state.decisions[file] != nil || requested.isEmpty { continue }
             let original = state.decision(file)
             let grade = try original.grade(library: state.styleURLs)
-            let options = Enhance.Options(steps: requested, declined: record.declined, styleAutoMethod: styleAutoMethod)
+            let supportedInput = grade.input.supported(for: source)
+            let autoBias = try AutoBiasCommands.resolveBias(
+                for: source, input: supportedInput, entries: biasEntries, cameras: cameras
+            )
+            let options = Enhance.Options(
+                steps: requested,
+                declined: record.declined,
+                styleAutoMethod: styleAutoMethod,
+                autoBias: autoBias
+            )
             items.append(Item(file: file, source: source, revision: revision, record: record, requested: requested,
                               original: original, grade: grade, options: options))
         }
@@ -244,7 +258,15 @@ extension WorkspaceOperation {
                     decision.stabilisation = result.after.stabilisation.enabled ? result.after.stabilisation : nil
                 }
             }
+            let appliedSteps = result.outcomes.filter { $0.state == .applied }.map(\.step)
+            var picture = decision.picture ?? PictureAdjustments()
+            picture.autoTweaks.copy(Enhance.styleControls(for: appliedSteps), from: result.after.picture.autoTweaks)
+            decision.picture = picture.isIdentity ? nil : picture
+            decision.autoBias = result.after.autoBias
             if !WorkspaceHistory.decisionsEqual(original, decision) {
+                if !dryRun, let raw = result.unbiasedPicture {
+                    decision.recordAuto(controls: result.estimatedControls, plain: raw)
+                }
                 changed = true
                 next.decisions[file] = decision
             }

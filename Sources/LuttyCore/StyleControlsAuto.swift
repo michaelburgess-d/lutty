@@ -205,9 +205,11 @@ public struct StyleAutoEstimate: Codable, Equatable, Sendable {
         for control in StyleAutoControl.allCases where appliedControls.contains(control) {
             result[keyPath: control.keyPath] = adjustments[keyPath: control.keyPath]
         }
+        let plain = result
         if let autoBias, !autoBias.isEmpty {
             result = autoBias.applying(to: result, onlyControls: appliedControls)
         }
+        result.autoTweaks.record(controls: appliedControls, withoutBias: plain, withBias: result)
         return result
     }
 
@@ -540,6 +542,7 @@ public extension GradeEngine {
     static func styleControlMeasurementGrade(_ grade: Grade) -> Grade {
         var measured = grade
         measured.picture = PictureAdjustments()
+        measured.autoBias = nil
         measured.look = nil
         measured.styleLayers = []
         measured.textOverlays = []
@@ -560,33 +563,37 @@ public extension GradeEngine {
 
     internal func estimateStyleControls(source: URL, grade: Grade, method: StyleAutoMethod, editedTime: Double? = nil,
                                         stills: HeldStills) async throws -> StyleAutoEstimate {
-        var measured = Self.styleControlMeasurementGrade(grade)
-        let image: CIImage
+        let image = try await gradedImage(source: source, grade: Self.styleControlMeasurementGrade(grade),
+                                          editedTime: editedTime, stills: stills)
+        try Task.checkCancellation()
+        return estimateStyleControls(in: image, method: method)
+    }
+
+    /// The picture under `grade` without its text: a still, or the video frame at `editedTime` (the middle without one).
+    internal func gradedImage(source: URL, grade: Grade, editedTime: Double?, stills: HeldStills) async throws -> CIImage {
+        var grade = grade
+        grade.textOverlays = []
         if Self.isVideo(source) {
             let time: Double
             if let editedTime, editedTime.isFinite {
                 time = max(0, editedTime)
             } else {
                 let sourceDuration = try await Self.videoInfo(source).duration
-                time = measured.timeline.duration(sourceDuration: sourceDuration) * 0.5
+                time = grade.timeline.duration(sourceDuration: sourceDuration) * 0.5
             }
-            image = try await captureVideoFrame(from: source, at: time, with: measured).image
-        } else {
-            // Develop the RAW for the measured input, as the viewer and Auto do: scene RAW develops linear.
-            let input = measured.input.supported(for: source)
-            if input != measured.input { measured.autoAdjustment = nil }
-            measured.input = input
-            let still = try stills.open(source, lensCorrection: measured.geometry.rawLensCorrection, input: measured.input, engine: self)
-            let mode = measured.autoMode.resolved(for: source, input: measured.input)
-            if mode != .off, measured.autoAdjustment?.mode != mode {
-                measured.technicalLook = nil
-                measured.autoAdjustment = measureAuto(still, with: measured, mode: mode, scope: .still)
-            }
-            let prepared = try await preparedGrade(for: source, with: measured)
-            image = render(still, with: prepared, includeText: false)
+            return try await captureVideoFrame(from: source, at: time, with: grade).image
         }
-        try Task.checkCancellation()
-        return estimateStyleControls(in: image, method: method)
+        // Develop the RAW for the measured input, as the viewer and Auto do: scene RAW develops linear.
+        let input = grade.input.supported(for: source)
+        if input != grade.input { grade.autoAdjustment = nil }
+        grade.input = input
+        let still = try stills.open(source, lensCorrection: grade.geometry.rawLensCorrection, input: grade.input, engine: self)
+        let mode = grade.autoMode.resolved(for: source, input: grade.input)
+        if mode != .off, grade.autoAdjustment?.mode != mode {
+            grade.technicalLook = nil
+            grade.autoAdjustment = measureAuto(still, with: grade, mode: mode, scope: .still)
+        }
+        return render(still, with: try await preparedGrade(for: source, with: grade), includeText: false)
     }
 
     internal func styleControlSamples(_ image: CIImage) -> [SIMD3<Float>] {
