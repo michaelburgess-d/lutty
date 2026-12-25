@@ -146,7 +146,7 @@ public struct CameraClocks: Equatable, Hashable, Codable, Sendable {
 
     public func corrected(_ date: Date?, make: String?, model: String?) -> Date? {
         guard let date, date.timeIntervalSinceReferenceDate.isFinite else { return nil }
-        return corrected(date, make: make, model: model)
+        return date.addingTimeInterval(offset(make: make, model: model))
     }
 
     public func correctedCaptureDate(for metadata: MediaMetadata?) -> Date? {
@@ -176,7 +176,7 @@ public struct CameraClocks: Equatable, Hashable, Codable, Sendable {
             throw MatchError.sameCamera(Self.displayName(make: reference.make, model: reference.model) ?? refKey)
         }
 
-        let targetDate = corrected(refDate, make: reference.make, model: reference.model)
+        let targetDate: Date = corrected(refDate, make: reference.make, model: reference.model)
         let rawOffset = targetDate.timeIntervalSince(otherDate)
         let offsetSeconds = (rawOffset.isFinite && abs(rawOffset) >= 1e-6) ? rawOffset : 0
 

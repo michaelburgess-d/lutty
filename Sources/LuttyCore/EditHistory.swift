@@ -859,9 +859,6 @@ public struct EditHistory: Sendable {
             if let order = transactions[index].order {
                 transactions[index].order = .init(media: following(order.media), before: following(order.before), after: following(order.after))
             }
-            if let clocks = transactions[index].clocks, !clocks.media.isEmpty {
-                transactions[index].clocks = .init(media: following(clocks.media), before: clocks.before, after: clocks.after)
-            }
         }
         return true
     }
