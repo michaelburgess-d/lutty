@@ -556,10 +556,10 @@ public enum MediaPlaces {
 
     /// Plain-English notice shown when original files holding a location leave Lutty (dragged out of Media
     /// to another app, or revealed in Finder). Never includes coordinates or place names.
-    public static func originalLocationNotice(located: Int, total: Int, exportsLeaveItOut: Bool = true) -> String? {
+    public static func originalLocationNotice(located: Int, total: Int) -> String? {
         guard located > 0, total > 0 else { return nil }
         let count = min(located, total)
-        let tail = exportsLeaveItOut ? "Exported copies leave it out." : "Exported copies can leave it out."
+        let tail = "Exported copies leave it out unless you choose to include it."
         if total == 1 {
             return "This original includes where it was taken. \(tail)"
         }

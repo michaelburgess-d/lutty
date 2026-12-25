@@ -79,19 +79,18 @@ struct MediaPlacesTests {
         #expect(try await service.resolve(items).entries.map(\.status) == [.skippedDisabled, .skippedDisabled])
         #expect(await resolver.requested.count == 3)
 
-        // Original-location privacy notices: single, all, partial count, zero, and export-keeps-location wording.
+        // Original-location privacy notices: single, all, partial count, and zero.
+        let exportTail = "Exported copies leave it out unless you choose to include it."
         #expect(MediaPlaces.originalLocationNotice(located: 0, total: 1) == nil)
         #expect(MediaPlaces.originalLocationNotice(located: 0, total: 3) == nil)
         #expect(MediaPlaces.originalLocationNotice(located: 1, total: 1)
-            == "This original includes where it was taken. Exported copies leave it out.")
+            == "This original includes where it was taken. \(exportTail)")
         #expect(MediaPlaces.originalLocationNotice(located: 3, total: 3)
-            == "These 3 originals include where they were taken. Exported copies leave it out.")
+            == "These 3 originals include where they were taken. \(exportTail)")
         #expect(MediaPlaces.originalLocationNotice(located: 1, total: 4)
-            == "1 of these 4 originals includes where it was taken. Exported copies leave it out.")
+            == "1 of these 4 originals includes where it was taken. \(exportTail)")
         #expect(MediaPlaces.originalLocationNotice(located: 2, total: 4)
-            == "2 of these 4 originals include where they were taken. Exported copies leave it out.")
-        #expect(MediaPlaces.originalLocationNotice(located: 1, total: 1, exportsLeaveItOut: false)
-            == "This original includes where it was taken. Exported copies can leave it out.")
+            == "2 of these 4 originals include where they were taken. \(exportTail)")
     }
 
     enum Interruption: CaseIterable { case clearingNames, turningOffAndOn }

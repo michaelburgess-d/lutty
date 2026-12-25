@@ -44,11 +44,12 @@ public enum CameraStabilisation: String, Codable, Equatable, Hashable, Sendable 
     }
 
     /// Reads in-camera stabilisation metadata off the caller's actor, bounded to 64 KB and cached once per file
-    /// revision (`UnifyFileFingerprint`). Returns `nil` for stills, Matroska files, missing/damaged files, or
-    /// clips without `EIS:RS` / `EIS:HS`.
+    /// revision (`SourceFingerprint`). Uses a per-call reader queue so a slow card or mount never blocks a local
+    /// clip. Returns `nil` for stills, Matroska files, missing/damaged files, or clips without `EIS:RS` / `EIS:HS`.
     public static func read(_ source: URL) async -> CameraStabilisation? {
-        guard source.isFileURL, MediaFormats.isVideo(source), !MediaFormats.isMatroska(source) else { return nil }
-        return await readOnQueue(source, on: readerQueue)
+        guard !Task.isCancelled, source.isFileURL,
+              MediaFormats.isVideo(source), !MediaFormats.isMatroska(source) else { return nil }
+        return await readOnQueue(source, on: MediaReaderQueue("camera.stabilisation"))
     }
 
     /// Synchronous lock-only lookup of what was already read for `source`, without touching disk.
@@ -59,7 +60,7 @@ public enum CameraStabilisation: String, Codable, Equatable, Hashable, Sendable 
     }
 
     /// Seeds the in-memory cache from a disk `AnalysisCache` hit so subsequent calls skip file I/O.
-    public static func seed(_ value: CameraStabilisation?, for source: URL, revision: UnifyFileFingerprint) {
+    package static func seed(_ value: CameraStabilisation?, for source: URL, revision: SourceFingerprint) {
         let key = source.standardizedFileURL
         cache.withLock { state in
             if state.records[key]?.revision == revision { return }
@@ -79,7 +80,7 @@ public enum CameraStabilisation: String, Codable, Equatable, Hashable, Sendable 
     // MARK: - Reader & Cache Internals
 
     private struct Entry: Sendable {
-        let revision: UnifyFileFingerprint
+        let revision: SourceFingerprint
         let value: CameraStabilisation?
     }
 
@@ -108,22 +109,26 @@ public enum CameraStabilisation: String, Codable, Equatable, Hashable, Sendable 
         }
     }
 
-    private static let readerQueue = MediaReaderQueue("camera.stabilisation")
     private static let cache = OSAllocatedUnfairLock(initialState: CacheState())
     private static let readLimit = 64 << 10
 
     private static func readOnQueue(_ source: URL, on queue: isolated MediaReaderQueue) -> CameraStabilisation? {
+        guard !Task.isCancelled else { return nil }
         let key = source.standardizedFileURL
-        let file = key.resolvingSymlinksInPath()
-        guard let revision = UnifyFileFingerprint.resolved(file) else { return nil }
+        guard let revision = SourceFingerprint(source) else {
+            cache.withLock { _ = $0.records.removeValue(forKey: key) }
+            return nil
+        }
         if let hit = cache.withLock({ state -> CameraStabilisation?? in
             guard let entry = state.records[key], entry.revision == revision else { return nil }
             return .some(entry.value)
         }) {
             return hit
         }
+        guard !Task.isCancelled else { return nil }
+        let file = key.resolvingSymlinksInPath()
         let value = readFromFile(file)
-        if UnifyFileFingerprint.resolved(file) == revision {
+        if !Task.isCancelled, SourceFingerprint(source) == revision {
             cache.withLock { $0.store(Entry(revision: revision, value: value), for: key) }
         }
         return value

@@ -271,8 +271,8 @@ final class MediaCatalog: ObservableObject {
     /// out under load; the next full read for a sort, group or filter tries them again.
     private var visibleFailed: Set<URL> = []
     private var visibleTask: Task<Void, Never>?
-    /// Files currently being prefetched for lightweight header metadata (selection / location notices).
-    private var prefetchInFlight: Set<URL> = []
+    /// Single cancellable prefetch task for the currently selected file's header metadata, replaced on each selection.
+    private var prefetchTask: Task<Void, Never>?
 
     func metadata(for url: URL) -> MediaMetadata? { entries[url] }
 
@@ -369,8 +369,9 @@ final class MediaCatalog: ObservableObject {
         task = nil
         visibleTask?.cancel()
         visibleTask = nil
+        prefetchTask?.cancel()
+        prefetchTask = nil
         visibleFailed = []
-        prefetchInFlight.removeAll()
         listed = wanted
         let removed = entries.keys.filter { !wanted.contains($0) || (retryFailed && !needed) }
         for url in removed {
@@ -597,31 +598,34 @@ final class MediaCatalog: ObservableObject {
         badgeRevision &+= 1
     }
 
-    /// Reads lightweight header metadata for selected or newly loaded files off the main actor so
+    /// Reads lightweight header metadata for the currently selected file off the main actor so
     /// location notices and tooltips know immediately without reading files during a drag.
+    /// Cancels and replaces any earlier in-flight selection prefetch.
     func prefetchMetadata(for urls: [URL]) {
+        prefetchTask?.cancel()
+        prefetchTask = nil
         let pending = urls.filter { url in
-            entries[url] == nil && !unreadable.contains(url) && !visibleFailed.contains(url)
-                && !prefetchInFlight.contains(url)
+            listed.contains(url) && entries[url] == nil && !unreadable.contains(url) && !visibleFailed.contains(url)
                 && !MediaFormats.isMatroska(url)
                 && (MediaFormats.isVideo(url) || MediaFormats.isStill(url))
         }
         guard !pending.isEmpty else { return }
         let batch = Array(pending.prefix(64))
-        prefetchInFlight.formUnion(batch)
         let generation = generation
-        Task.detached(priority: .utility) { [weak self] in
-            let result = await MediaBadgeRead.read(batch)
+        prefetchTask = Task { [weak self] in
+            let read = Task.detached(priority: .utility) { await MediaBadgeRead.read(batch) }
+            let result = await withTaskCancellationHandler(operation: { await read.value },
+                                                           onCancel: { read.cancel() })
             guard !Task.isCancelled else { return }
-            await self?.applyPrefetched(generation, result)
+            self?.applyPrefetched(generation, result)
         }
     }
 
-    /// Stores header metadata read on demand without re-sorting the library list.
+    /// Stores header metadata read on demand for currently listed files without re-sorting the library list.
     func adoptBackgroundMetadata(_ results: [URL: MediaMetadata], fingerprints prints: [URL: UnifyFileFingerprint]) {
         guard !results.isEmpty else { return }
         var added = false
-        for (url, metadata) in results where entries[url] == nil {
+        for (url, metadata) in results where listed.contains(url) && entries[url] == nil {
             provisionalURLs.remove(url)
             entries[url] = metadata
             if let print = prints[url] { fingerprints[url] = print }
@@ -634,10 +638,11 @@ final class MediaCatalog: ObservableObject {
     }
 
     private func applyPrefetched(_ generation: Int, _ result: MediaBadgeRead) {
-        prefetchInFlight.subtract(result.requested)
         guard generation == self.generation else { return }
+        prefetchTask = nil
+        visibleFailed.formUnion(result.requested.filter { listed.contains($0) && result.results[$0] == nil })
         var added = false
-        for (url, metadata) in result.results where entries[url] == nil {
+        for (url, metadata) in result.results where listed.contains(url) && entries[url] == nil {
             provisionalURLs.remove(url)
             entries[url] = metadata
             fingerprints[url] = result.fingerprints[url]

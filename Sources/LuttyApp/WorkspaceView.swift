@@ -693,7 +693,12 @@ private struct WorkspaceLifecycleModifier: ViewModifier {
                     navigation.usesFullSizeContentView = fullSize
                 }
             })
-            .dropDestination(for: URL.self) { urls, _ in workspace.dropFiles(urls) }
+            .dropDestination(for: URL.self) { urls, _ in
+                workspace.originalLocationNotices.clearActiveDrag()
+                return workspace.dropFiles(urls)
+            } isTargeted: { targeted in
+                workspace.originalLocationNotices.handleWindowDragTargeting(targeted)
+            }
             .sheet(item: pasteSpecialRequest) { request in
                 PasteSpecialSheet(workspace: workspace, request: request)
             }

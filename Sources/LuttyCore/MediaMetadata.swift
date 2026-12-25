@@ -196,9 +196,8 @@ public enum MediaMetadataReader {
                           let entry = try? decoder.decode(CatalogCacheEntry.self, from: data),
                           entry.metadata.captureTimeAssumesLocalZone != true || entry.timeZone == zone else { continue }
                     results[file] = entry.metadata
-                    if MediaFormats.isVideo(file), !MediaFormats.isMatroska(file),
-                       let revision = UnifyFileFingerprint.resolved(file) {
-                        CameraStabilisation.seed(entry.metadata.cameraStabilisation, for: file, revision: revision)
+                    if MediaFormats.isVideo(file), !MediaFormats.isMatroska(file) {
+                        CameraStabilisation.seed(entry.metadata.cameraStabilisation, for: file, revision: lookup.source)
                     }
                 }
             }
@@ -358,7 +357,7 @@ public enum MediaMetadataReader {
         if let size = values.fileSize, size >= 0 { result.fileSize = Int64(size) }
 
         if MediaFormats.isVideo(source), !MediaFormats.isMatroska(source) {
-            return await readVideo(file, startingWith: result)
+            return await readVideo(file, original: source, startingWith: result)
         }
         if MediaFormats.isStill(source) {
             return readStill(file, startingWith: result)
@@ -412,7 +411,7 @@ public enum MediaMetadataReader {
         return result
     }
 
-    private static func readVideo(_ file: URL, startingWith metadata: MediaMetadata) async -> MediaMetadata {
+    private static func readVideo(_ file: URL, original: URL, startingWith metadata: MediaMetadata) async -> MediaMetadata {
         let asset = AVURLAsset(url: file, options: [
             AVURLAssetReferenceRestrictionsKey: AVAssetReferenceRestrictions.forbidAll.rawValue,
         ])
@@ -427,7 +426,7 @@ public enum MediaMetadataReader {
             result.longitude = location.longitude
         }
         if !Task.isCancelled {
-            result.cameraStabilisation = await CameraStabilisation.read(file)
+            result.cameraStabilisation = await CameraStabilisation.read(original)
         }
         // AVFoundation names no camera for a Sony clip.
         guard result.make == nil, !Task.isCancelled, let sony = try? await SonyClipInfo.read(file) else { return result }

@@ -427,6 +427,21 @@ struct EnhanceTests {
             let moov = box("moov", box("mvhd", [UInt8](repeating: 0, count: 32)), box("udta", cmt))
             return Data(ftyp + moov)
         }
+        func mp4WithMdtaComment(_ comment: String, largeMdatPrefix: Bool = false) -> Data {
+            let ftyp = box("ftyp", Array("isom".utf8), be(0, 4), Array("mp42".utf8))
+            let mdatBody = [UInt8](repeating: 0, count: 16)
+            let mdat: [UInt8] = largeMdatPrefix
+                ? be(1, 4) + Array("mdat".utf8) + be(mdatBody.count + 16, 8) + mdatBody
+                : []
+            let keyEntry = box("mdta", Array("com.apple.quicktime.comment".utf8))
+            let keys = box("keys", be(0, 4), be(1, 4), keyEntry)
+            let dataBox = box("data", be(1, 4), be(0, 4), Array(comment.utf8))
+            let indexType = String(bytes: [0, 0, 0, 1], encoding: .isoLatin1)!
+            let ilst = box("ilst", box(indexType, dataBox))
+            let meta = box("meta", be(0, 4), keys, ilst)
+            let moov = box("moov", box("mvhd", [UInt8](repeating: 0, count: 32)), meta)
+            return Data(ftyp + mdat + moov)
+        }
 
         let dir = FileManager.default.temporaryDirectory.appending(path: "LuttyDroneEIS-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
@@ -434,12 +449,21 @@ struct EnhanceTests {
 
         let rsFile = dir.appending(path: "rs.mp4")
         let hsFile = dir.appending(path: "hs.mp4")
+        let mdtaFile = dir.appending(path: "mdta.mp4")
+        let longQTFile = dir.appending(path: "long_qt.mp4")
+        let longITunesFile = dir.appending(path: "long_itunes.mp4")
+        let symlinkFile = dir.appending(path: "link_rs.mp4")
         let offFile = dir.appending(path: "off.mp4")
         let plainFile = dir.appending(path: "plain.mp4")
         let damagedFile = dir.appending(path: "damaged.mp4")
 
         try mp4WithITunesComment("EIS:RS;FOV:Linear;").write(to: rsFile)
         try mp4WithQuickTimeComment("EIS:HS;FOV:Linear;").write(to: hsFile)
+        try mp4WithMdtaComment("EIS:RS;FOV:Linear;", largeMdatPrefix: true).write(to: mdtaFile)
+        try mp4WithQuickTimeComment("EIS:RS;FOV:Linear;" + String(repeating: "x", count: 1100)).write(to: longQTFile)
+        // Multi-byte UTF-8 padding crosses the 1024-byte comment read limit.
+        try mp4WithITunesComment("EIS:HS;FOV:Linear;" + String(repeating: "é", count: 600)).write(to: longITunesFile)
+        try FileManager.default.createSymbolicLink(at: symlinkFile, withDestinationURL: rsFile)
         try mp4WithITunesComment("EIS:Off;FOV:Wide;").write(to: offFile)
         try mp4WithITunesComment(nil).write(to: plainFile)
         try Data([0x00, 0x00, 0x00, 0x10, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6F, 0x6D,
@@ -448,6 +472,11 @@ struct EnhanceTests {
         #expect(await CameraStabilisation.read(rsFile) == .rockSteady)
         #expect(CameraStabilisation.cached(for: rsFile) == .some(.rockSteady))
         #expect(await CameraStabilisation.read(hsFile) == .horizonSteady)
+        #expect(await CameraStabilisation.read(mdtaFile) == .rockSteady)
+        #expect(await CameraStabilisation.read(longQTFile) == .rockSteady)
+        #expect(await CameraStabilisation.read(longITunesFile) == .horizonSteady)
+        #expect(await CameraStabilisation.read(symlinkFile) == .rockSteady)
+        #expect(CameraStabilisation.cached(for: symlinkFile) == .some(.rockSteady))
         #expect(await CameraStabilisation.read(offFile) == nil)
         #expect(await CameraStabilisation.read(plainFile) == nil)
         #expect(await CameraStabilisation.read(damagedFile) == nil)
@@ -472,6 +501,14 @@ struct EnhanceTests {
         let kept = try await Enhance.run(manualOn, source: rsFile, options: .init(steps: [.stabilise]), analyzers: Self.unused)
         #expect(kept.after.stabilisation.enabled)
         #expect(kept.outcomes.first?.state == .ok)
+
+        // Replacing a file in place invalidates the cache, and deleting it evicts the stale entry.
+        try mp4WithITunesComment("EIS:Off;FOV:Wide;").write(to: rsFile)
+        #expect(await CameraStabilisation.read(rsFile) == nil)
+        #expect(CameraStabilisation.cached(for: rsFile) == .some(nil))
+        try FileManager.default.removeItem(at: rsFile)
+        #expect(await CameraStabilisation.read(rsFile) == nil)
+        #expect(CameraStabilisation.cached(for: rsFile) == nil)
 
         // Unsteadied, no comment, and damaged MP4 change nothing for Enhance.
         for file in [offFile, plainFile, damagedFile] {

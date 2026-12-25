@@ -26,6 +26,7 @@ final class StabilisationSession: ObservableObject {
     @Published var cameraStabilisation: CameraStabilisation? = nil
 
     var source: URL?
+    var cameraStabilisationTask: Task<Void, Never>?
     var cachedTrack: StabilisationMotionTrack?
     var cachedFingerprint: UnifyFileFingerprint?
     var cachedIncludesRollingShutter = false
@@ -61,6 +62,8 @@ final class StabilisationSession: ObservableObject {
 
     func reset(jobs: BackgroundJobs) {
         cancelAnalysis(jobs: jobs)
+        cameraStabilisationTask?.cancel()
+        cameraStabilisationTask = nil
         source = nil
         cachedTrack = nil
         cachedFingerprint = nil
@@ -196,7 +199,7 @@ extension Workspace {
         }
 
         if checkStabilisationSourceStaleness() {
-            await refreshCameraStabilisation(for: asset)
+            startCameraStabilisationRead(for: asset)
             return
         }
 
@@ -208,7 +211,7 @@ extension Workspace {
                 stabilisationSession.solutionRevision &+= 1
                 requestViewerRedraw()
             }
-            await refreshCameraStabilisation(for: asset)
+            startCameraStabilisationRead(for: asset)
             return
         }
 
@@ -223,26 +226,26 @@ extension Workspace {
             if stabilisationSession.previewSolution != nil {
                 stabilisationSession.previewSolution = nil
             }
-            await refreshCameraStabilisation(for: asset)
+            startCameraStabilisationRead(for: asset)
             return
         }
-
-        await refreshCameraStabilisation(for: asset)
-        guard !Task.isCancelled, selection == asset, grade.stabilisation.enabled else { return }
 
         let needsRollingShutter = grade.stabilisation.rollingShutter != .off
         if let track = stabilisationSession.cachedTrack,
            (!needsRollingShutter || track.includesRollingShutter) {
             applySolvedStabilisation(from: track, cached: currentStabilisationCachedFlag)
+            startCameraStabilisationRead(for: asset)
             return
         }
 
         if case .failed = stabilisationSession.state,
            stabilisationSession.failedRollingShutterLevel == grade.stabilisation.rollingShutter {
+            startCameraStabilisationRead(for: asset)
             return
         }
 
         if stabilisationSession.isAnalysing {
+            startCameraStabilisationRead(for: asset)
             return
         }
 
@@ -252,6 +255,7 @@ extension Workspace {
             force: false,
             enableOnCompletion: false
         )
+        startCameraStabilisationRead(for: asset)
     }
 
     // MARK: - User Actions
@@ -749,12 +753,25 @@ extension Workspace {
 
     // MARK: - Private Analysis & Solver Internals
 
-    private func refreshCameraStabilisation(for asset: URL) async {
-        let detected = await CameraStabilisation.read(asset)
-        guard !Task.isCancelled, selection == asset, stabilisationSession.source == asset else { return }
-        if stabilisationSession.cameraStabilisation != detected {
-            stabilisationSession.cameraStabilisation = detected
+    private func startCameraStabilisationRead(for asset: URL) {
+        if let cached = CameraStabilisation.cached(for: asset) {
+            if stabilisationSession.cameraStabilisation != cached {
+                stabilisationSession.cameraStabilisation = cached
+            }
+            return
         }
+        guard stabilisationSession.cameraStabilisationTask == nil else { return }
+        let task = Task { @MainActor [weak self] in
+            let detected = await CameraStabilisation.read(asset)
+            guard !Task.isCancelled, let self,
+                  self.selection == asset, self.stabilisationSession.source == asset else { return }
+            self.stabilisationSession.cameraStabilisationTask = nil
+            if self.stabilisationSession.cameraStabilisation != detected {
+                self.stabilisationSession.cameraStabilisation = detected
+            }
+        }
+        stabilisationSession.cameraStabilisationTask = task
+        teardownBag.replace("cameraStabilisation", task: task)
     }
 
     private var currentStabilisationCachedFlag: Bool {

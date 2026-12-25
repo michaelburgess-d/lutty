@@ -80,45 +80,52 @@ struct SonyMP4 {
 
     /// Container comment text from the movie's metadata (`moov/udta/meta/ilst/©cmt`, `moov/udta/©cmt`,
     /// `moov/meta/ilst/©cmt`, or `moov/meta/keys` + `ilst` for `com.apple.quicktime.comment`).
-    /// Reads only bounded box headers and the comment payload, never scanning `mdat` or `covr`.
+    /// Scans each container box once and reads only bounded headers and comment bytes, never scanning `mdat` or `covr`.
     func comment(limit: Int = 1024) throws -> String? {
         guard let movie else { return nil }
-        if let udta = try child("udta", in: movie) {
-            if let meta = try child("meta", in: udta),
-               let text = try metaComment(in: meta, limit: limit) {
-                return text
+        let movieBoxes = try Self.boxes(in: movie, of: source)
+        for box in movieBoxes where box.type == "udta" {
+            let udtaBoxes = try Self.boxes(in: box.payload, of: source)
+            for child in udtaBoxes where child.type == "meta" {
+                if let text = try metaComment(in: child.payload, limit: limit) {
+                    return text
+                }
             }
-            if let direct = try child("\u{A9}cmt", in: udta),
-               let bytes = try source.prefix(of: direct, count: limit),
-               let text = Self.quickTimeComment(bytes) {
-                return text
+            for child in udtaBoxes where child.type == "\u{A9}cmt" {
+                if let bytes = try source.prefix(of: child.payload, count: limit),
+                   let text = Self.quickTimeComment(bytes, payloadCount: child.payload.count) {
+                    return text
+                }
             }
         }
-        if let meta = try child("meta", in: movie),
-           let text = try metaComment(in: meta, limit: limit) {
-            return text
+        for box in movieBoxes where box.type == "meta" {
+            if let text = try metaComment(in: box.payload, limit: limit) {
+                return text
+            }
         }
         return nil
     }
 
     private func metaComment(in metaPayload: Range<Int64>, limit: Int) throws -> String? {
         let children = try metaChildren(in: metaPayload)
-        if let ilst = children.first(where: { $0.type == "ilst" })?.payload {
-            if let cmt = try child("\u{A9}cmt", "data", in: ilst),
-               let bytes = try source.prefix(of: cmt, count: limit),
-               let text = Self.ilstDataText(bytes) {
-                return text
-            }
-            if let keysBox = children.first(where: { $0.type == "keys" })?.payload,
-               keysBox.count <= 16_384,
-               let keysBytes = try source.read(at: keysBox.lowerBound, count: Int(keysBox.count)),
-               let index = Self.mdtaCommentKeyIndex(in: keysBytes),
-               let indexType = Self.fourCharIndex(index),
-               let entry = try child(indexType, "data", in: ilst),
-               let bytes = try source.prefix(of: entry, count: limit),
-               let text = Self.ilstDataText(bytes) {
-                return text
-            }
+        guard let ilst = children.first(where: { $0.type == "ilst" })?.payload else { return nil }
+        let ilstBoxes = try Self.boxes(in: ilst, of: source)
+        if let cmt = ilstBoxes.first(where: { $0.type == "\u{A9}cmt" }),
+           let dataBox = try child("data", in: cmt.payload),
+           let bytes = try source.prefix(of: dataBox, count: limit),
+           let text = Self.ilstDataText(bytes, truncated: dataBox.count > Int64(bytes.count)) {
+            return text
+        }
+        if let keysBox = children.first(where: { $0.type == "keys" })?.payload,
+           keysBox.count <= 16_384,
+           let keysBytes = try source.read(at: keysBox.lowerBound, count: Int(keysBox.count)),
+           let index = Self.mdtaCommentKeyIndex(in: keysBytes),
+           let indexType = Self.fourCharIndex(index),
+           let entry = ilstBoxes.first(where: { $0.type == indexType }),
+           let dataBox = try child("data", in: entry.payload),
+           let bytes = try source.prefix(of: dataBox, count: limit),
+           let text = Self.ilstDataText(bytes, truncated: dataBox.count > Int64(bytes.count)) {
+            return text
         }
         return nil
     }
@@ -134,15 +141,16 @@ struct SonyMP4 {
         return try Self.boxes(in: range, of: source)
     }
 
-    private static func ilstDataText(_ bytes: [UInt8]) -> String? {
+    private static func ilstDataText(_ bytes: [UInt8], truncated: Bool) -> String? {
         guard bytes.count > 8, let dataType = bytes.u32(0) else { return nil }
         let payload = Array(bytes[8...])
         let text: String?
         switch dataType {
         case 0, 1:
-            text = String(bytes: payload, encoding: .utf8)
+            text = decodeUTF8(payload, allowLossy: truncated)
         case 2:
-            text = String(bytes: payload, encoding: .utf16BigEndian)
+            let even = payload.count & ~1
+            text = even > 0 ? String(bytes: payload[0..<even], encoding: .utf16BigEndian) : nil
         default:
             return nil
         }
@@ -150,17 +158,40 @@ struct SonyMP4 {
         return trimmed
     }
 
-    private static func quickTimeComment(_ bytes: [UInt8]) -> String? {
+    private static func quickTimeComment(_ bytes: [UInt8], payloadCount: Int64) -> String? {
         guard !bytes.isEmpty else { return nil }
-        if let length = bytes.u16(0), length > 0, 4 + length <= bytes.count,
-           let slice = bytes.slice(4, length),
-           let text = String(bytes: slice, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !text.isEmpty {
-            return text
+        let truncated = payloadCount > Int64(bytes.count)
+        if bytes.count > 4, let length = bytes.u16(0), length > 0 {
+            let available = bytes.count - 4
+            let fitsBox = Int64(4 + length) <= payloadCount
+            let hasBinaryHeader = bytes.prefix(4).contains { $0 < 0x20 && $0 != 0x09 && $0 != 0x0A && $0 != 0x0D }
+            if fitsBox || hasBinaryHeader {
+                let take = min(length, available)
+                if let slice = bytes.slice(4, take),
+                   let text = decodeUTF8(slice, allowLossy: truncated || length > available) {
+                    return text
+                }
+            }
         }
-        guard let raw = String(bytes: bytes, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !raw.isEmpty else { return nil }
-        return raw
+        if let raw = decodeUTF8(bytes, allowLossy: truncated) {
+            return raw
+        }
+        if bytes.count > 4, let slice = bytes.slice(4, bytes.count - 4) {
+            return decodeUTF8(slice, allowLossy: true)
+        }
+        return nil
+    }
+
+    private static func decodeUTF8(_ bytes: [UInt8], allowLossy: Bool) -> String? {
+        let decoded: String? = if let strict = String(bytes: bytes, encoding: .utf8) {
+            strict
+        } else if allowLossy {
+            String(decoding: bytes, as: UTF8.self)
+        } else {
+            nil
+        }
+        guard let trimmed = decoded?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
+        return trimmed
     }
 
     /// 1-based key index for `com.apple.quicktime.comment` in a QuickTime `keys` box.

@@ -5,8 +5,9 @@ import LuttyDesignSystem
 import SwiftUI
 
 /// Non-blocking, dismissible privacy notice shown when original files holding a location leave Lutty
-/// (dragged out of Media to another app, or revealed in Finder). Never blocks or delays drags, shows
-/// nothing for drags inside Lutty, and never logs or displays coordinates or place names.
+/// (dragged out of Media past Lutty's window, or revealed in Finder). Never blocks or delays drags,
+/// never reads files during a drag, shows nothing for drags inside Lutty, and never logs or displays
+/// coordinates or place names.
 @MainActor
 final class OriginalLocationNoticeCenter: ObservableObject {
     struct Notice: Identifiable, Equatable {
@@ -14,87 +15,95 @@ final class OriginalLocationNoticeCenter: ObservableObject {
         let message: String
     }
 
-    private struct PendingDrag {
-        let id: UInt64
+    private struct ActiveDrag {
         let urls: [URL]
         let knownMetadata: @MainActor (URL) -> MediaMetadata?
-        let adoptMetadata: @MainActor ([URL: MediaMetadata], [URL: UnifyFileFingerprint]) -> Void
-        let exportsLeaveItOut: Bool
+        var notified = false
     }
 
     @Published private(set) var current: Notice?
     var lifetime: Duration = .seconds(8)
 
-    private var expiry: Task<Void, Never>?
-    private var lookupTask: Task<Void, Never>?
-    private var dragWatchTask: Task<Void, Never>?
-    private var localMonitor: Any?
-    private var globalMonitor: Any?
-    private var activeDragID: UInt64 = 0
-    private var pendingDrag: PendingDrag?
+    private let teardownBag = KeyedTaskBag()
+    private var expiry: Task<Void, Never>? {
+        didSet { teardownBag.track("expiry", task: expiry) }
+    }
+    private var lookupTask: Task<Void, Never>? {
+        didSet { teardownBag.track("lookup", task: lookupTask) }
+    }
+    private var activeDrag: ActiveDrag?
+    private var isHovered = false
 
-    /// Watches an in-progress Media drag and, if it ends outside Lutty's windows, shows a single notice
-    /// when any dragged original holds a location. Does zero file I/O while the drag is in progress.
-    func beginExternalDragWatch(
+    init() {
+        let becomeActive = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.handleAppDidBecomeActive()
+            }
+        }
+        let resignActive = NotificationCenter.default.addObserver(
+            forName: NSApplication.didResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.handleAppDidResignActive()
+            }
+        }
+        teardownBag.storeNotificationObserver("didBecomeActive", token: becomeActive)
+        teardownBag.storeNotificationObserver("didResignActive", token: resignActive)
+    }
+
+    deinit {
+        teardownBag.cancelAll()
+    }
+
+    /// Remembers the dragged Media original(s) with zero file I/O. The notice is shown if the drag
+    /// leaves Lutty's window, at most once per drag.
+    func beginDrag(
         urls: [URL],
-        knownMetadata: @escaping @MainActor (URL) -> MediaMetadata?,
-        adoptMetadata: @escaping @MainActor ([URL: MediaMetadata], [URL: UnifyFileFingerprint]) -> Void,
-        exportsLeaveItOut: Bool
+        knownMetadata: @escaping @MainActor (URL) -> MediaMetadata?
     ) {
-        cancelPendingDrag()
         let unique = Self.deduplicated(urls)
-        guard !unique.isEmpty else { return }
-
-        activeDragID &+= 1
-        let dragID = activeDragID
-        pendingDrag = PendingDrag(
-            id: dragID,
-            urls: unique,
-            knownMetadata: knownMetadata,
-            adoptMetadata: adoptMetadata,
-            exportsLeaveItOut: exportsLeaveItOut
-        )
-
-        localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseUp]) { [weak self] event in
-            MainActor.assumeIsolated {
-                guard let self, self.pendingDrag?.id == dragID else { return }
-                if event.type == .keyDown, event.keyCode == 53 {
-                    self.cancelPendingDrag()
-                } else if event.type == .leftMouseUp {
-                    self.finishPendingDrag(id: dragID)
-                }
-            }
-            return event
+        guard !unique.isEmpty else {
+            activeDrag = nil
+            return
         }
-        globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseUp) { [weak self] _ in
-            Task { @MainActor in
-                self?.finishPendingDrag(id: dragID)
-            }
-        }
+        activeDrag = ActiveDrag(urls: unique, knownMetadata: knownMetadata)
+    }
 
-        // CoreDrag runs its own event-tracking loop and can consume leftMouseUp before event monitors see it.
-        // Watching button release on a short bounded timer catches drop completion without delaying the drag.
-        dragWatchTask = Task { @MainActor [weak self] in
-            let deadline = ContinuousClock.now.advanced(by: .seconds(60))
-            while !Task.isCancelled, ContinuousClock.now < deadline {
-                do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
-                guard let self, self.pendingDrag?.id == dragID else { return }
-                if (NSEvent.pressedMouseButtons & 1) == 0 {
-                    self.finishPendingDrag(id: dragID)
-                    return
-                }
-            }
-            self?.cancelPendingDrag()
+    /// Called by the window-level SwiftUI drop target's `isTargeted` callback. When targeting drops
+    /// to `false` and the pointer is outside every Lutty window (not merely entering a nested drop
+    /// target), shows the notice once using already-known metadata only (never reading disk).
+    func handleWindowDragTargeting(_ targeted: Bool) {
+        guard !targeted, var drag = activeDrag, !drag.notified else { return }
+        guard !Self.isPointInsideAnyLuttyWindow(NSEvent.mouseLocation) else { return }
+        drag.notified = true
+        activeDrag = drag
+
+        let located = drag.urls.count(where: { url in
+            drag.knownMetadata(url).flatMap(MediaPlaces.Coordinate.init) != nil
+        })
+        if let text = MediaPlaces.originalLocationNotice(located: located, total: drag.urls.count) {
+            show(text)
         }
     }
 
+    /// Forgets the remembered drag once dropped inside Lutty or superseded.
+    func clearActiveDrag() {
+        activeDrag = nil
+    }
+
     /// Shows a single plain-English notice if any of `urls` holds a location, using cached metadata when
-    /// available and reading lightweight headers off the main actor only for files not yet read.
+    /// available and reading lightweight headers off the main actor only for files not yet read (for
+    /// menu commands such as Show in Finder, never during a drag).
     func notifyIfLocated(
         urls: [URL],
         knownMetadata: @escaping @MainActor (URL) -> MediaMetadata?,
-        adoptMetadata: @escaping @MainActor ([URL: MediaMetadata], [URL: UnifyFileFingerprint]) -> Void,
-        exportsLeaveItOut: Bool
+        adoptMetadata: @escaping @MainActor ([URL: MediaMetadata], [URL: UnifyFileFingerprint]) -> Void
     ) {
         let unique = Self.deduplicated(urls)
         guard !unique.isEmpty else { return }
@@ -115,11 +124,7 @@ final class OriginalLocationNoticeCenter: ObservableObject {
         }
 
         if unknown.isEmpty {
-            if let text = MediaPlaces.originalLocationNotice(
-                located: knownLocated,
-                total: unique.count,
-                exportsLeaveItOut: exportsLeaveItOut
-            ) {
+            if let text = MediaPlaces.originalLocationNotice(located: knownLocated, total: unique.count) {
                 show(text)
             }
             return
@@ -129,7 +134,7 @@ final class OriginalLocationNoticeCenter: ObservableObject {
         let initialLocated = knownLocated
         let batch = Array(unknown.prefix(64))
         lookupTask = Task { @MainActor [weak self] in
-            let loaded = await Task.detached(priority: .utility) { () -> (results: [URL: MediaMetadata], prints: [URL: UnifyFileFingerprint]) in
+            let read = Task.detached(priority: .utility) { () -> (results: [URL: MediaMetadata], prints: [URL: UnifyFileFingerprint]) in
                 var prints: [URL: UnifyFileFingerprint] = [:]
                 var present: [URL] = []
                 for url in batch {
@@ -142,16 +147,14 @@ final class OriginalLocationNoticeCenter: ObservableObject {
                 guard !present.isEmpty, !Task.isCancelled else { return ([:], prints) }
                 let results = (try? await MediaMetadataReader.readCatalog(present)) ?? [:]
                 return (results, prints)
-            }.value
+            }
+            let loaded = await withTaskCancellationHandler(operation: { await read.value },
+                                                           onCancel: { read.cancel() })
             guard !Task.isCancelled, let self else { return }
             self.lookupTask = nil
             adoptMetadata(loaded.results, loaded.prints)
-            let extraLocated = loaded.results.values.count { MediaPlaces.Coordinate($0) != nil }
-            if let text = MediaPlaces.originalLocationNotice(
-                located: initialLocated + extraLocated,
-                total: totalCount,
-                exportsLeaveItOut: exportsLeaveItOut
-            ) {
+            let extraLocated = loaded.results.values.count(where: { MediaPlaces.Coordinate($0) != nil })
+            if let text = MediaPlaces.originalLocationNotice(located: initialLocated + extraLocated, total: totalCount) {
                 self.show(text)
             }
         }
@@ -160,16 +163,22 @@ final class OriginalLocationNoticeCenter: ObservableObject {
     func show(_ message: String) {
         let notice = Notice(message: message)
         current = notice
-        scheduleExpiry(for: notice.id)
         luttyAnnounce(message)
+        if NSApp?.isActive ?? true, !isHovered {
+            scheduleExpiry(for: notice.id)
+        } else {
+            expiry?.cancel()
+            expiry = nil
+        }
     }
 
     func hold(_ holding: Bool) {
+        isHovered = holding
         guard let current else { return }
         if holding {
             expiry?.cancel()
             expiry = nil
-        } else {
+        } else if NSApp?.isActive ?? true {
             scheduleExpiry(for: current.id)
         }
     }
@@ -177,35 +186,21 @@ final class OriginalLocationNoticeCenter: ObservableObject {
     func dismiss() {
         expiry?.cancel()
         expiry = nil
+        isHovered = false
         current = nil
-    }
-
-    func cancelPendingDrag() {
-        dragWatchTask?.cancel()
-        dragWatchTask = nil
-        if let localMonitor {
-            NSEvent.removeMonitor(localMonitor)
-            self.localMonitor = nil
-        }
-        if let globalMonitor {
-            NSEvent.removeMonitor(globalMonitor)
-            self.globalMonitor = nil
-        }
-        pendingDrag = nil
     }
 
     // MARK: - Helpers
 
-    private func finishPendingDrag(id: UInt64) {
-        guard let drag = pendingDrag, drag.id == id else { return }
-        cancelPendingDrag()
-        guard !Self.isPointInsideThisApp(NSEvent.mouseLocation) else { return }
-        notifyIfLocated(
-            urls: drag.urls,
-            knownMetadata: drag.knownMetadata,
-            adoptMetadata: drag.adoptMetadata,
-            exportsLeaveItOut: drag.exportsLeaveItOut
-        )
+    private func handleAppDidBecomeActive() {
+        guard let current, !isHovered else { return }
+        scheduleExpiry(for: current.id)
+    }
+
+    private func handleAppDidResignActive() {
+        expiry?.cancel()
+        expiry = nil
+        activeDrag = nil
     }
 
     private func scheduleExpiry(for id: UUID) {
@@ -216,14 +211,17 @@ final class OriginalLocationNoticeCenter: ObservableObject {
             guard let self, self.current?.id == id else { return }
             self.current = nil
             self.expiry = nil
+            self.isHovered = false
         }
     }
 
-    /// True when the topmost visible window at `screenPoint` belongs to Lutty.
-    static func isPointInsideThisApp(_ screenPoint: NSPoint) -> Bool {
-        let windowNumber = NSWindow.windowNumber(at: screenPoint, belowWindowWithWindowNumber: 0)
-        guard windowNumber > 0 else { return false }
-        return NSApp.window(withWindowNumber: windowNumber) != nil
+    /// True when `screenPoint` lies inside any visible Lutty window.
+    static func isPointInsideAnyLuttyWindow(_ screenPoint: NSPoint) -> Bool {
+        guard let windows = NSApp?.windows else { return false }
+        return windows.contains { window in
+            window.isVisible && !window.isMiniaturized && !window.ignoresMouseEvents
+                && window.alphaValue > 0 && window.frame.contains(screenPoint)
+        }
     }
 
     private static func deduplicated(_ urls: [URL]) -> [URL] {
@@ -269,15 +267,11 @@ struct OriginalLocationNoticeBanner: View {
 
 @MainActor
 extension Workspace {
-    /// Starts a non-blocking original-file drag out of Media and watches whether it lands outside Lutty.
+    /// Starts a non-blocking original-file drag out of Media and remembers it until dropped inside Lutty or superseded.
     func dragOriginalFromMedia(_ url: URL) -> NSItemProvider {
-        originalLocationNotices.beginExternalDragWatch(
+        originalLocationNotices.beginDrag(
             urls: [url],
-            knownMetadata: { [weak self] item in self?.mediaCatalog.metadata(for: item) },
-            adoptMetadata: { [weak self] results, prints in
-                self?.mediaCatalog.adoptBackgroundMetadata(results, fingerprints: prints)
-            },
-            exportsLeaveItOut: !exportLocation
+            knownMetadata: { [weak self] item in self?.mediaCatalog.metadata(for: item) }
         )
         return NSItemProvider(object: url as NSURL)
     }
@@ -291,8 +285,7 @@ extension Workspace {
             knownMetadata: { [weak self] item in self?.mediaCatalog.metadata(for: item) },
             adoptMetadata: { [weak self] results, prints in
                 self?.mediaCatalog.adoptBackgroundMetadata(results, fingerprints: prints)
-            },
-            exportsLeaveItOut: !exportLocation
+            }
         )
     }
 }

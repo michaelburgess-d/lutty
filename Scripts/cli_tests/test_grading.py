@@ -2518,7 +2518,12 @@ def drone_eis_stabilisation(cli, root):
         st = cli.call("picture", "stabilize", "--status", "--file", clip)
         assert "cameraStabilisation" not in st and "note" not in st, st
 
-    # 3. Enhance refuses to turn on stabilisation for EIS:RS and EIS:HS clips.
+    # 3. Enhance refuses to turn on stabilisation for EIS:RS and EIS:HS clips, and warns in plan even when unchecked.
+    dry_run = cli.call("edit", "enhance", "--dry-run", "--file", rocksteady)
+    dry_plan = next(p for p in dry_run["results"][0]["plan"] if p["step"] == "stabilise")
+    assert dry_plan["enabled"] is False, dry_plan
+    assert dry_plan["summary"] == expected_notice, dry_plan
+
     for clip in (rocksteady, horizonsteady):
         enhanced = cli.call("edit", "enhance", "--steps", "stabilise", "--file", clip)
         item = enhanced["results"][0]
