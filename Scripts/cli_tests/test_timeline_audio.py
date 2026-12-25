@@ -1809,11 +1809,10 @@ def picture_replace_screen(cli, root):
         ["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=64x36:rate=30:duration=1", "-c:v", "libx264",
          "-pix_fmt", "yuv420p", str(detailed)], check=True)
     cli.call("picture", "replace", "set", "--file", clip, "--start", "0.5", "--end", "1.5", "--source", detailed)
-    picked = cli.call("frames", "extract", root / "picked", "--from", "1.6", "--to", "2.9", "--count", "1",
+    picked = cli.call("frames", "extract", root / "picked", "--from", "1.1", "--to", "2.4", "--count", "1",
                       "--pick", "best", "--render", "edited", "--dry-run")
     [frame] = picked["picks"]
-    # Edited 0.5 to 1.5 s is 1.0 to 2.0 s in the file.
-    assert frame["source"] < 2.05, frame
+    assert frame["time"] < 1.5, frame
     cli.call("history", "undo")
 
     removed = cli.call("picture", "replace", "remove", "--file", str(clip), "--all")
