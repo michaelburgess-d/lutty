@@ -19,26 +19,43 @@ struct NLETimelineTests {
             TimelineTransition(incomingSectionID: shots[$0].sectionID, duration: 0.4, audioSplitOffset: -0.2)
         }
         timeline.transitions = transitions
+        #expect(SingleClipShotNaming.formatVolume(4.0) == "+4.0 dB")
+        #expect(SingleClipShotNaming.formatVolume(-3.0) == "−3.0 dB")
+        #expect(SingleClipShotNaming.formatVolume(0.0) == "0.0 dB")
+        #expect(SingleClipShotNaming.formatVolume(-0.04) == "0.0 dB")
+        let volumes = [4.0, -3.0, -3.0, 2.5]
+        for (shot, gain) in zip(shots, volumes) {
+            try #require(timeline.setShotVolume(segmentID: shot.id, gainDB: gain, sourceDuration: source) == true)
+        }
+        let shotsWithVolumes = timeline.segments(sourceDuration: source)
 
-        // A head trim, two cut rolls and a tail trim leave every cut in place, so every transition stays.
+        // A head trim, two cut rolls and a tail trim leave every cut in place, so every transition and volume stays.
         let trims: [(shot: Int, edge: NLETrimEdge, delta: Double)] = [
             (0, .leading, 0.5), (1, .trailing, 0.5), (2, .leading, -0.5), (3, .trailing, -0.5),
         ]
         for trim in trims {
             let outcome = try #require(SingleClipTimelineOperations.trimEdge(
-                timeline: timeline, segments: shots, segmentID: shots[trim.shot].id, edge: trim.edge,
+                timeline: timeline, segments: shotsWithVolumes, segmentID: shotsWithVolumes[trim.shot].id, edge: trim.edge,
                 deltaSeconds: trim.delta, sourceDuration: 12))
             #expect(outcome.timeline.transitions == transitions, "shot \(trim.shot) \(trim.edge)")
+            #expect(outcome.timeline.segments(sourceDuration: source).map(\.gainDB) == volumes, "shot \(trim.shot) \(trim.edge)")
         }
 
-        // Removing a cut takes only that cut's own transition.
-        func removing(_ left: Int) throws -> [TimelineTransition] {
-            let join = "join:\(shots[left].id.uuidString)->\(shots[left + 1].id.uuidString)"
+        // Removing a cut takes only that cut's own transition and keeps the left shot's volume.
+        func removing(_ left: Int) throws -> SingleClipTimelineOperations.ActionOutcome {
+            let join = "join:\(shotsWithVolumes[left].id.uuidString)->\(shotsWithVolumes[left + 1].id.uuidString)"
             return try #require(SingleClipTimelineOperations.removeCut(
-                timeline: timeline, segments: shots, joinID: join, sourceDuration: 12)).timeline.transitions
+                timeline: timeline, segments: shotsWithVolumes, joinID: join, sourceDuration: 12))
         }
-        #expect(try removing(1) == transitions)
-        #expect(try removing(0) == [transitions[1]])
+        let sameVolumeHeal = try removing(1)
+        #expect(sameVolumeHeal.timeline.transitions == transitions)
+        #expect(sameVolumeHeal.timeline.segments(sourceDuration: source).map(\.gainDB) == [4.0, -3.0, 2.5])
+        #expect(sameVolumeHeal.confirmation == "Removed cut between Shot 2 and Shot 3 — ⌘Z restores it.")
+
+        let differingVolumeHeal = try removing(0)
+        #expect(differingVolumeHeal.timeline.transitions == [transitions[1]])
+        #expect(differingVolumeHeal.timeline.segments(sourceDuration: source).map(\.gainDB) == [4.0, -3.0, 2.5])
+        #expect(differingVolumeHeal.confirmation == "Removed the cut. The shot uses Shot 1's volume, +4.0 dB — ⌘Z restores it.")
 
         // Shots that differ in speed, sound or ramp can't be joined.
         let double = try #require(RationalRate(numerator: 2, denominator: 1))

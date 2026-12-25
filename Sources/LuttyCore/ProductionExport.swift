@@ -1171,11 +1171,13 @@ public enum ProductionExport {
                     if loudness.map({ !$0.matches(video.asset, edits: exportGrade.audio, deliveries: deliveries) }) ?? true {
                         let transitions = video.resolvedTransitions(for: exportGrade.timeline)
                         for track in video.audio {
-                            _ = try await audioCalibration.boundaries(for: track, transitions: transitions)
+                            _ = try await audioCalibration.boundaries(for: track, transitions: transitions,
+                                                                      levels: video.shotLevels)
                         }
                         loudness = try await AudioEditing.measureLoudness(
                             for: video.asset, edits: exportGrade.audio, deliveries: deliveries,
-                            boundaryPlans: audioCalibration.boundaryPlans, tracks: video.audio,
+                            boundaryPlans: audioCalibration.boundaryPlans, transitions: transitions,
+                            levels: video.shotLevels, tracks: video.audio,
                             tapes: audioCalibration.tapes)
                     }
                 }

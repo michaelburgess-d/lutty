@@ -48,6 +48,21 @@ struct CompositeTransitionSoundMediaTests {
         }
         #expect(sound.session.issue == nil)
 
+        // A volume on a shot, with nothing cut, is heard in both too.
+        var volumes = Grade()
+        let second = volumes.timeline.split(at: 0.8, sourceDuration: 1)
+        let tail = try #require(second)
+        let set = volumes.timeline.setShotVolume(segmentID: tail, gainDB: 12, sourceDuration: sourceDuration)
+        #expect(set)
+        let map = try #require(CompositeSourceEditOverrides.from(grade: volumes, sourceDuration: sourceDuration).timeMap)
+        let raised = try await exportedSound(source, timeMap: map)
+        let raisedSound = try #require(try await CompositeEditedSound.load(
+            url: source, timeMap: map, audioEdits: AudioEdits(), waitsForRenderer: true))
+        for samples in [raised, try await previewedSound(raisedSound, frames: 48_000)] {
+            let change = level(samples[40_800..<45_600]) / level(samples[31_200..<36_000])
+            #expect(abs(change - pow(10, 12.0 / 20)) < 0.05, "The volume changed the sound by \(change)")
+        }
+
         // A muted source makes no sound to preview.
         var muted = AudioEdits()
         muted.muted = true

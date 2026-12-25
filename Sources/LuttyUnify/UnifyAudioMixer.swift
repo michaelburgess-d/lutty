@@ -527,7 +527,7 @@ private final class ClipDecoder {
                                 duration: CMTime(seconds: length + 0.05, preferredTimescale: 48_000))
         // Each track is ramped at its own cuts before the tracks are summed.
         reader = try UnifyPCMStream(asset: clip.asset, tracks: clip.audio, rate: UnifyAudioMixer.rate, channels: 2,
-                                    timeRange: range, fades: clip.audioFades)
+                                    timeRange: range, fades: clip.audioFades, levels: clip.shotLevels)
         cursor = first
         endFrame = first + count
     }

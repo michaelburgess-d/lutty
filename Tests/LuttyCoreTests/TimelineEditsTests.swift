@@ -51,6 +51,109 @@ struct TimelineEditsTests {
         #expect(edits.segments(sourceDuration: sourceDuration).last?.id == next)
         let encoded = try JSONEncoder().encode(edits)
         #expect(try JSONDecoder().decode(TimelineEdits.self, from: encoded) == edits)
+
+        // Legacy JSON without `gainDB` decodes as 0 and re-encodes byte-identically.
+        let sortedEncoder = JSONEncoder()
+        sortedEncoder.outputFormatting = [.sortedKeys]
+        let baselineBytes = try sortedEncoder.encode(edits)
+        #expect(!String(decoding: baselineBytes, as: UTF8.self).contains("\"gainDB\""))
+        let redecoded = try JSONDecoder().decode(TimelineEdits.self, from: baselineBytes)
+        #expect(try sortedEncoder.encode(redecoded) == baselineBytes)
+
+        // Malformed, out-of-range, and removed-section gainDB values decode safely.
+        let malformedJSON = Data(#"""
+        {
+          "rippleDelete": true,
+          "sections": [
+            {"id":"00000000-0000-0000-0000-000000000000","start":0,"disposition":"keep","gainDB":"loud"},
+            {"id":"00000000-0000-0000-0000-000000000001","start":2,"disposition":"keep","gainDB":40.0},
+            {"id":"00000000-0000-0000-0000-000000000002","start":4,"disposition":"keep","gainDB":-50.0},
+            {"id":"00000000-0000-0000-0000-000000000003","start":6,"disposition":"remove","gainDB":6.0}
+          ]
+        }
+        """#.utf8)
+        let decodedMalformed = try JSONDecoder().decode(TimelineEdits.self, from: malformedJSON)
+        let decodedSegs = decodedMalformed.segments(sourceDuration: 10.0)
+        #expect(decodedSegs.map(\.gainDB) == [0.0, 12.0, -24.0])
+        #expect(decodedMalformed.canonicalCacheProjection.map(\.gainDB) == [nil, 12.0, -24.0, nil])
+
+        // Per-shot volume: range, flags, summary, inheritance, Silent/freeze/gap guards, and reset.
+        let cmDuration = CMTime(value: 12, timescale: 1)
+        var vol = TimelineEdits()
+        let firstID = try #require(vol.segments(sourceDuration: cmDuration).first?.id)
+        #expect(TimelineEdits.shotVolumeRange == -24...12)
+        #expect(!vol.hasShotVolumes && !vol.changesShotLevels && !vol.hasEdits)
+        #expect(vol.setShotVolume(segmentID: firstID, gainDB: .nan, sourceDuration: cmDuration) == false)
+        #expect(vol.setShotVolume(segmentID: firstID, gainDB: .infinity, sourceDuration: cmDuration) == false)
+        #expect(vol.setShotVolume(segmentID: UUID(), gainDB: 3.0, sourceDuration: cmDuration) == false)
+        #expect(vol.setShotVolume(segmentID: firstID, gainDB: 4.5, sourceDuration: cmDuration) == true)
+        #expect(vol.setShotVolume(segmentID: firstID, gainDB: 4.5, sourceDuration: cmDuration) == true)
+        #expect(vol.shotVolume(segmentID: firstID) == 4.5)
+        #expect(vol.hasShotVolumes && vol.hasEdits && vol.changesShotLevels)
+        #expect(!vol.changesPlayback && !vol.hasRetimeEdits)
+        #expect(vol.canonicalCacheProjection.first?.gainDB == 4.5)
+
+        var volGrade = Grade()
+        volGrade.timeline = vol
+        #expect(EditSummaryGenerator.sectionSummary(for: .timeline, in: EditSummaryInput(grade: volGrade, sourceDuration: 12.0)) == "Shot volume")
+        #expect(EditSummaryGenerator.sectionSummary(for: .timeline, in: EditSummaryInput(grade: volGrade, sourceDuration: nil)) == "Shot volume")
+
+        // Out-of-range clamps on direct API; split and freeze preserve volume.
+        #expect(vol.setShotVolume(segmentID: firstID, gainDB: 20.0, sourceDuration: cmDuration) == true)
+        #expect(vol.shotVolume(segmentID: firstID) == 12.0)
+        #expect(vol.setShotVolume(segmentID: firstID, gainDB: 4.5, sourceDuration: cmDuration) == true)
+        let secondIDAdded = vol.split(at: CMTime(value: 4, timescale: 1), sourceDuration: cmDuration)
+        let secondID = try #require(secondIDAdded)
+        #expect(vol.segments(sourceDuration: cmDuration).map(\.gainDB) == [4.5, 4.5])
+        volGrade.timeline = vol
+        #expect(EditSummaryGenerator.sectionSummary(for: .timeline, in: EditSummaryInput(grade: volGrade, sourceDuration: 12.0)) == "Cuts · Shot volume")
+        #expect(EditSummaryGenerator.sectionSummary(for: .timeline, in: EditSummaryInput(grade: volGrade, sourceDuration: nil)) == "Cuts · Shot volume")
+
+        let freezeIDAdded = vol.insertFreezeFrame(at: CMTime(value: 2, timescale: 1), duration: CMTime(value: 1, timescale: 1), sourceDuration: cmDuration)
+        let freezeID = try #require(freezeIDAdded)
+        let withFreeze = vol.segments(sourceDuration: cmDuration)
+        let freezeSeg = try #require(withFreeze.first { $0.id == freezeID })
+        #expect(freezeSeg.gainDB == 0 && vol.shotVolume(segmentID: freezeID) == nil)
+        #expect(vol.setShotVolume(segmentID: freezeID, gainDB: 2.0, sourceDuration: cmDuration) == false)
+        #expect(withFreeze.filter { $0.kind == .clip }.allSatisfy { $0.gainDB == 4.5 })
+        #expect(vol.removeFreezeFrame(segmentID: freezeID) == true)
+
+        // Speed change and Reset Speed leave volume intact; Silent rejects volume edits but preserves stored value.
+        let doubleRate = try #require(RationalRate(numerator: 2, denominator: 1))
+        #expect(vol.setSpeed(segmentID: secondID, rate: doubleRate, sourceDuration: cmDuration) == true)
+        #expect(vol.shotVolume(segmentID: secondID) == 4.5)
+        #expect(vol.resetSpeed(segmentID: secondID, sourceDuration: cmDuration) == true)
+        #expect(vol.shotVolume(segmentID: secondID) == 4.5)
+
+        let unitRate = try #require(RationalRate(numerator: 1, denominator: 1))
+        #expect(vol.setSpeed(segmentID: secondID, rate: unitRate, audioMode: .mute, sourceDuration: cmDuration) == true)
+        #expect(vol.segments(sourceDuration: cmDuration).first { $0.id == secondID }?.gainDB == 4.5)
+        #expect(vol.setShotVolume(segmentID: secondID, gainDB: -2.0, sourceDuration: cmDuration) == false)
+        #expect(vol.shotVolume(segmentID: secondID) == 4.5)
+
+        // setAllShotVolumes sets audible clips only; 0 resets all including Silent shots' stored values.
+        #expect(vol.setAllShotVolumes(gainDB: -3.0, sourceDuration: cmDuration) == true)
+        #expect(vol.shotVolume(segmentID: firstID) == -3.0 && vol.shotVolume(segmentID: secondID) == 4.5)
+        #expect(vol.setAllShotVolumes(gainDB: 0, sourceDuration: cmDuration) == true)
+        #expect(!vol.hasShotVolumes && vol.shotVolume(segmentID: firstID) == 0 && vol.shotVolume(segmentID: secondID) == 0)
+
+        // Gap keeps stored volume while reporting 0 on its segment; ripple delete and reset drop it.
+        #expect(vol.setShotVolume(segmentID: firstID, gainDB: 3.0, sourceDuration: cmDuration) == true)
+        var gapVol = vol
+        gapVol.rippleDelete = false
+        #expect(gapVol.delete(segmentID: firstID, sourceDuration: sourceDuration) == true)
+        let gapSeg = try #require(gapVol.segments(sourceDuration: cmDuration).first { $0.isGap })
+        #expect(gapSeg.gainDB == 0 && gapVol.shotVolume(segmentID: gapSeg.id) == nil)
+        #expect(gapVol.setShotVolume(segmentID: gapSeg.id, gainDB: 1.0, sourceDuration: cmDuration) == false)
+        #expect(gapVol.hasShotVolumes && !gapVol.changesShotLevels)
+
+        var rippleVol = vol
+        rippleVol.rippleDelete = true
+        #expect(rippleVol.delete(segmentID: firstID, sourceDuration: sourceDuration) == true)
+        #expect(!rippleVol.hasShotVolumes && !rippleVol.changesShotLevels)
+
+        vol.reset()
+        #expect(!vol.hasShotVolumes && !vol.hasEdits)
     }
 
     @Test(arguments: [TimelineEdits.TrimSide.start, .end], [true, false])
@@ -179,13 +282,14 @@ struct TimelineEditsTests {
         let whole = try #require(retimed.segments(sourceDuration: duration).first).id
         let double = try #require(RationalRate(numerator: 2, denominator: 1))
         let hurried = retimed.setSpeed(segmentID: whole, rate: double, sourceDuration: duration)
+        let volumed = retimed.setShotVolume(segmentID: whole, gainDB: 3.5, sourceDuration: duration)
         let cut = retimed.keepOnlyMoments([kept, suggested], scope: .all, sourceDuration: duration)
-        #expect(hurried && cut)
+        #expect(hurried && volumed && cut)
         #expect(shapes(retimed, duration: duration) == [
             SegmentShape(kind: .clip, sourceStart: 2, sourceEnd: 5), SegmentShape(kind: .clip, sourceStart: 10, sourceEnd: 14),
         ])
         let retimedShots = retimed.segments(sourceDuration: duration)
-        #expect(retimedShots.allSatisfy { $0.rationalRate == double } && abs((retimedShots.last?.end ?? 0) - 3.5) < 1e-6)
+        #expect(retimedShots.allSatisfy { $0.rationalRate == double && $0.gainDB == 3.5 } && abs((retimedShots.last?.end ?? 0) - 3.5) < 1e-6)
         let cutAgain = retimed.keepOnlyMoments([kept, suggested], scope: .all, sourceDuration: duration)
         var untouched = TimelineEdits()
         let cutToNothing = untouched.keepOnly(sourceRanges: [], sourceDuration: duration)

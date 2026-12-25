@@ -415,6 +415,45 @@ struct SpeedChangesTests {
         let curve = try replay(from: plain, to: ramped, on: plain, version: 15).segments(sourceDuration: duration)
         #expect(curve.map(\.ramp) == [.pulseSlowMo()])
         #expect(curve.first?.audioMode == .varispeed && curve.first?.slowMotionMethod == .opticalFlow)
+
+        // Per-shot volume changes version at 20, inherit across splits, and replay after a split in one step.
+        let louder = try edited(plain) { $0.setShotVolume(segmentID: owner, gainDB: 4.5, sourceDuration: duration) }
+        let replayedVolume = try replay(from: plain, to: louder, on: plain, version: 20)
+        #expect(replayedVolume.shotVolume(segmentID: owner) == 4.5)
+        #expect(replayedVolume.segments(sourceDuration: duration).map(\.gainDB) == [4.5])
+
+        let splitSameVolume = try edited(louder) { $0.split(at: CMTime(value: 1, timescale: 2), sourceDuration: duration) != nil }
+        let splitOnlyStep = try #require(try AutomationStep.capture(before: louder, after: splitSameVolume, title: "Split"))
+        let splitOnlyFlow = AutomationWorkflow(name: "Split", steps: [splitOnlyStep])
+        #expect(splitOnlyFlow.version < 20)
+        let targetWithOwnVol = try edited(plain) { $0.setShotVolume(segmentID: owner, gainDB: 2.0, sourceDuration: duration) }
+        let inheritedVol = try splitOnlyFlow.prepared(availableStyles: [:])
+            .apply(to: targetWithOwnVol, isVideo: true, sourceDuration: duration.seconds).timeline
+        #expect(inheritedVol.segments(sourceDuration: duration).map(\.gainDB) == [2.0, 2.0])
+
+        let splitRightID = try #require(splitSameVolume.timeline.segments(sourceDuration: duration).last).id
+        let splitAndVol = try edited(splitSameVolume) { $0.setShotVolume(segmentID: splitRightID, gainDB: -3.0, sourceDuration: duration) }
+        let replayedSplitVol = try replay(from: louder, to: splitAndVol, on: targetWithOwnVol, version: 20)
+        #expect(replayedSplitVol.segments(sourceDuration: duration).map(\.gainDB) == [2.0, -3.0])
+
+        // Old workflow JSON without `levelChanges` still decodes and validates; invalid levelChanges fail validation.
+        let legacyCutStep = try #require(try AutomationStep.capture(before: plain, after: cut, title: "Cut"))
+        let legacyFlowData = try JSONEncoder().encode(AutomationWorkflow(name: "Legacy", steps: [legacyCutStep]))
+        #expect(!String(decoding: legacyFlowData, as: UTF8.self).contains("levelChanges"))
+        let decodedLegacy = try JSONDecoder().decode(AutomationWorkflow.self, from: legacyFlowData)
+        try decodedLegacy.validate()
+
+        let invalidLevelJSON = Data(#"""
+        {
+          "reset": false,
+          "addedBoundaries": [],
+          "removedBoundaries": [],
+          "dispositions": [],
+          "levelChanges": [{"start":{"value":0,"timescale":120000},"gainDB":25.0}]
+        }
+        """#.utf8)
+        let invalidLevelChange = try JSONDecoder().decode(TimelineEdits.AutomationChange.self, from: invalidLevelJSON)
+        #expect(throws: LuttyError.self) { try invalidLevelChange.validate() }
     }
 
     /// Undoing a split by replay joins two shots, so it is refused when they no longer match.
@@ -490,6 +529,21 @@ struct SpeedChangesTests {
             #expect(throws: LuttyError.self) { try differing.applyAutomationChange(thaw, sourceDuration: sourceDuration.seconds) }
             #expect(differing == before)
         }
+
+        // Joining two shots with differing volumes succeeds, keeps the left volume, and replays any later change.
+        var differingVolumes = target
+        try #require(differingVolumes.setShotVolume(segmentID: owner, gainDB: 4.0, sourceDuration: sourceDuration) == true)
+        try #require(differingVolumes.setShotVolume(segmentID: second, gainDB: -3.0, sourceDuration: sourceDuration) == true)
+        var joinedVolumes = differingVolumes
+        try joinedVolumes.applyAutomationChange(join, sourceDuration: sourceDuration.seconds)
+        #expect(joinedVolumes.segments(sourceDuration: sourceDuration).filter { $0.kind == .clip }.map(\.gainDB) == [4.0])
+
+        var joinedAndAdjusted = joinedVolumes
+        try #require(joinedAndAdjusted.setShotVolume(segmentID: owner, gainDB: 6.0, sourceDuration: sourceDuration) == true)
+        let mergeAndBoost = try #require(joinedAndAdjusted.automationChange(from: differingVolumes, resetCuts: false))
+        var replayedMergeBoost = differingVolumes
+        try replayedMergeBoost.applyAutomationChange(mergeAndBoost, sourceDuration: sourceDuration.seconds)
+        #expect(replayedMergeBoost.segments(sourceDuration: sourceDuration).filter { $0.kind == .clip }.map(\.gainDB) == [6.0])
     }
 
     @Test func linearFrameBlendOperatesInLinearLightOnGradeEngineWorkingSpaceAndPreservesHDR() throws {

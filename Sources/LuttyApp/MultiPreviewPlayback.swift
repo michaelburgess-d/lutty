@@ -132,6 +132,8 @@ final class MultiPreviewCellModel: ObservableObject {
 
     // Audio edits, attached as the workspace's player attaches them while the cell is heard.
     fileprivate var audioEdits: AudioEdits?
+    /// The shot volumes set with `audioEdits`.
+    fileprivate var audioLevels = ShotLevels.none
     fileprivate var audioSession: AudioEditing.PlaybackSession?
     fileprivate var audioTask: Task<Void, Never>?
     fileprivate var loudness: AudioEditing.LoudnessAnalysis?
@@ -1325,13 +1327,15 @@ final class MultiPreviewModel: ObservableObject {
         }
         let edits = rawAudio.resolvingLoudnessTarget(
             ProductionExport.defaultLoudnessTarget(forPreset: workspace.activeExportPresetID))
-        if cell.audioEdits == edits {
+        let levels = ShotLevels(segments: cell.segments, timeline: grade.timeline)
+        if cell.audioEdits == edits, cell.audioLevels == levels {
             if cell.retimedCarrier != nil, cell.audioSession != nil, item.audioMix != nil, cellShouldBeHeard(cell) {
                 cell.player?.isMuted = false
             }
             return
         }
         cell.audioEdits = edits
+        cell.audioLevels = levels
         let asset = item.asset
         let carrier = cell.retimedCarrier
         let source = carrier?.playbackSource ?? AudioEditing.PlaybackSource(asset)
@@ -1340,10 +1344,10 @@ final class MultiPreviewModel: ObservableObject {
         let transitions = ResolvedTransitionSpan.resolve(
             transitions: grade.timeline.transitions, segments: cell.segments, sourceDurationSeconds: cell.sourceDuration)
         let cached = edits.normalizeLoudness
-            ? cell.loudness.flatMap { $0.matches(source, edits: edits, transitions: transitions) ? $0 : nil } : nil
+            ? cell.loudness.flatMap { $0.matches(source, edits: edits, levels: levels, transitions: transitions) ? $0 : nil } : nil
         // RNNoise and Voice Isolation set the chain's latency, so turning one on builds a new session.
         let current = cell.audioSession
-        let existing = current?.update(edits: edits, analysis: cached) == true ? current : nil
+        let existing = current?.update(edits: edits, levels: levels, analysis: cached) == true ? current : nil
         let needsAnalysis = edits.normalizeLoudness && !edits.silencesTrack && cached == nil
         if existing != nil {
             if carrier != nil, item.audioMix != nil, cellShouldBeHeard(cell) {
@@ -1362,12 +1366,14 @@ final class MultiPreviewModel: ObservableObject {
                     var initial = edits
                     if needsAnalysis { initial.normalizeLoudness = false }
                     let built = if let carrier {
-                        try await carrier.replacingAudio(edits: initial, analysis: cached, startingAt: item.currentTime())
+                        try await carrier.replacingAudio(edits: initial, levels: levels, analysis: cached,
+                                                         startingAt: item.currentTime())
                     } else {
-                        try await AudioEditing.playbackSession(for: source, edits: initial, analysis: cached,
+                        try await AudioEditing.playbackSession(for: source, edits: initial, levels: levels, analysis: cached,
                                                                transitions: transitions)
                     }
-                    guard !Task.isCancelled, cell.player?.currentItem === item, cell.audioEdits == edits else { return }
+                    guard !Task.isCancelled, cell.player?.currentItem === item, cell.audioEdits == edits,
+                      cell.audioLevels == levels else { return }
                     if carrier == nil || built != nil { item.audioMix = built?.mix }
                     cell.audioSession = built?.session
                     if carrier != nil {
@@ -1378,10 +1384,12 @@ final class MultiPreviewModel: ObservableObject {
                     session = built.session
                 }
                 guard needsAnalysis else { return }
-                let analysis = try await AudioEditing.measureLoudness(for: source, edits: edits, transitions: transitions)
-                guard !Task.isCancelled, cell.player?.currentItem === item, cell.audioEdits == edits else { return }
+                let analysis = try await AudioEditing.measureLoudness(for: source, edits: edits, levels: levels,
+                                                                      transitions: transitions)
+                guard !Task.isCancelled, cell.player?.currentItem === item, cell.audioEdits == edits,
+                      cell.audioLevels == levels else { return }
                 cell.loudness = analysis
-                session.update(edits: edits, analysis: analysis)
+                session.update(edits: edits, levels: levels, analysis: analysis)
             } catch {
                 // Keep retimed carrier muted on failure and clear cached edits so a later toggle can retry.
                 if carrier != nil, cell.player?.currentItem === item {

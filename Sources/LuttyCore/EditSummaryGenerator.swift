@@ -856,10 +856,12 @@ public enum EditSummaryGenerator {
             let hasCuts = timeline.keptSectionSpans.count > 1
                 || gapCount > 0
                 || trimmedSingleClip
-                || (!timeline.hasRetimeEdits && timeline.hasEdits)
+                || (!timeline.hasRetimeEdits && !timeline.hasShotVolumes && timeline.hasEdits)
 
             if hasCuts && freezeCount > 0 && retimedCount == 0 && timeline.conformedFrameRate == nil {
-                return [freezeCount == 1 ? "Cuts + freeze" : "Cuts + \(freezeCount) freezes"]
+                var parts = [freezeCount == 1 ? "Cuts + freeze" : "Cuts + \(freezeCount) freezes"]
+                if timeline.hasShotVolumes { parts.append("Shot volume") }
+                return parts
             }
 
             var parts: [String] = []
@@ -867,6 +869,7 @@ public enum EditSummaryGenerator {
             if freezeCount > 0 { parts.append(plural(freezeCount, singular: "freeze", plural: "freezes")) }
             if retimedCount > 0 { parts.append("Speed") }
             if timeline.conformedFrameRate != nil { parts.append("Conformed") }
+            if timeline.hasShotVolumes { parts.append("Shot volume") }
             return parts.isEmpty ? ["Timeline"] : parts
         }
 
@@ -875,14 +878,21 @@ public enum EditSummaryGenerator {
         // (a trimmed head or tail), means the timeline holds cuts beyond any retime.
         let hasCuts = timeline.keptSectionSpans.count > 1
             || timeline.keptSectionSpans.contains { $0.start.seconds > 0 || $0.end != nil }
-            || (!timeline.hasRetimeEdits && timeline.hasEdits)
+            || (!timeline.hasRetimeEdits && !timeline.hasShotVolumes && timeline.hasEdits)
+        var parts: [String]
         if hasCuts && timeline.hasRetimeEdits {
-            return ["Cuts + retime"]
+            parts = ["Cuts + retime"]
+        } else if hasCuts {
+            parts = ["Cuts"]
+        } else if timeline.hasRetimeEdits {
+            parts = ["Retimed"]
+        } else {
+            parts = []
         }
-        if hasCuts {
-            return ["Cuts"]
+        if timeline.hasShotVolumes {
+            parts.append("Shot volume")
         }
-        return ["Retimed"]
+        return parts.isEmpty ? ["Timeline"] : parts
     }
 
     private static func momentsParts(_ moments: ClipMoments) -> [String] {

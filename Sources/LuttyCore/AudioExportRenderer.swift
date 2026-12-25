@@ -281,8 +281,8 @@ package final class AudioExportRenderer {
     }
 
     /// Changes the parameters smoothly without resetting the chain.
-    package func update(edits: AudioEdits, gain: Double) {
-        processor.update(edits: edits, normalizedGain: gain)
+    package func update(edits: AudioEdits, gain: Double, limitsAlways: Bool? = nil) {
+        processor.update(edits: edits, normalizedGain: gain, limitsAlways: limitsAlways)
     }
 
     /// The meter reading of the block processed most recently, once.

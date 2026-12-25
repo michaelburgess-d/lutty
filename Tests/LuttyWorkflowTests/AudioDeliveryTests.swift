@@ -435,7 +435,7 @@ private func applying(_ plan: AudioEditing.BoundaryPlan, to original: [Float], f
                 mNumberChannels: 1, mDataByteSize: UInt32(count * 4),
                 mData: UnsafeMutableRawPointer(buffer.baseAddress! + offset)))
             withUnsafeMutablePointer(to: &list) {
-                AudioEditing.applyBoundaries(plan, to: UnsafeMutableAudioBufferListPointer($0), frames: count,
+                AudioEditing.applyBoundaries(plan, levels: ShotLevelGain(plan.levels, rate: rate), to: UnsafeMutableAudioBufferListPointer($0), frames: count,
                                              start: CMTime(value: CMTimeValue(start + offset), timescale: CMTimeScale(rate)), rate: rate)
             }
         }

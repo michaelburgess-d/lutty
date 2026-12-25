@@ -22,6 +22,7 @@ public struct TimelineSegment: Identifiable, Equatable, Sendable {
     public let audioMode: SegmentAudioSpeedMode
     public let slowMotionMethod: SlowMotionMethod
     public let isConformed: Bool
+    public let gainDB: Double
     private let usesRetimeMath: Bool
 
     public var isGap: Bool { kind == .gap }
@@ -34,9 +35,11 @@ public struct TimelineSegment: Identifiable, Equatable, Sendable {
     public init(id: UUID = UUID(), sectionID: UUID? = nil, kind: Kind, rationalRate: RationalRate? = nil,
                 ramp: SpeedRamp? = nil, audioMode: SegmentAudioSpeedMode = .keepPitch,
                 slowMotionMethod: SlowMotionMethod = .automatic, isConformed: Bool = false,
+                gainDB: Double = 0,
                 startTime: CMTime, endTime: CMTime, sourceStartTime: CMTime, sourceEndTime: CMTime) {
         self.init(id: id, sectionID: sectionID ?? id, kind: kind, rationalRate: rationalRate,
                   ramp: ramp, audioMode: audioMode, slowMotionMethod: slowMotionMethod, isConformed: isConformed,
+                  gainDB: gainDB,
                   start: startTime.seconds, end: endTime.seconds,
                   sourceStart: sourceStartTime.seconds, sourceEnd: sourceEndTime.seconds,
                   startTime: startTime, endTime: endTime,
@@ -47,6 +50,7 @@ public struct TimelineSegment: Identifiable, Equatable, Sendable {
     init(id: UUID, sectionID: UUID, kind: Kind, rationalRate: RationalRate?,
          ramp: SpeedRamp? = nil, audioMode: SegmentAudioSpeedMode = .keepPitch,
          slowMotionMethod: SlowMotionMethod = .automatic, isConformed: Bool = false,
+         gainDB: Double = 0,
          start: Double, end: Double, sourceStart: Double, sourceEnd: Double,
          startTime: CMTime, endTime: CMTime, sourceStartTime: CMTime, sourceEndTime: CMTime,
          usesRetimeMath: Bool) {
@@ -58,6 +62,7 @@ public struct TimelineSegment: Identifiable, Equatable, Sendable {
         self.audioMode = audioMode
         self.slowMotionMethod = slowMotionMethod
         self.isConformed = isConformed
+        self.gainDB = gainDB
         self.start = start
         self.end = end
         self.sourceStart = sourceStart
@@ -230,19 +235,21 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
         var audioMode: SegmentAudioSpeedMode
         var slowMotionMethod: SlowMotionMethod
         var isConformed: Bool
+        var gainDB: Double
         var hold: Hold?
 
         private enum CodingKeys: String, CodingKey {
             case id, start, startValue, startTimeScale, disposition
             case rateNumerator, rateDenominator, holdID, holdDurationValue, holdDurationTimeScale
-            case ramp, audioMode, slowMotionMethod, isConformed
+            case ramp, audioMode, slowMotionMethod, isConformed, gainDB
         }
 
         init(id: UUID, start: Double, startTime: CMTime? = nil, disposition: Disposition,
              rate: RationalRate? = nil, ramp: SpeedRamp? = nil,
              audioMode: SegmentAudioSpeedMode = .keepPitch,
              slowMotionMethod: SlowMotionMethod = .automatic,
-             isConformed: Bool = false) {
+             isConformed: Bool = false,
+             gainDB: Double = 0) {
             self.id = id
             if let startTime, TimelineTimeMath.isTimelineTime(startTime) {
                 self.start = startTime.seconds
@@ -259,6 +266,7 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
             self.audioMode = audioMode
             self.slowMotionMethod = slowMotionMethod
             self.isConformed = (disposition == .keep && ramp == nil) ? isConformed : false
+            self.gainDB = (disposition != .remove && gainDB.isFinite) ? TimelineEdits.clampShotVolume(gainDB) : 0
             self.hold = nil
         }
 
@@ -272,6 +280,7 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
             audioMode = .keepPitch
             slowMotionMethod = .automatic
             isConformed = false
+            gainDB = 0
 
             // These fields were added after the original library format. An
             // unusable optional field must not prevent unrelated edits from loading.
@@ -293,6 +302,9 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
                let decodedConformed = try? fields.decode(Bool.self, forKey: .isConformed) {
                 isConformed = decodedConformed
             }
+            if let decodedGain = try? fields.decode(Double.self, forKey: .gainDB), decodedGain.isFinite {
+                gainDB = TimelineEdits.clampShotVolume(decodedGain)
+            }
             if let holdID = try? fields.decode(UUID.self, forKey: .holdID),
                let duration = try? fields.decode(Int64.self, forKey: .holdDurationValue), duration > 0,
                let scale = try? fields.decode(Int32.self, forKey: .holdDurationTimeScale), scale > 0 {
@@ -313,6 +325,7 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
             if audioMode != .keepPitch { try fields.encode(audioMode, forKey: .audioMode) }
             if slowMotionMethod != .automatic { try fields.encode(slowMotionMethod, forKey: .slowMotionMethod) }
             if isConformed { try fields.encode(true, forKey: .isConformed) }
+            if gainDB != 0 { try fields.encode(gainDB, forKey: .gainDB) }
             try fields.encodeIfPresent(hold?.id, forKey: .holdID)
             try fields.encodeIfPresent(hold?.duration.value, forKey: .holdDurationValue)
             try fields.encodeIfPresent(hold?.duration.timescale, forKey: .holdDurationTimeScale)
@@ -333,6 +346,7 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
                 hold = nil
                 audioMode = .keepPitch
                 slowMotionMethod = .automatic
+                gainDB = 0
             }
         }
 
@@ -348,6 +362,7 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
                 && lhs.rate == rhs.rate && lhs.ramp == rhs.ramp
                 && lhs.audioMode == rhs.audioMode && lhs.slowMotionMethod == rhs.slowMotionMethod
                 && lhs.isConformed == rhs.isConformed
+                && lhs.gainDB == rhs.gainDB
                 && lhs.hold == rhs.hold
         }
     }
@@ -359,6 +374,12 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
     private static let firstSectionID = UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
     /// Divisible by 24000, 30000, 60000, 120000 and standard integer rates (24, 25, 30, 48, 50, 60, 100, 120).
     public static let timeScale: CMTimeScale = 120_000
+    public static let shotVolumeRange: ClosedRange<Double> = -24...12
+
+    private static func clampShotVolume(_ gainDB: Double) -> Double {
+        let clamped = min(shotVolumeRange.upperBound, max(shotVolumeRange.lowerBound, gainDB))
+        return clamped == 0 ? 0 : clamped
+    }
 
     private var sections = [Section(id: firstSectionID, start: 0, disposition: .keep)]
     public var rippleDelete = true
@@ -415,6 +436,7 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
         package let transitionDuration: Double?
         package let audioCrossfadeDuration: Double?
         package let audioSplitOffset: Double?
+        package let gainDB: Double?
     }
 
     /// Direct UUID-independent canonical projection of playback-relevant timeline sections for cache keys.
@@ -434,7 +456,8 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
                 audioMode: section.audioMode == .keepPitch ? nil : section.audioMode,
                 transitionDuration: transition?.duration,
                 audioCrossfadeDuration: transition?.audioCrossfadeDuration,
-                audioSplitOffset: transition?.audioSplitOffset
+                audioSplitOffset: transition?.audioSplitOffset,
+                gainDB: section.gainDB == 0 ? nil : section.gainDB
             )
         }
     }
@@ -447,7 +470,24 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
         transitions.contains(where: \.isActive)
     }
 
-    public var hasEdits: Bool { sections.count > 1 || hasRetimeEdits || hasTransitions }
+    public var hasShotVolumes: Bool {
+        sections.contains { $0.disposition != .remove && $0.gainDB != 0 }
+    }
+
+    /// The same shots with every volume at 0 dB. A volume moves no shot, so this decides whether shots must be placed again.
+    package var withoutShotVolumes: TimelineEdits {
+        guard hasShotVolumes else { return self }
+        var result = self
+        for index in result.sections.indices { result.sections[index].gainDB = 0 }
+        return result
+    }
+
+    /// Whether a shot with sound has a volume, and so whether the clip's audio changes.
+    package var changesShotLevels: Bool {
+        sections.contains { $0.disposition == .keep && $0.gainDB != 0 && $0.audioMode != .mute }
+    }
+
+    public var hasEdits: Bool { sections.count > 1 || hasRetimeEdits || hasTransitions || hasShotVolumes }
 
     public var changesPlayback: Bool {
         sections.contains { $0.disposition != .keep || $0.isRetimed } || conformedFrameRate != nil || hasTransitions
@@ -672,6 +712,7 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
                   projectExactTimes || end > start else { return false }
             segments.append(TimelineSegment(id: hold.id, sectionID: section.id, kind: .freeze, rationalRate: nil,
                                             ramp: nil, audioMode: .mute, slowMotionMethod: .nearest, isConformed: false,
+                                            gainDB: 0,
                                             start: start, end: end, sourceStart: sourceStart.seconds,
                                             sourceEnd: sourceStart.seconds, startTime: startTime, endTime: endTime,
                                             sourceStartTime: sourceStart.time, sourceEndTime: sourceStart.time,
@@ -713,6 +754,7 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
                                         audioMode: isGap ? .mute : section.audioMode,
                                         slowMotionMethod: isGap ? .nearest : section.slowMotionMethod,
                                         isConformed: isConformed,
+                                        gainDB: isGap ? 0 : section.gainDB,
                                         start: start, end: end, sourceStart: sourceStart.seconds, sourceEnd: sourceEnd.seconds,
                                         startTime: startTime, endTime: endTime,
                                         sourceStartTime: sourceStart.time, sourceEndTime: sourceEnd.time,
@@ -863,6 +905,7 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
         let audioMode = sections[index].audioMode
         let slowMotionMethod = sections[index].slowMotionMethod
         let isConformed = sections[index].isConformed
+        let gainDB = sections[index].gainDB
         var trailingRamp: SpeedRamp?
         if let originalRamp {
             let span = (segment.sourceEndTime - segment.sourceStartTime).seconds
@@ -874,7 +917,8 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
         sections.insert(Section(id: id, start: sourceTime.seconds, startTime: sourceTime, disposition: .keep,
                                 rate: trailingRamp == nil ? rate : nil, ramp: trailingRamp,
                                 audioMode: audioMode, slowMotionMethod: slowMotionMethod,
-                                isConformed: trailingRamp == nil ? isConformed : false), at: index + 1)
+                                isConformed: trailingRamp == nil ? isConformed : false,
+                                gainDB: gainDB), at: index + 1)
         if let sourceDuration, hasRetimeEdits {
             var boundaries = snappedBoundaries
             boundaries?.insert(sourceTime, at: index + 1)
@@ -1003,6 +1047,50 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
         guard next.hasExactSegments(next.segments(sourceDuration: sourceDuration)) else { return false }
         self = next
         return true
+    }
+
+    /// Returns the stored volume in dB for a kept section, or `nil` for freezes, gaps, removed or unknown IDs.
+    public func shotVolume(segmentID: UUID) -> Double? {
+        sections.first { $0.disposition == .keep && $0.id == segmentID }?.gainDB
+    }
+
+    /// Sets a clip shot's volume in dB, clamped to `shotVolumeRange`.
+    /// Rejects non-finite values, freezes, gaps, unknown IDs, and Silent (`.mute`) shots.
+    @discardableResult
+    public mutating func setShotVolume(segmentID: UUID, gainDB: Double, sourceDuration: CMTime) -> Bool {
+        guard gainDB.isFinite else { return false }
+        let playable = segments(sourceDuration: sourceDuration)
+        guard let segment = playable.first(where: { $0.kind == .clip && $0.id == segmentID }),
+              segment.audioMode != .mute,
+              let index = sections.firstIndex(where: { $0.id == segmentID && $0.disposition == .keep }) else {
+            return false
+        }
+        sections[index].gainDB = Self.clampShotVolume(gainDB)
+        return true
+    }
+
+    /// Sets the volume in dB on every visible clip shot that isn't Silent.
+    /// Passing `0` resets all non-removed sections, including Silent shots' stored values.
+    @discardableResult
+    public mutating func setAllShotVolumes(gainDB: Double, sourceDuration: CMTime) -> Bool {
+        guard gainDB.isFinite else { return false }
+        let clamped = Self.clampShotVolume(gainDB)
+        let visibleClips = segments(sourceDuration: sourceDuration).filter { $0.kind == .clip }
+        guard !visibleClips.isEmpty else { return false }
+        if clamped == 0 {
+            for index in sections.indices where sections[index].disposition != .remove {
+                sections[index].gainDB = 0
+            }
+            return true
+        }
+        let audibleIDs = Set(visibleClips.filter { $0.audioMode != .mute }.map(\.sectionID))
+        guard !audibleIDs.isEmpty else { return false }
+        var matched = false
+        for index in sections.indices where sections[index].disposition == .keep && audibleIDs.contains(sections[index].id) {
+            sections[index].gainDB = clamped
+            matched = true
+        }
+        return matched
     }
 
     /// Inserts a hold at a source sample timestamp on the timeline's resolved source grid.
@@ -1308,6 +1396,7 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
             let audioMode: SegmentAudioSpeedMode
             let slowMotionMethod: SlowMotionMethod
             let isConformed: Bool
+            let gainDB: Double
             let hold: Hold?
             let reuseID: UUID?
             let wasRemoved: Bool
@@ -1323,7 +1412,7 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
             guard section.disposition == .keep else {
                 rawPieces.append(SpanPiece(start: start, end: nextStart, disposition: .remove,
                                            rate: nil, ramp: nil, audioMode: .keepPitch, slowMotionMethod: .automatic,
-                                           isConformed: false, hold: nil,
+                                           isConformed: false, gainDB: 0, hold: nil,
                                            reuseID: start == .zero ? Self.firstSectionID : section.id,
                                            wasRemoved: section.disposition == .remove))
                 continue
@@ -1340,7 +1429,7 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
                 if cursor < overlapStart {
                     rawPieces.append(SpanPiece(start: cursor, end: overlapStart, disposition: .remove,
                                                rate: nil, ramp: nil, audioMode: .keepPitch, slowMotionMethod: .automatic,
-                                               isConformed: false, hold: nil,
+                                               isConformed: false, gainDB: 0, hold: nil,
                                                reuseID: cursor == .zero ? Self.firstSectionID : nil,
                                                wasRemoved: false))
                 }
@@ -1377,6 +1466,7 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
                                            audioMode: section.audioMode,
                                            slowMotionMethod: section.slowMotionMethod,
                                            isConformed: pieceRamp == nil ? section.isConformed : false,
+                                           gainDB: section.gainDB,
                                            hold: atSectionStart ? section.hold : nil,
                                            reuseID: atSectionStart ? section.id : nil,
                                            wasRemoved: false))
@@ -1386,7 +1476,7 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
             if cursor < nextStart {
                 rawPieces.append(SpanPiece(start: cursor, end: nextStart, disposition: .remove,
                                            rate: nil, ramp: nil, audioMode: .keepPitch, slowMotionMethod: .automatic,
-                                           isConformed: false, hold: nil,
+                                           isConformed: false, gainDB: 0, hold: nil,
                                            reuseID: cursor == .zero ? Self.firstSectionID : nil,
                                            wasRemoved: false))
             }
@@ -1403,6 +1493,7 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
                 compacted[compacted.count - 1] = SpanPiece(start: last.start, end: piece.end, disposition: .remove,
                                                            rate: nil, ramp: nil, audioMode: .keepPitch,
                                                            slowMotionMethod: .automatic, isConformed: false,
+                                                           gainDB: 0,
                                                            hold: nil, reuseID: last.reuseID,
                                                            wasRemoved: true)
             } else {
@@ -1431,7 +1522,8 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
                                 ramp: piece.disposition == .keep ? piece.ramp : nil,
                                 audioMode: piece.disposition == .keep ? piece.audioMode : .keepPitch,
                                 slowMotionMethod: piece.disposition == .keep ? piece.slowMotionMethod : .automatic,
-                                isConformed: piece.disposition == .keep ? piece.isConformed : false)
+                                isConformed: piece.disposition == .keep ? piece.isConformed : false,
+                                gainDB: piece.disposition == .keep ? piece.gainDB : 0)
             if piece.disposition == .keep, let hold = piece.hold, usedIDs.insert(hold.id).inserted {
                 built.hold = hold
             }
@@ -1450,7 +1542,7 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
             lhs.kind == rhs.kind && lhs.sourceStartTime == rhs.sourceStartTime &&
                 lhs.sourceEndTime == rhs.sourceEndTime && lhs.rationalRate == rhs.rationalRate &&
                 lhs.ramp == rhs.ramp && lhs.audioMode == rhs.audioMode && lhs.slowMotionMethod == rhs.slowMotionMethod &&
-                lhs.isConformed == rhs.isConformed &&
+                lhs.isConformed == rhs.isConformed && lhs.gainDB == rhs.gainDB &&
                 lhs.startTime == rhs.startTime && lhs.endTime == rhs.endTime
         }
         guard !samePlayback else { return false }
@@ -1629,6 +1721,20 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
             }
         }
 
+        fileprivate struct LevelChange: Codable, Sendable {
+            let start: RecordedTime
+            // Absence identifies the trailing section, which extends to the target's duration.
+            let end: RecordedTime?
+            let gainDB: Double
+
+            var isValid: Bool {
+                start.isValid
+                    && (end.map { $0.isValid && $0.time > start.time } ?? true)
+                    && gainDB.isFinite
+                    && TimelineEdits.shotVolumeRange.contains(gainDB)
+            }
+        }
+
         fileprivate let reset: Bool
         fileprivate let rippleDelete: Bool?
         fileprivate let addedBoundaries: [Double]
@@ -1636,10 +1742,12 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
         fileprivate let dispositions: [DispositionChange]
         fileprivate let retime: RetimeEdits?
         fileprivate let transitionChanges: [TransitionChange]?
+        fileprivate let levelChanges: [LevelChange]?
 
         fileprivate init(reset: Bool, rippleDelete: Bool?, addedBoundaries: [Double], removedBoundaries: [Double],
                          dispositions: [DispositionChange], retime: RetimeEdits?,
-                         transitionChanges: [TransitionChange]? = nil) {
+                         transitionChanges: [TransitionChange]? = nil,
+                         levelChanges: [LevelChange]? = nil) {
             self.reset = reset
             self.rippleDelete = rippleDelete
             self.addedBoundaries = addedBoundaries
@@ -1647,6 +1755,7 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
             self.dispositions = dispositions
             self.retime = retime
             self.transitionChanges = transitionChanges
+            self.levelChanges = levelChanges
         }
 
         package var resetsCuts: Bool { reset }
@@ -1657,8 +1766,10 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
 
         package var usesTransitions: Bool { !(transitionChanges?.isEmpty ?? true) }
 
+        package var usesShotVolumes: Bool { !(levelChanges?.isEmpty ?? true) }
+
         package var requiresSourceDuration: Bool {
-            usesExactTimes || usesTransitions || !addedBoundaries.isEmpty || !removedBoundaries.isEmpty || !dispositions.isEmpty
+            usesExactTimes || usesTransitions || usesShotVolumes || !addedBoundaries.isEmpty || !removedBoundaries.isEmpty || !dispositions.isEmpty
         }
 
         fileprivate var isEmpty: Bool { !reset && rippleDelete == nil && !requiresSourceDuration }
@@ -1680,6 +1791,14 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
                       transitionChanges.allSatisfy(\.isValid),
                       Set(transitionChanges.map { $0.incomingStart.time.seconds }).count == transitionChanges.count else {
                     throw LuttyError.message("Invalid timeline transition change in the workflow.")
+                }
+            }
+            if let levelChanges {
+                guard !levelChanges.isEmpty,
+                      levelChanges.count <= 4_096,
+                      levelChanges.allSatisfy(\.isValid),
+                      Set(levelChanges.map { $0.start.time.seconds }).count == levelChanges.count else {
+                    throw LuttyError.message("Invalid timeline shot volume change in the workflow.")
                 }
             }
             guard let retime else { return }
@@ -1719,7 +1838,7 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
     }
 
     package func automationChange(from original: Self, resetCuts: Bool) -> AutomationChange? {
-        let resetsCuts = resetCuts && !hasEdits && (original.sections.count > 1 || original.hasRetimeEdits || original.hasTransitions)
+        let resetsCuts = resetCuts && !hasEdits && (original.sections.count > 1 || original.hasRetimeEdits || original.hasTransitions || original.hasShotVolumes)
         let startingSections = resetsCuts ? Self().sections : original.sections
         let startingConform = resetsCuts ? nil : original.conformedFrameRate
         let startingTransitions = resetsCuts ? [] : original.transitions
@@ -1862,15 +1981,28 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
             }
         }
 
+        var inheritedGainDB = 0.0
+        var levelOriginalIndex = startingSections.startIndex
+        let recordedLevelChanges: [AutomationChange.LevelChange] = sections.enumerated().compactMap { index, section in
+            while levelOriginalIndex < startingSections.endIndex, startingSections[levelOriginalIndex].start <= section.start {
+                inheritedGainDB = startingSections[levelOriginalIndex].gainDB
+                levelOriginalIndex += 1
+            }
+            guard section.disposition != .remove, inheritedGainDB != section.gainDB else { return nil }
+            let end = sections.indices.contains(index + 1) ? sections[index + 1].time() : nil
+            return .init(start: .init(section.time()), end: end.map { .init($0) }, gainDB: section.gainDB)
+        }
+
         let patch = AutomationChange(reset: resetsCuts, rippleDelete: original.rippleDelete != rippleDelete ? rippleDelete : nil,
                                      addedBoundaries: added, removedBoundaries: removed, dispositions: dispositions,
                                      retime: retime,
-                                     transitionChanges: recordedTransitionChanges.isEmpty ? nil : recordedTransitionChanges)
+                                     transitionChanges: recordedTransitionChanges.isEmpty ? nil : recordedTransitionChanges,
+                                     levelChanges: recordedLevelChanges.isEmpty ? nil : recordedLevelChanges)
         return patch.isEmpty ? nil : patch
     }
 
     package mutating func applyAutomationChange(_ change: AutomationChange, sourceDuration: Double?) throws {
-        if change.usesExactTimes || change.usesTransitions { try change.validate() }
+        if change.usesExactTimes || change.usesTransitions || change.usesShotVolumes { try change.validate() }
         var next = self
         if change.reset { next.reset() }
         if let ripple = change.rippleDelete { next.rippleDelete = ripple }
@@ -1919,6 +2051,7 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
                 let audioMode = previousSection.audioMode
                 let slowMotionMethod = previousSection.slowMotionMethod
                 let isConformed = previousSection.isConformed
+                let gainDB = previousSection.gainDB
                 var trailingRamp: SpeedRamp?
                 if let originalRamp = previousSection.ramp {
                     let nextBoundary = next.sections.indices.contains(previous + 1)
@@ -1935,7 +2068,8 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
                                              disposition: .keep, rate: trailingRamp == nil ? rate : nil,
                                              ramp: trailingRamp, audioMode: audioMode,
                                              slowMotionMethod: slowMotionMethod,
-                                             isConformed: trailingRamp == nil ? isConformed : false), at: previous + 1)
+                                             isConformed: trailingRamp == nil ? isConformed : false,
+                                             gainDB: gainDB), at: previous + 1)
             }
             for disposition in change.dispositions {
                 try Task.checkCancellation()
@@ -2032,6 +2166,16 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
                 for index in next.sections.indices {
                     next.sections[index].isConformed = false
                 }
+            }
+            for level in change.levelChanges ?? [] {
+                try Task.checkCancellation()
+                let time = level.start.time
+                guard time.seconds < sourceDuration, let match = exactIndex(at: time),
+                      next.sections[match].disposition != .remove,
+                      matchesEnd(level.end?.time, after: match) else {
+                    throw LuttyError.message("The recorded shot volume at \(time.seconds) s needs a matching playable source interval.")
+                }
+                next.sections[match].gainDB = Self.clampShotVolume(level.gainDB)
             }
             for transitionChange in change.transitionChanges ?? [] {
                 try Task.checkCancellation()

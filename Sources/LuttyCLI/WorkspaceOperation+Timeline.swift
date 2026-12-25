@@ -173,6 +173,8 @@ extension WorkspaceOperation {
         var freeze: UUID?
         var trimOutcome: SingleClipTimelineOperations.TrimOutcome?
         var survivingID: UUID?
+        var keptGainDB: Double?
+        var keptVolumeMessage: String?
         var closedGapID: UUID?
         var transitionSectionID: UUID?
         switch id {
@@ -196,6 +198,34 @@ extension WorkspaceOperation {
                     sourceDuration: sourceTime
                   ) else {
                 throw CLIError.usage("Choose a clip ID or index and a decimal or fraction rate from 0.1× to 16×.")
+            }
+        case "timeline volume":
+            let gainDB = try command.number(args[1], in: TimelineEdits.shotVolumeRange, label: "volume")
+            if args[0].lowercased() == "all" {
+                guard timeline.setAllShotVolumes(gainDB: gainDB, sourceDuration: sourceTime) else {
+                    throw CLIError.usage("No audible shots to change. Choose Keep Pitch or Change Pitch on a shot to change its volume.")
+                }
+            } else {
+                let targetSegment: TimelineSegment?
+                if let uuid = UUID(uuidString: args[0]) {
+                    targetSegment = before.first(where: { $0.id == uuid })
+                } else if let idx = Int(args[0]), before.indices.contains(idx) {
+                    targetSegment = before[idx]
+                } else {
+                    targetSegment = nil
+                }
+                guard let targetSegment else {
+                    throw CLIError.usage("Choose a clip ID, index, or all from timeline list.")
+                }
+                guard targetSegment.kind == .clip else {
+                    throw CLIError.usage("Volume can only be set on clip shots, not freeze frames or gaps.")
+                }
+                guard targetSegment.audioMode != .mute else {
+                    throw CLIError.usage("This shot is Silent. Choose Keep Pitch or Change Pitch to change its volume.")
+                }
+                guard timeline.setShotVolume(segmentID: targetSegment.id, gainDB: gainDB, sourceDuration: sourceTime) else {
+                    throw CLIError.usage("Choose a clip ID, index, or all and a volume from -24 to 12 dB.")
+                }
             }
         case "timeline ramp":
             let section = UUID(uuidString: args[0])
@@ -342,6 +372,10 @@ extension WorkspaceOperation {
                 afterID = left
                 beforeID = right
             }
+            let leftGain = timeline.shotVolume(segmentID: afterID)
+                ?? before.first(where: { $0.id == afterID })?.gainDB ?? 0
+            let rightGain = timeline.shotVolume(segmentID: beforeID)
+                ?? before.first(where: { $0.id == beforeID })?.gainDB ?? 0
             guard let healed = SingleClipTimelineOperations.removeCut(
                 in: timeline,
                 afterSegmentID: afterID,
@@ -352,6 +386,12 @@ extension WorkspaceOperation {
             }
             timeline = healed.timeline
             survivingID = healed.survivingSegmentID
+            if leftGain != rightGain {
+                keptGainDB = leftGain
+                let leftTitle = before.first(where: { $0.id == afterID })
+                    .map { SingleClipShotNaming.shortTitle(for: $0, in: before) } ?? "Shot"
+                keptVolumeMessage = "Removed the cut. The shot uses \(leftTitle)'s volume, \(SingleClipShotNaming.formatVolume(leftGain))."
+            }
         case "timeline close-gap":
             let section = UUID(uuidString: args[0])
                 ?? Int(args[0]).flatMap { before.indices.contains($0) ? before[$0].id : nil }
@@ -488,6 +528,7 @@ extension WorkspaceOperation {
                 "audioMode": segment.audioMode.rawValue,
                 "slowMotionMethod": segment.slowMotionMethod.rawValue,
                 "isConformed": segment.isConformed,
+                "gainDB": segment.gainDB,
                 "ramp": rampPayload,
             ]
         }
@@ -527,6 +568,8 @@ extension WorkspaceOperation {
             result["trimmedSegmentDuration"] = trimOutcome.newDuration
         }
         if let survivingID { result["survivingID"] = survivingID.uuidString }
+        if let keptGainDB { result["keptGainDB"] = keptGainDB }
+        if let keptVolumeMessage { result["message"] = keptVolumeMessage }
         if let closedGapID { result["closedGapID"] = closedGapID.uuidString }
         if let transitionSectionID { result["transitionSectionID"] = transitionSectionID.uuidString }
         guard id != "timeline list", timeline != previous else { return (result, nil) }

@@ -39,7 +39,7 @@ public struct CompositeSourceEditOverrides: Sendable {
     /// preserving every active visual, input-profile, timeline, audio, crop, and geometry edit across App and CLI.
     public static func from(grade: Grade, sourceDuration: CMTime? = nil) -> CompositeSourceEditOverrides {
         let timeMap: TimelineTimeMap?
-        if grade.timeline.changesPlayback,
+        if grade.timeline.changesPlayback || grade.timeline.changesShotLevels,
            let sourceDuration,
            sourceDuration.isNumeric,
            sourceDuration > .zero {

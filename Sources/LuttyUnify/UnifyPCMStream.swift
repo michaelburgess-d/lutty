@@ -63,13 +63,15 @@ private final class UnifyPCMVoice {
     private var finished = false
     /// This track's own ramps at the edited timeline's cuts and gaps, applied before tracks are summed.
     private let fades: [AudioEditing.BoundaryFade]
+    private let levels: ShotLevelGain
 
     init(asset: AVAsset, track: AVAssetTrack, rate: Double, channels: Int,
-         timeRange: CMTimeRange, fades: [AudioEditing.BoundaryFade]) throws {
+         timeRange: CMTimeRange, fades: [AudioEditing.BoundaryFade], levels: ShotLevels) throws {
         reader = try UnifyNativePCMReader(asset: asset, track: track, timeRange: timeRange)
         self.rate = rate
         self.channels = channels
         self.fades = fades
+        self.levels = ShotLevelGain(levels, rate: rate)
     }
 
     func next() throws -> PCMBlock? {
@@ -138,14 +140,15 @@ private final class UnifyPCMVoice {
         return block
     }
 
-    /// Ramp this track at its cuts on the target clock. Each track carries its own edits: a track that starts
+    /// Ramp this track at its cuts and set its shots' volumes on the target clock. Each track carries its own edits: a track that starts
     /// late or ends early has joins its neighbours lack, and a shared ramp would miss them or dip the others.
     private func faded(_ block: PCMBlock) -> PCMBlock {
-        guard !fades.isEmpty, let scale = CMTimeScale(exactly: rate) else { return block }
+        guard !fades.isEmpty || levels.isActive, let scale = CMTimeScale(exactly: rate) else { return block }
         var samples = block.samples
         let frames = samples.count / channels
         let start = CMTime(value: CMTimeValue(block.start), timescale: scale)
         let fades = fades
+        let levels = levels
         let channels = channels
         let rate = rate
         samples.withUnsafeMutableBytes { data in
@@ -155,6 +158,8 @@ private final class UnifyPCMVoice {
                 AudioEditing.applyBoundaryFades(fades, to: UnsafeMutableAudioBufferListPointer($0), frames: frames,
                                                 start: start, rate: rate)
             }
+            levels.apply(to: data.assumingMemoryBound(to: Float.self).baseAddress!, channels: channels, frames: frames,
+                         start: Int64(block.start))
         }
         return PCMBlock(samples: samples, start: block.start)
     }
@@ -196,16 +201,17 @@ final class UnifyPCMStream {
         return CMTimeRange(start: .zero, duration: end > .zero ? end : fallback)
     }
 
-    /// `fades` holds each track's boundary ramps, in track order; leave it empty for none.
+    /// `fades` holds each track's boundary ramps, in track order; leave it empty for none. `levels` sets the volume of
+    /// each shot in every track.
     init(asset: AVAsset, tracks: [AVAssetTrack], rate: Double, channels: Int, timeRange: CMTimeRange,
-         fades: [[AudioEditing.BoundaryFade]] = []) throws {
+         fades: [[AudioEditing.BoundaryFade]] = [], levels: ShotLevels = .none) throws {
         self.rate = rate
         self.channels = channels
         endFrame = Int(exactly: (timeRange.end.seconds * rate).rounded())
         cursor = Int(exactly: (timeRange.start.seconds * rate).rounded()) ?? 0
         voices = try tracks.indices.map { index in
             try UnifyPCMVoice(asset: asset, track: tracks[index], rate: rate, channels: channels, timeRange: timeRange,
-                              fades: fades.indices.contains(index) ? fades[index] : [])
+                              fades: fades.indices.contains(index) ? fades[index] : [], levels: levels)
         }
         pending = Array(repeating: nil, count: voices.count)
         finished = Array(repeating: false, count: voices.count)

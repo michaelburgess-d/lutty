@@ -122,6 +122,9 @@ struct ExportVideoSource {
         timeline.resolvedTransitions(segments: ownerSegments, sourceDuration: originalDuration)
     }
 
+    /// The volume of each shot, on the same snapped shots as the picture and the transitions.
+    var shotLevels: ShotLevels { ShotLevels(segments: ownerSegments) }
+
     /// How each audio track of this source exports under `plan`, keyed by track.
     func audioPlans(for plan: ProductionExport.Plan, edits: AudioEdits,
                     truncated: Bool = false) async throws -> [CMPersistentTrackID: AudioTrackPlan] {
@@ -134,7 +137,8 @@ struct ExportVideoSource {
             plans[track.trackID] = try await AudioTrackPlan.resolve(
                 track: track, bitrate: plan.audioBitrate, requestedChannels: plan.audioMode.channelCount,
                 container: plan.container == "mov" ? "mov" : "mp4", edits: edits,
-                timelineChangesPlayback: retimedSegments != nil || timelineChangesPlayback, truncated: truncated)
+                timelineChangesPlayback: retimedSegments != nil || timelineChangesPlayback || shotLevels.isActive,
+                truncated: truncated)
         }
         return plans
     }
@@ -299,7 +303,8 @@ struct ExportVideoSource {
                 } else {
                     retimedInput = nil
                     boundaries = if trackPlan.processedDelivery != nil {
-                        try await audioCalibration.boundaries(for: audioTrack, transitions: resolvedTransitions)
+                        try await audioCalibration.boundaries(for: audioTrack, transitions: resolvedTransitions,
+                                                              levels: shotLevels)
                     } else { .empty }
                     // Each audio track has its own reader across composition edit boundaries.
                     let audioReader = try AVAssetReader(asset: asset)

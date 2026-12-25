@@ -42,7 +42,7 @@ public enum AudioEditing {
         let transitions: [ResolvedTransitionSpan]
         let tracks: [CMPersistentTrackID: AVAssetTrack]
 
-        func track(for carrierID: CMPersistentTrackID) async throws -> RetimedPlaybackTrack {
+        func track(for carrierID: CMPersistentTrackID, levels: ShotLevels) async throws -> RetimedPlaybackTrack {
             guard let track = tracks[carrierID] else {
                 throw LuttyError.message("The playback carrier has no original audio track.")
             }
@@ -53,7 +53,7 @@ public enum AudioEditing {
             let range = try await track.load(.timeRange)
             let input = try RetimedAudioExportInput(asset: original, track: track, segments: segments,
                                                     trackRange: range, sampleRate: delivery.sampleRate,
-                                                    transitions: transitions)
+                                                    transitions: transitions, levels: levels)
             return RetimedPlaybackTrack(input: input, delivery: delivery, description: description)
         }
     }
@@ -64,26 +64,27 @@ public enum AudioEditing {
         let description: CMAudioFormatDescription
     }
 
-    /// `transitions` are those of a clip without speed changes. A retimed carrier already holds its own.
-    package static func playbackSession(for source: PlaybackSource, edits: AudioEdits,
+    /// `transitions` are those of a clip without speed changes. A retimed carrier already holds its own. `levels` are
+    /// the shots' volumes now, whatever the source was built with.
+    package static func playbackSession(for source: PlaybackSource, edits: AudioEdits, levels: ShotLevels,
                                         analysis: LoudnessAnalysis?, waitsForRenderer: Bool = false,
                                         startingAt: CMTime = .zero, transitions: [ResolvedTransitionSpan] = [])
         async throws -> (mix: AVAudioMix, session: PlaybackSession)? {
         if let retimed = source.retimed {
-            return try await playbackSession(for: source.asset, retimed: retimed, edits: edits, analysis: analysis,
+            return try await playbackSession(for: source.asset, retimed: retimed, edits: edits, levels: levels, analysis: analysis,
                                              waitsForRenderer: waitsForRenderer, startingAt: startingAt)
         }
-        return try await playbackSession(for: source.asset, edits: edits, analysis: analysis,
+        return try await playbackSession(for: source.asset, edits: edits, levels: levels, analysis: analysis,
                                          waitsForRenderer: waitsForRenderer, transitions: transitions)
     }
 
     /// `transitions` are those of a clip without speed changes, so the preview's gain is the one its export uses.
-    package static func measureLoudness(for source: PlaybackSource, edits: AudioEdits,
+    package static func measureLoudness(for source: PlaybackSource, edits: AudioEdits, levels: ShotLevels,
                                         transitions: [ResolvedTransitionSpan] = []) async throws -> LoudnessAnalysis? {
         if let retimed = source.retimed {
-            return try await measurePlaybackLoudness(for: source.asset, retimed: retimed, edits: edits)
+            return try await measurePlaybackLoudness(for: source.asset, retimed: retimed, edits: edits, levels: levels)
         }
-        return try await measureLoudness(for: source.asset, edits: edits, transitions: transitions)
+        return try await measureLoudness(for: source.asset, edits: edits, transitions: transitions, levels: levels)
     }
 
     /// Manual gain is a trim on top of the normalization gain and can reuse this analysis.
@@ -94,6 +95,8 @@ public enum AudioEditing {
         fileprivate let source: AudioEdits
         /// Transitions change what is heard at a join, and so the gain.
         fileprivate var transitions: [ResolvedTransitionSpan] = []
+        /// The shots' volumes change the balance that is measured.
+        fileprivate let levels: ShotLevels
         fileprivate let gains: [CMPersistentTrackID: Double]
         fileprivate let loudnessLUFS: [CMPersistentTrackID: Double]
         fileprivate let formats: [CMPersistentTrackID: AudioDeliveryFormat.Key]
@@ -119,19 +122,22 @@ public enum AudioEditing {
         public var target: AudioEdits.LoudnessTarget { source.resolvedLoudnessTarget }
 
         /// Whether this preview analysis applies to `edits` on `asset`.
-        public func matches(_ asset: AVAsset, edits: AudioEdits, transitions: [ResolvedTransitionSpan] = []) -> Bool {
-            matchesPlayback(asset, edits: edits, retimedID: nil, transitions: transitions)
+        package func matches(_ asset: AVAsset, edits: AudioEdits, transitions: [ResolvedTransitionSpan] = [],
+                             levels: ShotLevels = .none) -> Bool {
+            matchesPlayback(asset, edits: edits, retimedID: nil, transitions: transitions, levels: levels)
         }
 
-        package func matches(_ source: PlaybackSource, edits: AudioEdits,
+        package func matches(_ source: PlaybackSource, edits: AudioEdits, levels: ShotLevels,
                              transitions: [ResolvedTransitionSpan] = []) -> Bool {
-            matchesPlayback(source.asset, edits: edits, retimedID: source.retimed?.id, transitions: transitions)
+            matchesPlayback(source.asset, edits: edits, retimedID: source.retimed?.id, transitions: transitions,
+                            levels: levels)
         }
 
         fileprivate func matchesPlayback(_ asset: AVAsset, edits: AudioEdits, retimedID: UUID?,
-                                         transitions: [ResolvedTransitionSpan]) -> Bool {
+                                         transitions: [ResolvedTransitionSpan], levels: ShotLevels) -> Bool {
             isPreview && self.asset.reference === asset && self.asset.retimedID == retimedID
-                && source == edits.loudnessSource && (retimedID != nil || self.transitions == transitions)
+                && source == edits.loudnessSource && self.levels == levels
+                && (retimedID != nil || self.transitions == transitions)
         }
 
         /// Whether this analysis was measured for these deliveries.
@@ -154,10 +160,16 @@ public enum AudioEditing {
         private let taps: [CMPersistentTrackID: AudioPlayerTap]
         private let primaryTrackID: CMPersistentTrackID?
         private let transitions: [ResolvedTransitionSpan]
+        private let liveLevels: LiveShotLevels
+        /// The loudness settings the taps' normalisation gain belongs to. Nil without one.
+        private let normalized: OSAllocatedUnfairLock<AudioEdits?>
 
         fileprivate init(asset: AVAsset, taps: [CMPersistentTrackID: AudioPlayerTap],
                          primaryTrackID: CMPersistentTrackID?, retimedID: UUID? = nil,
-                         transitions: [ResolvedTransitionSpan] = []) {
+                         transitions: [ResolvedTransitionSpan] = [], liveLevels: LiveShotLevels, edits: AudioEdits) {
+            self.liveLevels = liveLevels
+            normalized = OSAllocatedUnfairLock(
+                initialState: edits.normalizeLoudness && !edits.silencesTrack ? edits.loudnessSource : nil)
             self.asset = AnalyzedAsset(asset, retimedID: retimedID)
             self.transitions = transitions
             self.taps = taps
@@ -190,22 +202,28 @@ public enum AudioEditing {
             taps.values.lazy.compactMap(\.issue).first
         }
 
-        /// Applies `edits` in place. Returns false when the edits need a new DSP stage or
-        /// retimed normalization requires a fresh analysis.
+        /// Applies `edits` and the shots' volumes in place. Returns false when the edits need a new DSP stage or
+        /// retimed normalization requires a fresh analysis. When only a volume changed, the normalization gain stays
+        /// until the caller has measured again.
         @discardableResult
-        public func update(edits: AudioEdits, analysis: LoudnessAnalysis? = nil) -> Bool {
+        package func update(edits: AudioEdits, levels: ShotLevels, analysis: LoudnessAnalysis? = nil) -> Bool {
             guard accommodates(edits) else { return false }
             let matching = asset.reference.flatMap { reference in
                 analysis.flatMap {
-                    $0.matchesPlayback(reference, edits: edits, retimedID: asset.retimedID, transitions: transitions)
-                        ? $0 : nil
+                    $0.matchesPlayback(reference, edits: edits, retimedID: asset.retimedID, transitions: transitions,
+                                       levels: levels) ? $0 : nil
                 }
             }
             let normalizes = edits.normalizeLoudness && !edits.silencesTrack
-            if asset.retimedID != nil, normalizes, matching == nil { return false }
+            let holdsGain = normalized.withLock { $0 == edits.loudnessSource }
+            if asset.retimedID != nil, normalizes, matching == nil, !holdsGain { return false }
+            normalized.withLock {
+                if !normalizes { $0 = nil } else if matching != nil { $0 = edits.loudnessSource }
+            }
+            liveLevels.update(levels)
             for (trackID, tap) in taps {
                 let normalizedGain: Double? = normalizes ? matching?.gains[trackID] : 1.0
-                tap.update(edits: edits, gain: normalizedGain)
+                tap.update(edits: edits, gain: normalizedGain, hasLevels: levels.isActive)
             }
             return true
         }
@@ -267,10 +285,13 @@ public enum AudioEditing {
         var fallbackFades: [BoundaryFade] = []
         var sampleRate = 0.0
         var channels = 0
+        /// Each shot's volume, applied with the fades.
+        var levels = ShotLevels.none
 
         static let empty = BoundaryPlan()
 
-        var isEmpty: Bool { fades.isEmpty && crossfades.isEmpty && fallbackFades.isEmpty }
+        var hasFades: Bool { !fades.isEmpty || !crossfades.isEmpty || !fallbackFades.isEmpty }
+        var isEmpty: Bool { !hasFades && !levels.isActive }
     }
 
     // The weak asset is assigned at initialization and is only read for identity comparisons.
@@ -288,7 +309,8 @@ public enum AudioEditing {
     /// update parameters smoothly in-place and meters reflect the processed output.
     /// Each tap renders its track ahead of the player on its own reader. `waitsForRenderer` is for
     /// readers that drive the mix faster than real time; a player never waits.
-    public static func playbackSession(for asset: AVAsset, edits: AudioEdits, analysis: LoudnessAnalysis? = nil,
+    package static func playbackSession(for asset: AVAsset, edits: AudioEdits, levels: ShotLevels,
+                                       analysis: LoudnessAnalysis? = nil,
                                        waitsForRenderer: Bool = false,
                                        transitions: [ResolvedTransitionSpan] = []) async throws -> (mix: AVAudioMix, session: PlaybackSession)? {
         guard edits.isValid else { throw LuttyError.message("Audio adjustments are out of range.") }
@@ -296,12 +318,15 @@ public enum AudioEditing {
         guard !tracks.isEmpty else { return nil }
         let primary = try await primaryTrack(in: asset)
         let duration = try await asset.load(.duration)
-        let matching = analysis.flatMap { $0.matches(asset, edits: edits, transitions: transitions) ? $0 : nil }
+        let matching = analysis.flatMap {
+            $0.matches(asset, edits: edits, transitions: transitions, levels: levels) ? $0 : nil
+        }
+        let liveLevels = LiveShotLevels(levels)
         var parameters: [AVAudioMixInputParameters] = []
         var taps: [CMPersistentTrackID: AudioPlayerTap] = [:]
         for track in tracks {
             let description = try await track.load(.formatDescriptions).first
-            let boundaries = try await boundaryPlan(for: track, transitions: transitions)
+            let boundaries = try await boundaryPlan(for: track, transitions: transitions, levels: levels)
             let normalizedGain = try await gain(for: track, asset: asset, edits: edits, analysis: matching,
                                                 boundaries: boundaries)
             let params = AVMutableAudioMixInputParameters(track: track)
@@ -310,8 +335,8 @@ public enum AudioEditing {
                 channelLabels: channelLabels(for: description), channels: channelCount(of: description),
                 meterOutput: true, stages: stages(for: edits, description: description, engines: .automatic),
                 previewSource: .track(track, of: asset, duration: duration, description: description,
-                                      boundaries: boundaries),
-                waitsForRenderer: waitsForRenderer
+                                      boundaries: boundaries, liveLevels: liveLevels),
+                waitsForRenderer: waitsForRenderer, liveLevels: liveLevels
             )
             params.audioTapProcessor = tap
             parameters.append(params)
@@ -319,25 +344,27 @@ public enum AudioEditing {
         }
         let mix = AVMutableAudioMix()
         mix.inputParameters = parameters
-        let session = PlaybackSession(asset: asset, taps: taps, primaryTrackID: primary?.trackID, transitions: transitions)
+        let session = PlaybackSession(asset: asset, taps: taps, primaryTrackID: primary?.trackID, transitions: transitions,
+                                      liveLevels: liveLevels, edits: edits)
         return (mix, session)
     }
 
-    private static func playbackSession(for carrier: AVAsset, retimed: RetimedPlayback, edits: AudioEdits,
+    private static func playbackSession(for carrier: AVAsset, retimed: RetimedPlayback, edits: AudioEdits, levels: ShotLevels,
                                         analysis: LoudnessAnalysis?, waitsForRenderer: Bool, startingAt: CMTime)
         async throws -> (mix: AVAudioMix, session: PlaybackSession)? {
         guard edits.isValid else { throw LuttyError.message("Audio adjustments are out of range.") }
         let tracks = try await carrier.loadTracks(withMediaType: .audio)
         guard !tracks.isEmpty else { return nil }
         let primary = try await primaryTrack(in: carrier)
-        let matching = analysis.flatMap { $0.matchesPlayback(carrier, edits: edits, retimedID: retimed.id, transitions: []) ? $0 : nil }
+        let matching = analysis.flatMap { $0.matchesPlayback(carrier, edits: edits, retimedID: retimed.id, transitions: [], levels: levels) ? $0 : nil }
+        let liveLevels = LiveShotLevels(levels)
         var parameters: [AVAudioMixInputParameters] = []
         var taps: [CMPersistentTrackID: AudioPlayerTap] = [:]
         for track in tracks {
             let params = AVMutableAudioMixInputParameters(track: track)
             let processing: (tap: MTAudioProcessingTap, client: AudioPlayerTap)
             do {
-                let original = try await retimed.track(for: track.trackID)
+                let original = try await retimed.track(for: track.trackID, levels: levels)
                 let normalizedGain: Double
                 if edits.normalizeLoudness, !edits.silencesTrack {
                     if let gain = matching?.gain(for: track.trackID, edits: edits, delivery: original.delivery) {
@@ -349,11 +376,12 @@ public enum AudioEditing {
                     normalizedGain = 1
                 }
                 processing = try AudioPlayerTap.makeWithClient(
-                    edits: edits, gain: normalizedGain, boundaries: .empty,
+                    edits: edits, gain: normalizedGain, boundaries: BoundaryPlan(levels: levels),
                     channelLabels: channelLabels(for: original.description), channels: original.delivery.sourceChannels,
                     meterOutput: true, stages: stages(for: edits, description: original.description, engines: .automatic),
-                    previewSource: .retimed(original.input, delivery: original.delivery, startingAt: startingAt),
-                    waitsForRenderer: waitsForRenderer)
+                    previewSource: .retimed(original.input, delivery: original.delivery, startingAt: startingAt,
+                                            liveLevels: liveLevels),
+                    waitsForRenderer: waitsForRenderer, liveLevels: liveLevels)
             } catch {
                 try Task.checkCancellation()
                 processing = try AudioPlayerTap.makeWithClient(
@@ -366,12 +394,13 @@ public enum AudioEditing {
         }
         let mix = AVMutableAudioMix()
         mix.inputParameters = parameters
-        let session = PlaybackSession(asset: carrier, taps: taps, primaryTrackID: primary?.trackID, retimedID: retimed.id)
+        let session = PlaybackSession(asset: carrier, taps: taps, primaryTrackID: primary?.trackID, retimedID: retimed.id,
+                                      liveLevels: liveLevels, edits: edits)
         return (mix, session)
     }
 
     private static func measurePlaybackLoudness(for carrier: AVAsset, retimed: RetimedPlayback,
-                                                edits: AudioEdits) async throws -> LoudnessAnalysis? {
+                                                edits: AudioEdits, levels: ShotLevels) async throws -> LoudnessAnalysis? {
         guard edits.isValid else { throw LuttyError.message("Audio adjustments are out of range.") }
         guard edits.normalizeLoudness, !edits.silencesTrack else { return nil }
         let tracks = try await carrier.loadTracks(withMediaType: .audio)
@@ -380,7 +409,7 @@ public enum AudioEditing {
         var lufs: [CMPersistentTrackID: Double] = [:]
         var formats: [CMPersistentTrackID: AudioDeliveryFormat.Key] = [:]
         for track in tracks where retimed.tracks[track.trackID] != nil {
-            let original = try await retimed.track(for: track.trackID)
+            let original = try await retimed.track(for: track.trackID, levels: levels)
             let measured = try await measureTrack(.retimed(original.input), edits: edits, delivery: original.delivery,
                                                   channelLabels: channelLabels(for: original.description),
                                                   engines: .automatic, tapes: AudioStageTapes())
@@ -389,32 +418,36 @@ public enum AudioEditing {
             formats[track.trackID] = original.delivery.key
         }
         guard !gains.isEmpty else { return nil }
-        return LoudnessAnalysis(asset: AnalyzedAsset(carrier, retimedID: retimed.id), source: edits.loudnessSource,
+        return LoudnessAnalysis(asset: AnalyzedAsset(carrier, retimedID: retimed.id), source: edits.loudnessSource, levels: levels,
                                 gains: gains, loudnessLUFS: lufs, formats: formats, isPreview: true,
                                 primaryTrackID: primary?.trackID, ceilingDB: AudioTruePeak.defaultCeilingDB)
     }
 
     /// Prepare an updated mix without replacing the player item or changing its playhead.
-    public static func playbackMix(for asset: AVAsset, edits: AudioEdits,
+    package static func playbackMix(for asset: AVAsset, edits: AudioEdits,
                                    analysis: LoudnessAnalysis? = nil,
-                                   transitions: [ResolvedTransitionSpan] = []) async throws -> AVAudioMix? {
+                                   transitions: [ResolvedTransitionSpan] = [],
+                                   levels: ShotLevels = .none) async throws -> AVAudioMix? {
         try await playbackMix(for: asset, edits: edits, analysis: analysis, engines: .automatic,
-                              transitions: transitions)
+                              transitions: transitions, levels: levels)
     }
 
     static func playbackMix(for asset: AVAsset, edits: AudioEdits, analysis: LoudnessAnalysis?,
                             engines: AudioProcessor.Engines,
-                            transitions: [ResolvedTransitionSpan] = []) async throws -> AVAudioMix? {
+                            transitions: [ResolvedTransitionSpan] = [],
+                            levels: ShotLevels = .none) async throws -> AVAudioMix? {
         guard edits.isValid else { throw LuttyError.message("Audio adjustments are out of range.") }
         let tracks = try await asset.loadTracks(withMediaType: .audio)
         guard !tracks.isEmpty else { return nil }
         let needsFades = tracks.contains { hasBoundaryFades(for: $0) }
-        guard !edits.isNeutral || needsFades else { return nil }
+        guard !edits.isNeutral || needsFades || levels.isActive else { return nil }
         var parameters: [AVAudioMixInputParameters] = []
-        let matching = analysis.flatMap { $0.matches(asset, edits: edits, transitions: transitions) ? $0 : nil }
+        let matching = analysis.flatMap {
+            $0.matches(asset, edits: edits, transitions: transitions, levels: levels) ? $0 : nil
+        }
         let duration = try await asset.load(.duration)
         for track in tracks {
-            let boundaries = try await boundaryPlan(for: track, transitions: transitions)
+            let boundaries = try await boundaryPlan(for: track, transitions: transitions, levels: levels)
             let gain = try await gain(for: track, asset: asset, edits: edits, analysis: matching,
                                       engines: engines, boundaries: boundaries)
             let input = AVMutableAudioMixInputParameters(track: track)
@@ -442,12 +475,14 @@ public enum AudioEditing {
     /// A tap that applies only the timeline's fades and crossfades, for export and analysis readers
     /// that run the rest of the chain after sample-rate conversion. Nil when the track has no
     /// boundaries. Check the returned monitor after reading: a format the tap cannot process is an error.
-    static func boundaryMix(for track: AVAssetTrack, plan: BoundaryPlan) throws -> (mix: AVAudioMix, monitor: BoundaryTapMonitor)? {
+    /// `liveLevels` replaces the plan's shot volumes, and can change while the mix is read.
+    static func boundaryMix(for track: AVAssetTrack, plan: BoundaryPlan, liveLevels: LiveShotLevels? = nil)
+        throws -> (mix: AVAudioMix, monitor: BoundaryTapMonitor)? {
         guard !plan.isEmpty else { return nil }
         let parameters = AVMutableAudioMixInputParameters(track: track)
         let (tap, client) = try AudioPlayerTap.makeWithClient(
             edits: AudioEdits(), gain: 1, boundaries: plan, channelLabels: nil, channels: nil,
-            meterOutput: false, stages: nil, processes: false
+            meterOutput: false, stages: nil, processes: false, liveLevels: liveLevels
         )
         parameters.audioTapProcessor = tap
         let mix = AVMutableAudioMix()
@@ -468,18 +503,20 @@ public enum AudioEditing {
 
     /// Stream the edited audio on a reader queue, with cancellation checked between decoder buffers.
     /// The analysis is for preview: each track at its own rate and layout, limited to −1 dBTP.
-    public static func measureLoudness(for asset: AVAsset, edits: AudioEdits,
-                                       transitions: [ResolvedTransitionSpan] = []) async throws -> LoudnessAnalysis? {
+    package static func measureLoudness(for asset: AVAsset, edits: AudioEdits,
+                                       transitions: [ResolvedTransitionSpan] = [],
+                                       levels: ShotLevels = .none) async throws -> LoudnessAnalysis? {
         try await measureLoudness(for: asset, edits: edits, ceilingDB: AudioTruePeak.defaultCeilingDB, engines: .automatic,
-                                  transitions: transitions)
+                                  transitions: transitions, levels: levels)
     }
 
     /// Preview analysis with another ceiling.
     static func measureLoudness(for asset: AVAsset, edits: AudioEdits, ceilingDB: Double,
                                 engines: AudioProcessor.Engines,
-                                transitions: [ResolvedTransitionSpan] = []) async throws -> LoudnessAnalysis? {
+                                transitions: [ResolvedTransitionSpan] = [],
+                                levels: ShotLevels = .none) async throws -> LoudnessAnalysis? {
         try await measureLoudness(for: asset, edits: edits, deliveries: nil, ceilingDB: ceilingDB, engines: engines,
-                                  transitions: transitions)
+                                  transitions: transitions, levels: levels)
     }
 
     /// Measures each track in the format its export delivers. Tracks missing from `deliveries`
@@ -490,6 +527,7 @@ public enum AudioEditing {
                                 engines: AudioProcessor.Engines = .automatic,
                                 boundaryPlans: [CMPersistentTrackID: BoundaryPlan] = [:],
                                 transitions: [ResolvedTransitionSpan] = [],
+                                levels: ShotLevels,
                                 tracks: [AVAssetTrack]? = nil,
                                 tapes: AudioStageTapes? = nil) async throws -> LoudnessAnalysis? {
         guard edits.isValid else { throw LuttyError.message("Audio adjustments are out of range.") }
@@ -522,7 +560,7 @@ public enum AudioEditing {
             let track = media.value.tracks[index]
             guard let delivery = try await delivery(for: track, in: deliveries, ceilingDB: ceilingDB) else { return nil }
             let plan = if let cached = boundaryPlans[track.trackID] { cached }
-                else { try await boundaryPlan(for: track, transitions: transitions) }
+                else { try await boundaryPlan(for: track, transitions: transitions, levels: levels) }
             let labels = channelLabels(for: try await track.load(.formatDescriptions).first)
             let duration = try await asset.load(.duration)
             let input = LoudnessInput.track(asset: asset, track: track, duration: duration, boundaries: plan)
@@ -539,7 +577,7 @@ public enum AudioEditing {
             return true
         })
         return LoudnessAnalysis(asset: AnalyzedAsset(asset), source: edits.loudnessSource, transitions: transitions,
-                                gains: gains,
+                                levels: levels, gains: gains,
                                 loudnessLUFS: lufs, formats: formats, isPreview: deliveries == nil,
                                 primaryTrackID: primary?.trackID, ceilingDB: primaryCeiling)
     }
@@ -823,18 +861,19 @@ public enum AudioEditing {
     }
 
     /// Fades for gap edges and the timeline's ends, and overlapping crossfades at ripple joins whose
-    /// source has audio on both sides of the cut. Joins without handles keep the dip fades.
-    static func boundaryPlan(for track: AVAssetTrack,
-                             transitions: [ResolvedTransitionSpan] = []) async throws -> BoundaryPlan {
+    /// source has audio on both sides of the cut. Joins without handles keep the dip fades. The arguments have no
+    /// defaults, so that no caller can leave out part of what is heard.
+    static func boundaryPlan(for track: AVAssetTrack, transitions: [ResolvedTransitionSpan],
+                             levels: ShotLevels) async throws -> BoundaryPlan {
         let fades = boundaryFades(for: track)
-        guard !fades.isEmpty else { return .empty }
+        guard !fades.isEmpty else { return BoundaryPlan(levels: levels) }
         let (joins, contiguous) = boundaryJoins(for: track, transitions: transitions)
         let atContiguousJoin: (BoundaryFade) -> Bool = { fade in
             contiguous.contains { time in
                 fade.isFadeIn ? fade.timeRange.start == time : fade.timeRange.end == time
             }
         }
-        var plan = BoundaryPlan()
+        var plan = BoundaryPlan(levels: levels)
         plan.fallbackFades = fades.filter { !atContiguousJoin($0) }
         plan.fades = plan.fallbackFades
         guard !joins.isEmpty else { return plan }
@@ -1044,18 +1083,22 @@ public enum AudioEditing {
         }
     }
 
-    /// Applies `plan` to a rendered slice: crossfades when the slice matches the handles' format,
-    /// otherwise the dip fades at every boundary.
-    static func applyBoundaries(_ plan: BoundaryPlan, to buffers: UnsafeMutableAudioBufferListPointer,
+    /// Applies `plan` to a rendered slice: each shot's volume, then crossfades when the slice matches the handles'
+    /// format, otherwise the dip fades at every boundary. `levels` are the plan's volumes on this slice's rate.
+    static func applyBoundaries(_ plan: BoundaryPlan, levels: ShotLevelGain, to buffers: UnsafeMutableAudioBufferListPointer,
                                 frames: Int, start: CMTime, rate: Double) {
-        guard !plan.isEmpty, frames > 0, start.isNumeric, rate > 0 else { return }
+        guard frames > 0, start.isNumeric, rate > 0 else { return }
+        if levels.isActive, let first = AudioExportRenderer.frameIndex(of: start, rate: rate) {
+            levels.apply(to: buffers, frames: frames, start: first)
+        }
+        guard plan.hasFades else { return }
         let channels = buffers.reduce(0) { $0 + Int($1.mNumberChannels) }
         guard !plan.crossfades.isEmpty, rate == plan.sampleRate, channels == plan.channels else {
             applyBoundaryFades(plan.fallbackFades, to: buffers, frames: frames, start: start, rate: rate)
             return
         }
         applyBoundaryFades(plan.fades, to: buffers, frames: frames, start: start, rate: rate)
-        applyCrossfades(plan.crossfades, channels: channels, to: buffers, frames: frames, start: start, rate: rate)
+        applyCrossfades(plan.crossfades, levels: levels, channels: channels, to: buffers, frames: frames, start: start, rate: rate)
     }
 
     /// Equal-power overlap and optional J/L split: before `join` the composition holds the outgoing
@@ -1063,7 +1106,8 @@ public enum AudioEditing {
     /// incoming audio and `outgoing` supplies the outgoing tail handle.
     /// Joins and slices are placed on whole frames, so every slice of one stream agrees on each
     /// join's position. `crossfades` is ordered by join; only joins overlapping the slice are visited.
-    static func applyCrossfades(_ crossfades: [BoundaryCrossfade], channels: Int,
+    /// Each handle has the volume of the shot it came from.
+    static func applyCrossfades(_ crossfades: [BoundaryCrossfade], levels: ShotLevelGain, channels: Int,
                                 to buffers: UnsafeMutableAudioBufferListPointer,
                                 frames: Int, start: CMTime, rate: Double) {
         guard let sliceStart = AudioExportRenderer.frameIndex(of: start, rate: rate) else { return }
@@ -1100,6 +1144,7 @@ public enum AudioEditing {
             let fadeEnd = audioJoin + Int64(half)
             let fadeLength = Double(2 * half)
 
+            let hasLevels = levels.isActive
             var channelBase = 0
             for buffer in buffers {
                 let stride = Int(buffer.mNumberChannels)
@@ -1125,6 +1170,7 @@ public enum AudioEditing {
                         outgoingGain = 0
                         incomingGain = 1
                     }
+                    let sides = hasLevels ? levels.gains(aroundJoin: absoluteJoin, at: absFrame) : (before: 1, after: 1)
                     for lane in 0..<stride {
                         let channel = channelBase + lane
                         guard channel < channels else { continue }
@@ -1134,14 +1180,14 @@ public enum AudioEditing {
                             let sampleIndex = handleIndex * channels + channel
                             if sampleIndex < crossfade.incoming.count {
                                 let other = crossfade.incoming[sampleIndex]
-                                data[frame * stride + lane] = main * outgoingGain + other * incomingGain
+                                data[frame * stride + lane] = main * outgoingGain + other * sides.after * incomingGain
                             }
                         } else {
                             let handleIndex = Int(absFrame - absoluteJoin)
                             let sampleIndex = handleIndex * channels + channel
                             if sampleIndex < crossfade.outgoing.count {
                                 let other = crossfade.outgoing[sampleIndex]
-                                data[frame * stride + lane] = main * incomingGain + other * outgoingGain
+                                data[frame * stride + lane] = main * incomingGain + other * sides.before * outgoingGain
                             }
                         }
                     }
@@ -1204,7 +1250,7 @@ public enum AudioEditing {
     /// otherwise measured now. Without a delivery the track's preview format is used.
     static func gain(for track: AVAssetTrack, asset: AVAsset, edits: AudioEdits, analysis: LoudnessAnalysis?,
                      delivery: AudioDeliveryFormat? = nil,
-                     engines: AudioProcessor.Engines = .automatic, boundaries: BoundaryPlan? = nil,
+                     engines: AudioProcessor.Engines = .automatic, boundaries: BoundaryPlan,
                      tapes: AudioStageTapes? = nil) async throws -> Double {
         guard edits.normalizeLoudness, !edits.silencesTrack else { return 1 }
         let resolved: AudioDeliveryFormat? = if let delivery { delivery } else {
@@ -1212,10 +1258,9 @@ public enum AudioEditing {
         }
         guard let resolved else { return 1 }
         if let measured = analysis?.gain(for: track.trackID, edits: edits, delivery: resolved) { return measured }
-        let plan = if let boundaries { boundaries } else { try await boundaryPlan(for: track) }
         let labels = channelLabels(for: try await track.load(.formatDescriptions).first)
         let duration = try await asset.load(.duration)
-        let input = LoudnessInput.track(asset: asset, track: track, duration: duration, boundaries: plan)
+        let input = LoudnessInput.track(asset: asset, track: track, duration: duration, boundaries: boundaries)
         return try await measureTrack(input, edits: edits, delivery: resolved, channelLabels: labels, engines: engines,
                                       tapes: tapes ?? AudioStageTapes()).gain
     }
@@ -1234,13 +1279,12 @@ public enum AudioEditing {
     /// ceiling. Nil when the programme reads below the absolute gate.
     static func deliveredLoudnessLUFS(of track: AVAssetTrack, asset: AVAsset, edits: AudioEdits, gain: Double,
                                       delivery: AudioDeliveryFormat,
-                                      engines: AudioProcessor.Engines = .automatic, boundaries: BoundaryPlan? = nil,
+                                      engines: AudioProcessor.Engines = .automatic, boundaries: BoundaryPlan,
                                       tapes: AudioStageTapes? = nil,
                                       recordProgress: @escaping @Sendable () -> Void = {}) async throws -> Double? {
-        let plan = if let boundaries { boundaries } else { try await boundaryPlan(for: track) }
         let labels = channelLabels(for: try await track.load(.formatDescriptions).first)
         let duration = try await asset.load(.duration)
-        let input = LoudnessInput.track(asset: asset, track: track, duration: duration, boundaries: plan)
+        let input = LoudnessInput.track(asset: asset, track: track, duration: duration, boundaries: boundaries)
         return try await meterDelivered(input, edits: edits, gain: gain, delivery: delivery,
                                         channelLabels: labels, engines: engines, tapes: tapes,
                                         recordProgress: recordProgress)
@@ -1568,13 +1612,13 @@ struct AudioPreviewSource: @unchecked Sendable {
     }
 
     fileprivate static func retimed(_ input: RetimedAudioExportInput, delivery: AudioDeliveryFormat,
-                                    startingAt: CMTime) -> Self {
+                                    startingAt: CMTime, liveLevels: LiveShotLevels) -> Self {
         AudioPreviewSource(layout: delivery.sourceLayout, layoutChannels: delivery.sourceChannels,
                            silencesFallback: true, startingAt: startingAt) { rate, channels in
             guard rate == delivery.sampleRate, channels == delivery.sourceChannels else {
                 throw AudioPreviewFeedError.unexpectedLayout
             }
-            return try input.makePlaybackFeed(delivery: delivery)
+            return try input.makePlaybackFeed(delivery: delivery, liveLevels: liveLevels)
         }
     }
 
@@ -1583,14 +1627,21 @@ struct AudioPreviewSource: @unchecked Sendable {
     }
 
     static func track(_ track: AVAssetTrack, of asset: AVAsset, duration: CMTime,
-                      description: CMAudioFormatDescription?, boundaries: AudioEditing.BoundaryPlan) -> Self {
+                      description: CMAudioFormatDescription?, boundaries: AudioEditing.BoundaryPlan,
+                      liveLevels: LiveShotLevels? = nil) -> Self {
+        let live = liveLevels ?? LiveShotLevels(boundaries.levels)
         let layout = description.flatMap(AudioDeliveryFormat.layoutData(of:))
         let layoutChannels = AudioEditing.channelCount(of: description)
         return AudioPreviewSource(layout: layout, layoutChannels: layoutChannels) { rate, channels in
-            AudioPreviewAssetFeed(asset: asset, track: track, duration: duration, rate: rate, channels: channels,
-                                  layout: layoutChannels == channels ? layout : nil) {
-                try AudioEditing.boundaryMix(for: track, plan: boundaries).map { ($0.mix, $0.monitor.check) }
+            // A tap only for fades. Without them the feed itself applies the volumes, so a volume can change from
+            // 0 dB while playing without a new mix.
+            let feed = AudioPreviewAssetFeed(asset: asset, track: track, duration: duration, rate: rate, channels: channels,
+                                             layout: layoutChannels == channels ? layout : nil) {
+                guard boundaries.hasFades else { return nil }
+                return try AudioEditing.boundaryMix(for: track, plan: boundaries, liveLevels: live)
+                    .map { ($0.mix, $0.monitor.check) }
             }
+            return boundaries.hasFades ? feed : ShotLevelFeed(feed, live: live, rate: rate, channels: channels)
         }
     }
 }
@@ -1612,6 +1663,8 @@ final class AudioPlayerTap: @unchecked Sendable {
     private struct ParameterState: Sendable {
         var edits: AudioEdits
         var gain: Double
+        /// Whether any shot has a volume, which can raise peaks with neutral edits.
+        var hasLevels: Bool
         var version: UInt64
     }
 
@@ -1632,8 +1685,11 @@ final class AudioPlayerTap: @unchecked Sendable {
         let renderer: AudioExportRenderer
         let parameters: OSAllocatedUnfairLock<ParameterState>
         var applied: UInt64
+        let crossfades: Bool
 
-        init(renderer: AudioExportRenderer, parameters: OSAllocatedUnfairLock<ParameterState>, applied: UInt64) {
+        init(renderer: AudioExportRenderer, parameters: OSAllocatedUnfairLock<ParameterState>, applied: UInt64,
+             crossfades: Bool) {
+            self.crossfades = crossfades
             self.renderer = renderer
             self.parameters = parameters
             self.applied = applied
@@ -1648,7 +1704,7 @@ final class AudioPlayerTap: @unchecked Sendable {
             let latest = parameters.withLock { $0 }
             guard latest.version != applied else { return }
             applied = latest.version
-            renderer.update(edits: latest.edits, gain: latest.gain)
+            renderer.update(edits: latest.edits, gain: latest.gain, limitsAlways: crossfades || latest.hasLevels)
         }
 
         func render(_ samples: UnsafeBufferPointer<Float>, at start: Int64, into sink: AudioPreviewSink) throws {
@@ -1669,6 +1725,9 @@ final class AudioPlayerTap: @unchecked Sendable {
     private let meterOutput: Bool
     let processes: Bool
     private let boundaries: AudioEditing.BoundaryPlan
+    private let liveLevels: LiveShotLevels
+    /// The shot volumes for audio this tap fades itself. Made for the prepared rate.
+    private var levelGain = ShotLevelGain(.none, rate: 48_000)
     private let channelLabels: [AudioChannelLabel]?
     /// Built off the render thread for the track's native format. The tap's prepare callback reuses
     /// them when the processing format matches and otherwise builds the same topology for it.
@@ -1700,8 +1759,11 @@ final class AudioPlayerTap: @unchecked Sendable {
 
     private init(edits: AudioEdits, gain: Double, boundaries: AudioEditing.BoundaryPlan,
                  channelLabels: [AudioChannelLabel]?, channels: Int?, meterOutput: Bool, stages: AudioProcessorStages?,
-                 processes: Bool, previewSource: AudioPreviewSource?, waitsForRenderer: Bool) {
-        self.parameterLock = OSAllocatedUnfairLock(initialState: ParameterState(edits: edits, gain: gain, version: 1))
+                 processes: Bool, previewSource: AudioPreviewSource?, waitsForRenderer: Bool, liveLevels: LiveShotLevels?) {
+        let live = liveLevels ?? LiveShotLevels(boundaries.levels)
+        self.liveLevels = live
+        self.parameterLock = OSAllocatedUnfairLock(initialState: ParameterState(
+            edits: edits, gain: gain, hasLevels: live.levels.isActive, version: 1))
         self.meterOutput = meterOutput
         self.processes = processes
         self.boundaries = boundaries
@@ -1731,9 +1793,10 @@ final class AudioPlayerTap: @unchecked Sendable {
     /// Runs the renderer started: the first slice, and each seek or jump outside the rendered audio.
     var restarts: Int { previewStats?.runs ?? 0 }
 
-    func update(edits: AudioEdits, gain: Double?) {
+    func update(edits: AudioEdits, gain: Double?, hasLevels: Bool) {
         parameterLock.withLock { state in
             state.edits = edits
+            state.hasLevels = hasLevels
             if let gain { state.gain = gain }
             state.version &+= 1
         }
@@ -1765,11 +1828,12 @@ final class AudioPlayerTap: @unchecked Sendable {
     static func makeWithClient(edits: AudioEdits, gain: Double, boundaries: AudioEditing.BoundaryPlan,
                                channelLabels: [AudioChannelLabel]?, channels: Int?, meterOutput: Bool,
                                stages: AudioProcessorStages?, processes: Bool = true,
-                               previewSource: AudioPreviewSource? = nil, waitsForRenderer: Bool = false)
+                               previewSource: AudioPreviewSource? = nil, waitsForRenderer: Bool = false,
+                               liveLevels: LiveShotLevels? = nil)
         throws -> (tap: MTAudioProcessingTap, client: AudioPlayerTap) {
         let client = makeClient(edits: edits, gain: gain, boundaries: boundaries, channelLabels: channelLabels,
                                 channels: channels, meterOutput: meterOutput, stages: stages, processes: processes,
-                                previewSource: previewSource, waitsForRenderer: waitsForRenderer)
+                                previewSource: previewSource, waitsForRenderer: waitsForRenderer, liveLevels: liveLevels)
         var callbacks = MTAudioProcessingTapCallbacks(
             version: kMTAudioProcessingTapCallbacksVersion_0,
             clientInfo: Unmanaged.passUnretained(client).toOpaque(),
@@ -1812,10 +1876,11 @@ final class AudioPlayerTap: @unchecked Sendable {
     static func makeClient(edits: AudioEdits, gain: Double, boundaries: AudioEditing.BoundaryPlan,
                            channelLabels: [AudioChannelLabel]?, channels: Int?, meterOutput: Bool,
                            stages: AudioProcessorStages?, processes: Bool = true,
-                           previewSource: AudioPreviewSource? = nil, waitsForRenderer: Bool = false) -> AudioPlayerTap {
+                           previewSource: AudioPreviewSource? = nil, waitsForRenderer: Bool = false,
+                           liveLevels: LiveShotLevels? = nil) -> AudioPlayerTap {
         AudioPlayerTap(edits: edits, gain: gain, boundaries: boundaries, channelLabels: channelLabels,
                        channels: channels, meterOutput: meterOutput, stages: stages, processes: processes,
-                       previewSource: previewSource, waitsForRenderer: waitsForRenderer)
+                       previewSource: previewSource, waitsForRenderer: waitsForRenderer, liveLevels: liveLevels)
     }
 
     private static func client(for tap: MTAudioProcessingTap) -> AudioPlayerTap {
@@ -1833,6 +1898,7 @@ final class AudioPlayerTap: @unchecked Sendable {
             issueLock.withLock { $0 = message }
             return
         }
+        levelGain = ShotLevelGain(boundaries.levels, live: liveLevels, rate: format.rate)
         var issue: String?
         var processor: AudioProcessor?
         var renderer: AudioPreviewRenderer?
@@ -1851,9 +1917,10 @@ final class AudioPlayerTap: @unchecked Sendable {
             } else {
                 nil
             }
-            // Crossfades can raise peaks with neutral edits, so they keep the limiter engaged.
+            // Crossfades and shot volumes can raise peaks with neutral edits, so they keep the limiter engaged.
             let crossfades = !boundaries.crossfades.isEmpty
-            let limits = meterOutput || !snapshot.edits.isNeutral || topology != .basic || crossfades
+            let limitsAlways = crossfades || snapshot.hasLevels
+            let limits = meterOutput || !snapshot.edits.isNeutral || topology != .basic || limitsAlways
             if let previewSource {
                 do {
                     let feed = try previewSource.makeFeed(format.rate, channels)
@@ -1864,7 +1931,7 @@ final class AudioPlayerTap: @unchecked Sendable {
                                                        sourceLayout: layout, aac: nil)
                     let chain = try AudioExportRenderer(edits: snapshot.edits, gain: snapshot.gain, delivery: delivery,
                                                         channelLabels: channelLabels, limits: limits,
-                                                        limitsAlways: crossfades, engines: .basic, stages: stages,
+                                                        limitsAlways: limitsAlways, engines: .basic, stages: stages,
                                                         failsOnVoiceError: false)
                     chain.measuresOutput = meterOutput
                     // An asset reader can consume several render blocks in one decode call. Prime
@@ -1874,7 +1941,7 @@ final class AudioPlayerTap: @unchecked Sendable {
                                                        latencyFrames: chain.latencyFrames, minimumLead: readerLead)
                     let initialFrame = AudioExportRenderer.frameIndex(of: previewSource.startingAt, rate: format.rate) ?? 0
                     preview.start(feed: feed, chain: PreviewChain(renderer: chain, parameters: parameterLock,
-                                                                  applied: snapshot.version),
+                                                                  applied: snapshot.version, crossfades: crossfades),
                                   initialFrame: max(0, initialFrame))
                     if waitsForRenderer { preview.waitUntilReady(frames: preview.lead, stallLimit: rendererStallLimit) }
                     renderer = preview
@@ -1888,7 +1955,7 @@ final class AudioPlayerTap: @unchecked Sendable {
             } else {
                 let chain = AudioProcessor(edits: snapshot.edits, rate: format.rate, channels: channels,
                                            normalizedGain: snapshot.gain, applyLimiter: limits,
-                                           limitsAlways: crossfades, channelLabels: channelLabels, stages: stages)
+                                           limitsAlways: limitsAlways, channelLabels: channelLabels, stages: stages)
                 latency = chain.latencyFrames
                 engines = AudioCleanupEngines(neuralDenoise: chain.usesNeuralDenoise,
                                               voiceIsolation: chain.usesVoiceIsolation)
@@ -1954,8 +2021,7 @@ final class AudioPlayerTap: @unchecked Sendable {
             let source = pull(frames, output)
             flags.pointee = source.flags
             guard source.status == noErr else { return 0 }
-            AudioEditing.applyBoundaries(boundaries, to: output, frames: source.frames,
-                                         start: source.timeRange.start, rate: format.rate)
+            applyBoundaries(to: output, frames: source.frames, start: source.timeRange.start, rate: format.rate)
             return source.frames
         }
         // Exactly the callback's frames: a larger request is capped or fails, and a second one repeats this slice.
@@ -2034,7 +2100,8 @@ final class AudioPlayerTap: @unchecked Sendable {
         }
         if let latest = latest ?? nil {
             appliedVersion = latest.version
-            processor?.update(edits: latest.edits, normalizedGain: latest.gain)
+            processor?.update(edits: latest.edits, normalizedGain: latest.gain,
+                              limitsAlways: !boundaries.crossfades.isEmpty || latest.hasLevels)
         }
         if source.flags & kMTAudioProcessingTapFlag_StartOfStream != 0 { processor?.reset() }
         let region = format.region(offset: 0, frames: source.frames)
@@ -2048,6 +2115,11 @@ final class AudioPlayerTap: @unchecked Sendable {
         }
     }
 
+    private func applyBoundaries(to buffers: UnsafeMutableAudioBufferListPointer, frames: Int, start: CMTime, rate: Double) {
+        if let frame = AudioExportRenderer.frameIndex(of: start, rate: rate) { levelGain.refresh(at: frame) }
+        AudioEditing.applyBoundaries(boundaries, levels: levelGain, to: buffers, frames: frames, start: start, rate: rate)
+    }
+
     private func updateSourceTreatment(_ state: ParameterState) {
         let edits = state.edits
         sourceGain = edits.silencesTrack ? 0 : Float(pow(10, edits.gainDB / 20) * state.gain)
@@ -2058,8 +2130,8 @@ final class AudioPlayerTap: @unchecked Sendable {
     /// channel mutes, clamped to the ceiling's sample level.
     private func treatSource(format: AudioTapFormat, offset: Int, count: Int, start: Int64) {
         guard count > 0 else { return }
-        AudioEditing.applyBoundaries(boundaries, to: format.region(offset: offset, frames: count), frames: count,
-                                     start: AudioEditing.time(ofFrame: start, rate: format.rate), rate: format.rate)
+        applyBoundaries(to: format.region(offset: offset, frames: count), frames: count,
+                        start: AudioEditing.time(ofFrame: start, rate: format.rate), rate: format.rate)
         let ceiling = Float(AudioLoudnessMeter.limiterCeilingLinear)
         let storage = format.sliceStorage
         for channel in 0..<format.channels {
@@ -2080,8 +2152,8 @@ final class AudioPlayerTap: @unchecked Sendable {
         result.frames = min(max(0, result.frames), frames)
         // The renderer applies the cut fades to its own reader; the source needs them only in place.
         if renderer == nil, result.frames > 0 {
-            AudioEditing.applyBoundaries(boundaries, to: format.region(offset: 0, frames: result.frames),
-                                         frames: result.frames, start: result.timeRange.start, rate: format.rate)
+            applyBoundaries(to: format.region(offset: 0, frames: result.frames), frames: result.frames,
+                            start: result.timeRange.start, rate: format.rate)
         }
         format.clear(offset: result.frames, frames: frames - result.frames)
         return result

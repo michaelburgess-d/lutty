@@ -272,6 +272,7 @@ struct Command {
         .init("timeline split SECONDS", 1...1),
         .init("timeline speed ID|INDEX RATE [--pitch keep|varispeed|mute] [--method auto|nearest|blend|optical-flow] [--retime-overlays]", 2...2,
               values: ["pitch", "method"], flags: ["retime-overlays"]),
+        .init("timeline volume ID|INDEX|all DB", 2...2),
         .init("timeline ramp ID|INDEX [--points JSON] [--preset ease-in|ease-out|dip|off] [--pitch keep|varispeed|mute] [--method auto|nearest|blend|optical-flow] [--retime-overlays]", 1...1,
               values: ["points", "preset", "pitch", "method"], flags: ["retime-overlays"]),
         .init("timeline conform --fps off|23.976|24|25|29.97|30 [--retime-overlays]", 0...0,
