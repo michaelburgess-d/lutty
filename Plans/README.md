@@ -48,7 +48,7 @@ NEXT is the active backlog across these stages. Release scope is decided separat
 | [148 · Photographic quality](148-raw-development-NEXT.md) | Improve detail, highlights, lens correction and automatic perspective where results justify it. |
 | [145 · Stabilisation](145-stabilisation-NEXT.md) | Reduce shake while retaining deliberate motion. |
 | [146 · Intelligent Reels](146-intelligent-reels-NEXT.md) | Suggest an editable cut, keep pinned choices and deliver it with the other approved formats in Finish Shoot. |
-| [184 · Drone footage](184-drone-footage-NEXT.md), [185 · D-Log M colour](185-dlog-m-colour-NEXT.md) and [186 · Flight stabilisation](186-flight-stabilisation-NEXT.md) | Import from the Avata 2, open flat clips with natural colour and smooth them from recorded motion. Start with the [drone checks](dji-avata-2/camera-checks.md). |
+| [184 · Drone footage](184-drone-footage-NEXT.md) | Plug in the Avata 2, pick a flight and send a clip. [Measured on the real drone](dji-avata-2/hardware-log.md). Colour for flat clips ([185](185-dlog-m-colour-NEXT.md)) and stabilising from flight data ([186](186-flight-stabilisation-NEXT.md)) are deferred, because the owner's clips need neither. |
 
 ## Recording and teaching
 

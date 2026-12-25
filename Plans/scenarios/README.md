@@ -238,15 +238,15 @@ The owner records classes and reuses them.
 **Target:** ≤ 6 steps. It must work after months without flying, with nothing to look up.
 
 **Must be true**
-- Lutty recognises the drone and shows its flights. D-Log M clips open in natural colour.
-- Wide, fast footage can be steadied, and long flights are reduced to a few candidates.
-- Shared files leave out the flight path, home position and serial number.
+- Lutty recognises the drone and shows its flights.
+- A clip the drone already steadied isn't steadied again, and long flights are reduced to a few candidates.
+- Shared files leave out the flight path, home position and serial number. Lutty never shows the serial number.
 
 **Agents, prepare:** copy, check and draft three candidate clips.
 
-**Today:** DJI clips open as ordinary files, and D-Log M clips stay flat unless DJI's own colour file is added as a look. Lutty recognises only Sony cards.
+**Today:** 10 or 11 steps, and one and a half to two minutes for a flight of over four minutes (*measured* on the owner's clips). Colour is right, because they are in Standard. Exports hold no location or serial number. Lutty recognises only Sony cards.
 
-**Biggest gap:** recognition and colour ([184](../184-drone-footage-NEXT.md), [185](../185-dlog-m-colour-NEXT.md)), which wait for the owner's test clips. Keep this small until the owner flies more.
+**Biggest gap:** recognition ([184](../184-drone-footage-NEXT.md)), then Copy for WhatsApp. Colour and stabilising from flight data are deferred: the owner's clips need neither. Keep this small until the owner flies more.
 
 ## S10 · The draft is waiting
 
@@ -332,6 +332,6 @@ These four gaps hold back the most scenarios:
 | S4, S5 | One real day out from both cameras, about 200 photos and 12 clips, with the owner's own final choice |
 | S6, S7 | One real or rehearsed class of 60 minutes or more, as a Lutty take and as Zoom and Teams recordings. Learners must agree, or be stand-ins |
 | S8 | One ts-builder lesson that needs a 2-minute demo, and a later change to the software it shows |
-| S9 | The clips listed in the [drone checks](../dji-avata-2/camera-checks.md) |
+| S9 | A few of the owner's own flights. See the [hardware log](../dji-avata-2/hardware-log.md) |
 
 "Today" and "Biggest gap" were corrected after the [investigation](investigation.md) of 25 December 2026. It used test files, not the owner's own, and tried nothing in WhatsApp, a real call or a real camera.
