@@ -11,7 +11,7 @@ DJI does not document this route. An independent Mac viewer uses it with Goggles
 3. **Make it dependable.** Mark missing video clearly, never by silently holding an old frame. Reconnect after a pulled cable or lost drone without ending the take. Time frames by arrival, and offer the measured delay as a correction against the voice. Show the goggles' three setup steps only when no video arrives.
 4. **Label it honestly:** "For viewers. Fly with the goggles." Setup belongs on the ground, before take-off.
 
-**If the gate fails,** consider receiving the DJI Fly phone app's RTMP stream on the local network. It needs a phone, has a much lower data rate, and would share its receiver with the idea in the [Sony research](sony-a7c2/research/wireless-and-on-camera.md). Plan that separately.
+**If the gate fails,** consider receiving the DJI Fly phone app's RTMP stream on the local network. It needs a phone, has a much lower data rate, and would share its receiver with the Sony wireless notes (see [Sony notes](sony-a7c2/README.md)). Plan that separately.
 
 **Later:** replace the live picture with the drone's own 4K recording after landing, aligned by [141](141-edited-sources-and-sync-NEXT.md).
 

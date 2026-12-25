@@ -361,6 +361,7 @@ class TestConfig:
     cli_jobs: int = 4
     serial_tests: bool = False
     timeout_seconds: int = 300
+    fast_limit_seconds: int = 0
 
 
 @dataclass
@@ -467,6 +468,8 @@ def _apply_toml_layer(cfg: DevConfig, data: Mapping[str, Any]) -> None:
             cfg.test.serial_tests = _parse_bool(tst["serial_tests"], default=cfg.test.serial_tests)
         if "timeout_seconds" in tst:
             cfg.test.timeout_seconds = _parse_int(tst["timeout_seconds"], default=cfg.test.timeout_seconds)
+        if "fast_limit_seconds" in tst:
+            cfg.test.fast_limit_seconds = _parse_int(tst["fast_limit_seconds"], default=cfg.test.fast_limit_seconds)
 
 
 def _apply_env_layer(cfg: DevConfig, env: Mapping[str, str], repo_root: Path) -> None:

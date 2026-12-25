@@ -20,7 +20,7 @@ Steps were counted from the code, and timings measured on test files on a busy M
 | **S6** Teach live | 2 actions, 15 s, readable code | 2 actions at best, usually 5. Not timed | No | The shared screen can freeze unnoticed |
 | **S7** After class | 10 minutes for each hour taught | A draft in seconds, but no captions, and hiding learners fails | No, and unsafe | Privacy |
 | **S8** Course clip | 10 minutes, passes the course check | 2 of the 5 course files | No | Cutting a whole take, then captions |
-| **S9** A flight | 6 steps | About 13 steps | No | Recognising the drone, and its colour |
+| **S9** A flight | 6 steps | 10 or 11 steps on real clips | No | Recognising the drone |
 | **S10** Drafts waiting | 7 in 10 approved | No drafts exist. An agent got 1 of 5 jobs right first time, and 3 of 5 after correcting itself | No | Nowhere for drafts to wait |
 
 ## 2. What to fix, in order
@@ -45,7 +45,7 @@ Item 1 leads because only it can harm other people. The rest are in order of how
 | **14** | **Reels use slices, not moments** | Find Moments first, use them whole, and allow several from one recording. *Partly started* | Days | Shoot | The Reel keeps the spoken sentence, not the louder wind |
 | **15** | **No captions, named chapters or course files** | Captions (*files written*), chapters from class marks, then a **Course Clip** export with fixed names | Days | Protect. Record for chapters | The ts-builder check passes, twice |
 
-**Next:** suggest ten varied photos in Cull, zoom with one key while teaching, and add DJI's colour file to the drone help.
+**Next:** suggest ten varied photos in Cull, zoom with one key while teaching, and recognise the drone (plan 184). **Real drone clips, checked later the same day,** need neither DJI's colour file nor steadying: see the [hardware log](../dji-avata-2/hardware-log.md).
 
 **Where scenarios meet, which nobody had covered:**
 - **S1 to S3:** the only original may still be on the card, so the Shared list must keep a copy.
@@ -54,6 +54,8 @@ Item 1 leads because only it can harm other people. The rest are in order of how
 - **S7 to S8:** clips cut straight from a Zoom recording skip the hiding of learners. Cut them from the checked catch-up video.
 
 ## 3. Decisions only you can make
+
+**All six recommendations were approved on 25 December 2026.** They are recorded in [DECISIONS.md](../../DECISIONS.md).
 
 1. **May agents leave work in a Drafts folder?** The stream rules currently leave out drafts with approval states. *Recommend yes, in the smallest form:* an ordinary project, plus one small file saying what was asked, what was decided and whether it is ready. No revisions or approval history.
 2. **Should the Shared list keep a copy of each original?** *Recommend yes,* with its size shown. A Sony RAW is about 35 MB.
@@ -73,7 +75,7 @@ Item 1 leads because only it can harm other people. The rest are in order of how
 - [ ] **One real day from both cameras,** with your own final choice.
 - [ ] **A Zoom and a Teams recording,** with people who agreed or stand-ins, some with cameras off.
 - [ ] **Enhance on your own grey-sky photos.** It drained one test clip.
-- [ ] **A few Avata 2 clips,** in D-Log M and normal colour.
+- [x] **A few Avata 2 clips.** Done on 25 December.
 
 ## 5. Corrections
 
