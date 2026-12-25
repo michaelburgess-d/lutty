@@ -2,9 +2,9 @@
 
 **NEXT.** Select **Proof book** in [Collections](179-make-collection-NEXT.md). Start with a readable facing-page preview and a PDF that can be shared for review. Keep printer profiles, imposition and free-form page design out of the workflow.
 
-**Built.** `collection proof` writes a PDF with one whole picture on each page: four page sizes, either orientation, a margin, captions, credits and a low-resolution list.
+**Built.** `collection proof` writes a PDF with one whole picture on each page: four page sizes, either orientation, a margin, captions, credits and a low-resolution list. The Collections page saves the same PDF from **Save As › PDF Proof**, and shows the pages first, singly or facing, drawn by the same code.
 
-**Left:** everything else below, starting with facing pages and the page preview in the app.
+**Left:** everything else below, starting with facing pages in the PDF itself and more page layouts.
 
 ## Layout
 

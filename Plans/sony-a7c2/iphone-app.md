@@ -2,6 +2,8 @@
 
 Nothing here is built. The owner approved the app, and this release ships only its plan.
 
+**Wider scope (owner, 25 December 2026):** the app also styles, trims and shares photos and clips taken on the iPhone itself, and that part comes first. It needs no camera connection, so the gate below holds up only the Sony part. The rest of this plan still describes the Sony part. See [S1 to S3](../scenarios/README.md).
+
 ## Goal
 
 Out with a camera and an iPhone, no laptop: press the shutter, pick up the phone, and share a photo with your look on it in a few taps. Nothing to plug in, and the phone never leaves its own network.

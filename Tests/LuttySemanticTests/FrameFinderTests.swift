@@ -281,6 +281,7 @@ struct FrameFinderTests {
                     #expect(try Data(contentsOf: batch.appendingPathComponent(pick.filename))
                             == Data(contentsOf: folder.appendingPathComponent(picture.filename)))
                 }
+                if name == "source" { try await expectProofMatchesPreview(collection, renderer: renderer, in: dir) }
                 let first = try await CollectionIntake.frames(file, at: [0], showsEdits: grade != nil)
                 let id = try #require(try collection.add(first).first)
                 let opening = try #require(collection.placements.first { $0.id == id })
@@ -292,6 +293,57 @@ struct FrameFinderTests {
             }
         }
     }
+}
+
+/// The page a person sees is the page the PDF has, and a credit that was taken away is gone from both.
+private func expectProofMatchesPreview(_ original: MediaCollection, renderer: CollectionRenderer, in dir: URL) async throws {
+    var collection = original
+    let film = try #require(collection.sources.first)
+    try collection.updateSource(film.id) { $0.credit = FrameCredit(title: "Film", scale: 1.5) }
+    var options = CollectionProofOptions()
+    options.page = .a5
+    options.captioned = true
+    options.credited = true
+    let file = dir.appendingPathComponent("proof.pdf")
+    _ = try await CollectionDelivery.proof(collection, using: renderer, to: file, options: options)
+    let document = try #require(CGPDFDocument(file as CFURL))
+    func preview(_ collection: MediaCollection, _ position: Int, _ options: CollectionProofOptions) async throws -> CGImage {
+        try await CollectionDelivery.proofPreview(collection.placements[position - 1], at: position, in: collection,
+                                                  using: renderer, options: options, longEdge: 600).image
+    }
+    func pixels(_ size: CGImage, _ draw: (CGContext) -> Void) throws -> [UInt8] {
+        let context = try #require(CGContext(data: nil, width: size.width, height: size.height, bitsPerComponent: 8,
+                                             bytesPerRow: size.width * 4, space: GradeEngine.sRGB,
+                                             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        draw(context)
+        let data = try #require(context.data)
+        return Array(UnsafeRawBufferPointer(start: data, count: size.width * size.height * 4))
+    }
+    func bytes(_ image: CGImage) throws -> [UInt8] {
+        try pixels(image) { $0.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height)) }
+    }
+    func difference(_ a: [UInt8], _ b: [UInt8]) -> Double {
+        Double(zip(a, b).reduce(0) { $0 + abs(Int($1.0) - Int($1.1)) }) / Double(max(1, a.count))
+    }
+    try #require(document.numberOfPages == collection.placements.count)
+    for position in [2, 6] {
+        let shown = try await preview(collection, position, options)
+        let page = try #require(document.page(at: position))
+        let saved = try pixels(shown) { context in
+            let box = page.getBoxRect(.mediaBox)
+            context.scaleBy(x: CGFloat(shown.width) / box.width, y: CGFloat(shown.height) / box.height)
+            context.interpolationQuality = .high
+            context.drawPDFPage(page)
+        }
+        #expect(difference(try bytes(shown), saved) < 2)
+        #expect(difference(try bytes(await preview(collection, 8 - position, options)), saved) > 4)
+    }
+    // The same renderer still has the film open with its credit.
+    let credited = try bytes(await preview(collection, 2, options))
+    try collection.updateSource(film.id) { $0.credit = nil }
+    let uncredited = try bytes(await preview(collection, 2, options))
+    options.credited = false
+    #expect(try uncredited == bytes(await preview(collection, 2, options)) && uncredited != credited)
 }
 
 private actor ExportSteps {
