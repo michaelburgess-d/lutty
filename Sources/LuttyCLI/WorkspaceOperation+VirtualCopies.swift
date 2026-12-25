@@ -25,13 +25,7 @@ extension WorkspaceOperation {
                 guard let snapshot = state.snapshots(for: from).named(snapshotName) else {
                     throw CLIError.failed("E_INVALID", "This file has no snapshot called “\(snapshotName)”.")
                 }
-                let restoreCommand = try Invocation(
-                    Command.byID["edit snapshot restore"]!,
-                    tokens: ["--name", snapshot.name, "--file", from][...]
-                )
-                var restoreOp = WorkspaceOperation(command: restoreCommand, state: state)
-                _ = try restoreOp.editSnapshots()
-                startingDecision = restoreOp.state.decision(from)
+                startingDecision = restoredDecision(from: snapshot, for: from)
                 suggestedName = snapshot.name
             } else {
                 startingDecision = state.decision(from)
