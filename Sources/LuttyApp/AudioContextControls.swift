@@ -188,6 +188,7 @@ struct AudioShotAndJoinCard: View {
             .disabled(!workspace.hasAudioTrack)
             .opacity(workspace.hasAudioTrack ? 1 : LuttyTheme.disabledOpacity)
             .accessibilityIdentifier("lutty.audio.shotAudioMode")
+            ShotVolumeControl(workspace: workspace, segment: segment)
         }
     }
 

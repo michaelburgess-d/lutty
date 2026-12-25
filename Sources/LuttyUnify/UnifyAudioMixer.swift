@@ -527,7 +527,7 @@ private final class ClipDecoder {
                                 duration: CMTime(seconds: length + 0.05, preferredTimescale: 48_000))
         // Each track is ramped at its own cuts before the tracks are summed.
         reader = try UnifyPCMStream(asset: clip.asset, tracks: clip.audio, rate: UnifyAudioMixer.rate, channels: 2,
-                                    timeRange: range, fades: clip.audioFades)
+                                    timeRange: range, fades: clip.audioFades, levels: clip.shotLevels)
         cursor = first
         endFrame = first + count
     }
@@ -613,7 +613,8 @@ private final class ClipStream {
         }
         processor = edits.isNeutral && normalizedGain == 1 && !limits ? nil
             : AudioProcessor(edits: edits, rate: UnifyAudioMixer.rate, channels: 2,
-                             normalizedGain: normalizedGain, applyLimiter: limits)
+                             normalizedGain: normalizedGain, applyLimiter: limits,
+                             limitsAlways: clip.shotLevels.isActive)
         latency = processor?.latencyFrames ?? 0
     }
 

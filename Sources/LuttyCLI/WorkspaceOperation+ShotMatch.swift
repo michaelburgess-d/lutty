@@ -55,7 +55,7 @@ extension WorkspaceOperation {
             let targetGrade = try decision.grade(library: state.styleURLs)
             let input = ShotMatchInput(
                 url: target.url,
-                grade: targetGrade,
+                grade: spec.referenceMode == .light ? targetGrade.withoutLook : targetGrade,
                 frameTime: nil,
                 shotSectionID: target.shotID
             )

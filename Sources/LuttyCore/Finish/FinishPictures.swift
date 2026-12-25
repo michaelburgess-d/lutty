@@ -229,6 +229,26 @@ public final class FinishPictures: Sendable {
         return try draw(render(developed, with: prepared))
     }
 
+    /// The photo or video frame as its slide of a carousel, drawn by the export itself.
+    public func drawSlide(_ photo: URL, with grade: Grade, frame: CarouselFrame) async throws -> CGImage {
+        let developed = try await large(photo, grade)
+        try Task.checkCancellation()
+        var prepared = try await prepare(photo, grade)
+        let slide = CarouselBatchOptions.finishSlide(photo, prepared, frame: frame)
+        if slide.fills { prepared.cropVariants = [:] }
+        // Nothing is written. The name only says what kind of file it would be.
+        let format = try ProductionExport.outputExtensions(source: photo, preset: slide.preset, settings: slide.settings).first ?? "jpg"
+        let plan = try await ProductionExport.plan(source: photo, grade: prepared,
+                                                   destination: FileManager.default.temporaryDirectory.appending(path: "slide.\(format)"),
+                                                   preset: slide.preset, aspect: slide.fills ? "set" : "keep", settings: slide.settings)
+        try Task.checkCancellation()
+        return try draw(ProductionExport.render(
+            developed.image, plan: plan, grade: prepared, engine: engine, opaque: true,
+            time: developed.video?.time, sourceScale: developed.scale, pictureOwner: developed.video?.owner,
+            sourceTime: developed.video?.sourceTime, sourceIsHDR: developed.video?.sourceIsHDR ?? false,
+            clipDuration: developed.video?.duration))
+    }
+
     /// Gets a photo or video frame ready for `drawLarge`.
     public func prepareLarge(_ photo: URL, with grade: Grade) async throws { _ = try await large(photo, grade) }
 

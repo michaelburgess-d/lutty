@@ -40,6 +40,7 @@ struct AudioPanel: View {
             let voiceMode: AudioEdits.VoiceMode
             let silenced: Bool
             let transitions: [ResolvedTransitionSpan]
+            let levels: ShotLevels
 
             func hash(into hasher: inout Hasher) {
                 hasher.combine(selection)
@@ -100,7 +101,7 @@ struct AudioPanel: View {
             }
             let source = workspace.retimedCarrier?.playbackSource ?? AudioEditing.PlaybackSource(item.asset)
             let edits = workspace.grade.audio.resolvingLoudnessTarget(key.target)
-            if let existing = workspace.loudnessAnalysis, existing.matches(source, edits: edits, transitions: key.transitions) {
+            if let existing = workspace.loudnessAnalysis, existing.matches(source, edits: edits, levels: key.levels, transitions: key.transitions) {
                 cache[key] = existing
                 analysis = existing
                 analysisKey = key
@@ -116,7 +117,7 @@ struct AudioPanel: View {
             do {
                 try await Task.sleep(for: .milliseconds(120))
                 guard !Task.isCancelled, currentID == activeRequestID, workspace.player.currentItem === item else { return }
-                let measured = try await AudioEditing.measureLoudness(for: source, edits: edits,
+                let measured = try await AudioEditing.measureLoudness(for: source, edits: edits, levels: key.levels,
                                                                       transitions: key.transitions)
                 guard !Task.isCancelled, currentID == activeRequestID, workspace.player.currentItem === item, let measured else { return }
                 if cache.count >= 24 { cache.removeAll() }
@@ -304,7 +305,8 @@ struct AudioPanel: View {
             noiseReduction: audio.noiseReduction,
             voiceMode: audio.voiceMode,
             silenced: audio.muted || audio.removed || (audio.leftMuted && audio.rightMuted),
-            transitions: workspace.playbackTransitions
+            transitions: workspace.playbackTransitions,
+            levels: workspace.playbackLevels
         )
     }
 
@@ -393,7 +395,7 @@ struct AudioPanel: View {
                let item = workspace.player.currentItem {
                 let source = workspace.retimedCarrier?.playbackSource ?? AudioEditing.PlaybackSource(item.asset)
                 let edits = workspace.grade.audio.resolvingLoudnessTarget(key.target)
-                if existing.matches(source, edits: edits, transitions: key.transitions) {
+                if existing.matches(source, edits: edits, levels: key.levels, transitions: key.transitions) {
                     return existing
                 }
             }

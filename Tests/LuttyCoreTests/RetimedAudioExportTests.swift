@@ -88,7 +88,7 @@ struct RetimedAudioExportTests {
         }
         let source = AudioEditing.PlaybackSource(retimedCarrier: carrier, original: asset, snappedSegments: segments,
                                                  originalTracksByCarrierID: [carrierTrack.trackID: track])
-        let analysis = try #require(try await AudioEditing.measureLoudness(for: source, edits: edits))
+        let analysis = try #require(try await AudioEditing.measureLoudness(for: source, edits: edits, levels: .none))
         let description = try #require(try await track.load(.formatDescriptions).first)
         let delivery = try #require(AudioDeliveryFormat.preview(of: description))
         let exportGain = try await AudioEditing.gain(for: input, edits: edits, delivery: delivery)
@@ -96,7 +96,7 @@ struct RetimedAudioExportTests {
         let previewGainDB = try #require(analysis.gainDB)
         #expect(abs(previewGainDB - 20 * log10(exportGain)) < 1e-6)
 
-        let playback = try #require(try await AudioEditing.playbackSession(for: source, edits: edits, analysis: analysis,
+        let playback = try #require(try await AudioEditing.playbackSession(for: source, edits: edits, levels: .none, analysis: analysis,
                                                                          waitsForRenderer: true))
         #expect(playback.mix.inputParameters.first?.trackID == carrierTrack.trackID)
         #expect(playback.mix.inputParameters.first?.audioTapProcessor != nil)

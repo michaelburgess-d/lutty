@@ -8,13 +8,7 @@ import Testing
 /// `cli-parity.json` lists everything the app can do and the command that does the same.
 @Suite(.fastTest, .timeLimit(.minutes(1)))
 struct CLIParityTests {
-    private static let repoRoot = URL(fileURLWithPath: #filePath)
-        .absoluteURL
-        .deletingLastPathComponent()
-        .deletingLastPathComponent()
-        .deletingLastPathComponent()
-
-    private static let inventoryURL = repoRoot.appending(path: "Tests/Resources/cli-parity.json")
+    private static let inventoryURL = repositoryRoot.appending(path: "Tests/Resources/cli-parity.json")
 
     private struct Inventory: Decodable {
         struct Entry: Decodable {

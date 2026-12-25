@@ -35,11 +35,11 @@ final class AudioStageTape: Sendable {
             /// The track as its composition plays it. A nil range reads all of it.
             case track(range: CMTimeRange?, boundaries: AudioEditing.BoundaryPlan)
             case retimed(sampleRate: Int32, totalFrames: Int64, runs: [RetimedAudioPlan.Run],
-                         voices: [RetimedAudioPlan.Voice]?)
+                         voices: [RetimedAudioPlan.Voice]?, levels: ShotLevels)
 
             init(_ input: RetimedAudioExportInput) {
                 self = .retimed(sampleRate: input.plan.sampleRate, totalFrames: input.plan.totalFrames, runs: input.plan.runs,
-                                 voices: input.plan.voices)
+                                 voices: input.plan.voices, levels: input.plan.levels)
             }
         }
 

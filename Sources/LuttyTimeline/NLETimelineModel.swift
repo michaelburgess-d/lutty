@@ -617,6 +617,59 @@ public struct NLEAudioEnvelopePoint: Codable, Equatable, Hashable, Sendable {
     }
 }
 
+/// Per-shot volume span projected onto a single-clip audio lane (Plan 140 Stage 3).
+public struct NLEShotVolumeSpan: Identifiable, Codable, Equatable, Hashable, Sendable {
+    public let shotID: UUID
+    public let timeRange: NLETimeRange
+    public let gainDB: Double
+    /// `nil` when the shot's volume can be changed; otherwise the reason it cannot.
+    public let disabledReason: String?
+    /// Short shot title (`"Shot 2"`), used in the readout and status hint.
+    public let shotTitle: String
+    /// VoiceOver label (`"Shot 2 volume"`).
+    public let spokenName: String
+    public let isSelected: Bool
+
+    public var id: UUID { shotID }
+    public var isEditable: Bool { disabledReason == nil }
+
+    public init(
+        shotID: UUID,
+        timeRange: NLETimeRange,
+        gainDB: Double = 0,
+        disabledReason: String? = nil,
+        shotTitle: String,
+        spokenName: String? = nil,
+        isSelected: Bool = false
+    ) {
+        self.shotID = shotID
+        self.timeRange = timeRange
+        self.gainDB = NLEShotVolumeGeometry.roundedGainDB(gainDB)
+        self.disabledReason = disabledReason
+        self.shotTitle = shotTitle
+        self.spokenName = spokenName ?? "\(shotTitle) volume"
+        self.isSelected = isSelected
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let title = try container.decode(String.self, forKey: .shotTitle)
+        self.init(
+            shotID: try container.decode(UUID.self, forKey: .shotID),
+            timeRange: try container.decode(NLETimeRange.self, forKey: .timeRange),
+            gainDB: try container.decodeIfPresent(Double.self, forKey: .gainDB) ?? 0,
+            disabledReason: try container.decodeIfPresent(String.self, forKey: .disabledReason),
+            shotTitle: title,
+            spokenName: try container.decodeIfPresent(String.self, forKey: .spokenName) ?? "\(title) volume",
+            isSelected: try container.decodeIfPresent(Bool.self, forKey: .isSelected) ?? false
+        )
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case shotID, timeRange, gainDB, disabledReason, shotTitle, spokenName, isSelected
+    }
+}
+
 public struct NLEAudioItem: Identifiable, Codable, Equatable, Hashable, Sendable {
     public let id: String
     public let title: String
@@ -625,6 +678,7 @@ public struct NLEAudioItem: Identifiable, Codable, Equatable, Hashable, Sendable
     public let secondaryWaveformSamples: [Float]
     public let channelCount: Int
     public let gainEnvelope: [NLEAudioEnvelopePoint]
+    public let shotVolumes: [NLEShotVolumeSpan]
     public let fadeIn: Double
     public let fadeOut: Double
     public let ducked: Bool
@@ -643,6 +697,7 @@ public struct NLEAudioItem: Identifiable, Codable, Equatable, Hashable, Sendable
         secondaryWaveformSamples: [Float] = [],
         channelCount: Int = 0,
         gainEnvelope: [NLEAudioEnvelopePoint] = [],
+        shotVolumes: [NLEShotVolumeSpan] = [],
         fadeIn: Double = 0,
         fadeOut: Double = 0,
         ducked: Bool = false,
@@ -660,6 +715,7 @@ public struct NLEAudioItem: Identifiable, Codable, Equatable, Hashable, Sendable
         self.secondaryWaveformSamples = secondaryWaveformSamples.map { $0.isFinite ? min(1, max(0, $0)) : 0 }
         self.channelCount = max(0, channelCount)
         self.gainEnvelope = gainEnvelope
+        self.shotVolumes = shotVolumes
         self.fadeIn = fadeIn.isFinite ? max(0, fadeIn) : 0
         self.fadeOut = fadeOut.isFinite ? max(0, fadeOut) : 0
         self.ducked = ducked
@@ -681,6 +737,7 @@ public struct NLEAudioItem: Identifiable, Codable, Equatable, Hashable, Sendable
             secondaryWaveformSamples: try container.decodeIfPresent([Float].self, forKey: .secondaryWaveformSamples) ?? [],
             channelCount: try container.decodeIfPresent(Int.self, forKey: .channelCount) ?? 0,
             gainEnvelope: try container.decodeIfPresent([NLEAudioEnvelopePoint].self, forKey: .gainEnvelope) ?? [],
+            shotVolumes: try container.decodeIfPresent([NLEShotVolumeSpan].self, forKey: .shotVolumes) ?? [],
             fadeIn: try container.decodeIfPresent(Double.self, forKey: .fadeIn) ?? 0,
             fadeOut: try container.decodeIfPresent(Double.self, forKey: .fadeOut) ?? 0,
             ducked: try container.decodeIfPresent(Bool.self, forKey: .ducked) ?? false,
@@ -695,7 +752,7 @@ public struct NLEAudioItem: Identifiable, Codable, Equatable, Hashable, Sendable
 
     private enum CodingKeys: String, CodingKey {
         case id, title, timeRange, waveformSamples, secondaryWaveformSamples, channelCount
-        case gainEnvelope, fadeIn, fadeOut, ducked, isMuted, isLeftMuted, isRightMuted
+        case gainEnvelope, shotVolumes, fadeIn, fadeOut, ducked, isMuted, isLeftMuted, isRightMuted
         case isRemoved, statusMessage, effects
     }
 }
@@ -870,12 +927,20 @@ public enum NLEScrubPhase: String, CaseIterable, Codable, Hashable, Sendable {
     case ended
 }
 
+public enum NLEShotVolumePhase: String, CaseIterable, Codable, Hashable, Sendable {
+    case began
+    case changed
+    case ended
+    case cancelled
+}
+
 public enum NLETimelineAction: Equatable, Hashable, Sendable {
     case selectItem(id: String?)
     case deleteItem(id: String)
     case selectTransition(id: String?)
     case selectEffectBadge(itemID: String, badge: NLEEffectBadge, toggleBypass: Bool)
     case scrub(time: Double, phase: NLEScrubPhase)
+    case setShotVolume(shotID: UUID, gainDB: Double, phase: NLEShotVolumePhase)
     case trimEdge(id: String, edge: NLETrimEdge, deltaSeconds: Double)
     case resizeTransition(id: String, duration: Double)
     case reorderItem(fromIndex: Int, toIndex: Int)
@@ -895,6 +960,7 @@ public protocol NLETimelineInteraction: Sendable {
     func selectTransition(id: String?)
     func selectEffectBadge(itemID: String, badge: NLEEffectBadge, toggleBypass: Bool)
     func scrub(to time: Double, phase: NLEScrubPhase)
+    func setShotVolume(shotID: UUID, gainDB: Double, phase: NLEShotVolumePhase)
     func trimEdge(id: String, edge: NLETrimEdge, delta: Double)
     func resizeTransition(id: String, duration: Double)
     func reorderItem(from fromIndex: Int, to toIndex: Int)
@@ -913,6 +979,7 @@ public extension NLETimelineInteraction {
     func selectTransition(id: String?) {}
     func selectEffectBadge(itemID: String, badge: NLEEffectBadge, toggleBypass: Bool) {}
     func scrub(to time: Double, phase: NLEScrubPhase) {}
+    func setShotVolume(shotID: UUID, gainDB: Double, phase: NLEShotVolumePhase) {}
     func trimEdge(id: String, edge: NLETrimEdge, delta: Double) {}
     func resizeTransition(id: String, duration: Double) {}
     func reorderItem(from fromIndex: Int, to toIndex: Int) {}
@@ -932,6 +999,7 @@ public struct NLETimelineActionHandler: NLETimelineInteraction, Sendable {
     public var onSelectTransition: (@Sendable (String?) -> Void)?
     public var onSelectEffectBadge: (@Sendable (String, NLEEffectBadge, Bool) -> Void)?
     public var onScrub: (@Sendable (Double, NLEScrubPhase) -> Void)?
+    public var onSetShotVolume: (@Sendable (UUID, Double, NLEShotVolumePhase) -> Void)?
     public var onTrimEdge: (@Sendable (String, NLETrimEdge, Double) -> Void)?
     public var onResizeTransition: (@Sendable (String, Double) -> Void)?
     public var onReorderItem: (@Sendable (Int, Int) -> Void)?
@@ -950,6 +1018,7 @@ public struct NLETimelineActionHandler: NLETimelineInteraction, Sendable {
         onSelectTransition: (@Sendable (String?) -> Void)? = nil,
         onSelectEffectBadge: (@Sendable (String, NLEEffectBadge, Bool) -> Void)? = nil,
         onScrub: (@Sendable (Double, NLEScrubPhase) -> Void)? = nil,
+        onSetShotVolume: (@Sendable (UUID, Double, NLEShotVolumePhase) -> Void)? = nil,
         onTrimEdge: (@Sendable (String, NLETrimEdge, Double) -> Void)? = nil,
         onResizeTransition: (@Sendable (String, Double) -> Void)? = nil,
         onReorderItem: (@Sendable (Int, Int) -> Void)? = nil,
@@ -967,6 +1036,7 @@ public struct NLETimelineActionHandler: NLETimelineInteraction, Sendable {
         self.onSelectTransition = onSelectTransition
         self.onSelectEffectBadge = onSelectEffectBadge
         self.onScrub = onScrub
+        self.onSetShotVolume = onSetShotVolume
         self.onTrimEdge = onTrimEdge
         self.onResizeTransition = onResizeTransition
         self.onReorderItem = onReorderItem
@@ -987,6 +1057,9 @@ public struct NLETimelineActionHandler: NLETimelineInteraction, Sendable {
         onSelectEffectBadge?(itemID, badge, toggleBypass)
     }
     public func scrub(to time: Double, phase: NLEScrubPhase) { onScrub?(time, phase) }
+    public func setShotVolume(shotID: UUID, gainDB: Double, phase: NLEShotVolumePhase) {
+        onSetShotVolume?(shotID, gainDB, phase)
+    }
     public func trimEdge(id: String, edge: NLETrimEdge, delta: Double) { onTrimEdge?(id, edge, delta) }
     public func resizeTransition(id: String, duration: Double) { onResizeTransition?(id, duration) }
     public func reorderItem(from fromIndex: Int, to toIndex: Int) { onReorderItem?(fromIndex, toIndex) }
@@ -1011,6 +1084,8 @@ public struct NLETimelineActionHandler: NLETimelineInteraction, Sendable {
             selectEffectBadge(itemID: itemID, badge: badge, toggleBypass: toggleBypass)
         case .scrub(let time, let phase):
             scrub(to: time, phase: phase)
+        case .setShotVolume(let shotID, let gainDB, let phase):
+            setShotVolume(shotID: shotID, gainDB: gainDB, phase: phase)
         case .trimEdge(let id, let edge, let deltaSeconds):
             trimEdge(id: id, edge: edge, delta: deltaSeconds)
         case .resizeTransition(let id, let duration):

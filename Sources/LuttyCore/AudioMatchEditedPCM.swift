@@ -57,12 +57,13 @@ public enum AudioMatchEditedPCM {
     /// unretimed edited `AVComposition` (such as `TimelineEdits.asset(from:)`).
     ///
     /// Uses the track's native pre-user-DSP preview format (`AudioDeliveryFormat.preview(of:)`),
-    /// applying only boundary fades, crossfades and `transitions` (`AudioEditing.boundaryPlan(for:transitions:)` and
+    /// applying only shot volumes, boundary fades, crossfades and `transitions` (`AudioEditing.boundaryPlan` and
     /// `AudioEditing.boundaryMix(for:plan:)`). Never sums companion tracks or substitutes another track.
-    public static func measure(
+    package static func measure(
         asset: AVAsset,
         track: AVAssetTrack,
         transitions: [ResolvedTransitionSpan] = [],
+        levels: ShotLevels,
         editedRange: CMTimeRange? = nil
     ) async throws -> AudioMatchProfile {
         try Task.checkCancellation()
@@ -86,7 +87,7 @@ public enum AudioMatchEditedPCM {
         }
 
         try Task.checkCancellation()
-        let boundaries = try await AudioEditing.boundaryPlan(for: track, transitions: transitions)
+        let boundaries = try await AudioEditing.boundaryPlan(for: track, transitions: transitions, levels: levels)
         let weights = AudioMatchProfile.channelWeights(
             forLayoutData: delivery.sourceLayout,
             channelCount: delivery.sourceChannels

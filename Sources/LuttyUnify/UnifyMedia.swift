@@ -39,6 +39,8 @@ struct UnifyClip {
     let pixelSettings: [String: NSNumber]
     /// Sample-accurate fades at the edited timeline's cuts and gaps, one list per audio track in `audio` order.
     let audioFades: [[AudioEditing.BoundaryFade]]
+    /// The volume of each shot on the edited timeline, which every audio track shares.
+    let shotLevels: ShotLevels
 
     init(_ url: URL, timeline: TimelineEdits) async throws {
         if let cause = timeline.retimeCause {
@@ -65,6 +67,10 @@ struct UnifyClip {
         self.track = track
         audio = try await UnifySoundTracks.played(in: original, edited: asset)
         audioFades = audio.map(AudioEditing.boundaryFades(for:))
+        shotLevels = if timeline.changesShotLevels {
+            ShotLevels(segments: try await timeline.snappedSegments(
+                sourceDuration: try await original.load(.duration), track: originalTrack))
+        } else { .none }
         self.orientation = geometry.orientation
         self.bounds = bounds
         self.duration = duration

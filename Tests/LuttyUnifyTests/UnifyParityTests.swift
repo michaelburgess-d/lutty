@@ -9,8 +9,7 @@ import LuttyTestSupport
 // Unify must look and sound like the rest of Lutty: the same geometry, log decoding, loudness and limiting
 // as the editor and production export, plus the acceptance behaviour of each style.
 
-private let repository = URL(fileURLWithPath: #filePath)
-    .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+private let repository = repositoryRoot
 
 private func pixel(_ image: CIImage, x: Double, y: Double, engine: GradeEngine) -> [Float] {
     var value = [Float](repeating: 0, count: 4)
@@ -323,7 +322,13 @@ private func loudestFrame(in samples: [Float], near second: Double) throws -> In
     try await writeMovie(talking, videoSeconds: 1.8, sounds: [MovieSound(channels: 2, end: 1.8, sample: sine(1_000, 0.25))])
     let music = directory.appending(path: "music.wav")
     try writeWAV(music, seconds: 1, sample: sine(220, 0.3))
-    let sources = [UnifySource(url: photo), UnifySource(url: talking)]
+    // The clip's second shot is 12 dB down. Nothing is cut.
+    var talkingGrade = Grade()
+    let second = talkingGrade.timeline.split(at: 0.9, sourceDuration: 1.8)
+    let quiet = talkingGrade.timeline.setShotVolume(segmentID: try #require(second), gainDB: -12,
+                                                    sourceDuration: CMTime(value: 18, timescale: 10))
+    #expect(quiet)
+    let sources = [UnifySource(url: photo), UnifySource(url: talking, grade: talkingGrade)]
     var options = draftOptions(.slideshow)
     options.photoSeconds = 1.5
     options.transition = .cut
@@ -348,6 +353,10 @@ private func loudestFrame(in samples: [Float], near second: Double) throws -> In
     #expect(toneLevel(1_000, in: samples, from: 2.1, to: 2.9) > 0.05)
     #expect(musicUnderClip < musicAlone * 0.5 && musicUnderClip > musicAlone * 0.15, "\(musicUnderClip) of \(musicAlone)")
     #expect(toneLevel(1_000, in: samples, from: 0.5, to: 1.3) < 0.01)
+    let split = 1.5 + 0.9 - (plan.segments[1].sourceStart ?? 0)
+    let drop = toneLevel(1_000, in: samples, from: split + 0.1, to: split + 0.4)
+        / toneLevel(1_000, in: samples, from: split - 0.4, to: split - 0.1)
+    #expect(abs(drop - pow(10, -12.0 / 20)) < 0.03, "The second shot is at \(drop) of the first")
 }
 
 // MARK: Live playback

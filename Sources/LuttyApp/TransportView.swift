@@ -106,6 +106,12 @@ struct TransportView: View {
             .popover(isPresented: $workspace.goToTimePresented, arrowEdge: .top) {
                 GoToTimePopover(workspace: workspace)
             }
+            .background {
+                Color.clear
+                    .popover(isPresented: $workspace.shotVolumePopoverPresented, arrowEdge: .top) {
+                        ShotVolumePopover(workspace: workspace)
+                    }
+            }
 
             if workspace.isVideo, workspace.duration > 0 {
                 TrayIconButton(title: workspace.frameFinderOpen ? "Close Find Frames" : "Find Frames",
