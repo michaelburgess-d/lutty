@@ -122,8 +122,9 @@ struct CompositePlannerTests {
         // The camera already has a cut of its own from Video, 4–6 s in. That replaces the project's trim.
         let length = TimelineEdits.roundedTime(30)
         var video = TimelineEdits()
-        try #require(video.keepOnly(sourceRanges: [.zero..<TimelineEdits.roundedTime(4), TimelineEdits.roundedTime(6)..<length],
-                                    sourceDuration: length))
+        let isCut = video.keepOnly(sourceRanges: [.zero..<TimelineEdits.roundedTime(4), TimelineEdits.roundedTime(6)..<length],
+                                   sourceDuration: length)
+        #expect(isCut)
         for edits in [[:], ["cam": CompositeSourceEditOverrides(timeMap: video.timeMap(sourceDuration: length), timeline: video)]] {
             func shown(_ project: CompositeProject, at time: Double) throws -> [String: Double] {
                 let plan = try CompositePlanner.plan(project, sourceEdits: edits)
@@ -171,7 +172,8 @@ struct CompositePlannerTests {
             let kept = stride(from: 0.0, to: 40, by: 1).filter { second in !removed.contains { $0.contains(second) } }
                 .map { TimelineEdits.roundedTime($0)..<TimelineEdits.roundedTime($0 + 1) }
             let length = TimelineEdits.roundedTime(40)
-            if kept.count < 40 { try #require(timeline.keepOnly(sourceRanges: kept, sourceDuration: length)) }
+            let isCut = timeline.keepOnly(sourceRanges: kept, sourceDuration: length)
+            #expect(isCut == (kept.count < 40))
             let edit = CompositeSourceEditOverrides(timeMap: timeline.timeMap(sourceDuration: length))
             let plan = try CompositePlanner.plan(
                 project, sourceEdits: Dictionary(uniqueKeysWithValues: project.sources.map { ($0.id, edit) }))

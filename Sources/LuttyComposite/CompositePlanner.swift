@@ -552,14 +552,14 @@ public enum CompositePlanner {
         let cutRegionSourceIDs = Set(project.sources.filter {
             $0.region?.isTimeBounded == true && (sourceEdits[$0.id]?.timeMap != nil || !$0.removedRanges.isEmpty)
         }.map(\.id))
+        func showsCutRegion(_ scene: CompositeScene) -> Bool {
+            scene.titleCard == nil && [scene.focusSourceID, scene.secondarySourceID, scene.cameraSourceID]
+                .contains { $0.map(cutRegionSourceIDs.contains) ?? false }
+        }
 
         for scene in sortedScenes {
             let start = TimelineEdits.roundedTime(scene.startSeconds)
-            if start >= totalDuration, scene.titleCard == nil,
-               [scene.focusSourceID, scene.secondarySourceID, scene.cameraSourceID]
-                .contains(where: { $0.map(cutRegionSourceIDs.contains) ?? false }) {
-                continue
-            }
+            if start >= totalDuration, showsCutRegion(scene) { continue }
             if let durSec = scene.durationSeconds {
                 let end = TimelineTimeMath.add(start, TimelineEdits.roundedTime(durSec))
                 if TimelineTimeMath.isTimelineTime(end), end > totalDuration {
@@ -660,7 +660,8 @@ public enum CompositePlanner {
                 ? min(rawEnd, nextStart)
                 : max(startTime, rawEnd)
 
-            guard endTime > startTime || effectiveScenes.count == 1 else { continue }
+            // A cut can leave a scene past the end while its footage still plays earlier on.
+            guard endTime > startTime || effectiveScenes.count == 1 || showsCutRegion(scene) else { continue }
 
             let layout: CompositeLayout
             if let custom = scene.customLayout {
@@ -811,7 +812,11 @@ public enum CompositePlanner {
 
         var result: [CompositePlannedScene] = []
         for (index, scene) in scenes.enumerated() {
-            let sceneEnd = bounded[index].isEmpty ? scene.endTime : min(scene.endTime, totalDuration)
+            if bounded[index].isEmpty {
+                result.append(scene)
+                continue
+            }
+            let sceneEnd = min(scene.endTime, totalDuration)
             let edges = [scene.startTime] + sortedChanges.filter { $0 > scene.startTime && $0 < sceneEnd } + [sceneEnd]
             for (start, end) in zip(edges, edges.dropFirst()) where end > start {
                 let middle = CMTimeMultiplyByRatio(start + end, multiplier: 1, divisor: 2)
