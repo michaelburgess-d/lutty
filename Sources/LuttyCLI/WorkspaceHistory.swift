@@ -565,7 +565,7 @@ struct WorkspaceHistory: Codable {
             case "style layers add", "style layers add-adjustment", "style layers set",
                  "style layers move", "style layers remove",
                  "mask set", "mask click", "mask correct", "mask track", "mask duplicate-inverted", "mask track-brush", "mask clear": self = .styles
-            case "audio set", "audio preset", "audio match": self = .audio
+            case "audio set", "audio preset", "audio match", "audio replace set", "audio replace remove": self = .audio
             case "timeline split", "timeline speed", "timeline volume", "timeline ramp", "timeline conform", "timeline freeze",
                  "timeline trim", "timeline remove-cut", "timeline close-gap", "timeline delete", "timeline reset",
                  "timeline transition set", "timeline transition clear", "timeline audio-split set",

@@ -235,6 +235,7 @@ enum LuttySectionRegistry {
 
     private static let audio: [LuttySectionEntry] = [
         .section("audio.level", .page(.audio)),
+        .section("audio.replaceVoice", .page(.audio)),
         .section("audio.cleanup", .page(.audio)),
         .section("audio.equalizer", .page(.audio)),
         .group("audio.equalizer.bands", .page(.audio)),

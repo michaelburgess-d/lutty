@@ -364,7 +364,11 @@ public struct PortableEditRecipe: Codable, Equatable, Identifiable, Sendable {
                 version = max(version, 4)
             }
         }
-        if groups.contains(.audio) { audio = grade.audio }
+        if groups.contains(.audio) {
+            var portableAudio = grade.audio
+            portableAudio.voiceReplacements = []
+            audio = portableAudio
+        }
         if groups.contains(.match), let match = grade.shotMatch {
             shotMatch = match
             version = max(version, 5)
@@ -609,7 +613,11 @@ public struct PortableEditRecipe: Codable, Equatable, Identifiable, Sendable {
                 throw LuttyError.message("The recipe's stabilisation settings are out of range.")
             }
         }
-        let sound = groups.contains(.audio) ? audio : nil
+        let sound: AudioEdits? = groups.contains(.audio) ? audio.map {
+            var portable = $0
+            portable.voiceReplacements = []
+            return portable
+        } : nil
         guard sound?.isValid ?? true else { throw LuttyError.message("The recipe's audio adjustments are out of range.") }
         let overlays = groups.contains(.text) ? text : nil
         if let overlays { try Self.validateText(overlays) }
@@ -807,7 +815,11 @@ public struct PortableEditRecipe: Codable, Equatable, Identifiable, Sendable {
             if let videoFX, includeVideoOnly {
                 grade.videoFX = videoFX
             }
-            if let audio, includeVideoOnly { grade.audio = audio }
+            if let audio, includeVideoOnly {
+                let keptReplacements = grade.audio.voiceReplacements
+                grade.audio = audio
+                grade.audio.voiceReplacements = keptReplacements
+            }
             if let text { grade.textOverlays = text }
             if let shotMatch { grade.shotMatch = shotMatch }
             if let retouch {

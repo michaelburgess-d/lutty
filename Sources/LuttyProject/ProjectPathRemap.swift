@@ -238,7 +238,7 @@ extension ProjectPathRemap {
             batch.profileGridOrder = .some(.some(moved))
         }
         if !batch.isEmpty { try await store.saveMutations(batch) }
-        return movedCount
+        return movedCount > 0 ? movedCount : batch.upsertEdits.count
     }
 
     /// Saved edits as they would read if the project could be written to and its rows had moved.

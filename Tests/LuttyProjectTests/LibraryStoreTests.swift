@@ -155,6 +155,8 @@ struct LibraryStoreTests {
             (.init(videoFX: edit.videoFX), LibraryCapability.videoFXAndMotionV1),
             (named, LibraryCapability.editSnapshotsV1),
             (copied, LibraryCapability.virtualCopiesV1),
+            (.init(audio: edit.audio), LibraryCapability.voiceReplacementsV1),
+            (.init(audio: AudioEdits()), nil),
             (.init(picture: neutralDepth), nil),
             (.init(retouchOperations: []), nil),
             (.init(stabilisation: StabilisationSettings()), nil),
@@ -627,6 +629,12 @@ struct LibraryStoreTests {
         #expect(timeline.split(at: 1, sourceDuration: 4) != nil)
         var audio = AudioEdits()
         audio.muted = true
+        audio.voiceReplacements = [
+            VoiceReplacement(start: 0.5, end: 2.0, sourcePath: "/Shoot/voice-take.wav", sourceStart: 0.25, gainDB: -1.5),
+        ]
+        // Older audio JSON without voiceReplacements must still decode cleanly.
+        let legacyAudio = try JSONDecoder().decode(AudioEdits.self, from: Data(#"{"muted":false,"gainDB":1.5}"#.utf8))
+        #expect(legacyAudio.gainDB == 1.5 && legacyAudio.voiceReplacements.isEmpty)
         var edit = LibrarySnapshot.Edit(
             bookmark: Data([0xDE, 0xAD]),
             input: InputProfile.slog3Cine.rawValue,

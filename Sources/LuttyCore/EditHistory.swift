@@ -193,6 +193,15 @@ public struct EditHistoryChange: Sendable {
             return "Adjust Reel Cover"
         case .audio:
             if after.audio.removed != before.audio.removed { return after.audio.removed ? "Delete Audio" : "Restore Audio" }
+            if after.audio.voiceReplacements != before.audio.voiceReplacements {
+                var probe = before.audio
+                probe.voiceReplacements = after.audio.voiceReplacements
+                if probe == after.audio {
+                    if after.audio.voiceReplacements.count > before.audio.voiceReplacements.count { return "Replace Voice" }
+                    if after.audio.voiceReplacements.count < before.audio.voiceReplacements.count { return "Remove Voice Replacement" }
+                    return "Update Voice Replacement"
+                }
+            }
             return "Adjust Audio"
         case .text:
             if after.textOverlays.count > before.textOverlays.count { return "Add Text Overlay" }

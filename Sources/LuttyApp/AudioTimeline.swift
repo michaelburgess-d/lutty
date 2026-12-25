@@ -20,6 +20,7 @@ struct AudioTimelineLeadingControls: View {
         let edits = workspace.ignoringSliderTicks { workspace.grade.audio }
         return edits.leftMuted || edits.rightMuted || edits.normalizeLoudness
             || abs(edits.gainDB) > 0.05 || edits.hasCleanupAdjustments || edits.hasEQAdjustments
+            || edits.hasVoiceReplacements
     }
 
     var body: some View {

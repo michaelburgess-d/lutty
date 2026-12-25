@@ -157,6 +157,43 @@ public struct TimelineRetimingMap: Sendable {
         return updated
     }
 
+    /// Moves voice replacements with the footage under them. If the leading edge is trimmed away, `sourceStart`
+    /// advances by the trimmed amount so the remaining words stay aligned. Replacements whose footage has all gone
+    /// are dropped.
+    public func remap(_ replacements: [VoiceReplacement]) -> [VoiceReplacement] {
+        guard !replacements.isEmpty, !pieces.isEmpty else { return replacements }
+        return replacements.compactMap { item in
+            let from = max(0, item.start)
+            let to = max(from, item.end)
+            if from >= oldDuration - Self.epsilon {
+                let delta = newDuration - oldDuration
+                let newStart = moved(from, to: from + delta)
+                let newEnd = moved(to, to: to + delta)
+                guard newEnd - newStart >= VoiceReplacement.minimumDurationSeconds else { return nil }
+                var updated = item
+                updated.start = newStart
+                updated.end = newEnd
+                return updated
+            }
+            guard let first = pieces.firstIndex(where: { $0.oldEnd > from + Self.epsilon }),
+                  let last = pieces.lastIndex(where: { $0.oldStart < to - Self.epsilon }),
+                  first <= last else { return nil }
+            let firstPiece = pieces[first]
+            let clampedOldStart = max(from, firstPiece.oldStart)
+            let trimmedLead = max(0, clampedOldStart - from)
+            let newStart = moved(from, to: holdStart(firstPiece.newTime(from)))
+            let newEnd = moved(to, to: pieces[last].newTime(to))
+            guard newEnd - newStart >= VoiceReplacement.minimumDurationSeconds else { return nil }
+            var updated = item
+            updated.start = newStart
+            updated.end = newEnd
+            if trimmedLead > Self.epsilon {
+                updated.sourceStart = item.sourceStart + trimmedLead
+            }
+            return updated
+        }
+    }
+
     // MARK: - Times
 
     private func remap<Item>(_ items: [Item], start: WritableKeyPath<Item, Double?>,
@@ -346,6 +383,7 @@ public extension Grade {
         if videoFX.contains(where: \.movesWithFootage) { return true }
         if styleLayers.contains(where: { $0.isTimeRanged }) { return true }
         if retouch.contains(where: { $0.isTimed }) || retouchOperations.contains(where: { $0.isTimed }) { return true }
+        if !audio.voiceReplacements.isEmpty { return true }
         if let reelCover, reelCover.sourceTimeSeconds == nil { return true }
         return clipMotion.hasKeyframes
     }
@@ -363,6 +401,7 @@ public extension Grade {
         styleLayers = map.remap(styleLayers)
         retouch = map.remap(retouch)
         retouchOperations = map.remap(retouchOperations)
+        audio.voiceReplacements = map.remap(audio.voiceReplacements)
         reelCover = reelCover.map { map.remap($0) }
     }
 }
