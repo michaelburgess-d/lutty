@@ -2158,6 +2158,8 @@ final class Workspace: ObservableObject {
     @Published var batchCustomExport = CustomExportSettings()
     @Published var batchExportMode = BatchExportMode.files
     @Published var batchCarouselOptions = CarouselBatchOptions()
+    /// Carousel options and location toggle stashed while a tutorial's practice project resets them.
+    var stashedTutorialCarouselExport: (options: CarouselBatchOptions, location: Bool)?
     @Published var batchCarouselUseGridOrder = false
     @Published var exportReelCover = false
     @Published var exportWriteCaptionSidecar = false
@@ -3218,7 +3220,8 @@ final class Workspace: ObservableObject {
                 self.automation.beginTutorialWorkflowDraft()
                 self.tutorials.markStashedWorkflowDraft(hadUserDraft || self.automation.usingTutorialWorkflowDraft)
             }
-            if guide == .unify, stepIndex <= 1, self.unifyLoaded, !self.unify.selection.isEmpty {
+            if let addIndex = guide.steps.firstIndex(where: { $0.action.kind == .reelAdd }),
+               stepIndex <= addIndex, self.unifyLoaded, !self.unify.selection.isEmpty {
                 self.tutorials.setPendingReelChoice(true)
             }
             if guide == .smartMasks || guide == .objectTracking {
@@ -3238,6 +3241,11 @@ final class Workspace: ObservableObject {
             }
             if stashedUnifyReel || (self.unifyLoaded && self.unify.hasStashedTutorialReel) {
                 self.unify.restoreStashedReelAfterTutorial()
+            }
+            if let saved = self.stashedTutorialCarouselExport {
+                self.stashedTutorialCarouselExport = nil
+                self.batchCarouselOptions = saved.options
+                self.exportLocation = saved.location
             }
         }
         helpTopicObserver = Publishers.Merge(
@@ -3720,6 +3728,11 @@ final class Workspace: ObservableObject {
         if unifyLoaded && (unify.hasStashedTutorialReel || tutorials.run?.stashedUnifyReel == true) {
             unify.restoreStashedReelAfterTutorial()
         }
+        if let saved = stashedTutorialCarouselExport {
+            stashedTutorialCarouselExport = nil
+            batchCarouselOptions = saved.options
+            exportLocation = saved.location
+        }
     }
 
     /// Resumes a paused or cancelled tutorial at `stepIndex`, preparing samples and layout regions (`UX-128`).
@@ -3731,10 +3744,10 @@ final class Workspace: ObservableObject {
            effectiveStepIndex > recordIndex,
            !automation.usingTutorialWorkflowDraft || automation.draft.actionableCount == 0 {
             effectiveStepIndex = recordIndex
-        } else if guide == .unify,
-                  effectiveStepIndex > 1,
+        } else if let addIndex = guide.steps.firstIndex(where: { $0.action.kind == .reelAdd }),
+                  effectiveStepIndex > addIndex,
                   !unifyLoaded || unify.selection.isEmpty {
-            effectiveStepIndex = guide.steps.firstIndex(where: { $0.action.kind == .reelAdd }) ?? 1
+            effectiveStepIndex = addIndex
         } else if guide.steps.indices.contains(effectiveStepIndex),
                   guide.steps[effectiveStepIndex].action.kind == .revealExport,
                   currentExportResult?.outputs.isEmpty != false,
@@ -3749,6 +3762,9 @@ final class Workspace: ObservableObject {
         }
         if let targetPage = tutorials.run?.step.page, page != targetPage {
             page = targetPage
+        }
+        if tutorials.expected == .cullSelectPicks {
+            setCullMode(true)
         }
         if let source = tutorials.run?.source, selection != source {
             openExample(source)

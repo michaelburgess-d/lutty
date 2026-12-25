@@ -304,6 +304,7 @@ extension Workspace {
         }
         func export(_ mode: BatchExportMode) {
             if mode == .exportSet { tutorials.perform(.exportSets) }
+            if mode == .carousel { tutorials.perform(.exportCarousel) }
             guard batchExportMode != mode else { return }
             batchExportMode = mode
             if mode == .carousel && effectiveCarouselDeliveryMode == .splitPanorama { ensureValidCarouselSplitSlideCount() }
@@ -321,6 +322,7 @@ extension Workspace {
             if clipsLoaded { clips.close() }
             if page != .media { page = .media }
             setCullMode(true)
+            tutorials.perform(.cullEnter)
         case .collections:
             if clipsLoaded { clips.close() }
             collections.open()

@@ -387,7 +387,7 @@ final class ReplaceScreenController: ObservableObject {
                 let snapped = try await PictureReplacementRenderer.snapRange(start: reqStart, end: reqEnd, forClip: clipURL, timeline: timeline)
                 let rep = PictureReplacement(id: id, start: snapped.start, end: snapped.end,
                                              sourcePath: LibraryPathKey.normalizedFilePath(url.path), sourceStart: reqOffset)
-                let v = try await PictureReplacementRenderer.validate([rep], forClip: clipURL, timeline: timeline, input: input)
+                let v = try await PictureReplacementRenderer.validate([rep], forClip: clipURL, timeline: timeline, input: input, startsInSource: true)
                 v.session.close()
                 guard !Task.isCancelled, workspace.selection == clipURL else { return }
                 if commit {

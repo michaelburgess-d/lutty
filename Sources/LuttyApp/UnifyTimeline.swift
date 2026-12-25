@@ -813,6 +813,7 @@ struct UnifyNLETimelineView: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("lutty.unify.timeline")
+        .tutorialTarget(.reelReorder)
     }
 
     // MARK: - 1. LHS Rail (58 pt)

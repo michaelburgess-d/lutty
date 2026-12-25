@@ -589,9 +589,15 @@ extension Workspace {
         }
         let reelSettings = activeProject?.exportConfiguration.reel ?? ReelExportSettings()
         let folder = projectExportDestinationURL()
+        var observer: UnifyWorkspace.ExportObserver?
+        if tutorials.expected == .reelExport {
+            observer = { [weak tutorials = self.tutorials] export in
+                if let tutorials { UnifyPrimaryActionHeader.report(export, to: tutorials) }
+            }
+        }
         if reelSettings.askDestinationEachTime {
             try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            unify.chooseExportDestination(defaultFolder: folder)
+            unify.chooseExportDestination(defaultFolder: folder, observer: observer)
             return
         }
         do {
@@ -606,7 +612,7 @@ extension Workspace {
         let activeUnifyTargets = unify.exports.filter { $0.state.isActive }.map(\.destination)
         var names = ExportNames(reserving: reservedExportDestinations + activeUnifyTargets)
         let destination = names.allocate(folder.appending(path: filename))
-        unify.export(to: destination)
+        unify.export(to: destination, observer: observer)
         status = "Exporting reel to \(destination.lastPathComponent)…"
     }
 

@@ -709,11 +709,14 @@ public enum ClipExport {
             let frame = try await engine.editedVideoFrameWithHDR(
                 from: film, at: ClipTitleCard.length(inClipOf: duration) / 2, with: clipGrade
             )
-            let decision: Grade
+            let replacementSession = try await PictureReplacementRenderer.openForExport(of: clipGrade, clipURL: film)
+            defer { replacementSession?.close() }
+            var decision: Grade
             if frame.isGap {
                 decision = MultiPreviewCell.gapGrade(clipGrade)
             } else {
                 decision = try await engine.preparedGrade(for: film, with: clipGrade)
+                decision.pictureReplacementSession = replacementSession
             }
             let sourceIsHDR = ViewerSurface.isHighDynamicRange(sourceIsTaggedHDR: frame.hasHDRTransfer, input: decision.input)
             let plan = try resolvedPlan(
@@ -737,6 +740,7 @@ public enum ClipExport {
                 sourceIsHDR: sourceIsHDR,
                 clipDuration: duration
             )
+            try replacementSession?.checkFailure()
             let mapped = StillGamutMapping.apply(plan.viewingTransform.apply(to: rendered), to: .sRGB)
             guard let picture = engine.context.createCGImage(
                 ExportDither.apply8Bit(mapped, in: StillColorSpace.sRGB.cgColorSpace, seed: 0),
