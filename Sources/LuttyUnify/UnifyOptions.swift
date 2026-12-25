@@ -36,6 +36,45 @@ public struct UnifyCard: Codable, Equatable, Sendable {
     }
 }
 
+/// Saved per-shot settings in a Unify reel: whether the shot is kept (pinned) across Edit for Me runs,
+/// an optional explicit clip start and shot duration, and a short plain-English reason shown in shot details.
+public struct UnifyShotSettings: Codable, Equatable, Sendable {
+    public var kept: Bool
+    /// Explicit start time in seconds on a clip's edited timeline (clips only).
+    public var sourceStart: Double?
+    /// Explicit shot duration in seconds (photos and clips).
+    public var duration: Double?
+    /// Short plain-English reason shown in shot details (for example, "Best part · sharp, 5 stars").
+    public var reason: String?
+
+    public init(kept: Bool = false, sourceStart: Double? = nil, duration: Double? = nil, reason: String? = nil) {
+        self.kept = kept
+        self.sourceStart = sourceStart
+        self.duration = duration
+        self.reason = reason
+    }
+
+    public var isEmpty: Bool {
+        !kept && sourceStart == nil && duration == nil && (reason?.isEmpty ?? true)
+    }
+
+    public init(from decoder: Decoder) throws {
+        let json = try UnifyJSON(decoder, scope: "shot", allowed: ["kept", "sourceStart", "duration", "reason"])
+        kept = try json.value("kept", false)
+        sourceStart = try json.optional("sourceStart")
+        duration = try json.optional("duration")
+        reason = try json.optional("reason")
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: UnifyJSON.Key.self)
+        if kept { try container.encode(kept, forKey: "kept") }
+        try container.encodeIfPresent(sourceStart, forKey: "sourceStart")
+        try container.encodeIfPresent(duration, forKey: "duration")
+        try container.encodeIfPresent(reason, forKey: "reason")
+    }
+}
+
 /// Alias for `UnifyOptions.Canvas` so callers can refer to `UnifyCanvas` directly.
 public typealias UnifyCanvas = UnifyOptions.Canvas
 
@@ -233,15 +272,44 @@ public struct UnifyOptions: Codable, Equatable, Sendable {
     public var codec: Codec = .h264
     /// Half-size, lower-bitrate render for quick previews.
     public var draft = false
+    /// Saved per-shot pin state, chosen clip window, duration, and short reason, keyed by standardized file path.
+    public var shots: [String: UnifyShotSettings] = [:]
 
     public init(style: UnifyStyle = .slideshow) {
         self.style = style
     }
 
+    public func shotSettings(for url: URL) -> UnifyShotSettings? {
+        shots[url.standardizedFileURL.path]
+    }
+
+    public mutating func setShotSettings(_ settings: UnifyShotSettings?, for url: URL) {
+        let key = url.standardizedFileURL.path
+        if let settings, !settings.isEmpty {
+            shots[key] = settings
+        } else {
+            shots.removeValue(forKey: key)
+        }
+    }
+
+    /// Let the pacing controls set every shot that isn't kept.
+    public mutating func releaseUnkeptShots() {
+        shots = shots.filter { $0.value.kept }
+    }
+
+    /// The range and length Edit for Me chose are a starting point. Once a pacing control changes, it sets every shot
+    /// that isn't kept again.
+    public mutating func releaseShots(ifPacingChangedFrom old: UnifyOptions) {
+        guard !shots.isEmpty else { return }
+        let lengthsChanged = photoSeconds != old.photoSeconds || maxClipSeconds != old.maxClipSeconds
+            || targetSeconds != old.targetSeconds || fullClips != old.fullClips
+        if lengthsChanged || style != old.style || trim != old.trim { releaseUnkeptShots() }
+    }
+
     private static let keys = [
         "style", "canvas", "fps", "framing", "photoSeconds", "maxClipSeconds", "fullClips", "trim", "transition",
         "transitionSeconds", "motion", "order", "seed", "styling", "vibeStrength", "beforeAfter", "beatSync", "title",
-        "endCard", "captions", "audio", "targetSeconds", "codec", "draft",
+        "endCard", "captions", "audio", "targetSeconds", "codec", "draft", "shots",
     ]
 
     public init(from decoder: Decoder) throws {
@@ -270,6 +338,13 @@ public struct UnifyOptions: Codable, Equatable, Sendable {
         targetSeconds = try json.optional("targetSeconds")
         codec = try json.choice("codec", .h264)
         draft = try json.value("draft", false)
+        let rawShots: [String: UnifyShotSettings] = try json.value("shots", [:])
+        var normalizedShots: [String: UnifyShotSettings] = [:]
+        for (path, settings) in rawShots where !path.isEmpty && !settings.isEmpty {
+            let key = path.hasPrefix("/") ? URL(fileURLWithPath: path).standardizedFileURL.path : path
+            normalizedShots[key] = settings
+        }
+        shots = normalizedShots
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -298,6 +373,9 @@ public struct UnifyOptions: Codable, Equatable, Sendable {
         try container.encodeIfPresent(targetSeconds, forKey: "targetSeconds")
         try container.encode(codec, forKey: "codec")
         try container.encode(draft, forKey: "draft")
+        if !shots.isEmpty {
+            try container.encode(shots, forKey: "shots")
+        }
     }
 
     /// Whether any template-owned setting explicitly differs from `style.recipe` defaults (UX-042, O-21).
@@ -361,7 +439,7 @@ public struct UnifyOptions: Codable, Equatable, Sendable {
     /// Clears all 12 template-owned override fields back to template defaults while preserving
     /// `title`, `endCard`, `audio.soundtrack`, `audio.soundtrackVolume`, `audio.normalize`,
     /// `audio.duck`, `audio.fadeOutSeconds`, `canvas`, `order`, `seed`, `fps`, `framing`,
-    /// `captions`, `codec`, `draft`, `fullClips`, and `trim` (UX-042, O-21).
+    /// `captions`, `codec`, `draft`, `fullClips`, and `trim` (UX-042, O-21). Kept shots stay kept.
     public mutating func resetTemplateOverrides() {
         photoSeconds = nil
         maxClipSeconds = nil
@@ -375,6 +453,7 @@ public struct UnifyOptions: Codable, Equatable, Sendable {
         beatSync = nil
         audio.clipAudio = .style
         audio.noiseReduction = nil
+        releaseUnkeptShots()
     }
 
     private static func formatSeconds(_ value: Double) -> String {
@@ -458,6 +537,16 @@ public struct UnifyOptions: Codable, Equatable, Sendable {
             guard let card else { continue }
             try check(!card.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "\(name) text cannot be empty.")
             try check(inRange(card.seconds, UnifyCard.secondsRange), "\(name) duration must be between 1 and 15 seconds.")
+        }
+        for (path, shot) in shots {
+            try check(!path.isEmpty, "Shot path cannot be empty.")
+            if let sourceStart = shot.sourceStart {
+                try check(sourceStart.isFinite && sourceStart >= 0, "Shot start time must be zero or greater.")
+            }
+            if let duration = shot.duration {
+                try check(duration.isFinite && duration > 0 && duration <= 7_200,
+                          "Shot duration must be more than zero and at most 2 hours.")
+            }
         }
     }
 }

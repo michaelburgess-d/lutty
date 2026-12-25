@@ -315,6 +315,9 @@ struct UnifyPanel: View {
         if let plan = unify.plan {
             VStack(alignment: .leading, spacing: 4) {
                 LuttyValueRow("Shots", value: "\(UnifyFormat.shotCount(in: plan))")
+                if unify.keptShotCount > 0 {
+                    LuttyValueRow("Kept", value: "\(unify.keptShotCount)")
+                }
                 LuttyValueRow("Length", value: UnifyFormat.duration(plan.duration))
                 LuttyValueRow("Shape", value: "\(unify.options.canvas.shapeName) \(unify.options.canvas.shapeRatio)")
             }
@@ -324,10 +327,50 @@ struct UnifyPanel: View {
                 ? "Add photos and videos, then choose a template."
                 : "Shots and length appear here once Lutty has read your files.")
         }
+
+        if let shot = unify.inspectedShotDetails {
+            selectedShotDetailsCard(shot)
+        }
+
         Button("Choose format") { openExportFormat() }
             .buttonStyle(LuttyLinkButtonStyle())
             .optionTooltip("Choose Format", detail: "Opens Export, where you set framing, frame rate, codec and the folder.")
             .accessibilityIdentifier("lutty.unify.chooseFormat")
+    }
+
+    private func selectedShotDetailsCard(_ shot: UnifyWorkspace.InspectedShotDetails) -> some View {
+        let title = workspace.mediaTitle(shot.url)
+        let timing: String = if shot.kind == .clip, let start = shot.sourceStart {
+            let end = start + (shot.sourceDuration ?? shot.duration)
+            "\(UnifyFormat.seconds(shot.duration)) · \(LuttyTimeFormat.tenths(start, rounding: .down))–\(LuttyTimeFormat.tenths(end, rounding: .down))"
+        } else {
+            UnifyFormat.seconds(shot.duration)
+        }
+        return VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Shot \(shot.shotNumber) · \(title)")
+                    .font(LuttyTheme.secondaryFont.weight(.semibold))
+                    .foregroundStyle(LuttyTheme.primary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Text(timing)
+                    .font(LuttyTheme.captionFont.monospacedDigit())
+                    .foregroundStyle(LuttyTheme.secondary)
+            }
+
+            if let reason = shot.reason, !reason.isEmpty {
+                Text(reason)
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("lutty.unify.shot.reason")
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(LuttyTheme.surface, in: RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("lutty.unify.shot.details")
     }
 
     private func openExportFormat() {

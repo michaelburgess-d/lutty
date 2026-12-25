@@ -221,11 +221,26 @@ struct UnifyTimelineTools: View {
 
     private var shot: some View {
         let url = unify.inspectedShotURL
+        let kept = url.map { unify.isKept($0) } ?? false
         let index = url.flatMap { unify.selection.firstIndex(of: $0) }
         let ordered = unify.options.order == .given
         let needsShot = "Select a shot on the timeline first."
         let needsOrder = "The reel is ordered by \(unify.options.order == .date ? "date" : "shuffle"). Choose As Selected to move shots yourself."
         return LuttyToolGroup("Selected shot") {
+            LuttyToolButton(
+                kept ? "Kept" : "Keep",
+                title: kept ? "Stop Keeping Shot" : "Keep Shot",
+                systemImage: kept ? "pin.fill" : "pin",
+                detail: kept
+                    ? "Holds this shot’s file, part and place among kept shots when Edit for Me runs again. Click to unpin."
+                    : "Hold this shot’s file, part and place among kept shots when Edit for Me runs again.",
+                isOn: kept,
+                unavailable: url == nil || unify.plan == nil ? needsShot : nil
+            ) {
+                if let url { unify.toggleKeep(url) }
+            }
+            .accessibilityIdentifier("lutty.unify.timeline.keep")
+
             LuttyToolButton(
                 "Earlier",
                 title: "Move Shot Earlier",
@@ -1101,10 +1116,21 @@ struct UnifyNLETimelineView: View {
     private func videoItemAccessibilityLabel(_ item: NLEVideoItem) -> String {
         let start = NLETimelineView.formatDurationShort(item.timeRange.start)
         let dur = NLETimelineView.formatDurationShort(item.timeRange.duration)
+        var parts: [String]
         if let shot = item.shotIndex {
-            return "Shot \(shot), \(item.title), starts at \(start), lasts \(dur)"
+            parts = ["Shot \(shot)", item.title, "starts at \(start)", "lasts \(dur)"]
+        } else {
+            parts = [item.title, "starts at \(start)", "lasts \(dur)"]
         }
-        return "\(item.title), starts at \(start), lasts \(dur)"
+        if let segIndex = UnifyNLEAdapter.segmentIndex(fromItemID: item.id) {
+            if let url = unify.sourceURL(forSegmentIndex: segIndex), unify.isKept(url) {
+                parts.append("kept")
+            }
+            if let reason = unify.reason(forSegmentIndex: segIndex), !reason.isEmpty {
+                parts.append(reason)
+            }
+        }
+        return parts.joined(separator: ", ")
     }
 
     private func shotNativeMenu(for item: NLEVideoItem) -> NSMenu? {
@@ -1115,11 +1141,24 @@ struct UnifyNLETimelineView: View {
             let canReorder = unify.options.order == .given
             let isFirst = unify.selection.first == url
             let isLast = unify.selection.last == url
+            let isKept = unify.isKept(url)
 
             LuttyNativeMenu.addSectionHeader(
                 to: menu,
                 title: item.shotIndex.map { "Shot \($0) · \(item.title)" } ?? item.title
             )
+            if let reason = unify.reason(forSegmentIndex: segIndex), !reason.isEmpty {
+                LuttyNativeMenu.addSectionHeader(to: menu, title: reason)
+            }
+            LuttyNativeMenu.addItem(
+                to: menu,
+                title: isKept ? "Stop Keeping Shot" : "Keep Shot",
+                symbol: isKept ? "pin.slash" : "pin",
+                checked: isKept
+            ) {
+                unify.toggleKeep(url)
+            }
+            LuttyNativeMenu.addSeparator(to: menu)
             LuttyNativeMenu.addItem(to: menu, title: "Move to Start", enabled: canReorder && !isFirst) {
                 unify.move(url, by: -unify.selection.count)
             }

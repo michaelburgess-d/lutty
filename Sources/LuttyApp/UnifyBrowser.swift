@@ -40,6 +40,7 @@ struct UnifyBrowser: View {
                     emptyExportStoryboard
                 } else {
                     emptyStoryboard(visible: visible, hasAnyMedia: hasAnyMedia)
+                    UnifyStatusStrip(workspace: workspace, unify: unify)
                 }
             } else {
                 // Unify's transport and NLE timeline live in the shared tray below (matching normal preview
@@ -127,6 +128,22 @@ struct UnifyBrowser: View {
             otherFolders
         } trailing: {
             if !unify.selection.isEmpty {
+                PreviewTopStripButton(
+                    compactButtons ? nil : (unify.isEditingForMe ? "Editing…" : "Edit for Me"),
+                    systemImage: "sparkles",
+                    accessibilityLabel: "Edit for Me"
+                ) {
+                    workspace.runUnifyEditForMe()
+                }
+                .fixedSize()
+                .disabled(unify.isEditingForMe || workspace.unifyEditForMePool.isEmpty)
+                .accessibilityIdentifier("lutty.unify.editForMe")
+                .optionTooltip(
+                    "Edit for Me",
+                    detail: unify.keptShotCount > 0
+                        ? "Rebuild the rest of the reel from your files while keeping pinned shots unchanged."
+                        : "Make a first cut from the files in the reel, leaving out rejects, blur, shake and near duplicates."
+                )
                 PreviewTopStripButton(
                     compactButtons ? nil : "Add All Shown (\(visible.count))",
                     systemImage: "checklist",
@@ -322,6 +339,16 @@ struct UnifyBrowser: View {
                     ) {
                         unify.add(visible)
                     }
+                    LuttyIconButton(
+                        title: unify.isEditingForMe ? "Editing for Me…" : "Edit for Me",
+                        systemImage: "sparkles",
+                        detail: "Make a first cut from these files, leaving out rejects, blur, shake and near duplicates.",
+                        showsTitle: true
+                    ) {
+                        workspace.runUnifyEditForMe()
+                    }
+                    .disabled(unify.isEditingForMe || workspace.unifyEditForMePool.isEmpty)
+                    .accessibilityIdentifier("lutty.unify.empty.editForMe")
                     LuttyIconButton(
                         title: "Choose a Template First",
                         systemImage: "sparkles.rectangle.stack",
@@ -810,9 +837,10 @@ private struct UnifyStatusStrip: View {
 
     private var hasAnyContent: Bool {
         planningError != nil || previewError != nil || frameError != nil
+            || unify.editForMeNotice != nil
             || unify.activeOrientationMismatch != nil
             || !failedURLs.isEmpty
-            || !(unify.plan?.warnings.isEmpty ?? true)
+            || unify.plan?.warnings.isEmpty == false
     }
 
     var body: some View {
@@ -854,6 +882,15 @@ private struct UnifyStatusStrip: View {
                         action: { unify.retry() },
                         dismissal: .whileTrue("Clears when the frame can be drawn.")
                     )
+                }
+
+                if let notice = unify.editForMeNotice {
+                    LuttyBanner(
+                        severity: .info,
+                        message: notice,
+                        dismissal: .dismiss { unify.dismissEditForMeNotice() }
+                    )
+                    .accessibilityIdentifier("lutty.unify.statusStrip.editForMeNotice")
                 }
 
                 if let mismatch = unify.activeOrientationMismatch {

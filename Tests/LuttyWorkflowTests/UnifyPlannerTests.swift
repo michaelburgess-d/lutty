@@ -1,4 +1,7 @@
+import CoreGraphics
+import CoreMedia
 import Foundation
+import LuttyFoundation
 import LuttyTestSupport
 import Testing
 @testable import LuttyCore
@@ -16,6 +19,14 @@ private func clip(_ name: String, duration: Double, audio: Bool = false, activit
 }
 
 private func photos(_ count: Int) -> [UnifyItem] { (0..<count).map { photo("p\($0)") } }
+
+private func cullScore(sharpness: Float, composite: Float, blurry: Bool = false, faces: [CullFace] = [],
+                       vector: [Float]? = nil, date: Date? = nil) -> CullAnalysis {
+    CullAnalysis(sharpnessScore: sharpness, isBlurry: blurry, clippedHighlights: 0, crushedShadows: 0,
+                 meanLuminance: 0.5, isOverexposed: false, isUnderexposed: false, faces: faces,
+                 compositeScore: composite, featurePrintData: vector.map(CullGrouper.encodeFeaturePrint(floats:)),
+                 captureDate: date)
+}
 
 private func near(_ a: Double, _ b: Double, _ tolerance: Double = 1e-6) -> Bool { abs(a - b) <= tolerance }
 
@@ -69,6 +80,110 @@ private func activity(duration: Double, loud: ClosedRange<Double>) -> UnifyActiv
         let many = try Unify.plan(items: photos(30), options: reel.keptShort(for: photos(30)))
         #expect(near(many.duration, 30, 0.6) && many.segments.count == 30, "\(style)")
     }
+
+    // Edit for Me fits its target to the frame, with cards and transitions, and the planner agrees with it.
+    var editOptions = UnifyOptions(style: .slideshow)
+    editOptions.title = UnifyCard(title: "Opening", seconds: 2)
+    editOptions.endCard = UnifyCard(title: "Fin", seconds: 2)
+    editOptions.targetSeconds = 20
+    let six = photos(6).map { UnifyEditCandidate(item: $0) }
+    let fitted = try Unify.editForMe(six, options: editOptions)
+    let frame = 1.0 / Double(editOptions.fps)
+    #expect(near(fitted.plan.duration, 20, frame + 1e-9))
+    let replanned = try Unify.plan(items: fitted.items, options: fitted.commit.options)
+    #expect(replanned.duration == fitted.plan.duration && replanned.frameCount == fitted.plan.frameCount)
+    #expect(fitted.notice == nil)
+
+    // With more material than fits, the weaker shots are left out rather than every shot being cut short.
+    var roomy = UnifyOptions(style: .slideshow)
+    roomy.transition = .cut
+    roomy.targetSeconds = 20
+    let rated = photos(12).enumerated().map { index, item in
+        UnifyEditCandidate(item: item, cull: cullScore(sharpness: 0.5, composite: index < 8 ? 0.2 : 0.9))
+    }
+    let strongest = try Unify.editForMe(rated, options: roomy)
+    #expect(Set(strongest.items.map(\.url)) == Set(photos(12).suffix(4).map(\.url)))
+    #expect(strongest.plan.segments.allSatisfy { near($0.duration, 5, 1e-4) })
+
+    // Too little material gives a shorter reel and says so. No file plays twice, and no clip runs past its end.
+    let twoClips = [clip("short1", duration: 3), clip("short2", duration: 3)]
+    var scarceOptions = UnifyOptions(style: .slideshow)
+    scarceOptions.targetSeconds = 30
+    let scarce = try Unify.editForMe(twoClips.map { UnifyEditCandidate(item: $0) }, options: scarceOptions)
+    #expect(scarce.items.count == 2 && near(scarce.plan.duration, 5.2, frame))
+    #expect(scarce.notice?.contains("enough material") == true)
+
+    // Kept shots longer than the target all stay, unchanged, and nothing is added. Long cards are not blamed on them.
+    var overTarget = roomy
+    overTarget.targetSeconds = 12
+    let keptPair = [photo("keptA"), photo("keptB")]
+    for item in keptPair { overTarget.setShotSettings(UnifyShotSettings(kept: true, duration: 10), for: item.url) }
+    let overKept = try Unify.editForMe((keptPair + [photo("extra")]).map { UnifyEditCandidate(item: $0) },
+                                       options: overTarget)
+    #expect(overKept.items.map(\.url) == keptPair.map(\.url))
+    #expect(near(overKept.plan.duration, 20, frame))
+    #expect(overKept.notice?.contains("kept shots") == true)
+    editOptions.targetSeconds = 2
+    let longCards = try Unify.editForMe(six, options: editOptions)
+    #expect(longCards.items.count == 1)
+    #expect(longCards.notice?.hasPrefix("These shots") == true)
+
+    // Beat Sync cuts the other shots to the beat, and never the length or transitions of a kept one.
+    let track = UnifySoundtrack(duration: 4.0, tempo: 120, beats: [0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5])
+    var keptBeat = UnifyOptions(style: .slideshow)
+    keptBeat.beatSync = true
+    keptBeat.photoSeconds = 3
+    keptBeat.setShotSettings(UnifyShotSettings(kept: true, duration: 1.5), for: photos(3)[1].url)
+    let oneKept = try Unify.plan(items: photos(3), options: keptBeat, soundtrack: track)
+    #expect(oneKept.beatSynced && near(oneKept.segments[1].duration, 1.5, 1e-9))
+    #expect(near(oneKept.segments[1].transitionSeconds, 0.6) && near(oneKept.segments[2].transitionSeconds, 0.6))
+
+    // Two kept shots stay in the reel's order, here against their dates, with everything overlapping as it should.
+    let dated = (0..<6).map { photo("q\($0)", date: Date(timeIntervalSince1970: Double($0) * 86_400)) }
+    var beatOptions = UnifyOptions(style: .memories)
+    beatOptions.beatSync = true
+    beatOptions.audio.soundtrack = URL(fileURLWithPath: "/media/track.wav")
+    beatOptions.targetSeconds = 20
+    beatOptions.setShotSettings(UnifyShotSettings(kept: true, duration: 2.3), for: dated[4].url)
+    beatOptions.setShotSettings(UnifyShotSettings(kept: true, duration: 3.1), for: dated[1].url)
+    let reelOrder = [4, 1, 0, 2, 3, 5].map { UnifyEditCandidate(item: dated[$0]) }
+    let beatCut = try Unify.editForMe(reelOrder, options: beatOptions, soundtrack: track)
+    let beatSegments = beatCut.plan.segments
+    let keptSegments = beatSegments.filter(\.kept)
+    #expect(keptSegments.map(\.source) == [dated[4].url.path, dated[1].url.path])
+    #expect(keptSegments.count == 2 && zip(keptSegments, [2.3, 3.1]).allSatisfy { near($0.duration, $1, 1e-9) })
+    let onBeat = beatSegments.filter { !$0.kept }
+    #expect(beatCut.plan.beatSynced && onBeat.count >= 3)
+    #expect(onBeat.allSatisfy { ($0.beats ?? 0) > 0 })
+    for (previous, next) in zip(beatSegments, beatSegments.dropFirst()) {
+        #expect(next.transitionSeconds > 0)
+        #expect(near(next.start, previous.start + previous.duration - next.transitionSeconds))
+    }
+    #expect(beatCut.commit.options.style == .memories && beatCut.commit.options.audio == beatOptions.audio)
+
+    // A kept shot without an explicit duration stays at its natural length instead of being rescaled,
+    // and Edit for Me resolves its duration and start into the saved shot settings.
+    var keptNoDuration = UnifyOptions(style: .slideshow)
+    keptNoDuration.transition = .cut
+    keptNoDuration.maxClipSeconds = 6
+    keptNoDuration.targetSeconds = 12
+    let freeClip = clip("kept-auto", duration: 20)
+    keptNoDuration.setShotSettings(UnifyShotSettings(kept: true), for: freeClip.url)
+    let keptAutoPlan = try Unify.plan(items: [freeClip] + photos(4), options: keptNoDuration)
+    #expect(near(keptAutoPlan.segments[0].duration, 6, 1e-6))
+    let keptAutoCut = try Unify.editForMe(([freeClip] + photos(4)).map { UnifyEditCandidate(item: $0) },
+                                          options: keptNoDuration)
+    let savedKept = try #require(keptAutoCut.commit.options.shotSettings(for: freeClip.url))
+    #expect(savedKept.kept && near(savedKept.duration ?? -1, 6, 1e-6))
+    #expect(savedKept.sourceStart != nil)
+    #expect(near(keptAutoCut.plan.segments.first(where: { $0.source == freeClip.url.path })?.duration ?? -1, 6, 1e-6))
+
+    // Explicit short durations are respected without an artificial 0.1 s floor.
+    var subTenth = UnifyOptions(style: .slideshow)
+    subTenth.transition = .cut
+    subTenth.setShotSettings(UnifyShotSettings(kept: true, duration: 0.05), for: photos(1)[0].url)
+    let subTenthPlan = try Unify.plan(items: photos(1), options: subTenth)
+    #expect(near(subTenthPlan.segments[0].duration, 0.05, 1e-6))
 }
 
 @Test(.fastTest, .timeLimit(.minutes(1))) func unifyOrdersByDateAndShufflesDeterministically() throws {
@@ -90,6 +205,100 @@ private func activity(duration: Double, loud: ClosedRange<Double>) -> UnifyActiv
     #expect(first == again && first != Array(0..<10) && Set(first) == Set(0..<10))
     options.seed = 8
     #expect(try Unify.plan(items: many, options: options).segments.compactMap(\.item) != first)
+
+    // Edit for Me leaves out rejects, blur, shake and copies, however far apart they were taken, and uses the rest even
+    // when it isn't analysed. It opens on the best wide shot, ends on the best late one, and only claims what is known.
+    func at(_ days: Double) -> Date { Date(timeIntervalSince1970: days * day) }
+    func rated(_ item: UnifyItem, mark: MediaMark = .unmarked, stars: Int = 0, sharpness: Float = 0.8, composite: Float,
+               blurry: Bool = false, faces: [CullFace] = [], vector: [Float]) -> UnifyEditCandidate {
+        let cull = cullScore(sharpness: sharpness, composite: composite, blurry: blurry, faces: faces, vector: vector,
+                             date: item.captureDate)
+        return UnifyEditCandidate(item: item, mark: mark, stars: stars, cull: cull)
+    }
+    let goodFace = CullFace(boundingBox: CGRect(x: 0.3, y: 0.3, width: 0.25, height: 0.3), captureQuality: 0.9,
+                            eyesClosed: false)
+    let dupBest = photo("dup-best", date: at(3))
+    let dupCopy = photo("dup-copy", date: at(3.1))
+    let opener = photo("opener", date: at(3.5))
+    let burstBest = photo("burst-best", date: at(4))
+    let burstCopy = photo("burst-copy", date: at(4.1))
+    let faceEnd = photo("face-end", date: at(4.5))
+    let unanalysed = photo("unanalysed", date: at(5))
+    var shaky = UnifyEditCandidate(item: clip("shaky", duration: 6), mark: .pick, stars: 5)
+    shaky.shake = Array(repeating: 0.9, count: 12)
+    let pool: [UnifyEditCandidate] = [
+        rated(photo("rejected", date: at(1)), mark: .reject, stars: 5, composite: 0.95, vector: [1, 0, 0, 0, 0, 0]),
+        rated(photo("blurry", date: at(2)), stars: 5, composite: 0.9, blurry: true, vector: [0, 1, 0, 0, 0, 0]),
+        shaky,
+        rated(dupCopy, stars: 2, composite: 0.6, vector: [0, 0, 1, 0, 0, 0]),
+        rated(dupBest, mark: .pick, stars: 5, composite: 0.86, vector: [0, 0, 1, 0, 0, 0]),
+        rated(opener, mark: .pick, stars: 5, composite: 0.95, vector: [0, 0, 0, 1, 0, 0]),
+        rated(burstCopy, stars: 1, composite: 0.5, vector: [0, 0, 0, 0, 1, 0.1]),
+        rated(burstBest, stars: 4, composite: 0.78, vector: [0, 0, 0, 0, 1, 0]),
+        UnifyEditCandidate(item: unanalysed),
+        rated(faceEnd, mark: .pick, stars: 5, composite: 0.9, faces: [goodFace], vector: [0, 0, 0, 0, 0, 1]),
+    ]
+    var editOptions = UnifyOptions(style: .slideshow)
+    editOptions.targetSeconds = 40
+    let firstCut = try Unify.editForMe(pool, options: editOptions)
+    let sameCut = try Unify.editForMe(pool, options: editOptions)
+    #expect(firstCut == sameCut)
+    #expect(firstCut.items.map(\.url) == [opener, dupBest, burstBest, unanalysed, faceEnd].map(\.url))
+    let reasons: [String?] = ["Sharp, 5 stars", "Sharp, 5 stars", "Sharp, 4 stars", nil, "Sharp, faces, 5 stars"]
+    #expect(firstCut.plan.segments.map(\.reason) == reasons)
+
+    // Kept shots come through unchanged, copies of them stay out, and a second run settles on the same reel.
+    let keptClip = clip("kept-clip", duration: 12)
+    let keptPool = [UnifyEditCandidate(item: keptClip)] + pool
+    editOptions.targetSeconds = 18
+    editOptions.setShotSettings(UnifyShotSettings(kept: true, sourceStart: 3, duration: 3.5), for: keptClip.url)
+    editOptions.setShotSettings(UnifyShotSettings(kept: true, duration: 2.5), for: dupCopy.url)
+    let keptCut = try Unify.editForMe(keptPool, options: editOptions)
+    let kept = keptCut.plan.segments.filter(\.kept)
+    #expect(kept.map(\.source) == [keptClip.url.path, dupCopy.url.path])
+    #expect(kept.map(\.duration) == [3.5, 2.5] && kept.first?.sourceStart == 3)
+    #expect(keptCut.items.count == 6 && !keptCut.items.contains { $0.url == dupBest.url })
+    let secondCut = try Unify.editForMe(keptPool, options: keptCut.commit.options)
+    #expect(secondCut == keptCut)
+
+    // Afterwards the pacing controls set every shot that isn't kept, and other options leave the cut alone.
+    let cutOptions = keptCut.commit.options
+    var otherOption = cutOptions
+    otherOption.fps = 24
+    otherOption.releaseShots(ifPacingChangedFrom: cutOptions)
+    #expect(otherOption.shots == cutOptions.shots && cutOptions.shots.count == 6)
+    var paced = cutOptions
+    paced.targetSeconds = nil
+    paced.photoSeconds = 2
+    paced.releaseShots(ifPacingChangedFrom: cutOptions)
+    let pacedPlan = try Unify.plan(items: keptCut.items, options: paced)
+    #expect(pacedPlan.segments.filter(\.kept).map(\.duration) == [3.5, 2.5])
+    #expect(pacedPlan.segments.filter { !$0.kept }.allSatisfy { near($0.duration, 2) })
+    var shorter = cutOptions
+    shorter.targetSeconds = 12
+    shorter.releaseShots(ifPacingChangedFrom: cutOptions)
+    #expect(near(try Unify.plan(items: keptCut.items, options: shorter).duration, 12, 0.1))
+
+    // A recording of the cut names its files, and one of the pacing change after it doesn't. Both replay exactly.
+    let files = keptCut.items.map(\.url)
+    let uncut = UnifyCommit(files: files, options: editOptions)
+    let cutSteps = AutomationUnifyStep.capture(before: uncut, after: keptCut.commit, title: "Edit for Me")
+    let cutStep = try #require(cutSteps.first)
+    #expect(cutSteps.count == 1 && cutStep.namesFiles)
+    #expect(try cutStep.applying(to: uncut) == keptCut.commit)
+    let pacedCommit = UnifyCommit(files: files, options: paced)
+    let paceSteps = AutomationUnifyStep.capture(before: keptCut.commit, after: pacedCommit, title: "Pace")
+    let paceStep = try #require(paceSteps.first)
+    #expect(paceSteps.count == 1 && !paceStep.namesFiles)
+    #expect(try paceStep.applying(to: keptCut.commit) == pacedCommit)
+
+    // A kept shot taken out of the reel is no longer kept, so the better copy takes its place.
+    let removed = UnifyCommit(files: files.filter { $0 != dupCopy.url }, options: cutOptions)
+    #expect(removed.options.shotSettings(for: dupCopy.url) == nil)
+    let withoutCopy = try Unify.editForMe(keptPool, options: removed.options)
+    #expect(withoutCopy.plan.segments.filter(\.kept).map(\.source) == [keptClip.url.path])
+    #expect(withoutCopy.items.contains { $0.url == dupBest.url })
+    #expect(!withoutCopy.items.contains { $0.url == dupCopy.url })
 }
 
 @Test(.fastTest, .timeLimit(.minutes(1))) func unifyTrimsClipsToTheirSoundAndLoudestPartAndNeverToNothing() throws {
@@ -123,6 +332,74 @@ private func activity(duration: Double, loud: ClosedRange<Double>) -> UnifyActiv
     #expect(near(quiet.sourceStart ?? -1, 8))
     options.fullClips = true
     #expect(near(try Unify.plan(items: [clip("full", duration: 20)], options: options).segments[0].duration, 20))
+
+    // Edit for Me plays a saved Moment, and never stretches it to fill the reel.
+    var cutOptions = UnifyOptions(style: .slideshow)
+    cutOptions.maxClipSeconds = 4
+    cutOptions.targetSeconds = 30
+    func onlyShot(_ candidate: UnifyEditCandidate) throws -> UnifyPlan.Segment {
+        let result = try Unify.editForMe([candidate], options: cutOptions)
+        return try #require(result.plan.segments.first)
+    }
+    var withMoment = UnifyEditCandidate(item: clip("moment", duration: 20))
+    withMoment.savedMoments = [10...13]
+    let moment = try onlyShot(withMoment)
+    #expect(near(moment.sourceStart ?? -1, 10) && near(moment.duration, 3) && moment.reason == "Saved Moment")
+
+    // On a cut clip, what was found in the file moves to where it plays, and what was cut out is ignored.
+    func filmed(_ seconds: Double) -> CMTime { CMTime(seconds: seconds, preferredTimescale: 600) }
+    var edits = TimelineEdits()
+    let didCut = edits.keepOnly(sourceRanges: [filmed(4)..<filmed(10)], sourceDuration: filmed(20))
+    #expect(didCut)
+    let time = try #require(UnifyEditedTime(timeline: edits, filmed: filmed(20), duration: 6))
+    #expect(time.ranges(from: filmed(12), to: filmed(14)).isEmpty)
+    #expect(time.times([filmed(2), filmed(8)]).count == 1)
+    #expect(near(time.times([filmed(2), filmed(8)]).first ?? -1, 4, 1e-3))
+    #expect(time.bins((0..<20).map { Float($0) }, seconds: 1) == [4, 5, 6, 7, 8, 9])
+    #expect(UnifyEditedTime(timeline: edits, filmed: filmed(20), duration: 9) == nil)
+    var cutClip = UnifyEditCandidate(item: clip("cut", duration: 6))
+    cutClip.savedMoments = time.ranges(from: filmed(5), to: filmed(7))
+    let movedMoment = try onlyShot(cutClip)
+    #expect(near(movedMoment.sourceStart ?? -1, 1, 1e-3) && near(movedMoment.duration, 2, 1e-3))
+
+    // Without one it plays the steady part with faces, or a suggested Moment. A clip nobody has analysed plays its
+    // middle, and isn't called the best part.
+    cutOptions.targetSeconds = 3
+    var halfShaky = UnifyEditCandidate(item: clip("steady-half", duration: 10))
+    halfShaky.shake = Array(repeating: 0.9, count: 10) + Array(repeating: 0.05, count: 10)
+    halfShaky.faces = Array(repeating: 0, count: 10) + Array(repeating: 0.9, count: 10)
+    let steady = try onlyShot(halfShaky)
+    #expect((steady.sourceStart ?? 0) >= 5 && steady.reason == "Best part, steady, faces")
+    var withSuggestion = UnifyEditCandidate(item: clip("suggested", duration: 20))
+    withSuggestion.suggestedMoments = [12...15]
+    let suggested = try onlyShot(withSuggestion)
+    #expect(near(suggested.sourceStart ?? -1, 12, 0.01) && suggested.reason == "Best part")
+    let unknown = try onlyShot(UnifyEditCandidate(item: clip("unknown", duration: 20)))
+    #expect(near(unknown.sourceStart ?? -1, 8.5, 0.01) && unknown.reason == nil)
+
+    // Flat audio (even slightly shorter than the video) and partially unmeasured shake never claim "Best part".
+    let flatAudio = UnifyActivity(binSeconds: 0.25, levels: Array(repeating: 0.4, count: 40))
+    let flatClip = UnifyEditCandidate(item: clip("flat", duration: 10.03, audio: true, activity: flatAudio))
+    let flatResult = try onlyShot(flatClip)
+    #expect(flatResult.reason == nil)
+    var partialShake = UnifyEditCandidate(item: clip("partial-shake", duration: 10))
+    partialShake.shake = Array(repeating: 0.4, count: 10) + Array(repeating: Float.nan, count: 10)
+    let partialResult = try onlyShot(partialShake)
+    #expect(partialResult.reason == nil)
+    var badSignals = UnifyEditCandidate(item: clip("bad-signals", duration: 10))
+    badSignals.cuts = [.nan, .infinity, -.infinity]
+    badSignals.binSeconds = 0
+    badSignals.shake = Array(repeating: 0.9, count: 10)
+    let safeResult = try onlyShot(badSignals)
+    #expect(safeResult.duration > 0)
+
+    // A clip without a length is left out, and a kept clip of two frames ends where its file does.
+    let blink = clip("blink", duration: 0.067)
+    cutOptions.setShotSettings(UnifyShotSettings(kept: true, sourceStart: 0, duration: 3), for: blink.url)
+    let tinyCut = try Unify.editForMe([clip("empty", duration: 0), blink].map { UnifyEditCandidate(item: $0) },
+                                      options: cutOptions)
+    #expect(tinyCut.items.map(\.url) == [blink.url])
+    #expect(near(tinyCut.plan.segments.first?.duration ?? -1, 0.067))
 }
 
 @Test(.fastTest, .timeLimit(.minutes(1))) func unifyPicturesAddVibeDeltasOnTopOfBaseAdjustments() throws {

@@ -24,6 +24,8 @@ public struct UnifyCommit: Codable, Equatable, Sendable {
         self.files = files.map { URL(fileURLWithPath: $0.standardizedFileURL.path) }.filter { seen.insert($0.path).inserted }
         var options = options
         options.draft = false
+        // A shot's settings leave the reel with it, however it was removed.
+        options.shots = options.shots.filter { seen.contains($0.key) }
         self.options = options
     }
 
@@ -62,6 +64,15 @@ public struct UnifyCommit: Codable, Equatable, Sendable {
         if options.title != old.title || options.endCard != old.endCard { return "Edit Unify Cards" }
         if options.audio != old.audio { return "Adjust Unify Audio" }
         if options.beforeAfter != old.beforeAfter || options.beatSync != old.beatSync { return "Change Unify Overrides" }
+        var shotsAside = options
+        shotsAside.shots = old.shots
+        if options.shots != old.shots, shotsAside == old {
+            let keptNow = options.shots.values.count(where: \.kept)
+            let keptBefore = old.shots.values.count(where: \.kept)
+            if keptNow > keptBefore { return "Keep Shot" }
+            if keptNow < keptBefore { return "Unpin Shot" }
+            return "Edit Shot"
+        }
         return "Adjust Unify Options"
     }
 
@@ -115,11 +126,20 @@ public struct UnifyCommit: Codable, Equatable, Sendable {
         guard var object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
             throw LuttyError.message("Reel options must be a JSON object.")
         }
+        let directory = URL(fileURLWithPath: base.path, isDirectory: true)
         if var audio = object["audio"] as? [String: Any], let path = audio["soundtrack"] as? String, !path.isEmpty {
             let expanded = (path as NSString).expandingTildeInPath
-            let directory = URL(fileURLWithPath: base.path, isDirectory: true)
             audio["soundtrack"] = URL(fileURLWithPath: expanded, relativeTo: directory).standardizedFileURL.path
             object["audio"] = audio
+        }
+        if let rawShots = object["shots"] as? [String: Any] {
+            var resolved: [String: Any] = [:]
+            for (path, value) in rawShots where !path.isEmpty {
+                let expanded = (path as NSString).expandingTildeInPath
+                let absolute = URL(fileURLWithPath: expanded, relativeTo: directory).standardizedFileURL.path
+                resolved[absolute] = value
+            }
+            object["shots"] = resolved
         }
         return try JSONDecoder().decode(UnifyOptions.self, from: JSONSerialization.data(withJSONObject: object))
     }
