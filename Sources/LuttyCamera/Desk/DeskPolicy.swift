@@ -250,12 +250,6 @@ public struct DeskRoll: Equatable, Sendable {
         return rows
     }
 
-    /// The new five-star pictures if there are any, else what is still to review, else the whole card.
-    public var firstPile: PickPile {
-        if newFiveStarCount > 0 { return .picks }
-        return rows(.review).isEmpty ? .all : .review
-    }
-
     public static func sessions(_ items: [RollItem]) -> [Session] {
         var sessions: [Session] = []
         for item in items {

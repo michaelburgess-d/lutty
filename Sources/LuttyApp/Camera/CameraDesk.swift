@@ -880,11 +880,9 @@ final class CameraDesk: ObservableObject {
         roll.replace(items + sources.received(without: items), new: new)
         sort()
         if !hasActed {
-            // Without camera stars, the newest item is what the person came for.
-            let first = receiver.isOn || !capabilities.hasCameraStars ? .all : roll.firstPile
-            // Five-star pictures may only turn up among the older days, while the rest is on screen.
-            if first != pile, wasEmpty || rows.pictures.isEmpty || (listing == .reading && first == .picks) {
-                show(first)
+            // The newest picture is what the person came for. Five-star ones are one key away.
+            if pile != .all {
+                show(.all)
                 return workAhead()
             }
         }
@@ -943,9 +941,10 @@ final class CameraDesk: ObservableObject {
 
     /// Said once, before anything else happens.
     var readyText: String? {
-        guard !hasActed, pile == .picks, roll.newFiveStarCount > 0 else { return nil }
+        guard !hasActed, pile != .picks, roll.newFiveStarCount > 0 else { return nil }
         let count = roll.newFiveStarCount
-        return count == 1 ? "1 five-star \(noun(starred)) is ready" : "\(count) five-star \(noun(starred)) are ready"
+        return count == 1 ? "1 five-star \(noun(starred)) is ready. Press 1 to see it."
+            : "\(count) five-star \(noun(starred)) are ready. Press 1 to see them."
     }
 
     private func noun(_ items: [RollItem]) -> String {
@@ -1528,7 +1527,9 @@ final class CameraDesk: ObservableObject {
 
     var styleTitle: String {
         let items = toStyle
-        return "Style \(items.count) " + noun(items).capitalized.replacingOccurrences(of: " And ", with: " and ")
+        // With another pile open, the picture in view need not be one of them.
+        let which = pile == .picks ? "" : "Five-Star "
+        return "Style \(items.count) \(which)" + noun(items).capitalized.replacingOccurrences(of: " And ", with: " and ")
     }
 
     func style() {

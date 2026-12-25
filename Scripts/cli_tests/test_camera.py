@@ -136,13 +136,18 @@ def camera_desk(cli, root):
     share.write_text("a file where the folder should be")
     camera(cli, "latest", share, "--new", expected=("E_OPERATION", 1))
     share.unlink()
-    latest = camera(cli, "latest", share, "--look", "warm", "--new")
+    latest = camera(cli, "latest", share, "--look", "warm", "--new", "--starred")
     first = latest["files"][0]
     assert (latest["source"], latest["chosen"], first["name"], first["rating"]) == ("camera", "five-stars", "DSC90001", 5), latest
     picture = open(first["file"], "rb").read()
     assert picture.startswith(b"\xff\xd8") and b"2026:12:" in picture and b"SIMULATED" not in picture, first
     second = camera(cli, "latest", share, "--new")
     assert (second["chosen"], second["files"][0]["name"]) == ("newest", "DSC90002"), second
+    # The newest comes first, also when an older one has five stars.
+    plain = camera(cli, "latest", share)
+    assert (plain["chosen"], plain["files"][0]["name"]) == ("newest", "DSC90002"), plain
+    assert "five stars" in camera(cli, "latest", share, "--new", "--starred", expected=("E_NO_PHOTO", 1))
+    camera(cli, "latest", share, "--newest", "--starred", expected=("E_USAGE", 2))
     camera(cli, "latest", share, "--new", expected=("E_NO_PHOTO", 1))
     assert camera(cli, "latest", share, "--newest")["files"][0]["name"] == "DSC90002"
     many = camera(cli, "latest", share, "--count", "9", "--newest", "--target", "instagram-feed")
@@ -166,7 +171,7 @@ def camera_desk(cli, root):
         item("DSC90001"): "reject", item("DSC90002"): "pick"}
     picked = call("card", "list", "--min-rating", "5")["entries"]
     assert [(row["name"], row["rating"], row["mark"]) for row in picked] == [("DSC90002", listed["DSC90002"]["rating"], "pick")], picked
-    marked = call("latest", share)
+    marked = call("latest", share, "--starred")
     assert (marked["chosen"], marked["files"][0]["name"], marked["files"][0]["mark"]) == ("five-stars", "DSC90002", "pick"), marked
     assert [f["name"] for f in call("latest", share, "--count", "9", "--newest")["files"]] == ["DSC90002"]
     call("card", "mark", "camera", "DSC90001")

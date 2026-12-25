@@ -1,6 +1,15 @@
 # 191 · iPhone photos and clips into Lutty on the Mac
 
-**NEXT. Nothing is built.** The newest photos and clips from Apple Photos, or from an iPhone on a cable, appear in Lutty without exporting them first, and `lutty-cli` can fetch them too. It serves [S1 to S5 and S10](scenarios/README.md). The phone app is a separate job, [Lutty Snap](190-lutty-snap-iphone-NEXT.md).
+**NEXT. Stages 1 to 3 are built; the owner's checks on real equipment are left.** The newest photos and clips from Apple Photos, or from an iPhone on a cable, appear in Lutty without exporting them first, and `lutty-cli` can fetch them too. It serves [S1 to S5 and S10](scenarios/README.md). The phone app is a separate job, [Lutty Snap](190-lutty-snap-iphone-NEXT.md).
+
+## What is built, and what is left
+
+- Built: the choice of Camera, Photos or iPhone on the Camera page, which remembers the last one; `photos list`, `photos fetch` and `camera latest --from`. The page opens on the newest picture, for the Sony too, and `1` shows the five-star ones. Opening Camera and pressing `⌘C` is two steps, or three when the source has to be changed.
+- Left for the owner: the list under Checks. Nothing here has been tried with a real iPhone or a real Photos library.
+- A ProRAW photo without a JPEG or HEIC can be imported but not opened, because Lutty's RAW reader is for Sony files.
+- Edited and slow-motion clips are exported by Photos as HEVC. Whether HDR survives that is not proven.
+- Folders by day use the Mac's time zone.
+- From a terminal that declares no reason for reading Photos, the command says so and ends. Starting the app in the background to read Photos is not built.
 
 ## What the owner does
 

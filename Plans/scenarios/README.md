@@ -70,7 +70,7 @@ An agent uses the same edits as the app. The owner can open its draft, see what 
 
 **Must be true**
 - The last look and Auto are already on. The photo keeps its original shape, with a crop one step away. Changing the look is one swipe or click.
-- The newest photo is offered first, or the five-star ones if there are any.
+- The newest photo is offered first. Five-star ones are one step away.
 - The phone stays on its own network, and the camera's Wi-Fi is never joined.
 
 **Agents:** none in the way. In the background, they file the original for S3 and S4.
