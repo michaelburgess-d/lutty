@@ -1,4 +1,5 @@
 import Foundation
+import LuttyComposite
 import LuttyCore
 import LuttyFoundation
 import LuttyProject
@@ -50,6 +51,30 @@ struct ProjectSafetyTests {
         expect(.keep, practice: true, dontSave: .keepCopy, answers: [.save])
         expect(.removeUntouched, changed: false, practice: true, dontSave: .keepCopy, answers: [nil])
         expect(.keep, neverSaved: false, practice: true, dontSave: .keepCopy, answers: [nil])
+
+        // Slides and the layout set up for a class are work too. What Lutty sets up itself isn't.
+        var setup = ProjectRecordSetup(layout: CompositeLayout.builtIn[0])
+        var watch = ProjectRecordSetupWatch()
+        let slides = URL(filePath: "/tmp/slides.mov")
+        let edits: [(inout ProjectRecordSetup) -> Void] = [
+            { $0.background = slides }, { $0.content1 = slides }, { $0.content2 = slides }, { $0.content1 = nil },
+            { $0.layout = CompositeLayout.builtIn[1] }, { $0.displayPreset = "hd" }, { $0.recordsStream = true },
+        ]
+        let beforeOpening = watch.isChanged(by: setup)
+        #expect(!beforeOpening)
+        watch.opened(with: setup)
+        for (index, edit) in edits.enumerated() {
+            let untouched = watch.isChanged(by: setup)
+            expect(.removeUntouched, changed: untouched, answers: [.dontSave])
+            edit(&setup)
+            let changed = watch.isChanged(by: setup)
+            #expect(changed, "edit \(index)")
+            expect(.moveToTrash, changed: changed, answers: [.dontSave])
+        }
+        watch.closed()
+        setup.background = nil
+        let clearedByClosing = watch.isChanged(by: setup)
+        #expect(!clearedByClosing)
         // Ending the tutorial closes that project only, not one opened meanwhile.
         let practice = UUID()
         #expect(ProjectClosePolicy.tutorialCloses(openProject: practice, practiceProject: practice))

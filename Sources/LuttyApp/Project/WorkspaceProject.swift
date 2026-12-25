@@ -166,6 +166,7 @@ extension Workspace {
                     if !isScratch, !isCaptureSession { try persistProjectSidecarsNow() }
                 } else if kind == .stream {
                     record.beginNewStream()
+                    recordSetupWatch.opened(with: record.projectSetup)
                     // A saved stream project keeps its Screen starting layout even if closed right away.
                     if !isScratch, !isCaptureSession { try persistProjectSidecarsNow() }
                 }
@@ -572,6 +573,7 @@ extension Workspace {
         }
         applyProjectViewState(viewState, kind: manifest.kind)
         automation.clampRunScope(for: activeTabPolicy)
+        if let loadedRecord { recordSetupWatch.opened(with: loadedRecord.projectSetup) }
     }
 
     /// Where the open project keeps its takes, or nil for the shared folder: a project that was never saved could be
@@ -1302,6 +1304,7 @@ extension Workspace {
             automation.clampRunScope(for: activeTabPolicy)
             if newKind == .composite || newKind == .stream {
                 record.setProjectTakesDirectory(projectTakesDirectory)
+                recordSetupWatch.opened(with: record.projectSetup)
                 if newKind == .composite, record.composite.project.name != updated.displayName {
                     if record.composite.project.sources.isEmpty && !record.composite.canUndo {
                         var synced = record.composite.project
@@ -1956,6 +1959,7 @@ extension Workspace {
         }
         if let recordWorkspace = loadedRecord {
             recordWorkspace.composite.pause()
+            recordSetupWatch.closed()
             recordWorkspace.resetForProjectSwitch()
         }
         if frameFinderLoaded {

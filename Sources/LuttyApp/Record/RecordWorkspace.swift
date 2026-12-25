@@ -1657,14 +1657,14 @@ final class RecordWorkspace: ObservableObject {
         }
     }
 
-    /// Starts a new Live Stream project on the Screen layout so shared text stays legible,
-    /// without overwriting Capture's saved layout choice.
     /// Keeps the layout people saw, for the next new stream project to start with.
     func rememberTeachingLayout() {
         guard LuttySettings.shared.record.teachingLayout != activeLayout else { return }
         LuttySettings.shared.record.teachingLayout = activeLayout
     }
 
+    /// Starts a new Live Stream project on the layout last taught with, or Screen, where shared text stays legible,
+    /// without overwriting Capture's saved layout choice.
     func beginNewStream() {
         guard phase == .idle || phase == .review else { return }
         let wasLoading = loadingSetup
@@ -5770,6 +5770,12 @@ extension RecordWorkspace {
         scanUnfinishedTakes()
         refreshSessionTakes()
         if phase == .idle { refreshPlan() }
+    }
+
+    /// What of this setup belongs to the open project.
+    var projectSetup: ProjectRecordSetup {
+        ProjectRecordSetup(layout: activeLayout, background: background, content1: content1, content2: content2,
+                           displayPreset: stream.selectedPreset.rawValue, recordsStream: stream.recordToo)
     }
 
     /// Current Capture layout, slot attachments, discovered takes, and Stream preferences as `record.json`.
