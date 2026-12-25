@@ -1710,6 +1710,118 @@ def composite_cli(cli, root):
     # --section rejected on non-record pages
     cli.call("view", "page", "media", "--section", "composite", expected=("E_USAGE", 2))
 
+    # 11. composite annotation add / list / edit / remove + automatic step numbering + workflow emit
+    ann_wf = root / "annotations-wf.json"
+    unmarked_path = root / "before-annotations.json"
+    shutil.copy(proj_path, unmarked_path)
+    hl_res = cli.call(
+        "composite", "annotation", "add", proj_path,
+        "--kind", "highlight",
+        "--id", "hl-1",
+        "--source", "screen",
+        "--start", "0.2",
+        "--duration", "0.6",
+        "--rect", "0.15,0.15,0.70,0.70",
+        "--text", "Focus here",
+        "--fade-in", "0.05",
+        "--fade-out", "0.05",
+        "--color", "#FFFF00",
+        "--fill-opacity", "0.9",
+        "--emit-workflow", ann_wf,
+        without_workspace=True,
+    )
+    hl = hl_res["annotation"]
+    assert hl["id"] == "hl-1" and hl["kind"] == "highlight", hl
+    assert hl["anchor"] == {"kind": "source", "sourceID": "screen"}, hl
+    assert hl["text"] == "Focus here", hl
+    assert abs(hl["timing"]["startSeconds"] - 0.2) < 1e-6 and abs(hl["timing"]["endSeconds"] - 0.8) < 1e-6, hl
+    assert hl["style"]["colorHex"] == "#FFFF00" and hl["style"]["revision"] == 1, hl
+
+    arrow_res = cli.call(
+        "composite", "annotation", "add", proj_path,
+        "--kind", "arrow",
+        "--id", "arr-1",
+        "--anchor", "canvas",
+        "--start", "0.3",
+        "--end", "0.9",
+        "--from", "0.1,0.1",
+        "--to", "0.5,0.5",
+        "--text", "Click",
+        without_workspace=True,
+    )
+    assert arrow_res["annotation"]["anchor"] == {"kind": "canvas"}, arrow_res
+
+    cli.call(
+        "composite", "annotation", "add", proj_path,
+        "--kind", "step",
+        "--id", "step-late",
+        "--source", "screen",
+        "--start", "0.8",
+        "--duration", "0.4",
+        "--text", "Second",
+        without_workspace=True,
+    )
+    cli.call(
+        "composite", "annotation", "add", proj_path,
+        "--kind", "step",
+        "--id", "step-early",
+        "--source", "screen",
+        "--start", "0.2",
+        "--duration", "0.4",
+        "--text", "First",
+        without_workspace=True,
+    )
+
+    listed = cli.call("composite", "annotation", "list", proj_path, without_workspace=True)
+    assert listed["count"] == 4, listed
+    by_id = {item["id"]: item for item in listed["annotations"]}
+    assert by_id["step-early"]["stepNumber"] == 1 and by_id["step-late"]["stepNumber"] == 2, by_id
+
+    edited = cli.call(
+        "composite", "annotation", "edit", proj_path, "step-late",
+        "--start", "0.1",
+        "--text", "Now first",
+        "--color", "#38C7FF",
+        "--emit-workflow", ann_wf,
+        without_workspace=True,
+    )
+    assert edited["annotation"]["stepNumber"] == 1, edited
+    assert edited["annotation"]["text"] == "Now first", edited
+    assert edited["annotation"]["style"]["revision"] == 2, edited
+    edited_by_id = {item["id"]: item for item in edited["annotations"]}
+    assert edited_by_id["step-early"]["stepNumber"] == 2, edited_by_id
+
+    removed = cli.call(
+        "composite", "annotation", "remove", proj_path, "step-late",
+        "--emit-workflow", ann_wf,
+        without_workspace=True,
+    )
+    assert removed["removedID"] == "step-late", removed
+    rem_by_id = {item["id"]: item for item in removed["annotations"]}
+    assert "step-late" not in rem_by_id and rem_by_id["step-early"]["stepNumber"] == 1, rem_by_id
+
+    ann_wf_val = cli.call("automation", "validate", ann_wf, without_workspace=True)
+    assert ann_wf_val["version"] == 20 and len(ann_wf_val["compositeSteps"]) == 3, ann_wf_val
+
+    ann_frame_png = root / "annotated-frame.png"
+    ann_frame_res = cli.call("composite", "frame", ann_frame_png, proj_path, "--time", "0.5", without_workspace=True)
+    assert ann_frame_png.is_file() and ann_frame_res["width"] == 64 and ann_frame_res["height"] == 36, ann_frame_res
+
+    # The callouts are drawn, and replaying the workflow on the untouched project draws the same picture.
+    unmarked_png, replayed_png = root / "unmarked-frame.png", root / "replayed-frame.png"
+    cli.call("composite", "frame", unmarked_png, unmarked_path, "--time", "0.5", without_workspace=True)
+    cli.call("composite", "frame", replayed_png, unmarked_path, "--time", "0.5", "--workflow", ann_wf, without_workspace=True)
+    assert ann_frame_png.read_bytes() != unmarked_png.read_bytes()
+    assert ann_frame_png.read_bytes() == replayed_png.read_bytes()
+
+    for bad in (
+        ("add", proj_path, "--kind", "arrow", "--from", "0.5,0.5", "--to", "0.5,0.5"),
+        ("add", proj_path, "--kind", "arrow", "--rect", "0.1,0.1,0.5,0.5", "--from", "0.2,0.2"),
+        ("add", proj_path, "--kind", "highlight", "--start", "1", "--end", "1.01"),
+        ("edit", proj_path, "hl-1"),
+    ):
+        cli.call("composite", "annotation", *bad, without_workspace=True, expected=("E_USAGE", 2))
+
 
 @scenario(name="composite_regions_cli", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("composite",))
 def composite_regions_cli(cli, root):

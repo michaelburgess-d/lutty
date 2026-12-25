@@ -320,6 +320,8 @@ public struct CompositePlan: Equatable, Sendable {
     public let audioVoices: [CompositePlannedAudioVoice]
     public let ceilingDB: Double
     public let sourceDurations: [String: CMTime]
+    /// The project's callouts in time order, placed with each recording's cuts and speed changes.
+    public let annotations: [CompositePlacedAnnotation]
 
     public init(
         project: CompositeProject,
@@ -341,6 +343,7 @@ public struct CompositePlan: Equatable, Sendable {
         self.audioVoices = audioVoices
         self.ceilingDB = ceilingDB
         self.sourceDurations = sourceDurations
+        self.annotations = project.placedAnnotations(clock: clock)
     }
 
     /// Total number of output frames covering `[0, duration)` at `frameRate`.

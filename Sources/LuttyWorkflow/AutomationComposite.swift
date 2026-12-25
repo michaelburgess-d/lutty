@@ -15,7 +15,7 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
     /// Whether this step needs a version 20 workflow.
     var changesScenes: Bool {
         switch change {
-        case .scenes, .titleCardLength: true
+        case .scenes, .titleCardLength, .annotations: true
         default: false
         }
     }
@@ -43,6 +43,8 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
         case scenes([CompositeScene], layouts: [CompositeLayout])
         /// How long the title card that starts at `atSeconds` shows. What follows it moves too.
         case titleCardLength(seconds: Double, atSeconds: Double)
+        /// Every timed teaching annotation as an edit left it.
+        case annotations([CompositeAnnotation])
 
         private enum CodingKeys: String, CodingKey {
             case kind
@@ -67,6 +69,7 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             case hideIgnoredRegionsOverride
             case scenes
             case layouts
+            case annotations
         }
 
         private enum Kind: String, Codable {
@@ -80,6 +83,7 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             case cleanupPreset
             case scenes
             case titleCardLength
+            case annotations
         }
 
         public init(from decoder: Decoder) throws {
@@ -148,6 +152,8 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
                     seconds: try container.decode(Double.self, forKey: .durationSeconds),
                     atSeconds: try container.decode(Double.self, forKey: .atSeconds)
                 )
+            case .annotations:
+                self = .annotations(try container.decode([CompositeAnnotation].self, forKey: .annotations))
             }
         }
 
@@ -199,6 +205,9 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
                 try container.encode(Kind.titleCardLength, forKey: .kind)
                 try container.encode(seconds, forKey: .durationSeconds)
                 try container.encode(atSeconds, forKey: .atSeconds)
+            case let .annotations(annotations):
+                try container.encode(Kind.annotations, forKey: .kind)
+                try container.encode(annotations, forKey: .annotations)
             }
         }
     }
@@ -344,6 +353,8 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             guard seconds.isFinite, seconds > 0, atSeconds.isFinite, atSeconds >= 0 else {
                 throw LuttyError.message("A Composite title card length step needs a positive length and a valid start time.")
             }
+        case let .annotations(annotations):
+            try CompositeProject.validateAnnotations(annotations)
         }
     }
 
@@ -496,7 +507,7 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             rebuilt.marks = project.marks
             rebuilt.redoMarkers = project.redoMarkers
             rebuilt.sourceSessionDirectory = project.sourceSessionDirectory
-            return rebuilt
+            return rebuilt.takingAnnotations(project.annotations)
 
         case let .cleanupPreset(preset, silenceTrimStart, silenceTrimEnd, hideIgnoredRegionsOverride):
             let silenceTrim: (start: Double?, end: Double?)? = (silenceTrimStart != nil || silenceTrimEnd != nil)
@@ -538,6 +549,10 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             guard let scene = project.scenes.first(where: { $0.titleCard != nil && abs($0.startSeconds - atSeconds) <= 0.01 })
             else { return project }
             return project.settingTitleCardSeconds(seconds, sceneID: scene.id)
+        case let .annotations(annotations):
+            // Another project may not have these sources. Its main picture takes their place.
+            let main = project.defaultFocusSourceID(at: 0) ?? project.sources.first(where: \.role.isVisual)?.id
+            return project.takingAnnotations(annotations) { _ in main }
         }
     }
 }

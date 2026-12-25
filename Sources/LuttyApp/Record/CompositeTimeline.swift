@@ -268,6 +268,7 @@ struct CompositeTimeline: View {
     private static let leadingColumnWidth: CGFloat = 58
     private static let rulerHeight: CGFloat = 20
     private static let scenesRowHeight: CGFloat = 34
+    private static let annotationsRowHeight: CGFloat = 22
     private static let sourcesAreaHeight: CGFloat = 60
     /// Tall enough to grab; two recordings fit without scrolling.
     private static let sourceRowHeight: CGFloat = 24
@@ -323,10 +324,14 @@ struct CompositeTimeline: View {
         let totalDuration = max(snapshot.totalDuration, composite.duration)
         let effectiveDuration = max(totalDuration, 1.0)
         let snapTargets = NLETimelineGeometry.snapTargets(from: snapshot, includePlayhead: false)
-        let totalTracksHeight = Self.rulerHeight + Self.scenesRowHeight + Self.sourcesAreaHeight
+        let hasAnnotations = !composite.project.annotations.isEmpty
+        let totalTracksHeight = Self.rulerHeight
+            + Self.scenesRowHeight
+            + (hasAnnotations ? Self.annotationsRowHeight : 0)
+            + Self.sourcesAreaHeight
 
         return HStack(alignment: .top, spacing: 6) {
-            leadingRail(height: totalTracksHeight)
+            leadingRail(height: totalTracksHeight, hasAnnotations: hasAnnotations)
 
             // Synchronized horizontal ScrollView with ruler, scenes track, source tracks, and continuous playhead
             GeometryReader { proxy in
@@ -374,6 +379,18 @@ struct CompositeTimeline: View {
                                 totalDuration: effectiveDuration
                             )
                             .frame(width: contentWidth, height: Self.scenesRowHeight)
+
+                            if hasAnnotations {
+                                CompositeAnnotationsTimelineTrack(
+                                    composite: composite,
+                                    nleState: nleState,
+                                    contentWidth: contentWidth,
+                                    pixelsPerSecond: pps,
+                                    totalDuration: effectiveDuration,
+                                    height: Self.annotationsRowHeight
+                                )
+                                .frame(width: contentWidth, height: Self.annotationsRowHeight)
+                            }
 
                             sourceTracksArea(
                                 contentWidth: contentWidth,
@@ -442,8 +459,9 @@ struct CompositeTimeline: View {
 
     // MARK: - Lane names
 
-    private func leadingRail(height: CGFloat) -> some View {
+    private func leadingRail(height: CGFloat, hasAnnotations: Bool) -> some View {
         let sceneCount = composite.project.scenes.count
+        let annotationCount = composite.project.annotations.count
         let sourceCount = composite.project.sources.count
         let markCount = composite.project.marks.count
 
@@ -453,6 +471,11 @@ struct CompositeTimeline: View {
             Text("Scenes")
                 .frame(height: Self.scenesRowHeight)
                 .optionTooltip("Scenes", detail: "\(sceneCount) \(sceneCount == 1 ? "scene" : "scenes"). Each one has a layout and a focus.")
+            if hasAnnotations {
+                Text("Callouts")
+                    .frame(height: Self.annotationsRowHeight)
+                    .optionTooltip("Callouts", detail: "\(annotationCount) \(annotationCount == 1 ? "callout" : "callouts"). Drag a bar to move it in time, or drag an edge to trim.")
+            }
             VStack(spacing: 2) {
                 Text("Recordings")
                     .lineLimit(1)

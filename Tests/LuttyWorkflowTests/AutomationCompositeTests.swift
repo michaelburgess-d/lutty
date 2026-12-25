@@ -35,6 +35,15 @@ struct AutomationCompositeTests {
 
     @Test func replayIsDeterministicAndSanitizesMissingSourceReferences() throws {
         let base = Self.sampleProject()
+
+        // A callout made on a recording this project doesn't have goes on its main picture.
+        let main = try #require(base.defaultFocusSourceID(at: 0))
+        let callout = CompositeAnnotation.makeDefault(
+            id: "note", kind: .highlight, anchor: .source(sourceID: "elsewhere"), startSeconds: 1
+        )
+        let called = AutomationCompositeStep(title: "Add Highlight", change: .annotations([callout])).applying(to: base)
+        #expect(called.annotations.map(\.anchor) == [.source(sourceID: main)])
+
         let output = CompositeOutputSettings(
             width: 1280,
             height: 720,

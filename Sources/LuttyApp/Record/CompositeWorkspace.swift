@@ -164,6 +164,19 @@ final class CompositeWorkspace: ObservableObject {
         let project: CompositeProject
         let selectedSceneID: String?
         let selectedSourceID: String?
+        let selectedAnnotationID: String?
+
+        init(
+            project: CompositeProject,
+            selectedSceneID: String?,
+            selectedSourceID: String?,
+            selectedAnnotationID: String? = nil
+        ) {
+            self.project = project
+            self.selectedSceneID = selectedSceneID
+            self.selectedSourceID = selectedSourceID
+            self.selectedAnnotationID = selectedAnnotationID
+        }
     }
 
     private let jobs: BackgroundJobs
@@ -174,7 +187,14 @@ final class CompositeWorkspace: ObservableObject {
     @Published private(set) var planError: String?
     @Published var selectedSceneID: String?
     @Published var selectedSourceID: String?
-    @Published var selectedStudioPartID: String?
+    @Published var selectedStudioPartID: String? {
+        didSet {
+            if selectedStudioPartID != nil, selectedAnnotationID != nil {
+                selectedAnnotationID = nil
+            }
+        }
+    }
+    @Published var selectedAnnotationID: String?
     @Published var studioSnapEnabled = true
     @Published var studioShowSafeMargins = false
     @Published private(set) var sourceDurations: [String: CMTime] = [:]
@@ -253,6 +273,7 @@ final class CompositeWorkspace: ObservableObject {
     @Published var focusRegionDraft = CompositeRect(x: 0.15, y: 0.15, width: 0.70, height: 0.70)
     private var focusRegionOriginal: CompositeRect?
     private var offsetDragBaselineProject: CompositeProject?
+    var annotationDragBaselineProject: CompositeProject?
     let teardownBag = KeyedTaskBag()
     private var waveformLoadTask: Task<Void, Never>? {
         didSet { teardownBag.track("waveformLoad", task: waveformLoadTask) }
@@ -483,7 +504,8 @@ final class CompositeWorkspace: ObservableObject {
         HistorySnapshot(
             project: project,
             selectedSceneID: selectedSceneID,
-            selectedSourceID: selectedSourceID
+            selectedSourceID: selectedSourceID,
+            selectedAnnotationID: selectedAnnotationID
         )
     }
 
@@ -506,6 +528,7 @@ final class CompositeWorkspace: ObservableObject {
             project = entry.snapshot.project
             selectedSceneID = entry.snapshot.selectedSceneID
             selectedSourceID = entry.snapshot.selectedSourceID
+            selectedAnnotationID = entry.snapshot.selectedAnnotationID
             applied += 1
         }
         guard applied > 0 else { return }
@@ -536,6 +559,7 @@ final class CompositeWorkspace: ObservableObject {
             project = entry.snapshot.project
             selectedSceneID = entry.snapshot.selectedSceneID
             selectedSourceID = entry.snapshot.selectedSourceID
+            selectedAnnotationID = entry.snapshot.selectedAnnotationID
             applied += 1
         }
         guard applied > 0 else { return }
@@ -619,6 +643,25 @@ final class CompositeWorkspace: ObservableObject {
                            id: recordedEditID)
     }
 
+    /// Commits a change to timed teaching annotations, recording one Undo step and one `.annotations` Automation step.
+    func commitAnnotations(_ label: String, joining key: String? = nil, _ mutate: (inout CompositeProject) -> Void) {
+        let before = project
+        commit(label, joining: key, mutate)
+        guard project != before else { return }
+        emitAutomationStep(label, change: .annotations(project.annotations), id: recordedEditID)
+    }
+
+    /// Applies a transient live preview project state during an annotation drag without recording Undo or persistence.
+    func applyPreviewedAnnotationProject(_ previewProject: CompositeProject) {
+        project = previewProject
+        replan(notifyPersistence: false)
+    }
+
+    /// Puts back the project from before a drag, for a commit that plans again straight away.
+    func restoreAnnotationBaseline(_ baseline: CompositeProject) {
+        project = baseline
+    }
+
     private func syncHistoryFlags() {
         canUndo = history.canUndo
         canRedo = history.canRedo
@@ -639,6 +682,8 @@ final class CompositeWorkspace: ObservableObject {
         resetDraftReviewState()
         if isEditingFocusRegion { cancelFocusRegionEditing() }
         endTitleTyping()
+        selectedAnnotationID = nil
+        annotationDragBaselineProject = nil
         pause()
         lastExportURL = nil
         lastExportDelivery = nil
@@ -709,6 +754,9 @@ final class CompositeWorkspace: ObservableObject {
             selectedSourceID = project.sources.first?.id
         } else if selectedSourceID == nil {
             selectedSourceID = project.sources.first?.id
+        }
+        if let annID = selectedAnnotationID, !project.annotations.contains(where: { $0.id == annID }) {
+            selectedAnnotationID = nil
         }
     }
 
@@ -1137,6 +1185,7 @@ final class CompositeWorkspace: ObservableObject {
         guard (try? saved.validate()) != nil else { return }
         cancelRegionEditing()
         resetDraftReviewState()
+        annotationDragBaselineProject = nil
         pause()
         loadedProjectDirectory = nil
         history.clear()
@@ -1159,8 +1208,10 @@ final class CompositeWorkspace: ObservableObject {
         }
         func movedSnapshot(_ snapshot: HistorySnapshot) -> HistorySnapshot {
             HistorySnapshot(project: moved(snapshot.project), selectedSceneID: snapshot.selectedSceneID,
-                            selectedSourceID: snapshot.selectedSourceID)
+                            selectedSourceID: snapshot.selectedSourceID,
+                            selectedAnnotationID: snapshot.selectedAnnotationID)
         }
+        annotationDragBaselineProject = annotationDragBaselineProject.map(moved)
         history.updateSnapshots(movedSnapshot)
         titleTypingStart?.history.updateSnapshots(movedSnapshot)
         offsetDragBaselineProject = offsetDragBaselineProject.map(moved)
@@ -2549,6 +2600,7 @@ final class CompositeWorkspace: ObservableObject {
             let loaded = try CompositeProject.load(from: url)
             cancelRegionEditing()
             pause()
+            annotationDragBaselineProject = nil
             loadedProjectDirectory = url.deletingLastPathComponent().standardizedFileURL
             commit("Open Composite Project") { $0 = loaded }
             selectedSceneID = loaded.scenes.first?.id
@@ -3602,6 +3654,7 @@ final class CompositeWorkspace: ObservableObject {
             merged.hideIgnoredRegions = hideIgnored
             merged.audio = mergedAudio
             merged.scenes = combinedScenes
+            merged = merged.takingAnnotations(project.annotations)
             if !keepCustomName {
                 merged.name = rebuilt.name
             }
@@ -3612,6 +3665,7 @@ final class CompositeWorkspace: ObservableObject {
             rebuilt.marks = project.marks
             rebuilt.redoMarkers = project.redoMarkers
             rebuilt.sourceSessionDirectory = project.sourceSessionDirectory
+            rebuilt = rebuilt.takingAnnotations(project.annotations)
         }
 
         // Seed known natural size immediately so resolution warnings are accurate before async probing completes.
@@ -3655,6 +3709,10 @@ final class CompositeWorkspace: ObservableObject {
         let regionCount = project.sources.filter { $0.region != nil }.count
         let stretchCount = sanitizedStretches.count
         notice = "Using \(regionCount) \(regionCount == 1 ? "region" : "regions") across \(stretchCount) \(stretchCount == 1 ? "stretch" : "stretches")."
+        let removedCallouts = before.annotations.count - project.annotations.count
+        if removedCallouts > 0 {
+            notice = (notice ?? "") + " \(removedCallouts) \(removedCallouts == 1 ? "callout" : "callouts") on the old picture \(removedCallouts == 1 ? "was" : "were") removed."
+        }
     }
 
     /// Applies one of the four Plan 81 single-recording clean-up presets as one Undoable + Automation step.
