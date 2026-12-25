@@ -469,6 +469,13 @@ struct LuttyCLI {
                     jobIDs: ids
                 )
             }
+            // Some jobs can fail before they are queued, such as a set member with settings that don't work.
+            let failed = (response["jobs"] as? [[String: Any]] ?? []).filter { $0["status"] as? String == "failed" }
+            if !failed.isEmpty {
+                let reason = failed.lazy.compactMap { $0["error"] as? String }.first ?? "The export settings don’t work."
+                throw CLIError.partialFailure("E_EXPORT", "\(failed.count) of \(ids.count) exports failed: \(reason)",
+                                              try JSONSerialization.data(withJSONObject: response))
+            }
         }
         return result
     }
@@ -700,7 +707,10 @@ struct LuttyCLI {
             do {
                 try await persistWrittenState(outputs, latestState)
             } catch {
-                postExportError = error
+                // The files are written and good. Only `export quick` misses out.
+                let reason = ProjectWorkspaceBridge.mapProjectError(error).details.1
+                complete["warnings"] = ((complete["warnings"] as? [String]) ?? [])
+                    + ["These export settings couldn’t be remembered in the project. \(reason)"]
             }
         }
         do {
@@ -712,7 +722,7 @@ struct LuttyCLI {
                 complete: &complete
             )
         } catch {
-            if postExportError == nil { postExportError = error }
+            postExportError = error
         }
         if let failure = try exportFailureError(
             for: jobs,
