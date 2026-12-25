@@ -1,6 +1,6 @@
 # 141 · Play and export the same edited source
 
-**NEXT · L.** A clip should keep its picture, timing and sound when it moves from Video into Reel or Composite. No intermediate export and no new editing surface. Keep the existing project kinds, controls and output presets. [150](150-multi-clip-editor-DEFER.md) is a later consumer.
+**NEXT · L.** A clip should keep its picture, timing and sound when it moves from Video into Reel or Composite. No intermediate export and no new editing surface. Keep the existing project kinds, controls and output presets. Plan 150 (deferred multi-clip editor) is a later consumer.
 
 ## First: check the recording clocks for 30 minutes
 

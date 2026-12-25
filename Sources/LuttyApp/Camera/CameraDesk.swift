@@ -854,7 +854,6 @@ final class CameraDesk: ObservableObject {
     }
 
     private func arrange(_ items: [RollItem], new: Set<RollItem.ID>) {
-        let wasEmpty = roll.items.isEmpty
         let newest = roll.items.first?.id
         // The same picture keeps one place, whichever way it came.
         roll.replace(items + sources.received(without: items), new: new)
@@ -1489,7 +1488,9 @@ final class CameraDesk: ObservableObject {
 
     var styleTitle: String {
         let items = toStyle
-        return "Style \(items.count) " + noun(items).capitalized.replacingOccurrences(of: " And ", with: " and ")
+        // With another pile open, the picture in view need not be one of them.
+        let which = pile == .picks ? "" : "Five-Star "
+        return "Style \(items.count) \(which)" + noun(items).capitalized.replacingOccurrences(of: " And ", with: " and ")
     }
 
     func style() {
