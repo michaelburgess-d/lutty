@@ -146,6 +146,7 @@ struct TimelineEditsTests {
         #expect(gapSeg.gainDB == 0 && gapVol.shotVolume(segmentID: gapSeg.id) == nil)
         #expect(gapVol.setShotVolume(segmentID: gapSeg.id, gainDB: 1.0, sourceDuration: cmDuration) == false)
         #expect(!gapVol.hasShotVolumes && !gapVol.changesShotLevels)
+        #expect(gapVol.canonicalCacheProjection.allSatisfy { ($0.gainDB ?? 0) == 0 })
         let gapChange = try #require(gapVol.automationChange(from: vol, resetCuts: false))
         #expect(!gapChange.usesShotVolumes)
         var replayedGap = vol

@@ -449,13 +449,10 @@ struct NLEShotVolumeReadoutOverlay: View {
                 pixelsPerSecond: pixelsPerSecond,
                 displayScale: displayScale
             ))
-            let centerX: CGFloat = if volumeState.activeSpanID == span.shotID, let pointerX = volumeState.pointerX {
-                pointerX
-            } else {
-                let visStart = max(rawStartX, scrollOffset)
-                let visEnd = min(rawEndX, min(contentWidth, scrollOffset + viewportWidth))
-                visEnd > visStart ? (visStart + visEnd) * 0.5 : (rawStartX + rawEndX) * 0.5
-            }
+            let visStart = max(rawStartX, scrollOffset)
+            let visEnd = min(rawEndX, min(contentWidth, scrollOffset + viewportWidth))
+            let shotCenter = visEnd > visStart ? (visStart + visEnd) * 0.5 : (rawStartX + rawEndX) * 0.5
+            let centerX = volumeState.activeSpanID == span.shotID ? volumeState.pointerX ?? shotCenter : shotCenter
 
             NLEBottomAlignedTooltipPlacement(
                 center: centerX,
