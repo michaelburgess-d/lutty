@@ -164,11 +164,11 @@ struct CompositePlannerTests {
         // A gap and a frozen frame from Video stay where they are, and a cut through either is refused.
         var paused = TimelineEdits()
         let camLength = TimelineEdits.roundedTime(20)
-        let isSplit = paused.split(at: TimelineEdits.roundedTime(14), sourceDuration: camLength)
-            && paused.split(at: TimelineEdits.roundedTime(16), sourceDuration: camLength)
-        try #require(isSplit)
+        let splits = [14.0, 16].map { paused.split(at: TimelineEdits.roundedTime($0), sourceDuration: camLength) }
+        try #require(!splits.contains(nil))
         let gapID = try #require(paused.segments(sourceDuration: camLength).first { $0.sourceStartTime == TimelineEdits.roundedTime(14) }?.id)
-        let hasGap = paused.delete(segmentID: gapID, sourceDuration: camLength, rippleDelete: false)
+        paused.rippleDelete = false
+        let hasGap = paused.delete(segmentID: gapID, sourceDuration: 20)
         try #require(hasGap)
         let freezeID = paused.insertFreezeFrame(at: TimelineEdits.roundedTime(5), duration: TimelineEdits.roundedTime(2), sourceDuration: camLength)
         try #require(freezeID != nil)
@@ -223,7 +223,7 @@ struct CompositePlannerTests {
         #expect(try shown(cutting: [0..<5]) == ["s1", "s2", "s2", nil, "s3", "s4", "s4"])
         // Trimming silence after a passage was removed moves scenes only by what was still playing.
         let tidied = CompositeRegions.applyCleanupPreset(
-            .screenOnly, to: try CompositePlanner.removing([1..<4], from: onTime), silenceTrim: (start: 5, end: 35))
+            .tidy, to: try CompositePlanner.removing([1..<4], from: onTime), silenceTrim: (start: 5, end: 35))
         #expect(tidied.scenes.map(\.startSeconds) == [0, 5, 15, 25])
         #expect(tidied.scenes.map(\.focusSourceID) == ["s1", "s2", "s3", "s4"])
         project = onTime

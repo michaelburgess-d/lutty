@@ -142,7 +142,7 @@ struct AutomationCompositeTests {
             ])
         }
         let regions = AutomationCompositeStep(title: "Use Regions", change: .applyRegions(
-            recordingPath: "/class.mp4", stretches: stretches, hideIgnoredRegions: true, ignoreStyle: nil))
+            recordingPath: "/class.mp4", stretches: stretches, hideIgnoredRegions: true, ignoreStyle: .blur))
         for order in [[removeStep, regions], [regions, removeStep]] {
             let replayed = try Self.saved(order).applyingComposite(to: recording)
             #expect(replayed.scenes.map(\.startSeconds) == [0, 7])
