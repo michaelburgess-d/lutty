@@ -120,6 +120,8 @@ public struct CompositeRegionStretch: Codable, Equatable, Hashable, Identifiable
     public var shownScreenID: String?
     /// Optional plain note explaining why this stretch was flagged (e.g. `"Layout changed"`).
     public var note: String?
+    /// Optional explicit identifier for a user-added missed section (e.g. `"missed-1"`).
+    public var sectionID: String?
 
     public init(
         id: String,
@@ -130,7 +132,8 @@ public struct CompositeRegionStretch: Codable, Equatable, Hashable, Identifiable
         review: CompositeRegionStretchState.Review? = nil,
         confirmedCameraID: String? = nil,
         shownScreenID: String? = nil,
-        note: String? = nil
+        note: String? = nil,
+        sectionID: String? = nil
     ) {
         self.id = id
         self.startSeconds = startSeconds
@@ -141,6 +144,7 @@ public struct CompositeRegionStretch: Codable, Equatable, Hashable, Identifiable
         self.confirmedCameraID = confirmedCameraID
         self.shownScreenID = shownScreenID
         self.note = note
+        self.sectionID = sectionID
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -153,6 +157,7 @@ public struct CompositeRegionStretch: Codable, Equatable, Hashable, Identifiable
         case confirmedCameraID
         case shownScreenID
         case note
+        case sectionID
     }
 
     public init(from decoder: Decoder) throws {
@@ -166,6 +171,7 @@ public struct CompositeRegionStretch: Codable, Equatable, Hashable, Identifiable
         self.confirmedCameraID = try container.decodeIfPresent(String.self, forKey: .confirmedCameraID)
         self.shownScreenID = try container.decodeIfPresent(String.self, forKey: .shownScreenID)
         self.note = try container.decodeIfPresent(String.self, forKey: .note)
+        self.sectionID = try container.decodeIfPresent(String.self, forKey: .sectionID)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -181,6 +187,7 @@ public struct CompositeRegionStretch: Codable, Equatable, Hashable, Identifiable
         try container.encodeIfPresent(confirmedCameraID, forKey: .confirmedCameraID)
         try container.encodeIfPresent(shownScreenID, forKey: .shownScreenID)
         try container.encodeIfPresent(note, forKey: .note)
+        try container.encodeIfPresent(sectionID, forKey: .sectionID)
     }
 }
 
@@ -1020,11 +1027,12 @@ public enum CompositeRegions {
             return (.camera, min(0.99, max(0.5, conf)), label)
         }
 
-        // 2b. Learners with cameras off (name tiles) at ANY size: equal-sized gallery tiles (up to ~0.55 area),
-        //     or a tile with only a short name / status lines and no rich slide text.
+        // 2b. Learners with cameras off (name tiles) at ANY size: equal-sized gallery tiles (up to ~0.55 area,
+        //     never overriding a shared screen with real slide text such as Zoom Side-by-Side), or a single
+        //     name/status tile with no rich slide text.
         let hasRealSlideText = (slideTextLines.count >= 2 && slideTextChars >= 36)
             || (slideTextLines.count >= 1 && slideTextChars >= 45 && !isPlausibleParticipantName(slideTextLines[0]))
-        let hasSimilarTilePeer = hasSimilarSmallTilePeer(for: rect, in: allPanels)
+        let hasSimilarTilePeer = !hasRealSlideText && hasSimilarSmallTilePeer(for: rect, in: allPanels)
         let tileName = extractTileName(for: rect, insideTexts: insideTexts, ocrTexts: ocrTexts)
         let looksLikeSingleNameTile = !hasRealSlideText
             && tileName != nil
@@ -1376,12 +1384,15 @@ public enum CompositeRegions {
             return false
         }
 
-        // 3. Split into raw contiguous segments by comparing against the stretch's FIRST sample (anchor),
-        //    never dropping single-sample layouts.
+        // 3. Split into raw contiguous segments by comparing geometry against the stretch's anchor,
+        //    remembering any participant name read for each camera box so auto-hidden name pills don't
+        //    split on ordinary movement, and checking consecutive frames for abrupt camera cuts.
         var segments: [RawSegment] = []
+        var segmentCameraNames: [String?] = []
         for entry in timeline {
             switch entry {
             case let .failed(t):
+                segmentCameraNames = []
                 if case let .failed(first, _) = segments.last {
                     segments[segments.count - 1] = .failed(firstTime: first, lastTime: t)
                 } else {
@@ -1390,11 +1401,21 @@ public enum CompositeRegions {
             case let .good(sample):
                 if case var .good(existing) = segments.last,
                    let anchor = existing.first,
-                   layoutsMatch(anchor.panels, sample.panels) {
+                   let previous = existing.last,
+                   let updatedNames = matchLayoutContinuingSegment(
+                       anchor: anchor.panels,
+                       previous: previous.panels,
+                       current: sample.panels,
+                       knownNames: segmentCameraNames
+                   ) {
                     existing.append(sample)
                     segments[segments.count - 1] = .good(existing)
+                    segmentCameraNames = updatedNames
                 } else {
                     segments.append(.good([sample]))
+                    segmentCameraNames = significantPanels(sample.panels).map {
+                        $0.role == .camera ? normalizedParticipantName(from: $0.label) : nil
+                    }
                 }
             }
         }
@@ -1877,55 +1898,100 @@ public enum CompositeRegions {
         }?.key
     }
 
-    private static func layoutsMatch(
-        _ anchor: [SampleClassifiedPanel],
-        _ current: [SampleClassifiedPanel]
-    ) -> Bool {
-        func isSignificant(_ panel: SampleClassifiedPanel) -> Bool {
+    private static func significantPanels(_ panels: [SampleClassifiedPanel]) -> [SampleClassifiedPanel] {
+        panels.filter { panel in
             if panel.role != .ignore { return true }
             return (panel.rect.width * panel.rect.height) >= 0.04
         }
-        let a = anchor.filter(isSignificant)
-        let b = current.filter(isSignificant)
-        guard a.count == b.count else { return false }
-        if a.isEmpty { return true }
+    }
 
+    /// Checks whether `current` continues the same layout stretch as `anchor` / `previous`.
+    /// - Geometry (box) must match `anchor` (`IoU >= 0.65`).
+    /// - A camera whose name was read once (`knownName`) stays the same camera while no name is read,
+    ///   unless a DIFFERENT name appears or the consecutive picture changes abruptly (a cut).
+    /// - An unnamed camera continues across ordinary movement and splits on an abrupt consecutive cut
+    ///   (or extreme total-scene change from `anchor`).
+    /// Returns updated per-anchor known names if matched, or `nil` to split.
+    private static func matchLayoutContinuingSegment(
+        anchor: [SampleClassifiedPanel],
+        previous: [SampleClassifiedPanel],
+        current: [SampleClassifiedPanel],
+        knownNames: [String?]
+    ) -> [String?]? {
+        let a = significantPanels(anchor)
+        let p = significantPanels(previous)
+        let b = significantPanels(current)
+        guard a.count == b.count else { return nil }
+        if a.isEmpty { return [] }
+
+        var nextNames = knownNames.count == a.count
+            ? knownNames
+            : a.map { $0.role == .camera ? normalizedParticipantName(from: $0.label) : nil }
         var usedB: Set<Int> = []
-        for panelA in a {
+
+        for (idxA, panelA) in a.enumerated() {
             var matched = false
-            let nameA = panelA.role == .camera ? normalizedParticipantName(from: panelA.label) : nil
+            let knownName = panelA.role == .camera ? nextNames[idxA] : nil
+            let prevPanel = p.first { $0.role == panelA.role && iou(panelA.rect, $0.rect) >= 0.65 }
+
             for (idxB, panelB) in b.enumerated() where !usedB.contains(idxB) {
                 guard panelA.role == panelB.role && iou(panelA.rect, panelB.rect) >= 0.65 else { continue }
                 if panelA.role == .camera {
                     let nameB = normalizedParticipantName(from: panelB.label)
-                    if let nameA, let nameB {
-                        if nameA != nameB { continue }
-                    } else if nameA != nil || nameB != nil {
-                        // A name went missing (or appeared): split UNLESS a small tile thumbnail is clearly alike.
-                        guard thumbnailsClearlyAlike(panelA.lumaThumbnail, panelB.lumaThumbnail, maxMeanDiff: 14.0) else {
+                    if let knownName, let nameB {
+                        if knownName != nameB { continue }
+                    } else if knownName != nil && nameB == nil {
+                        // Name was read once and pill auto-hid: stay the same camera unless the picture cuts abruptly.
+                        if isAbruptCut(prevPanel?.lumaThumbnail, panelB.lumaThumbnail, maxMeanDiff: 28.0, maxJumpFrac: 0.45) {
                             continue
                         }
-                    } else if let tA = panelA.lumaThumbnail, let tB = panelB.lumaThumbnail, !tA.isEmpty, tA.count == tB.count {
-                        // Unnamed tile: split if the tile's visual appearance changed substantially.
-                        guard thumbnailsClearlyAlike(tA, tB, maxMeanDiff: 22.0) else { continue }
+                    } else if knownName == nil, let nameB {
+                        // Previously unnamed camera now shows a name: split if picture cut or thumbnails unavailable.
+                        if let prevThumb = prevPanel?.lumaThumbnail, let currThumb = panelB.lumaThumbnail,
+                           !prevThumb.isEmpty, prevThumb.count == currThumb.count {
+                            if isAbruptCut(prevThumb, currThumb, maxMeanDiff: 24.0, maxJumpFrac: 0.40) {
+                                continue
+                            }
+                            nextNames[idxA] = nameB
+                        } else {
+                            continue
+                        }
+                    } else {
+                        // Unnamed camera: tolerate ordinary presenter motion, split on an abrupt cut or huge total change.
+                        if isAbruptCut(prevPanel?.lumaThumbnail, panelB.lumaThumbnail, maxMeanDiff: 26.0, maxJumpFrac: 0.40) {
+                            continue
+                        }
+                        if isAbruptCut(panelA.lumaThumbnail, panelB.lumaThumbnail, maxMeanDiff: 42.0, maxJumpFrac: 0.60) {
+                            continue
+                        }
                     }
                 }
                 usedB.insert(idxB)
                 matched = true
                 break
             }
-            if !matched { return false }
+            if !matched { return nil }
         }
-        return true
+        return nextNames
     }
 
-    private static func thumbnailsClearlyAlike(_ a: [UInt8]?, _ b: [UInt8]?, maxMeanDiff: Double) -> Bool {
+    private static func isAbruptCut(
+        _ a: [UInt8]?,
+        _ b: [UInt8]?,
+        maxMeanDiff: Double,
+        maxJumpFrac: Double
+    ) -> Bool {
         guard let a, let b, !a.isEmpty, a.count == b.count else { return false }
         var total = 0
+        var jumped = 0
         for idx in 0..<a.count {
-            total += abs(Int(a[idx]) - Int(b[idx]))
+            let diff = abs(Int(a[idx]) - Int(b[idx]))
+            total += diff
+            if diff >= 35 { jumped += 1 }
         }
-        return (Double(total) / Double(a.count)) <= maxMeanDiff
+        let meanDiff = Double(total) / Double(a.count)
+        let jumpFrac = Double(jumped) / Double(a.count)
+        return meanDiff > maxMeanDiff || jumpFrac > maxJumpFrac
     }
 
     // MARK: - Resolution Warnings
@@ -2481,7 +2547,34 @@ public enum CompositeRegions {
                 return recordingIgnores.filter { $0.covers(timeSeconds: mid) }
             }
 
-            // Coalesce adjoining unsure stretches around one layout change (e.g. gap + unsure layout + gap -> 1 row).
+            func sameRowSignature(_ lhs: [CompositeSource], _ rhs: [CompositeSource]) -> Bool {
+                let lhsScreens = lhs.filter { $0.role == .screen }
+                let rhsScreens = rhs.filter { $0.role == .screen }
+                guard lhsScreens.isEmpty == rhsScreens.isEmpty else { return false }
+                let lhsCams = lhs.filter { $0.role == .camera }
+                let rhsCams = rhs.filter { $0.role == .camera }
+                guard lhsCams.count == rhsCams.count else { return false }
+                if lhsCams.isEmpty { return true }
+                // Only merge camera rows across stretches when every camera has a matching non-generic name
+                // in the same box (never merge unnamed cameras split by an abrupt cut).
+                let lhsNames = lhsCams.compactMap { normalizedParticipantName(from: $0.label ?? $0.region?.label) }.sorted()
+                let rhsNames = rhsCams.compactMap { normalizedParticipantName(from: $0.label ?? $0.region?.label) }.sorted()
+                guard lhsNames.count == lhsCams.count && lhsNames == rhsNames else { return false }
+                for camA in lhsCams {
+                    let nameA = normalizedParticipantName(from: camA.label ?? camA.region?.label)
+                    guard let rA = camA.region?.rect else { return false }
+                    let matched = rhsCams.contains { camB in
+                        guard normalizedParticipantName(from: camB.label ?? camB.region?.label) == nameA,
+                              let rB = camB.region?.rect else { return false }
+                        return iou(rA, rB) >= 0.55
+                    }
+                    if !matched { return false }
+                }
+                return true
+            }
+
+            // Coalesce neighbouring unchecked stretches needing the same answer (and flanking empty/unsure gaps)
+            // into ONE row with a plain summary.
             var idx = 0
             while idx < uncheckedStretches.count {
                 let first = uncheckedStretches[idx]
@@ -2490,27 +2583,31 @@ public enum CompositeRegions {
                 var groupSources = sourcesIn(first)
                 var groupIgnores = ignoresIn(first)
                 var groupNote = first.note
-                let groupIsUnsure = first.isUnsure
+                var groupSectionID = first.sectionID
                 var nextIdx = idx + 1
 
-                if groupIsUnsure {
-                    while nextIdx < uncheckedStretches.count {
-                        let candidate = uncheckedStretches[nextIdx]
-                        guard candidate.isUnsure, abs(candidate.startSeconds - groupEnd) <= 0.05 else { break }
-                        let candSources = sourcesIn(candidate)
-                        let groupHasMedia = !groupSources.isEmpty
-                        let candHasMedia = !candSources.isEmpty
-                        guard !(groupHasMedia && candHasMedia) else { break }
-                        groupEnd = max(groupEnd, candidate.endSeconds)
-                        if !candSources.isEmpty {
-                            groupSources = candSources
-                            groupIgnores = ignoresIn(candidate)
-                            groupNote = candidate.note ?? groupNote
-                        } else if groupNote == nil {
-                            groupNote = candidate.note
-                        }
-                        nextIdx += 1
+                while nextIdx < uncheckedStretches.count {
+                    let candidate = uncheckedStretches[nextIdx]
+                    guard abs(candidate.startSeconds - groupEnd) <= 0.05 else { break }
+                    // Explicit user-added missed sections stay distinct so each can be reviewed by its sectionID.
+                    if groupSectionID != nil || candidate.sectionID != nil { break }
+                    let candSources = sourcesIn(candidate)
+                    let groupHasMedia = !groupSources.isEmpty
+                    let candHasMedia = !candSources.isEmpty
+
+                    let canAbsorbEmptyGap = (first.isUnsure || candidate.isUnsure) && (!groupHasMedia || !candHasMedia)
+                    let sameAnswer = groupHasMedia && candHasMedia && sameRowSignature(groupSources, candSources)
+                    guard canAbsorbEmptyGap || sameAnswer else { break }
+
+                    groupEnd = max(groupEnd, candidate.endSeconds)
+                    if !groupHasMedia && candHasMedia {
+                        groupSources = candSources
+                        groupIgnores = ignoresIn(candidate)
+                        groupNote = candidate.note ?? groupNote
+                    } else if groupNote == nil {
+                        groupNote = candidate.note
                     }
+                    nextIdx += 1
                 }
 
                 let screens = groupSources.filter { $0.role == .screen }
@@ -2537,7 +2634,7 @@ public enum CompositeRegions {
                     endSeconds: groupEnd,
                     message: summary,
                     sourcePath: info.rawPath,
-                    regionID: screenSource?.id ?? cameras.first?.id,
+                    regionID: groupSectionID ?? screenSource?.id ?? cameras.first?.id,
                     canShowScreen: screenSource != nil,
                     screenSourceID: screenSource?.id,
                     cameraOptions: cameraOptions
@@ -2792,16 +2889,46 @@ public enum CompositeRegions {
             return copy
         }
 
-        let targetSource = regionID.flatMap { copy.source(forID: $0) }
-        let resolvedPath = sourcePath
+        var effectiveStart = startSeconds
+        var effectiveEnd = endSeconds
+        var effectiveSourcePath = sourcePath
+        var targetSource = regionID.flatMap { copy.source(forID: $0) }
+        var matchedSectionStretch: CompositeRegionStretchState?
+
+        if let regionID {
+            if targetSource == nil,
+               let sectionMatch = stretches.first(where: { $0.sectionID == regionID }) {
+                matchedSectionStretch = sectionMatch
+                if effectiveStart == nil { effectiveStart = sectionMatch.startSeconds }
+                if effectiveEnd == nil { effectiveEnd = sectionMatch.endSeconds }
+                if effectiveSourcePath == nil { effectiveSourcePath = sectionMatch.sourcePath }
+            }
+            if targetSource == nil && matchedSectionStretch == nil {
+                let currentIssues = privacyIssues(in: copy, sourceDurations: sourceDurations, baseDirectory: baseDirectory)
+                if let matchedIssue = currentIssues.first(where: { $0.id == regionID }) {
+                    if effectiveStart == nil { effectiveStart = matchedIssue.startSeconds }
+                    if effectiveEnd == nil { effectiveEnd = matchedIssue.endSeconds }
+                    if effectiveSourcePath == nil { effectiveSourcePath = matchedIssue.sourcePath }
+                    if let sid = matchedIssue.screenSourceID ?? matchedIssue.regionID {
+                        targetSource = copy.source(forID: sid)
+                    }
+                } else if effectiveStart == nil && effectiveEnd == nil {
+                    // Unknown regionID with no explicit time range: refuse to blank the entire recording.
+                    return copy
+                }
+            }
+        }
+
+        let resolvedPath = effectiveSourcePath
             ?? targetSource?.path
+            ?? matchedSectionStretch?.sourcePath
             ?? stretches.first?.sourcePath
             ?? copy.sources.first(where: { $0.region != nil })?.path
         guard let resolvedPath else { return copy }
         let targetCanon = canonicalFilePath(resolvedPath, relativeTo: baseDirectory)
 
-        let rangeStart = max(0, startSeconds ?? targetSource?.region?.startSeconds ?? 0)
-        let inferredEnd: Double = endSeconds
+        let rangeStart = max(0, effectiveStart ?? targetSource?.region?.startSeconds ?? 0)
+        let inferredEnd: Double = effectiveEnd
             ?? targetSource?.region?.endSeconds
             ?? sourceDurations[resolvedPath]
             ?? sourceDurations[targetCanon]
@@ -3214,7 +3341,8 @@ public enum CompositeRegions {
         }
 
         let resolvedSectionID = sectionID?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let newStretchID = (resolvedSectionID?.isEmpty == false) ? resolvedSectionID! : "stretch-added-\(next.count + 1)"
+        let explicitSectionID = (resolvedSectionID?.isEmpty == false) ? resolvedSectionID! : nil
+        let newStretchID = explicitSectionID ?? "stretch-added-\(next.count + 1)"
         let newStretch = CompositeRegionStretch(
             id: newStretchID,
             startSeconds: s,
@@ -3222,7 +3350,8 @@ public enum CompositeRegions {
             regions: [],
             isUnsure: true,
             review: .notChecked,
-            note: label
+            note: label,
+            sectionID: explicitSectionID
         )
         next.append(newStretch)
         next.sort { lhs, rhs in

@@ -6,6 +6,14 @@ import LuttyFoundation
 import LuttyAudio
 import LuttyMLRuntime
 
+/// One user answer applied across a full `CompositePrivacyIssue` row (shared by App and CLI).
+public enum CompositePrivacyRowAnswer: Equatable, Hashable, Sendable {
+    case keepCovered
+    case showScreen
+    case keepAllCovered
+    case confirmCamera(sourceID: String)
+}
+
 /// Shared App↔CLI deterministic mutation helpers on `CompositeProject`.
 extension CompositeProject {
     /// Result of adding media URLs with inferred roles and optional starter-layout fitting.
@@ -191,6 +199,56 @@ extension CompositeProject {
             )
         }
         return copy
+    }
+
+    /// Applies one answer (`keepCovered`, `showScreen`, `keepAllCovered`, or confirming a camera as "This Is Me")
+    /// across the entire coalesced `issue` row (including absorbed flanking gaps and merged stretches) in one
+    /// deterministic step. Shared by App and CLI so both produce identical state.
+    public func answeringPrivacyIssue(
+        _ issue: CompositePrivacyIssue,
+        with answer: CompositePrivacyRowAnswer,
+        sourceDurations: [String: Double] = [:],
+        baseDirectory: URL? = nil
+    ) -> CompositeProject {
+        switch answer {
+        case .keepCovered:
+            return CompositeRegions.applyingPrivacyReview(
+                .keepCovered,
+                to: self,
+                regionID: issue.regionID,
+                startSeconds: issue.startSeconds,
+                endSeconds: issue.endSeconds,
+                sourcePath: issue.sourcePath,
+                sourceDurations: sourceDurations,
+                baseDirectory: baseDirectory
+            )
+        case .showScreen:
+            return CompositeRegions.applyingPrivacyReview(
+                .showScreen,
+                to: self,
+                regionID: issue.screenSourceID ?? issue.regionID,
+                startSeconds: issue.startSeconds,
+                endSeconds: issue.endSeconds,
+                sourcePath: issue.sourcePath,
+                sourceDurations: sourceDurations,
+                baseDirectory: baseDirectory
+            )
+        case .keepAllCovered:
+            return CompositeRegions.applyingPrivacyReview(
+                .keepAllCovered,
+                to: self,
+                sourceDurations: sourceDurations,
+                baseDirectory: baseDirectory
+            )
+        case let .confirmCamera(sourceID):
+            return confirmingPresenter(
+                sourceID: sourceID,
+                rowStart: issue.startSeconds,
+                rowEnd: issue.endSeconds,
+                sourcePath: issue.sourcePath,
+                baseDirectory: baseDirectory
+            )
+        }
     }
 
     /// Confirms `sourceID` as "This Is Me" and marks any remaining unchecked empty/unsure gap stretches
@@ -557,6 +615,7 @@ extension CompositeProject {
             var shownScreenID: String?
             var isUnsure: Bool
             var note: String?
+            var sectionID: String?
         }
         var grouped: [RangeKey: Bucket] = [:]
 
@@ -580,7 +639,8 @@ extension CompositeProject {
                 confirmedCameraID: state.confirmedCameraID,
                 shownScreenID: state.shownScreenID,
                 isUnsure: state.isUnsure,
-                note: state.note
+                note: state.note,
+                sectionID: state.sectionID
             )
         }
 
@@ -595,7 +655,8 @@ extension CompositeProject {
                 confirmedCameraID: nil,
                 shownScreenID: nil,
                 isUnsure: false,
-                note: nil
+                note: nil,
+                sectionID: nil
             )
             let detected = CompositeDetectedRegion(
                 id: src.id,
@@ -620,7 +681,8 @@ extension CompositeProject {
                 confirmedCameraID: nil,
                 shownScreenID: nil,
                 isUnsure: false,
-                note: nil
+                note: nil,
+                sectionID: nil
             )
             let detected = CompositeDetectedRegion(
                 id: ignore.id,
@@ -648,7 +710,8 @@ extension CompositeProject {
                 review: entry.review,
                 confirmedCameraID: entry.confirmedCameraID,
                 shownScreenID: entry.shownScreenID,
-                note: entry.note
+                note: entry.note,
+                sectionID: entry.sectionID
             )
         }
         if stretches.isEmpty && defaultFullScreenIfEmpty {

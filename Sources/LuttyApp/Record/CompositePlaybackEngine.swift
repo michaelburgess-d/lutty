@@ -1174,7 +1174,8 @@ final class CompositePlaybackEngine: ObservableObject {
 
         var blurredSources: [String: CIImage] = [:]
         if case let .blurredSource(blurredID) = scene.titleCard?.background {
-            let sampleTime = plan.clock.sampleTime(for: SourceSlotID(blurredID), at: masterTime)?.sourceTime ?? .zero
+            let sampleTime = plan.clock.sampleTime(for: SourceSlotID(blurredID), at: masterTime)?.sourceTime
+                ?? CompositeProject.blurredSourceFallbackTime(for: plan.project.source(forID: blurredID))
             if let image = fetchVisualImage(
                 sourceID: blurredID,
                 at: sampleTime,
@@ -1301,7 +1302,7 @@ final class CompositePlaybackEngine: ObservableObject {
         }
         channel.lastNormalizedImage = presented
         channel.lastFrameHadHDRTransform = GradeEngine.receivesHDRInputTransform(pixels, input: effectiveInput)
-        channel.lastFetchedSourceTime = actualDisplayTime.isNumeric ? actualDisplayTime : time
+        channel.lastFetchedSourceTime = actualDisplayTime.isNumeric ? actualDisplayTime : .invalid
         return true
     }
 
@@ -1326,8 +1327,8 @@ final class CompositePlaybackEngine: ObservableObject {
         guard let raw else { return nil }
         guard let source = plan.project.source(forID: sourceID) else { return raw }
         let nativeSeconds: Double
-        if let displayed = channelDisplayedTime, displayed.isNumeric {
-            nativeSeconds = displayed.seconds
+        if let displayed = channelDisplayedTime {
+            nativeSeconds = displayed.isNumeric ? displayed.seconds : -1
         } else if let sample = plan.clock.sampleTime(for: SourceSlotID(sourceID), at: masterTime),
                   sample.sourceTime.isNumeric {
             nativeSeconds = sample.sourceTime.seconds

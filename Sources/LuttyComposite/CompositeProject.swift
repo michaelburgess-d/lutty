@@ -185,6 +185,8 @@ public struct CompositeRegionStretchState: Codable, Equatable, Hashable, Sendabl
     public var isUnsure: Bool
     /// Optional plain note explaining why this stretch was flagged (e.g. `"Layout changed"`, `"Frame could not be read"`).
     public var note: String?
+    /// Optional explicit identifier for a user-added missed section (e.g. `"missed-1"`).
+    public var sectionID: String?
 
     public init(
         sourcePath: String,
@@ -194,7 +196,8 @@ public struct CompositeRegionStretchState: Codable, Equatable, Hashable, Sendabl
         confirmedCameraID: String? = nil,
         shownScreenID: String? = nil,
         isUnsure: Bool = false,
-        note: String? = nil
+        note: String? = nil,
+        sectionID: String? = nil
     ) {
         self.sourcePath = sourcePath
         self.startSeconds = startSeconds
@@ -204,6 +207,7 @@ public struct CompositeRegionStretchState: Codable, Equatable, Hashable, Sendabl
         self.shownScreenID = shownScreenID
         self.isUnsure = isUnsure
         self.note = note
+        self.sectionID = sectionID
     }
 
     /// Strict half-open `[startSeconds, endSeconds)` membership so the file's last frame is never uncovered.
@@ -2136,7 +2140,8 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
                     confirmedCameraID: resolvedConfirmedCamID,
                     shownScreenID: resolvedShownScreenID,
                     isUnsure: stretchIsUnsure,
-                    note: unsureNote
+                    note: unsureNote,
+                    sectionID: stretch.sectionID
                 ))
 
                 let focusID: String?
@@ -2302,6 +2307,14 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
     /// Converts a source-native timestamp back to master-timeline seconds accounting for `trimStartSeconds` and `offsetSeconds`.
     public static func masterTime(for source: CompositeSource, atNativeSeconds nativeSeconds: Double) -> Double {
         (nativeSeconds - (source.trimStartSeconds ?? 0)) + source.offsetSeconds
+    }
+
+    /// Fallback native timestamp for sampling a `.blurredSource` title-card background when `masterTime`
+    /// falls outside the source's scheduled slot (e.g. an opening title card before trimmed footage).
+    public static func blurredSourceFallbackTime(for source: CompositeSource?) -> CMTime {
+        guard let source else { return .zero }
+        let sec = max(0, max(source.trimStartSeconds ?? 0, source.region?.startSeconds ?? 0))
+        return sec > 0 ? CMTime(seconds: sec, preferredTimescale: 600) : .zero
     }
 
     internal func isSourceActive(_ source: CompositeSource, at timeSeconds: Double?) -> Bool {

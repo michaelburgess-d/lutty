@@ -1229,39 +1229,68 @@ enum CompositeCommands {
                 throw CLIError.usage("--start (\(s)) must be less than --end (\(e)).")
             }
 
+            let (_, preDurations) = await probeNaturalSizesAndDurations(for: project, baseDirectory: baseDir)
+            let preDurationSeconds = CompositeRegions.durationSecondsMap(from: preDurations, project: project, baseDirectory: baseDir)
+            let currentIssues = CompositeRegions.privacyIssues(
+                in: project,
+                sourceDurations: preDurationSeconds,
+                baseDirectory: baseDir
+            )
+
             let isAllTarget = reviewAction == .keepAllCovered || regionID.lowercased() == "all"
             let isUncheckedTarget = regionID.lowercased() == "unchecked"
             let hasRegion = project.sources.contains(where: { $0.id == regionID && $0.region != nil })
                 || project.ignoreRegions.contains(where: { $0.id == regionID })
+            let hasSection = project.regionStretches.contains(where: { $0.sectionID == regionID })
+            let matchedIssue: CompositePrivacyIssue? = (isAllTarget || isUncheckedTarget) ? nil : currentIssues.first(where: { issue in
+                issue.id == regionID
+                    || issue.regionID == regionID
+                    || issue.screenSourceID == regionID
+                    || issue.cameraOptions.contains(where: { $0.id == regionID })
+            })
             let hasStretchMatch = reviewStart != nil || reviewEnd != nil
-            guard isAllTarget || isUncheckedTarget || hasRegion || hasStretchMatch else {
-                throw CLIError.usage("Unknown region id '\(regionID)'. Pass a regionID from privacyIssues, 'unchecked', or 'all'.")
+            guard isAllTarget || isUncheckedTarget || hasRegion || hasSection || matchedIssue != nil || hasStretchMatch else {
+                throw CLIError.usage("Unknown region id '\(regionID)'. Pass a regionID or issue id from privacyIssues, 'unchecked', or 'all'.")
             }
 
             let targetRecordingPath: String? = {
                 if let rawRec = command["recording"] {
                     return WorkspaceState.path(rawRec)
                 }
+                if let issuePath = matchedIssue?.sourcePath { return issuePath }
                 if let src = project.sources.first(where: { $0.id == regionID }) { return src.path }
                 if let ig = project.ignoreRegions.first(where: { $0.id == regionID }) { return ig.sourcePath }
+                if let st = project.regionStretches.first(where: { $0.sectionID == regionID }) { return st.sourcePath }
                 return project.sources.first(where: { $0.region != nil })?.path
                     ?? project.ignoreRegions.first?.sourcePath
                     ?? project.regionStretches.first?.sourcePath
             }()
 
-            let (_, preDurations) = await probeNaturalSizesAndDurations(for: project, baseDirectory: baseDir)
-            let preDurationSeconds = CompositeRegions.durationSecondsMap(from: preDurations, project: project, baseDirectory: baseDir)
-
-            project = CompositeRegions.applyingPrivacyReview(
-                reviewAction,
-                to: project,
-                regionID: (isAllTarget || isUncheckedTarget) ? nil : regionID,
-                startSeconds: isAllTarget ? nil : reviewStart,
-                endSeconds: isAllTarget ? nil : reviewEnd,
-                sourcePath: isAllTarget ? nil : targetRecordingPath,
-                sourceDurations: preDurationSeconds,
-                baseDirectory: baseDir
-            )
+            if !isAllTarget && !isUncheckedTarget && reviewStart == nil && reviewEnd == nil,
+               let matchedIssue {
+                let rowAnswer: CompositePrivacyRowAnswer = switch reviewAction {
+                case .keepCovered: .keepCovered
+                case .showScreen: .showScreen
+                case .keepAllCovered: .keepAllCovered
+                }
+                project = project.answeringPrivacyIssue(
+                    matchedIssue,
+                    with: rowAnswer,
+                    sourceDurations: preDurationSeconds,
+                    baseDirectory: baseDir
+                )
+            } else {
+                project = CompositeRegions.applyingPrivacyReview(
+                    reviewAction,
+                    to: project,
+                    regionID: (isAllTarget || isUncheckedTarget) ? nil : regionID,
+                    startSeconds: isAllTarget ? nil : reviewStart,
+                    endSeconds: isAllTarget ? nil : reviewEnd,
+                    sourcePath: isAllTarget ? nil : targetRecordingPath,
+                    sourceDurations: preDurationSeconds,
+                    baseDirectory: baseDir
+                )
+            }
 
             let workflowTitle: String = switch reviewAction {
             case .keepCovered: "Keep Section Covered"
@@ -1304,7 +1333,8 @@ enum CompositeCommands {
             let trimmedID = regionID.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmedID.isEmpty else { throw CLIError.usage("Section id must not be empty.") }
             if project.sources.contains(where: { $0.id == trimmedID })
-                || project.ignoreRegions.contains(where: { $0.id == trimmedID }) {
+                || project.ignoreRegions.contains(where: { $0.id == trimmedID })
+                || project.regionStretches.contains(where: { $0.sectionID == trimmedID }) {
                 throw CLIError.usage("Region id '\(trimmedID)' already exists.")
             }
 
@@ -1493,7 +1523,16 @@ enum CompositeCommands {
                     effectiveRegionID = converted.effectiveRegionID
                     if effectiveRole.sourceRole == .camera, let requestedPresenter {
                         if requestedPresenter {
-                            project = project.settingPresenter(sourceID: regionID, baseDirectory: baseDir)
+                            let issues = CompositeRegions.privacyIssues(in: project, baseDirectory: baseDir)
+                            if let matched = issues.first(where: { $0.cameraOptions.contains(where: { $0.id == regionID }) }) {
+                                project = project.answeringPrivacyIssue(
+                                    matched,
+                                    with: .confirmCamera(sourceID: regionID),
+                                    baseDirectory: baseDir
+                                )
+                            } else {
+                                project = project.settingPresenter(sourceID: regionID, baseDirectory: baseDir)
+                            }
                         } else {
                             for idx in project.regionStretches.indices where project.regionStretches[idx].confirmedCameraID == regionID {
                                 project.regionStretches[idx].confirmedCameraID = nil
@@ -1605,7 +1644,16 @@ enum CompositeCommands {
                         baseDirectory: baseDir
                     )
                     if isPresenter {
-                        project = project.settingPresenter(sourceID: restoredSourceID, baseDirectory: baseDir)
+                        let issues = CompositeRegions.privacyIssues(in: project, baseDirectory: baseDir)
+                        if let matched = issues.first(where: { $0.cameraOptions.contains(where: { $0.id == restoredSourceID }) }) {
+                            project = project.answeringPrivacyIssue(
+                                matched,
+                                with: .confirmCamera(sourceID: restoredSourceID),
+                                baseDirectory: baseDir
+                            )
+                        } else {
+                            project = project.settingPresenter(sourceID: restoredSourceID, baseDirectory: baseDir)
+                        }
                     }
                 }
             }
@@ -2322,7 +2370,11 @@ enum CompositeCommands {
 
     /// The title-card background the options ask for: one colour, two colours, a picture or a blurred source. Nil when
     /// none is given.
-    private static func titleCardBackground(_ command: Invocation, in project: CompositeProject) throws -> CompositeTitleCardBackground? {
+    private static func titleCardBackground(
+        _ command: Invocation,
+        in project: CompositeProject,
+        baseDirectory: URL? = nil
+    ) throws -> CompositeTitleCardBackground? {
         let given = ["background-hex", "background-image", "background-source"].filter { command[$0] != nil }
         guard given.count <= 1 else {
             throw CLIError.usage("Use only one of --background-hex, --background-image and --background-source.")
@@ -2345,8 +2397,13 @@ enum CompositeCommands {
         }
         if let raw = command["background-source"] {
             guard let id = try validatedOptionalSourceID(raw, in: project, label: "--background-source"),
-                  project.source(forID: id)?.role.isVisual == true else {
+                  let source = project.source(forID: id),
+                  source.role.isVisual else {
                 throw CLIError.usage("--background-source needs the ID of a video or photo in the project.")
+            }
+            if project.hideIgnoredRegions,
+               !CompositeRegions.isSourceAllowedWhenHidingOthers(source, in: project, baseDirectory: baseDirectory) {
+                throw CLIError.usage("--background-source '\(id)' is hidden while Hide Others is on.")
             }
             return .blurredSource(sourceID: id)
         }
@@ -2364,6 +2421,7 @@ enum CompositeCommands {
         )
         let action = rawChosenAction == "set" ? "update" : rawChosenAction
         var (project, projectURL) = try loadProject(at: command.arguments[0])
+        let baseDir = effectiveBaseDirectory(for: project, projectURL: projectURL)
 
         if command["secondary"] != nil && command["content"] != nil {
             throw CLIError.usage("Use either --secondary or --content, not both.")
@@ -2397,7 +2455,7 @@ enum CompositeCommands {
                     subtitle: command["subtitle"],
                     speaker: command["speaker"],
                     date: command["date"],
-                    background: try titleCardBackground(command, in: project) ?? .solid(hex: "#111318")
+                    background: try titleCardBackground(command, in: project, baseDirectory: baseDir) ?? .solid(hex: "#111318")
                 )
             }
             let scene = CompositeScene(
@@ -2457,7 +2515,7 @@ enum CompositeCommands {
             if let transition {
                 project.scenes[idx].transitionIn = transition
             }
-            let cardBackground = try titleCardBackground(command, in: project)
+            let cardBackground = try titleCardBackground(command, in: project, baseDirectory: baseDir)
             if command["title"] != nil || command["subtitle"] != nil || command["speaker"] != nil
                 || command["date"] != nil || cardBackground != nil {
                 var card = project.scenes[idx].titleCard ?? CompositeTitleCard(title: command["title"] ?? project.name)
@@ -2564,7 +2622,7 @@ enum CompositeCommands {
                 subtitle: command["subtitle"],
                 speaker: command["speaker"],
                 date: command["date"],
-                background: try titleCardBackground(command, in: project) ?? .solid(hex: "#111318")
+                background: try titleCardBackground(command, in: project, baseDirectory: baseDir) ?? .solid(hex: "#111318")
             )
             project = project.insertingTitleCard(
                 card,
@@ -2755,8 +2813,14 @@ enum CompositeCommands {
             for: plan,
             sourceNaturalSizes: prepared.sourceNaturalSizes
         )
+        let durationSeconds = CompositeRegions.durationSecondsMap(
+            from: plan.sourceDurations,
+            project: plan.project,
+            baseDirectory: prepared.baseDirectory
+        )
         let privacyIssues = CompositeRegions.privacyIssues(
             in: plan.project,
+            sourceDurations: durationSeconds,
             baseDirectory: prepared.baseDirectory
         )
         let privacySuggestionActive = !privacyIssues.isEmpty

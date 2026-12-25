@@ -3129,20 +3129,23 @@ final class CompositeWorkspace: ObservableObject {
         let baseDir = baseDirectory
         let durations = effectiveSourceDurationSeconds
         let title: String
+        let answer: CompositePrivacyRowAnswer
         switch action {
-        case .keepCovered: title = "Keep Section Covered"
-        case .showScreen: title = "Show Screen in Section"
-        case .keepAllCovered: title = "Keep All Covered"
+        case .keepCovered:
+            title = "Keep Section Covered"
+            answer = .keepCovered
+        case .showScreen:
+            title = "Show Screen in Section"
+            answer = .showScreen
+        case .keepAllCovered:
+            title = "Keep All Covered"
+            answer = .keepAllCovered
         }
         let before = project
         commit(title) { proj in
-            proj = CompositeRegions.applyingPrivacyReview(
-                action,
-                to: proj,
-                regionID: issue.screenSourceID ?? issue.regionID,
-                startSeconds: issue.startSeconds,
-                endSeconds: issue.endSeconds,
-                sourcePath: issue.sourcePath,
+            proj = proj.answeringPrivacyIssue(
+                issue,
+                with: answer,
                 sourceDurations: durations,
                 baseDirectory: baseDir
             )
@@ -3157,13 +3160,13 @@ final class CompositeWorkspace: ObservableObject {
     /// row's time range covered, all in one Undo step + Automation step.
     func confirmPrivacyIssueCamera(sourceID: String, issue: CompositePrivacyIssue) {
         let baseDir = baseDirectory
+        let durations = effectiveSourceDurationSeconds
         let before = project
         commit("Confirm This Is Me") { proj in
-            proj = proj.confirmingPresenter(
-                sourceID: sourceID,
-                rowStart: issue.startSeconds,
-                rowEnd: issue.endSeconds,
-                sourcePath: issue.sourcePath,
+            proj = proj.answeringPrivacyIssue(
+                issue,
+                with: .confirmCamera(sourceID: sourceID),
+                sourceDurations: durations,
                 baseDirectory: baseDir
             )
         }
@@ -3645,7 +3648,8 @@ final class CompositeWorkspace: ObservableObject {
                 review: stretch.review,
                 confirmedCameraID: stretch.confirmedCameraID,
                 shownScreenID: stretch.shownScreenID,
-                note: stretch.note
+                note: stretch.note,
+                sectionID: stretch.sectionID
             )
         }
 

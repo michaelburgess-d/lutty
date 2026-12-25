@@ -1309,10 +1309,15 @@ struct CompositeAddSectionButton: View {
     @StateObject private var errorText = ValueBox<String?>(nil)
 
     private var recordingDuration: Double {
-        if composite.isEditingRegions && composite.regionDraftDuration > 0 {
+        if let primaryPath = composite.primarySingleRecordingURL?.standardizedFileURL.path,
+           let nativeDur = composite.effectiveSourceDurationSeconds[primaryPath],
+           nativeDur.isFinite, nativeDur > 0 {
+            return nativeDur
+        }
+        if composite.regionDraftDuration > 0 {
             return composite.regionDraftDuration
         }
-        return max(composite.duration, composite.regionDraftDuration)
+        return composite.duration
     }
 
     var body: some View {
@@ -1396,9 +1401,7 @@ struct CompositeAddSectionButton: View {
 
     private func seedFromPlayhead() {
         let total = max(1.0, recordingDuration)
-        let playhead = composite.isEditingRegions
-            ? composite.currentTime
-            : composite.nativeSecondsForSingleRecording(atMasterSeconds: composite.currentTime)
+        let playhead = composite.nativeSecondsForSingleRecording(atMasterSeconds: composite.currentTime)
         let start = min(max(0, playhead), max(0, total - 0.5))
         let end = min(total, max(start + 1.0, start + 10.0))
         startText.value = Self.formatTime(start)

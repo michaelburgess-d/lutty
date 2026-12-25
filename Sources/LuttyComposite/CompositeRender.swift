@@ -728,7 +728,8 @@ public enum CompositeRender {
 
             var blurredSources: [String: CIImage] = [:]
             if case let .blurredSource(blurredID) = scene.titleCard?.background {
-                let sampleTime = plan.clock.sampleTime(for: SourceSlotID(blurredID), at: masterTime)?.sourceTime ?? .zero
+                let sampleTime = plan.clock.sampleTime(for: SourceSlotID(blurredID), at: masterTime)?.sourceTime
+                    ?? CompositeProject.blurredSourceFallbackTime(for: plan.project.source(forID: blurredID))
                 if let image = try fetchSourceImage(sourceID: blurredID, at: sampleTime, frameCache: &frameCache) {
                     blurredSources[blurredID] = image
                 }

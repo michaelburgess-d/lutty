@@ -1558,8 +1558,29 @@ enum ProjectCommands {
             case .proResHQ: "ProRes 422 HQ"
             }
             let dynamicRangeLabel = composite.output.dynamicRange == .hlg ? "HLG" : "SDR"
+            let probedDurationMap: [String: Double]
+            if composite.hideIgnoredRegions && !composite.sources.isEmpty {
+                let (probes, _) = await CompositeRender.probeSourceMetadataResilient(
+                    for: composite,
+                    baseDirectory: baseDirectory
+                )
+                var cmMap: [String: CMTime] = [:]
+                for (id, probe) in probes {
+                    if let dur = probe.duration, dur.isNumeric, dur > .zero {
+                        cmMap[id] = dur
+                    }
+                }
+                probedDurationMap = CompositeRegions.durationSecondsMap(
+                    from: cmMap,
+                    project: composite,
+                    baseDirectory: baseDirectory
+                )
+            } else {
+                probedDurationMap = [:]
+            }
             let privacyBlockedReason = CompositeRegions.exportPrivacyBlocker(
                 for: composite,
+                sourceDurations: probedDurationMap,
                 baseDirectory: baseDirectory
             )?.message
             return ProjectExportPlan.resolveComposite(

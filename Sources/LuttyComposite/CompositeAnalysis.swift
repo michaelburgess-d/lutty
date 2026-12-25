@@ -387,6 +387,10 @@ public enum CompositeAnalysis {
                         sawDecodeFailureSinceLastSample = true
                         return
                     }
+                    // Skip negative pre-roll frames instead of clamping them to 0.0 and skipping the real 0.0s frame.
+                    if pts.seconds < -0.05 {
+                        return
+                    }
                     let actualSec = min(durationSeconds, max(0.0, pts.seconds))
                     let dur = CMSampleBufferGetDuration(sampleBuffer)
                     let frameDur = (dur.isNumeric && dur.seconds.isFinite && dur.seconds > 0) ? dur.seconds : 0.0

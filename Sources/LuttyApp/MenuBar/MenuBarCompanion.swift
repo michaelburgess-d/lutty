@@ -841,6 +841,11 @@ final class MenuBarCompanion: NSObject, ObservableObject, NSMenuDelegate, NSPopo
             showShareStatus(blocked.message)
             return
         }
+        if workspace.activeProject?.kind == .composite,
+           let privacyBlocker = workspace.loadedRecord?.composite.exportPrivacyBlocker {
+            showShareStatus(privacyBlocker.message)
+            return
+        }
 
         cancelQuickExportObservation()
         isExportingForShare = true
