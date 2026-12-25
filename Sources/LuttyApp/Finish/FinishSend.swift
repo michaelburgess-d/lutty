@@ -60,7 +60,7 @@ extension Workspace {
                 bases.insert(folder)
                 if destinations.count > 1 { folder.append(path: destination.folderName, directoryHint: .isDirectory) }
                 guard make(folder) else { return nil }
-                let name = source.deletingPathExtension().lastPathComponent + "__" + ProductionExport.presetFilenameSlug(chosen.id)
+                let name = source.deletingPathExtension().lastPathComponent + "__" + destination.rawValue
                 files.append(job(source, to: names.allocate(folder.appending(path: "\(name).\(format)")), grade, preset: preset, fills: chosen.fills, settings,
                                  kind: .files))
             }

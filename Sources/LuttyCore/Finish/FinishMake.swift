@@ -77,8 +77,9 @@ public extension CarouselBatchOptions {
 
 public extension FinishWords {
     /// The solid button: "Export 12 + Carousel + Reel", or "Export 12 × 2" for two destinations.
-    static func export(_ makes: [FinishMake], count: Int, destinations: Int = 1) -> String {
-        "Export " + makes.map { $0 == .files ? destinations > 1 ? "\(count) × \(destinations)" : "\(count)" : $0.title }.joined(separator: " + ")
+    /// "Export All 12" while some are selected, because it still sends every one.
+    static func export(_ makes: [FinishMake], count: Int, destinations: Int = 1, hasSelection: Bool = false) -> String {
+        "Export " + makes.map { $0 == .files ? (hasSelection ? "All " : "") + (destinations > 1 ? "\(count) × \(destinations)" : "\(count)") : $0.title }.joined(separator: " + ")
     }
 
     /// The same as a sentence says it: "12 files, a carousel and a Reel".

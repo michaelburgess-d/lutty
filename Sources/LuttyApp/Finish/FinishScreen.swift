@@ -306,11 +306,17 @@ final class FinishScreen: ObservableObject {
     var targets: [URL] { selection.targets(in: shown) }
     var sendable: [URL] { photos.filter { problems[$0]?.preventsExport != true } }
     var sendableSelection: [URL] { sendable.filter(selection.selected.contains) }
+    /// A set of one is always shown large.
+    var isSingle: Bool { photos.count == 1 }
+    /// Going through a set in the large view, where Return goes to the next.
+    var isBrowsing: Bool { large != nil && !isSingle }
     var noun: FinishNoun { Self.noun(of: photos) }
     static func noun(of files: [URL]) -> FinishNoun {
         let videos = files.count(where: GradeEngine.isVideo)
         return .of(photos: files.count - videos, videos: videos)
     }
+
+    func grade(of photo: URL) -> Grade { states[photo]?.grade ?? workspace.resolvedGrade(for: photo) }
 
     func tile(_ photo: URL) -> FinishTile {
         if let tile = tiles[photo] { return tile }
@@ -331,6 +337,7 @@ final class FinishScreen: ObservableObject {
     /// Takes over the set and the edits as the project has them now.
     func refresh() {
         guard isOpen || !pending.isEmpty else { return }
+        let wasSingle = isSingle
         let now = workspace.libraryMarksLoaded ? workspace.finishPicks : []
         if isOpen, now != photos {
             let before = shown
@@ -348,6 +355,11 @@ final class FinishScreen: ObservableObject {
             selection.settle(in: shown, before: before)
             if let large, !here.contains(large.photo) { self.large = selection.current.map { Large(photo: $0) } }
             if checking != nil, shown.isEmpty { checking = nil }
+        }
+        if isOpen {
+            // One alone is always shown large, with nothing to go back to.
+            if isSingle, large == nil { large = Large(photo: photos[0], image: tile(photos[0]).image) }
+            if wasSingle, !isSingle { large = nil }
         }
         prepareNew()
         updateGrades()
@@ -559,6 +571,7 @@ final class FinishScreen: ObservableObject {
     }
 
     private func move(_ direction: FinishCommand.Direction, extending: Bool) {
+        guard !isSingle else { return }
         let step = switch direction {
         case .left: -1
         case .right: 1
@@ -620,6 +633,7 @@ final class FinishScreen: ObservableObject {
     // MARK: - The large view
 
     func toggleLarge(_ photo: URL? = nil) {
+        guard !isSingle else { return }
         if large != nil, photo == nil {
             large = nil
             largeTask?.cancel()
@@ -776,9 +790,11 @@ final class FinishScreen: ObservableObject {
         }
     }
 
+    private func isNearScreen(_ photo: URL) -> Bool { visible.contains(photo) || near.contains(photo) || isSingle && large?.photo == photo }
+
     private func need(of photo: URL, _ pictures: FinishPictures) -> FinishQueue.Need<URL>? {
         guard running[photo] == nil, let state = states[photo], state.failure == nil else { return nil }
-        let isShown = visible.contains(photo) || near.contains(photo)
+        let isShown = isNearScreen(photo)
         let work: FinishWork
         if state.subjects == nil {
             work = .quick
@@ -852,7 +868,7 @@ final class FinishScreen: ObservableObject {
             state.subjects = quick.subjects
             if tile(photo).duration != quick.duration { tile(photo).duration = quick.duration }
             // Only for what is drawn soon. The rest of a large set would fill the memory.
-            if visible.contains(photo) || near.contains(photo) { state.quick = quick }
+            if isNearScreen(photo) { state.quick = quick }
             states[photo] = state
             if pending[photo] != nil {
                 updateGrades()
@@ -1028,7 +1044,8 @@ final class FinishScreen: ObservableObject {
         switch action {
         case .back, .leave, .fullScreen: true
         case .main: solidButton != nil
-        case .move, .large, .openInEditor: !shown.isEmpty
+        case .move, .large: !shown.isEmpty && !isSingle
+        case .openInEditor: !shown.isEmpty
         case .reorder: canReorder && !selection.selected.isEmpty
         case .remove: large != nil || !selection.selected.isEmpty
         case .auto: !targets.isEmpty
@@ -1048,7 +1065,7 @@ final class FinishScreen: ObservableObject {
     enum BackStep { case large, selection, checking, screen }
 
     var backStep: BackStep {
-        if large != nil { return .large }
+        if isBrowsing { return .large }
         if !selection.selected.isEmpty { return .selection }
         return checking != nil ? .checking : .screen
     }
@@ -1059,7 +1076,7 @@ final class FinishScreen: ObservableObject {
     /// Nil: there is none, or it can't be pressed now.
     var solidButton: SolidButton? {
         if photos.isEmpty { return isReading ? nil : .openCull }
-        if let large { return large.photo == shown.last ? .done : .next }
+        if isBrowsing, let large { return large.photo == shown.last ? .done : .next }
         if isDone { return .showInFinder }
         return isSending || sendable.isEmpty ? nil : .export
     }

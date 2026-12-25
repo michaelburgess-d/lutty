@@ -175,6 +175,8 @@ final class UnifyWorkspace: ObservableObject {
     private(set) var didAutoRevealAfterFirstAdd = false
     /// Signature of an orientation-mismatch suggestion the user dismissed in the storyboard header.
     @Published private var dismissedOrientationMismatchKey: String?
+    /// The shape chosen in Style & Send. No other is suggested while the reel has it.
+    var settledCanvas: UnifyOptions.Canvas?
     /// This Reel project was started empty since it was opened.
     private var startedEmpty = false
     /// The empty reel offers its shape. True for a new project until something is in it, and again if that is undone.
@@ -693,7 +695,7 @@ final class UnifyWorkspace: ObservableObject {
 
     /// Reports when a strict majority of clips in the reel clash with the active canvas orientation.
     var activeOrientationMismatch: OrientationMismatch? {
-        guard let prepared,
+        guard let prepared, options.canvas != settledCanvas,
               let mismatch = UnifyPlan.orientationMismatch(items: prepared.items, canvas: options.canvas)
         else { return nil }
         let clipsArePortrait = mismatch.suggestedCanvas.isPortrait
@@ -2394,6 +2396,7 @@ extension UnifyWorkspace {
     /// hover, draft, shuttle, and export work, then clears the selection, storyboard, history, issues, and
     /// export rows so nothing from the previous project can render or export in the next one.
     func resetForProjectSwitch() {
+        settledCanvas = nil
         pausePlayback()
         for export in exports where export.state.isActive {
             cancelExport(export.id)

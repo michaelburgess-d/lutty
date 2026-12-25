@@ -66,8 +66,7 @@ public enum FinishDestination: String, CaseIterable, Identifiable, Sendable {
 
     /// "Instagram + Full Size", in the order of the menu.
     public static func title(of chosen: Set<FinishDestination>) -> String {
-        if chosen.count == 1, let only = chosen.first { return only.title }
-        return allCases.filter(chosen.contains).map(\.folderName).joined(separator: " + ")
+        allCases.filter(chosen.contains).map(\.folderName).joined(separator: " + ")
     }
 
     /// An export preset and its settings for one destination and media kind.

@@ -86,7 +86,13 @@ extension FinishScreen {
     var made: [FinishMake] { makes.made(from: sendable.count) }
     /// The grid is the order of the slides and of the Reel's shots.
     var isOrdered: Bool { made.contains { $0 != .files } }
-    var exportTitle: String { FinishWords.export(made, count: sendable.count, destinations: destinations.count) }
+    var exportTitle: String { FinishWords.export(made, count: sendable.count, destinations: destinations.count, hasSelection: showsMakes && !selection.selected.isEmpty) }
+    /// Slides that show their file whole, with a white border.
+    var borderedSlides: Int {
+        sendable.prefix(CarouselBatchPlan.maximumSlideCount).count { photo in
+            !CarouselBatchOptions.finishSlide(photo, grade(of: photo), frame: slideFrame).fills
+        }
+    }
 
     /// The place of each file in the carousel and the Reel, from 1. Empty when only separate files are made.
     var places: [URL: Int] {
@@ -256,6 +262,8 @@ extension FinishScreen {
         }
         let had = !workspace.unify.selection.isEmpty
         goAway()
+        // Its shape was chosen here, so Compose doesn't ask about it.
+        workspace.unify.settledCanvas = options.canvas
         workspace.unify.replay(UnifyCommit(files: files, options: options), label: "Reel from Style & Send")
         workspace.openUnifyTab()
         if had { workspace.reportWorkflowStatus("Replaced the Reel that was here. Press ⌘Z to bring it back.") }
