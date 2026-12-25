@@ -384,6 +384,18 @@ public struct EditHistoryOrderChange: Equatable, Sendable {
     }
 }
 
+/// A missing file that another one took the place of, along with everything saved for it. The names are the ones at
+/// the time. Undoing it gives the edits back to the missing file.
+public struct EditHistoryRelinkChange: Equatable, Sendable {
+    public let from: URL
+    public let to: URL
+
+    public init(from: URL, to: URL) {
+        self.from = from
+        self.to = to
+    }
+}
+
 public struct EditHistoryEntry: Identifiable, Sendable {
     public let id: UUID
     public let sequence: UInt64
@@ -457,6 +469,9 @@ public struct EditHistoryApplication: Sendable {
     public let notes: [URL: PostNotes]
     /// Files to take out of the project or put back, in the order of their positions.
     public let membership: [EditHistoryMembershipChange]
+    /// Files whose edits move to another file, in the order to move them. The rest of the change names files as they
+    /// were before these, so they come last.
+    public let relinks: [EditHistoryRelinkChange]
     /// The whole order of Style & Send. Nil when no step changed it.
     public let order: [URL]?
 }
@@ -544,6 +559,16 @@ public struct EditHistory: Sendable {
                              coalescingKey: coalescingKey, gesture: nil, updateLabelOnCoalesce: false, order: change, at: time)
     }
 
+    /// Records files relinked together as one step. Call `relink(from:to:)` for each first, so earlier steps name the
+    /// file that is there now.
+    @discardableResult
+    public mutating func record(
+        _ changes: [EditHistoryRelinkChange], label: String, at time: ContinuousClock.Instant = .now
+    ) -> Bool {
+        recordPatches(changes.map(MediaPatch.init), label: label, scope: .media,
+                      coalescingKey: nil, gesture: nil, updateLabelOnCoalesce: false, at: time)
+    }
+
     private mutating func recordPatches(
         _ patches: [MediaPatch], label: String, scope: EditScope, coalescingKey: String?,
         gesture: UInt64?, updateLabelOnCoalesce: Bool, order: EditHistoryOrderChange? = nil, at time: ContinuousClock.Instant
@@ -609,6 +634,7 @@ public struct EditHistory: Sendable {
             return EditHistoryAvailability(entry: nil, reason: nil)
         }
         let reason = scope.flatMap { _ in blocker(for: index, direction: direction) }.map(conflictMessage(for:))
+            ?? relinkProblem(for: index, direction: direction)
         return EditHistoryAvailability(entry: transactions[index].entry, reason: reason)
     }
 
@@ -621,8 +647,17 @@ public struct EditHistory: Sendable {
     /// needs no interpretation: a mark change's before and after ("No Stars → Five Stars"), when every file had the
     /// same. Grade, moments and note patches store whole-substruct before/after snapshots with no scalar values to quote, so they return nil
     /// rather than an invented summary; a per-field value formatter is a UX-009 follow-up (`FieldDelta` below).
+    /// A relinked file says where it was and where it is.
     public func valueDetail(for entryID: UUID) -> String? {
-        guard let transaction = transactions.first(where: { $0.entry.id == entryID }),
+        let transaction = transactions.first { $0.entry.id == entryID }
+        if let transaction, transaction.patches.count == 1, let relink = transaction.patches[0].relink {
+            let sameName = relink.from.lastPathComponent == relink.to.lastPathComponent
+            let names = [relink.from, relink.to].map {
+                (sameName ? $0.deletingLastPathComponent() : $0).lastPathComponent
+            }
+            return "\(names[0]) → \(names[1])"
+        }
+        guard let transaction,
               let mark = transaction.patches.first?.mark,
               transaction.patches.allSatisfy({
                   $0.mark?.before == mark.before && $0.mark?.after == mark.after
@@ -698,6 +733,20 @@ public struct EditHistory: Sendable {
             }
         }
 
+        // Everything above names files as they are now. Moving the names is last, one step at a time.
+        var moved = self
+        var relinks: [EditHistoryRelinkChange] = []
+        for index in selected {
+            for position in moved.transactions[index].patches.indices {
+                let patch = moved.transactions[index].patches[position]
+                guard let relink = patch.relink else { continue }
+                let target = direction == .undo ? relink.from : relink.to
+                guard moved.retarget(patch.media, to: target) else { return nil }
+                relinks.append(EditHistoryRelinkChange(from: patch.media, to: target))
+            }
+        }
+        if !relinks.isEmpty { self = moved }
+
         for index in selected {
             transactions[index].entry.isApplied = direction == .redo
             transactions[index].key = nil
@@ -712,12 +761,18 @@ public struct EditHistory: Sendable {
                                       grades: grades, moments: moments, marks: marks, notes: notes,
                                       membership: membership.values.sorted {
                                           ($0.position, $0.media.path) < ($1.position, $1.media.path)
-                                      }, order: order)
+                                      },
+                                      relinks: relinks, order: order)
     }
 
     /// Retarget an asset's journal entries after the caller has checked for decision collisions.
     public mutating func relink(from old: URL, to replacement: URL) {
-        guard old != replacement, !entries.contains(where: { $0.media.contains(replacement) }) else { return }
+        _ = retarget(old, to: replacement)
+    }
+
+    /// False when another step already names `replacement`, whose changes would be mixed up with these.
+    private mutating func retarget(_ old: URL, to replacement: URL) -> Bool {
+        guard old != replacement, !names(replacement) else { return false }
         for index in transactions.indices where transactions[index].entry.media.contains(old) {
             let previous = transactions[index]
             let patches = previous.patches.map { patch in
@@ -726,7 +781,7 @@ public struct EditHistory: Sendable {
                     notes: patch.notes,
                     membership: patch.membership.map {
                         .init(media: replacement, isAdded: $0.isAdded, position: $0.position)
-                    }) : patch
+                    }, relink: patch.relink) : patch
             }
             var entry = previous.entry
             entry.media = patches.map(\.media)
@@ -743,6 +798,22 @@ public struct EditHistory: Sendable {
             }
             transactions[index].order = .init(media: following(order.media), before: following(order.before), after: following(order.after))
         }
+        return true
+    }
+
+    private func names(_ url: URL) -> Bool {
+        transactions.contains { $0.entry.media.contains(url) }
+    }
+
+    /// Why a step that relinks can't be applied: the file it goes back to has been changed since.
+    private func relinkProblem(for index: Int, direction: EditDirection) -> String? {
+        for relink in transactions[index].patches.compactMap(\.relink) {
+            let target = direction == .undo ? relink.from : relink.to
+            guard names(target) else { continue }
+            return "“\(target.lastPathComponent)” has changes of its own, so “\(transactions[index].entry.label)” "
+                + "can’t be \(direction == .undo ? "undone" : "redone")."
+        }
+        return nil
     }
 
     private func indices(for direction: EditDirection, scope: EditScope?) -> [Int] {
@@ -788,7 +859,8 @@ public struct EditHistory: Sendable {
     private func merge(_ earlier: [MediaPatch], with later: [MediaPatch]) -> [MediaPatch]? {
         var result: [MediaPatch] = []
         for (a, b) in zip(earlier, later) {
-            guard a.media == b.media, a.membership == nil, b.membership == nil else { return nil }
+            guard a.media == b.media, a.membership == nil, b.membership == nil,
+                  a.relink == nil, b.relink == nil else { return nil }
             var merged: [FieldDelta] = []
             // One step of a drag can change a field the last one left alone, such as a trim that reaches a title.
             for field in Field.allCases {
@@ -880,19 +952,26 @@ private struct MediaPatch: Sendable {
     let mark: MarkDelta?
     let notes: NoteDelta?
     let membership: EditHistoryMembershipChange?
+    /// Keeps the names it was made with, while `media` follows the file.
+    let relink: EditHistoryRelinkChange?
 
     var isMarkOnly: Bool {
-        mark != nil && deltas.isEmpty && moments == nil && notes == nil && membership == nil
+        mark != nil && deltas.isEmpty && moments == nil && notes == nil && membership == nil && relink == nil
     }
 
     init(media: URL, deltas: [FieldDelta], moments: MomentsDelta?, mark: MarkDelta? = nil, notes: NoteDelta? = nil,
-         membership: EditHistoryMembershipChange? = nil) {
+         membership: EditHistoryMembershipChange? = nil, relink: EditHistoryRelinkChange? = nil) {
         self.media = media
         self.deltas = deltas
         self.moments = moments
         self.mark = mark
         self.notes = notes
         self.membership = membership
+        self.relink = relink
+    }
+
+    init(_ change: EditHistoryRelinkChange) {
+        self.init(media: change.to, deltas: [], moments: nil, relink: change)
     }
 
     init(_ change: EditHistoryMembershipChange) {
@@ -928,7 +1007,7 @@ private struct MediaPatch: Sendable {
         if moments != nil, other.moments != nil { return true }
         if mark != nil, other.mark != nil { return true }
         if notes != nil, other.notes != nil { return true }
-        if membership != nil, other.membership != nil { return true }
+        if membership != nil || relink != nil, other.membership != nil || other.relink != nil { return true }
         return deltas.contains { ours in
             other.deltas.contains { theirs in
                 ours.field == theirs.field ||

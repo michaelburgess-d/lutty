@@ -54,7 +54,7 @@ extension CompositeWorkspace {
         if missingFiles > 0 {
             return .init(
                 message: missingFiles == 1 ? "1 source file is missing" : "\(missingFiles) source files are missing",
-                detail: "Opens Sources. Put the file back where it was, or remove the source and add it again.",
+                detail: "Opens Sources. Select the missing source and choose Find File…, or remove it.",
                 openFixingSection: openSources
             )
         }
@@ -530,6 +530,18 @@ struct CompositePanel: View {
             if let source = composite.selectedSource {
                 LuttyDivider()
                 LuttyValueRow("Selected", value: CompositeWorkspace.displayLabel(for: source))
+
+                if !FileManager.default.fileExists(atPath: composite.resolvedURL(for: source).path) {
+                    LuttyIconButton(
+                        title: "Find File…",
+                        systemImage: "magnifyingglass",
+                        detail: "This file isn’t where it was. Choose where it is now, and your scenes stay as they are.",
+                        showsTitle: true
+                    ) {
+                        workspace.findFile(of: source, in: composite)
+                    }
+                    .accessibilityIdentifier("lutty.composite.sources.findFile")
+                }
 
                 LuttyPicker("Role", selection: Binding(
                     get: { source.role },

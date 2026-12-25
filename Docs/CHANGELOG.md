@@ -2,6 +2,10 @@
 
 Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet uses `- **Feature** — One-sentence plain-English description.`
 
+## Unreleased
+
+- **Files, a carousel and a Reel in one press** — Style & Send now takes your five-star videos too, and makes separate files, numbered slides and a short Reel together.
+
 ## v2.2.0 — 2026-12-23
 
 - **Press ? to see every key** — Every control shows its shortcut, and a panel lists all the keys that work on the screen you are on. Press or click one to use it, and Esc to close.

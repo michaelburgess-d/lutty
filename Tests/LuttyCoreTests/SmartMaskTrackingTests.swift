@@ -688,6 +688,10 @@ struct SmartMaskTrackingMediaTests {
             )
         }
         #expect(!published.warnings.contains(where: { $0.contains("found no subject") }))
+        // The subject isn't there for the first quarter of a second, and both the plan and the export say when.
+        let away = "Layer 1 Subject mask finds no subject from 0:00.0 to 0:00.3; the layer is not applied there."
+        #expect(published.warnings == [away])
+        #expect(try await planned() == [away])
 
         // Cut down to the three dark frames, the same track finds nothing that the export shows, as in a photo without
         // a subject.

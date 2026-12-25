@@ -340,6 +340,8 @@ struct WorkspaceState: Codable {
         var spaceRetryVolumes: Set<String>?
         /// Multi-slide outputs for a panoramic carousel split job. Nil for single-output exports.
         var carouselSplitOutputs: [String]?
+        /// The check of each output, in the same order.
+        var deliveries: [DeliveryRecord]?
         var groupID: String? = nil
         var groupName: String? = nil
     }

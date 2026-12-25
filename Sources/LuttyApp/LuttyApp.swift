@@ -339,7 +339,11 @@ private struct UnifyExportCompletionObserver: View {
             .onChange(of: completedIDs) { _, _ in
                 for item in unify.exports where item.state == .completed {
                     if tracker.ids.insert(item.id).inserted {
-                        workspace.handleCompletedReelExport(output: item.output)
+                        workspace.handleCompletedReelExport(
+                            output: item.output,
+                            findingsCount: item.delivery?.findingAlertCount ?? 0,
+                            jobID: item.job
+                        )
                     }
                 }
             }
@@ -361,7 +365,11 @@ private struct CompositeExportCompletionObserver: View {
             .onChange(of: composite.lastExportURL) { _, nextURL in
                 guard let nextURL, !composite.isExporting, tracker.handledURL != nextURL else { return }
                 tracker.handledURL = nextURL
-                workspace.handleCompletedCompositeExport(output: nextURL)
+                workspace.handleCompletedCompositeExport(
+                    output: nextURL,
+                    findingsCount: composite.lastExportDelivery?.findingAlertCount ?? 0,
+                    jobID: composite.lastCompletedExportJobID
+                )
             }
     }
 }

@@ -845,8 +845,21 @@ enum ProjectWorkspaceBridge {
                 if !id.hasPrefix("history "), command["dry-run"] == nil {
                     try WorkspaceHistory.recording(command: command, output: output, before: state, after: &update)
                 }
-                try await persistWorkspaceState(update, previous: state, previousSnapshot: snapshot, into: &opened)
-                try ProjectCommands.relinkCompositions(relinkedFiles(id, output: output), in: &opened)
+                var before = (state: state, snapshot: snapshot)
+                let moves = relinkedFiles(id, output: output)
+                if !moves.isEmpty {
+                    // The project moves everything that names the files as one change. What is left is saved after it.
+                    do {
+                        try await ProjectRelink.perform(moves, in: &opened)
+                    } catch let refusal as ProjectRelinkRefusal {
+                        throw CLIError.failed("E_MEDIA", refusal.reason)
+                    }
+                    before = try await hydrateWorkspaceState(from: opened)
+                    update.compositeProject = before.state.compositeProject
+                    update.recordAttachments = before.state.recordAttachments
+                }
+                try await persistWorkspaceState(
+                    update, previous: before.state, previousSnapshot: before.snapshot, into: &opened)
                 if ["media open", "media add", "media drop"].contains(id) {
                     let candidates = WorkspaceOperation.folderAnalysisCandidates(
                         command: command,
@@ -876,16 +889,10 @@ enum ProjectWorkspaceBridge {
     }
 
     /// The files a command relinked, from its result.
-    private static func relinkedFiles(_ id: String, output: Any) -> ProjectPathRemap {
-        let moves: [[String: String]] = switch id {
-        case "workspace relink", "media missing relink": (output as? [String: String]).map { [$0] } ?? []
-        case "media missing relink-folder": (output as? [String: Any])?["relinked"] as? [[String: String]] ?? []
-        default: []
+    private static func relinkedFiles(_ id: String, output: Any) -> [ProjectRelink.Move] {
+        WorkspaceHistory.relinkedFiles(id, output: output).map {
+            .init(missing: URL(fileURLWithPath: $0.from), replacement: URL(fileURLWithPath: $0.to))
         }
-        return ProjectPathRemap(files: Dictionary(moves.compactMap { move in
-            guard let old = move["old"], let new = move["new"] else { return nil }
-            return (LibraryPathKey.normalizedFilePath(old), LibraryPathKey.normalizedFilePath(new))
-        }, uniquingKeysWith: { first, _ in first }))
     }
 
     /// What the project recorded about its files, by the path the command sees.

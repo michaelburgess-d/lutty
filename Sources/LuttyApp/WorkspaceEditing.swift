@@ -426,8 +426,18 @@ extension Workspace {
                                                 current: { resolvedGrade(for: $0) },
                                                 currentMoments: { clipMoments(for: $0) },
                                                 currentMark: { workflow.mark(for: $0) },
-                                                currentNotes: { postNotes(for: $0) }) else { return }
-        if let problem = historyMembershipProblem(application.membership) {
+                                                currentNotes: { postNotes(for: $0) }) else {
+            if let problem = editHistory.availability(direction, scope: scope, target: target).reason {
+                status = problem
+                luttyAnnounce(problem)
+            }
+            return
+        }
+        let relinked = Set(application.relinks.flatMap { [$0.from, $0.to] })
+        let mixed = application.membership.contains { relinked.contains($0.media) }
+            ? "A file was relinked and added or removed in these steps. Take them one at a time." : nil
+        if let problem = mixed ?? historyMembershipProblem(application.membership)
+            ?? historyRelinkProblem(application.relinks, direction) {
             status = problem
             luttyAnnounce(problem)
             return
@@ -437,6 +447,7 @@ extension Workspace {
             loadSavedEdits(returning) { [weak self] in self?.applyHistory(direction, scope: scope, through: target) }
             return
         }
+        guard saveHistoryRelinks(application.relinks, direction) else { return }
         editHistory = history
         if let target = automation.recordingAsset {
             let updatedGrade = application.grades[target]
@@ -486,8 +497,9 @@ extension Workspace {
             .union(application.marks.keys)
             .union(application.notes.keys)
             .union(application.membership.map(\.media))
+            .union(applyHistoryRelinks(application.relinks, direction))
         if let currentSelection, application.grades[currentSelection] != nil,
-           isVideo, grade.timeline != originalTimeline {
+           application.relinks.isEmpty, isVideo, grade.timeline != originalTimeline {
             let time = originalTime.flatMap { grade.timeline.editedTime(forSourceTime: $0, sourceDuration: sourceDuration) }
             reloadTimeline(currentSelection, at: time ?? playhead)
         } else if let target = pictureToShow(afterChanging: affected),

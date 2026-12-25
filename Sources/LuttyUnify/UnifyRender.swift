@@ -17,6 +17,8 @@ public struct UnifyResult: Sendable {
     public var height: Int
     public var hasAudio: Bool
     public var fileSize: Int64
+    /// Quick delivery check run on the staged file right before publication.
+    public var delivery: DeliveryRecord
 }
 
 public extension Unify {
@@ -92,6 +94,19 @@ extension Unify {
             throw LuttyError.message("The encoded video changed in its staging folder.")
         }
         try Task.checkCancellation()
+        let expectation = DeliveryExpectation(
+            kind: .video,
+            width: plan.width,
+            height: plan.height,
+            codec: options.codec.rawValue,
+            container: "mp4",
+            dynamicRange: .sdr,
+            audioTracks: mixer == nil ? 0 : 1,
+            duration: plan.duration,
+            frameDuration: plan.fps > 0 ? 1.0 / Double(plan.fps) : nil
+        )
+        let delivery = try await DeliveryRecord.beforeDelivery(of: staging, expecting: expectation)
+        try Task.checkCancellation()
         // Never replaces anything at the destination, and confirms the name holds this movie before
         // reporting it finished. A copy made on volumes without exclusive rename leaves the original here
         // for cleanup.
@@ -106,7 +121,8 @@ extension Unify {
         }
         await progress?(1)
         let result = UnifyResult(url: destination, duration: plan.duration, frameCount: plan.frameCount,
-                                 width: plan.width, height: plan.height, hasAudio: mixer != nil, fileSize: movie.size)
+                                 width: plan.width, height: plan.height, hasAudio: mixer != nil, fileSize: movie.size,
+                                 delivery: delivery.published(at: destination))
         return (result, published)
     }
 }
