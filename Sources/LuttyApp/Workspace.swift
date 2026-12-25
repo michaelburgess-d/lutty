@@ -3219,6 +3219,17 @@ final class Workspace: ObservableObject {
             }
         }
         teardownBag.storeNotificationObserver("autoBiasStoreChange", token: autoBiasObserver)
+        let sharedHistoryObserver = NotificationCenter.default.addObserver(
+            forName: .luttySharedHistoryDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.projectSession.sharedItems = await SharedHistoryStore.shared.resolvedEntries()
+            }
+        }
+        teardownBag.storeNotificationObserver("sharedHistoryChange", token: sharedHistoryObserver)
         loadExportSets()
         loadUserExportPresets()
     }

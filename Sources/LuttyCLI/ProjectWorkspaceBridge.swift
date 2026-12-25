@@ -1049,9 +1049,10 @@ enum ProjectWorkspaceBridge {
         defer { try? FileManager.default.removeItem(at: tempDir) }
         let tempWorkspace = tempDir.appending(path: "workspace.json")
 
-        let (before, snapshot) = try await withLockedProject(at: projectPath, exclusive: false) { opened -> (WorkspaceState, LibrarySnapshot) in
+        let (before, snapshot, projectID, canonicalProjectPath) = try await withLockedProject(at: projectPath, exclusive: false) { opened -> (WorkspaceState, LibrarySnapshot, UUID, String) in
             try validateCommandKind(id, for: opened.manifest)
-            return try await hydrateWorkspaceState(from: opened)
+            let hydrated = try await hydrateWorkspaceState(from: opened)
+            return (hydrated.0, hydrated.1, opened.manifest.id, opened.packageURL.path)
         }
 
         let operation = WorkspaceOperation(
@@ -1083,6 +1084,8 @@ enum ProjectWorkspaceBridge {
                 id: id,
                 workspacePath: tempWorkspace.path,
                 jobs: jobs,
+                projectID: projectID,
+                projectPath: canonicalProjectPath,
                 complete: &complete
             )
             finalResult = complete

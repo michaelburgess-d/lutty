@@ -74,6 +74,8 @@ final class ProjectSessionStore {
     var activeLibraryStore: LibraryStore? = nil
     var lockHandle: ProjectPackageLockHandle? = nil
     var recentProjects: [ResolvedRecentProject] = []
+    var sharedItems: [ResolvedSharedItem] = []
+    var sharedScrollToken: UUID? = nil
     var recoverableScratchProjects: [ScratchProjectSummary] = []
     /// Hides the Hub's unsaved-projects banner until the next launch.
     var recoveryBannerDismissed = false

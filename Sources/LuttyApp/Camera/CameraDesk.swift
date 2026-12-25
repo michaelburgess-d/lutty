@@ -4,6 +4,7 @@ import LuttyAppServices
 import LuttyCamera
 import LuttyCore
 import LuttyDesignSystem
+import LuttyProject
 import LuttySettings
 import SwiftUI
 
@@ -1429,6 +1430,7 @@ final class CameraDesk: ObservableObject {
             return
         }
         finish(outcome.ids)
+        recordSharedDeliveries(outcome.delivered, destination: destination)
         clearRange()
         if let failure = outcome.failure {
             fail(destination, FailureText(doing: destination.doing(count: nil), unaffected: text, reason: failure))
@@ -1449,6 +1451,32 @@ final class CameraDesk: ObservableObject {
     /// Clears what an earlier try at the same delivery left in the status bar.
     private func settled(_ destination: DeskDestination) {
         if let doing = failedDeliveries.removeValue(forKey: destination) { workspace.succeeded(doing: doing) }
+    }
+
+    private func recordSharedDeliveries(_ delivered: [DeskDelivery.Delivered], destination: DeskDestination) {
+        guard !delivered.isEmpty else { return }
+        let label: (id: String, name: String)? = switch destination {
+        case .whatsApp: ("whatsapp", "WhatsApp")
+        case .whatsAppHD: ("whatsapp-hd", "WhatsApp HD")
+        case .instagramPost: ("instagram-feed", "Instagram")
+        case .instagramStory: ("instagram-story", "Instagram Story")
+        case .share: ("share", "Share")
+        case .photos: ("photos", "Photos")
+        case .importFiles, .openInLutty: nil
+        }
+        guard let label else { return }
+        for item in delivered {
+            let edit = SharedHistoryStore.libraryEdit(from: item.grade, lookToken: item.lookToken)
+            workspace.recordSharedExport(
+                source: item.source,
+                outputs: [item.output],
+                edit: edit,
+                destinationID: label.id,
+                destinationName: label.name,
+                projectID: nil,
+                projectPath: nil
+            )
+        }
     }
 
     private func workChanged() {

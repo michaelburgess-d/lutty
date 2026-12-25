@@ -25,12 +25,14 @@ extension Workspace {
         }
     }
 
-    /// Refreshes Project Hub lists: recent projects and recoverable scratch projects.
+    /// Refreshes Project Hub lists: recent projects, shared items and recoverable scratch projects.
     func refreshProjectHubState() async {
         let declinedBeforeScan = DeclinedProjects.ids
         async let recents = RecentProjectsStore.shared.resolvedEntries()
+        async let shared = SharedHistoryStore.shared.resolvedEntries()
         async let scratch = ScratchProjectManager.discoverRecoverableScratchProjects()
         projectSession.recentProjects = await recents
+        projectSession.sharedItems = await shared
         let scratchProjects = await scratch
         projectSession.recoverableScratchProjects = scratchProjects
         // The scan runs off the main thread, so a project declined meanwhile may be missing from it. Keep that one.

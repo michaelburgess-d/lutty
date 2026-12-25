@@ -132,9 +132,10 @@ extension CameraCommands {
             let start = ContinuousClock.now
             var decision = Decision(file: photo.file.path)
             decision.auto = auto ?? (photo.item.startsWithAuto || c["raw"] != nil && photo.item.hasRAW ? "auto" : "off")
-            let grade = try await look.apply(to: decision, file: photo.file, keepsAuto: auto != nil)
+            let (appliedDecision, grade) = try await look.applyWithDecision(to: decision, file: photo.file, keepsAuto: auto != nil)
             let file = try await QuickDelivery.write(photo.file, grade: grade, target: target, into: folder, engine: engine)
             await RollHistoryStore.standard.markHandled([photo.item.id])
+            await SharedCommands.recordCameraLatest(source: photo.file, output: file, decision: appliedDecision, target: target)
             rows.append(["file": file.path, "name": photo.item.name, "from": photo.file.lastPathComponent,
                          "taken": photo.item.taken.description, "rating": photo.item.rating, "mark": photo.mark.rawValue,
                          "fetchSeconds": round(photo.seconds, 2), "finishSeconds": round(seconds(.now - start), 2)])
@@ -212,7 +213,7 @@ extension CameraCommands {
         var isEmpty: Bool { recipe == nil && look == nil }
 
         /// Defaults first, then the recipe, then the options that name one thing.
-        func apply(to base: Decision, file: URL, keepsAuto: Bool = false) async throws -> Grade {
+        func applyWithDecision(to base: Decision, file: URL, keepsAuto: Bool = false) async throws -> (Decision, Grade) {
             var decision = base
             if let recipe {
                 decision = try await recipe.apply(to: base, state: state, file: file.path, isVideo: GradeEngine.isVideo(file))
@@ -222,7 +223,11 @@ extension CameraCommands {
             }
             if let look { decision.look = look }
             if let strength { decision.strength = strength }
-            return try decision.grade(library: state.styleURLs)
+            return (decision, try decision.grade(library: state.styleURLs))
+        }
+
+        func apply(to base: Decision, file: URL, keepsAuto: Bool = false) async throws -> Grade {
+            try await applyWithDecision(to: base, file: file, keepsAuto: keepsAuto).1
         }
     }
 

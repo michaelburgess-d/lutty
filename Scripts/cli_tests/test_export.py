@@ -347,6 +347,85 @@ def export_quick(cli, root):
     finally:
         subprocess.run(["osascript", "-l", "JavaScript", "-e", clear_pb_js], capture_output=True)
 
+    # Shared list: export a small photo with a look and crop, verify shared list/show/open/remove
+    # in an isolated LUTTY_STATE_DIR, verify a failed export adds nothing, and verify a removed
+    # original fails cleanly while staying on the list.
+    shared_state = root / "shared-state"
+    shared_env = {"LUTTY_STATE_DIR": str(shared_state)}
+    shared_photo = root / "shared-photo.png"
+    write_solid_png(shared_photo, 120, 90, (70, 140, 210))
+    cli.call("media", "add", shared_photo)
+    cli.call("media", "select", shared_photo)
+    cli.call("grade", "auto", "off")
+    cli.call("look", "select", "Cool", "--strength", "0.65")
+    cli.call("picture", "crop", "--aspect", "4:5", "--rect", "0.1,0.1,0.6,0.8")
+    expected_grade = cli.call("grade", "show")
+
+    shared_export = cli.call(
+        "export", "run", root / "shared-out",
+        "--preset", "whatsapp",
+        env_overrides=shared_env,
+    )
+    assert shared_export["failures"] == 0 and len(shared_export["jobs"]) == 1, shared_export
+
+    listed = cli.call("shared", "list", without_workspace=True, env_overrides=shared_env)
+    assert listed["count"] == 1 and len(listed["items"]) == 1, listed
+    shared_entry = listed["items"][0]
+    shared_id = shared_entry["id"]
+    assert shared_entry["destinationID"] == "whatsapp", shared_entry
+    assert shared_entry["originalAvailable"] is True, shared_entry
+    assert shared_entry["thumbnailPath"] and Path(shared_entry["thumbnailPath"]).is_file(), shared_entry
+
+    # A failed export adds nothing to the Shared list.
+    broken_photo = root / "broken-shared.jpg"
+    broken_photo.write_bytes(b"not-a-valid-image")
+    cli.call("media", "add", broken_photo)
+    cli.call("media", "select", broken_photo)
+    failed_export = cli.call(
+        "export", "run", root / "shared-fail-out",
+        "--preset", "whatsapp",
+        env_overrides=shared_env,
+    )
+    assert failed_export["failures"] == 1, failed_export
+    listed_after_fail = cli.call("shared", "list", without_workspace=True, env_overrides=shared_env)
+    assert listed_after_fail["count"] == 1 and listed_after_fail["items"][0]["id"] == shared_id, listed_after_fail
+
+    # `shared show` returns the shared edit, and `shared open` makes a project with an equal edit.
+    shown = cli.call("shared", "show", shared_id, without_workspace=True, env_overrides=shared_env)
+    assert shown["edit"]["look"] == expected_grade["look"], (shown["edit"], expected_grade)
+    assert shown["edit"]["crop"] == expected_grade["crop"], (shown["edit"], expected_grade)
+
+    reopened_proj = root / "reopened-shared.luttyproj"
+    opened = cli.call(
+        "shared", "open", shared_id, "--project", reopened_proj,
+        without_workspace=True, env_overrides=shared_env,
+    )
+    assert Path(opened["projectPath"]).is_dir(), opened
+    reopened_grade = cli.call("--project", reopened_proj, "grade", "show", without_workspace=True, env_overrides=shared_env)
+    assert reopened_grade["look"] == expected_grade["look"], (reopened_grade, expected_grade)
+    assert abs(reopened_grade["strength"] - expected_grade["strength"]) < 1e-6, (reopened_grade, expected_grade)
+    assert reopened_grade["crop"] == expected_grade["crop"], (reopened_grade, expected_grade)
+    assert reopened_grade["rectangle"] == expected_grade["rectangle"], (reopened_grade, expected_grade)
+    assert reopened_grade["auto"] == expected_grade["auto"], (reopened_grade, expected_grade)
+
+    # Removing the original yields a clear error on `shared open` and leaves the entry in the list.
+    shared_photo.unlink()
+    missing_msg = cli.call(
+        "shared", "open", shared_id, "--project", root / "missing-shared.luttyproj",
+        without_workspace=True, env_overrides=shared_env, expected=("E_MEDIA", 1),
+    )
+    assert "original" in missing_msg.lower(), missing_msg
+    assert not (root / "missing-shared.luttyproj").exists()
+    still_listed = cli.call("shared", "list", without_workspace=True, env_overrides=shared_env)
+    assert still_listed["count"] == 1 and still_listed["items"][0]["originalAvailable"] is False, still_listed
+
+    # `shared remove` removes the entry and its thumbnail.
+    thumb_path = Path(shared_entry["thumbnailPath"])
+    removed = cli.call("shared", "remove", shared_id, without_workspace=True, env_overrides=shared_env)
+    assert removed["removed"] is True, removed
+    assert cli.call("shared", "list", without_workspace=True, env_overrides=shared_env)["count"] == 0
+    assert not thumb_path.exists()
+
 
 @scenario(name="export_sets", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("export",))
 def export_sets(cli, root):

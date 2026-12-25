@@ -204,6 +204,9 @@ struct LuttyCLI {
             }
             return try await ProjectCommands.runWithProject(command, projectPath: project)
         }
+        if command.command.id.hasPrefix("shared ") {
+            return try await SharedCommands.run(command, project: project)
+        }
         if let project {
             let id = command.command.id
             if !isGlobalOnlyCommand(id) {
@@ -537,7 +540,7 @@ struct LuttyCLI {
     private static func isGlobalOnlyCommand(_ id: String) -> Bool {
         if id.hasPrefix("settings ") || id.hasPrefix("export sets ") || id.hasPrefix("export presets ")
             || id.hasPrefix("models ") || id.hasPrefix("analysis ") || id.hasPrefix("shortcuts ")
-            || id.hasPrefix("tutorial ") || id.hasPrefix("updates ") {
+            || id.hasPrefix("tutorial ") || id.hasPrefix("updates ") || id.hasPrefix("shared ") {
             return true
         }
         switch id {
@@ -580,8 +583,17 @@ struct LuttyCLI {
         id: String,
         workspacePath: String,
         jobs: [WorkspaceState.Job],
+        projectID: UUID? = nil,
+        projectPath: String? = nil,
         complete: inout [String: Any]
     ) async throws {
+        if id == "export run" || id == "export quick" {
+            await SharedCommands.recordCompletedExports(
+                jobs: jobs,
+                projectID: projectID,
+                projectPath: projectPath
+            )
+        }
         let wantsCover = command["export-cover"] != nil
         let wantsCaption = command["write-caption"] != nil
         let wantsCopy = command["copy"] != nil

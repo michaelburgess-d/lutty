@@ -1597,6 +1597,20 @@ extension Workspace {
                         completedJob.effectivePresetID,
                         kind: GradeEngine.isVideo(completedJob.source) ? .video : .photo)
                 }
+                if !isCaptureSession, let exportedGrade = completedJob.grade {
+                    let outputs = completedJob.carouselSplitOutputs.isEmpty
+                        ? [completedJob.destination]
+                        : completedJob.carouselSplitOutputs
+                    recordSharedExport(
+                        source: completedJob.source,
+                        outputs: outputs,
+                        edit: libraryEdit(exportedGrade, bookmark: nil),
+                        destinationID: completedJob.effectivePresetID,
+                        destinationName: completedJob.effectivePresetTitle,
+                        projectID: activeProject?.id,
+                        projectPath: activeProject?.packageURL.path
+                    )
+                }
             }
             // A finished export keeps a receipt: name, size, location and any leftover file, not its grade.
             if result == .done {

@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import LuttyCore
 import LuttyFoundation
@@ -221,6 +222,189 @@ struct ProjectSafetyTests {
             }
             let onDiskAfterRefusal = try Data(contentsOf: storeFile)
             #expect(onDiskAfterRefusal == futurePayload)
+
+            // SharedHistoryStore: LUTTY_STATE_DIR override, full edit round-trip, deduplication,
+            // 200-entry cap with thumbnail cleanup, damaged-file recovery, newer-version refusal,
+            // concurrent writers, and optional-field decoding (Snap-compatible).
+            let stateDir = dir.appending(path: "shared-state", directoryHint: .isDirectory)
+            #expect(
+                SharedHistoryStore.defaultFileURL(environment: ["LUTTY_STATE_DIR": stateDir.path]).standardizedFileURL.path
+                    == stateDir.appending(path: "shared.json").standardizedFileURL.path
+            )
+            let sharedFile = stateDir.appending(path: "shared.json")
+            let sharedStore = SharedHistoryStore(file: sharedFile)
+            #expect(await sharedStore.load().isEmpty)
+
+            // Rich edit with look, strength, Auto, picture adjustments, crop and trim comes back equal.
+            var trimmed = TimelineEdits()
+            _ = trimmed.split(at: 1.5, sourceDuration: 10.0)
+            if let leadingSegment = trimmed.segments(sourceDuration: 10.0).first?.id {
+                _ = trimmed.delete(segmentID: leadingSegment, sourceDuration: 10.0)
+            }
+            #expect(trimmed.hasEdits)
+            var picture = PictureAdjustments()
+            picture.exposure = 0.35
+            picture.contrast = 0.15
+            let richEdit = LibrarySnapshot.Edit(
+                input: InputProfile.display.rawValue,
+                look: StockLook.cool.rawValue,
+                strength: 0.72,
+                crop: FrameCrop.portrait.rawValue,
+                rectangle: CGRect(x: 0.1, y: 0.05, width: 0.7, height: 0.85),
+                auto: AutoMode.auto.rawValue,
+                picture: picture,
+                timeline: trimmed
+            )
+            let originalFile = dir.appending(path: "clip.mov")
+            let finishedCopy = dir.appending(path: "clip__whatsapp.mp4")
+            try Data("orig".utf8).write(to: originalFile, options: .atomic)
+            try Data("copy".utf8).write(to: finishedCopy, options: .atomic)
+            let fakeThumb = Data([0xFF, 0xD8, 0xFF, 0xD9])
+            let baseTime = Date(timeIntervalSince1970: 1_766_660_000)
+
+            let recorded = try await sharedStore.record(
+                SharedItem(
+                    date: baseTime,
+                    isVideo: true,
+                    originalPath: originalFile.path,
+                    originalBookmark: SharedHistoryStore.createBookmark(for: originalFile),
+                    originalFileSize: 4,
+                    captureDate: baseTime.addingTimeInterval(-3600),
+                    destinationID: "whatsapp",
+                    destinationName: "WhatsApp",
+                    outputPaths: [finishedCopy.path],
+                    edit: richEdit
+                ),
+                thumbnailJPEG: fakeThumb
+            )
+            let loadedOne = try #require(await sharedStore.item(id: recorded.id))
+            #expect(loadedOne.edit == richEdit.withoutBookmark())
+            #expect(loadedOne.destinationID == "whatsapp")
+            #expect(FileManager.default.fileExists(atPath: sharedStore.thumbnailURL(for: recorded.id).path))
+
+            // Sharing the same file, edit and destination within 60 seconds updates the existing entry.
+            let updatedWithinMinute = try await sharedStore.record(
+                SharedItem(
+                    date: baseTime.addingTimeInterval(30),
+                    isVideo: true,
+                    originalPath: originalFile.path,
+                    destinationID: "whatsapp",
+                    destinationName: "WhatsApp",
+                    outputPaths: [finishedCopy.path],
+                    edit: richEdit
+                )
+            )
+            #expect(updatedWithinMinute.id == recorded.id)
+            #expect(await sharedStore.load().count == 1)
+
+            // Deleting the original never resolves to the finished copy.
+            try FileManager.default.removeItem(at: originalFile)
+            let resolvedMissingOriginal = sharedStore.resolve(loadedOne)
+            #expect(resolvedMissingOriginal.resolvedOriginalURL == nil)
+            #expect(resolvedMissingOriginal.resolvedOutputURLs.count == 1)
+            #expect(SharedHistoryStore.isFinishedCopy(finishedCopy, of: loadedOne))
+
+            // Remove deletes the entry and its thumbnail.
+            _ = try await sharedStore.remove(id: recorded.id)
+            #expect(await sharedStore.load().isEmpty)
+            #expect(!FileManager.default.fileExists(atPath: sharedStore.thumbnailURL(for: recorded.id).path))
+
+            // Cap at 200 newest entries and remove evicted thumbnails.
+            var recordedIDs: [UUID] = []
+            for index in 0..<205 {
+                let item = SharedItem(
+                    date: baseTime.addingTimeInterval(Double(index * 120)),
+                    isVideo: false,
+                    originalPath: dir.appending(path: "photo-\(index).jpg").path,
+                    destinationID: "whatsapp",
+                    destinationName: "WhatsApp",
+                    outputPaths: [dir.appending(path: "out-\(index).jpg").path],
+                    edit: LibrarySnapshot.Edit(look: StockLook.warm.rawValue, strength: 0.5)
+                )
+                let saved = try await sharedStore.record(item, thumbnailJPEG: fakeThumb)
+                recordedIDs.append(saved.id)
+            }
+            let cappedShared = await sharedStore.load()
+            #expect(cappedShared.count == SharedHistoryStore.maxEntries)
+            #expect(cappedShared.first?.id == recordedIDs[204])
+            #expect(cappedShared.last?.id == recordedIDs[5])
+            #expect(!FileManager.default.fileExists(atPath: sharedStore.thumbnailURL(for: recordedIDs[0]).path))
+            #expect(FileManager.default.fileExists(atPath: sharedStore.thumbnailURL(for: recordedIDs[204]).path))
+
+            // Two concurrent writers against the same file do not lose entries.
+            try await sharedStore.clear()
+            #expect(await sharedStore.load().isEmpty)
+            let writerA = SharedHistoryStore(file: sharedFile)
+            let writerB = SharedHistoryStore(file: sharedFile)
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                group.addTask {
+                    for i in 0..<15 {
+                        _ = try await writerA.record(SharedItem(
+                            date: baseTime.addingTimeInterval(Double(i * 120)),
+                            isVideo: false,
+                            originalPath: dir.appending(path: "writer-a-\(i).jpg").path,
+                            destinationID: "whatsapp",
+                            destinationName: "WhatsApp"
+                        ))
+                    }
+                }
+                group.addTask {
+                    for i in 0..<15 {
+                        _ = try await writerB.record(SharedItem(
+                            date: baseTime.addingTimeInterval(Double(i * 120 + 60)),
+                            isVideo: false,
+                            originalPath: dir.appending(path: "writer-b-\(i).jpg").path,
+                            destinationID: "instagram-feed",
+                            destinationName: "Instagram Feed"
+                        ))
+                    }
+                }
+                try await group.waitForAll()
+            }
+            let afterConcurrent = await sharedStore.load()
+            #expect(afterConcurrent.count == 30)
+
+            // Entry with optional fields omitted (e.g. from another device) still loads cleanly.
+            let remoteID = UUID()
+            let minimalJSON = """
+            {"version":1,"sent":[{"id":"\(remoteID.uuidString)","date":"2026-12-25T10:00:00Z","isVideo":false}]}
+            """
+            try Data(minimalJSON.utf8).write(to: sharedFile, options: .atomic)
+            let loadedMinimal = await sharedStore.load()
+            #expect(loadedMinimal.count == 1)
+            #expect(loadedMinimal[0].id == remoteID)
+            #expect(loadedMinimal[0].originalPath == nil)
+            #expect(sharedStore.resolve(loadedMinimal[0]).hasOriginalOnThisMac == false)
+
+            // Damaged JSON: load returns [], next write sets the damaged file aside and recovers cleanly.
+            try Data("{ damaged json".utf8).write(to: sharedFile, options: .atomic)
+            #expect(await sharedStore.load().isEmpty)
+            _ = try await sharedStore.record(SharedItem(
+                date: baseTime,
+                isVideo: false,
+                originalPath: dir.appending(path: "recovered.jpg").path,
+                destinationID: "whatsapp",
+                destinationName: "WhatsApp"
+            ))
+            #expect(await sharedStore.load().count == 1)
+            let stateContents = try FileManager.default.contentsOfDirectory(atPath: stateDir.path)
+            #expect(stateContents.contains { $0.hasPrefix("shared.unreadable-") && $0.hasSuffix(".json") })
+
+            // Newer version file is left completely untouched on disk.
+            let futureSharedPayload = Data("{\"version\":99,\"sent\":[{\"future\":true}]}\n".utf8)
+            try futureSharedPayload.write(to: sharedFile, options: .atomic)
+            #expect(await sharedStore.load().isEmpty)
+            await #expect(throws: LuttyError.self) {
+                _ = try await sharedStore.record(SharedItem(
+                    date: baseTime,
+                    isVideo: false,
+                    originalPath: dir.appending(path: "blocked.jpg").path
+                ))
+            }
+            await #expect(throws: LuttyError.self) {
+                try await sharedStore.clear()
+            }
+            #expect(try Data(contentsOf: sharedFile) == futureSharedPayload)
         }
     }
 
