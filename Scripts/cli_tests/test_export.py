@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+from urllib.parse import unquote, urlparse
 from uuid import uuid4
 
 from .fixtures import (
@@ -388,7 +389,8 @@ def export_quick(cli, root):
     assert Path(cli.call("workspace", "status")["current"]).resolve() == first.resolve()
     saved_after_file_run = json.loads(cli.workspace.read_text())["state"]["lastExport"]
     assert saved_after_file_run["preset"] == "custom", saved_after_file_run
-    assert Path(saved_after_file_run["destination"]).resolve() == file_run_dir.resolve(), saved_after_file_run
+    saved_folder = unquote(urlparse(saved_after_file_run["destination"]).path)
+    assert Path(saved_folder).resolve() == file_run_dir.resolve(), saved_after_file_run
 
     # export quick --file reuses lastExport for the named file while still leaving current unchanged.
     file_quick = cli.call("export", "quick", "--file", second)
@@ -2316,7 +2318,7 @@ def export_course(cli, root):
     assert b"2020-01-02" not in mp4_bytes and "2020-01-02" not in json.dumps(movie_info), format_tags
     assert "date" not in format_tags and "description" not in format_tags and "comment" not in format_tags, format_tags
 
-    assert image_size(poster_path) == (64, 36)
+    assert image_size(poster_path) == {"width": 64, "height": 36}
     poster_meta = inspect_still_metadata([poster_path])[str(poster_path)]
     assert not poster_meta["hasGPS"] and "model" not in poster_meta, poster_meta
     first_poster_digest = digest(poster_path)
