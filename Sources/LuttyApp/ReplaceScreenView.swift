@@ -87,6 +87,8 @@ struct PassageReplacementSheet<Content: View, ExtraFooter: View>: View {
     @ObservedObject var workspace: Workspace
     let meta: PassageSheetMeta
     let isPresented: Bool
+    /// Shows the edited picture in the sheet, which covers the one behind it.
+    var showsPicture = false
     let errorMessage: String?
     let dismissError: () -> Void
     let start, end, clipDuration: Double
@@ -110,6 +112,14 @@ struct PassageReplacementSheet<Content: View, ExtraFooter: View>: View {
                 LuttyCloseButton(label: "Close", detail: meta.closeDetail, action: onCancel)
             }.padding(16)
             LuttyDivider()
+            if showsPicture {
+                Viewer(workspace: workspace, cleanExternalOutput: true)
+                    .frame(maxWidth: .infinity).frame(height: 240)
+                    .background(LuttyTheme.canvas)
+                    .accessibilityElement()
+                    .accessibilityLabel("Picture at the playhead, with the replacement")
+                LuttyDivider()
+            }
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     if let errorMessage { LuttyBanner(severity: .error, message: errorMessage, dismissal: .dismiss(dismissError)) }
@@ -230,6 +240,59 @@ struct PassagePreviewCard<Extra: View>: View {
     }
 }
 
+/// The parts that the Replace Voice and Replace Screen sections of the inspector share.
+@MainActor
+enum PassageReplacementUI {
+    static func detail(count: Int, missingCount: Int) -> String? {
+        guard count > 0 else { return nil }
+        if missingCount > 0 { return missingCount == 1 ? "1 missing" : "\(missingCount) missing" }
+        return count == 1 ? "1 passage" : "\(count) passages"
+    }
+
+    static func content<Rows: View>(
+        count: Int, missingCount: Int,
+        missingOne: String, missingMany: String, missingDismiss: String,
+        buttonTitle: String, buttonIcon: String, buttonDetail: String, buttonID: String,
+        onOpen: @escaping () -> Void,
+        @ViewBuilder rows: () -> Rows
+    ) -> some View {
+        VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
+            if missingCount > 0 {
+                LuttyBanner(severity: .warning, message: missingCount == 1 ? missingOne : missingMany, dismissal: .whileTrue(missingDismiss))
+            }
+            LuttyIconButton(title: buttonTitle, systemImage: buttonIcon, detail: buttonDetail, showsTitle: true, action: onOpen)
+                .accessibilityIdentifier(buttonID)
+            if count > 0 { VStack(alignment: .leading, spacing: 6) { rows() } }
+        }
+    }
+
+    static func row(
+        fileName: String, subtitle: String, isMissing: Bool,
+        relinkLabel: String, relinkDetail: String, editLabel: String, editDetail: String, removeLabel: String, removeDetail: String,
+        onRelink: @escaping () -> Void, onEdit: @escaping () -> Void, onRemove: @escaping () -> Void
+    ) -> some View {
+        HStack(spacing: 6) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(fileName).font(LuttyTheme.secondaryFont.weight(.medium))
+                    .foregroundStyle(isMissing ? LuttyTheme.warning : LuttyTheme.primary).lineLimit(1).truncationMode(.middle)
+                Text(subtitle).font(LuttyTheme.captionFont.monospacedDigit())
+                    .foregroundStyle(isMissing ? LuttyTheme.warning : LuttyTheme.secondary)
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            if isMissing {
+                Button("Relink…", action: onRelink).buttonStyle(LuttyButtonStyle(compact: true))
+                    .accessibilityLabel(relinkLabel).optionTooltip("Relink File", detail: relinkDetail)
+            } else {
+                Button("Edit…", action: onEdit).buttonStyle(LuttyButtonStyle(compact: true))
+                    .accessibilityLabel(editLabel).optionTooltip("Edit Replacement", detail: editDetail)
+            }
+            Button("Remove", action: onRemove).buttonStyle(LuttyButtonStyle(compact: true))
+                .accessibilityLabel(removeLabel).optionTooltip("Remove Replacement", detail: removeDetail)
+        }
+        .padding(8)
+        .background(LuttyTheme.surface, in: RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius))
+    }
+}
+
 // MARK: - Replace Screen Controller & Sheet
 
 @MainActor
@@ -284,7 +347,14 @@ final class ReplaceScreenController: ObservableObject {
         isPresented = true
     }
 
-    func setRange(_ pair: (Double, Double), workspace: Workspace) { (rangeStart, rangeEnd) = pair; syncPreview(workspace: workspace) }
+    func setRange(_ pair: (Double, Double), workspace: Workspace) {
+        let movedStart = pair.0 != rangeStart
+        (rangeStart, rangeEnd) = pair
+        syncPreview(workspace: workspace)
+        guard !isPreviewing, candidateInfo != nil else { return }
+        // Show the frame the passage starts or ends on, so its edges can be set by eye.
+        workspace.scrub(to: movedStart ? rangeStart : max(rangeStart, rangeEnd - 0.05), precise: true)
+    }
     func updateSourceStart(_ value: Double, workspace: Workspace) { sourceStart = min(max(0, value), maxSourceStart); syncPreview(workspace: workspace) }
 
     func chooseVideoFile(workspace: Workspace) {
@@ -358,12 +428,12 @@ struct ReplaceScreenSheet: View {
         cancelLabel: "Cancel replacing screen", cancelDetail: "Close and leave the clip’s picture unchanged.",
         keepLabel: "Keep screen replacement", keepDetail: "Save this screen replacement into the clip’s edits in one Undo step.",
         keepDisabledReason: "Choose a replacement video file first.",
-        minDuration: PictureReplacement.minimumDurationSeconds, minHeight: 380, idealHeight: 460
+        minDuration: PictureReplacement.minimumDurationSeconds, minHeight: 600, idealHeight: 740
     )
 
     var body: some View {
         PassageReplacementSheet(
-            workspace: workspace, meta: Self.meta, isPresented: controller.isPresented,
+            workspace: workspace, meta: Self.meta, isPresented: controller.isPresented, showsPicture: true,
             errorMessage: controller.errorMessage, dismissError: { controller.errorMessage = nil },
             start: controller.rangeStart, end: controller.rangeEnd, clipDuration: controller.clipDuration,
             rangeDisabled: controller.isValidating, keepEnabled: controller.canKeep,
@@ -396,6 +466,54 @@ struct ReplaceScreenSheet: View {
                 ) { EmptyView() }
             }
         } extraFooter: { EmptyView() }
+    }
+}
+
+// MARK: - Inspector Section
+
+/// `Video › Edit › Replace Screen`. It changes the picture, so it sits with the cuts and not with the sound.
+struct ReplaceScreenSection: View {
+    @ObservedObject var workspace: Workspace
+    @StateObject private var controller = ReplaceScreenController()
+
+    var body: some View {
+        let items = workspace.grade.pictureReplacements, missingIDs = Set(workspace.missingPictureReplacements.map(\.id))
+        return LuttyDisclosure(
+            "Replace Screen",
+            id: "video.replaceScreen",
+            systemImage: "display",
+            detail: PassageReplacementUI.detail(count: items.count, missingCount: missingIDs.count)
+        ) {
+            PassageReplacementUI.content(
+                count: items.count, missingCount: missingIDs.count,
+                missingOne: "A replacement video is missing. Relink or remove it before exporting.",
+                missingMany: "\(missingIDs.count) replacement videos are missing. Relink or remove them before exporting.",
+                missingDismiss: "Clears once every replacement video is found or removed.",
+                buttonTitle: "Replace Screen…", buttonIcon: "video.badge.plus",
+                buttonDetail: "Replace the picture of a passage with a chosen video file while keeping the original sound.",
+                buttonID: "lutty.video.replaceScreen",
+                onOpen: { controller.open(workspace: workspace) }
+            ) {
+                ForEach(items) { item in
+                    let isMissing = missingIDs.contains(item.id)
+                    let range = "\(PassageRangeState.formatTime(item.start)) – \(PassageRangeState.formatTime(item.end))"
+                    PassageReplacementUI.row(
+                        fileName: item.sourceFileName, subtitle: isMissing ? "\(range) · Missing file" : range, isMissing: isMissing,
+                        relinkLabel: "Relink missing replacement video \(item.sourceFileName)", relinkDetail: "Locate the missing replacement video file on disk.",
+                        editLabel: "Edit screen replacement \(item.sourceFileName)", editDetail: "Adjust this replacement’s range or start offset.",
+                        removeLabel: "Remove screen replacement \(item.sourceFileName)", removeDetail: "Restore the original picture for this passage. ⌘Z undoes it.",
+                        onRelink: { workspace.relinkPictureReplacement(id: item.id) },
+                        onEdit: { controller.open(workspace: workspace, editing: item) },
+                        onRemove: { workspace.removePictureReplacement(id: item.id) }
+                    )
+                }
+            }
+        }
+        .resetAction(title: "Clear Screen Replacements", detail: "Remove all screen replacements on this clip. ⌘Z restores them.", disabled: items.isEmpty) {
+            workspace.clearPictureReplacements()
+        }
+        .accessibilityHint("Replace the picture of one passage with another video file while keeping the clip’s sound.")
+        .sheet(isPresented: $controller.isPresented) { ReplaceScreenSheet(workspace: workspace, controller: controller) }
     }
 }
 
@@ -464,7 +582,7 @@ extension Workspace {
 
     var exportPictureReplacementBlocker: (message: String, detail: String, sectionID: String)? {
         missingReplacementBlocker(singular: "Replacement video", plural: "replacement videos",
-                                  sectionTitle: "Audio › Replace Screen", sectionID: "audio.replaceScreen", skipStills: false) { url in
+                                  sectionTitle: "Edit › Replace Screen", sectionID: "video.replaceScreen", skipStills: false) { url in
             let reps = url == selection ? grade.pictureReplacements : (librarySlice.edits[LibraryPathKey.normalizedFilePath(url.path)]?.pictureReplacements ?? [])
             return PictureReplacementRenderer.missingFiles(in: reps).map(\.sourceFileName)
         }
