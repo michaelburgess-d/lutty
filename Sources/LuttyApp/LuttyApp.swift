@@ -719,6 +719,20 @@ private struct FileSaveMenuCommands: View {
                 .disabled(quickExportAvailability.isDisabled)
                 .help(quickExportAvailability.tooltip(whenEnabled: quickExportEnabledDetail))
 
+            let copyWhatsAppAvailability = ActionAvailability.firstBlocker([
+                loaded,
+                projectOpen,
+                .from(disabledReason: workspace.copyForWhatsAppUnavailableReason),
+            ])
+            Button("Copy for WhatsApp") {
+                workspace.copyForWhatsApp()
+            }
+            .menuShortcut(.copyForWhatsApp, in: settings.shortcuts)
+            .disabled(copyWhatsAppAvailability.isDisabled)
+            .help(copyWhatsAppAvailability.tooltip(
+                whenEnabled: "Export the current or selected files for WhatsApp and copy them to paste with ⌘V."
+            ))
+
             if hasActiveProject && projectKind == .composite {
                 let compositeBusy = workspace.loadedRecord?.composite.isExporting == true
                 let compositeFileAvailability = ActionAvailability.firstBlocker([

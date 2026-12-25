@@ -1389,6 +1389,19 @@
     },
     {
       "kind": "shortcutAction",
+      "id": "copyForWhatsApp",
+      "where": "Sources/LuttyCore/Shortcuts.swift:192",
+      "cli": [
+        "export run"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
       "id": "exportBatch",
       "where": "Sources/LuttyCore/Shortcuts.swift:115",
       "cli": [
