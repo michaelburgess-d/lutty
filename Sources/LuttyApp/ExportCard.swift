@@ -183,10 +183,10 @@ extension Workspace {
         let isPhoto = !GradeEngine.isVideo(selection)
         let wouldCrop: Bool = if target == exportTarget && selectedUserExportPresetID == nil {
             exportAspect == .set
-        } else if isPhoto && ExportPresetCatalog.defaultsToFillFrameForPhoto(target.rawValue) {
-            exportAspect == .set || exportFill == .color
+        } else if exportFramingIsAutomatic {
+            isPhoto && ExportPresetCatalog.defaultsToFillFrameForPhoto(target.rawValue)
         } else {
-            exportAspect == .set && !exportAspectSetByPreset
+            exportAspect == .set
         }
         return ExportSummary.tileFramingNote(picture: Double(picture.width / picture.height),
                                              preset: target.definition?.targetAspectRatio.map { Double($0) },

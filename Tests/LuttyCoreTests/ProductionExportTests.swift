@@ -78,7 +78,51 @@ import Testing
         #expect(peoplePlan.normalizedCrop.insetBy(dx: -1e-6, dy: -1e-6).contains(head), "\(preset) cut the head")
         #expect(peoplePlan.crop.minX < 20, "\(preset) stayed at centre instead of shifting to the subject")
     }
-    #expect(grade.crop == .original && grade.cropRectangle == nil && grade.cropVariants.isEmpty)
+
+    // A straightened photo whose rectangle is the default inscribed rectangle still gets the people crop.
+    var straightened = Grade()
+    straightened.geometry.straighten = 4
+    straightened.cropRectangle = straightened.normalizedCrop(for: CGSize(width: 200, height: 100))
+    let straightSubjects = CropSubjects(cues, geometry: straightened.geometry, size: CGSize(width: 200, height: 100))
+    let straightPlan = try await ProductionExport.plan(source: source, grade: straightened, destination: jpeg,
+                                                       preset: "instagram-feed", aspect: "set", cropSubjects: straightSubjects)
+    #expect(straightPlan.croppedAroundPeople)
+    #expect(!straightPlan.padsPicture)
+
+    // A named-ratio crop with no explicit rectangle still wins over the people crop.
+    var namedCrop = Grade()
+    namedCrop.crop = .square
+    let namedPlan = try await ProductionExport.plan(source: source, grade: namedCrop, destination: jpeg,
+                                                    preset: "instagram-feed", aspect: "set", cropSubjects: subjects)
+    #expect(!namedPlan.croppedAroundPeople)
+    #expect(namedPlan.crop == CGRect(x: 60, y: 0, width: 80, height: 100))
+
+    // A 0.3% shape difference between detection thumbnail and developed RAW still trims to cover the frame without bars.
+    let rawConfig = try ProductionExport.Configuration(source: source, preset: "instagram-feed", settings: [:])
+    let slightlyWider = CropSubjects(cues, geometry: PictureGeometry(), size: CGSize(width: 2006, height: 1000))
+    let driftPlan = try rawConfig.resolve(bounds: CGRect(x: 0, y: 0, width: 2000, height: 1000),
+                                          grade: grade, aspect: "set", ext: "jpg", cropSubjects: slightlyWider)
+    #expect(!driftPlan.padsPicture)
+    #expect(driftPlan.croppedAroundPeople)
+
+    // When the photo already matches the frame, nothing is cut off so it never claims "cropped around people".
+    let already4x5 = CropSubjects(cues, geometry: PictureGeometry(), size: CGSize(width: 800, height: 1000))
+    let sameShapePlan = try rawConfig.resolve(bounds: CGRect(x: 0, y: 0, width: 800, height: 1000),
+                                              grade: grade, aspect: "set", ext: "jpg", cropSubjects: already4x5)
+    #expect(!sameShapePlan.croppedAroundPeople)
+    #expect(!sameShapePlan.padsPicture)
+
+    // A chosen Fit Whole Picture survives switching to an Instagram photo preset until Reset turns automatic framing back on.
+    var framingState = ExportFramingState()
+    framingState.updateForPreset("instagram-feed", isVideo: false)
+    #expect(framingState.aspect == "set" && framingState.isAutomatic)
+    framingState.updateForPreset("youtube-1080p", isVideo: true)
+    #expect(framingState.aspect == "keep" && framingState.isAutomatic)
+    framingState.choose(aspect: "keep")
+    framingState.updateForPreset("instagram-feed", isVideo: false)
+    #expect(framingState.aspect == "keep" && !framingState.isAutomatic)
+    framingState.reset(for: "instagram-feed", isVideo: false)
+    #expect(framingState.aspect == "set" && framingState.isAutomatic)
 
     // A saved crop variant for that shape still wins over the people crop.
     var withVariant = Grade()

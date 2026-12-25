@@ -42,7 +42,11 @@ public enum DeskClipboard {
     @discardableResult
     public static func copy(_ files: [URL], to pasteboard: NSPasteboard = .general) -> Bool {
         guard !files.isEmpty,
-              files.allSatisfy({ $0.isFileURL && FileManager.default.fileExists(atPath: $0.path) }) else {
+              files.allSatisfy({ url in
+                  guard url.isFileURL else { return false }
+                  var isDirectory: ObjCBool = false
+                  return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) && !isDirectory.boolValue
+              }) else {
             return false
         }
         let items = files.map { file in

@@ -446,13 +446,9 @@ extension Workspace {
         case .done where !result.outputs.isEmpty:
             if ExportSuccessCenter.shared.pasteboard.changeCount == startedChangeCount {
                 ExportSuccessCenter.shared.show(result, seeReport: seeReport)
-                let copied = ExportSuccessCenter.shared.copyOutputs(result.outputs)
-                let headline = copied
-                    ? (result.outputs.count == 1
-                        ? "Copied. Press ⌘V in the chat."
-                        : "Copied \(result.outputs.count) files. Press ⌘V in the chat.")
-                    : "Could not copy to the clipboard. Try again."
-                let notice = ([headline] + result.report.warnings).joined(separator: " ")
+                _ = ExportSuccessCenter.shared.copyOutputs(result.outputs)
+                let headline = ExportSuccessCenter.shared.copyFeedback?.text ?? ""
+                let notice = ([headline] + result.report.warnings).filter { !$0.isEmpty }.joined(separator: " ")
                 lastCommandNotice = notice
                 status = notice
             } else {

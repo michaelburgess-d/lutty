@@ -65,6 +65,8 @@ struct DeskPolicyTests {
         #expect((board.pasteboardItems ?? []).count == 3)
         #expect(!DeskClipboard.copy([], to: board))
         #expect((board.pasteboardItems ?? []).count == 3)
+        #expect(!DeskClipboard.copy([dir], to: board))
+        #expect((board.pasteboardItems ?? []).count == 3)
     }
 
     @Test("Marks decide the piles, nothing moves under the person's hands, undo takes a mark back, and marks outlast the desk")

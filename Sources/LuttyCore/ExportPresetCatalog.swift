@@ -830,3 +830,35 @@ public enum ExportPresetCatalog {
         return definition.supportsPhoto && definition.targetAspectRatio != nil
     }
 }
+
+/// Automatic framing rule for built-in export presets: fixed-frame Instagram photo presets default to Fill Frame
+/// (`"set"`) while automatic framing is active, and revert to Fit (`"keep"`) when leaving them. Choosing a framing,
+/// using a saved preset, or opening a project with saved framing turns automatic framing off until Reset or a new project.
+public struct ExportFramingState: Equatable, Sendable {
+    public var aspect: String
+    public var isAutomatic: Bool
+
+    public init(aspect: String = "keep", isAutomatic: Bool = true) {
+        self.aspect = aspect
+        self.isAutomatic = isAutomatic
+    }
+
+    public static func automaticAspect(for presetID: String, isVideo: Bool, isUserPreset: Bool = false) -> String {
+        (!isUserPreset && !isVideo && ExportPresetCatalog.defaultsToFillFrameForPhoto(presetID)) ? "set" : "keep"
+    }
+
+    public mutating func updateForPreset(_ presetID: String, isVideo: Bool, isUserPreset: Bool = false) {
+        guard isAutomatic else { return }
+        aspect = Self.automaticAspect(for: presetID, isVideo: isVideo, isUserPreset: isUserPreset)
+    }
+
+    public mutating func choose(aspect: String) {
+        self.aspect = aspect
+        isAutomatic = false
+    }
+
+    public mutating func reset(for presetID: String, isVideo: Bool, isUserPreset: Bool = false) {
+        isAutomatic = true
+        aspect = Self.automaticAspect(for: presetID, isVideo: isVideo, isUserPreset: isUserPreset)
+    }
+}

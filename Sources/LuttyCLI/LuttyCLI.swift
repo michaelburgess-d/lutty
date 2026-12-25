@@ -463,6 +463,12 @@ struct LuttyCLI {
                 return complete
             }
         }
+        if id == "export run" || id == "export quick" || id == "export split" || id == "export carousel" || batchExport,
+           command["dry-run"] == nil, command["enqueue"] == nil, command["copy"] != nil,
+           var response = result as? [String: Any], response["copied"] == nil {
+            response["copied"] = false
+            return response
+        }
         return result
     }
 

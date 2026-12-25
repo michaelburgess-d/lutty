@@ -518,15 +518,10 @@ extension Workspace {
                 let target = userPreset.flatMap { ExportTarget(rawValue: $0.basePreset) }
                     ?? ExportTarget(rawValue: presetID)
                     ?? (isVideo ? .customVideo : .customPhoto)
-                let fallbackAspect: ExportAspect = if !isVideo, ExportPresetCatalog.defaultsToFillFrameForPhoto(presetID) {
-                    (exportMediaMode == .video && exportAspect == .keep && exportFill == .color) ? .set : exportAspect
-                } else {
-                    exportAspectSetByPreset ? .keep : exportAspect
-                }
-                let aspect = userPreset.flatMap { ExportAspect(rawValue: $0.aspect) } ?? fallbackAspect
+                let aspect = resolvedExportAspect(for: presetID, isVideo: isVideo, userPreset: userPreset)
                 let directory = exportDirectory ?? defaultExportDirectory(for: source, batch: false)
 
-                var settings = exportSettings(for: source, includeCarouselSplit: false)
+                var settings = exportSettings(for: source, includeCarouselSplit: false, aspectOverride: aspect)
                 settings.removeValue(forKey: "carouselSlides")
                 settings.removeValue(forKey: "carouselAlign")
                 let formats = try ProductionExport.outputExtensions(source: source, preset: presetID, settings: settings)
@@ -1063,9 +1058,13 @@ extension Workspace {
         return true
     }
 
-    func exportSettings(for source: URL, includeCarouselSplit: Bool = true) -> [String: String] {
+    func exportSettings(
+        for source: URL,
+        includeCarouselSplit: Bool = true,
+        aspectOverride: ExportAspect? = nil
+    ) -> [String: String] {
         let isVideo = GradeEngine.isVideo(source)
-        var settings = exportSettings(video: isVideo, includeCarouselSplit: includeCarouselSplit)
+        var settings = exportSettings(video: isVideo, includeCarouselSplit: includeCarouselSplit, aspectOverride: aspectOverride)
         if activeExportBaseTarget == .posterFrame && isVideo && source == selection {
             let time: Double
             if posterFrameSource == .reelCover, grade.reelCover != nil,
@@ -1079,18 +1078,23 @@ extension Workspace {
         return settings
     }
 
-    func exportSettings(video: Bool, includeCarouselSplit: Bool = true) -> [String: String] {
+    func exportSettings(
+        video: Bool,
+        includeCarouselSplit: Bool = true,
+        aspectOverride: ExportAspect? = nil
+    ) -> [String: String] {
         let target = activeExportBaseTarget
         let isUserPreset = selectedUserExportPreset != nil
+        let effectiveAspect = aspectOverride ?? exportAspect
         let appliesVideoTargetSize = video && target != .posterFrame
         var settings = appliesVideoTargetSize ? deliveryBudget.settings(forVideo: true) : [:]
-        if exportAspect == .keep && exportFill != .color {
+        if effectiveAspect == .keep && exportFill != .color {
             settings["fill"] = exportFill.rawValue
             if exportFill == .matte {
                 settings["matteWidth"] = String(format: "%.3f", locale: Locale(identifier: "en_US_POSIX"), exportMatteWidth)
                 settings["matteColor"] = exportMatteColor
             }
-        } else if exportAspect == .keep && exportFillColor != "000000" {
+        } else if effectiveAspect == .keep && exportFillColor != "000000" {
             settings["fillColor"] = exportFillColor
         }
         let outputsStill = !video || target == .posterFrame
@@ -2276,7 +2280,16 @@ extension Workspace {
 
     private func exportPreviewFramingWord(for plan: ProductionExport.Plan, aspect: ExportAspect) -> String {
         if aspect == .set {
-            return plan.croppedAroundPeople ? "cropped around people" : "cropped"
+            if plan.croppedAroundPeople { return "cropped around people" }
+            if sourceSize.width > 0, sourceSize.height > 0, plan.width > 0, plan.height > 0 {
+                let picture = grade.cropBounds(in: CGRect(origin: .zero, size: sourceSize)).size
+                if picture.width > 0, picture.height > 0 {
+                    let pictureRatio = Double(picture.width / picture.height)
+                    let outputRatio = Double(plan.width) / Double(plan.height)
+                    if abs(pictureRatio - outputRatio) / outputRatio <= 0.015 { return "fit" }
+                }
+            }
+            return "cropped"
         }
         if let contentRect = exportPreviewContentRect,
            contentRect.minX > 1 || contentRect.minY > 1

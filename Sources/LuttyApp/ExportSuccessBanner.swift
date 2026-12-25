@@ -4,6 +4,38 @@ import LuttyCamera
 import LuttyCore
 import SwiftUI
 
+/// Shared output-file copy check and plain-language messages used by the export banner, Style & Send,
+/// and Copy for WhatsApp.
+enum ExportClipboard {
+    struct Outcome: Equatable {
+        let succeeded: Bool
+        let message: String
+    }
+
+    static func copy(_ files: [URL], to pasteboard: NSPasteboard) -> Outcome {
+        guard !files.isEmpty else {
+            return Outcome(succeeded: false, message: "Nothing to copy.")
+        }
+        let missing = files.filter { url in
+            var isDirectory: ObjCBool = false
+            return !FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) || isDirectory.boolValue
+        }
+        guard missing.isEmpty else {
+            let message = missing.count == 1
+                ? "\(missing[0].lastPathComponent) was moved or deleted."
+                : "Some exported files were moved or deleted."
+            return Outcome(succeeded: false, message: message)
+        }
+        guard DeskClipboard.copy(files, to: pasteboard) else {
+            return Outcome(succeeded: false, message: "Could not copy to the clipboard. Try again.")
+        }
+        let message = files.count == 1
+            ? "Copied. Press ⌘V in the chat."
+            : "Copied \(files.count) files. Press ⌘V in the chat."
+        return Outcome(succeeded: true, message: message)
+    }
+}
+
 /// Describes a settled export shown in the floating `ExportSuccessBanner` HUD.
 struct ExportSuccessNotice: Identifiable {
     let id = UUID()
@@ -134,23 +166,9 @@ final class ExportSuccessCenter: ObservableObject {
     @discardableResult
     func copyOutputs(_ outputs: [URL], to board: NSPasteboard? = nil) -> Bool {
         guard !outputs.isEmpty else { return false }
-        let missing = outputs.filter { !FileManager.default.fileExists(atPath: $0.path) }
-        guard missing.isEmpty else {
-            let message = missing.count == 1
-                ? "\(missing[0].lastPathComponent) was moved or deleted."
-                : "Some exported files were moved or deleted."
-            setCopyFeedback(message, succeeded: false)
-            return false
-        }
-        guard DeskClipboard.copy(outputs, to: board ?? pasteboard) else {
-            setCopyFeedback("Could not copy to the clipboard. Try again.", succeeded: false)
-            return false
-        }
-        let message = outputs.count == 1
-            ? "Copied. Press ⌘V in the chat."
-            : "Copied \(outputs.count) files. Press ⌘V in the chat."
-        setCopyFeedback(message, succeeded: true)
-        return true
+        let outcome = ExportClipboard.copy(outputs, to: board ?? pasteboard)
+        setCopyFeedback(outcome.message, succeeded: outcome.succeeded)
+        return outcome.succeeded
     }
 
     private func setCopyFeedback(_ text: String, succeeded: Bool) {

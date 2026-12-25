@@ -2407,9 +2407,20 @@ extension ProductionExport {
                     if drift <= 0.1 { return false }
                 }
             }
-            let hasUserCrop = grade.crop != .original
-                || (grade.cropRectangle.map { CropGeometry.isValid($0) && $0 != CropGeometry.full } ?? false)
-            return !hasUserCrop
+            if grade.crop != .original { return false }
+            if let rect = grade.cropRectangle, CropGeometry.isValid(rect) {
+                var uncropped = grade
+                uncropped.crop = .original
+                uncropped.customCropRatio = nil
+                uncropped.cropRectangle = nil
+                let defaultRect = uncropped.normalizedCrop(for: bounds.size)
+                let isDefault = abs(rect.minX - defaultRect.minX) < 1e-4
+                    && abs(rect.minY - defaultRect.minY) < 1e-4
+                    && abs(rect.width - defaultRect.width) < 1e-4
+                    && abs(rect.height - defaultRect.height) < 1e-4
+                if !isDefault { return false }
+            }
+            return true
         }
 
         func resolve(bounds: CGRect, grade: Grade, aspect: String, ext: String, duration: Double? = nil,
@@ -2458,7 +2469,9 @@ extension ProductionExport {
             } else {
                 var trims = aspect == "set" && effectiveTargetAspect != nil
                 crop = grade.cropBounds(in: bounds)
+                let sourceCrop = crop
                 var usedSavedCrop = false
+                var usedPeopleCrop = false
                 if aspect == "set", let effectiveTargetAspect, let variant = grade.cropVariant(matchingAspect: effectiveTargetAspect) {
                     // A saved crop is normalized to the canvas it was drawn on. If the geometry has changed since,
                     // its shape has drifted from the ratio it was saved for: trim a small drift like any other
@@ -2475,15 +2488,13 @@ extension ProductionExport {
                    let effectiveTargetAspect,
                    let cropSubjects,
                    needsCropSubjects(grade: grade, aspect: aspect, bounds: bounds) {
-                    var shaped = grade
-                    shaped.crop = .custom
-                    shaped.customCropRatio = effectiveTargetAspect
-                    shaped.cropVariants = [:]
-                    if let peopleArea = FinishEdit.area(of: shaped, subjects: cropSubjects),
-                       CropGeometry.isValid(peopleArea) {
+                    let peopleArea = cropSubjects.crop(aspect: effectiveTargetAspect)
+                    if CropGeometry.isValid(peopleArea) {
                         crop = framing.pixels(framing.fit(peopleArea))
-                        trims = false
-                        croppedAroundPeople = !cropSubjects.heads.isEmpty
+                        // Keep `trims` on so any tiny RAW-vs-thumbnail shape difference is trimmed around the crop's
+                        // centre and Fill Frame always satisfies `coversFrame` without thin black bars.
+                        trims = true
+                        usedPeopleCrop = !cropSubjects.heads.isEmpty
                     }
                 }
                 if trims, let effectiveTargetAspect {
@@ -2491,6 +2502,11 @@ extension ProductionExport {
                     let height = min(crop.height, crop.width / effectiveTargetAspect).rounded(.down)
                     crop = CGRect(x: (crop.midX - width / 2).rounded(.down), y: (crop.midY - height / 2).rounded(.down),
                                   width: width, height: height)
+                }
+                if usedPeopleCrop {
+                    let beforeArea = sourceCrop.width * sourceCrop.height
+                    let afterArea = crop.width * crop.height
+                    croppedAroundPeople = beforeArea > 0 && (beforeArea - afterArea) / beforeArea > 0.015
                 }
             }
             guard crop.width > 0, crop.height > 0 else { throw LuttyError.message("Export crop is empty.") }

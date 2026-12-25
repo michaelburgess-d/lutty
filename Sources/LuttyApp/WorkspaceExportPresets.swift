@@ -168,12 +168,15 @@ extension Workspace {
     /// any media is added.
     func startNewProjectExportPresets(_ configuration: ProjectExportConfiguration, kind: ProjectKind) {
         let settings = configuration.mediaEdit
+        exportFramingIsAutomatic = true
         exportMediaMode = kind == .reel ? .video : .photo
         exportMediaModeManuallyPinned = false
         lastAutoFollowedMediaKind = nil
         if let saved = UserExportPresetStore.shared.preset(id: settings.activePresetID) {
             loadUserExportPresets()
             selectUserExportPreset(saved)
+        } else {
+            updateDefaultFramingForPresetChange()
         }
         newProjectExportPresetIDs = [.photo: settings.photoPresetID, .video: settings.videoPresetID]
     }
@@ -241,24 +244,39 @@ extension Workspace {
 
     /// Default framing for the currently selected preset and media mode.
     var defaultExportAspectForCurrentPreset: ExportAspect {
-        (selectedUserExportPresetID == nil
-            && exportMediaMode == .photo
-            && ExportPresetCatalog.defaultsToFillFrameForPhoto(exportTarget.rawValue))
-            ? .set : .keep
+        let raw = ExportFramingState.automaticAspect(
+            for: exportTarget.rawValue,
+            isVideo: exportMediaMode == .video,
+            isUserPreset: selectedUserExportPresetID != nil
+        )
+        return ExportAspect(rawValue: raw) ?? .keep
     }
 
-    /// Applies Fill Frame by default for built-in Instagram photo presets, and clears it when leaving unless the
-    /// person chose Fill Frame themselves.
+    /// Framing (`aspect`) for one file in a single, mixed, or batch export, following a saved preset's aspect,
+    /// automatic Instagram photo Fill Frame while `exportFramingIsAutomatic` is on, or the user's chosen framing.
+    func resolvedExportAspect(for presetID: String, isVideo: Bool, userPreset: UserExportPreset? = nil) -> ExportAspect {
+        if let saved = userPreset.flatMap({ ExportAspect(rawValue: $0.aspect) }) {
+            return saved
+        }
+        if exportFramingIsAutomatic {
+            let raw = ExportFramingState.automaticAspect(for: presetID, isVideo: isVideo, isUserPreset: false)
+            return ExportAspect(rawValue: raw) ?? .keep
+        }
+        return exportAspect
+    }
+
+    /// Applies Fill Frame by default for built-in Instagram photo presets while automatic framing is on.
     func updateDefaultFramingForPresetChange() {
         guard !isApplyingSavedExportPreset else { return }
-        if defaultExportAspectForCurrentPreset == .set {
-            if exportAspect == .keep && exportFill == .color {
-                exportAspect = .set
-                exportAspectSetByPreset = true
-            }
-        } else if exportAspectSetByPreset {
-            exportAspect = .keep
-            exportAspectSetByPreset = false
+        var state = ExportFramingState(aspect: exportAspect.rawValue, isAutomatic: exportFramingIsAutomatic)
+        state.updateForPreset(
+            exportTarget.rawValue,
+            isVideo: exportMediaMode == .video,
+            isUserPreset: selectedUserExportPresetID != nil
+        )
+        let resolved = ExportAspect(rawValue: state.aspect) ?? .keep
+        if exportAspect != resolved {
+            exportAspect = resolved
         }
     }
 
@@ -298,7 +316,7 @@ extension Workspace {
         newProjectExportPresetIDs = [:]
         isApplyingSavedExportPreset = true
         defer { isApplyingSavedExportPreset = false }
-        exportAspectSetByPreset = false
+        exportFramingIsAutomatic = false
         selectedUserExportPresetID = preset.id
         exportMediaMode = preset.mediaKind
         if let selection {
@@ -622,9 +640,14 @@ extension Workspace {
             let targetBytes: Int64? = (!isVideo && autoFit8MB) ? InstagramPreflight.stillAutoFitTargetBytes : nil
             let batchAspect = batchExportMode == .carousel
                 ? batchCarouselOptions.aspect
-                : (savedUserPreset?.aspect
-                    ?? ((!isVideo && ExportPresetCatalog.defaultsToFillFrameForPhoto(effectiveBaseID))
-                        ? ExportAspect.set.rawValue : ExportAspect.keep.rawValue))
+                : resolvedExportAspect(for: effectiveBaseID, isVideo: isVideo, userPreset: savedUserPreset).rawValue
+            let batchFill: ProductionExport.FillMode? = if batchExportMode == .carousel {
+                batchCarouselOptions.fill
+            } else if batchAspect == ExportAspect.keep.rawValue {
+                exportFill
+            } else {
+                nil
+            }
             let notices = InstagramPreflight.evaluate(
                 preset: effectiveBaseID,
                 isVideo: isVideo,
@@ -632,7 +655,7 @@ extension Workspace {
                 height: height,
                 crop: CGRect(x: 0, y: 0, width: width, height: height),
                 aspect: batchAspect,
-                fill: batchExportMode == .carousel ? batchCarouselOptions.fill : nil,
+                fill: batchFill,
                 duration: duration,
                 dynamicRange: .sdr,
                 sourceIsHDR: false,
@@ -721,8 +744,7 @@ extension Workspace {
                 let target = userPreset.flatMap { ExportTarget(rawValue: $0.basePreset) }
                     ?? ExportTarget(rawValue: presetID)
                     ?? (isVideo ? .customVideo : .customPhoto)
-                let defaultAspect: ExportAspect = (!isVideo && ExportPresetCatalog.defaultsToFillFrameForPhoto(presetID)) ? .set : .keep
-                let aspect = userPreset.flatMap { ExportAspect(rawValue: $0.aspect) } ?? defaultAspect
+                let aspect = resolvedExportAspect(for: presetID, isVideo: isVideo, userPreset: userPreset)
                 let directory = defaultExportDirectory(for: source, batch: true)
 
                 var settings: [String: String]
@@ -767,6 +789,17 @@ extension Workspace {
                         settings["stripGPS"] = "true"
                     } else if userPreset != nil {
                         settings["stripGPS"] = "false"
+                    }
+                }
+                if userPreset == nil, aspect == .keep {
+                    if exportFill != .color {
+                        settings["fill"] = exportFill.rawValue
+                        if exportFill == .matte {
+                            settings["matteWidth"] = String(format: "%.3f", locale: Locale(identifier: "en_US_POSIX"), exportMatteWidth)
+                            settings["matteColor"] = exportMatteColor
+                        }
+                    } else if exportFillColor != "000000" {
+                        settings["fillColor"] = exportFillColor
                     }
                 }
 

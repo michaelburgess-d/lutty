@@ -393,24 +393,12 @@ extension FinishScreen {
     @discardableResult
     func copyFinished(to pasteboard: NSPasteboard? = nil) -> Bool {
         guard let files = outcome?.copyable, !files.isEmpty else { return false }
-        let missing = files.filter { !FileManager.default.fileExists(atPath: $0.path) }
-        guard missing.isEmpty else {
-            say(missing.count == 1
-                ? "\(missing[0].lastPathComponent) was moved or deleted."
-                : "Some exported files were moved or deleted.")
-            return false
-        }
         let board = pasteboard ?? (workspace.isCaptureSession
             ? NSPasteboard(name: .init("LuttyCaptureSession"))
             : .general)
-        guard DeskClipboard.copy(files, to: board) else {
-            say("Could not copy to the clipboard. Try again.")
-            return false
-        }
-        say(files.count == 1
-            ? "Copied. Press ⌘V in the chat."
-            : "Copied \(files.count) files. Press ⌘V in the chat.")
-        return true
+        let result = ExportClipboard.copy(files, to: board)
+        say(result.message)
+        return result.succeeded
     }
 
     // MARK: Progress

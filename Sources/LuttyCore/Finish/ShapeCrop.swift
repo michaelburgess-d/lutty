@@ -207,7 +207,7 @@ internal actor ExportSubjectsCache {
     }
 
     private static func key(for source: URL, geometry: PictureGeometry) -> Key {
-        let resolved = source.standardizedFileURL
+        let resolved = source.resolvingSymlinksInPath().standardizedFileURL
         let values = try? resolved.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
         return Key(
             path: resolved.path,

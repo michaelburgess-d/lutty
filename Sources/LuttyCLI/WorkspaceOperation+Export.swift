@@ -231,7 +231,7 @@ extension WorkspaceOperation {
 
     private static func defaultAspect(for preset: Preset, isVideo: Bool, settings: [String: String]) -> String {
         if let mode = preset.aspectMode { return mode }
-        if !isVideo, !preset.isUserPreset, settings["fill"] == nil,
+        if !isVideo, !preset.isUserPreset, settings["fill"] == nil, settings["fillColor"] == nil,
            ExportPresetCatalog.defaultsToFillFrameForPhoto(preset.id) {
             return "set"
         }

@@ -259,6 +259,19 @@ def export_quick(cli, root):
     ig_keep_preview = cli.call("export", "preview", root / "ig-keep-preview.png", "--preset", "instagram-feed", "--aspect", "keep")
     assert ig_keep_preview["padding"] is True, ig_keep_preview
 
+    ig_fill_color_plan = cli.call(
+        "export", "plan", root / "ig-fillcolor-plan",
+        "--preset", "instagram-feed",
+        "--settings", '{"fillColor":"112233"}',
+    )
+    assert ig_fill_color_plan["aspect"] == "keep", ig_fill_color_plan
+    ig_fill_color_preview = cli.call(
+        "export", "preview", root / "ig-fillcolor-preview.png",
+        "--preset", "instagram-feed",
+        "--settings", '{"fillColor":"112233"}',
+    )
+    assert ig_fill_color_preview["padding"] is True, ig_fill_color_preview
+
     # `export run --copy` rejects `--enqueue`, and copies finished outputs in order onto a named pasteboard.
     cli.call("export", "run", root / "copy-enqueue", "--copy", "--enqueue", expected=("E_USAGE", 2))
     from urllib.parse import unquote, urlparse
@@ -317,6 +330,20 @@ def export_quick(cli, root):
             Path(p).resolve() for p in png_outs
         ], pb_png_items
         assert all(item["hasJpeg"] is False for item in pb_png_items), pb_png_items
+
+        # A `--copy` run that exports nothing reports `copied: false` and leaves the named pasteboard intact.
+        cli.call("media", "select", first)
+        copy_none = cli.call(
+            "export", "run", root / "copy-none",
+            "--preset", "instagram-reel",
+            "--copy",
+            env_overrides={"LUTTY_PASTEBOARD": pb_name},
+        )
+        assert copy_none["jobs"] == [] and copy_none["copied"] is False, copy_none
+        pb_after_none = json.loads(subprocess.check_output(["osascript", "-l", "JavaScript", "-e", read_pb_js], text=True))
+        assert [Path(unquote(urlparse(item["url"]).path)).resolve() for item in pb_after_none] == [
+            Path(p).resolve() for p in png_outs
+        ], pb_after_none
     finally:
         subprocess.run(["osascript", "-l", "JavaScript", "-e", clear_pb_js], capture_output=True)
 

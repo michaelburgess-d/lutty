@@ -2010,8 +2010,9 @@ final class Workspace: ObservableObject {
     @Published var exportAspect = ExportAspect.keep {
         didSet { if !isApplyingSavedExportPreset && oldValue != exportAspect { detachUserExportPresetIfNeeded() } }
     }
-    /// True while `exportAspect == .set` was applied automatically for a built-in Instagram photo preset.
-    var exportAspectSetByPreset = false
+    /// True while automatic framing is active (built-in Instagram photo presets default to Fill Frame until the user
+    /// chooses a framing, loads a saved preset, or opens a saved project; Reset and new projects turn it back on).
+    var exportFramingIsAutomatic = true
     @Published var exportFill = ProductionExport.FillMode.color {
         didSet { if !isApplyingSavedExportPreset && oldValue != exportFill { detachUserExportPresetIfNeeded() } }
     }
@@ -2023,7 +2024,12 @@ final class Workspace: ObservableObject {
     }
     /// Padding colour for Color fill on JPEG and video. Black keeps a custom JPEG's background as its padding.
     @Published var exportFillColor = "000000" {
-        didSet { if !isApplyingSavedExportPreset && oldValue != exportFillColor { detachUserExportPresetIfNeeded() } }
+        didSet {
+            if !isApplyingSavedExportPreset && oldValue != exportFillColor {
+                detachUserExportPresetIfNeeded()
+                if exportFillColor != "000000" { exportFramingIsAutomatic = false }
+            }
+        }
     }
     @Published var exportDirectory: URL?
     @Published var deliveryBudget = DeliveryBudget() {
