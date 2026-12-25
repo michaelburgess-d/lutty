@@ -9,6 +9,9 @@ Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet u
 - **All Sources records only the screen you chose** — With Screen set to None, Lutty records the camera and microphone and says no screen is chosen.
 - **Slides stay with their project** — Switching projects clears attached slides and backgrounds, and Stream says when an overlay picture is missing.
 - **Quick Export repeats your latest export** — It repeats the export you asked for last, even if an older one finishes later. When a file in a group fails, Activity says which.
+- **Remembered tweaks stay** — Tweaks added by Auto Adjust or Enhance stay when you turn Normalise Source off, and the preview always shows them.
+- **Smoother Reels** — A clip no longer freezes at its end on a slow beat, and the playhead stays with its shot when you reorder.
+- **Moved originals are found** — The Shared list finds a file you moved on the same disk, even if another file took its place.
 - **Style & Send shows tiles sooner** — Tiles appear before capture times are read, one notice covers files, slides and Reel, and holding ⌥← or ⌥→ is one undo step.
 - **Clip Sequences** — Make Clip Sequence… turns a long video into numbered clips, with shapes, captions beside each clip and a chapter list.
 - **Clip titles from what is said** — Suggest Titles names each clip in a Clip Sequence from its first sentence, using a saved transcript or subtitles, and keeps the titles you typed.
