@@ -486,10 +486,15 @@ public enum ClipExport {
                                         transitions: transitions
                                     )
                                     if input.plan.runs.contains(where: { $0.sourceFrames != nil }) {
-                                        var gain = try await AudioEditing.gain(
-                                            for: input, edits: resolvedFullGrade.audio,
-                                            delivery: delivery, tapes: calibration.tapes
-                                        )
+                                        let (edits, tapes) = (resolvedFullGrade.audio, calibration.tapes)
+                                        var gain = try await AudioReadback.run(
+                                            timeout: .seconds(45), phase: "measuring loudness"
+                                        ) { state in
+                                            try await AudioEditing.gain(
+                                                for: input, edits: edits, delivery: delivery, tapes: tapes,
+                                                recordProgress: { state.recordProgress() }
+                                            )
+                                        }
                                         var calibratedCeiling: Double?
                                         if trackPlan.verifiesAAC {
                                             try Task.checkCancellation()
@@ -531,16 +536,20 @@ public enum ClipExport {
                                         for: track, transitions: transitions, levels: fullVideo.shotLevels
                                     )
                                 }
-                                if let analysis = try await AudioEditing.measureLoudness(
-                                    for: fullVideo.asset,
-                                    edits: resolvedFullGrade.audio,
-                                    deliveries: deliveries,
-                                    boundaryPlans: calibration.boundaryPlans,
-                                    transitions: transitions,
-                                    levels: fullVideo.shotLevels,
-                                    tracks: fullVideo.audio,
-                                    tapes: calibration.tapes
-                                ) {
+                                let media = UncheckedBox((asset: fullVideo.asset, tracks: fullVideo.audio))
+                                let (edits, levels) = (resolvedFullGrade.audio, fullVideo.shotLevels)
+                                let (plans, tapes) = (calibration.boundaryPlans, calibration.tapes)
+                                let measured = try await AudioReadback.run(
+                                    timeout: .seconds(45), phase: "measuring loudness"
+                                ) { state in
+                                    try await AudioEditing.measureLoudness(
+                                        for: media.value.asset, edits: edits, deliveries: deliveries,
+                                        boundaryPlans: plans, transitions: transitions, levels: levels,
+                                        tracks: media.value.tracks, tapes: tapes,
+                                        recordProgress: { state.recordProgress() }
+                                    )
+                                }
+                                if let analysis = measured {
                                     for audioTrack in fullVideo.audio {
                                         try Task.checkCancellation()
                                         guard let trackPlan = trackPlans[audioTrack.trackID],

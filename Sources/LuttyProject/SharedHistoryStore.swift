@@ -33,6 +33,9 @@ public struct SharedItem: Codable, Equatable, Identifiable, Sendable {
     public var outputPaths: [String]
     public var projectID: UUID?
     public var projectPath: String?
+    /// The virtual copy that was shared, when it wasn't the file itself. The edit belongs to that copy.
+    public var virtualCopyID: UUID?
+    public var virtualCopyName: String?
     /// Filename of the kept original inside `Originals/` beside `shared.json`, if one was saved.
     public var keptCopyFileName: String?
     /// Recorded byte size of the kept copy when stored.
@@ -56,6 +59,8 @@ public struct SharedItem: Codable, Equatable, Identifiable, Sendable {
         outputPaths: [String] = [],
         projectID: UUID? = nil,
         projectPath: String? = nil,
+        virtualCopyID: UUID? = nil,
+        virtualCopyName: String? = nil,
         keptCopyFileName: String? = nil,
         keptCopySize: Int64? = nil,
         pendingCopy: Bool = false,
@@ -75,6 +80,8 @@ public struct SharedItem: Codable, Equatable, Identifiable, Sendable {
         self.outputPaths = outputPaths
         self.projectID = projectID
         self.projectPath = projectPath
+        self.virtualCopyID = virtualCopyID
+        self.virtualCopyName = virtualCopyName
         self.keptCopyFileName = keptCopyFileName
         self.keptCopySize = keptCopySize
         self.pendingCopy = pendingCopy
@@ -96,6 +103,8 @@ public struct SharedItem: Codable, Equatable, Identifiable, Sendable {
         case outputPaths
         case projectID
         case projectPath
+        case virtualCopyID
+        case virtualCopyName
         case keptCopyFileName
         case keptCopySize
         case pendingCopy
@@ -118,6 +127,8 @@ public struct SharedItem: Codable, Equatable, Identifiable, Sendable {
         outputPaths = try container.decodeIfPresent([String].self, forKey: .outputPaths) ?? []
         projectID = try container.decodeIfPresent(UUID.self, forKey: .projectID)
         projectPath = try container.decodeIfPresent(String.self, forKey: .projectPath)
+        virtualCopyID = try container.decodeIfPresent(UUID.self, forKey: .virtualCopyID)
+        virtualCopyName = try container.decodeIfPresent(String.self, forKey: .virtualCopyName)
         keptCopyFileName = try container.decodeIfPresent(String.self, forKey: .keptCopyFileName)
         keptCopySize = try container.decodeIfPresent(Int64.self, forKey: .keptCopySize)
         pendingCopy = try container.decodeIfPresent(Bool.self, forKey: .pendingCopy) ?? false
@@ -142,6 +153,8 @@ public struct SharedItem: Codable, Equatable, Identifiable, Sendable {
         }
         try container.encodeIfPresent(projectID, forKey: .projectID)
         try container.encodeIfPresent(projectPath, forKey: .projectPath)
+        try container.encodeIfPresent(virtualCopyID, forKey: .virtualCopyID)
+        try container.encodeIfPresent(virtualCopyName, forKey: .virtualCopyName)
         try container.encodeIfPresent(keptCopyFileName, forKey: .keptCopyFileName)
         try container.encodeIfPresent(keptCopySize, forKey: .keptCopySize)
         if pendingCopy {
@@ -544,6 +557,7 @@ public actor SharedHistoryStore {
                let matchIndex = updated.firstIndex(where: { existing in
                    existing.normalizedOriginalPath == incomingOriginal
                        && existing.destinationID == incomingDest
+                       && existing.virtualCopyID == storedItem.virtualCopyID
                        && existing.edit.withoutBookmark() == incomingEdit
                        && Self.isSameVersion(existing, storedItem)
                        && abs(storedItem.date.timeIntervalSince(existing.date)) <= Self.dedupWindowSeconds
@@ -868,7 +882,8 @@ public actor SharedHistoryStore {
         projectPath: String? = nil,
         date: Date = Date()
     ) async -> SharedItem? {
-        // A virtual copy has no file of its own: the entry keeps the real file, with the copy's edit.
+        // A virtual copy has no file of its own: the entry keeps the real file, with the copy's edit and which copy it was.
+        let virtualCopyID = VirtualCopyKey.parts(of: source.path)?.id
         let standardizedSource = source.mediaFile.standardizedFileURL
         let standardizedOutputs = outputs.map(\.standardizedFileURL)
         let isVideo = GradeEngine.isVideo(standardizedSource)
@@ -903,6 +918,8 @@ public actor SharedHistoryStore {
             outputPaths: canonicalOutputs,
             projectID: projectID,
             projectPath: canonicalProject,
+            virtualCopyID: virtualCopyID,
+            virtualCopyName: virtualCopyID.map { _ in VirtualCopyNames.name(of: source.path) },
             pendingCopy: needsCopy,
             edit: edit.withoutBookmark()
         )

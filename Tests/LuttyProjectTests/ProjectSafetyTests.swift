@@ -378,7 +378,9 @@ struct ProjectSafetyTests {
             // A shared virtual copy keeps its edit with the real file, because nothing is at the copy's own path.
             let copiedPhoto = dir.appending(path: "copied-photo.jpg")
             try Data("photo".utf8).write(to: copiedPhoto, options: .atomic)
-            let virtualCopy = URL(fileURLWithPath: VirtualCopyKey.path(copying: copiedPhoto.path, id: UUID()))
+            let copyID = UUID()
+            let virtualCopy = URL(fileURLWithPath: VirtualCopyKey.path(copying: copiedPhoto.path, id: copyID))
+            VirtualCopyNames.set("Mono", for: virtualCopy.path)
             let sharedCopy = try #require(await SharedHistoryStore.recordShareOffMain(
                 store: sharedStore, source: virtualCopy, outputs: [], edit: richEdit,
                 destinationID: "whatsapp", destinationName: "WhatsApp"))
@@ -386,6 +388,14 @@ struct ProjectSafetyTests {
             #expect(sharedCopy.originalBookmark != nil)
             #expect(sharedCopy.originalFileSize == 5)
             #expect(sharedCopy.edit == richEdit.withoutBookmark())
+            // It says which copy that was, or reopening it would put the copy's edit on the photo itself.
+            #expect(await sharedStore.item(id: sharedCopy.id)?.virtualCopyID == copyID)
+            #expect(sharedCopy.virtualCopyName == "Mono")
+            let samePhoto = try #require(await SharedHistoryStore.recordShareOffMain(
+                store: sharedStore, source: copiedPhoto, outputs: [], edit: richEdit,
+                destinationID: "whatsapp", destinationName: "WhatsApp"))
+            #expect(samePhoto.id != sharedCopy.id && samePhoto.virtualCopyID == nil)
+            _ = try await sharedStore.remove(id: samePhoto.id)
             let reopenedCopy = await sharedStore.resolveForOpen(sharedCopy)
             #expect(reopenedCopy.resolvedOriginalURL?.standardizedFileURL == copiedPhoto.standardizedFileURL)
             _ = try await sharedStore.remove(id: sharedCopy.id)

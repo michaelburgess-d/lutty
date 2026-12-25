@@ -364,7 +364,9 @@ extension Workspace {
         guard isStillOpen() else { return }
 
         if activeProject?.isReadOnly == true {
-            handleReadOnlySharedOpen(originalURL: originalURL, edit: edit, notice: opened.restoredNotice)
+            let copy = opened.item.virtualCopyID.map { Self.virtualCopy($0, of: originalURL) }
+            handleReadOnlySharedOpen(originalURL: copy.flatMap { media.contains($0) ? $0 : nil } ?? originalURL,
+                                     edit: edit, notice: opened.restoredNotice)
             return
         }
 
@@ -399,7 +401,16 @@ extension Workspace {
             return
         }
 
-        let outcome = restoreSharedEdit(edit.withoutBookmark(), onto: originalURL, recordUndo: true)
+        // The edit of a virtual copy goes back to that copy, never over the edit the file itself has.
+        var target = originalURL
+        if let id = opened.item.virtualCopyID, activeProject?.kind == .mediaEdit {
+            target = Self.virtualCopy(id, of: originalURL)
+            guard media.contains(target) else {
+                remakeSharedVirtualCopy(of: originalURL, for: opened)
+                return
+            }
+        }
+        let outcome = restoreSharedEdit(edit.withoutBookmark(), onto: target, recordUndo: true)
         if outcome.changed {
             let editNotice = "This is the edit you shared. Undo brings back the later one."
             let notice = opened.restoredNotice.map { "\($0) \(editNotice)" } ?? editNotice
@@ -408,6 +419,29 @@ extension Workspace {
         } else if let restoredNotice = opened.restoredNotice {
             status = restoredNotice
             lastCommandNotice = restoredNotice
+        }
+        succeeded(doing: Self.openingSharedItem)
+        projectSession.clearError(doing: Self.openingSharedItem)
+    }
+
+    private static func virtualCopy(_ id: UUID, of file: URL) -> URL {
+        URL(fileURLWithPath: VirtualCopyKey.path(copying: LibraryPathKey.normalizedFilePath(file.path), id: id))
+    }
+
+    /// The virtual copy that was shared has been deleted, so its edit opens as a new copy, under its old name if that is free.
+    private func remakeSharedVirtualCopy(of originalURL: URL, for opened: SharedItemInProject) {
+        let name = opened.item.virtualCopyName ?? "Shared"
+        let isFree = !virtualCopies(of: originalURL).contains {
+            virtualCopyName(of: $0)?.localizedCaseInsensitiveCompare(name) == .orderedSame
+        }
+        if let problem = createVirtualCopy(of: originalURL, named: isFree ? name : nil,
+                                           from: EditSnapshot(name: name, edit: opened.item.edit)) {
+            presentSharedMessage(Self.sentence(problem, then: opened.restoredNotice), doing: Self.openingSharedItem)
+            return
+        }
+        if let notice = opened.restoredNotice {
+            status = "\(notice) \(status)"
+            lastCommandNotice = status
         }
         succeeded(doing: Self.openingSharedItem)
         projectSession.clearError(doing: Self.openingSharedItem)
