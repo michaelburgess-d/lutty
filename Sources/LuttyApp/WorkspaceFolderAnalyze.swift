@@ -5,7 +5,7 @@ import LuttyRecord
 import SwiftUI
 import LuttyProject
 
-// Analyse on Open (NEXT-FEATURES.md:107). An opt-in setting on the open folder queues capture metadata (plan 53),
+// Analyse on Open. An opt-in setting on the open folder queues capture metadata (plan 53),
 // cull scores (plan 51) and moments (plan 54, when available) as low-priority background jobs, visible in Jobs
 // and paused during playback, export or workflows. When enabled, a real macOS FSEventStream (`FolderWatcher`)
 // also watches the open folder so newly arriving media files are added and analysed automatically.

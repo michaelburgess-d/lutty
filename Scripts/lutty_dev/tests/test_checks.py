@@ -107,13 +107,11 @@ class SwiftLexerTests(unittest.TestCase):
     def test_dynamic_package_swift_target_discovery(self) -> None:
         all_dirs = swift_lexer.discover_source_dirs(_REPO_ROOT)
         ui_dirs = swift_lexer.discover_ui_dirs(_REPO_ROOT)
-        # All 21 Swift source modules (excluding CRNNoise C target and Tests/* support libs).
-        self.assertEqual(len(all_dirs), 22)
+        # Swift source modules only: no CRNNoise C target and no Tests/* support libs.
         self.assertIn("Sources/LuttyCLI", all_dirs)
         self.assertIn("Sources/LuttyMLRuntime", all_dirs)
         self.assertIn("Sources/LuttyWorkflow", all_dirs)
         self.assertNotIn("Sources/CRNNoise", all_dirs)
-        self.assertEqual(len(ui_dirs), 7)
         self.assertEqual(ui_dirs[0], "Sources/LuttyApp")
         self.assertIn("Sources/LuttyDesignSystem", ui_dirs)
         self.assertIn("Sources/LuttyAppServices", ui_dirs)

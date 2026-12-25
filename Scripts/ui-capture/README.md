@@ -3,7 +3,7 @@
 Screenshots of every Lutty tab, mode, section, popover and menu, taken in the background. The capture doesn't take focus from the person using the Mac and doesn't need Screen Recording permission. Use it for UX reviews, docs and before/after comparisons.
 
 ```sh
-Scripts/ui-capture/lutty_ui.py tour --examples            # full tour of /Volumes/Shared/lutty/Lutty.app
+Scripts/ui-capture/lutty_ui.py tour --examples            # full tour of dist/Lutty.app
 Scripts/ui-capture/lutty_ui.py tour --app dist/Lutty.app --out /path/to/out
 Scripts/ui-capture/lutty_ui.py project-tour --app dist/Lutty.app --out /path/to/out
 ```
