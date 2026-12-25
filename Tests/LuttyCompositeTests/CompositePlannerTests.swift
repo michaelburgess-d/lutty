@@ -101,6 +101,7 @@ struct CompositePlannerTests {
 
         try cutKeepsEveryRecordingInStep()
         try cutRecordingKeepsShowingTheRightRegion()
+        try videoTimingMismatchWarningChecks()
     }
 
     /// One cut through a take whose screen started a second late and whose camera is already trimmed.
@@ -185,6 +186,92 @@ struct CompositePlannerTests {
         // A stretch whose scene was deleted stays hidden, wherever cuts move it.
         project.scenes.removeAll { $0.id == "scene-s3" }
         #expect(try shown(cutting: [0..<5]) == ["s1", "s2", "s2", nil, nil, "s4", "s4"])
+    }
+
+    /// Per-file Video timing edits warn only when recordings of one take map time differently.
+    private func videoTimingMismatchWarningChecks() throws {
+        let dur20 = TimelineEdits.roundedTime(20)
+        let dur19 = TimelineEdits.roundedTime(19)
+        let take = CompositeProject(
+            id: "mismatch", name: "Mismatch",
+            sources: [
+                CompositeSource(id: "cam", path: "/cam.mov", role: .camera, offsetSeconds: 0, durationSeconds: 20, hasAudio: true),
+                CompositeSource(id: "scr", path: "/scr.mov", role: .screen, offsetSeconds: 1, durationSeconds: 19),
+                CompositeSource(id: "music", path: "/music.m4a", role: .music, durationSeconds: 20),
+                CompositeSource(id: "bg", path: "/bg.mov", role: .background, durationSeconds: 20),
+                CompositeSource(id: "still", path: "/slide.png", role: .content, isStillImage: true),
+            ],
+            scenes: [CompositeScene(id: "s1", startSeconds: 0, layoutID: "presenter", focusSourceID: "scr", cameraSourceID: "cam")]
+        )
+
+        func cutEdit(keeping ranges: [Range<Double>], duration: CMTime) throws -> CompositeSourceEditOverrides {
+            var timeline = TimelineEdits()
+            try #require(timeline.keepOnly(
+                sourceRanges: ranges.map { TimelineEdits.roundedTime($0.lowerBound)..<TimelineEdits.roundedTime($0.upperBound) },
+                sourceDuration: duration
+            ))
+            return CompositeSourceEditOverrides(timeMap: timeline.timeMap(sourceDuration: duration), timeline: timeline)
+        }
+
+        // Unedited recordings, or edits that don't change timing (colour, audio, shot volumes), never warn.
+        #expect(CompositePlanner.videoTimingMismatchWarning(for: take, sourceEdits: [:]) == nil)
+        var colourAndVolume = Grade()
+        colourAndVolume.picture.exposure = 0.5
+        colourAndVolume.audio.gainDB = 3.0
+        var shotVolTimeline = TimelineEdits()
+        _ = try #require(shotVolTimeline.split(at: TimelineEdits.roundedTime(5), sourceDuration: dur20))
+        let firstSegID = try #require(shotVolTimeline.segments(sourceDuration: dur20).first?.id)
+        #expect(shotVolTimeline.setShotVolume(segmentID: firstSegID, gainDB: 3.0, sourceDuration: dur20))
+        colourAndVolume.timeline = shotVolTimeline
+        let nonTimingOverride = CompositeSourceEditOverrides.from(grade: colourAndVolume, sourceDuration: dur20)
+        #expect(nonTimingOverride.timeMap != nil)
+        #expect(CompositePlanner.videoTimingMismatchWarning(for: take, sourceEdits: ["cam": nonTimingOverride]) == nil)
+
+        // Music or background cuts alone do not trigger a take mismatch.
+        let musicCut = try cutEdit(keeping: [2..<18], duration: dur20)
+        #expect(CompositePlanner.videoTimingMismatchWarning(for: take, sourceEdits: ["music": musicCut, "bg": musicCut]) == nil)
+
+        // Single edited recording beside an unedited one warns with the exact message.
+        let camCut = try cutEdit(keeping: [0..<5, 8..<20], duration: dur20)
+        let warning = CompositePlanner.videoTimingMismatchWarning(for: take, sourceEdits: ["cam": camCut])
+        #expect(warning == "Camera and Screen have different cuts, so they may be out of step. Use Remove Passage here to cut both.")
+
+        // Matching cut on Screen, accounting for its +1 s offset (native 4..<7 == master 5..<8), clears the warning.
+        let scrMatchingCut = try cutEdit(keeping: [0..<4, 7..<19], duration: dur19)
+        #expect(CompositePlanner.videoTimingMismatchWarning(for: take, sourceEdits: ["cam": camCut, "scr": scrMatchingCut]) == nil)
+
+        // Same native timestamps (5..<8) on Screen with +1 s offset means master 6..<9, which is out of step -> warns.
+        let scrOffsetWrongCut = try cutEdit(keeping: [0..<5, 8..<19], duration: dur19)
+        #expect(CompositePlanner.videoTimingMismatchWarning(for: take, sourceEdits: ["cam": camCut, "scr": scrOffsetWrongCut]) == warning)
+
+        // Speed change on Camera without matching speed on Screen warns.
+        let doubleRate = try #require(RationalRate(numerator: 2, denominator: 1))
+        let fastCamMap = TimelineTimeMap(
+            segments: [TimelineSegment(kind: .clip, rationalRate: doubleRate, startTime: .zero,
+                                       endTime: TimelineEdits.roundedTime(10), sourceStartTime: .zero, sourceEndTime: dur20)],
+            sourceDuration: dur20
+        )
+        #expect(CompositePlanner.videoTimingMismatchWarning(for: take, sourceEdits: ["cam": CompositeSourceEditOverrides(timeMap: fastCamMap)]) == warning)
+
+        // Two regions of the same recording file never warn against each other.
+        let singleFileRegions = CompositeProject(
+            id: "regions", name: "Regions",
+            sources: [
+                CompositeSource(id: "r1", path: "/class.mp4", role: .camera, durationSeconds: 20,
+                                region: CompositeSourceRegion(rect: .full, startSeconds: 0, endSeconds: 10)),
+                CompositeSource(id: "r2", path: "/class.mp4", role: .screen, durationSeconds: 20,
+                                region: CompositeSourceRegion(rect: .full, startSeconds: 10, endSeconds: 20)),
+            ],
+            scenes: [CompositeScene(id: "s1", startSeconds: 0, layoutID: "screen", focusSourceID: "r1")]
+        )
+        #expect(CompositePlanner.videoTimingMismatchWarning(for: singleFileRegions, sourceEdits: ["r1": camCut]) == nil)
+
+        // Composite's own Remove Passage cuts don't warn, and restoringRemovedPassages puts them all back.
+        let cutInComposite = try CompositePlanner.removing([5..<8], from: take)
+        #expect(cutInComposite.hasRemovedPassages)
+        #expect(CompositePlanner.videoTimingMismatchWarning(for: cutInComposite, sourceEdits: [:]) == nil)
+        let restored = CompositePlanner.restoringRemovedPassages(in: cutInComposite)
+        #expect(!restored.hasRemovedPassages)
     }
 
     @Test func audioPlanningSuppressesDuplicatesDefaultsSecondaryOffAndDucksMusic() throws {

@@ -69,6 +69,182 @@ extension CompositePlanner {
         return next
     }
 
+    /// Puts back every passage removed in Composite, leaving each file's own Video edits as they are.
+    public static func restoringRemovedPassages(in project: CompositeProject) -> CompositeProject {
+        var next = project
+        for index in next.sources.indices {
+            next.sources[index].removedRanges = []
+        }
+        return next
+    }
+
+    /// Returns a one-line warning when recordings of one take have different cuts or speeds of their own from Video,
+    /// or `nil` when every recording's own edits map time the same way (allowing for offsets).
+    ///
+    /// Ignores music, backgrounds, stills, two regions of the same file, and edits that do not change timing
+    /// (such as volume or colour).
+    public static func videoTimingMismatchWarning(
+        for project: CompositeProject,
+        sourceDurations: [String: CMTime] = [:],
+        sourceEdits: [String: CompositeSourceEditOverrides] = [:]
+    ) -> String? {
+        let baseDirectory = project.sourceSessionDirectory.flatMap { raw -> URL? in
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : URL(fileURLWithPath: trimmed, isDirectory: true).standardizedFileURL
+        }
+        var recordings: [CompositeSource] = []
+        var seenPaths: Set<String> = []
+        for source in project.sources {
+            guard !source.isStillImage, source.role != .music, source.role != .background else { continue }
+            let key = source.resolvedURL(relativeTo: baseDirectory).path
+            guard seenPaths.insert(key).inserted else { continue }
+            recordings.append(source)
+        }
+        guard recordings.count >= 2 else { return nil }
+
+        let maps = recordings.map { videoTimeMap(for: $0, sourceDurations: sourceDurations, sourceEdits: sourceEdits) }
+        guard maps.contains(where: { $0 != nil }) else { return nil }
+
+        let names = recordingNames(for: recordings)
+        for i in recordings.indices {
+            for j in (i + 1)..<recordings.count {
+                if !timingMapsMatch(recordings[i], mapA: maps[i], recordings[j], mapB: maps[j]) {
+                    return "\(names[i]) and \(names[j]) have different cuts, so they may be out of step. Use Remove Passage here to cut both."
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func videoTimeMap(
+        for source: CompositeSource,
+        sourceDurations: [String: CMTime],
+        sourceEdits: [String: CompositeSourceEditOverrides]
+    ) -> TimelineTimeMap? {
+        guard let override = sourceEdits[source.id] else { return nil }
+        if let timeMap = override.timeMap {
+            return isIdentityTiming(timeMap) ? nil : timeMap
+        }
+        if let timeline = override.timeline, timeline.changesPlayback {
+            let dur: CMTime? = sourceDurations[source.id]
+                ?? source.durationSeconds.flatMap { $0.isFinite && $0 > 0 ? TimelineEdits.roundedTime($0) : nil }
+            if let dur, TimelineTimeMath.isTimelineTime(dur), dur > .zero {
+                let map = timeline.timeMap(sourceDuration: dur)
+                return isIdentityTiming(map) ? nil : map
+            }
+        }
+        return nil
+    }
+
+    private static func isIdentityTiming(_ map: TimelineTimeMap) -> Bool {
+        guard map.sourceDuration > .zero else { return true }
+        var cursor: CMTime = .zero
+        for segment in map.segments {
+            guard segment.kind == .clip,
+                  segment.ramp == nil,
+                  segment.rationalRate?.isUnit ?? true,
+                  abs((segment.startTime - cursor).seconds) < 1e-4,
+                  abs((segment.sourceStartTime - segment.startTime).seconds) < 1e-4,
+                  abs((segment.sourceEndTime - segment.endTime).seconds) < 1e-4 else {
+                return false
+            }
+            cursor = segment.endTime
+        }
+        return abs((cursor - map.sourceDuration).seconds) < 1e-4
+    }
+
+    private static func timingMapsMatch(
+        _ a: CompositeSource, mapA: TimelineTimeMap?,
+        _ b: CompositeSource, mapB: TimelineTimeMap?
+    ) -> Bool {
+        switch (mapA, mapB) {
+        case (nil, nil):
+            return true
+        case (.some, nil), (nil, .some):
+            return false
+        case let (.some(mapA), .some(mapB)):
+            let offsetA = a.offsetSeconds
+            let offsetB = b.offsetSeconds
+            let endA = offsetA + mapA.editedDuration.seconds
+            let endB = offsetB + mapB.editedDuration.seconds
+            let overlapStart = max(offsetA, offsetB)
+            let overlapEnd = min(endA, endB)
+            if overlapEnd > overlapStart + 1e-4 {
+                var boundaries: [Double] = [overlapStart, overlapEnd]
+                for segment in mapA.segments {
+                    let s = offsetA + segment.startTime.seconds
+                    let e = offsetA + segment.endTime.seconds
+                    if s > overlapStart + 1e-5 && s < overlapEnd - 1e-5 { boundaries.append(s) }
+                    if e > overlapStart + 1e-5 && e < overlapEnd - 1e-5 { boundaries.append(e) }
+                }
+                for segment in mapB.segments {
+                    let s = offsetB + segment.startTime.seconds
+                    let e = offsetB + segment.endTime.seconds
+                    if s > overlapStart + 1e-5 && s < overlapEnd - 1e-5 { boundaries.append(s) }
+                    if e > overlapStart + 1e-5 && e < overlapEnd - 1e-5 { boundaries.append(e) }
+                }
+                boundaries.sort()
+                var unique: [Double] = []
+                for t in boundaries {
+                    if let last = unique.last, abs(t - last) < 1e-5 { continue }
+                    unique.append(t)
+                }
+                for (left, right) in zip(unique, unique.dropFirst()) where right - left > 1e-4 {
+                    for fraction in [0.25, 0.5, 0.75] {
+                        let master = left + (right - left) * fraction
+                        let localA = master - offsetA
+                        let localB = master - offsetB
+                        let sampleA = mapA.primarySample(atEditedTime: TimelineEdits.roundedTime(localA))
+                        let sampleB = mapB.primarySample(atEditedTime: TimelineEdits.roundedTime(localB))
+                        switch (sampleA, sampleB) {
+                        case (nil, nil):
+                            continue
+                        case (.some, nil), (nil, .some):
+                            return false
+                        case let (.some(sa), .some(sb)):
+                            guard sa.kind == sb.kind,
+                                  abs(sa.instantaneousRate - sb.instantaneousRate) < 1e-3 else {
+                                return false
+                            }
+                            let deltaA = sa.sourceTime.seconds - localA
+                            let deltaB = sb.sourceTime.seconds - localB
+                            if abs(deltaA - deltaB) > 0.01 { return false }
+                        }
+                    }
+                }
+            }
+            if endA < endB - 0.01, !reachesSourceEnd(mapA) { return false }
+            if endB < endA - 0.01, !reachesSourceEnd(mapB) { return false }
+            return true
+        }
+    }
+
+    private static func reachesSourceEnd(_ map: TimelineTimeMap) -> Bool {
+        guard map.sourceDuration > .zero else { return true }
+        guard let lastClip = map.segments.last(where: { $0.kind == .clip }) else { return false }
+        return abs((map.sourceDuration - lastClip.sourceEndTime).seconds) < 0.01
+    }
+
+    private static func recordingNames(for recordings: [CompositeSource]) -> [String] {
+        let roleCounts = Dictionary(recordings.map { ($0.role, 1) }, uniquingKeysWith: +)
+        return recordings.map { source in
+            if let label = source.label?.trimmingCharacters(in: .whitespacesAndNewlines), !label.isEmpty {
+                return label
+            }
+            if (roleCounts[source.role] ?? 0) == 1 {
+                switch source.role {
+                case .camera: return "Camera"
+                case .screen: return "Screen"
+                case .content: return "Content"
+                case .voice: return "Voice"
+                case .background: return "Background"
+                case .music: return "Music"
+                }
+            }
+            return URL(fileURLWithPath: source.path).deletingPathExtension().lastPathComponent
+        }
+    }
+
     /// The recording's own times that play between two edited times.
     private static func nativeRanges(playedFrom from: CMTime, to end: CMTime,
                                      in map: TimelineTimeMap) -> [CompositeRemovedRange] {
@@ -90,6 +266,18 @@ extension CompositePlanner {
                 result.append(range)
             }
         }
+    }
+}
+
+public extension CompositeProject {
+    /// True when at least one recording in the take can be cut by Remove Passage.
+    var hasCuttableRecordings: Bool {
+        sources.contains { !$0.isStillImage && $0.role != .music && $0.role != .background }
+    }
+
+    /// True when any recording in this project has passages removed in Composite.
+    var hasRemovedPassages: Bool {
+        sources.contains { !$0.removedRanges.isEmpty }
     }
 }
 
