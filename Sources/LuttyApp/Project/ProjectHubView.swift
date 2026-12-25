@@ -716,11 +716,11 @@ private struct DraftProjectRow: View {
     }
 
     private var statusPill: some View {
-        let label = draft.isDamaged ? "Needs attention" : (draft.ready ? "Ready" : "Not ready")
-        let symbol = draft.isDamaged ? "exclamationmark.triangle" : (draft.ready ? "checkmark.circle.fill" : "clock")
-        let tint: Color = draft.isDamaged ? LuttyTheme.warning : (draft.ready ? LuttyTheme.success : LuttyTheme.secondary)
+        let label = draft.isDamaged ? "Needs attention" : (draft.isBusy ? "Busy" : (draft.ready ? "Ready" : "Not ready"))
+        let symbol = draft.isDamaged ? "exclamationmark.triangle" : (draft.isBusy ? "clock" : (draft.ready ? "checkmark.circle.fill" : "clock"))
+        let tint: Color = draft.isDamaged ? LuttyTheme.warning : (!draft.isBusy && draft.ready ? LuttyTheme.success : LuttyTheme.secondary)
         let fill: Color = draft.isDamaged ? LuttyTheme.warning.opacity(0.16)
-            : (draft.ready ? LuttyTheme.success.opacity(0.16) : LuttyTheme.elevated)
+            : (!draft.isBusy && draft.ready ? LuttyTheme.success.opacity(0.16) : LuttyTheme.elevated)
         return HStack(spacing: 4) {
             Image(systemName: symbol).font(LuttyTheme.microFont.weight(.medium)).foregroundStyle(tint).accessibilityHidden(true)
             Text(label).font(LuttyTheme.microFont.weight(.medium)).foregroundStyle(LuttyTheme.primary)

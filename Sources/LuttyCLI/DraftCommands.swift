@@ -23,7 +23,7 @@ enum DraftCommands {
         do {
             switch command.command.id {
             case "draft create": return try await create(command)
-            case "draft list": return await list()
+            case "draft list": return try await list()
             case "draft update": return try await update(command)
             case "draft keep": return try await keep(command)
             case "draft discard": return try await discard(command)
@@ -38,7 +38,7 @@ enum DraftCommands {
     private static func create(_ command: Invocation) async throws -> [String: Any] {
         let name = command.arguments[0].trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { throw CLIError.usage("Draft name must not be empty.") }
-        let kind = try command["kind"].map(ProjectCommands.parseKind) ?? .edit
+        let kind = try command["kind"].map(ProjectCommands.parseKind) ?? .mediaEdit
         guard let asked = command["asked"]?.trimmingCharacters(in: .whitespacesAndNewlines), !asked.isEmpty else {
             throw CLIError.usage("Provide --asked TEXT describing what was requested.")
         }
@@ -52,6 +52,7 @@ enum DraftCommands {
         }
 
         let draftsDir = ProjectDraftStore.draftsDirectory()
+        try ProjectDraftStore.validateDraftsDirectory(draftsDir)
         try ProjectPackageStore.ensureNonSymlinkDirectory(at: draftsDir)
         let packageURL = ProjectDraftStore.uniquePackageURL(stem: name, in: draftsDir).url
         let metadata = ProjectDraftMetadata(asked: asked, decided: decided, ready: ready)
@@ -65,12 +66,13 @@ enum DraftCommands {
         ]
     }
 
-    private static func list() async -> [String: Any] {
+    private static func list() async throws -> [String: Any] {
         let draftsDir = ProjectDraftStore.draftsDirectory()
+        try ProjectDraftStore.validateDraftsDirectory(draftsDir)
         let drafts = await ProjectDraftStore.list(in: draftsDir).map { item -> [String: Any] in
             [
                 "name": item.name, "kind": item.kind?.cliName ?? NSNull(), "path": item.packageURL.path,
-                "asked": item.asked, "decided": item.decided, "ready": item.ready,
+                "asked": item.asked, "decided": item.decided, "ready": item.ready, "busy": item.isBusy,
                 "modifiedAt": Date.ISO8601FormatStyle(includingFractionalSeconds: true).format(item.modifiedAt),
                 "picture": item.pictureURL?.path ?? NSNull(), "problem": item.problem ?? NSNull(),
             ]
@@ -96,45 +98,48 @@ enum DraftCommands {
         let draftsDir = ProjectDraftStore.draftsDirectory()
         let url = try ProjectDraftStore.resolveDraftURL(command.arguments[0], draftsDirectory: draftsDir)
         let kept = try await ProjectDraftStore.keep(at: url, draftsDirectory: draftsDir, projectsDirectory: ProjectDraftStore.defaultProjectsDirectory())
-        try? DraftUndoStore.mutate { $0.removeAll { $0.key == DraftUndoEntry.kept(kept).key }; $0.insert(.kept(kept), at: 0) }
-        return [
-            "action": "keep", "name": kept.name, "fromPath": kept.fromURL.path, "path": kept.destinationURL.path,
-            "renamedForCollision": kept.renamedForCollision, "undoCommand": ["draft", "undo", kept.destinationURL.path],
+        var result: [String: Any] = [
+            "action": "keep", "name": kept.name, "fromPath": kept.fromURL.path,
+            "path": kept.destinationURL.path, "renamedForCollision": kept.renamedForCollision,
         ]
+        recordUndo(.kept(kept), into: &result)
+        return result
     }
 
     private static func discard(_ command: Invocation) async throws -> [String: Any] {
         let draftsDir = ProjectDraftStore.draftsDirectory()
+        let trashOp = try cliTrashOperation()
         let url = try ProjectDraftStore.resolveDraftURL(command.arguments[0], draftsDirectory: draftsDir)
-        let discarded = try await ProjectDraftStore.discard(at: url, draftsDirectory: draftsDir, allowContainedMedia: command["confirm"] != nil)
-        try? DraftUndoStore.mutate { $0.removeAll { $0.key == DraftUndoEntry.discarded(discarded).key }; $0.insert(.discarded(discarded), at: 0) }
-        return [
+        let discarded = try await ProjectDraftStore.discard(
+            at: url, draftsDirectory: draftsDir,
+            allowContainedMedia: command["confirm"] != nil,
+            confirmHint: "Pass --confirm to move it to the Trash.",
+            moveToTrash: trashOp
+        )
+        var result: [String: Any] = [
             "action": "discard", "name": discarded.name, "fromPath": discarded.fromURL.path,
             "trashPath": discarded.trashURL.path, "containedMediaPaths": discarded.containedMediaPaths,
-            "undoCommand": ["draft", "undo", discarded.trashURL.path],
         ]
+        recordUndo(.discarded(discarded), into: &result)
+        return result
     }
 
     private static func undo(_ command: Invocation) async throws -> [String: Any] {
         let draftsDir = ProjectDraftStore.draftsDirectory()
-        let entries = (try? DraftUndoStore.read()) ?? []
+        try ProjectDraftStore.validateDraftsDirectory(draftsDir)
+        let entries = try DraftUndoStore.read()
         let entry: DraftUndoEntry
         if let rawTarget = command.arguments.first {
             let key = LibraryPathKey.normalizedFolderPath(WorkspaceState.path(rawTarget))
-            if let matched = entries.first(where: { $0.key == key }) {
-                entry = matched
-            } else {
-                let trashURL = URL(fileURLWithPath: key, isDirectory: true).standardizedFileURL
-                guard (try? ProjectDraftStore.readMetadata(in: trashURL)) != nil else {
-                    throw CLIError.failed("E_PROJECT", "No recent keep or discard record was found for ‘\(rawTarget)’.")
-                }
-                entry = .discarded(DiscardedDraft(
-                    name: trashURL.deletingPathExtension().lastPathComponent,
-                    fromURL: draftsDir.appending(path: trashURL.lastPathComponent, directoryHint: .isDirectory),
-                    trashURL: trashURL
-                ))
+            guard let matched = entries.first(where: { $0.key == key }) else {
+                throw CLIError.failed("E_PROJECT", "No recent keep or discard record was found for ‘\(rawTarget)’.")
             }
+            entry = matched
         } else if let latest = entries.first {
+            if FileStatIdentity.stat(at: latest.targetURL) == nil {
+                try? DraftUndoStore.mutate { $0.removeAll { $0.key == latest.key } }
+                throw CLIError.failed("E_PROJECT", "‘\(latest.targetURL.lastPathComponent)’ is no longer at ‘\(latest.targetURL.path)’. Removed that undo entry.")
+            }
             entry = latest
         } else {
             throw CLIError.failed("E_PROJECT", "There is no recent keep or discard to undo.")
@@ -151,16 +156,45 @@ enum DraftCommands {
             return ["action": "discard", "undone": true, "name": record.name, "fromPath": record.trashURL.path, "path": restored.path]
         }
     }
+
+    private static func recordUndo(_ entry: DraftUndoEntry, into result: inout [String: Any]) {
+        do {
+            try DraftUndoStore.mutate {
+                $0.removeAll { $0.key == entry.key }
+                $0.insert(entry, at: 0)
+            }
+            result["undoCommand"] = ["draft", "undo", entry.targetURL.path]
+        } catch {
+            result["warning"] = "Could not save undo record: \(error.localizedDescription)"
+        }
+    }
+
+    /// CLI-only Trash override honouring an absolute `LUTTY_TRASH_DIR` path so tests never touch the real Trash.
+    private static func cliTrashOperation() throws -> ScratchProjectManager.TrashOperation {
+        guard let raw = ProcessInfo.processInfo.environment["LUTTY_TRASH_DIR"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else { return ScratchProjectManager.systemTrash }
+        guard raw.hasPrefix("/") else {
+            throw CLIError.failed("E_PROJECT", "LUTTY_TRASH_DIR must be an absolute path.")
+        }
+        let trashRoot = URL(fileURLWithPath: raw, isDirectory: true).standardizedFileURL
+        return { url in
+            try ProjectPackageStore.ensureNonSymlinkDirectory(at: trashRoot)
+            let target = ProjectDraftStore.uniquePackageURL(stem: url.deletingPathExtension().lastPathComponent, in: trashRoot).url
+            try FileManager.default.moveItem(at: url, to: target)
+            return target
+        }
+    }
 }
 
 private enum DraftUndoEntry: Codable {
     case kept(KeptDraft), discarded(DiscardedDraft)
-    var key: String {
+    var targetURL: URL {
         switch self {
-        case .kept(let r): LibraryPathKey.normalizedFolderPath(r.destinationURL.path)
-        case .discarded(let r): LibraryPathKey.normalizedFolderPath(r.trashURL.path)
+        case .kept(let r): r.destinationURL
+        case .discarded(let r): r.trashURL
         }
     }
+    var key: String { LibraryPathKey.normalizedFolderPath(targetURL.path) }
 }
 
 private enum DraftUndoStore {
@@ -168,10 +202,14 @@ private enum DraftUndoStore {
     private static var lockURL: URL { fileURL.deletingLastPathComponent().appending(path: ".draft-undo.json.lock") }
 
     static func read() throws -> [DraftUndoEntry] {
-        guard let data = try ProjectPackageStore.readRegularFileNoFollowIfPresent(
-            at: fileURL, fileName: fileURL.lastPathComponent, maxBytes: 1024 * 1024
-        ) else { return [] }
-        return (try? JSONDecoder().decode([DraftUndoEntry].self, from: data)) ?? []
+        do {
+            guard let data = try ProjectPackageStore.readRegularFileNoFollowIfPresent(
+                at: fileURL, fileName: fileURL.lastPathComponent, maxBytes: 1024 * 1024
+            ) else { return [] }
+            return try JSONDecoder().decode([DraftUndoEntry].self, from: data)
+        } catch {
+            throw CLIError.failed("E_PROJECT", "Could not read draft undo ledger: \(error.localizedDescription)")
+        }
     }
 
     static func mutate(_ body: (inout [DraftUndoEntry]) -> Void) throws {

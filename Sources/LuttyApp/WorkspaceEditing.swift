@@ -323,10 +323,6 @@ extension Workspace {
 
     /// Undo or redo on the current tab's history. The labelled history browser still applies edits explicitly.
     func performHistory(_ direction: EditDirection) {
-        if direction == .undo, !projectSession.hasActiveProject, ProjectUndoNotices.shared.current != nil {
-            ProjectUndoNotices.shared.undoCurrent()
-            return
-        }
         performHistory(direction, document: historyDocument)
     }
 

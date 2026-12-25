@@ -760,13 +760,14 @@ public enum ProjectPackageStore: Sendable {
         var updatedManifest = oldManifest
         refreshSiblingPaths(in: &updatedManifest, from: source, to: destinationParent)
         let pathsFrom = oldManifest.packagePath ?? storedPackagePath(source)
-        if updatedManifest != oldManifest {
+        let wroteManifest = updatedManifest != oldManifest || oldManifest.packagePath == nil
+        if wroteManifest {
             try writeManifest(updatedManifest, pathsFrom: pathsFrom, in: source)
         }
         do {
             try FileManager.default.moveItem(at: source, to: destination)
         } catch {
-            if updatedManifest != oldManifest { try? writeManifest(oldManifest, pathsFrom: pathsFrom, in: source) }
+            if wroteManifest { try? writeManifest(oldManifest, pathsFrom: pathsFrom, in: source) }
             throw ProjectError.ioFailed(
                 "Could not move project package to ‘\(destination.lastPathComponent)’: \(error.localizedDescription)"
             )
@@ -776,8 +777,18 @@ public enum ProjectPackageStore: Sendable {
             await reopened.libraryStore.checkpointAndClose()
             return reopened.manifest
         } catch {
-            try? FileManager.default.moveItem(at: destination, to: source)
-            if updatedManifest != oldManifest { try? writeManifest(oldManifest, pathsFrom: pathsFrom, in: source) }
+            do {
+                try FileManager.default.moveItem(at: destination, to: source)
+            } catch {
+                throw ProjectError.ioFailed(
+                    "Could not finish moving ‘\(destination.lastPathComponent)’ and could not put it back; the project is now at ‘\(destination.path)’: \(error.localizedDescription)"
+                )
+            }
+            // Any edits/sidecars already remapped to `destination` must remap back to `source`.
+            try? writeManifest(oldManifest, pathsFrom: storedPackagePath(destination), in: source)
+            if let rolledBack = try? await open(at: source, readOnly: false) {
+                await rolledBack.libraryStore.checkpointAndClose()
+            }
             throw error
         }
     }

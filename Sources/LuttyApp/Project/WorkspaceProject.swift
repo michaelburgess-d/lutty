@@ -3,6 +3,7 @@ import Foundation
 import ImageIO
 import LuttyCore
 import LuttyFoundation
+import SwiftUI
 import UniformTypeIdentifiers
 import LuttyUnify
 import LuttyComposite
@@ -28,14 +29,16 @@ extension Workspace {
 
     /// Refreshes Project Hub lists: drafts, recent projects, and recoverable scratch projects.
     func refreshProjectHubState() async {
+        projectSession.hubRefreshToken &+= 1
+        let refreshToken = projectSession.hubRefreshToken
         let declinedBeforeScan = DeclinedProjects.ids
         async let recents = RecentProjectsStore.shared.resolvedEntries()
         async let scratch = ScratchProjectManager.discoverRecoverableScratchProjects()
-        async let drafts = ProjectDraftStore.list()
-        projectSession.recentProjects = await recents
-        let scratchProjects = await scratch
+        async let drafts = Task.detached(priority: .userInitiated) { await ProjectDraftStore.list() }.value
+        let (loadedRecents, scratchProjects, loadedDrafts) = await (recents, scratch, drafts)
+        guard projectSession.hubRefreshToken == refreshToken else { return }
+        projectSession.recentProjects = loadedRecents
         projectSession.recoverableScratchProjects = scratchProjects
-        let loadedDrafts = await drafts
         luttyWithAnimation(.easeInOut(duration: 0.16)) {
             projectSession.drafts = loadedDrafts
         }
@@ -2471,28 +2474,27 @@ extension Workspace {
 
     /// Moves a draft into the projects folder, removes `draft.json`, adds it to recent projects, and offers Undo.
     func keepDraft(_ draft: ProjectDraftSummary) async {
-        await withProjectTransition {
-            do {
-                let kept = try await ProjectDraftStore.keep(at: draft.packageURL)
-                succeeded(doing: "keep the draft")
-                let keptFile = kept.destinationURL.deletingPathExtension().lastPathComponent
-                status = kept.renamedForCollision ? "Kept ‘\(kept.name)’ as ‘\(keptFile)’." : "Kept ‘\(kept.name)’."
-                ProjectUndoNotices.shared.show("Kept ‘\(kept.name)’", systemImage: "checkmark.circle") { [weak self] in
-                    self?.putDraftBack(name: kept.name, unaffected: "It is still in your projects folder.") {
-                        _ = try await ProjectDraftStore.undoKeep(kept)
-                    }
+        await runDraftAction(doing: "keep the draft", expectedURL: draft.packageURL, unaffected: "The draft is still in Drafts.") {
+            let kept = try await Task.detached(priority: .userInitiated) { try await ProjectDraftStore.keep(at: draft.packageURL) }.value
+            succeeded(doing: "keep the draft")
+            let keptFile = kept.destinationURL.deletingPathExtension().lastPathComponent
+            status = kept.renamedForCollision ? "Kept ‘\(kept.name)’ as ‘\(keptFile)’." : "Kept ‘\(kept.name)’."
+            ProjectUndoNotices.shared.show("Kept ‘\(kept.name)’", systemImage: "checkmark.circle") { [weak self] in
+                self?.putDraftBack(name: kept.name, at: kept.destinationURL, unaffected: "It is still in your projects folder.") {
+                    _ = try await ProjectDraftStore.undoKeep(kept)
                 }
-                await refreshProjectHubState()
-            } catch {
-                presentProjectError(error, doing: "keep the draft", unaffected: "The draft is still in Drafts.")
             }
         }
     }
 
     /// Moves a draft to the Trash (never deletes permanently), confirming first if it holds media inside the package.
     func discardDraft(_ draft: ProjectDraftSummary) async {
-        let contained = ProjectDraftStore.containedMediaPaths(in: draft.packageURL)
-        if !contained.isEmpty && !ProjectPackageStore.isLockedExclusively(at: draft.packageURL) {
+        let packageURL = draft.packageURL
+        let (contained, isLocked) = await Task.detached(priority: .userInitiated) {
+            (ProjectDraftStore.containedMediaPaths(in: packageURL), ProjectPackageStore.isLockedExclusively(at: packageURL))
+        }.value
+        var confirmed = false
+        if !contained.isEmpty && !isLocked {
             let count = contained.count
             let alert = NSAlert()
             alert.alertStyle = .warning
@@ -2504,39 +2506,45 @@ extension Workspace {
             let discardButton = alert.addButton(withTitle: "Move to Trash")
             discardButton.hasDestructiveAction = true
             guard alert.runModal(escapeChooses: cancelButton) == .alertSecondButtonReturn else { return }
+            confirmed = true
         }
-        await withProjectTransition {
-            do {
-                let discarded = try await ProjectDraftStore.discard(
-                    at: draft.packageURL, allowContainedMedia: !contained.isEmpty
-                )
-                succeeded(doing: "discard the draft")
-                status = "Moved ‘\(discarded.name)’ to the Trash."
-                ProjectUndoNotices.shared.show("Moved ‘\(discarded.name)’ to the Trash", systemImage: "trash") { [weak self] in
-                    self?.putDraftBack(name: discarded.name, unaffected: "It is still in the Trash.") {
-                        _ = try await ProjectDraftStore.undoDiscard(discarded)
-                    }
+        let allowMedia = confirmed
+        await runDraftAction(doing: "discard the draft", expectedURL: packageURL, unaffected: "The draft is still in Drafts.") {
+            let discarded = try await Task.detached(priority: .userInitiated) {
+                try await ProjectDraftStore.discard(at: packageURL, allowContainedMedia: allowMedia)
+            }.value
+            succeeded(doing: "discard the draft")
+            status = "Moved ‘\(discarded.name)’ to the Trash."
+            ProjectUndoNotices.shared.show("Moved ‘\(discarded.name)’ to the Trash", systemImage: "trash") { [weak self] in
+                self?.putDraftBack(name: discarded.name, at: discarded.trashURL, unaffected: "It is still in the Trash.") {
+                    _ = try await ProjectDraftStore.undoDiscard(discarded)
                 }
-                await refreshProjectHubState()
-            } catch {
-                presentProjectError(error, doing: "discard the draft", unaffected: "The draft is still in Drafts.")
             }
         }
     }
 
-    private func putDraftBack(name: String, unaffected: String, restore: @escaping @Sendable () async throws -> Void) {
+    private func putDraftBack(name: String, at expectedURL: URL, unaffected: String,
+                              restore: @escaping @Sendable () async throws -> Void) {
         Task { @MainActor [weak self] in
             guard let self else { return }
-            await withProjectTransition {
-                do {
-                    try await restore()
-                    succeeded(doing: "put the draft back")
-                    status = "Put ‘\(name)’ back in Drafts."
-                } catch {
-                    presentProjectError(error, doing: "put the draft back", unaffected: unaffected)
-                }
-                await refreshProjectHubState()
+            await runDraftAction(doing: "put the draft back", expectedURL: expectedURL, unaffected: unaffected) {
+                try await Task.detached(priority: .userInitiated) { try await restore() }.value
+                succeeded(doing: "put the draft back")
+                status = "Put ‘\(name)’ back in Drafts."
             }
+        }
+    }
+
+    private func runDraftAction(doing: String, expectedURL: URL, unaffected: String,
+                                _ action: @MainActor () async throws -> Void) async {
+        await withProjectTransition {
+            do {
+                try await action()
+            } catch {
+                let stillThere = await Task.detached(priority: .userInitiated) { FileStatIdentity.stat(at: expectedURL) != nil }.value
+                presentProjectError(error, doing: doing, unaffected: stillThere ? unaffected : nil)
+            }
+            await refreshProjectHubState()
         }
     }
 

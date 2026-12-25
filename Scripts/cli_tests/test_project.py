@@ -940,28 +940,32 @@ def drafts_lifecycle(cli, root):
     assert image_size(pic_after) == {"width": 36, "height": 36} and pic_after.read_bytes() != pic_before.read_bytes()
     assert listed["Broken"]["problem"] and listed["Broken"]["picture"] is None
 
-    # Save As excludes draft.json; stray draft.json outside Drafts is ignored and refused.
+    # Save As excludes draft.json; stray draft.json outside Drafts is ignored and refused (including by draft undo).
     saved_as = root / "SavedCopy.luttyproj"
     _pcall(cli, draft_path, "project", "save-as", saved_as, env_overrides=env)
     assert not (saved_as / "draft.json").exists()
     (saved_as / "draft.json").write_text(json.dumps({"asked": "stray", "decided": "", "ready": True}))
     assert all(Path(r["path"]).resolve() != saved_as.resolve() for r in dcall("draft", "list")["drafts"])
-    for verb in ("update", "keep", "discard"):
+    for verb in ("update", "keep", "discard", "undo"):
         args = (verb, saved_as, "--ready", "false") if verb == "update" else (verb, saved_as)
         dcall("draft", *args, expected=("E_PROJECT", 1))
+    assert saved_as.is_dir()
 
-    # Locked draft is refused for update, keep, and discard; read-only list still succeeds.
+    # Locked draft is refused for update, keep, and discard; read-only list still succeeds without a problem.
     with (draft_path / ".project.lock").open("a+b") as lock_file:
         fcntl.flock(lock_file, fcntl.LOCK_EX)
         dcall("draft", "update", draft_path, "--ready", "false", expected=("E_PROJECT_LOCKED", 1))
         dcall("draft", "keep", draft_path, expected=("E_PROJECT_LOCKED", 1))
         dcall("draft", "discard", draft_path, expected=("E_PROJECT_LOCKED", 1))
-        assert len(dcall("draft", "list")["drafts"]) == 3
+        listed_locked = {r["name"]: r for r in dcall("draft", "list")["drafts"]}
+        assert len(listed_locked) == 3 and listed_locked["Sunset Post"]["problem"] is None
 
     # Keep with a taken name picks a free name without replacing the existing project; edits, links, recents, and undo work.
     existing = projects_dir / "Sunset Post.luttyproj"
     dcall("project", "init", existing, "--kind", "edit", "--name", "Sunset Post")
     existing_snap = snap(existing)
+    dcall("draft", "undo", existing, expected=("E_PROJECT", 1))
+    assert existing.is_dir()
 
     kept = dcall("draft", "keep", "Sunset Post")
     kept_path = Path(kept["path"])
@@ -977,19 +981,37 @@ def drafts_lifecycle(cli, root):
     assert not kept_path.exists() and json.loads((draft_path / "draft.json").read_text())["ready"] is True
     assert cli_path(kept_path) not in [e["packagePath"] for e in json.loads(recent_file.read_text())["entries"]]
 
-    # Discard refuses before moving when the package holds media inside until --confirm, moves to isolated Trash, and undo restores.
+    # Managed draft: edits and media survive keep, undo of keep, discard --confirm, and undo of discard.
     managed_path = Path(dcall("draft", "create", "Managed Clip", "--asked", "Keep copy", "--media", photo_b, "--media-mode", "managed")["path"])
+    _pcall(cli, managed_path, "picture", "set", '{"exposure":0.75}', env_overrides=env)
+
+    def assert_managed_intact(pkg: Path):
+        assert _pcall(cli, pkg, "project", "media", "status", env_overrides=env)["missingCount"] == 0
+        assert abs(_pcall(cli, pkg, "picture", "show", env_overrides=env)["picture"]["exposure"] - 0.75) < 1e-6
+
+    kept_m = dcall("draft", "keep", managed_path)
+    kept_m_path = Path(kept_m["path"])
+    assert not managed_path.exists() and not (kept_m_path / "draft.json").exists()
+    assert_managed_intact(kept_m_path)
+    assert Path(dcall(*kept_m["undoCommand"])["path"]).resolve() == managed_path.resolve()
+    assert not kept_m_path.exists() and (managed_path / "draft.json").is_file()
+    assert_managed_intact(managed_path)
+
     dcall("draft", "discard", managed_path, expected=("E_PROJECT", 1))
     assert managed_path.is_dir() and not trash_dir.exists()
     discarded_m = dcall("draft", "discard", managed_path, "--confirm")
     trash_m = Path(discarded_m["trashPath"])
-    assert len(discarded_m["containedMediaPaths"]) == 1 and trash_m.parent.resolve() == trash_dir.resolve() and not managed_path.exists()
-    assert Path(dcall(*discarded_m["undoCommand"])["path"]).resolve() == managed_path.resolve() and (managed_path / "draft.json").is_file()
-    assert _pcall(cli, managed_path, "project", "media", "status", env_overrides=env)["missingCount"] == 0
+    assert len(discarded_m["containedMediaPaths"]) == 1 and trash_m.parent.resolve() == trash_dir.resolve()
+    assert not managed_path.exists() and (trash_m / "draft.json").is_file()
+    assert Path(dcall(*discarded_m["undoCommand"])["path"]).resolve() == managed_path.resolve()
+    assert not trash_m.exists() and (managed_path / "draft.json").is_file()
+    assert_managed_intact(managed_path)
 
     discarded_ref = dcall("draft", "discard", draft_path)
-    assert discarded_ref["containedMediaPaths"] == [] and Path(discarded_ref["trashPath"]).parent.resolve() == trash_dir.resolve()
-    assert Path(dcall("draft", "undo")["path"]).resolve() == draft_path.resolve() and (draft_path / "draft.json").is_file()
+    trash_ref = Path(discarded_ref["trashPath"])
+    assert discarded_ref["containedMediaPaths"] == [] and not draft_path.exists() and trash_ref.parent.resolve() == trash_dir.resolve()
+    assert Path(dcall("draft", "undo")["path"]).resolve() == draft_path.resolve()
+    assert not trash_ref.exists() and (draft_path / "draft.json").is_file()
 
     # Originals outside packages are unchanged byte-for-byte.
     assert photo_a.read_bytes() == orig_a_bytes and photo_b.read_bytes() == orig_b_bytes

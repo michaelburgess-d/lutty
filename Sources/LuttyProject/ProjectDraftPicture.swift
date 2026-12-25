@@ -15,13 +15,16 @@ public enum ProjectDraftPicture: Sendable {
     /// Returns a cached JPEG path for `packageURL`, rendering read-only if needed. Never modifies `packageURL`.
     public static func cachedPicture(
         for packageURL: URL,
+        cacheKey precomputedKey: String? = nil,
         opened preopened: OpenedProjectPackage? = nil,
         snapshot presnapshot: LibrarySnapshot? = nil,
         cacheDirectory: URL = ProjectDraftStore.pictureCacheDirectory()
     ) async -> URL? {
         let standardized = packageURL.standardizedFileURL
         let cacheDir = cacheDirectory.standardizedFileURL
-        let cachedURL = cacheDir.appending(path: "\(cacheKey(for: standardized)).jpg").standardizedFileURL
+        // Compute the cache key before reading any snapshot so an older picture is never stored under a newer key.
+        let key = precomputedKey ?? cacheKey(for: standardized)
+        let cachedURL = cacheDir.appending(path: "\(key).jpg").standardizedFileURL
         if let existing = FileStatIdentity.stat(at: cachedURL),
            (existing.mode & S_IFMT) == S_IFREG, existing.size > 0 {
             return cachedURL
@@ -29,26 +32,18 @@ public enum ProjectDraftPicture: Sendable {
 
         let opened: OpenedProjectPackage
         let snapshot: LibrarySnapshot
-        let ownsStore: Bool
         if let preopened, let presnapshot {
-            opened = preopened; snapshot = presnapshot; ownsStore = false
+            opened = preopened; snapshot = presnapshot
         } else {
-            guard let pkg = try? await ProjectPackageStore.open(at: standardized, readOnly: true, isInUse: true) else { return nil }
-            let editsURL = standardized.appending(path: ProjectPackageLayout.editsDatabaseFileName)
-            let loaded: LibrarySnapshot?
-            if FileStatIdentity.stat(at: editsURL) != nil {
-                loaded = try? await pkg.libraryStore.loadSnapshot()
-            } else {
-                loaded = LibrarySnapshot()
+            guard let pkg = try? await ProjectPackageStore.open(at: standardized, readOnly: true, isInUse: true),
+                  let loaded = try? await ProjectDraftStore.loadIsolatedSnapshot(in: standardized, pathRemap: pkg.pathRemap) else {
+                return nil
             }
-            guard let loaded else { await pkg.libraryStore.close(); return nil }
-            opened = pkg; snapshot = loaded; ownsStore = true
+            opened = pkg; snapshot = loaded
         }
 
         let engine = GradeEngine(context: SharedCIContexts.working)
         let image = await renderPreview(opened: opened, snapshot: snapshot, engine: engine)
-        if ownsStore { await opened.libraryStore.close() }
-
         let jpegData: Data?
         if let image {
             jpegData = encodeJPEG(image, context: engine.context)
@@ -108,7 +103,7 @@ public enum ProjectDraftPicture: Sendable {
                     overrides[source.id] = CompositeSourceEditOverrides.from(grade: grade(for: url), sourceDuration: probes[source.id]?.duration)
                 }
             }
-            if let plan = try? CompositePlanner.plan(composite, sourceDurations: probes.mapValues(\.duration), sourceEdits: overrides),
+            if let plan = try? CompositePlanner.plan(composite, sourceDurations: probes.compactMapValues(\.duration), sourceEdits: overrides),
                let frame = try? await CompositeRender.renderFrame(plan: plan, at: .zero, baseDirectory: baseDir, sourceEdits: overrides, engine: engine) {
                 return frame
             }
@@ -133,7 +128,7 @@ public enum ProjectDraftPicture: Sendable {
         return context.jpegRepresentation(of: sized.withoutFileDetails, colorSpace: GradeEngine.sRGB, options: [quality: 0.8])
     }
 
-    private static func cacheKey(for packageURL: URL) -> String {
+    static func cacheKey(for packageURL: URL) -> String {
         let watched = [
             ProjectPackageLayout.manifestFileName, ProjectPackageLayout.editsDatabaseFileName,
             "\(ProjectPackageLayout.editsDatabaseFileName)-wal", ProjectPackageLayout.unifyStateFileName,
