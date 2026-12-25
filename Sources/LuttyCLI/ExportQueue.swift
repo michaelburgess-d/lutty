@@ -322,11 +322,12 @@ enum ExportQueue {
             let publication = Result { try ExportPublication.publish(staged, expected: output.identity, to: destination) }
             // Cleared before the job shows as done, so nothing is left beside the file for whoever waits for it.
             staging.finish()
-            let finished = try finishPublication(job, output: output, publication: publication, at: destination, store: store)
-            if finished.published {
+            // On the Shared list before the job shows as done, so whoever waits for the job finds it there.
+            if case .success(let identity) = publication,
+               ExportPublication.matches(ExportPublication.receipt(for: identity), at: destination) {
                 await SharedCommands.recordCompletedJob(job, outputs: [destination])
             }
-            return finished.next
+            return try finishPublication(job, output: output, publication: publication, at: destination, store: store)
         }
         return nil
     }
@@ -542,12 +543,15 @@ enum ExportQueue {
             }
             // Cleared before the job shows as done, so nothing is left beside the file for whoever waits for it.
             staging.finish()
-            let finished = try finishCarouselSplitPublication(job, output: output, publication: publication,
-                                                              outputs: outputs, store: store)
-            if finished.published {
+            // On the Shared list before the job shows as done, so whoever waits for the job finds it there.
+            if case .success(let published) = publication,
+               let firstSlide = published.slides.first,
+               outputs.allSatisfy({ UnifyObservedFile.regularFile(at: $0).map { $0.size > 0 } ?? false }),
+               ExportPublication.matches(ExportPublication.receipt(for: firstSlide.identity), at: primary) {
                 await SharedCommands.recordCompletedJob(job, outputs: outputs)
             }
-            return finished.next
+            return try finishCarouselSplitPublication(job, output: output, publication: publication,
+                                                      outputs: outputs, store: store)
         }
         return nil
     }
@@ -558,10 +562,9 @@ enum ExportQueue {
         publication: Result<ProductionExport.PublishedCarouselSplit, Error>,
         outputs: [URL],
         store: ExportQueueStore
-    ) throws -> (published: Bool, next: WorkspaceState.Job?) {
+    ) throws -> WorkspaceState.Job? {
         let primary = outputs[0]
-        var publishedOK = false
-        let next = try store.update { state -> Never? in
+        return try store.update { state -> Never? in
             guard let index = state.jobs.firstIndex(where: { $0.id == job.id && $0.status == "publishing" }),
                   state[index].stagedIdentity == ExportPublication.receipt(for: output.identity),
                   state[index].publicationDestination == primary.path else { return nil }
@@ -575,7 +578,6 @@ enum ExportQueue {
                         state[index].deliveries = published.slides.map(\.delivery)
                         state[index].status = "done"
                         clearSpacePause(for: job, in: &state, at: index)
-                        publishedOK = true
                     } else {
                         fail(at: index, in: &state, error: ExportPublication.error(ESTALE, at: primary), writing: primary)
                     }
@@ -587,7 +589,6 @@ enum ExportQueue {
             }
             return nil
         }.next
-        return (publishedOK, next)
     }
 
     private static func beginPublication(_ job: WorkspaceState.Job, result: Result<ExportRunner.Output, Error>,
@@ -630,14 +631,14 @@ enum ExportQueue {
 
     private static func finishPublication(_ job: WorkspaceState.Job, output: ExportRunner.Output,
                                           publication: Result<UnifyFileIdentity, Error>, at destination: URL,
-                                          store: ExportQueueStore) throws -> (published: Bool, next: WorkspaceState.Job?) {
+                                          store: ExportQueueStore) throws -> WorkspaceState.Job? {
         // The publishing transition commits the job to its final write. An exclusive copy can take
         // time, so release the workspace lock during that write and reload before recording its result.
-        var published = false
-        let next = try store.update { state -> Never? in
+        try store.update { state -> Never? in
             guard let index = state.jobs.firstIndex(where: { $0.id == job.id && $0.status == "publishing" }),
                   state[index].stagedIdentity == ExportPublication.receipt(for: output.identity),
                   state[index].publicationDestination == destination.path else { return nil }
+            var published = false
             switch publication {
             case let .success(identity):
                 let receipt = ExportPublication.receipt(for: identity)
@@ -661,7 +662,6 @@ enum ExportQueue {
             }
             return nil
         }.next
-        return (published, next)
     }
 
     private static func fail(at index: Int, in state: inout ExportQueueState, error: Error, writing file: URL) {
