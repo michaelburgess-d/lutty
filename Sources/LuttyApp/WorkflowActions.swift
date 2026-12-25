@@ -551,6 +551,26 @@ enum CanonicalMediaThumbnailMenu {
         ) {
             workspace.applyPreviousEdits(to: pasteTargets, relativeTo: url)
         }
+        if pasteTargets.count >= 2 {
+            LuttyNativeMenu.addItem(
+                to: menu,
+                title: "Link Look",
+                symbol: "link",
+                toolTip: "Keeps the look of these \(pasteTargets.count) files in step. Each keeps its own adjustments and masks."
+            ) {
+                workspace.linkLooks(pasteTargets)
+            }
+        }
+        if pasteTargets.contains(where: { workspace.isLookLinked($0) }) {
+            LuttyNativeMenu.addItem(
+                to: menu,
+                title: "Unlink Look",
+                symbol: "minus.circle",
+                toolTip: "Takes \(pasteTargets.count == 1 ? "this file" : "these files") out of their linked look. They keep how they look now."
+            ) {
+                workspace.unlinkLooks(pasteTargets)
+            }
+        }
 
         let currentSelection = workspace.selection
         let isMatchRunning = workspace.shotMatchState.isRunning

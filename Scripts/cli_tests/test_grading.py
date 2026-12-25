@@ -124,6 +124,60 @@ def batch_apply(cli, root):
     assert cli.call("grade", "show", "--file", CHART)["crop"] == "9:16"
     cli.call("media", "filter", "--kind", "video")
     assert cli.call("look", "apply", "--scope", "filtered")["targets"] == [str(CHART)]
+    # Linked looks change together in one step, and each file keeps its own crop.
+    cli.call("media", "filter", "--kind", "all")
+    link = cli.call("look", "link", PHOTO, CHART)["id"]
+    cli.call("look", "select", "Warm", "--strength", 0.25)
+    assert cli.call("history", "list")["undo"][0]["label"] == "Adjust Style"
+    shown = [cli.call("grade", "show", "--file", file) for file in (PHOTO, CHART)]
+    assert [grade["strength"] for grade in shown] == [0.25, 0.25]
+    assert [grade["crop"] for grade in shown] == ["original", "9:16"]
+    assert [(group["id"], sorted(group["files"])) for group in cli.call("look", "links")] == [(link, sorted([str(PHOTO), str(CHART)]))]
+    cli.call("history", "undo")
+    assert [cli.call("grade", "show", "--file", file)["strength"] for file in (PHOTO, CHART)] == [0.5, 0.5]
+    # Automation apply spreads a changed look (preview does not), and masking a shared layer leaves the link instead of removing it elsewhere.
+    wf_layer_id = str(uuid4()).upper()
+    linked_wf = {
+        "id": str(uuid4()),
+        "version": 12,
+        "name": "Linked Look Workflow",
+        "steps": [
+            {
+                "id": str(uuid4()),
+                "title": "Add Warm Layer",
+                "dependencyNames": {},
+                "styles": {
+                    "upserts": [{
+                        "id": wf_layer_id,
+                        "name": "Warm Layer",
+                        "styleKey": "warm",
+                        "strength": 0.6,
+                        "enabled": True,
+                        "mask": "whole",
+                        "strokes": [],
+                    }],
+                    "removes": [],
+                },
+            }
+        ],
+    }
+    wf_path = root / "linked-look.luttyworkflow.json"
+    wf_path.write_text(json.dumps(linked_wf))
+    cli.call("automation", "preview", wf_path, "--file", PHOTO)
+    assert not cli.call("grade", "show", "--file", CHART).get("styleLayers")
+    applied = cli.call("automation", "apply", wf_path, "--file", PHOTO)
+    assert applied["items"][0]["decision"]["styleLayers"][0]["id"] == wf_layer_id
+    assert cli.call("grade", "show", "--file", CHART)["styleLayers"][0]["id"] == wf_layer_id
+    cli.call("mask", "set", "--file", PHOTO, "--layer", "0", "--kind", "brush")
+    assert cli.call("grade", "show", "--file", PHOTO).get("lookLink") is None
+    assert cli.call("look", "links") == []
+    assert cli.call("grade", "show", "--file", CHART)["styleLayers"][0]["id"] == wf_layer_id
+    assert cli.call("grade", "show", "--file", CHART).get("lookLink") == link
+    cli.call("history", "undo")
+    assert len(cli.call("look", "links")) == 1
+    assert cli.call("grade", "show", "--file", PHOTO)["styleLayers"][0]["mask"] == "whole"
+    cli.call("look", "unlink", CHART)
+    assert cli.call("look", "links") == []
     assert digest(PHOTO).hex() == "73c79fd9fbd73dff89548b611aaedc3c5a7e3412ec190c23881ea8434ff2214c"
 
 
@@ -418,6 +472,78 @@ def personal_auto_camera_tags(cli, root):
     assert cli.call("auto", "bias", "update", "--scope", "all")["updated"] == [str(cam_a2)]
     assert "autoBias" not in cli.call("grade", "show", "--file", cam_a2)
     assert cli.call("grade", "show", "--file", cam_b1)["autoBias"] == tier_global
+
+    # Coverage 5: save-from --apply-here --include-fallback (undoable) and style auto applying/baselining My Auto
+    cli.call("media", "select", cam_a1)
+    cli.call("picture", "set", '{"warmth":0.30,"contrast":-0.10,"vignette":0.25}')
+    cli.call("picture", "colour", "add", "--colour", "3366cc", "--saturation", 0.4)
+    applied_save = cli.call("auto", "bias", "save-from", "--apply-here", "--include-fallback")
+    assert applied_save["key"] == {"camera": {"make": "Apple", "model": "iPhone 17 Pro"}, "kind": "still"}
+    assert applied_save["offset"] == {"warmth": 0.3, "contrast": -0.1}
+    shown_after_apply = cli.call("grade", "show", "--file", cam_a1)
+    assert shown_after_apply["autoBias"] == {"warmth": 0.3, "contrast": -0.1}
+    left = shown_after_apply["picture"]
+    assert left["vignette"] == 0.25 and len(left["colours"]) == 1, left
+    assert not left.get("warmth") and not left.get("contrast"), left
+    listed = cli.call("auto", "bias", "list", without_workspace=True)["entries"]
+    assert [e["offset"] for e in listed if e["key"] == {"kind": "still"}] == [{"warmth": 0.3, "contrast": -0.1}], listed
+    assert cli.call("history", "undo", "--scope", "styles")["edits"][0]["label"] == "Remember My Tweaks"
+    restored_a1 = cli.call("grade", "show", "--file", cam_a1)
+    assert "autoBias" not in restored_a1 and restored_a1["picture"]["warmth"] == 0.3
+
+    # style auto with Normalise Source off applies saved camera+kind offset and records baseline for save-from
+    cli.call("media", "select", cam_a2)
+    cli.call("grade", "auto", "off")
+    dry_style = cli.call("style", "auto", "--controls", "warmth", "--dry-run")["results"][0]
+    applied_style = cli.call("style", "auto", "--controls", "warmth")["results"][0]
+    assert applied_style["picture"] == dry_style["picture"]
+    raw_warmth = applied_style["estimate"]["adjustments"].get("warmth", 0.0)
+    styled_warmth = applied_style["picture"].get("warmth", 0.0)
+    assert abs((styled_warmth - raw_warmth) - 0.30) < 0.02, applied_style
+    cli.call("picture", "set", json.dumps({"warmth": round(styled_warmth + 0.15, 4)}))
+    from_style_auto = cli.call("auto", "bias", "save-from")
+    assert from_style_auto["key"] == {"camera": {"make": "Apple", "model": "iPhone 17 Pro"}, "kind": "still"}
+    assert abs(from_style_auto["offset"]["warmth"] - 0.45) < 0.02, from_style_auto
+
+    # Turning tweaks off returns only a slider still where Auto left it
+    assert cli.call("auto", "bias", "clear")["cleared"] is False
+    cli.call("style", "auto", "--controls", "warmth")
+    assert cli.call("auto", "bias", "clear")["cleared"] is True
+    assert abs(cli.call("grade", "show").get("picture", {}).get("warmth", 0) - raw_warmth) < 0.001
+    cli.call("history", "undo", "--scope", "styles")
+    assert abs(cli.call("grade", "show")["picture"]["warmth"] - styled_warmth) < 0.001
+
+    # Turning Normalise Source on leaves the slider alone, and turning tweaks off takes the tweak out of both places
+    normalised = cli.call("grade", "auto", "auto")
+    assert normalised["autoBias"] == {"warmth": 0.3, "contrast": -0.1}, normalised
+    assert abs(normalised["picture"]["warmth"] - styled_warmth) < 0.001, normalised
+    assert cli.call("auto", "bias", "clear")["cleared"] is True
+    both_off = cli.call("grade", "show")
+    assert "autoBias" not in both_off and abs(both_off.get("picture", {}).get("warmth", 0) - raw_warmth) < 0.001, both_off
+    cli.call("history", "undo", "--scope", "styles")
+    cli.call("history", "undo", "--scope", "styles")
+    undone = cli.call("grade", "show")
+    assert "autoBias" not in undone and abs(undone["picture"]["warmth"] - styled_warmth) < 0.001, undone
+
+    # With Normalise Source on, style auto and edit enhance keep the tweak in the file's offset only
+    cli.call("picture", "reset")
+    cli.call("auto", "bias", "save-from", expected=("E_USAGE", 2))
+    cli.call("grade", "auto", "auto")
+    cli.call("auto", "bias", "clear")
+    styled = cli.call("style", "auto", "--controls", "warmth")["results"][0]
+    estimated = styled["estimate"]["adjustments"].get("warmth", 0.0)
+    shown = cli.call("grade", "show")
+    assert shown["autoBias"] == {"warmth": 0.3}, shown
+    assert abs(shown.get("picture", {}).get("warmth", 0) - estimated) < 0.001, shown
+    cli.call("media", "select", cam_b1)
+    cli.call("auto", "bias", "clear")
+    cli.call("edit", "enhance", "--steps", "tone")
+    enhanced = cli.call("grade", "show")
+    assert enhanced["autoBias"] == {"contrast": -0.1}, enhanced
+    cli.call("auto", "bias", "remove", "--kind", "still", without_workspace=True)
+    cli.call("history", "undo")
+    cli.call("edit", "enhance", "--steps", "tone")
+    assert cli.call("grade", "show").get("picture") == enhanced.get("picture")
 
 
 @scenario(name="shot_match", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("grading",))
@@ -809,6 +935,22 @@ def shot_match(cli, root):
     make_png(near_black, "0x020202")
     near_black_dry = cli.call("grade", "match", "apply", "--reference", near_black, "--dry-run")
     assert any("nearly black" in w for w in near_black_dry.get("warnings", [])), near_black_dry
+
+    # Matching only the light leaves out a file of another scene, and says so.
+    grass = root / "grass.png"
+    make_png(grass, "0x1E6010")
+    before = digest(cli.workspace)
+    other_scene = cli.call("grade", "match", "apply", "--reference", grass, "--reference-mode", "light")
+    assert [row["reason"] for row in other_scene["skipped"]] == ["its scene is too different"], other_scene
+    assert other_scene["results"][0]["skipped"] is True and digest(cli.workspace) == before
+    shade = root / "grass-in-shade.png"
+    make_png(shade, "0x1A520E")
+    cli.call("media", "add", shade)
+    cli.call("media", "select", shade)
+    same_scene = cli.call("grade", "match", "apply", "--reference", grass, "--reference-mode", "light")
+    assert not same_scene.get("skipped"), same_scene
+    matched_light = cli.call("grade", "show")["shotMatch"]["parameters"]
+    assert 0 < matched_light["exposureEV"] <= 1.5, matched_light
 
     cli.call("media", "select", hero)
     cli.call("look", "select", "warm")

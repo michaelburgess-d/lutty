@@ -272,7 +272,9 @@ extension Workspace {
         } else {
             startingGrade = resolvedGrade(for: file)
         }
-        var edit = libraryEdit(startingGrade, bookmark: librarySlice.edits[sourceKey]?.bookmark)
+        // A copy starts unlinked, or changing its look would change the original's too.
+        var edit = libraryEdit(startingGrade, bookmark: librarySlice.edits[sourceKey]?.bookmark,
+                               includeLookLink: false)
         edit.virtualCopy = copy
         librarySlice.edits[key] = edit
         pendingLibraryMutations.setEdit(edit, forFilePath: key)
@@ -341,6 +343,21 @@ extension Workspace {
         change(&saved)
         projectSession.deletedVirtualCopies[copy] = saved
         return true
+    }
+
+    /// Why a deleted copy can't come back beside a newer one that has taken its name, or nil.
+    func returningCopyNameProblem(_ changes: [EditHistoryMembershipChange]) -> String? {
+        let leaving = Set(changes.filter { !$0.isAdded }.map(\.media))
+        for copy in changes where copy.isAdded {
+            guard let name = projectSession.deletedVirtualCopies[copy.media]?.edit.virtualCopy?.name else { continue }
+            let taken = virtualCopies(of: copy.media.mediaFile).contains { other in
+                other != copy.media && !leaving.contains(other)
+                    && librarySlice.edits[LibraryPathKey.normalizedFilePath(other.path)]?.virtualCopy?.name
+                        .localizedCaseInsensitiveCompare(name) == .orderedSame
+            }
+            if taken { return "This file has another copy called “\(name)” now. Delete that one first, then try again." }
+        }
+        return nil
     }
 
     /// Saves a deleted copy again once Undo has put it back.

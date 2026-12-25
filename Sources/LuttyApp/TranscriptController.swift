@@ -320,6 +320,7 @@ final class TranscriptController: ObservableObject {
         reviewTask = Task { [weak self, weak workspace] in
             guard let self, let workspace else { return }
             do {
+                try TranscriptEditor.requireWholeTake(url)
                 let frames = try await workspace.timelineLoad.value {
                     try await VideoFrameTimeline.load(from: url)
                 }
@@ -520,6 +521,7 @@ final class TranscriptController: ObservableObject {
         reviewTask = Task { [weak self, weak workspace] in
             guard let self, let workspace else { return }
             do {
+                try TranscriptEditor.requireWholeTake(url)
                 let frames = try await workspace.timelineLoad.value {
                     try await VideoFrameTimeline.load(from: url)
                 }

@@ -1306,6 +1306,17 @@ def transcript_editing(cli, root):
     assert len(tl_after_pause["segments"]) == 3
     assert abs(tl_after_pause["totalDuration"] - applied_pause["editedDuration"]) < 0.01
 
+    # A take recorded as separate files can't be cut in one of them. One whose other file is gone can.
+    take, screen = root / "session.json", root / "screen.mov"
+    take.write_text(json.dumps({"streams": {"camera": {"fileName": clip.name}, "screen": {"fileName": screen.name}}}))
+    screen.write_bytes(b"screen")
+    select = ("transcript", "review", "selection", "--from", "t0001", "--through", "t0001")
+    refused = cli.call(*select, expected=("E_OPERATION", 1), env_overrides=env_overrides)
+    assert screen.name in refused, refused
+    screen.unlink()
+    cli.call(*select, env_overrides=env_overrides)
+    take.unlink()
+
     # 5. Review and apply a spoken selection, then verify single-step undo restores cuts and exact duration.
     sel_review = cli.call("transcript", "review", "selection", "--from", "t0001", "--through", "t0001", env_overrides=env_overrides)
     assert len(sel_review["proposals"]) == 1, sel_review

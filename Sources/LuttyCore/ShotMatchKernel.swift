@@ -60,7 +60,7 @@ enum ShotMatchKernel {
                     pow(max(fullWB.z, 0.05), color)
                 )
             }
-            self.strength = Float(opts.strength)
+            self.strength = Float(layer.renderStrength)
             self.toneStrength = tone
             self.colorStrength = color
             self.contrastSlope = Float(exp2(params.effectiveContrast * 0.85))

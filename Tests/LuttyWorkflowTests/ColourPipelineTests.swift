@@ -25,7 +25,7 @@ private let colourGrid: [SIMD3<Float>] = {
 
 // MARK: - CPU reference parity
 
-@Test(.fastTest, .timeLimit(.minutes(1))) func pictureKernelMatchesItsCPUReferenceOnColours() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func pictureKernelMatchesItsCPUReferenceOnColours() async throws {
     let engine = GradeEngine()
     let source = pixelRow(colourGrid)
     let settings: [(contrast: Double, brilliance: Double, saturation: Double, blackPoint: Double,
@@ -89,6 +89,173 @@ private let colourGrid: [SIMD3<Float>] = {
     for output in [magenta, green, warm] {
         #expect(abs(ColourReference.luma(ColourReference.linear(output)) / light - 1) < 0.03)
     }
+
+    // One colour changed by itself, and the brightness curve.
+    func changed(_ hue: Double, by shift: Double = 0, saturation: Double = 0, brightness: Double = 0) -> ColourChange {
+        ColourChange(sample: ColourSample(hue: hue, saturation: 0.8, brightness: 0.7), hue: shift, saturation: saturation, brightness: brightness)
+    }
+    func adjusted(_ pixels: [SIMD3<Float>], _ colours: [ColourChange] = [], curve: [(Double, Double)] = []) -> [SIMD3<Float>] {
+        var adjustments = PictureAdjustments()
+        adjustments.colours = colours
+        if !curve.isEmpty { adjustments.curve = BrightnessCurve(points: curve.map { .init(x: $0.0, y: $0.1) }) }
+        let output = engine.readRow(engine.adjustPicture(pixelRow(pixels), with: adjustments))
+        let cpu = pixels.map { ColourReference.picture($0, adjustments) }
+        #expect(largestDifference(output, cpu) < 0.004, "\(adjustments): GPU \(output) CPU \(cpu)")
+        return output
+    }
+    let blue = SIMD3<Float>(0.2, 0.3, 0.75), skin = SIMD3<Float>(0.78, 0.57, 0.46), above = SIMD3<Float>(1.4, 1.2, 0.9)
+    let greyRamp = (0...32).map { SIMD3(repeating: Float($0) / 32) }
+    _ = adjusted(colourGrid, [changed(230, by: 0.4, saturation: 0.5, brightness: -0.6), changed(15, saturation: -1)], curve: [(0, 0.05), (0.4, 0.55), (1, 0.9)])
+    // A darker sky leaves skin and greys alone.
+    let sky = adjusted([blue, skin] + greyRamp, [changed(230, brightness: -0.8)])
+    #expect(ColourReference.luma(sky[0]) < ColourReference.luma(blue) * 0.8)
+    #expect(largestDifference(Array(sky.dropFirst()), [skin] + greyRamp) < 0.001)
+    let almostGrey = [SIMD3<Float>(0.5, 0.49, 0.49), SIMD3(0.8, 0.785, 0.785)]
+    #expect(largestDifference(adjusted(almostGrey, [changed(0, brightness: -0.8)]), almostGrey) < 0.001)
+    // Reds on both sides of 0°.
+    for red in adjusted([SIMD3(0.8, 0.1, 0.2), SIMD3(0.8, 0.2, 0.1)], [changed(358, saturation: -1)]) { #expect(red.max() - red.min() < 0.05) }
+    // Blue that was turned red isn't taken for the red that was picked, and a change of nothing changes nothing.
+    let turned = changed(230, by: 0.7)
+    #expect(largestDifference(adjusted([blue], [turned, changed(0, saturation: -1)]), adjusted([blue], [turned])) < 0.001)
+    #expect(largestDifference(adjusted([blue, above], [changed(230)]), [blue, above]) < 0.001)
+    // P3 red with negative channels blends smoothly across the feather boundary and keeps weight-1 chroma scaling.
+    let p3Red = SIMD3<Float>(1.0, -0.15, -0.10)
+    let p3JustOutside = adjusted([p3Red], [changed(35, saturation: 0.5)])[0]
+    let p3JustInside = adjusted([p3Red], [changed(34, saturation: 0.5)])[0]
+    let p3FullWeight = adjusted([p3Red], [changed(0, saturation: 0.5)])[0]
+    #expect(largestDifference(p3JustOutside, p3Red) < 0.001)
+    #expect(largestDifference(p3JustInside, p3JustOutside) < 0.005, "P3 red jumped across feather: \(p3JustInside) vs \(p3JustOutside)")
+    #expect(largestDifference(p3FullWeight, ColourReference.scaleChroma(p3Red, 1.5)) < 0.004)
+    // The curve never swaps two tones, and light above white survives it.
+    let tones = adjusted(greyRamp, curve: [(0, 0), (0.3, 0.02), (0.35, 0.9), (0.8, 0.92), (1, 1)]).map(\.x)
+    #expect(zip(tones, tones.dropFirst()).allSatisfy { $1 >= $0 - 0.0003 } && tones[16] > 0.85)
+    #expect(adjusted([above], curve: [(0, 0), (0.5, 0.6), (1, 1)])[0].x > 1.2)
+    // Tight curve neighbours keep x unchanged rather than producing an invalid curve.
+    let tightCurve = BrightnessCurve(points: [
+        .init(x: 0, y: 0), .init(x: 0.49, y: 0.49), .init(x: 0.50, y: 0.50), .init(x: 0.51, y: 0.51), .init(x: 1, y: 1),
+    ])
+    let movedTight = tightCurve.movingPoint(at: 2, toX: 0.7, y: 0.65)
+    #expect(movedTight.isValid && movedTight.points[2].x == 0.50 && movedTight.points[2].y == 0.65)
+    // Only the plain two-point line normalises to nil; extra points on the straight line stay while rendering skips them.
+    let straightWithPoint = BrightnessCurve(points: [.init(x: 0, y: 0), .init(x: 0.5, y: 0.5), .init(x: 1, y: 1)])
+    #expect(BrightnessCurve.identity.isDefault && BrightnessCurve.identity.normalized() == nil)
+    #expect(straightWithPoint.isIdentity && !straightWithPoint.isDefault && straightWithPoint.normalized() == straightWithPoint)
+    var straightAdj = PictureAdjustments()
+    straightAdj.curve = straightWithPoint
+    #expect(straightAdj.withoutVignette.curve == straightWithPoint && !straightAdj.hasBrightnessCurve && !straightAdj.isIdentity)
+    let roundTrippedAdj = try JSONDecoder().decode(PictureAdjustments.self, from: JSONEncoder().encode(straightAdj))
+    #expect(roundTrippedAdj.curve == straightWithPoint)
+    #expect(largestDifference(engine.readRow(engine.applyBrightnessCurve(pixelRow([blue]), with: straightWithPoint)), [blue]) < 0.0001)
+
+    // The colour highlight uses the single render's entry image, so Personal Auto applies once and the highlight
+    // marks the pixels the change really alters.
+    let biasChange = ColourChange(sample: ColourSample(hue: 229, saturation: 0.4, brightness: 0.5), brightness: -0.8)
+    var biasGrade = Grade()
+    biasGrade.autoMode = .auto
+    biasGrade.autoAdjustment = AutoAdjustment(mode: .auto, scope: .still, sampleCount: 1, exposureStops: 0, gains: .one)
+    biasGrade.autoBias = try AutoBias(offsets: [.saturation: -0.5])
+    let biasSource = pixelRow([blue, skin], height: 4)
+    let beforeBiasChange = engine.readRow(engine.render(biasSource, with: biasGrade))
+    biasGrade.picture.colours = [biasChange]
+    let afterBiasChange = engine.readRow(engine.render(biasSource, with: biasGrade))
+    #expect(ColourReference.luma(afterBiasChange[0]) < ColourReference.luma(beforeBiasChange[0]) * 0.85)
+    let biasHighlight = StyleMaskOverlay(
+        layerID: biasChange.id,
+        colourHighlight: ColourHighlightOverlay(change: biasChange, mode: .alpha)
+    )
+    let biasMask = engine.readRow(engine.render(biasSource, with: biasGrade, maskOverlay: biasHighlight))
+    #expect(biasMask[0].x > 0.9 && biasMask[1].x < 0.05, "highlight mask with Personal Auto: \(biasMask)")
+    var localHighlightGrade = Grade()
+    localHighlightGrade.autoMode = .off
+    var localHighlightAdj = PictureAdjustments()
+    localHighlightAdj.colours = [biasChange]
+    let localHighlightLayer = StyleLayerDecision(name: "Local", mask: .whole, adjustments: localHighlightAdj)
+    localHighlightGrade.styleLayers = [localHighlightLayer]
+    let localOverlay = StyleMaskOverlay(
+        layerID: biasChange.id,
+        colourHighlight: ColourHighlightOverlay(change: biasChange, layerID: localHighlightLayer.id, mode: .alpha)
+    )
+    let localMask = engine.readRow(engine.render(biasSource, with: localHighlightGrade, maskOverlay: localOverlay))
+    #expect(localMask[0].x > 0.9 && localMask[1].x < 0.05, "local layer highlight mask: \(localMask)")
+
+    // A colour is picked where it is in the source, before it is changed and whatever the framing.
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let photo = folder.appending(path: "patches.png")
+    try writePicture(makePicture(width: 64, height: 36) { x, y in x >= 32 ? (128, 128, 128) : y < 18 ? (51, 77, 191) : (191, 77, 51) }, to: photo)
+    var grade = Grade()
+    grade.autoMode = .off
+    grade.crop = .custom
+    grade.cropRectangle = CGRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5)
+    grade.geometry.flipHorizontal = true
+    grade.picture.colours = [changed(230, by: 0.5)]
+    let click = try await engine.sampleColour(source: photo, grade: grade, area: .point(CGPoint(x: 0.1, y: 0.1))).get()
+    let patch = try await engine.sampleColour(source: photo, grade: grade, area: .patch(CGRect(x: 0.1, y: 0.6, width: 0.3, height: 0.3))).get()
+    #expect(abs(click.hue - 229) < 3 && abs(patch.hue - 11) < 3, "\(click) \(patch)")
+    let greyPatch = try await engine.sampleColour(source: photo, grade: grade, area: .patch(CGRect(x: 0.6, y: 0.1, width: 0.3, height: 0.3)))
+    #expect(greyPatch == .failure(.nearlyGrey))
+    // Thin zero-width and zero-height drags still sample the full strip rather than collapsing to a click.
+    let thinVertical = try await engine.sampleColour(source: photo, grade: grade, area: .patch(CGRect(x: 0.2, y: 0.45, width: 0, height: 0.50))).get()
+    let thinHorizontal = try await engine.sampleColour(source: photo, grade: grade, area: .patch(CGRect(x: 0.05, y: 0.75, width: 0.4, height: 0))).get()
+    #expect(abs(thinVertical.hue - 11) < 8 && abs(thinHorizontal.hue - 11) < 3, "\(thinVertical) \(thinHorizontal)")
+
+    // Local mask sampling sees the target layer's earlier adjustments in full, leaves out its complementary partner,
+    // and keeps non-spatial optical colour corrections when unframed.
+    var partnerAdj = PictureAdjustments()
+    partnerAdj.warmth = -1.0
+    let partnerLayer = StyleLayerDecision(
+        name: "Subject", strength: 1, enabled: true, mask: .smart,
+        smartMask: SmartMaskConfig(kind: .subject),
+        adjustments: partnerAdj
+    )
+    var targetAdj = PictureAdjustments()
+    targetAdj.rgb.all.green = 1.0
+    targetAdj.colours = [changed(120, by: 0.5)]
+    targetAdj.curve = BrightnessCurve(points: [.init(x: 0, y: 0), .init(x: 0.5, y: 0.8), .init(x: 1, y: 1)])
+    let pairTarget = StyleLayerDecision(
+        name: "Background", strength: 0.25, enabled: true, mask: .smart,
+        smartMask: SmartMaskConfig(kind: .subject, refinement: SmartMaskRefinement(invert: true)),
+        adjustments: targetAdj
+    )
+    var pairSampleGrade = Grade()
+    pairSampleGrade.autoMode = .off
+    pairSampleGrade.geometry.flipHorizontal = true
+    pairSampleGrade.geometry.removeVignetting = true
+    pairSampleGrade.geometry.removeFringing = true
+    pairSampleGrade.styleLayers = [partnerLayer, pairTarget]
+    let pairEntryGrade = GradeEngine.gradeEnteringSelectiveColour(from: pairSampleGrade, forLayer: pairTarget.id)
+    #expect(pairEntryGrade.styleLayers.count == 1 && pairEntryGrade.styleLayers[0].id == pairTarget.id)
+    let preparedPairTarget = pairEntryGrade.styleLayers[0]
+    #expect(preparedPairTarget.mask == .whole && preparedPairTarget.smartMask == nil && preparedPairTarget.strokes.isEmpty)
+    #expect(preparedPairTarget.enabled && preparedPairTarget.strength == 1 && preparedPairTarget.blendMode == .normal)
+    #expect(preparedPairTarget.adjustments?.colours.isEmpty == true && preparedPairTarget.adjustments?.curve == nil)
+    #expect(preparedPairTarget.adjustments?.rgb.all.green == 1.0)
+    let unframedGrade = GradeEngine.unframed(pairEntryGrade)
+    #expect(!unframedGrade.geometry.flipHorizontal && unframedGrade.geometry.removeVignetting && unframedGrade.geometry.removeFringing)
+    let pairSample = try await engine.sampleColour(
+        source: photo, grade: pairSampleGrade, forLayer: pairTarget.id,
+        area: .point(CGPoint(x: 0.75, y: 0.5))
+    ).get()
+    #expect(abs(pairSample.hue - 120) < 10, "expected green from complementary layer's own adjustments, got \(pairSample)")
+
+    let disabledTimedTarget = StyleLayerDecision(
+        name: "Disabled Timed Brush", strength: 0.15, enabled: false, mask: .brush,
+        adjustments: targetAdj,
+        startTime: 10, endTime: 20, fadeIn: 1, fadeOut: 1, blendMode: .screen
+    )
+    var disabledTimedGrade = Grade()
+    disabledTimedGrade.autoMode = .off
+    disabledTimedGrade.styleLayers = [disabledTimedTarget]
+    let disabledTimedEntry = GradeEngine.gradeEnteringSelectiveColour(from: disabledTimedGrade, forLayer: disabledTimedTarget.id)
+    let preparedDisabled = disabledTimedEntry.styleLayers[0]
+    #expect(preparedDisabled.mask == .whole && preparedDisabled.enabled && preparedDisabled.strength == 1 && preparedDisabled.blendMode == .normal)
+    #expect(preparedDisabled.startTime == nil && preparedDisabled.endTime == nil && preparedDisabled.fadeIn == 0 && preparedDisabled.fadeOut == 0)
+    let disabledSample = try await engine.sampleColour(
+        source: photo, grade: disabledTimedGrade, forLayer: disabledTimedTarget.id,
+        area: .point(CGPoint(x: 0.75, y: 0.5))
+    ).get()
+    #expect(abs(disabledSample.hue - 120) < 10, "expected green from disabled/timed layer's full earlier adjustment, got \(disabledSample)")
 }
 
 @Test(.fastTest, .timeLimit(.minutes(1))) func sceneKernelMatchesItsCPUReferenceIncludingAutoAndPictureShape() throws {

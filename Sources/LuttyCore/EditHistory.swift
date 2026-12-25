@@ -68,6 +68,7 @@ public struct EditHistoryChange: Sendable {
             return fields == [.timeline] || fields == [.shotGrades, .timeline] ? "Edit Timeline" : "Edit Media"
         }
         if fields == [.auto, .autoBias] { return "Change Auto" }
+        if fields == [.styles, .lookLink] { return after.lookLink == nil ? "Unlink Look" : "Link Look" }
         if fields == [.shotGrades, .timeline] { return "Edit Timeline" }
         guard fields.count == 1, let field = fields.first else { return "Edit Media" }
         switch field {
@@ -78,6 +79,7 @@ public struct EditHistoryChange: Sendable {
             return "Change Input Profile"
         case .auto: return "Change Auto"
         case .autoBias: return "Change Personal Auto"
+        case .lookLink: return after.lookLink == nil ? "Unlink Look" : "Link Look"
         case .picture:
             var depthProbe = before.picture
             depthProbe.depth = after.picture.depth
@@ -1201,6 +1203,8 @@ private struct MediaPatch: Sendable {
         return deltas.contains { ours in
             other.deltas.contains { theirs in
                 ours.field == theirs.field ||
+                    (ours.field == .styles && theirs.field == .lookLink) ||
+                    (ours.field == .lookLink && theirs.field == .styles) ||
                     (ours.field == .timeline && (theirs.changesTimedItems || theirs.field == .shotGrades)) ||
                     (theirs.field == .timeline && (ours.changesTimedItems || ours.field == .shotGrades))
             }
@@ -1208,7 +1212,8 @@ private struct MediaPatch: Sendable {
     }
 
     func apply(_ direction: EditDirection, to grade: inout Grade) -> Bool {
-        guard deltas.allSatisfy({ $0.field.value(in: grade) == (direction == .undo ? $0.after : $0.before) }) else {
+        // A file that comes back with an old look loses its link outside history, which must not block undo.
+        guard deltas.allSatisfy({ $0.field == .lookLink || $0.field.value(in: grade) == (direction == .undo ? $0.after : $0.before) }) else {
             return false
         }
         for delta in deltas {
@@ -1260,13 +1265,13 @@ private struct FieldDelta: Sendable {
 }
 
 private enum Field: CaseIterable, Sendable {
-    case input, auto, autoBias, match, styles, picture, shotGrades, retouch, crop, stabilisation, clipMotion, videoFX, text, timeline, audio, reelCover
+    case input, auto, autoBias, match, styles, lookLink, picture, shotGrades, retouch, crop, stabilisation, clipMotion, videoFX, text, timeline, audio, reelCover
 
     var scope: EditScope {
         switch self {
         // Style Controls (the tone and colour sliders) live on the Styles tab; crop and retouch stay on Picture;
         // video timing, stabilisation, clip motion and video FX map to the Video tab via `.timeline`.
-        case .input, .auto, .autoBias, .match, .styles, .picture, .shotGrades: .styles
+        case .input, .auto, .autoBias, .match, .styles, .lookLink, .picture, .shotGrades: .styles
         case .crop, .retouch: .picture
         case .text: .text
         case .stabilisation, .clipMotion, .videoFX, .timeline, .reelCover: .timeline
@@ -1281,6 +1286,7 @@ private enum Field: CaseIterable, Sendable {
         case .autoBias: return .autoBias(grade.autoBias)
         case .match: return .match(grade.shotMatch)
         case .styles: return .styles(grade.look, grade.unresolvedCreativeStyle, grade.strength, grade.styleLayers)
+        case .lookLink: return .lookLink(grade.lookLink)
         case .picture: return .picture(grade.picture)
         case .shotGrades: return .shotGrades(grade.shotGrades)
         case .retouch: return .retouch(grade.retouch, grade.retouchOperations)
@@ -1305,6 +1311,7 @@ private enum Value: Sendable, Equatable {
     case autoBias(AutoBias?)
     case match(ShotMatchLayer?)
     case styles(Cube?, String?, Double, [StyleLayerDecision])
+    case lookLink(UUID?)
     case picture(PictureAdjustments)
     case shotGrades(ShotGrades)
     case retouch([RetouchSpot], [RetouchOperation])
@@ -1332,6 +1339,7 @@ private enum Value: Sendable, Equatable {
         case let (.autoBias(a), .autoBias(b)): a == b
         case let (.match(a), .match(b)): a == b
         case let (.styles(a, s, x, i), .styles(b, t, y, j)): sameLook(a, b) && s == t && x == y && i == j
+        case let (.lookLink(a), .lookLink(b)): a == b
         case let (.picture(a), .picture(b)): a == b
         case let (.shotGrades(a), .shotGrades(b)): a == b
         case let (.retouch(a, opsA), .retouch(b, opsB)): a == b && opsA == opsB
@@ -1375,6 +1383,7 @@ private enum Value: Sendable, Equatable {
             grade.unresolvedCreativeStyle = token
             grade.strength = strength
             grade.styleLayers = layers
+        case .lookLink(let id): grade.lookLink = id
         case .picture(let picture): grade.picture = picture
         case .shotGrades(let shotGrades): grade.shotGrades = shotGrades
         case .retouch(let spots, let operations):

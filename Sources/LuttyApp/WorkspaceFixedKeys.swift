@@ -167,6 +167,7 @@ extension Workspace {
         if frameFXPreview.isPlayingLoop { return .stopEffectsPreview }
         if page == .touchUp, isPickingDepthFocus { return .stopPickingFocusPoint }
         if page == .looks {
+            if colourPickOverlayActive { return .stopPickingColour }
             if depthSession.depthMaskPickLayerID != nil { return .stopPickingDepth }
             if styleBrush.enabled { return hasStickyBrushToCancel ? .cancelObjectBrush : .stopBrushing }
             if clickMaskEditing { return .stopPickingObject }
@@ -211,6 +212,7 @@ extension Workspace {
         case .stopEffectsPreview: frameFXPreview.exitLoop(workspace: self)
         case .stopPickingFocusPoint: endPickingDepthFocus()
         case .stopPickingDepth: endPickingDepthMask()
+        case .stopPickingColour: endPickingColour()
         case .cancelObjectBrush: _ = cancelStickyBrushIfActive()
         case .stopBrushing: endBrushing()
         case .stopPickingObject: setClickMaskEditing(false)
