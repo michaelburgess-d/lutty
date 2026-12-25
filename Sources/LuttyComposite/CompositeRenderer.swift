@@ -671,29 +671,67 @@ public enum CompositeRenderer {
         return cropped
     }
 
-    /// Blurs (`.blur`) or covers (`.cover`) every matching active `CompositeIgnoreRegion` in parent-frame
-    /// coordinates when `hideIgnoredRegions` is `true`, before any virtual region crop is applied.
+    /// Solid matte color used to cover everything outside allowed rectangles while Hide Others is on.
+    private static let privacyCoverColor = CIColor(red: 0.08, green: 0.09, blue: 0.12, alpha: 1.0)
+
+    /// Applies Hide Others protection in parent-frame coordinates before any virtual region crop:
+    /// - When `allowedRects` is supplied, the entire frame starts solidly covered and ONLY rectangles in
+    ///   `allowedRects` (rounded **inwards** to whole pixels so no outside pixels leak) are revealed;
+    ///   any individual `ignoreRegions` inside those shown rectangles are then applied on top (`.cover` or `.blur`).
+    /// - When `allowedRects` is `nil` (direct low-level test calls without a project), matching `ignoreRegions`
+    ///   are applied directly onto `image` (rounded outwards to whole pixels).
     public static func applyIgnoredRegions(
         _ image: CIImage,
         sourcePath: String,
         at timeSeconds: Double,
         ignoreRegions: [CompositeIgnoreRegion],
         hideIgnoredRegions: Bool,
-        baseDirectory: URL? = nil
+        baseDirectory: URL? = nil,
+        allowedRects: [CompositeRect]? = nil
     ) -> CIImage {
-        guard hideIgnoredRegions, !ignoreRegions.isEmpty, !image.extent.isEmpty, !image.extent.isInfinite else {
+        guard hideIgnoredRegions, !image.extent.isEmpty, !image.extent.isInfinite else {
             return image
         }
-        let canonicalSource = CompositeSource.resolveFilePath(sourcePath, relativeTo: baseDirectory).path
+
+        let fullExtent = image.extent
+        var result: CIImage
+
+        if let allowedRects {
+            // Default-deny: start fully covered with solid matte, then reveal only inward-rounded allowed rects.
+            result = CIImage(color: privacyCoverColor).cropped(to: fullExtent)
+            for rect in allowedRects {
+                let raw = CompositePlannedSlot.sourceCropRect(
+                    for: rect,
+                    in: fullExtent,
+                    origin: .bottomLeft
+                )
+                // Round INWARDS to whole pixels so no outside pixel can ever leak along an edge.
+                let minX = ceil(raw.minX)
+                let minY = ceil(raw.minY)
+                let maxX = floor(raw.maxX)
+                let maxY = floor(raw.maxY)
+                guard maxX > minX, maxY > minY else { continue }
+                let innerRect = CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+                    .intersection(fullExtent)
+                guard !innerRect.isEmpty, innerRect.width >= 1, innerRect.height >= 1 else { continue }
+                result = image.cropped(to: innerRect).composited(over: result).cropped(to: fullExtent)
+            }
+            // If nothing is allowed, no individual inner ignore can reveal anything; return the solid matte immediately.
+            if allowedRects.isEmpty {
+                return result
+            }
+        } else {
+            guard !ignoreRegions.isEmpty else { return image }
+            result = image
+        }
+
+        let canonicalSource = CompositeSource.resolveFilePath(sourcePath, relativeTo: baseDirectory).standardizedFileURL.path
         let activeIgnores = ignoreRegions.filter { ignore in
             guard ignore.covers(timeSeconds: timeSeconds) else { return false }
             if ignore.sourcePath == sourcePath { return true }
-            return CompositeSource.resolveFilePath(ignore.sourcePath, relativeTo: baseDirectory).path == canonicalSource
+            return CompositeSource.resolveFilePath(ignore.sourcePath, relativeTo: baseDirectory).standardizedFileURL.path == canonicalSource
         }
-        guard !activeIgnores.isEmpty else { return image }
-
-        let fullExtent = image.extent
-        var result = image
+        guard !activeIgnores.isEmpty else { return result }
 
         for ignore in activeIgnores {
             // Whole pixels, rounded outwards, so that no part of the hidden picture shows along an edge.
@@ -716,8 +754,7 @@ public enum CompositeRenderer {
 
             case .cover:
                 // Square corners: rounded ones would leave the hidden picture showing outside the curve.
-                let patch = CIImage(color: CIColor(red: 0.08, green: 0.09, blue: 0.12, alpha: 1.0))
-                    .cropped(to: ignoreRect)
+                let patch = CIImage(color: privacyCoverColor).cropped(to: ignoreRect)
                 result = patch.composited(over: result).cropped(to: fullExtent)
             }
         }
@@ -725,8 +762,38 @@ public enum CompositeRenderer {
     }
 
     /// Single shared preprocessing call used identically by offline `CompositeRender` and live `CompositePlaybackEngine`:
-    /// redacts active `ignoreRegions` in parent-frame coordinates first, then crops to `source.region` with origin `.zero`
-    /// so per-slot `focusRegion` zooms cleanly inside the cropped region.
+    /// applies the project's default-deny allowlist (`CompositeRegions.shownRects`) and inner `ignoreRegions`
+    /// in parent-frame coordinates first, then crops to `source.region` with origin `.zero`.
+    public static func prepareSourceImage(
+        _ image: CIImage,
+        source: CompositeSource,
+        in project: CompositeProject,
+        at timeSeconds: Double,
+        sourceDurations: [String: Double] = [:],
+        baseDirectory: URL? = nil
+    ) -> CIImage {
+        let allowed: [CompositeRect]? = project.hideIgnoredRegions
+            ? CompositeRegions.shownRects(
+                in: project,
+                sourcePath: source.path,
+                atNativeSeconds: timeSeconds,
+                sourceDurations: sourceDurations,
+                baseDirectory: baseDirectory
+            )
+            : nil
+        let redacted = applyIgnoredRegions(
+            image,
+            sourcePath: source.path,
+            at: timeSeconds,
+            ignoreRegions: project.ignoreRegions,
+            hideIgnoredRegions: project.hideIgnoredRegions,
+            baseDirectory: baseDirectory,
+            allowedRects: allowed
+        )
+        return cropToSourceRegion(redacted, region: source.region)
+    }
+
+    /// Legacy low-level overload retained for direct unit tests without a `CompositeProject`.
     public static func prepareSourceImage(
         _ image: CIImage,
         source: CompositeSource,

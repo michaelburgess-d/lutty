@@ -1130,8 +1130,8 @@ final class CompositePlaybackEngine: ObservableObject {
         let frameState = plan.frameState(at: masterTime)
         if Self.isCrossfading(frameState) || lastDrawnScene != Self.drawnScene(frameState) { return true }
         guard let state = frameState else { return false }
-        // Regions to hide can have start and end times.
-        if plan.project.hideIgnoredRegions, !plan.project.ignoreRegions.isEmpty { return true }
+        // Hide Others allowlist and ignore regions can change across stretch boundaries.
+        if plan.project.hideIgnoredRegions { return true }
 
         var samples = state.slotSamples.values.map { ($0.sourceID, $0.sampleTime.sourceTime) }
         if case let .blurredSource(id) = state.scene.titleCard?.background {
@@ -1209,25 +1209,33 @@ final class CompositePlaybackEngine: ObservableObject {
         baseDirectory: URL?
     ) -> CIImage? {
         let rawImage: CIImage?
+        let displayedTime: CMTime
         if let stillKey = stillKeyBySourceID[sourceID], let still = stillImages[stillKey] {
             rawImage = still
+            displayedTime = sourceTime
         } else if let channelKey = channelKeyBySourceID[sourceID], let channel = channels[channelKey] {
             rawImage = decodeNormalizedChannelImage(channel: channel, at: sourceTime)
+            // Always cover a frame by the time of the picture actually on screen, never the requested seek time.
+            displayedTime = channel.lastFetchedSourceTime ?? sourceTime
         } else {
             rawImage = nil
+            displayedTime = sourceTime
         }
 
         guard var image = rawImage else { return nil }
 
         // Preprocess virtual source region crop + Hide Others identically to `CompositeRender.renderFrame` / `export`.
         if let source = plan.project.source(forID: sourceID) {
-            let timeSeconds = sourceTime.isNumeric ? sourceTime.seconds : 0
+            let timeSeconds = displayedTime.isNumeric ? displayedTime.seconds : -1
+            let durations = plan.sourceDurations.compactMapValues { cm -> Double? in
+                cm.isNumeric && cm.seconds.isFinite && cm.seconds > 0 ? cm.seconds : nil
+            }
             image = CompositeRenderer.prepareSourceImage(
                 image,
                 source: source,
+                in: plan.project,
                 at: timeSeconds,
-                ignoreRegions: plan.project.ignoreRegions,
-                hideIgnoredRegions: plan.project.hideIgnoredRegions,
+                sourceDurations: durations,
                 baseDirectory: baseDirectory
             )
         }
@@ -1281,8 +1289,9 @@ final class CompositePlaybackEngine: ObservableObject {
     /// Makes the player's frame at `time` the channel's current image. Returns false, changing nothing, if there is none.
     @discardableResult
     private func pullFrame(for channel: PlayerChannel, at time: CMTime) -> Bool {
+        var actualDisplayTime = CMTime.invalid
         guard let output = channel.videoOutput, let geometry = channel.geometry, time.isValid,
-              let pixels = output.copyPixelBuffer(forItemTime: time, itemTimeForDisplay: nil) else { return false }
+              let pixels = output.copyPixelBuffer(forItemTime: time, itemTimeForDisplay: &actualDisplayTime) else { return false }
         let effectiveInput = Self.resolvedInputProfile(
             for: pixels,
             configured: channel.inputProfile,
@@ -1296,7 +1305,7 @@ final class CompositePlaybackEngine: ObservableObject {
         }
         channel.lastNormalizedImage = presented
         channel.lastFrameHadHDRTransform = GradeEngine.receivesHDRInputTransform(pixels, input: effectiveInput)
-        channel.lastFetchedSourceTime = time
+        channel.lastFetchedSourceTime = actualDisplayTime.isNumeric ? actualDisplayTime : time
         return true
     }
 
@@ -1307,29 +1316,38 @@ final class CompositePlaybackEngine: ObservableObject {
         baseDirectory: URL?
     ) -> CIImage? {
         let raw: CIImage?
+        let channelDisplayedTime: CMTime?
         if let stillKey = stillKeyBySourceID[sourceID], let still = stillImages[stillKey] {
             raw = still
+            channelDisplayedTime = nil
         } else if let channelKey = channelKeyBySourceID[sourceID], let channel = channels[channelKey] {
             raw = channel.lastNormalizedImage
+            channelDisplayedTime = channel.lastFetchedSourceTime
         } else {
             raw = nil
+            channelDisplayedTime = nil
         }
         guard let raw else { return nil }
         guard let source = plan.project.source(forID: sourceID) else { return raw }
         let nativeSeconds: Double
-        if let sample = plan.clock.sampleTime(for: SourceSlotID(sourceID), at: masterTime),
-           sample.sourceTime.isNumeric {
+        if let displayed = channelDisplayedTime, displayed.isNumeric {
+            nativeSeconds = displayed.seconds
+        } else if let sample = plan.clock.sampleTime(for: SourceSlotID(sourceID), at: masterTime),
+                  sample.sourceTime.isNumeric {
             nativeSeconds = sample.sourceTime.seconds
         } else {
             let masterSeconds = masterTime.isNumeric ? masterTime.seconds : currentTime
             nativeSeconds = CompositeProject.nativeTime(for: source, atMasterSeconds: masterSeconds)
         }
+        let durations = plan.sourceDurations.compactMapValues { cm -> Double? in
+            cm.isNumeric && cm.seconds.isFinite && cm.seconds > 0 ? cm.seconds : nil
+        }
         return CompositeRenderer.prepareSourceImage(
             raw,
             source: source,
+            in: plan.project,
             at: nativeSeconds,
-            ignoreRegions: plan.project.ignoreRegions,
-            hideIgnoredRegions: plan.project.hideIgnoredRegions,
+            sourceDurations: durations,
             baseDirectory: baseDirectory
         )
     }
