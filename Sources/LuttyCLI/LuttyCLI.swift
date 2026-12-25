@@ -351,9 +351,22 @@ struct LuttyCLI {
         if id == "export wait" {
             let seconds = try command.number(command["seconds"] ?? "30", in: 0...86_400, label: "seconds")
             let path = WorkspaceState.path(workspace)
-            let jobs = try await ExportQueue.wait(path, ids: command.arguments, seconds: seconds)
-            if jobs.count == 1 { return try json(jobs[0]) }
-            return ["jobs": try json(jobs), "failures": jobs.filter { $0.status == "failed" }.count]
+            let waited = try await ExportQueue.wait(path, ids: command.arguments, seconds: seconds)
+            let (jobs, outputs) = verifyExportJobs(waited)
+            let payload: Any
+            if jobs.count == 1 {
+                payload = try json(jobs[0])
+            } else {
+                payload = [
+                    "jobs": try json(jobs),
+                    "outputs": outputs,
+                    "failures": jobs.filter { $0.status == "failed" }.count,
+                ] as [String: Any]
+            }
+            if let failure = try exportFailureError(for: jobs, result: payload, allowInProgress: true) {
+                throw failure
+            }
+            return payload
         }
         let path = WorkspaceState.path(workspace)
         if isReadOnlySnapshot(command) {
@@ -396,6 +409,8 @@ struct LuttyCLI {
             let snapshot = try WorkspaceLock.loadSnapshot(at: URL(fileURLWithPath: path))
             shotMatchWarm = try await WorkspaceOperation(command: command, state: snapshot).warmShotMatchCache()
         }
+        let isQueuedExport = (id == "export run" || id == "export quick" || id == "export split"
+            || id == "export carousel" || batchExport) && command["dry-run"] == nil
         let result: Any
         var pendingAnalysis: (state: WorkspaceState, candidates: [String])?
         do {
@@ -442,23 +457,24 @@ struct LuttyCLI {
             return response
         }
         if id == "export retry" { try ExportQueue.kick(path) }
-        if id == "export run" || id == "export quick" || id == "export split" || id == "export carousel" || batchExport,
-           command["dry-run"] == nil, let response = result as? [String: Any],
+        if isQueuedExport, let response = result as? [String: Any],
            let ids = (response["jobs"] as? [[String: Any]])?.compactMap({ $0["id"] as? String }), !ids.isEmpty {
             try ExportQueue.kick(path)
             if command["enqueue"] == nil {
-                let jobs = try await ExportQueue.wait(path, ids: ids, seconds: nil)
-                var complete = response
-                complete["jobs"] = try json(jobs)
-                complete["failures"] = jobs.filter { $0.status == "failed" }.count
-                if var group = complete["group"] as? [String: Any] {
-                    group["completed"] = jobs.filter { $0.status == "done" }.count
-                    group["failed"] = jobs.filter { $0.status == "failed" }.count
-                    group["cancelled"] = jobs.filter { $0.status == "cancelled" }.count
-                    complete["group"] = group
-                }
-                try await finalizeExportHandoff(command: command, id: id, workspacePath: path, jobs: jobs, complete: &complete)
-                return complete
+                return try await completeQueuedExport(
+                    command: command,
+                    id: id,
+                    workspacePath: path,
+                    response: response,
+                    jobIDs: ids
+                )
+            }
+            // Some jobs can fail before they are queued, such as a set member with settings that don't work.
+            let failed = (response["jobs"] as? [[String: Any]] ?? []).filter { $0["status"] as? String == "failed" }
+            if !failed.isEmpty {
+                let reason = failed.lazy.compactMap { $0["error"] as? String }.first ?? "The export settings don’t work."
+                throw CLIError.partialFailure("E_EXPORT", "\(failed.count) of \(ids.count) exports failed: \(reason)",
+                                              try JSONSerialization.data(withJSONObject: response))
             }
         }
         return result
@@ -571,6 +587,164 @@ struct LuttyCLI {
         }
     }
 
+    private static func exportOutputExists(_ path: String) -> Bool {
+        UnifyObservedFile.regularFile(at: URL(fileURLWithPath: path)).map { $0.size > 0 } ?? false
+    }
+
+    static func verifyExportJobs(_ jobs: [WorkspaceState.Job]) -> (jobs: [WorkspaceState.Job], outputs: [String]) {
+        var verified: [WorkspaceState.Job] = []
+        verified.reserveCapacity(jobs.count)
+        var writtenOutputs: [String] = []
+        for var job in jobs {
+            if job.status == "done" {
+                let expected: [String]
+                if let split = job.carouselSplitOutputs, !split.isEmpty {
+                    expected = split
+                } else {
+                    expected = [job.output]
+                }
+                let missing = expected.filter { !exportOutputExists($0) }
+                if missing.isEmpty {
+                    writtenOutputs.append(contentsOf: expected)
+                } else {
+                    job.status = "failed"
+                    job.error = missing.count == 1
+                        ? "The exported file is missing: \(missing[0])."
+                        : "\(missing.count) exported files are missing (first: \(missing[0]))."
+                }
+            }
+            verified.append(job)
+        }
+        return (verified, writtenOutputs)
+    }
+
+    static func exportFailureError(
+        for jobs: [WorkspaceState.Job],
+        result: Any,
+        allowInProgress: Bool = false,
+        pausedVolumes: Set<String>? = nil
+    ) throws -> CLIError? {
+        let failed = jobs.filter { $0.status == "failed" }
+        let cancelled = jobs.filter { $0.status == "cancelled" }
+        let unfinished = allowInProgress ? [] : jobs.filter { !["done", "failed", "cancelled"].contains($0.status) }
+        guard !failed.isEmpty || !cancelled.isEmpty || !unfinished.isEmpty else { return nil }
+
+        let code = failed.isEmpty && unfinished.isEmpty ? "E_CANCELLED" : "E_EXPORT"
+        let firstReason = failed.compactMap { job -> String? in
+            let text = job.error?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return text.isEmpty ? nil : text
+        }.first
+        let anyPaused = unfinished.contains { job in
+            job.status == "waiting" && ExportQueue.isPaused(
+                output: job.output, retrying: job.spaceRetryVolumes, volumes: pausedVolumes)
+        }
+        let pausedDetail = "exports to that disk are paused because it was full. Free space and retry the failed job to resume."
+
+        let total = jobs.count
+        let message: String
+        if total == 1 {
+            if !failed.isEmpty {
+                message = "1 export failed: \(firstReason ?? "The export did not finish.")"
+            } else if !cancelled.isEmpty {
+                message = "1 export was cancelled."
+            } else if anyPaused {
+                message = "1 export did not run: \(pausedDetail)"
+            } else {
+                message = "1 export did not finish."
+            }
+        } else if !failed.isEmpty && cancelled.isEmpty && unfinished.isEmpty {
+            message = "\(failed.count) of \(total) exports failed: \(firstReason ?? "The export did not finish.")"
+        } else if !cancelled.isEmpty && failed.isEmpty && unfinished.isEmpty {
+            let verb = cancelled.count == 1 ? "was" : "were"
+            message = "\(cancelled.count) of \(total) exports \(verb) cancelled."
+        } else if !unfinished.isEmpty && failed.isEmpty && cancelled.isEmpty {
+            message = anyPaused
+                ? "\(unfinished.count) of \(total) exports did not run: \(pausedDetail)"
+                : "\(unfinished.count) of \(total) exports did not finish."
+        } else {
+            var parts: [String] = []
+            if !failed.isEmpty { parts.append("\(failed.count) failed") }
+            if !cancelled.isEmpty { parts.append("\(cancelled.count) cancelled") }
+            if !unfinished.isEmpty {
+                parts.append(anyPaused ? "\(unfinished.count) paused" : "\(unfinished.count) did not finish")
+            }
+            let summary = "\(failed.count + cancelled.count + unfinished.count) of \(total) exports did not finish (\(parts.joined(separator: ", ")))"
+            if let firstReason {
+                message = "\(summary): \(firstReason)"
+            } else if anyPaused {
+                message = "\(summary): \(pausedDetail)"
+            } else {
+                message = "\(summary)."
+            }
+        }
+
+        let data = try JSONSerialization.data(withJSONObject: result)
+        return .partialFailure(code, message, data)
+    }
+
+    static func completeQueuedExport(
+        command: Invocation,
+        id: String,
+        workspacePath: String,
+        response: [String: Any],
+        jobIDs: [String],
+        persistWrittenState: ((_ writtenOutputs: [String], _ latestState: WorkspaceState?) async throws -> Void)? = nil
+    ) async throws -> [String: Any] {
+        let waited = try await ExportQueue.wait(workspacePath, ids: jobIDs, seconds: nil)
+        let (jobs, outputs) = verifyExportJobs(waited)
+        var complete = response
+        complete["jobs"] = try json(jobs)
+        complete["outputs"] = outputs
+        complete["failures"] = jobs.filter { $0.status == "failed" }.count
+        if var split = complete["carouselSplit"] as? [String: Any] {
+            split["outputs"] = outputs
+            complete["carouselSplit"] = split
+        }
+        if var group = complete["group"] as? [String: Any] {
+            group["completed"] = jobs.filter { $0.status == "done" }.count
+            group["failed"] = jobs.filter { $0.status == "failed" }.count
+            group["cancelled"] = jobs.filter { $0.status == "cancelled" }.count
+            complete["group"] = group
+        }
+        let latestState = try? WorkspaceLock.loadSnapshot(at: URL(fileURLWithPath: workspacePath))
+        var postExportError: Error?
+        if let persistWrittenState {
+            do {
+                try await persistWrittenState(outputs, latestState)
+            } catch {
+                // The files are written and good. Only `export quick` misses out.
+                let reason = ProjectWorkspaceBridge.mapProjectError(error).details.1
+                complete["warnings"] = ((complete["warnings"] as? [String]) ?? [])
+                    + ["These export settings couldn’t be remembered in the project. \(reason)"]
+            }
+        }
+        do {
+            try await finalizeExportHandoff(
+                command: command,
+                id: id,
+                workspacePath: workspacePath,
+                jobs: jobs,
+                complete: &complete
+            )
+        } catch {
+            postExportError = error
+        }
+        if let failure = try exportFailureError(
+            for: jobs,
+            result: complete,
+            allowInProgress: false,
+            pausedVolumes: latestState?.pausedExportVolumes
+        ) {
+            throw failure
+        }
+        if let postExportError {
+            let mapped = ProjectWorkspaceBridge.mapProjectError(postExportError).details
+            let data = try JSONSerialization.data(withJSONObject: complete)
+            throw CLIError.partialFailure(mapped.0, mapped.1, data)
+        }
+        return complete
+    }
+
     static func finalizeExportHandoff(
         command: Invocation,
         id: String,
@@ -625,19 +799,18 @@ struct LuttyCLI {
         if wantsCaption {
             let isCarousel = id == "export carousel" || (id == "export batch" && command["carousel"] != nil)
             if isCarousel {
-                if jobs.allSatisfy({ $0.status == "done" }) {
-                    let firstCaption = state.postNotes(for: jobs[0].file).caption
-                    let slideAlts = jobs.enumerated().map { offset, job in
-                        (index: offset + 1, altText: state.postNotes(for: job.file).altText)
-                    }
-                    if let text = PostNotes.carouselSidecarText(caption: firstCaption, slideAltTexts: slideAlts) {
-                        let dirPath = (complete["directory"] as? String)
-                            ?? URL(fileURLWithPath: jobs[0].output).deletingLastPathComponent().path
-                        let target = URL(fileURLWithPath: dirPath, isDirectory: true).appending(path: "caption.txt")
-                        if let written = try PostNotes.writeSidecar(text: text, beside: target) {
-                            complete["captionSidecar"] = written.path
-                            complete["captionSidecars"] = [written.path]
-                        }
+                let firstCaption = state.postNotes(for: doneJobs[0].file).caption
+                let slideAlts = jobs.enumerated().compactMap { offset, job -> (index: Int, altText: String)? in
+                    guard job.status == "done" else { return nil }
+                    return (index: offset + 1, altText: state.postNotes(for: job.file).altText)
+                }
+                if let text = PostNotes.carouselSidecarText(caption: firstCaption, slideAltTexts: slideAlts) {
+                    let dirPath = (complete["directory"] as? String)
+                        ?? URL(fileURLWithPath: doneJobs[0].output).deletingLastPathComponent().path
+                    let target = URL(fileURLWithPath: dirPath, isDirectory: true).appending(path: "caption.txt")
+                    if let written = try PostNotes.writeSidecar(text: text, beside: target) {
+                        complete["captionSidecar"] = written.path
+                        complete["captionSidecars"] = [written.path]
                     }
                 }
             } else if id == "export split" {

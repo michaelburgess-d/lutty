@@ -351,6 +351,8 @@ struct WorkspaceState: Codable {
         var deliveries: [DeliveryRecord]?
         var groupID: String? = nil
         var groupName: String? = nil
+        /// Saved to `state.lastExport` when this job finishes, so failed or queued runs never overwrite it early.
+        var pendingLastExport: QuickExportConfiguration? = nil
     }
 
     static func path(_ value: String) -> String { CanonicalPath.standardized(value) }
