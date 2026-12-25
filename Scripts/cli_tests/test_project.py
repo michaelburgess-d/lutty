@@ -221,24 +221,33 @@ def project_lifecycle(cli, root):
     finally:
         conn.close()
     assert abs(_pcall(cli, second_proj, "picture", "show", "--file", photo_a)["picture"]["exposure"] - 0.9) < 1e-6
-    _pcall(cli, second_proj, "history", "undo", expected=("E_HISTORY", 1))
+    refusal = _pcall(cli, second_proj, "history", "undo", expected=("E_HISTORY", 1))
+    assert "changed after this edit" in refusal.lower(), refusal
     assert abs(_pcall(cli, second_proj, "picture", "show", "--file", photo_a)["picture"]["exposure"] - 0.9) < 1e-6
 
-    # Newer-version journal is dropped whole (without rewriting on read-only), and a new edit starts fresh
-    newer_bytes = b'{"schemaVersion":99,"history":{}}\n'
+    # Newer-version journal (real saved file with only schemaVersion bumped) is untouched by read-only / no-op commands
+    newer_obj = json.loads(history_file.read_text())
+    newer_obj["schemaVersion"] = 99
+    newer_bytes = (json.dumps(newer_obj) + "\n").encode()
     history_file.write_bytes(newer_bytes)
     assert _pcall(cli, second_proj, "history", "list") == {"undo": [], "redo": []}
     assert history_file.read_bytes() == newer_bytes
-    _pcall(cli, second_proj, "history", "undo", expected=("E_HISTORY", 1))
+    nothing = _pcall(cli, second_proj, "history", "undo", expected=("E_HISTORY", 1))
+    assert "nothing to undo" in nothing.lower(), nothing
+    assert history_file.read_bytes() == newer_bytes
     _pcall(cli, second_proj, "picture", "set", '{"exposure":0.2}')
     assert abs(_pcall(cli, second_proj, "picture", "show", "--file", photo_a)["picture"]["exposure"] - 0.2) < 1e-6
     assert len(_pcall(cli, second_proj, "history", "list")["undo"]) == 1
     _pcall(cli, second_proj, "history", "undo")
     assert abs(_pcall(cli, second_proj, "picture", "show", "--file", photo_a)["picture"]["exposure"] - 0.9) < 1e-6
 
-    # Relink photo_b -> photo_c and verify media status updates
+    # Relink photo_b -> photo_c drops saved CLI history and updates media status
+    assert (edit_proj / "cli-history.json").is_file()
     relinked = _pcall(cli, edit_proj, "project", "media", "relink", photo_b, photo_c)
     assert Path(relinked["new"]).resolve() == photo_c.resolve(), relinked
+    assert not (edit_proj / "cli-history.json").exists()
+    assert _pcall(cli, edit_proj, "history", "list") == {"undo": [], "redo": []}
+    assert "nothing to undo" in _pcall(cli, edit_proj, "history", "undo", expected=("E_HISTORY", 1)).lower()
     status_after_relink = _pcall(cli, edit_proj, "project", "media", "status")
     resolved_paths = {Path(item["resolvedPath"]).resolve() for item in status_after_relink["items"]}
     assert resolved_paths == {photo_a.resolve(), photo_c.resolve()}, status_after_relink
@@ -249,11 +258,28 @@ def project_lifecycle(cli, root):
     readded = _pcall(cli, edit_proj, "project", "media", "add", photo_c)
     assert readded["mediaCount"] == 2 and len(readded["added"]) == 1, readded
 
-    # 5. project save-as & project spawn --kind reel
+    # Linked look edits spread across linked files and undo whole across every linked file
+    linked = _pcall(cli, edit_proj, "look", "link", photo_a, photo_c)
+    assert linked.get("id"), linked
+    _pcall(cli, edit_proj, "media", "select", photo_a)
+    _pcall(cli, edit_proj, "look", "select", "cool", "--strength", "0.6")
+    for linked_photo in (photo_a, photo_c):
+        graded = _pcall(cli, edit_proj, "grade", "show", "--file", linked_photo)
+        assert graded["look"] == "cool" and abs(graded["strength"] - 0.6) < 1e-6, graded
+    _pcall(cli, edit_proj, "history", "undo")
+    for linked_photo in (photo_a, photo_c):
+        restored = _pcall(cli, edit_proj, "grade", "show", "--file", linked_photo)
+        assert restored["look"] == "warm" and abs(restored["strength"] - 0.75) < 1e-6, restored
+
+    # 5. project save-as (leaves CLI history behind) & project spawn --kind reel
+    assert (edit_proj / "cli-history.json").is_file()
     cloned_proj = root / "Editorial Cloned.luttyproj"
     saved_as = _pcall(cli, edit_proj, "project", "save-as", cloned_proj, "--name", "Cloned Copy")
     assert saved_as["name"] == "Cloned Copy" and saved_as["id"] != info["id"], saved_as
     assert _pcall(cli, cloned_proj, "grade", "show", "--file", photo_a)["look"] == "warm"
+    assert not (cloned_proj / "cli-history.json").exists()
+    assert _pcall(cli, cloned_proj, "history", "list") == {"undo": [], "redo": []}
+    assert "nothing to undo" in _pcall(cli, cloned_proj, "history", "undo", expected=("E_HISTORY", 1)).lower()
 
     spawned_reel = root / "Picked Reel.luttyproj"
     spawned = _pcall(
@@ -488,6 +514,8 @@ def project_relink_folder(cli, root):
     tiny_png(replaced, rgb=(60, 140, 190))
     project = root / "Trip.luttyproj"
     cli.call("project", "init", project, "--kind", "edit", "--folder", original, without_workspace=True)
+    _pcall(cli, project, "picture", "set", '{"exposure":0.3}', "--file", kept)
+    assert (project / "cli-history.json").is_file()
 
     moved = root / "drive"
     (moved / "sorted").mkdir(parents=True)
@@ -529,6 +557,10 @@ def project_relink_folder(cli, root):
     applied = _pcall(cli, project, "media", "missing", "relink-folder", moved)
     assert applied["relinked"] == expected_match and applied["unclear"] == expected_unclear, applied
     assert _pcall(cli, project, "media", "missing", "list")["count"] == 1
+    assert not (project / "cli-history.json").exists()
+    assert _pcall(cli, project, "history", "list") == {"undo": [], "redo": []}
+    assert "nothing to undo" in _pcall(cli, project, "history", "undo", expected=("E_HISTORY", 1)).lower()
+    assert abs(_pcall(cli, project, "picture", "show", "--file", found)["picture"]["exposure"] - 0.3) < 1e-6
 
     # A Reel follows each way of relinking a file.
     reel, names = root / "Reel.luttyproj", ["a.png", "b.png", "c.png"]

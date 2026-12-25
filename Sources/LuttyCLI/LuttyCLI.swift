@@ -87,7 +87,7 @@ struct LuttyCLI {
                     response["note"] = "This project is open in Lutty. This is what was last saved."
                 }
                 if let warning = await ProjectWorkspaceBridge.historyWriteWarning {
-                    response["warnings"] = [warning]
+                    response["warning"] = warning
                 }
                 try emit(response)
                 return
