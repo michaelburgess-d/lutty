@@ -19,6 +19,8 @@ extension Workspace {
             return places
         }
         if clipsActive {
+            if !clips.activeClips.isEmpty { places.insert(.clipSequence) }
+            if clips.selectedClipID != nil { places.insert(.clip) }
             return places
         }
         if page == .touchUp, retouchEditing {
@@ -152,6 +154,10 @@ extension Workspace {
             collections.stepSelectedFrame(by: -1)
         case .collectionNextFrame:
             collections.stepSelectedFrame(by: 1)
+        case .clipNavigate: clips.selectAdjacent(delta: chord.key == "up" ? -1 : 1)
+        case .clipReorder: clips.reorderSelected(by: chord.key == "up" ? -1 : 1)
+        case .clipRemove:
+            if let id = clips.selectedClipID { clips.remove(id) }
         case .escape:
             let step = escapeStep
             // A style about to be previewed is dropped along with anything else.
@@ -170,6 +176,7 @@ extension Workspace {
         if goToTimePresented { return .closeGoToTime }
         if shotVolumePopoverPresented { return .closeShotVolume }
         if frameFinderOpen { return .closeFrameFinder }
+        if clipsActive { return .leaveClipSequence }
         if isWorkflowGraphCanvasActive { return .leaveWorkflowGraph }
         if isEditingTextOnCanvas { return .stopEditingText }
         if isCompositeActive, let composite = loadedRecord?.composite {
@@ -247,6 +254,7 @@ extension Workspace {
         case .closeCollectionLarge: collections.setViewMode(.grid)
         case .clearCollectionSearch: collections.closeSearch()
         case .leaveCollections: collections.close()
+        case .leaveClipSequence: clips.close()
         }
     }
 

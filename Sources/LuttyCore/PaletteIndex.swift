@@ -293,7 +293,7 @@ public struct HelpTopic: Identifiable, Hashable, Sendable {
                 ),
                 Section(
                     heading: "Location and serial number",
-                    body: "Finished files from Export and Copy for WhatsApp leave out where you flew and the drone’s serial number. The original keeps both. Dragging an original out of Lutty, copying it in Finder or sending a project that contains its media shares them too. Lutty does not warn about this for Avata 2 clips yet, so send the finished file instead."
+                    body: "Finished files from Export and Copy for WhatsApp leave out where you flew and the drone’s serial number. The original keeps both. Dragging an original out of Lutty, copying it in Finder or sending a project that contains its media shares them too. Lutty reminds you when you drag one out of Media or show it in Finder. Send the finished file instead."
                 ),
                 Section(
                     heading: "If something goes wrong",

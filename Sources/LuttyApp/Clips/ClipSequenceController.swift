@@ -830,29 +830,7 @@ final class ClipSequenceController: ObservableObject {
         }
     }
 
-    // MARK: - Keyboard & Viewer Playback
-
-    func handleKey(_ event: NSEvent) -> Bool {
-        guard event.type == .keyDown, !LuttySettings.shared.isRecordingShortcut, NSApp.modalWindow == nil,
-              let window = event.window, window === NSApp.mainWindow, window.isKeyWindow, !(window is NSPanel),
-              !window.isSheet, window.attachedSheet == nil else { return false }
-        let textual = window.firstResponder as? NSTextView
-        if textual?.isEditable == true || textual?.isFieldEditor == true { return false }
-        if window.firstResponder is NSControl, event.modifierFlags.intersection([.command, .option, .control]).isEmpty,
-           [49, 36, 48, 123, 124, 125, 126].contains(event.keyCode) { return false }
-        let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
-        switch event.keyCode {
-        case 53 where mods.isEmpty && !event.isARepeat: close(); return true
-        case 126 where mods.isEmpty: selectAdjacent(delta: -1); return true
-        case 125 where mods.isEmpty: selectAdjacent(delta: 1); return true
-        case 126 where mods == .option: reorderSelected(by: -1); return true
-        case 125 where mods == .option: reorderSelected(by: 1); return true
-        case 51, 117:
-            guard mods.isEmpty, !event.isARepeat, let id = selectedClipID else { return false }
-            remove(id); return true
-        default: return false
-        }
-    }
+    // MARK: - Viewer Playback
 
     func playInViewerUnavailableReason(for clip: SequenceClip) -> String? {
         guard let workspace, let filmURL else { return "Open a video first." }

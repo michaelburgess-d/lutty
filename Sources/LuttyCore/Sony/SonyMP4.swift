@@ -337,6 +337,14 @@ struct SonyMP4 {
         return nil
     }
 
+    /// Whether a DJI drone's `djmd` track is present. It can hold the flight's position and always holds serial numbers.
+    func hasDroneTrack() throws -> Bool {
+        try mediaBoxes().contains { media in
+            guard let description = try child("minf", "stbl", "stsd", in: media) else { return false }
+            return try source.prefix(of: description, count: 16)?.asciiText(12, 4) == "djmd"
+        }
+    }
+
     /// The metadata recorded with the first frame.
     func firstFrame(prefix: Int = SonyFrameMetadataReader.headerLength) throws -> SonyFrameMetadata? {
         var frame: SonyFrameMetadata?

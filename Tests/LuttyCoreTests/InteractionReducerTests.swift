@@ -258,6 +258,7 @@ struct InteractionReducerTests {
             screens.append(context)
         }
         screen("media") { $0.cullMode = true; $0.escapeStep = .leaveCull }
+        screen("media") { $0.clipsMode = true; $0.fixedPlaces = [.clipSequence, .clip]; $0.escapeStep = .leaveClipSequence }
         screen("picture") { $0.cropEditing = true }
         screen("touchup") {
             $0.retouchEditing = true

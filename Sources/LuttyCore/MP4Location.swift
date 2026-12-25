@@ -13,6 +13,12 @@ enum MP4Location {
         return text.flatMap { MediaMetadataReader.iso6709Location($0) == nil ? nil : $0 }
     }
 
+    /// Whether a drone's data track, with its serial numbers, is in the file.
+    static func hasDroneTrack(_ file: URL) -> Bool {
+        guard let source = try? SonyByteSource.open(file, limit: 64 << 10), let movie = try? SonyMP4(source) else { return false }
+        return (try? movie.hasDroneTrack()) == true
+    }
+
     /// 3GPP TS 26.244: version and flags, language, a name ended by NUL, role, then longitude and latitude in 16.16.
     private static func loci(_ box: [UInt8]) -> String? {
         let name = 6
