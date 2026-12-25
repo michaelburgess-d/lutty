@@ -452,6 +452,20 @@ extension Workspace {
 
         librarySlice = LibraryFolderSlice()
         libraryWrites.reset(pending: edits)
+        let projectGlobal = (try? await opened.libraryStore.loadGlobalState()) ?? LibraryGlobalState()
+        guard projectSession.mountID == mountID else { return }
+        if case .some(let order) = edits.profileGridOrder {
+            libraryGlobal.profileGridOrder = order
+        } else {
+            libraryGlobal.profileGridOrder = projectGlobal.profileGridOrder
+        }
+        if case .some(let clocks) = edits.cameraClocks {
+            libraryGlobal.cameraClocks = clocks
+        } else {
+            libraryGlobal.cameraClocks = projectGlobal.cameraClocks
+        }
+        profileGridOrderRevision += 1
+        cameraClocksDidChange()
         loadedLibraryFiles = []
         flushingLibrary = false
         libraryRevision = edits.isEmpty ? 0 : 1
@@ -1992,6 +2006,10 @@ extension Workspace {
         missingFiles = sampleMissingFiles
         librarySlice = LibraryFolderSlice()
         libraryWrites.reset()
+        libraryGlobal.profileGridOrder = nil
+        libraryGlobal.cameraClocks = nil
+        profileGridOrderRevision += 1
+        cameraClocksDidChange()
         loadedLibraryFiles = []
         libraryRevision = 0
         savedLibraryRevision = 0

@@ -443,6 +443,16 @@ struct EditClipboardMenuItems: View {
                 workspace.unlinkLooks(pasteTargets)
             }
         }
+        if workspace.canOfferMatchCameraClocks(targets: pasteTargets, preferredReference: copySource) {
+            Button("Match Camera Clocks", systemImage: "clock") {
+                workspace.matchCameraClocks(targets: pasteTargets, preferredReference: copySource)
+            }
+        }
+        if workspace.hasCameraClockCorrections {
+            Button("Reset Camera Clocks", systemImage: "clock.arrow.circlepath") {
+                workspace.resetCameraClocks()
+            }
+        }
     }
 }
 

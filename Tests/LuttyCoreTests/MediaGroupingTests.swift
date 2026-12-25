@@ -23,6 +23,96 @@ struct MediaGroupingTests {
             .day(.init(era: 1, year: 2026, month: 1, day: 24)),
         ])
         #expect(groups.map { paths($0.items) } == [["/a-west.mov", "/c-utc.mov"], ["/b-east.mov", "/d-no-offset.mov"]])
+
+        // Two cameras: Sony clock is 1 hour behind iPhone; names differ from capture order; undated goes last.
+        let ten = try #require(ISO8601DateFormatter().date(from: "2026-05-02T10:00:00Z"))
+        let eleven = try #require(ISO8601DateFormatter().date(from: "2026-05-02T11:00:00Z"))
+        let elevenThirty = try #require(ISO8601DateFormatter().date(from: "2026-05-02T11:30:00Z"))
+        let metadataByURL: [URL: MediaMetadata] = [
+            URL(fileURLWithPath: "/a-undated.jpg", isDirectory: false): MediaMetadata(),
+            URL(fileURLWithPath: "/b-iphone-mid.jpg", isDirectory: false): metadata {
+                $0.captureDate = elevenThirty; $0.utcOffsetSeconds = 0; $0.make = "Apple"; $0.model = "iPhone 16 Pro"
+            },
+            URL(fileURLWithPath: "/c-sony-late.jpg", isDirectory: false): metadata {
+                $0.captureDate = eleven; $0.utcOffsetSeconds = 0; $0.make = "SONY"; $0.model = "ILCE-7CM2"
+            },
+            URL(fileURLWithPath: "/d-iphone-moment.jpg", isDirectory: false): metadata {
+                $0.captureDate = eleven; $0.utcOffsetSeconds = 0; $0.make = "Apple"; $0.model = "iPhone 16 Pro"
+            },
+            URL(fileURLWithPath: "/e-sony-moment.jpg", isDirectory: false): metadata {
+                $0.captureDate = ten; $0.utcOffsetSeconds = 0; $0.make = "SONY"; $0.model = "ILCE-7CM2"
+            },
+        ]
+        let libraryOrder = [
+            "/a-undated.jpg", "/b-iphone-mid.jpg", "/c-sony-late.jpg", "/d-iphone-moment.jpg", "/e-sony-moment.jpg",
+        ].map { URL(fileURLWithPath: $0, isDirectory: false) }
+
+        let beforeClocks = CameraClocks()
+        #expect(beforeClocks.orderedPicks(libraryOrder) { metadataByURL[$0] }.map(\.path) == [
+            "/e-sony-moment.jpg", "/c-sony-late.jpg", "/d-iphone-moment.jpg", "/b-iphone-mid.jpg", "/a-undated.jpg",
+        ])
+
+        let refMeta = try #require(metadataByURL[URL(fileURLWithPath: "/d-iphone-moment.jpg", isDirectory: false)])
+        let otherMeta = try #require(metadataByURL[URL(fileURLWithPath: "/e-sony-moment.jpg", isDirectory: false)])
+        let matched = try beforeClocks.matching(reference: .init(refMeta), other: .init(otherMeta))
+        #expect(matched.offsetSeconds == 3_600)
+        #expect(matched.message == "ILCE-7CM2 pictures moved 1 hour later.")
+
+        // Matching twice from original times replaces the offset and never adds to it.
+        let matchedAgain = try matched.clocks.matching(reference: .init(refMeta), other: .init(otherMeta))
+        #expect(matchedAgain.offsetSeconds == 3_600)
+        #expect(matchedAgain.clocks == matched.clocks)
+
+        // Matching errors explain why when cameras match, dates are missing, or camera is unknown.
+        let midMeta = try #require(metadataByURL[URL(fileURLWithPath: "/b-iphone-mid.jpg", isDirectory: false)])
+        #expect(throws: CameraClocks.MatchError.sameCamera("iPhone 16 Pro")) {
+            _ = try beforeClocks.matching(reference: .init(refMeta), other: .init(midMeta))
+        }
+        #expect(throws: CameraClocks.MatchError.missingDate(isReference: false)) {
+            _ = try beforeClocks.matching(reference: .init(refMeta), other: .init(MediaMetadata()))
+        }
+        #expect(throws: CameraClocks.MatchError.missingCamera(isReference: false)) {
+            _ = try beforeClocks.matching(reference: .init(refMeta), other: .init(date: ten))
+        }
+
+        // Corrected capture order across cameras, with equal corrected times keeping library order and undated last.
+        let afterOrder = matched.clocks.orderedPicks(libraryOrder) { metadataByURL[$0] }
+        #expect(afterOrder.map(\.path) == [
+            "/d-iphone-moment.jpg", "/e-sony-moment.jpg", "/b-iphone-mid.jpg", "/c-sony-late.jpg", "/a-undated.jpg",
+        ])
+        // Saved order wins; newly added files go to the end in corrected time order, undated last.
+        let withSaved = matched.clocks.orderedPicks(libraryOrder, savedOrder: ["/c-sony-late.jpg"]) { metadataByURL[$0] }
+        #expect(withSaved.map(\.path) == [
+            "/c-sony-late.jpg", "/d-iphone-moment.jpg", "/e-sony-moment.jpg", "/b-iphone-mid.jpg", "/a-undated.jpg",
+        ])
+
+        // MediaGrouping sort and Day grouping both follow the corrected capture time.
+        let shiftedItems = libraryOrder.map {
+            MediaGrouping.Item(url: $0, metadata: metadataByURL[$0], cameraClocks: matched.clocks)
+        }
+        #expect(MediaGrouping.sort(shiftedItems, by: .captured).map(\.url.path) == [
+            "/d-iphone-moment.jpg", "/e-sony-moment.jpg", "/b-iphone-mid.jpg", "/c-sony-late.jpg", "/a-undated.jpg",
+        ])
+        let lateSony = MediaGrouping.Item(
+            url: URL(fileURLWithPath: "/sony-night.jpg"),
+            metadata: metadata { $0.captureDate = instant; $0.utcOffsetSeconds = 0; $0.make = "SONY"; $0.model = "ILCE-7CM2" },
+            cameraClocks: matched.clocks
+        )
+        let shiftedDays = MediaGrouping.group([lateSony], by: .day, sortedBy: .captured, fallbackTimeZone: utc)
+        #expect(shiftedDays.map(\.key) == [.day(.init(era: 1, year: 2026, month: 1, day: 24))])
+
+        // One undo step for Match Camera Clocks and one for Reset Camera Clocks; undo restores exact previous offsets.
+        var history = EditHistory()
+        #expect(history.record(EditHistoryClockChange(before: beforeClocks, after: matched.clocks), label: "Match Camera Clocks"))
+        let matchStepID = try #require(history.entries.last?.id)
+        #expect(history.record(EditHistoryClockChange(before: matched.clocks, after: CameraClocks()), label: "Reset Camera Clocks"))
+        #expect(!history.availability(.undo, scope: .media, target: matchStepID).canApply)
+        let undoneReset = try #require(history.perform(.undo, current: { _ in Grade() }, currentMark: { _ in .unmarked }))
+        #expect(undoneReset.clocks == matched.clocks)
+        let undoneMatch = try #require(history.perform(.undo, current: { _ in Grade() }, currentMark: { _ in .unmarked }))
+        #expect(undoneMatch.clocks == CameraClocks())
+        let redoneMatch = try #require(history.perform(.redo, current: { _ in Grade() }, currentMark: { _ in .unmarked }))
+        #expect(redoneMatch.clocks == matched.clocks)
     }
 
     @Test func eventsSplitAfterThreeHoursOrTwentyFiveKilometres() {

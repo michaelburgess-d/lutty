@@ -399,6 +399,19 @@ public struct EditHistoryOrderChange: Equatable, Sendable {
     }
 }
 
+/// Per-camera clock offsets before and after matching or resetting them.
+public struct EditHistoryClockChange: Equatable, Sendable {
+    public let media: [URL]
+    public let before: CameraClocks
+    public let after: CameraClocks
+
+    public init(media: [URL] = [], before: CameraClocks, after: CameraClocks) {
+        self.media = media
+        self.before = before
+        self.after = after
+    }
+}
+
 /// A missing file that another one took the place of, along with everything saved for it. The names are the ones at
 /// the time. Undoing it gives the edits back to the missing file.
 public struct EditHistoryRelinkChange: Equatable, Sendable {
@@ -491,6 +504,8 @@ public struct EditHistoryApplication: Sendable {
     public let relinks: [EditHistoryRelinkChange]
     /// The whole order of Style & Send. Nil when no step changed it.
     public let order: [URL]?
+    /// The project's camera clock offsets. Nil when no step changed them.
+    public let clocks: CameraClocks?
 }
 
 /// One in-memory journal for global and selective undo. Patches contain only committed edit values.
@@ -585,6 +600,16 @@ public struct EditHistory: Sendable {
                              coalescingKey: coalescingKey, gesture: nil, updateLabelOnCoalesce: false, order: change, at: time)
     }
 
+    /// Records a camera clock match or reset as one step.
+    @discardableResult
+    public mutating func record(
+        _ change: EditHistoryClockChange, label: String, at time: ContinuousClock.Instant = .now
+    ) -> Bool {
+        guard change.before != change.after else { return false }
+        return recordPatches(change.media.map { MediaPatch(media: $0, deltas: [], moments: nil) }, label: label, scope: .media,
+                             coalescingKey: nil, gesture: nil, updateLabelOnCoalesce: false, clocks: change, at: time)
+    }
+
     /// Records files relinked together as one step. Call `relink(from:to:)` for each first, so earlier steps name the
     /// file that is there now.
     @discardableResult
@@ -597,12 +622,13 @@ public struct EditHistory: Sendable {
 
     private mutating func recordPatches(
         _ patches: [MediaPatch], label: String, scope: EditScope, coalescingKey: String?,
-        gesture: UInt64?, updateLabelOnCoalesce: Bool, order: EditHistoryOrderChange? = nil, at time: ContinuousClock.Instant
+        gesture: UInt64?, updateLabelOnCoalesce: Bool, order: EditHistoryOrderChange? = nil,
+        clocks: EditHistoryClockChange? = nil, at time: ContinuousClock.Instant
     ) -> Bool {
-        guard !patches.isEmpty, Set(patches.map(\.media)).count == patches.count else { return false }
+        guard (!patches.isEmpty || clocks != nil), Set(patches.map(\.media)).count == patches.count else { return false }
 
-        if order == nil, transactions.allSatisfy({ $0.entry.isApplied }), let key = coalescingKey, let last = transactions.last,
-           last.order == nil, last.key == key, last.entry.scope == scope, last.patches.count == patches.count,
+        if order == nil, clocks == nil, transactions.allSatisfy({ $0.entry.isApplied }), let key = coalescingKey, let last = transactions.last,
+           last.order == nil, last.clocks == nil, last.key == key, last.entry.scope == scope, last.patches.count == patches.count,
            last.gesture == gesture,
            gesture != nil || (last.time <= time && last.time.duration(to: time) <= coalesceWindow),
            let merged = merge(last.patches, with: patches) {
@@ -620,7 +646,7 @@ public struct EditHistory: Sendable {
         nextSequence += 1
         let entry = EditHistoryEntry(id: UUID(), sequence: nextSequence, scope: scope, label: label,
                                      media: patches.map(\.media), isApplied: true)
-        transactions.append(Transaction(entry: entry, patches: patches, key: coalescingKey, gesture: gesture, time: time, order: order))
+        transactions.append(Transaction(entry: entry, patches: patches, key: coalescingKey, gesture: gesture, time: time, order: order, clocks: clocks))
         evictOverflow()
         return true
     }
@@ -723,11 +749,13 @@ public struct EditHistory: Sendable {
         var snapshots: [URL: Data] = [:]
         var membership: [URL: EditHistoryMembershipChange] = [:]
         var order: [URL]?
+        var clocks: CameraClocks?
         // Global undo walks newest first. Conflicting entries must have been undone in that
         // order, so reversing undo order also replays their dependencies first.
         for index in selected {
             if scope != nil, blocker(for: index, direction: direction) != nil { return nil }
             if let change = transactions[index].order { order = direction == .undo ? change.before : change.after }
+            if let change = transactions[index].clocks { clocks = direction == .undo ? change.before : change.after }
             for patch in transactions[index].patches {
                 if !patch.deltas.isEmpty {
                     guard var grade = grades[patch.media] ?? current(patch.media),
@@ -797,7 +825,7 @@ public struct EditHistory: Sendable {
                                       membership: membership.values.sorted {
                                           ($0.position, $0.media.path) < ($1.position, $1.media.path)
                                       },
-                                      relinks: relinks, order: order)
+                                      relinks: relinks, order: order, clocks: clocks)
     }
 
     /// Retarget an asset's journal entries after the caller has checked for decision collisions.
@@ -820,18 +848,22 @@ public struct EditHistory: Sendable {
             }
             var entry = previous.entry
             entry.media = patches.map(\.media)
-            var moved = Transaction(entry: entry, patches: patches, key: nil, gesture: nil, time: previous.time, order: previous.order)
+            var moved = Transaction(entry: entry, patches: patches, key: nil, gesture: nil, time: previous.time, order: previous.order, clocks: previous.clocks)
             moved.undoOrder = previous.undoOrder
             transactions[index] = moved
         }
         // A file that made room is in the order too.
         for index in transactions.indices {
-            guard let order = transactions[index].order else { continue }
             func following(_ list: [URL]) -> [URL] {
                 var seen: Set<URL> = []
                 return list.map { $0 == old ? replacement : $0 }.filter { seen.insert($0).inserted }
             }
-            transactions[index].order = .init(media: following(order.media), before: following(order.before), after: following(order.after))
+            if let order = transactions[index].order {
+                transactions[index].order = .init(media: following(order.media), before: following(order.before), after: following(order.after))
+            }
+            if let clocks = transactions[index].clocks, !clocks.media.isEmpty {
+                transactions[index].clocks = .init(media: following(clocks.media), before: clocks.before, after: clocks.after)
+            }
         }
         return true
     }
@@ -957,10 +989,13 @@ private struct Transaction: Sendable {
     var undoOrder: UInt64?
     /// It belongs to the step and not to one file. Its patches are empty, and only name the files that moved.
     var order: EditHistoryOrderChange?
+    /// Project-wide camera clock offsets before and after a match or reset.
+    var clocks: EditHistoryClockChange?
 
     init(entry: EditHistoryEntry, patches: [MediaPatch], key: String?, gesture: UInt64?, time: ContinuousClock.Instant,
-         order: EditHistoryOrderChange? = nil) {
+         order: EditHistoryOrderChange? = nil, clocks: EditHistoryClockChange? = nil) {
         self.order = order
+        self.clocks = clocks
         self.entry = entry
         self.patches = patches
         byMedia = Dictionary(uniqueKeysWithValues: patches.map { ($0.media, $0) })
@@ -970,11 +1005,12 @@ private struct Transaction: Sendable {
     }
 
     var isMarkOnly: Bool {
-        !patches.isEmpty && patches.allSatisfy(\.isMarkOnly)
+        !patches.isEmpty && order == nil && clocks == nil && patches.allSatisfy(\.isMarkOnly)
     }
 
     func conflicts(with other: Self) -> Bool {
         if order != nil, other.order != nil { return true }
+        if clocks != nil, other.clocks != nil { return true }
         if patches.count > other.patches.count { return other.conflicts(with: self) }
         return patches.contains { patch in other.byMedia[patch.media].map(patch.conflicts(with:)) == true }
     }

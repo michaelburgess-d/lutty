@@ -37,7 +37,10 @@ struct FinishView: View {
 
     @ViewBuilder private var empty: some View {
         if finish.isReading {
-            DeskPanel(symbol: "star", title: "Reading your stars…", isWaiting: true, lines: ["Your five-star photos and videos appear here."])
+            DeskPanel(symbol: "star",
+                      title: workspace.libraryMarksLoaded ? "Reading capture times…" : "Reading your stars…",
+                      isWaiting: true,
+                      lines: ["Your five-star photos and videos appear here."])
         } else {
             DeskPanel(symbol: "star", title: "No five-star photos or videos yet",
                       lines: ["Press P on the ones you like in Cull, or give them five stars on the camera."],
@@ -307,6 +310,26 @@ private struct FinishTileView: View {
                 toolTip: "Takes \(linkTargets.count == 1 ? "this file" : "these files") out of their linked look. They keep how they look now."
             ) {
                 finish.unlinkLooks(linkTargets)
+            }
+        }
+        if finish.workspace.canOfferMatchCameraClocks(targets: linkTargets, preferredReference: finish.selection.current ?? photo) {
+            LuttyNativeMenu.addItem(
+                to: menu,
+                title: "Match Camera Clocks",
+                symbol: "clock",
+                toolTip: "Shifts the other camera’s capture times so these two pictures share the same moment. ⌘Z undoes it."
+            ) {
+                finish.matchCameraClocks(clicked: photo)
+            }
+        }
+        if finish.workspace.hasCameraClockCorrections {
+            LuttyNativeMenu.addItem(
+                to: menu,
+                title: "Reset Camera Clocks",
+                symbol: "clock.arrow.circlepath",
+                toolTip: "Clears all camera clock corrections in this project. ⌘Z undoes it."
+            ) {
+                finish.resetCameraClocks()
             }
         }
         if finish.canReorder {

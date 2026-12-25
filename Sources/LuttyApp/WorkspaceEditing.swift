@@ -513,6 +513,7 @@ extension Workspace {
         }
         applyHistorySnapshots(application.snapshots)
         if let order = application.order { saveFinishOrder(order) }
+        if let clocks = application.clocks { saveCameraClocks(clocks) }
         let lost = applyHistoryMembership(application.membership)
         let affected = Set(application.grades.keys)
             .union(application.moments.keys)

@@ -453,6 +453,7 @@ struct LuttyCLI {
 
     private static let readOnlySnapshotCommands: Set<String> = [
         "media list",
+        "media clock list",
         "media index",
         "media moments analyze",
         "media moments list",

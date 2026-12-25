@@ -590,6 +590,7 @@ internal final class LibraryDatabase {
                 placeNames: global.placeNames,
                 marks: slice.marks.isEmpty ? nil : slice.marks,
                 profileGridOrder: global.profileGridOrder,
+                cameraClocks: global.cameraClocks,
                 postNotes: slice.postNotes.isEmpty ? nil : slice.postNotes,
                 cameraFacts: slice.cameraFacts.isEmpty ? nil : slice.cameraFacts
             )
@@ -740,6 +741,10 @@ internal final class LibraryDatabase {
         let profileGridOrderJSON: String?? = try normalizedBatch.profileGridOrder.map { maybe in
             guard let orders = maybe, !orders.isEmpty else { return nil }
             return try encodeJSON(orders)
+        }
+        let cameraClocksJSON: String?? = try normalizedBatch.cameraClocks.map { maybe in
+            guard let clocks = maybe, !clocks.isEmpty else { return nil }
+            return try encodeJSON(clocks)
         }
 
         let shouldRecomputeCapabilities =
@@ -1052,6 +1057,9 @@ internal final class LibraryDatabase {
             if let maybeJSON = profileGridOrderJSON {
                 try setOptionalMeta(key: "profileGridOrder", json: maybeJSON, timestamp: now)
             }
+            if let maybeJSON = cameraClocksJSON {
+                try setOptionalMeta(key: "cameraClocks", json: maybeJSON, timestamp: now)
+            }
 
             if shouldRecomputeCapabilities {
                 try recomputeRequiredCapabilitiesInTransaction(
@@ -1359,6 +1367,9 @@ internal final class LibraryDatabase {
                 case "profileGridOrder":
                     let decoded = try decodeJSON([String: [String]].self, from: json, context: "library_meta.profileGridOrder")
                     state.profileGridOrder = decoded.isEmpty ? nil : decoded
+                case "cameraClocks":
+                    let decoded = try decodeJSON([String: Double].self, from: json, context: "library_meta.cameraClocks")
+                    state.cameraClocks = decoded.isEmpty ? nil : decoded
                 case "requiredCapabilities":
                     let decoded = try decodeJSON([String].self, from: json, context: "library_meta.requiredCapabilities")
                     state.requiredCapabilities = Set(decoded)

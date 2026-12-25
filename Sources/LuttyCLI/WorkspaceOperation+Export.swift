@@ -250,7 +250,7 @@ extension WorkspaceOperation {
             presetIsUserPreset: preset.isUserPreset
         )
         let chosenDirectory = args.first.map { URL(fileURLWithPath: WorkspaceState.path($0), isDirectory: true) }
-        let files = try state.scope(command["scope"] ?? "current")
+        let files = try await state.orderedScope(command["scope"] ?? "current")
         var names = ExportNames(jobs: state.jobs)
         let library = state.styleURLs
 
@@ -737,7 +737,12 @@ extension WorkspaceOperation {
         } else {
             effectiveScope = rawScope
         }
-        let files = try manifestFiles ?? state.scope(effectiveScope)
+        let files: [String]
+        if let manifestFiles {
+            files = manifestFiles
+        } else {
+            files = try await state.orderedScope(effectiveScope)
+        }
         if let manifestFiles {
             // `run` refreshed the workspace's own tags. A manifest can name clips outside the workspace: read their
             // camera log tags before any decision is built, so a never-opened Apple Log clip gets the same default
@@ -1577,7 +1582,12 @@ extension WorkspaceOperation {
             includeLocation: location == "include"
         )
 
-        let files = try manifestFiles ?? state.scope(command["scope"] ?? "selection")
+        let files: [String]
+        if let manifestFiles {
+            files = manifestFiles
+        } else {
+            files = try await state.orderedScope(command["scope"] ?? "selection")
+        }
         if let manifestFiles {
             let registered = Set(state.files)
             let outside = manifestFiles.filter { !registered.contains($0) }

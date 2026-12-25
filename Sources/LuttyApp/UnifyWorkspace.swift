@@ -87,6 +87,7 @@ final class UnifyWorkspace: ObservableObject {
         let options: UnifyOptions
         /// The soundtrack file's identity, size and modification time; nil without a soundtrack.
         let soundtrack: Data?
+        let cameraClocks: CameraClocks
     }
 
     /// Everything a plan was made from. Item indices in the plan refer to `sources` (healthy files only).
@@ -111,8 +112,9 @@ final class UnifyWorkspace: ObservableObject {
         let keys: [Source]
         let options: UnifyOptions
         let soundtrackStamp: Data?
+        let cameraClocks: CameraClocks
 
-        var signature: Signature { Signature(keys: keys, options: options, soundtrack: soundtrackStamp) }
+        var signature: Signature { Signature(keys: keys, options: options, soundtrack: soundtrackStamp, cameraClocks: cameraClocks) }
     }
 
     /// A soundtrack's analysis and the file it was made from.
@@ -252,6 +254,8 @@ final class UnifyWorkspace: ObservableObject {
 
     /// Supplies each file's current grade and a fingerprint that changes with its saved edits.
     var grades: (([URL]) -> [(grade: Grade, fingerprint: Data)])?
+    /// Supplies the active project's camera clock corrections for Date ordering.
+    var cameraClocks: (() -> CameraClocks)?
     /// Told about each committed change to the selection, order or options, for Automation recording: the state
     /// before and after, its label, and whether it may join the previous change (a slider drag). Undo and redo are
     /// not reported, as editor undo is not recorded either.
@@ -884,7 +888,8 @@ final class UnifyWorkspace: ObservableObject {
                         keys: zip(selection, resolved).map { url, resolved in
                             Source(url: url, fingerprint: resolved.fingerprint + Self.fileStamp(url))
                         },
-                        options: options, soundtrackStamp: options.audio.soundtrack.map(Self.fileStamp))
+                        options: options, soundtrackStamp: options.audio.soundtrack.map(Self.fileStamp),
+                        cameraClocks: cameraClocks?() ?? CameraClocks())
     }
 
     /// The identity, size and modification time of the file at `url`, following symbolic links, or a fixed marker
@@ -898,6 +903,14 @@ final class UnifyWorkspace: ObservableObject {
     /// Plan again when the saved grades may have changed while the Unify tab is on screen, for example after undo or
     /// redo of an editor edit. Unchanged grades leave the storyboard as it is.
     func gradesChanged() { scheduleRefresh() }
+
+    /// Re-plan with updated camera clock corrections so Date order reflects the new offsets.
+    func cameraClocksChanged() {
+        items.removeAll()
+        speechMeasuredKeys.removeAll()
+        itemUse.removeAll()
+        scheduleRefresh()
+    }
 
     private func rebuild(force: Bool = false) async {
         let snapshot = snapshot()
@@ -994,6 +1007,7 @@ final class UnifyWorkspace: ObservableObject {
         let engine = engine
         let sources = snapshot.sources
         let keys = snapshot.keys
+        let cameraClocks = snapshot.cameraClocks
         let upcoming = OSAllocatedUnfairLock(initialState: missing[...])
         var done = 0
         try await withOrderedAnalysis(limit: Unify.analysisWidth(for: missing.map { sources[$0] }), read: {
@@ -1015,7 +1029,8 @@ final class UnifyWorkspace: ObservableObject {
             }
             do {
                 return (index, .success(try await Unify.analyze([sources[index]], engine: engine,
-                                                                measuresSpeech: measuresSpeech).first))
+                                                                measuresSpeech: measuresSpeech,
+                                                                cameraClocks: cameraClocks).first))
             } catch {
                 return (index, .failure(error))
             }
