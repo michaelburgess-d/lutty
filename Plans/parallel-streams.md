@@ -18,7 +18,7 @@ Not in this round: the 30-minute recording check and the camera, drone and phone
 | **Shoot** | 2 Copy for WhatsApp → 10 order by time taken → 12 Shared list → 14 Reels from whole Moments → 11 WhatsApp video, after the owner has tested the limit |
 | **Recording** | 1 hide learners → 3 frozen screen → 4 remember the class setup → 5 no trouble in class → 6 cut a whole take → chapters for 15 |
 | **Collections** | 7 iPhone photos, [Zoom advice](scenarios/investigation.md) in the teaching guide, then tutorials |
-| **Protect** | 9 honest exports → 15 captions and Course Clip. 13 Drafts waits for the owner |
+| **Protect** | 9 honest exports → 13 Drafts folder → 15 captions and Course Clip |
 
 Don't merge 146 until a Reel can hold several shots from one recording, because that changes how Reels are saved.
 
@@ -35,7 +35,7 @@ Don't merge 146 until a Reel can hold several shots from one recording, because 
 
 `DECISIONS.md` says to choose the simplest correct design, because Lutty has no users yet. The plans ask for far more. For a first version build saved project state, normal Undo, a plain CLI command and one bounded check.
 
-**Leave out for now**, whatever the plan says: draft manifests with revisions and approval states, refusing or invalidating stale approvals, before/after proofs for every change, rules for redacting external manifests, comparing editions, MCP adapters, checkpoint and backup systems, benchmark shoots, labelled query sets and soak runs. Keep what protects against lost edits, overwritten files and wrong output.
+**Leave out for now**, whatever the plan says: draft revisions and approval history (a simple Drafts folder is approved, see `DECISIONS.md` section 8), refusing or invalidating stale approvals, before/after proofs for every change, rules for redacting external manifests, comparing editions, MCP adapters, checkpoint and backup systems, benchmark shoots, labelled query sets and soak runs. Keep what protects against lost edits, overwritten files and wrong output.
 
 ## What the plans get wrong · checked 25 December 2026
 
@@ -68,7 +68,7 @@ Don't merge 146 until a Reel can hold several shots from one recording, because 
 
 ## Builds and tests
 
-The Mac has 8 cores and 16 GB. `Scripts/dev` lets two builds or test runs go at a time across all worktrees and refuses to start below 25 GB free. "Waiting for a build slot" is normal, so do other work meanwhile.
+The Mac has 8 cores and 16 GB. `Scripts/dev` lets two builds or test runs go at a time across all worktrees and refuses to start below 20 GB free. "Waiting for a build slot" is normal, so do other work meanwhile.
 
 - **Debug builds only.** Core work: `Scripts/dev build --profile core`. App work: `Scripts/dev build --profile dev`. Command line: `Scripts/dev build --config debug --target LuttyCLI`. They share their work with the tests. **Plain `Scripts/dev build` and `--profile complete` are release builds** and compile everything a second time, so leave those to the coordinator.
 - Use the worktree's own `.build`. Never a second scratch path, and never `swift build` directly. Run builds in the background.

@@ -81,6 +81,7 @@ def render_info_plist(version: str, build_number: str) -> str:
         "    <key>LSMinimumSystemVersion</key><string>14.0</string>\n"
         "    <key>NSHighResolutionCapable</key><true/>\n"
         "    <key>NSPhotoLibraryAddUsageDescription</key><string>Save the files you choose from Lutty’s export queue as new items in Photos.</string>\n"
+        "    <key>NSPhotoLibraryUsageDescription</key><string>Show your newest photos and clips on Lutty’s Camera page, copy the ones you choose, and save exports into a Photos album you name. Lutty never changes or deletes existing items.</string>\n"
         "    <key>NSCameraUsageDescription</key><string>Record camera video and preview your layout in Lutty’s Record tab.</string>\n"
         "    <key>NSMicrophoneUsageDescription</key><string>Record microphone audio in Lutty’s Record tab.</string>\n"
         "    <key>NSLocalNetworkUsageDescription</key><string>Receive the photos your camera sends over Wi-Fi.</string>\n"

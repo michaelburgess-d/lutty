@@ -321,7 +321,7 @@ enum CardPreview {
         return (try? encode(cut, orientation: tags?[kCGImagePropertyOrientation] as? Int ?? 1)) ?? jpeg
     }
 
-    private static func encode(_ image: CGImage, orientation: Int = 1) throws -> Data {
+    static func encode(_ image: CGImage, orientation: Int = 1) throws -> Data {
         let data = NSMutableData()
         guard let writer = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil) else {
             throw CameraError.card("A preview could not be made.")

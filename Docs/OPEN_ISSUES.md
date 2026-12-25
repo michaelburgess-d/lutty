@@ -9,6 +9,7 @@ All are described in [what to fix first](../Plans/scenarios/investigation.md), w
 - **Don't share a tidied class recording.** With Hide Others on, learners' faces and names can still appear full size. Being fixed on `stream/recording`.
 - **Cutting a break out of a class** can leave minutes of black picture, reported as a success. Being fixed on `stream/recording`.
 - **Cutting one file of a take** puts camera and screen out of step, without a warning. Being fixed on `stream/recording`.
+- **An unsaved Live Stream project can close without asking,** and lose its slides, content and layout. Save the project before a class. Being fixed on `stream/recording`.
 - **The shared screen can freeze on air** while Lutty says all is well. Being fixed on `stream/recording`.
 - **The Zoom advice is wrong.** Leave "Optimize for video clip" off when sharing code.
 - **A failed export can report success** to the command line, and one export never ended. Being fixed on `stream/protect`.

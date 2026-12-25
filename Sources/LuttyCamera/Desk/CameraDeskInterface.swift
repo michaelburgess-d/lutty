@@ -51,10 +51,12 @@ public struct RollItem: Identifiable, Equatable, Sendable {
     public var hasJPEG: Bool
     public var isSLog3: Bool
     public var bytes: UInt64
+    /// False when the item's only file is a RAW format Lutty cannot open (such as DNG).
+    public var canOpen: Bool
 
     public init(id: String, name: String, kind: Kind, taken: CameraClock, rating: Int = 0, isProtected: Bool = false,
                 hasShotMarks: Bool = false, hasRAW: Bool = false, hasJPEG: Bool = false, isSLog3: Bool = false,
-                bytes: UInt64 = 0) {
+                bytes: UInt64 = 0, canOpen: Bool = true) {
         self.id = id
         self.name = name
         self.kind = kind
@@ -66,6 +68,7 @@ public struct RollItem: Identifiable, Equatable, Sendable {
         self.hasJPEG = hasJPEG
         self.isSLog3 = isSLog3
         self.bytes = bytes
+        self.canOpen = canOpen
     }
 }
 
@@ -90,7 +93,7 @@ public enum RollFile: Sendable {
     case all
 }
 
-/// The pictures on a card, however the card is reached. Nothing here can change the card.
+/// The pictures on a card, however the card is reached, or those in Photos or on an iPhone. Nothing here can change them.
 public protocol CameraRoll: Sendable {
     /// Newest first. Yields the latest day quickly, then older days, each time as the complete list so far.
     func items() -> AsyncThrowingStream<[RollItem], any Error>
@@ -108,10 +111,13 @@ public protocol CameraRoll: Sendable {
     func fetchAhead(_ item: RollItem, keeping: Set<RollItem.ID>) async throws -> Bool
     /// The best file of an item when it can be read where it is, without waiting for a copy. Only for reading at once.
     func inPlace(_ item: RollItem) async -> URL?
+    /// Its files are only in iCloud. They are downloaded once the person uses the item, and not just to look at it.
+    func needsDownload(_ item: RollItem) async -> Bool
 }
 
 public extension CameraRoll {
     func inPlace(_ item: RollItem) async -> URL? { nil }
+    func needsDownload(_ item: RollItem) async -> Bool { false }
     func preview(_ item: RollItem, _ size: RollPreview) async throws -> Data { try await preview(item, size, .now) }
     /// Pictures that are on this Mac already need no fetching.
     func fetchAhead(_ item: RollItem, keeping: Set<RollItem.ID>) async throws -> Bool { true }

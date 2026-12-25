@@ -10,6 +10,7 @@ import os
 public final class ImageCaptureConnector: NSObject, CameraConnector, ICDeviceBrowserDelegate, @unchecked Sendable {
     public static let shared = ImageCaptureConnector()
     private static let sonyVendor = 0x054C
+    private static let appleVendor = 0x05AC
 
     private struct Device {
         var camera: ICCameraDevice
@@ -23,6 +24,8 @@ public final class ImageCaptureConnector: NSObject, CameraConnector, ICDeviceBro
     private struct State {
         var browser: ICDeviceBrowser?
         var devices: [Device] = []
+        /// iPhones and iPads. They are kept apart, so that no Sony command can reach one.
+        var phones: [PhoneLink] = []
         var count = 0
         var watcher: (@Sendable ([FoundCamera]) -> Void)?
     }
@@ -82,12 +85,24 @@ public final class ImageCaptureConnector: NSObject, CameraConnector, ICDeviceBro
             state.devices.append(device)
             return true
         }
-        guard isOurs else { return }
+        guard isOurs else {
+            // Nobody is told. Connecting a phone changes nothing until the person asks for its photos.
+            if Self.isPhone(vendor: Int(camera.usbVendorID), transport: camera.transportType) {
+                state.withLockUnchecked { $0.phones.append(PhoneLink(camera)) }
+            }
+            return
+        }
         publish()
     }
 
     public func deviceBrowser(_ browser: ICDeviceBrowser, didRemove device: ICDevice, moreGoing: Bool) {
-        state.withLockUnchecked { $0.devices.removeAll { $0.camera === device } }
+        let gone = state.withLockUnchecked { state in
+            state.devices.removeAll { $0.camera === device }
+            let gone = state.phones.filter { $0.isFor(device) }
+            state.phones.removeAll { $0.isFor(device) }
+            return gone
+        }
+        gone.forEach { $0.markGone() }
         publish()
     }
 
@@ -105,6 +120,25 @@ public final class ImageCaptureConnector: NSObject, CameraConnector, ICDeviceBro
     static func link(vendor: Int, transport: String?, capabilities: [String]) -> CameraLink? {
         guard vendor == sonyVendor, transport != ICDeviceTransport.transportTypeMassStorage.rawValue else { return nil }
         return capabilities.contains(ICDeviceCapability.cameraDeviceCanAcceptPTPCommands.rawValue) ? .remote : .transferOnly
+    }
+
+    /// An iPhone or iPad on a cable. Its photos are listed and copied through `PhoneLink`, which has no commands.
+    static func isPhone(vendor: Int, transport: String?) -> Bool {
+        vendor == appleVendor && transport == ICDeviceTransport.transportTypeUSB.rawValue
+    }
+
+    /// True when an iPhone or iPad is currently connected by USB. Opens no session.
+    var hasPhone: Bool { state.withLockUnchecked { !$0.phones.isEmpty } }
+
+    /// The connected phone, or an error once `limit` has passed without one. macOS takes a moment to list it.
+    func phone(within limit: Duration) async throws -> PhoneLink {
+        startBrowsing()
+        let deadline = ContinuousClock.now + limit
+        while true {
+            if let phone = state.withLockUnchecked({ $0.phones.first }) { return phone }
+            guard ContinuousClock.now < deadline else { throw PhotosError.noPhone }
+            try await Task.sleep(for: .milliseconds(50))
+        }
     }
 }
 
