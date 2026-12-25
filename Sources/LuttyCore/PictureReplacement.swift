@@ -148,8 +148,12 @@ public final class PictureReplacementSession: @unchecked Sendable {
 
     public func preloadAvailable(_ replacements: [PictureReplacement]) async {
         let wanted = Set(replacements.compactMap { PictureReplacementRenderer.readableFingerprint(of: $0.sourceURL) })
-        let evicted = state.withLockUnchecked { s in
-            s.decoders.keys.filter { !wanted.contains($0) }.compactMap { s.decoders.removeValue(forKey: $0) }
+        let evicted = state.withLockUnchecked { s -> [VideoTrackDecoder] in
+            var removed: [VideoTrackDecoder] = []
+            for key in Array(s.decoders.keys) where !wanted.contains(key) {
+                if let decoder = s.decoders.removeValue(forKey: key) { removed.append(decoder) }
+            }
+            return removed
         }
         evicted.forEach { $0.cancel() }
         for r in replacements where !Task.isCancelled {
@@ -252,9 +256,16 @@ public enum PictureReplacementRenderer {
         }
         if timeline.hasTransitions {
             let dur = clipDuration ?? clipFrames?.durationTime ?? .zero
-            let segs: [TimelineSegment] = if let segments { segments }
-                else if let cf = clipFrames { timeline.hasRetimeEdits ? try await cf.retimedSegments(for: timeline) : try await cf.snappedSegments(for: timeline) }
-                else { [] }
+            let segs: [TimelineSegment]
+            if let segments {
+                segs = segments
+            } else if let cf = clipFrames {
+                segs = timeline.hasRetimeEdits
+                    ? try await cf.retimedSegments(for: timeline)
+                    : try await cf.snappedSegments(for: timeline)
+            } else {
+                segs = []
+            }
             let spans = timeline.resolvedTransitions(segments: segs, sourceDuration: dur)
             let tol = PictureReplacement.edgeToleranceSeconds
             for r in replacements where spans.contains(where: { r.start < $0.windowEndEditedTime - tol && $0.windowStartEditedTime < r.end - tol }) {

@@ -235,14 +235,20 @@ struct PassagePreviewCard<Extra: View>: View {
 @MainActor
 final class ReplaceScreenController: ObservableObject {
     @Published var isPresented = false
-    @Published var rangeStart: Double = 0, rangeEnd: Double = 0, clipDuration: Double = 0, sourceStart: Double = 0
+    @Published var rangeStart: Double = 0
+    @Published var rangeEnd: Double = 0
+    @Published var clipDuration: Double = 0
+    @Published var sourceStart: Double = 0
     @Published var clipSize: CGSize = .zero
     @Published var candidateURL: URL?
     @Published var candidateInfo: PictureReplacement.SourceInfo?
-    @Published var isPreviewing = false, isValidating = false
+    @Published var isPreviewing = false
+    @Published var isValidating = false
     @Published var errorMessage: String?
 
-    private var editingID: UUID?, openedClip: URL?, validationTask: Task<Void, Never>?
+    private var editingID: UUID?
+    private var openedClip: URL?
+    private var validationTask: Task<Void, Never>?
     private let previewPlayer = PassagePreviewPlayer()
 
     var maxSourceStart: Double { max(0, (candidateInfo?.durationSeconds ?? 0) - PictureReplacement.minimumDurationSeconds) }

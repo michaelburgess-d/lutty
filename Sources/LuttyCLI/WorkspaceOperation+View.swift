@@ -25,12 +25,18 @@ extension WorkspaceOperation {
         } else {
             output = WorkspaceState.path(args[0])
         }
+        let fileURL = URL(fileURLWithPath: file)
         let time = try command["time"].map { try command.number($0, in: 0...86_400, label: "time") }
-            ?? (GradeEngine.isVideo(URL(fileURLWithPath: file)) ? state.transport.time : nil)
+            ?? (GradeEngine.isVideo(fileURL) ? state.transport.time : nil)
         grade.textTokenContext = await TextCommands.tokenContext(for: file, in: state, overlays: grade.textOverlays)
+        let replacementSession = GradeEngine.isVideo(fileURL)
+            ? try await PictureReplacementRenderer.openForExport(of: grade, clipURL: fileURL) : nil
+        defer { replacementSession?.close() }
         grade = try await render.prepare(grade, source: file)
+        grade.pictureReplacementSession = replacementSession
         let frame = try await render.frame(file, at: time, grade: grade)
         var image = render.graded(frame, with: grade)
+        try replacementSession?.checkFailure()
         if id == "view render" {
             let w = try command.integer(command["width"] ?? "960", in: 1...4096, label: "width")
             let h = try command.integer(command["height"] ?? "540", in: 1...4096, label: "height")

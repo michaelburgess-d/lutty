@@ -915,7 +915,7 @@ struct AudioPanel: View {
         ) {
             ForEach(items) { item in
                 let isMissing = missingIDs.contains(item.id)
-                let range = "\(Self.formatPassageTime(item.start)) – \(Self.formatPassageTime(item.end))"
+                let range = "\(PassageRangeState.formatTime(item.start)) – \(PassageRangeState.formatTime(item.end))"
                 passageReplacementRow(
                     fileName: item.sourceFileName, subtitle: isMissing ? "\(range) · Missing file" : "\(range) · \(Self.formatSignedDB(item.gainDB))", isMissing: isMissing,
                     relinkLabel: "Relink missing replacement voice \(item.sourceFileName)", relinkDetail: "Locate the missing replacement voice file on disk.",
@@ -946,7 +946,7 @@ struct AudioPanel: View {
         ) {
             ForEach(items) { item in
                 let isMissing = missingIDs.contains(item.id)
-                let range = "\(Self.formatPassageTime(item.start)) – \(Self.formatPassageTime(item.end))"
+                let range = "\(PassageRangeState.formatTime(item.start)) – \(PassageRangeState.formatTime(item.end))"
                 passageReplacementRow(
                     fileName: item.sourceFileName, subtitle: isMissing ? "\(range) · Missing file" : range, isMissing: isMissing,
                     relinkLabel: "Relink missing replacement video \(item.sourceFileName)", relinkDetail: "Locate the missing replacement video file on disk.",
@@ -959,13 +959,6 @@ struct AudioPanel: View {
             }
         }
         .sheet(isPresented: $replaceScreen.isPresented) { ReplaceScreenSheet(workspace: workspace, controller: replaceScreen) }
-    }
-
-    private static func formatPassageTime(_ seconds: Double) -> String {
-        let clamped = max(0, seconds)
-        let mins = Int(clamped) / 60
-        let secs = clamped - Double(mins * 60)
-        return String(format: "%d:%04.1f", mins, secs)
     }
 
     // MARK: - Match Audio (UX-070, Plan 113)

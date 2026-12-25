@@ -1382,6 +1382,7 @@ def picture_replace_screen(cli, root):
     assert applied["dryRun"] is False and len(applied["replacements"]) == 1, applied
 
     out_dir = root / "screen-out"
+    out_dir.mkdir(parents=True, exist_ok=True)
     exported = cli.call("export", "run", out_dir, "--preset", "custom")
     assert exported["failures"] == 0 and len(exported["jobs"]) == 1, exported
     exported_file = Path(exported["jobs"][0]["output"])
@@ -1459,6 +1460,7 @@ def picture_replace_screen(cli, root):
     assert missing_list["missing"] == [str(replacement)], missing_list
 
     blocked_out = root / "screen-missing-out"
+    blocked_out.mkdir(parents=True, exist_ok=True)
     blocked = cli.call("export", "run", blocked_out, "--preset", "custom")
     assert blocked["failures"] == 1 and blocked["jobs"][0]["status"] == "failed", blocked
     assert replacement.name in blocked["jobs"][0].get("error", ""), blocked
@@ -1493,7 +1495,7 @@ def picture_replace_screen(cli, root):
     cli.call("history", "redo")
     assert len(cli.call("picture", "replace", "list", "--file", str(clip))["replacements"]) == 1
 
-    trimmed_tl = cli.call("timeline", "trim", "0", "--edge", "leading", "--delta", "0.5")
+    trimmed_tl = cli.call("timeline", "trim", "0", "--edge", "leading", "--delta", "0.51")
     assert trimmed_tl["trimKind"] == "headTrim", trimmed_tl
     after_trim = cli.call("picture", "replace", "list", "--file", str(clip))
     assert len(after_trim["replacements"]) == 1, after_trim
@@ -1539,6 +1541,7 @@ def picture_replace_screen(cli, root):
     snapped_end = set_2997["replacement"]["end"]
     step_2997 = 1001.0 / 30000.0
     out_2997 = root / "screen-2997-out"
+    out_2997.mkdir(parents=True, exist_ok=True)
     exp_2997 = cli.call("export", "run", out_2997, "--preset", "custom")
     assert exp_2997["failures"] == 0 and len(exp_2997["jobs"]) == 1, exp_2997
     vid_2997 = Path(exp_2997["jobs"][0]["output"])
@@ -1567,7 +1570,7 @@ def picture_replace_screen(cli, root):
         ("29.97 before end", end_idx - 1, True),
         ("29.97 at end", end_idx, False),
     ]:
-        t = idx * step_2997
+        t = (idx + 0.25) * step_2997
         frame_path = root / f"frame-2997-{idx}.png"
         cli.call("export", "frame", str(frame_path), "--time", f"{t:.6f}")
         v_rgb = video_frame_rgb(idx)
