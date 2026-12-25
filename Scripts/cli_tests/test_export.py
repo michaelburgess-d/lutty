@@ -303,11 +303,62 @@ def export_quick(cli, root):
     assert len(list(mixed_dir.glob("*.txt"))) == 1, list(mixed_dir.glob("*.txt"))
     assert json.loads(cli.workspace.read_text())["state"]["lastExport"]["preset"] == "whatsapp"
 
-    # --enqueue stays a success and does not list planned paths as written outputs.
+    # --enqueue stays a success with empty outputs; once waited, export quick uses the new preset.
     cli.call("media", "select", first)
-    enqueued = cli.call("export", "run", root / "enqueued-out", "--preset", "whatsapp", "--enqueue")
+    enqueued_dir = root / "enqueued-out"
+    enqueued = cli.call("export", "run", enqueued_dir, "--preset", "instagram-feed", "--enqueue")
     assert enqueued["outputs"] == [] and len(enqueued["jobs"]) == 1, enqueued
     assert cli.call("export", "wait", enqueued["jobs"][0]["id"], "--seconds", 20)["status"] == "done"
+    assert json.loads(cli.workspace.read_text())["state"]["lastExport"]["preset"] == "instagram-feed"
+    cli.call("media", "select", second)
+    quick_after_enq = cli.call("export", "quick")
+    assert quick_after_enq["failures"] == 0 and len(quick_after_enq["outputs"]) == 1, quick_after_enq
+    assert quick_after_enq["jobs"][0]["recipe"]["preset"] == "instagram-feed", quick_after_enq
+    assert Path(quick_after_enq["outputs"][0]).is_file()
+
+    # A carousel with --write-caption where one slide fails exits 1, lists only the written slides,
+    # and writes caption.txt for the written slides only.
+    cli.call("notes", "set", "--file", first, "--caption", "Good photo caption", "--alt-text", "First slide alt")
+    cli.call("notes", "set", "--file", broken, "--caption", "Broken clip caption", "--alt-text", "Broken clip alt")
+    cli.call("notes", "set", "--file", second, "--alt-text", "Second slide alt")
+    cli.call("media", "select", first, broken, second)
+    partial_carousel_dir = root / "partial-carousel"
+    carousel_env = cli.call(
+        "export", "carousel", partial_carousel_dir, "--scope", "selection", "--write-caption",
+        expected=("E_EXPORT", 1), return_envelope=True,
+    )
+    carousel_res = carousel_env["result"]
+    assert "1 of 3 exports failed" in carousel_env["error"]["message"], carousel_env
+    assert carousel_res["failures"] == 1, carousel_res
+    assert [job["status"] for job in carousel_res["jobs"]] == ["done", "failed", "done"], carousel_res
+    expected_slides = [carousel_res["jobs"][0]["output"], carousel_res["jobs"][2]["output"]]
+    assert carousel_res["outputs"] == expected_slides, carousel_res
+    assert not Path(carousel_res["jobs"][1]["output"]).exists()
+    assert all(Path(path).is_file() for path in expected_slides)
+    carousel_caption = Path(carousel_res["captionSidecar"])
+    assert carousel_caption.is_file() and carousel_caption.name == "caption.txt", carousel_res
+    carousel_text = carousel_caption.read_text(encoding="utf-8")
+    assert "Good photo caption" in carousel_text, carousel_text
+    assert "Slide 1: First slide alt" in carousel_text and "Slide 3: Second slide alt" in carousel_text, carousel_text
+    assert "Broken clip alt" not in carousel_text and "Broken clip caption" not in carousel_text, carousel_text
+
+    # A synchronous export to a paused volume fails with exit 1 instead of reporting success.
+    cli.call("media", "select", first)
+    wait_for_export_worker()
+    mount = root.resolve()
+    while not mount.is_mount() and mount.parent != mount:
+        mount = mount.parent
+    paused_state = json.loads(cli.workspace.read_text())
+    paused_state["state"]["pausedExportVolumes"] = [str(mount)]
+    cli.workspace.write_text(json.dumps(paused_state))
+    paused_env = cli.call(
+        "export", "run", root / "paused-out", "--preset", "whatsapp",
+        expected=("E_EXPORT", 1), return_envelope=True,
+    )
+    paused_res = paused_env["result"]
+    assert "paused" in paused_env["error"]["message"].lower() and "full" in paused_env["error"]["message"].lower(), paused_env
+    assert paused_res["outputs"] == [] and paused_res["jobs"][0]["status"] == "waiting", paused_res
+    assert json.loads(cli.workspace.read_text())["state"]["lastExport"]["preset"] == "instagram-feed"
 
 
 @scenario(name="export_sets", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("export",))

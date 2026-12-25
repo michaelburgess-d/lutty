@@ -764,20 +764,7 @@ enum ProjectWorkspaceBridge {
 
         // 5. Persist export.json when lastExport changed.
         if updated.lastExport != previous.lastExport, let lastExport = updated.lastExport {
-            var nextExport = opened.exportConfiguration
-            nextExport.mediaEdit.activePresetID = lastExport.preset
-            if let def = ExportPresetCatalog.definition(for: lastExport.preset) {
-                if def.supportedKinds.contains(.photo) {
-                    nextExport.mediaEdit.photoPresetID = lastExport.preset
-                }
-                if def.supportedKinds.contains(.video) {
-                    nextExport.mediaEdit.videoPresetID = lastExport.preset
-                }
-            }
-            if nextExport != opened.exportConfiguration {
-                try ProjectPackageStore.saveExportConfiguration(nextExport, in: opened.packageURL)
-                opened.exportConfiguration = nextExport
-            }
+            try saveLastExport(lastExport, into: &opened)
         }
 
         // 6. Persist record.json when stream or record attachments changed.
@@ -1340,8 +1327,29 @@ enum ProjectWorkspaceBridge {
         }
     }
 
+    private static func saveLastExport(
+        _ lastExport: QuickExportConfiguration,
+        into opened: inout OpenedProjectPackage
+    ) throws {
+        var nextExport = opened.exportConfiguration
+        nextExport.mediaEdit.activePresetID = lastExport.preset
+        if let def = ExportPresetCatalog.definition(for: lastExport.preset) {
+            if def.supportedKinds.contains(.photo) {
+                nextExport.mediaEdit.photoPresetID = lastExport.preset
+            }
+            if def.supportedKinds.contains(.video) {
+                nextExport.mediaEdit.videoPresetID = lastExport.preset
+            }
+        }
+        if nextExport != opened.exportConfiguration {
+            try ProjectPackageStore.saveExportConfiguration(nextExport, in: opened.packageURL)
+            opened.exportConfiguration = nextExport
+        }
+    }
+
     /// Runs synchronous `export run|quick|split|carousel|batch` and `automation run` against a project
-    /// by staging jobs in an ephemeral temp workspace, waiting for `ExportQueue`, and persisting updates.
+    /// by staging jobs in an ephemeral temp workspace, waiting for `ExportQueue`, and persisting only
+    /// the updated export configuration when files were written.
     private static func runSynchronousExportUnderProject(
         _ command: Invocation,
         projectPath: String,
@@ -1354,9 +1362,9 @@ enum ProjectWorkspaceBridge {
         defer { try? FileManager.default.removeItem(at: tempDir) }
         let tempWorkspace = tempDir.appending(path: "workspace.json")
 
-        let (before, snapshot) = try await withLockedProject(at: projectPath, exclusive: false) { opened -> (WorkspaceState, LibrarySnapshot) in
+        let before = try await withLockedProject(at: projectPath, exclusive: false) { opened -> WorkspaceState in
             try validateCommandKind(id, for: opened.manifest)
-            return try await hydrateWorkspaceState(from: opened)
+            return try await hydrateWorkspaceState(from: opened).state
         }
 
         let operation = WorkspaceOperation(
@@ -1365,14 +1373,7 @@ enum ProjectWorkspaceBridge {
             manifestFiles: manifestFiles
         )
         let (output, update) = try await operation.run()
-        var stateToQueue = update ?? before
-        let pendingLastExport: QuickExportConfiguration?
-        if stateToQueue.lastExport != before.lastExport {
-            pendingLastExport = stateToQueue.lastExport
-            stateToQueue.lastExport = before.lastExport
-        } else {
-            pendingLastExport = nil
-        }
+        let stateToQueue = update ?? before
         try WorkspaceLock(tempWorkspace.path).save(stateToQueue)
 
         if let response = output as? [String: Any],
@@ -1385,22 +1386,16 @@ enum ProjectWorkspaceBridge {
                 workspacePath: tempWorkspace.path,
                 response: response,
                 jobIDs: ids
-            ) { writtenOutputs in
-                guard update != nil, var after = try? WorkspaceLock.loadSnapshot(at: tempWorkspace) else { return }
-                if !writtenOutputs.isEmpty, let pendingLastExport {
-                    after.lastExport = pendingLastExport
-                }
+            ) { writtenOutputs, latestState in
+                guard !writtenOutputs.isEmpty,
+                      let lastExport = latestState?.lastExport,
+                      lastExport != before.lastExport else { return }
                 try await withLockedProject(at: projectPath, exclusive: true) { opened in
-                    try await persistWorkspaceState(after, previous: before, previousSnapshot: snapshot, into: &opened)
+                    try saveLastExport(lastExport, into: &opened)
                 }
             }
         }
 
-        if let after = try? WorkspaceLock.loadSnapshot(at: tempWorkspace), update != nil {
-            try await withLockedProject(at: projectPath, exclusive: true) { opened in
-                try await persistWorkspaceState(after, previous: before, previousSnapshot: snapshot, into: &opened)
-            }
-        }
         return output
     }
 
