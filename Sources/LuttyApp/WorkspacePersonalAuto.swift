@@ -807,12 +807,11 @@ extension Workspace {
         asset: URL
     ) {
         guard selection == asset, !personalAutoIsOn, let raw = result.unbiasedPicture else { return }
-        let acceptedPictureSteps = Set(
-            acceptedOutcomes
-                .filter { $0.state == .applied || $0.state == .ok }
-                .map(\.step)
-                .filter { $0 == .tone || $0 == .whiteBalance || $0 == .vibrance }
-        )
+        let pictureSteps: Set<EnhanceStep> = [.tone, .whiteBalance, .vibrance]
+        var acceptedPictureSteps: Set<EnhanceStep> = []
+        for outcome in acceptedOutcomes where outcome.state == .applied || outcome.state == .ok {
+            if pictureSteps.contains(outcome.step) { acceptedPictureSteps.insert(outcome.step) }
+        }
         guard !acceptedPictureSteps.isEmpty else { return }
         var baselinePicture = nextPicture
         for step in acceptedPictureSteps {
