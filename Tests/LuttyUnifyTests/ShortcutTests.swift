@@ -41,6 +41,9 @@ struct ShortcutTests {
             (.init(code: 124, shift: true), .move(.right, extending: true)), (.init(code: 0, character: "a"), .auto),
             (.init(code: 0, character: "a", command: true), .selectAll), (.init(code: 6, character: "z", command: true, shift: true), .redo),
             (.init(code: 7, character: "x"), .remove), (.init(code: 14, character: "e"), .openInEditor),
+            (.init(code: 18, character: "1"), .make(.files)), (.init(code: 19, character: "2"), .make(.carousel)),
+            (.init(code: 20, character: "3"), .make(.reel)), (.init(code: 36, character: "\r", shift: true), .exportSelected),
+            (.init(code: 15, character: "r"), .openReel),
         ] {
             #expect(key.action == action)
         }
