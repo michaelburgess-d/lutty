@@ -690,7 +690,10 @@ public enum CompositePlanner {
                 }
 
                 let slotFocusRegion: CompositeRect?
-                if slot.role == .focus {
+                if let draft = project.appliedDraft, scene.focusRegion == draft.focusRegion {
+                    // The draft framed one recording. Another put in its place later shows whole.
+                    slotFocusRegion = slot.role == .focus && boundSourceID == draft.framedSourceID ? draft.focusRegion : nil
+                } else if slot.role == .focus {
                     slotFocusRegion = scene.focusRegion
                 } else if slot.role == .camera && !hasFocusSlot {
                     slotFocusRegion = scene.focusRegion

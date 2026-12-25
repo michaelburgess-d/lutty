@@ -772,6 +772,8 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
     public var hideIgnoredRegions: Bool
     /// Timed teaching annotations (Highlight, Arrow, Step) anchored to a source or the canvas (Plan 154).
     public var annotations: [CompositeAnnotation]
+    /// What the improved draft changed, so each change can be turned off later.
+    public var appliedDraft: AppliedDraft?
 
     public init(
         version: Int = CompositeProject.currentVersion,
@@ -787,7 +789,8 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
         sourceSessionDirectory: String? = nil,
         ignoreRegions: [CompositeIgnoreRegion] = [],
         hideIgnoredRegions: Bool = false,
-        annotations: [CompositeAnnotation] = []
+        annotations: [CompositeAnnotation] = [],
+        appliedDraft: AppliedDraft? = nil
     ) {
         self.version = version
         self.id = id
@@ -803,6 +806,7 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
         self.ignoreRegions = ignoreRegions
         self.hideIgnoredRegions = hideIgnoredRegions
         self.annotations = annotations
+        self.appliedDraft = appliedDraft
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -820,6 +824,7 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
         case ignoreRegions
         case hideIgnoredRegions
         case annotations
+        case appliedDraft
     }
 
     public init(from decoder: Decoder) throws {
@@ -838,6 +843,7 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
         self.ignoreRegions = try container.decodeIfPresent([CompositeIgnoreRegion].self, forKey: .ignoreRegions) ?? []
         self.hideIgnoredRegions = try container.decodeIfPresent(Bool.self, forKey: .hideIgnoredRegions) ?? false
         self.annotations = try container.decodeIfPresent([CompositeAnnotation].self, forKey: .annotations) ?? []
+        self.appliedDraft = try container.decodeIfPresent(AppliedDraft.self, forKey: .appliedDraft)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -862,6 +868,7 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
         if !annotations.isEmpty {
             try container.encode(annotations, forKey: .annotations)
         }
+        try container.encodeIfPresent(appliedDraft, forKey: .appliedDraft)
     }
 
     // MARK: - Lookup Helpers
@@ -1781,7 +1788,7 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
         guard !marks.isEmpty else { return clipMoments }
 
         let inferredMaxMarkLocal = marks
-            .map { $0.timeSeconds - camera.offsetSeconds }
+            .map { Self.nativeTime(for: camera, atMasterSeconds: $0.timeSeconds) }
             .filter { $0.isFinite && $0 >= 0 }
             .max()
         let resolvedDurationSeconds: Double
@@ -1804,7 +1811,7 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
         let trail = CMTime(value: 3, timescale: 1)
 
         for mark in marks {
-            let localSeconds = mark.timeSeconds - camera.offsetSeconds
+            let localSeconds = Self.nativeTime(for: camera, atMasterSeconds: mark.timeSeconds)
             guard localSeconds.isFinite, localSeconds >= 0 else { continue }
             let point = TimelineEdits.roundedTime(localSeconds)
             guard TimelineTimeMath.isTimelineTime(point), point >= .zero, point < sourceDuration else {

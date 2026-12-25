@@ -179,7 +179,7 @@ private struct CompositePlayControls: View {
             .luttyDisabled(reason: empty ? "Add a recording first." : nil, title: "Next Frame")
 
             if !empty {
-                Text("\(LuttyTimeFormat.tenths(playback.currentTime)) / \(LuttyTimeFormat.tenths(playback.duration))")
+                Text("\(LuttyTimeFormat.tenths(composite.currentTime)) / \(LuttyTimeFormat.tenths(composite.duration))")
                     .font(LuttyTheme.captionFont.monospacedDigit())
                     .foregroundStyle(LuttyTheme.primary)
                     .lineLimit(1)
@@ -401,6 +401,7 @@ struct CompositeTimeline: View {
                         }
 
                         CompositeNLEPlayheadLayer(
+                            composite: composite,
                             playback: composite.playback,
                             nleState: nleState,
                             duration: effectiveDuration,
@@ -466,7 +467,7 @@ struct CompositeTimeline: View {
         let markCount = composite.project.marks.count
 
         return VStack(alignment: .center, spacing: 0) {
-            CompositeTimelineReadout(playback: composite.playback, nleState: nleState)
+            CompositeTimelineReadout(composite: composite, playback: composite.playback, nleState: nleState)
                 .frame(width: Self.leadingColumnWidth, height: Self.rulerHeight, alignment: .center)
             Text("Scenes")
                 .frame(height: Self.scenesRowHeight)
@@ -922,7 +923,7 @@ private struct CompositeTimelineRulerRow: View {
         NLETimelineRuler(
             duration: duration,
             frameRate: frameRate,
-            playheadTime: playback.currentTime,
+            playheadTime: composite.currentTime,
             pixelsPerSecond: pixelsPerSecond,
             contentWidth: contentWidth,
             viewportWidth: viewportWidth,
@@ -1036,11 +1037,12 @@ private struct CompositeSuggestionBlock: View {
 
 /// Isolates 60 Hz `CompositePlaybackEngine.currentTime` observation to the compact timecode readout.
 private struct CompositeTimelineReadout: View {
+    let composite: CompositeWorkspace
     @ObservedObject var playback: CompositePlaybackEngine
     @ObservedObject var nleState: NLETimelineViewState
 
     var body: some View {
-        let shown = nleState.hoveredTime ?? playback.currentTime
+        let shown = nleState.hoveredTime ?? composite.currentTime
         Text(LuttyTimeFormat.centiseconds(shown))
             .font(LuttyTheme.microFont.weight(.medium).monospaced())
             .monospacedDigit()
@@ -1051,6 +1053,7 @@ private struct CompositeTimelineReadout: View {
 
 /// Isolates 60 Hz `CompositePlaybackEngine.currentTime` observation to the continuous NLE playhead overlay.
 private struct CompositeNLEPlayheadLayer: View {
+    let composite: CompositeWorkspace
     @ObservedObject var playback: CompositePlaybackEngine
     @ObservedObject var nleState: NLETimelineViewState
     let duration: Double
@@ -1062,14 +1065,14 @@ private struct CompositeNLEPlayheadLayer: View {
 
     var body: some View {
         NLEPlayheadOverlay(
-            playheadTime: playback.currentTime,
+            playheadTime: composite.currentTime,
             duration: duration,
             pixelsPerSecond: pixelsPerSecond,
             contentWidth: contentWidth,
             height: height,
             snapGuide: nleState.activeSnapGuide
         )
-        .onChange(of: playback.currentTime) { _, nextTime in
+        .onChange(of: composite.currentTime) { _, nextTime in
             nleState.followPlayheadIfNeeded(
                 playhead: nextTime,
                 duration: duration,

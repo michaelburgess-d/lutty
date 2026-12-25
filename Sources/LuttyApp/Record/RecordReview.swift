@@ -655,9 +655,7 @@ struct RecordReviewSection: View {
                     menuContent: {
                         Button("Edit in a New Project", systemImage: "plus.rectangle.on.rectangle") {
                             Task {
-                                await workspace.spawnCompositeProjectFromTake(review)
-                                if let dir = review.takeDirectory,
-                                   workspace.record.composite.project.sourceSessionDirectory == dir.standardizedFileURL.path {
+                                if await workspace.spawnCompositeProjectFromTake(review) {
                                     workspace.record.composite.startImmediateDraftPlaybackAndImprovement()
                                 }
                             }
@@ -674,9 +672,7 @@ struct RecordReviewSection: View {
                     showsTitle: true
                 ) {
                     Task {
-                        await workspace.spawnCompositeProjectFromTake(review)
-                        if let dir = review.takeDirectory,
-                           workspace.record.composite.project.sourceSessionDirectory == dir.standardizedFileURL.path {
+                        if await workspace.spawnCompositeProjectFromTake(review) {
                             workspace.record.composite.startImmediateDraftPlaybackAndImprovement()
                         }
                     }

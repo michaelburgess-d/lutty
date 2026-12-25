@@ -4619,8 +4619,12 @@ final class RecordWorkspace: ObservableObject {
                     self.section = .capture
                     self.onQuickCaptureFinished?(.review)
                 case .composite:
-                    self.continueInComposite()
-                    self.onQuickCaptureFinished?(.composite)
+                    // The menu bar may have to make a project first, so it opens the take once there is one.
+                    if let finished = self.onQuickCaptureFinished {
+                        finished(.composite)
+                    } else {
+                        self.continueInComposite()
+                    }
                 case .stayHidden:
                     self.onQuickCaptureFinished?(.stayHidden)
                 }
@@ -5316,8 +5320,16 @@ final class RecordWorkspace: ObservableObject {
     /// preserving any Capture Layout Studio customizations.
     func continueInComposite() {
         guard phase == .review, !discardingTake, let directory = review?.takeDirectory else { return }
+        openInComposite(directory)
+    }
+
+    /// Opens a finished take in Composite and improves it in the background. One that is open already is only shown,
+    /// with the edits made to it.
+    func openInComposite(_ directory: URL) {
         reviewPlayer?.pause()
         section = .composite
+        guard composite.project.sources.isEmpty
+            || composite.project.sourceSessionDirectory != directory.standardizedFileURL.path else { return }
         let customized = hasCustomizedActiveLayout ? activeLayout : nil
         Task { @MainActor [weak self] in
             await self?.composite.openFromSession(
@@ -5344,16 +5356,7 @@ final class RecordWorkspace: ObservableObject {
     /// Opens the most recent recorded session take directly in Composite.
     func openLastSessionInComposite() {
         guard let directory = latestSessionTakeDirectory else { return }
-        reviewPlayer?.pause()
-        section = .composite
-        let customized = hasCustomizedActiveLayout ? activeLayout : nil
-        Task { @MainActor [weak self] in
-            await self?.composite.openFromSession(
-                at: directory,
-                preferredLayout: customized,
-                autoPlayAndImproveDraft: true
-            )
-        }
+        openInComposite(directory)
     }
 
     /// Opens the most recent recorded session take directly in Capture › Review.

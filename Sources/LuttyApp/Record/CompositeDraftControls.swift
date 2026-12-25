@@ -188,8 +188,6 @@ private struct CompositeDraftChangesPopover: View {
         case .trimLeadingSilence, .trimTrailingSilence: "scissors"
         case .frameSharedContent: "viewfinder"
         case .hideIgnoredRegions: "eye.slash"
-        case .layout: "rectangle.3.group"
-        case .openingTitleCard: "textformat"
         }
     }
 }

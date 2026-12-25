@@ -145,7 +145,7 @@ struct CompositeSessionTests {
         let cued = try CompositeProject(session: session(cues: [
             cue(.layout(number: 6), at: 2), cue(.contentStart(index: 0), at: 5), cue(.focusNext, at: 6),
             cue(.mark, at: 8.5), cue(.layout(number: 4), at: 10), cue(.redoFromHere, at: 12), cue(.focusNext, at: 15),
-        ]), takeDirectory: takeDir)
+        ]), takeDirectory: takeDir, attachmentDurations: ["/orig/slides.mov": 6, "/orig/demo.mov": 3])
         try cued.validate()
         #expect(cued.scenes.map(\.startSeconds) == [0, 2, 6, 10, 15])
         #expect(cued.scenes.map(\.layoutID) == ["side-by-side", "camera", "camera", "screen", "screen"])
@@ -158,186 +158,125 @@ struct CompositeSessionTests {
         #expect(moments.count == 1 && abs((moments.first?.sourceTime.seconds ?? 0) - (8.5 - 0.25)) < 1e-4)
         #expect(cued.redoMarkers.map(\.timeSeconds) == [12])
 
-        try verifyImprovedDraftPreservesOriginalsUndoesInOneStepAndSurvivesUserEdits(
-            baseline: cued,
-            takeDir: takeDir
-        )
+        try verifyImprovedDraftChangesOnlyWhatItShouldAndTurnsOffAroundLaterEdits(of: cued)
     }
 
-    private func verifyImprovedDraftPreservesOriginalsUndoesInOneStepAndSurvivesUserEdits(
-        baseline: CompositeProject,
-        takeDir: URL
-    ) throws {
-        // Write sentinel media bytes on disk and confirm draft improvements never modify originals.
-        let sentinels: [(URL, Data)] = [
-            (takeDir.appendingPathComponent("camera.mov"), Data("camera-original".utf8)),
-            (takeDir.appendingPathComponent("screen.mov"), Data("screen-original".utf8)),
-            (takeDir.appendingPathComponent("voice.wav"), Data("voice-original".utf8)),
+    private func verifyImprovedDraftChangesOnlyWhatItShouldAndTurnsOffAroundLaterEdits(of take: CompositeProject) throws {
+        var original = take
+        original.annotations = [
+            .makeDefault(id: "fixed", kind: .highlight, anchor: .canvas, startSeconds: 9, durationSeconds: 2),
+            .makeDefault(id: "pointing", kind: .arrow, anchor: .source(sourceID: "screen"), startSeconds: 5.5, durationSeconds: 1),
         ]
-        for (url, bytes) in sentinels {
-            try bytes.write(to: url)
+        func proposal(for project: CompositeProject, _ sounds: [String: ClosedRange<Double>]) throws -> CompositeDraftProposal {
+            func recording(_ id: String) throws -> CompositeDraftProposal.Recording {
+                .init(try #require(project.source(forID: id)))
+            }
+            return try CompositeDraftProposal(
+                voices: sounds.keys.sorted().map { .init(recording: try recording($0), sound: sounds[$0]) },
+                framing: .init(recording: recording("screen"), region: CompositeRect(x: 0.06, y: 0.06, width: 0.78, height: 0.80))
+            )
         }
-
-        let focusRect = CompositeRect(x: 0.06, y: 0.06, width: 0.78, height: 0.80)
-        let proposal = CompositeDraftProposal(
-            speechCleanupSourceID: "voice",
-            speechCleanupEdits: CompositeDraft.defaultSpeechCleanup,
-            leadingSilenceMasterSeconds: 1.0,
-            trailingSilenceMasterSeconds: 16.0,
-            sharedContentFocusRegion: focusRect,
-            sharedContentSourceID: "screen",
-            hideIgnoredRegions: false
-        )
-
-        // Apply draft improvements as one atomic edit (single undo snapshot restores baseline).
-        let undoSnapshot = baseline
-        let applied = CompositeDraft.apply(proposal, baseline: baseline, to: baseline)
-        let improved = applied.project
+        // The voice starts at 0.1 s, so its sound runs from 1 to 16 s of an 18 s take.
+        let spoken = ["voice": 0.9...15.9]
+        let measured = try proposal(for: original, spoken)
+        let region = try #require(measured.framing?.region)
+        let improved = CompositeDraft.apply(measured, to: original)
         try improved.validate()
 
-        // Originals on disk and baseline value stay completely untouched.
-        for (url, expectedBytes) in sentinels {
-            #expect(try Data(contentsOf: url) == expectedBytes)
-        }
-        #expect(undoSnapshot == baseline)
-        #expect(improved != baseline)
-
-        // Recorded layouts and cues stay intact; streams, scenes, marks, and retakes stay in exact sync.
-        #expect(improved.scenes.map(\.layoutID) == ["side-by-side", "camera", "camera", "screen", "screen"])
+        // Every recording, scene, mark, retake and callout keeps its place beside the others.
+        #expect(improved.scenes.map(\.layoutID) == original.scenes.map(\.layoutID))
         #expect(improved.scenes.map(\.startSeconds) == [0, 1, 5, 9, 14])
-        #expect(improved.marks.map(\.timeSeconds) == [7.5])
-        #expect(improved.redoMarkers.map(\.timeSeconds) == [11.0])
+        #expect(improved.marks.map(\.timeSeconds) == [7.5] && improved.redoMarkers.map(\.timeSeconds) == [11])
+        #expect(improved.annotations.map(\.startSeconds) == [8, 5.5] && improved.annotations.map(\.endSeconds) == [10, 6.5])
+        #expect(improved.placedAnnotations().map(\.startSeconds) == [5, 8])
+        for (id, start, end) in [("voice", 0.9, 15.9), ("camera", 0.75, 15.75), ("screen", 0.5, 15.5)] {
+            let source = try #require(improved.source(forID: id))
+            #expect(source.offsetSeconds == 0 && source.trimStartSeconds == start && source.trimEndSeconds == end)
+        }
+        let slides = try #require(improved.source(forID: "content-1"))
+        #expect(slides.offsetSeconds == 4 && slides.trimStartSeconds == nil)
+        #expect(try improved.cameraClipMoments().moments.map(\.sourceTime) == original.cameraClipMoments().moments.map(\.sourceTime))
 
-        let voice = try #require(improved.source(forID: "voice"))
-        let camera = try #require(improved.source(forID: "camera"))
-        let screen = try #require(improved.source(forID: "screen"))
-        let content1 = try #require(improved.source(forID: "content-1"))
+        // Only the scene that shows the screen in a focus slot is framed. The camera one would be cropped.
+        #expect(improved.scenes.map(\.focusRegion) == [region, nil, nil, nil, nil])
+        let plan = try CompositePlanner.plan(improved)
+        #expect(plan.audioVoices.map(\.sourceID) == ["voice"])
+        #expect(plan.audioVoices.first?.audioEdits == CompositeDraft.defaultSpeechCleanup)
+        #expect(plan.scenes[0].slots.first(where: { $0.slot.role == .focus })?.focusRegion == region)
+        // Nor does the framing follow when that scene is changed to show something else.
+        for (layoutID, focusID) in [("camera", "screen"), ("side-by-side", "content-1")] {
+            var changed = improved
+            changed.scenes[0].layoutID = layoutID
+            changed.scenes[0].focusSourceID = focusID
+            #expect(try CompositePlanner.plan(changed).scenes[0].slots.allSatisfy { $0.focusRegion == nil })
+        }
 
-        #expect(voice.audioEdits?.voiceMode == .isolate)
-        #expect(voice.audioEdits?.noiseReduction == 0.5)
-        #expect(voice.audioEdits?.normalizeLoudness == true)
-        #expect(camera.audioMuted == true && camera.audioDuplicateOfSourceID == "voice")
-
-        // Stream offsets + leading/trailing trims keep every stream locked to the same master clock.
-        #expect(abs(voice.offsetSeconds) < 1e-9)
-        #expect(abs((voice.trimStartSeconds ?? -1) - 0.90) < 1e-9)
-        #expect(abs((voice.trimEndSeconds ?? -1) - 15.90) < 1e-9)
-        #expect(abs(camera.offsetSeconds) < 1e-9)
-        #expect(abs((camera.trimStartSeconds ?? -1) - 0.75) < 1e-9)
-        #expect(abs((camera.trimEndSeconds ?? -1) - 15.75) < 1e-9)
-        #expect(abs(screen.offsetSeconds) < 1e-9)
-        #expect(abs((screen.trimStartSeconds ?? -1) - 0.50) < 1e-9)
-        #expect(abs((screen.trimEndSeconds ?? -1) - 15.50) < 1e-9)
-        // Content clip started after the leading trim moves earlier without being trimmed.
-        #expect(abs(content1.offsetSeconds - 4.0) < 1e-9)
-        #expect(content1.trimStartSeconds == nil)
-
-        // Screen-focused scenes receive shared-content framing; content-focused scenes stay untouched.
-        #expect(improved.scenes[0].focusRegion == focusRect)
-        #expect(improved.scenes[2].focusRegion == nil)
-
-        // Planner produces one voice with the cleaned speech edits (matching preview and export).
-        let improvedPlan = try CompositePlanner.plan(improved)
-        #expect(improvedPlan.audioVoices.count == 1)
-        #expect(improvedPlan.audioVoices[0].sourceID == "voice")
-        #expect(improvedPlan.audioVoices[0].audioEdits.voiceMode == .isolate)
-        #expect(improvedPlan.audioVoices[0].audioEdits.normalizeLoudness == true)
-
-        // Single-step undo restores the exact original project.
-        let undone = undoSnapshot
-        #expect(undone == baseline)
-        #expect(CompositeDraft.summarizeChanges(from: baseline, to: undone).isEmpty)
-
-        // Review Changes lists all 4 improvements, and each turns off independently.
-        let summary = CompositeDraft.summarizeChanges(from: baseline, to: improved)
-        #expect(Set(summary.map(\.kind)) == [
+        // Saved and opened again, each change turns off by itself, and all of them give the take back.
+        let opened = try JSONDecoder().decode(CompositeProject.self, from: improved.encodeJSON())
+        let kinds: [CompositeDraftChange.Kind] = [
             .speechCleanup, .trimLeadingSilence, .trimTrailingSilence, .frameSharedContent,
-        ])
-        let withoutSpeech = CompositeDraft.reverting(.speechCleanup, in: improved, baseline: baseline)
-        #expect(withoutSpeech.source(forID: "voice")?.audioEdits == nil)
-        #expect(withoutSpeech.source(forID: "voice")?.trimStartSeconds != nil)
-        #expect(withoutSpeech.scenes[0].focusRegion == focusRect)
+        ]
+        #expect(CompositeDraft.changes(in: opened).map(\.kind) == kinds)
+        #expect(CompositeDraft.turningOff(in: opened) == original)
+        for kind in kinds {
+            var only = measured
+            only.kinds.removeAll { $0 == kind }
+            #expect(CompositeDraft.turningOff([kind], in: improved) == CompositeDraft.apply(only, to: original), "\(kind)")
+        }
 
-        let withoutLeading = CompositeDraft.reverting(.trimLeadingSilence, in: withoutSpeech, baseline: baseline)
-        #expect(withoutLeading.source(forID: "voice")?.trimStartSeconds == nil)
-        #expect(abs((withoutLeading.source(forID: "voice")?.offsetSeconds ?? -1) - 0.10) < 1e-9)
-        #expect(withoutLeading.scenes.map(\.startSeconds) == [0, 2, 6, 10, 15])
-        #expect(withoutLeading.marks.map(\.timeSeconds) == [8.5])
-        #expect(withoutLeading.source(forID: "voice")?.trimEndSeconds != nil)
+        // Edits made since stay, and a title card added since stays in front of the silence put back.
+        var edited = improved.insertingTitleCard(CompositeTitleCard(title: "Hello"), durationSeconds: 3, shiftTimeline: true)
+        edited.scenes[1].name = "Opening"
+        edited.marks.append(CompositeMark(id: "later", timeSeconds: 6))
+        var louder = CompositeDraft.defaultSpeechCleanup
+        louder.gainDB = 3
+        let voiceIndex = try #require(edited.sources.firstIndex { $0.id == "voice" })
+        edited.sources[voiceIndex].audioEdits = louder
+        #expect(CompositeDraft.changes(in: edited).map(\.kind) == Array(kinds.dropFirst()))
+        let restored = CompositeDraft.turningOff(in: edited)
+        #expect(restored.scenes.map(\.startSeconds) == [0, 3, 5, 9, 13, 18] && restored.scenes[1].name == "Opening")
+        #expect(restored.marks.map(\.timeSeconds) == [11.5, 7])
+        #expect(restored.source(forID: "voice")?.offsetSeconds == 3.1)
+        #expect(restored.source(forID: "voice")?.audioEdits == louder)
 
-        let withoutTrailing = CompositeDraft.reverting(.trimTrailingSilence, in: withoutLeading, baseline: baseline)
-        let revertedAll = CompositeDraft.reverting(.frameSharedContent, in: withoutTrailing, baseline: baseline)
-        #expect(revertedAll == baseline)
+        // What the person already set isn't touched.
+        var own = original
+        own.sources[voiceIndex].audioEdits = louder
+        own.sources[voiceIndex].trimStartSeconds = 0.4
+        own.scenes[0].focusRegion = CompositeRect(x: 0.2, y: 0.2, width: 0.5, height: 0.5)
+        #expect(CompositeDraft.apply(measured, to: own) == own)
 
-        // Non-conflicting user edit during analysis survives while draft improvements still apply.
-        var nonConflicting = baseline
-        nonConflicting.scenes[0].layoutID = "presenter"
-        nonConflicting.scenes[0].name = "Opening"
-        let mergedNonConflicting = CompositeDraft.apply(proposal, baseline: baseline, to: nonConflicting)
-        #expect(mergedNonConflicting.skippedChanges.isEmpty)
-        #expect(mergedNonConflicting.project.scenes[0].layoutID == "presenter")
-        #expect(mergedNonConflicting.project.scenes[0].name == "Opening")
-        #expect(mergedNonConflicting.project.source(forID: "voice")?.audioEdits?.voiceMode == .isolate)
-        #expect(mergedNonConflicting.project.scenes[0].focusRegion == focusRect)
+        // Another voice heard in the silence keeps it, and so does one that couldn't be measured.
+        var pair = original
+        pair.sources.append(CompositeSource(id: "guest", path: "/orig/guest.wav", role: .voice, durationSeconds: 18, hasAudio: true))
+        func trims(_ project: CompositeProject, _ sounds: [String: ClosedRange<Double>]) throws -> [Double?] {
+            let draft = CompositeDraft.apply(try proposal(for: project, sounds), to: project).appliedDraft
+            return [draft?.startSeconds, draft?.endSeconds]
+        }
+        #expect(try trims(pair, ["voice": 0.9...15.9, "guest": 2...17]) == [1, 1])
+        #expect(try trims(pair, ["voice": 0.9...15.9, "guest": 0...18]) == [nil, nil])
+        #expect(try trims(pair, spoken) == [nil, nil])
+        // A mark in the silence keeps a little room in front of it.
+        var marked = original
+        marked.marks.append(CompositeMark(id: "early", timeSeconds: 0.75))
+        #expect(try trims(marked, spoken) == [0.5, 2])
 
-        // Conflicting user edits during analysis are NEVER overwritten; only non-conflicting changes apply.
-        var conflicting = baseline
-        var customAudio = AudioEdits()
-        customAudio.gainDB = 3.0
-        let voiceIdx = try #require(conflicting.sources.firstIndex(where: { $0.id == "voice" }))
-        conflicting.sources[voiceIdx].audioEdits = customAudio
-        conflicting.sources[voiceIdx].trimStartSeconds = 0.4
-        let userFocus = CompositeRect(x: 0.2, y: 0.2, width: 0.5, height: 0.5)
-        conflicting.scenes[0].focusRegion = userFocus
-
-        let mergedConflicting = CompositeDraft.apply(proposal, baseline: baseline, to: conflicting)
-        #expect(mergedConflicting.project.source(forID: "voice")?.audioEdits == customAudio)
-        #expect(mergedConflicting.project.source(forID: "voice")?.trimStartSeconds == 0.4)
-        #expect(mergedConflicting.project.scenes[0].focusRegion == userFocus)
-        let skippedKinds = Set(mergedConflicting.skippedChanges.map(\.kind))
-        #expect(skippedKinds == [.speechCleanup, .trimLeadingSilence, .frameSharedContent])
-        let appliedKinds = Set(mergedConflicting.appliedChanges.map(\.kind))
-        #expect(appliedKinds == [.trimTrailingSilence])
-
-        // Shared-content framing skips full-frame captures and crops that would enlarge past 1.5x.
-        let fullFrameDetection = CompositeRegionDetectionResult(
-            recordingPath: "/screen.mov",
-            frameWidth: 1920,
-            frameHeight: 1080,
-            durationSeconds: 5.0,
-            sampleCount: 4,
-            stretches: [CompositeRegionStretch(
-                id: "s1",
-                startSeconds: 0,
-                endSeconds: 5.0,
-                regions: [CompositeDetectedRegion(
-                    id: "r1",
-                    role: .screen,
-                    rect: CompositeRect(x: 0.01, y: 0.01, width: 0.98, height: 0.98),
-                    confidence: 0.95
-                )]
-            )]
-        )
-        #expect(CompositeDraft.proposedSharedContentRect(from: fullFrameDetection, outputSize: CGSize(width: 1920, height: 1080)) == nil)
-
-        let insetDetection = CompositeRegionDetectionResult(
-            recordingPath: "/screen.mov",
-            frameWidth: 2560,
-            frameHeight: 1440,
-            durationSeconds: 5.0,
-            sampleCount: 4,
-            stretches: [CompositeRegionStretch(
-                id: "s1",
-                startSeconds: 0,
-                endSeconds: 5.0,
-                regions: [CompositeDetectedRegion(
-                    id: "r1",
-                    role: .screen,
-                    rect: focusRect,
-                    confidence: 0.9
-                )]
-            )]
-        )
-        #expect(CompositeDraft.proposedSharedContentRect(from: insetDetection, outputSize: CGSize(width: 1920, height: 1080)) == focusRect)
+        // Shared content is framed only when it is smaller than the picture and isn't enlarged past 1.5×.
+        for (rect, width, expected) in [
+            (region, 2560, region),
+            (region, 1280, nil),
+            (CompositeRect(x: 0.01, y: 0.01, width: 0.98, height: 0.98), 2560, nil),
+        ] as [(CompositeRect, Int, CompositeRect?)] {
+            let detection = CompositeRegionDetectionResult(
+                recordingPath: "/screen.mov", frameWidth: width, frameHeight: width * 9 / 16,
+                durationSeconds: 5, sampleCount: 4,
+                stretches: [CompositeRegionStretch(id: "s1", startSeconds: 0, endSeconds: 5, regions: [
+                    CompositeDetectedRegion(id: "r1", role: .screen, rect: rect, confidence: 0.95),
+                ])]
+            )
+            #expect(CompositeDraft.proposedSharedContentRect(
+                from: detection, outputSize: CGSize(width: 1920, height: 1080)
+            ) == expected)
+        }
     }
 }
