@@ -545,7 +545,8 @@ public enum AudioEditing {
                                 transitions: [ResolvedTransitionSpan] = [],
                                 levels: ShotLevels,
                                 tracks: [AVAssetTrack]? = nil,
-                                tapes: AudioStageTapes? = nil) async throws -> LoudnessAnalysis? {
+                                tapes: AudioStageTapes? = nil,
+                                recordProgress: @escaping @Sendable () -> Void = {}) async throws -> LoudnessAnalysis? {
         guard edits.isValid else { throw LuttyError.message("Audio adjustments are out of range.") }
         guard edits.normalizeLoudness, !edits.silencesTrack else { return nil }
         let tracks = if let tracks { tracks } else { try await asset.loadTracks(withMediaType: .audio) }
@@ -576,12 +577,13 @@ public enum AudioEditing {
             let track = media.value.tracks[index]
             guard let delivery = try await delivery(for: track, in: deliveries, ceilingDB: ceilingDB) else { return nil }
             let plan = if let cached = boundaryPlans[track.trackID] { cached }
-                else { try await boundaryPlan(for: track, transitions: transitions, levels: levels) }
+                else { try await boundaryPlan(for: track, transitions: transitions, levels: levels, recordProgress: recordProgress) }
             let labels = channelLabels(for: try await track.load(.formatDescriptions).first)
             let duration = try await asset.load(.duration)
             let input = LoudnessInput.track(asset: asset, track: track, duration: duration, boundaries: plan)
             let measured = try await measureTrack(input, edits: edits, delivery: delivery,
-                                                  channelLabels: labels, engines: engines, tapes: tapes)
+                                                  channelLabels: labels, engines: engines, tapes: tapes,
+                                                  recordProgress: recordProgress)
             return Measured(trackID: track.trackID, delivery: delivery, gain: measured.gain,
                             integratedLUFS: measured.integratedLUFS)
         }, consume: { measured in
@@ -880,7 +882,8 @@ public enum AudioEditing {
     /// source has audio on both sides of the cut. Joins without handles keep the dip fades. The arguments have no
     /// defaults, so that no caller can leave out part of what is heard.
     static func boundaryPlan(for track: AVAssetTrack, transitions: [ResolvedTransitionSpan],
-                             levels: ShotLevels) async throws -> BoundaryPlan {
+                             levels: ShotLevels,
+                             recordProgress: @escaping @Sendable () -> Void = {}) async throws -> BoundaryPlan {
         let fades = boundaryFades(for: track)
         guard !fades.isEmpty else { return BoundaryPlan(levels: levels) }
         let (joins, contiguous) = boundaryJoins(for: track, transitions: transitions)
@@ -918,7 +921,8 @@ public enum AudioEditing {
         plan.sampleRate = format.sampleRate
         plan.channels = format.channels
         let crossfades = try await decodeCrossfades(requests, sources: sources, sampleRate: format.sampleRate,
-                                                    channels: format.channels, on: MediaReaderQueue("audio.crossfade"))
+                                                    channels: format.channels, recordProgress: recordProgress,
+                                                    on: MediaReaderQueue("audio.crossfade"))
         let crossed = crossfades.map(\.join)
         plan.crossfades = crossfades
         plan.fades = plan.fallbackFades.filter { fade in
@@ -945,10 +949,12 @@ public enum AudioEditing {
 
 
     private static func decodeCrossfades(_ requests: [HandleRequest], sources: [HandleSource], sampleRate: Double,
-                                         channels: Int, on queue: isolated MediaReaderQueue) throws -> [BoundaryCrossfade] {
+                                         channels: Int, recordProgress: @Sendable () -> Void = {},
+                                         on queue: isolated MediaReaderQueue) throws -> [BoundaryCrossfade] {
         var result: [BoundaryCrossfade] = []
         for request in requests {
             try Task.checkCancellation()
+            recordProgress()
             let join = request.join
             let requestedHalf = max(0, Int((join.halfSeconds * sampleRate).rounded(.down)))
             let requestedOffset = Int((join.splitOffsetSeconds * sampleRate).rounded())
@@ -986,7 +992,8 @@ public enum AudioEditing {
             let incoming: [Float]
             if incomingFrames > 0 {
                 guard let decoded = try decodeHandle(incomingSource, firstFrame: incomingStart - Int64(incomingFrames),
-                                                     frames: incomingFrames, sampleRate: sampleRate, channels: channels)
+                                                     frames: incomingFrames, sampleRate: sampleRate, channels: channels,
+                                                     recordProgress: recordProgress)
                 else { continue }
                 incoming = decoded
             } else {
@@ -995,7 +1002,8 @@ public enum AudioEditing {
             let outgoing: [Float]
             if outgoingFrames > 0 {
                 guard let decoded = try decodeHandle(outgoingSource, firstFrame: outgoingEnd,
-                                                     frames: outgoingFrames, sampleRate: sampleRate, channels: channels)
+                                                     frames: outgoingFrames, sampleRate: sampleRate, channels: channels,
+                                                     recordProgress: recordProgress)
                 else { continue }
                 outgoing = decoded
             } else {
@@ -1016,7 +1024,8 @@ public enum AudioEditing {
     /// Decodes exactly `frames` of interleaved Float PCM starting at source frame `firstFrame`,
     /// or nil when the source has no audio there or its format differs from the plan.
     private static func decodeHandle(_ source: HandleSource, firstFrame: Int64, frames: Int,
-                                     sampleRate: Double, channels: Int) throws -> [Float]? {
+                                     sampleRate: Double, channels: Int,
+                                     recordProgress: @Sendable () -> Void = {}) throws -> [Float]? {
         guard firstFrame >= 0, frames > 0 else { return nil }
         let start = time(ofFrame: firstFrame, rate: sampleRate)
         let end = time(ofFrame: firstFrame + Int64(frames), rate: sampleRate)
@@ -1033,6 +1042,7 @@ public enum AudioEditing {
         var samples = [Float](repeating: 0, count: frames * channels)
         var filled = [Bool](repeating: false, count: frames)
         while let sample = output.copyNextSampleBuffer() {
+            recordProgress()
             guard let description = sample.formatDescription,
                   let stream = CMAudioFormatDescriptionGetStreamBasicDescription(description)?.pointee,
                   stream.mSampleRate == sampleRate, Int(stream.mChannelsPerFrame) == channels,
@@ -1267,7 +1277,8 @@ public enum AudioEditing {
     static func gain(for track: AVAssetTrack, asset: AVAsset, edits: AudioEdits, analysis: LoudnessAnalysis?,
                      delivery: AudioDeliveryFormat? = nil,
                      engines: AudioProcessor.Engines = .automatic, boundaries: BoundaryPlan,
-                     tapes: AudioStageTapes? = nil) async throws -> Double {
+                     tapes: AudioStageTapes? = nil,
+                     recordProgress: @escaping @Sendable () -> Void = {}) async throws -> Double {
         guard edits.normalizeLoudness, !edits.silencesTrack else { return 1 }
         let resolved: AudioDeliveryFormat? = if let delivery { delivery } else {
             try await self.delivery(for: track, in: nil, ceilingDB: AudioTruePeak.defaultCeilingDB)
@@ -1278,16 +1289,18 @@ public enum AudioEditing {
         let duration = try await asset.load(.duration)
         let input = LoudnessInput.track(asset: asset, track: track, duration: duration, boundaries: boundaries)
         return try await measureTrack(input, edits: edits, delivery: resolved, channelLabels: labels, engines: engines,
-                                      tapes: tapes ?? AudioStageTapes()).gain
+                                      tapes: tapes ?? AudioStageTapes(), recordProgress: recordProgress).gain
     }
 
     /// Retimed PCM is measured on its edited grid, which has its own normalization gain.
     static func gain(for input: RetimedAudioExportInput, edits: AudioEdits, delivery: AudioDeliveryFormat,
-                     engines: AudioProcessor.Engines = .automatic, tapes: AudioStageTapes? = nil) async throws -> Double {
+                     engines: AudioProcessor.Engines = .automatic, tapes: AudioStageTapes? = nil,
+                     recordProgress: @escaping @Sendable () -> Void = {}) async throws -> Double {
         guard edits.normalizeLoudness, !edits.silencesTrack else { return 1 }
         let labels = channelLabels(for: try await input.track.load(.formatDescriptions).first)
         return try await measureTrack(.retimed(input), edits: edits, delivery: delivery,
-                                      channelLabels: labels, engines: engines, tapes: tapes ?? AudioStageTapes()).gain
+                                      channelLabels: labels, engines: engines, tapes: tapes ?? AudioStageTapes(),
+                                      recordProgress: recordProgress).gain
     }
 
     /// Integrated loudness of the PCM the delivery's output stage produces for the full edits, the
@@ -1370,13 +1383,15 @@ public enum AudioEditing {
     private static func measureTrack(_ input: LoudnessInput, edits: AudioEdits, delivery: AudioDeliveryFormat,
                                      channelLabels: [AudioChannelLabel]?, engines: AudioProcessor.Engines,
                                      tapes: AudioStageTapes,
+                                     recordProgress: @Sendable () -> Void = {},
                                      on queue: isolated MediaReaderQueue = MediaReaderQueue("audio.loudness"))
         throws -> (gain: Double, integratedLUFS: Double?) {
         let source = edits.loudnessSource
         let target = edits.resolvedLoudnessTarget.lufs
         func pass(_ edits: AudioEdits, normalizedGain: Double? = nil, recordsTape: Bool = true) throws -> AudioLoudnessMeter? {
             try measurePass(input, edits: edits, normalizedGain: normalizedGain, delivery: delivery,
-                            channelLabels: channelLabels, engines: engines, tapes: tapes, recordsTape: recordsTape)
+                            channelLabels: channelLabels, engines: engines, tapes: tapes, recordsTape: recordsTape,
+                            recordProgress: recordProgress)
         }
         let measured = try pass(source)
         var reference = measured

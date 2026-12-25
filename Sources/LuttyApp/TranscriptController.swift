@@ -1,8 +1,10 @@
+import AppKit
 import Combine
 import CoreMedia
 import Foundation
 import LuttyCore
 import LuttyDesignSystem
+import UniformTypeIdentifiers
 
 /// Observable transcript state, on-device transcription, word selection, and filler/pause cut review
 /// for the current video clip in `TextPanel` (Plan 20).
@@ -24,6 +26,7 @@ final class TranscriptController: ObservableObject {
     @Published var minimumPauseSeconds: Double = TranscriptReview.defaultMinimumPauseSeconds
     @Published private(set) var isBuildingReview = false
     @Published private(set) var auditioningProposalID: String?
+    @Published private(set) var isSavingFile = false
 
     private let teardownBag = KeyedTaskBag()
     private var subscriptions: Set<AnyCancellable> = []
@@ -419,6 +422,43 @@ final class TranscriptController: ObservableObject {
             acceptEstimated: true,
             sourceDuration: reviewSourceDuration ?? workspace.sourceDurationTime
         )
+    }
+
+    // MARK: - Caption & Transcript Files
+
+    /// Asks where to save the captions or the words of the edited clip, then writes the file. The panel asks before
+    /// replacing one. This only reads the edit, so there is nothing to undo.
+    func saveFile(_ format: TranscriptFile) {
+        guard let workspace, let url = currentVideo, let document = currentDocument, !isSavingFile else { return }
+        let doing = format == .vtt ? "save the captions" : "save the transcript as Markdown"
+        do {
+            try TranscriptFile.requireCurrent(document, for: url)
+            try TranscriptFile.requireSound(workspace.grade.audio)
+        } catch {
+            workspace.report(error, doing: doing, unaffected: "No file was changed.")
+            return
+        }
+        let timeline = workspace.grade.timeline, audio = workspace.grade.audio
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [UTType(filenameExtension: format.fileExtension)].compactMap { $0 }
+        panel.nameFieldStringValue = "\(url.itemStem).\(format.fileExtension)"
+        panel.directoryURL = workspace.mainExportDestination ?? url.mediaFile.deletingLastPathComponent()
+        guard panel.runModal() == .OK, let destination = panel.url else { return }
+
+        isSavingFile = true
+        Task { [weak self, weak workspace] in
+            do {
+                try await Task.detached(priority: .userInitiated) {
+                    let text = try await format.text(for: url, document: document, timeline: timeline, audio: audio)
+                    try TranscriptFile.save(text, to: destination, replacing: true)
+                }.value
+                workspace?.succeeded(doing: doing)
+                workspace?.reportWorkflowStatus("Saved \(destination.lastPathComponent).")
+            } catch {
+                workspace?.report(error, doing: doing, unaffected: "No file was changed.")
+            }
+            self?.isSavingFile = false
+        }
     }
 
     // MARK: - Auditioning

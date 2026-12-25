@@ -8,11 +8,31 @@ import LuttyMLRuntime
 public struct UnifySource: Sendable {
     public var url: URL
     public var grade: Grade
+    /// Saved Moments the project already has for this clip, if any.
+    public var moments: ClipMoments
 
-    public init(url: URL, grade: Grade = Grade()) {
+    public init(url: URL, grade: Grade = Grade(), moments: ClipMoments = ClipMoments()) {
         self.url = url
         self.grade = grade
+        self.moments = moments
     }
+}
+
+/// A known Moment on a clip's edited timeline (already saved or cached; never triggers analysis).
+public struct UnifyKnownMoment: Codable, Equatable, Sendable {
+    public var start: Double
+    public var end: Double
+    public var isSaved: Bool
+    public var score: Double
+
+    public init(start: Double, end: Double, isSaved: Bool = false, score: Double = 0.5) {
+        self.start = start
+        self.end = end
+        self.isSaved = isSaved
+        self.score = score
+    }
+
+    public var range: ClosedRange<Double> { start...max(start, end) }
 }
 
 /// Audio loudness over a clip's edited timeline: RMS per fixed-length bin.
@@ -156,11 +176,13 @@ public struct UnifyItem: Codable, Equatable, Sendable {
     public var activity: UnifyActivity?
     /// Detected speech-active ranges on the clip's edited timeline (seconds), or nil when not measured.
     public var speechRanges: [SpeechActivityRange]?
+    /// Known Moments on the clip's edited timeline, best first (saved before suggested). Empty when none are known.
+    public var knownMoments: [UnifyKnownMoment]
 
     public init(url: URL, kind: Kind, width: Int, height: Int, duration: Double? = nil, fps: Double? = nil,
                 hasAudio: Bool = false, meanLuma: Double = 0.45, brightness: UnifyBrightness? = nil,
                 captureDate: Date? = nil, hasEdits: Bool = false, activity: UnifyActivity? = nil,
-                speechRanges: [SpeechActivityRange]? = nil) {
+                speechRanges: [SpeechActivityRange]? = nil, knownMoments: [UnifyKnownMoment] = []) {
         self.url = url
         self.kind = kind
         self.width = width
@@ -174,6 +196,12 @@ public struct UnifyItem: Codable, Equatable, Sendable {
         self.hasEdits = hasEdits
         self.activity = activity
         self.speechRanges = speechRanges
+        self.knownMoments = knownMoments
+    }
+
+    /// Best known Moment on the clip's edited timeline, when Moments are already known.
+    public var bestMoment: ClosedRange<Double>? {
+        knownMoments.first.map(\.range)
     }
 
     /// First audible time on the edited timeline.
@@ -183,7 +211,7 @@ public struct UnifyItem: Codable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case url, kind, width, height, duration, fps, hasAudio, meanLuma, brightness, captureDate, hasEdits, activity
-        case speechRanges
+        case speechRanges, knownMoments
         case soundStart, soundEnd
     }
 
@@ -202,6 +230,7 @@ public struct UnifyItem: Codable, Equatable, Sendable {
         hasEdits = try container.decodeIfPresent(Bool.self, forKey: .hasEdits) ?? false
         activity = try container.decodeIfPresent(UnifyActivity.self, forKey: .activity)
         speechRanges = try container.decodeIfPresent([SpeechActivityRange].self, forKey: .speechRanges)
+        knownMoments = try container.decodeIfPresent([UnifyKnownMoment].self, forKey: .knownMoments) ?? []
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -219,6 +248,9 @@ public struct UnifyItem: Codable, Equatable, Sendable {
         try container.encode(hasEdits, forKey: .hasEdits)
         try container.encodeIfPresent(activity, forKey: .activity)
         try container.encodeIfPresent(speechRanges, forKey: .speechRanges)
+        if !knownMoments.isEmpty {
+            try container.encode(knownMoments, forKey: .knownMoments)
+        }
         try container.encodeIfPresent(soundStart, forKey: .soundStart)
         try container.encodeIfPresent(soundEnd, forKey: .soundEnd)
     }

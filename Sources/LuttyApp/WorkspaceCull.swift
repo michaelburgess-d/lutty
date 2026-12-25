@@ -3,7 +3,7 @@ import LuttyCore
 
 /// Cull mode's commands (plan 51): the mode switch, bulk actions, group marks, auto-advance, group stepping and the
 /// hand-offs to Batch and Export. Marks go through `applyMarkChanges`, so each command is one undo step and is never
-/// recorded by Automation; the CLI's `media cull auto-pick|reject-flagged` make the same changes.
+/// recorded by Automation; the CLI's `media cull auto-pick|suggest|reject-flagged` make the same changes.
 @MainActor
 extension Workspace {
     /// Cull mode is on and Media is showing it.
@@ -44,6 +44,51 @@ extension Workspace {
     }
 
     // MARK: Bulk and group marks
+
+    /// Suggest Ten Photos, as `media cull suggest`. Gives up to ten varied, sharp photos five stars
+    /// in one undo step, keeping any existing five-star photos and showing the ★5 pile.
+    func cullSuggestPhotos() {
+        guard !cull.progress.running else {
+            reportWorkflowStatus("Still checking pictures.")
+            return
+        }
+        let existingPicks = cull.summary.pickedPhotos
+        if existingPicks >= CullActions.defaultSuggestCount {
+            reportWorkflowStatus(
+                "You already have \(existingPicks == CullActions.defaultSuggestCount ? "ten" : "\(existingPicks)") five-star photos."
+            )
+            return
+        }
+        let changes = cull.suggestPhotoChanges()
+        guard !changes.isEmpty else {
+            reportWorkflowStatus(existingPicks == 0 ? "No good photos to suggest." : "No other distinct photos to suggest.")
+            return
+        }
+        if applyMarkChanges(changes, label: "Suggest Ten Photos") {
+            cull.filter = .picks
+            if let selection, workflow.mark(for: selection) != .pick,
+               let firstNew = pictures.first(where: { changes[$0] == .pick }) {
+                chooseMedia(firstNew, modifiers: [])
+            } else {
+                showPictureOfCullPile()
+            }
+            let added = changes.count
+            let total = existingPicks + added
+            let noun = added == 1 ? "1 photo" : "\(added) photos"
+            if total == CullActions.defaultSuggestCount {
+                if existingPicks > 0 {
+                    reportWorkflowStatus("Gave \(noun) five stars, to make ten. Reject one and press again for another.")
+                } else {
+                    reportWorkflowStatus("Gave \(noun) five stars. Reject one and press again for another.")
+                }
+            } else if existingPicks > 0 {
+                reportWorkflowStatus("Gave \(noun) five stars (\(total) of ten). Press ⌘Z to undo.")
+            } else {
+                reportWorkflowStatus("Gave \(noun) five stars. Press ⌘Z to undo.")
+            }
+            tutorials.perform(.mark(.pick))
+        }
+    }
 
     /// Five Stars for the Best of Each Burst, as `media cull auto-pick`. A burst with a five-star picture is settled and
     /// stays as it is, and the other pictures of a burst are not rejected.

@@ -38,6 +38,7 @@ enum ShellLayoutCommand: String, CaseIterable, Sendable {
 enum ProjectPaletteCommand: String, CaseIterable, Sendable {
     case newProject
     case openProject
+    case showShared
     case saveProject
     case saveProjectAs
     case projectSettings
@@ -52,6 +53,7 @@ enum ProjectPaletteCommand: String, CaseIterable, Sendable {
         switch self {
         case .newProject: "New Project…"
         case .openProject: "Open Project…"
+        case .showShared: "Show Shared"
         case .saveProject: "Save Project"
         case .saveProjectAs: "Save Project As…"
         case .projectSettings: "Project Settings…"
@@ -72,7 +74,7 @@ enum ProjectPaletteCommand: String, CaseIterable, Sendable {
         case .saveProjectAs: .saveProjectAs
         case .projectSettings: .projectSettings
         case .closeProject: .closeProject
-        case .consolidateMedia, .createReelFromSelection, .createCompositeFromSelection: nil
+        case .showShared, .consolidateMedia, .createReelFromSelection, .createCompositeFromSelection: nil
         }
     }
 
@@ -80,6 +82,7 @@ enum ProjectPaletteCommand: String, CaseIterable, Sendable {
         switch self {
         case .newProject: ["project", "hub", "home", "switch project", "create project", "new"]
         case .openProject: ["project", "luttyproj", "open", "import", "composite json"]
+        case .showShared: ["shared", "sent", "exports", "whatsapp", "instagram", "reopen", "hub", "history"]
         case .saveProject: ["project", "save", "luttyproj", "flush"]
         case .saveProjectAs: ["project", "save as", "duplicate", "luttyproj"]
         case .projectSettings: ["project", "settings", "rename", "customise tabs", "project type", "change type", "storage"]
@@ -193,6 +196,7 @@ enum PaletteCommand: Sendable {
     /// Selects every file marked Pick across the library (`UX-104`).
     case selectPicks
     case createVirtualCopy
+    case renameVirtualCopy
     /// Links the whole-frame look across the selected files (Plan 153).
     case linkLook
     /// Unlinks the look on the selected files (Plan 153).
@@ -223,6 +227,8 @@ enum PaletteCommand: Sendable {
     case makeClipSequence
     /// Opens the Activity delivery report for the most recent completed export.
     case inspectLastExport
+    /// Opens the Activity delivery report for the most recent completed export without starting a full scan.
+    case showLastExportReport
 }
 
 struct PaletteMediaSource: Equatable, Sendable {
@@ -667,7 +673,7 @@ extension Workspace {
             return [.openFolder, .importMedia, .importStyles, .fullScreenPreview, .openSegmentSpeed, .pasteEditsSpecial, .showHistory, .focusSearch,
                     .focusGenerationPrompt, .reviewGeneration, .commandPalette, .retouch, .openModels, .openCamera, .styleAndSend].contains(action)
         case .recentFolder, .control, .inspectorSection, .setting, .tutorial, .resumeTutorial, .helpTopic, .whatsNew,
-             .findFrames, .goToTime, .setShotVolume, .makeClipSequence, .inspectLastExport, .createVirtualCopy:
+             .findFrames, .goToTime, .setShotVolume, .makeClipSequence, .inspectLastExport, .showLastExportReport, .createVirtualCopy, .renameVirtualCopy:
             // A jump needs the palette gone to show the control, setting or help view it opens.
             return true
         case .collection(let command):
@@ -690,6 +696,8 @@ extension Workspace {
                 presentNewProjectHub()
             case .openProject:
                 openProjectPanel()
+            case .showShared:
+                showSharedList()
             case .saveProject:
                 Task { @MainActor [weak self] in await self?.saveProject() }
             case .saveProjectAs:
@@ -862,6 +870,8 @@ extension Workspace {
             selectPicks()
         case .createVirtualCopy:
             if let selection { askForVirtualCopy(of: selection) }
+        case .renameVirtualCopy:
+            if let selection { askToRenameVirtualCopy(selection) }
         case .linkLook:
             linkLooks(editPasteTargets)
         case .unlinkLook:
@@ -918,6 +928,8 @@ extension Workspace {
             }
         case .inspectLastExport:
             inspectLastExport()
+        case .showLastExportReport:
+            showLastExportReport()
         }
         return nil
     }
@@ -1141,7 +1153,7 @@ extension Workspace {
                 return "Wait for the current project transition to finish"
             }
             switch projectCommand {
-            case .newProject, .openProject:
+            case .newProject, .openProject, .showShared:
                 return nil
             case .saveProject, .saveProjectAs, .projectSettings:
                 return hasActiveProject ? nil : "Open or start a project first"
@@ -1269,6 +1281,8 @@ extension Workspace {
             return fileScopeCounts.picked == 0 ? "Give files five stars in Media › Cull first" : nil
         case .createVirtualCopy:
             return virtualCopyProblem(selection)
+        case .renameVirtualCopy:
+            return renameVirtualCopyProblem(selection)
         case .linkLook:
             if let reason = projectNavigationUnavailableReason(for: .looks) { return reason }
             return editPasteTargets.count >= 2 ? nil : "Select two or more files first"
@@ -1334,6 +1348,10 @@ extension Workspace {
             return nil
         case .inspectLastExport:
             return jobs.latestInspectableExportJobID == nil ? "Export a file first" : nil
+        case .showLastExportReport:
+            return lastExportReportUnavailableReason.map { reason in
+                reason.hasSuffix(".") ? String(reason.dropLast()) : reason
+            }
         }
     }
 
@@ -1560,6 +1578,18 @@ extension Workspace {
         )
         entries.append((createVirtualCopyEntry, .createVirtualCopy))
 
+        if activeProject?.kind == .mediaEdit {
+            let renameVirtualCopyEntry = PaletteEntry(
+                id: "action.renameVirtualCopy",
+                kind: .action,
+                title: Self.renameVirtualCopyLabel,
+                keywords: ["rename virtual copy", "virtual copy", "rename copy", "version", "variant"],
+                suggestedAction: "Run",
+                disabledReason: paletteUnavailableReason(.renameVirtualCopy)
+            )
+            entries.append((renameVirtualCopyEntry, .renameVirtualCopy))
+        }
+
         let linkLookEntry = PaletteEntry(
             id: "action.linkLook",
             kind: .action,
@@ -1717,6 +1747,19 @@ extension Workspace {
             disabledReason: paletteUnavailableReason(.inspectLastExport)
         )
         entries.append((inspectLastExportEntry, .inspectLastExport))
+
+        let lastExportReportEntry = PaletteEntry(
+            id: "action.showLastExportReport",
+            kind: .action,
+            title: "Show Last Export Report",
+            keywords: [
+                "show last export report", "last export report", "export report", "delivery report",
+                "see report", "export check", "check report", "activity",
+            ],
+            suggestedAction: "Open",
+            disabledReason: paletteUnavailableReason(.showLastExportReport)
+        )
+        entries.append((lastExportReportEntry, .showLastExportReport))
 
         externalViewer.refreshDisplays()
         let secondaryDisplays = externalViewer.availableSecondaryDisplays

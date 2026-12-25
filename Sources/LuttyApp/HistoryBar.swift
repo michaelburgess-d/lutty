@@ -381,7 +381,7 @@ struct HistoryStatusItem: View {
         let entry = entry.showing(workspace.picturePairs.shown)
         var parts = [entry.scope.title]
         if entry.media.count == 1 {
-            parts.append(entry.media[0].lastPathComponent)
+            parts.append(entry.media[0].itemName)
         } else if entry.media.count > 1 {
             parts.append("\(entry.media.count) items")
         }

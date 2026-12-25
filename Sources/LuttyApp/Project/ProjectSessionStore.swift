@@ -85,6 +85,8 @@ final class ProjectSessionStore {
     var activeLibraryStore: LibraryStore? = nil
     var lockHandle: ProjectPackageLockHandle? = nil
     var recentProjects: [ResolvedRecentProject] = []
+    var sharedItems: [ResolvedSharedItem] = []
+    var sharedScrollToken: UUID? = nil
     var recoverableScratchProjects: [ScratchProjectSummary] = []
     /// Hides the Hub's unsaved-projects banner until the next launch.
     var recoveryBannerDismissed = false
@@ -120,6 +122,26 @@ final class ProjectSessionStore {
     @ObservationIgnored var failedActions: Set<String> = []
     /// Files the project lists that aren't in the Media Tray, so saving doesn't drop them.
     @ObservationIgnored var unresolvedMedia = UnresolvedProjectMedia()
+    @ObservationIgnored var isLoadingInitialMedia = false
+    @ObservationIgnored private var initialMediaWaiters: [CheckedContinuation<Void, Never>] = []
+
+    func finishInitialMediaLoad() {
+        isLoadingInitialMedia = false
+        let waiters = initialMediaWaiters
+        initialMediaWaiters = []
+        for waiter in waiters { waiter.resume() }
+    }
+
+    func waitForInitialMediaLoad() async {
+        guard isLoadingInitialMedia else { return }
+        await withCheckedContinuation { continuation in
+            if isLoadingInitialMedia {
+                initialMediaWaiters.append(continuation)
+            } else {
+                continuation.resume()
+            }
+        }
+    }
 
     func showError(_ message: String, doing: String? = nil) {
         errorMessage = message
@@ -241,6 +263,7 @@ final class ProjectSessionStore {
         deletedVirtualCopies = [:]
         activeProject = nil
         preparedMediaRefs = nil
+        finishInitialMediaLoad()
     }
 }
 

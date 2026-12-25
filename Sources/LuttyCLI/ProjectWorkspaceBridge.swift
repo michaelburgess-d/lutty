@@ -445,6 +445,7 @@ enum ProjectWorkspaceBridge {
         }
 
         state.compositeProject = opened.compositeProject
+        state.lastExport = opened.exportConfiguration.lastExport
 
         if let lastPage = opened.manifest.viewState.lastPage {
             state.view.page = WorkspaceState.ViewState.page(named: lastPage)
@@ -1081,7 +1082,7 @@ enum ProjectWorkspaceBridge {
 
         // Warm caches under a shared snapshot before acquiring the exclusive lock.
         var shotMatchWarm: ShotMatchCacheWarmResult?
-        if id == "media cull auto-pick" || id == "media cull reject-flagged"
+        if id == "media cull auto-pick" || id == "media cull suggest" || id == "media cull reject-flagged"
             || (id == "media versions" && !MediaVersionsCommands.isReadOnly(command))
             || (id == "media moments keep-only" && command["dry-run"] == nil)
             || (id == "grade match apply" && command["dry-run"] == nil && command["no-cache"] == nil) {
@@ -1089,7 +1090,7 @@ enum ProjectWorkspaceBridge {
                 try validateCommandKind(id, for: opened.manifest)
                 return try await hydrateWorkspaceState(from: opened).state
             }
-            if id == "media cull auto-pick" || id == "media cull reject-flagged" {
+            if id == "media cull auto-pick" || id == "media cull suggest" || id == "media cull reject-flagged" {
                 try await CullCommands.warmCache(command, state: warmState)
             } else if id == "media versions" {
                 try await MediaVersionsCommands.warmCache(command, state: warmState)
@@ -1271,6 +1272,7 @@ enum ProjectWorkspaceBridge {
         into opened: inout OpenedProjectPackage
     ) throws {
         var nextExport = opened.exportConfiguration
+        nextExport.lastExport = lastExport
         nextExport.mediaEdit.activePresetID = lastExport.preset
         if let def = ExportPresetCatalog.definition(for: lastExport.preset) {
             if def.supportedKinds.contains(.photo) {
@@ -1301,9 +1303,10 @@ enum ProjectWorkspaceBridge {
         defer { try? FileManager.default.removeItem(at: tempDir) }
         let tempWorkspace = tempDir.appending(path: "workspace.json")
 
-        let before = try await withLockedProject(at: projectPath, exclusive: false) { opened -> WorkspaceState in
+        let (before, projectID, canonicalProjectPath) = try await withLockedProject(at: projectPath, exclusive: false) { opened -> (WorkspaceState, UUID, String) in
             try validateCommandKind(id, for: opened.manifest)
-            return try await hydrateWorkspaceState(from: opened).state
+            let state = try await hydrateWorkspaceState(from: opened).state
+            return (state, opened.manifest.id, opened.packageURL.path)
         }
 
         let operation = WorkspaceOperation(
@@ -1312,7 +1315,16 @@ enum ProjectWorkspaceBridge {
             manifestFiles: manifestFiles
         )
         let (output, update) = try await operation.run()
-        let stateToQueue = update ?? before
+        var stateToQueue = update ?? before
+        if let response = output as? [String: Any],
+           let ids = (response["jobs"] as? [[String: Any]])?.compactMap({ $0["id"] as? String }),
+           !ids.isEmpty {
+            let queuedIDs = Set(ids)
+            for index in stateToQueue.jobs.indices where queuedIDs.contains(stateToQueue.jobs[index].id) {
+                stateToQueue.jobs[index].projectID = projectID
+                stateToQueue.jobs[index].projectPath = canonicalProjectPath
+            }
+        }
         try WorkspaceLock(tempWorkspace.path).save(stateToQueue)
 
         if let response = output as? [String: Any],

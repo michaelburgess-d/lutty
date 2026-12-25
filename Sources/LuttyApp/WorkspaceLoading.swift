@@ -404,6 +404,8 @@ extension Workspace {
             folder: folder, opensProject: opensProject, completion: completion,
             interrupted: interrupted ?? (current?.folder == folder ? current?.interrupted : current))
         folderOpening = opening
+        // The project's own folder isn't being read any more, so nothing should go on waiting for it.
+        if !opensProject { projectSession.finishInitialMediaLoad() }
         let scan = Task.detached(priority: .utility) {
             let files = try MediaFiles.scan(folder, recursive: recursive)
             try Task.checkCancellation()

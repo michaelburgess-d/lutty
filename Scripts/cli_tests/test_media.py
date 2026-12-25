@@ -873,6 +873,29 @@ def cull(cli, root):
     assert undone_reject["edits"][0]["command"] == "media cull reject-flagged", undone_reject
     assert cli.call("media", "info", blurred)["mark"] == "unmarked"
 
+    # Suggest dry-run writes nothing, real run picks the same photos, and one media undo clears them all
+    before_suggest = digest(cli.workspace)
+    dry_suggest = cli.call("media", "cull", "suggest", "--dry-run")
+    assert dry_suggest["dryRun"] is True and dry_suggest["count"] == 10, dry_suggest
+    assert dry_suggest["changedCount"] >= 1, dry_suggest
+    dry_suggest_files = {c["file"] for c in dry_suggest["changes"]}
+    assert str(blurred) not in dry_suggest_files, dry_suggest
+    assert len(dry_suggest_files & member_files) <= 1, dry_suggest
+    assert digest(cli.workspace) == before_suggest
+
+    applied_suggest = cli.call("media", "cull", "suggest")
+    assert applied_suggest["dryRun"] is False, applied_suggest
+    assert {c["file"] for c in applied_suggest["changes"]} == dry_suggest_files, (applied_suggest, dry_suggest)
+    assert applied_suggest["changedCount"] == dry_suggest["changedCount"], (applied_suggest, dry_suggest)
+    suggested_picks = cli.call("media", "list", "--mark", "pick")
+    assert {item["path"] for item in suggested_picks["items"]} == dry_suggest_files, suggested_picks
+    cli.call("media", "cull", "suggest", "--count", "0", expected=("E_USAGE", 2))
+    cli.call("media", "cull", "suggest", "--count", "51", expected=("E_USAGE", 2))
+
+    undone_suggest = cli.call("history", "undo", "--scope", "media")
+    assert len(undone_suggest["edits"]) == 1 and undone_suggest["edits"][0]["command"] == "media cull suggest", undone_suggest
+    assert cli.call("media", "list", "--mark", "pick")["count"] == 0
+
     # Headless UI action keyboard marking: P -> X -> undo restores the five stars, and P is gated off Picture
     cli.call("media", "select", sharp_1)
     key = lambda **value: {"action": "key", "value": value}

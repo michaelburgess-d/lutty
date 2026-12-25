@@ -95,6 +95,8 @@ final class UnifyWorkspace: ObservableObject {
     struct Prepared {
         let sources: [UnifySource]
         let keys: [Source]
+        /// Index into `selection` for each healthy item in `sources`/`keys`/`items`.
+        let healthyIndices: [Int]
         /// All selected source keys (including any isolated read failures) so signatures match `Snapshot.signature`.
         let snapshotKeys: [Source]
         /// As planned. A short reel's length is settled here, once its shots are measured.
@@ -132,6 +134,12 @@ final class UnifyWorkspace: ObservableObject {
                     didAutoRevealAfterFirstAdd = true
                 }
                 if offersCanvasChoice, !selection.isEmpty { offersCanvasChoice = false }
+                if selection.isEmpty {
+                    editForMePool = nil
+                    editForMeCandidates = []
+                    swapCycle = nil
+                }
+                reelChanged()
                 recordCommit(UnifyCommit(files: oldValue, options: options))
             }
         }
@@ -139,7 +147,18 @@ final class UnifyWorkspace: ObservableObject {
     @Published var options = UnifyOptions() {
         didSet {
             guard options != oldValue else { return }
+            if !applyingCommit {
+                // A new pace sets every shot that isn't kept again, in the same step.
+                var paced = options
+                paced.releaseShots(ifPacingChangedFrom: oldValue)
+                if paced != options {
+                    applyingCommit = true
+                    options = paced
+                    applyingCommit = false
+                }
+            }
             clearHoverPreview()
+            reelChanged()
             recordCommit(UnifyCommit(files: selection, options: oldValue))
             scheduleRefresh()
         }
@@ -249,12 +268,24 @@ final class UnifyWorkspace: ObservableObject {
     @Published private(set) var soundtrackIssue: String?
     /// Planning failed after a good storyboard: the storyboard shown is out of date and cannot be played or exported.
     @Published private(set) var isStale = false
+    /// True while Edit for Me is measuring candidates and assembling a first cut.
+    @Published private(set) var isEditingForMe = false
+    /// Live progress while Edit for Me finds Moments for clips that do not have them yet.
+    @Published private(set) var editForMeProgress: UnifyEditProgress?
+    /// True while Swap Shot is measuring uncached pool candidates off the main actor.
+    @Published private(set) var isSwappingShot = false
+    /// What to tell the person about the last Edit for Me run, such as too little material. The next change clears it.
+    @Published private(set) var editForMeNotice: String?
 
     var plan: UnifyPlan? { prepared?.plan }
     let player = AVPlayer()
 
     /// Supplies each file's current grade and a fingerprint that changes with its saved edits.
     var grades: (([URL]) -> [(grade: Grade, fingerprint: Data)])?
+    /// Supplies the saved Moments the project already has for a clip.
+    var clipMoments: ((URL) -> ClipMoments)?
+    /// Supplies the marks, stars and Moments the project has for Edit for Me, once each file's input is known.
+    var editForMeEvidence: (@MainActor ([URL]) async -> [String: UnifyEditEvidence])?
     /// Supplies the active project's camera clock corrections for Date ordering.
     var cameraClocks: (() -> CameraClocks)?
     /// Told about each committed change to the selection, order or options, for Automation recording: the state
@@ -286,9 +317,15 @@ final class UnifyWorkspace: ObservableObject {
     /// Analysis by file and grade revision, including each clip's audio activity envelope. Pruned after each plan
     /// to the selected revisions plus a few recent ones, so undoing an edit does not analyse again.
     private var items: [Source: UnifyItem] = [:]
+    /// The camera clock offsets under which `items` were measured, so any clock change drops stale dates even if
+    /// `cameraClocksChanged()` was not called directly (e.g. Style & Send's short Reel).
+    private var cachedCameraClocks = CameraClocks()
     /// Cached keys for which speech measurement has already been attempted (including failures),
     /// so ducking does not re-measure clips forever when speech cannot be measured.
     private var speechMeasuredKeys: Set<Source> = []
+    /// Cached keys whose Moment cache has already been checked since the tab appeared, so Highlights
+    /// picks up newly cached Moments without re-checking on every slider change.
+    private var knownMomentsCheckedKeys: Set<Source> = []
     /// When each analysis was last used, for pruning.
     private var itemUse: [Source: UInt64] = [:]
     private var useClock: UInt64 = 0
@@ -332,6 +369,34 @@ final class UnifyWorkspace: ObservableObject {
     private var scrubResumeTask: Task<Void, Never>? {
         didSet { teardownBag.track("scrubResume", task: scrubResumeTask) }
     }
+    private var editForMeTask: Task<Void, Never>? {
+        didSet { teardownBag.track("editForMe", task: editForMeTask) }
+    }
+    private var swapTask: Task<Void, Never>? {
+        didSet { teardownBag.track("swapShot", task: swapTask) }
+    }
+    /// The files the last Edit for Me chose from, so that another run can use those it left out.
+    private var editForMePool: [URL]?
+    /// Measured candidates from the last Edit for Me or Swap Shot run, for instant cycling.
+    private var editForMeCandidates: [UnifyEditCandidate] = []
+    /// Active Swap Shot cycle so pressing Swap Shot again moves on to the next choice and comes round to the first.
+    private var swapCycle: SwapCycle?
+    /// Segment to keep selected after the next replan (used by Swap Shot and Duplicate Shot).
+    private var pendingInspectedSegment: Int?
+    private static let editForMeAction = "edit the reel"
+    private static let swapShotAction = "swap the shot"
+    private static let editForMeStopped = "Edit for Me stopped because the reel changed."
+
+    private struct SwapCycle {
+        let slotIndex: Int
+        var choices: [UnifyShotAlternative]
+        var currentIndex: Int
+        var committedState: UnifyCommit
+    }
+    /// Raised by every change to the reel, its Undo and Redo included. Edit for Me only writes over the reel it read.
+    private var reelGeneration = 0
+    /// Set while the first media gives the reel its shape, which isn't a change anyone made.
+    private var settlingShape = false
     /// Plays the reel from its shots. Made when first needed, as it opens the sound output.
     private(set) var liveIfLoaded: UnifyLivePlayer?
     /// `prepared` as live playback renders it.
@@ -429,37 +494,95 @@ final class UnifyWorkspace: ObservableObject {
 
     func toggle(_ url: URL) {
         guard !VirtualCopyKey.isCopy(url.path) else { return }
-        if let index = selection.firstIndex(of: url) { selection.remove(at: index) } else { selection.append(url) }
-        scheduleRefresh()
+        if contains(url) { remove(url) } else { add([url]) }
     }
 
     func add(_ urls: [URL]) {
         // A Reel plays files with their own edits, not virtual copies.
         let new = urls.filter { !selection.contains($0) && !VirtualCopyKey.isCopy($0.path) }
         guard !new.isEmpty else { return }
-        selection += new
+        let previous = commit
+        let normalized = previous.appending(new)
+        applyingCommit = true
+        selection = normalized.files
+        if normalized.options != options { options = normalized.options }
+        applyingCommit = false
+        if var pool = editForMePool {
+            let existing = Set(pool.map { $0.standardizedFileURL.path })
+            pool += new.filter { !existing.contains($0.standardizedFileURL.path) }
+            editForMePool = pool
+        }
+        recordCommit(previous)
         scheduleRefresh()
     }
 
     func remove(_ url: URL) {
-        selection.removeAll { $0 == url }
-        issues[url] = nil
-        scheduleRefresh()
+        remove([url])
     }
 
     /// Remove several files at once, such as every selected file outside the current folder.
     func remove(_ urls: [URL]) {
-        let removed = Set(urls)
-        guard selection.contains(where: removed.contains) else { return }
-        selection.removeAll { removed.contains($0) }
-        for url in removed { issues[url] = nil }
+        let removedPaths = Set(urls.map(\.standardizedFileURL.path))
+        guard selection.contains(where: { removedPaths.contains($0.standardizedFileURL.path) }) else { return }
+        let previous = commit
+        let normalized = previous.removing(paths: removedPaths)
+        applyingCommit = true
+        selection = normalized.files
+        if normalized.options != options { options = normalized.options }
+        applyingCommit = false
+        issues = issues.filter { !removedPaths.contains($0.key.standardizedFileURL.path) }
+        editForMePool?.removeAll { removedPaths.contains($0.standardizedFileURL.path) }
+        editForMeCandidates.removeAll { removedPaths.contains($0.item.url.standardizedFileURL.path) }
+        recordCommit(previous)
+        scheduleRefresh()
+    }
+
+    /// Removes only the single shot at `segmentIndex`, leaving any other shots from the same recording intact.
+    func removeShot(atSegmentIndex segmentIndex: Int) {
+        guard let selIndex = selectionIndex(forSegmentIndex: segmentIndex) else { return }
+        let removedURL = selection[selIndex]
+        let previous = commit
+        let normalized = previous.removingShot(at: selIndex)
+        applyingCommit = true
+        selection = normalized.files
+        if normalized.options != options { options = normalized.options }
+        applyingCommit = false
+        if !selection.contains(where: { $0.standardizedFileURL.path == removedURL.standardizedFileURL.path }) {
+            issues[removedURL] = nil
+            editForMePool?.removeAll { $0.standardizedFileURL.path == removedURL.standardizedFileURL.path }
+            editForMeCandidates.removeAll { $0.item.url.standardizedFileURL.path == removedURL.standardizedFileURL.path }
+        }
+        recordCommit(previous)
         scheduleRefresh()
     }
 
     func clear() {
         guard !selection.isEmpty else { return }
+        let previous = commit
+        applyingCommit = true
         selection = []
+        if !options.shots.isEmpty || options.shotIDs != nil {
+            var nextOptions = options
+            nextOptions.shots = [:]
+            nextOptions.shotIDs = nil
+            options = nextOptions
+        }
+        applyingCommit = false
         issues = [:]
+        recordCommit(previous)
+        scheduleRefresh()
+    }
+
+    /// Move the shot at `from` in `selection` to `to`, keeping its shot ID and settings attached to it.
+    func moveShot(atSelectionIndex from: Int, toSelectionIndex to: Int) {
+        guard selection.indices.contains(from), selection.indices.contains(to), from != to else { return }
+        let previous = commit
+        let normalized = previous.movingShot(from: from, to: to)
+        applyingCommit = true
+        selection = normalized.files
+        if normalized.options != options { options = normalized.options }
+        applyingCommit = false
+        recordCommit(previous)
         scheduleRefresh()
     }
 
@@ -467,11 +590,7 @@ final class UnifyWorkspace: ObservableObject {
     /// dragged earlier just before it, so a drop on the next or last source always moves it.
     func move(_ url: URL, onto target: URL) {
         guard url != target, let from = selection.firstIndex(of: url), let to = selection.firstIndex(of: target) else { return }
-        var reordered = selection
-        reordered.remove(at: from)
-        reordered.insert(url, at: to)
-        selection = reordered
-        scheduleRefresh()
+        moveShot(atSelectionIndex: from, toSelectionIndex: to)
     }
 
     /// Move `url` to sit just before `target`, or to the end when `target` is nil.
@@ -480,26 +599,34 @@ final class UnifyWorkspace: ObservableObject {
         var reordered = selection
         reordered.remove(at: from)
         let to = target.flatMap { reordered.firstIndex(of: $0) } ?? reordered.endIndex
-        reordered.insert(url, at: to)
-        guard reordered != selection else { return }
-        selection = reordered
-        scheduleRefresh()
+        let finalIndex = min(to, selection.count - 1)
+        moveShot(atSelectionIndex: from, toSelectionIndex: finalIndex)
     }
 
     func move(_ url: URL, by offset: Int) {
         guard let from = selection.firstIndex(of: url) else { return }
         let to = min(max(0, from + offset), selection.count - 1)
-        guard to != from else { return }
-        // One assignment, so undo records a single reorder.
-        var reordered = selection
-        reordered.remove(at: from)
-        reordered.insert(url, at: to)
-        selection = reordered
-        scheduleRefresh()
+        moveShot(atSelectionIndex: from, toSelectionIndex: to)
     }
 
-    var stillCount: Int { selection.count(where: GradeEngine.isStill) }
-    var videoCount: Int { selection.count(where: GradeEngine.isVideo) }
+    func moveSegment(_ segmentIndex: Int, by offset: Int) {
+        guard let from = selectionIndex(forSegmentIndex: segmentIndex) else { return }
+        let to = min(max(0, from + offset), selection.count - 1)
+        moveShot(atSelectionIndex: from, toSelectionIndex: to)
+    }
+
+    func moveSegmentToEnd(_ segmentIndex: Int) {
+        guard let from = selectionIndex(forSegmentIndex: segmentIndex), !selection.isEmpty else { return }
+        moveShot(atSelectionIndex: from, toSelectionIndex: selection.count - 1)
+    }
+
+    private var distinctSelection: [URL] {
+        var seen: Set<String> = []
+        return selection.filter { seen.insert($0.standardizedFileURL.path).inserted }
+    }
+
+    var stillCount: Int { distinctSelection.count(where: GradeEngine.isStill) }
+    var videoCount: Int { distinctSelection.count(where: GradeEngine.isVideo) }
 
     // MARK: Options
 
@@ -579,6 +706,582 @@ final class UnifyWorkspace: ObservableObject {
         }
     }
 
+    /// Details of the currently selected photo or video shot, for the inspector and timeline tools.
+    struct InspectedShotDetails: Equatable {
+        let segmentIndex: Int
+        let shotNumber: Int
+        let url: URL
+        let kind: UnifyPlan.Segment.Kind
+        let duration: Double
+        let sourceStart: Double?
+        let sourceDuration: Double?
+        let reason: String?
+    }
+
+    var inspectedShotDetails: InspectedShotDetails? {
+        guard let plan, let index = inspectedSegment, plan.segments.indices.contains(index) else { return nil }
+        let segment = plan.segments[index]
+        guard segment.kind == .photo || segment.kind == .clip,
+              let url = sourceURL(forSegmentIndex: index),
+              let shotNumber = UnifyFormat.shotNumber(for: segment, in: plan.segments) else { return nil }
+        return InspectedShotDetails(
+            segmentIndex: index,
+            shotNumber: shotNumber,
+            url: url,
+            kind: segment.kind,
+            duration: segment.duration,
+            sourceStart: segment.sourceStart,
+            sourceDuration: segment.sourceDuration,
+            reason: segment.reason ?? shotID(forSegmentIndex: index).flatMap { options.shotSettings(forID: $0)?.reason }
+        )
+    }
+
+    /// How many shots currently in the reel are pinned (Kept).
+    var keptShotCount: Int {
+        selection.indices.count(where: { options.shotSettings(at: $0, for: selection[$0])?.kept == true })
+    }
+
+    func isKept(_ url: URL) -> Bool {
+        options.hasKeptShot(for: url, in: selection)
+    }
+
+    func isKept(segmentIndex index: Int) -> Bool {
+        guard let id = shotID(forSegmentIndex: index) else { return false }
+        return options.shotSettings(forID: id)?.kept == true
+    }
+
+    /// 0-based index into `selection` for a planned shot segment, or nil for cards or out-of-bounds indices.
+    func selectionIndex(forSegmentIndex index: Int) -> Int? {
+        guard let prepared,
+              prepared.plan.segments.indices.contains(index),
+              let item = prepared.plan.segments[index].item,
+              prepared.healthyIndices.indices.contains(item),
+              prepared.keys.indices.contains(item) else { return nil }
+        let selIndex = prepared.healthyIndices[item]
+        guard selection.indices.contains(selIndex),
+              selection[selIndex].standardizedFileURL.path == prepared.keys[item].url.standardizedFileURL.path else {
+            return nil
+        }
+        return selIndex
+    }
+
+    /// Stable shot ID for a planned shot segment, or nil for cards.
+    func shotID(forSegmentIndex index: Int) -> String? {
+        guard let selIndex = selectionIndex(forSegmentIndex: index) else { return nil }
+        return options.shotID(at: selIndex, for: selection[selIndex])
+    }
+
+    /// Short plain-English reason for a planned segment, if Edit for Me recorded one.
+    func reason(forSegmentIndex index: Int) -> String? {
+        guard let plan, plan.segments.indices.contains(index) else { return nil }
+        if let reason = plan.segments[index].reason, !reason.isEmpty { return reason }
+        return shotID(forSegmentIndex: index).flatMap { options.shotSettings(forID: $0)?.reason }
+    }
+
+    /// Pin or unpin the shot at `segmentIndex`. Pinning locks its current file, clip range, duration and place among
+    /// kept shots. Unpinning gives its length back to the pacing controls.
+    func toggleKeep(segmentIndex index: Int) {
+        guard let id = shotID(forSegmentIndex: index),
+              let plan, plan.segments.indices.contains(index) else { return }
+        let segment = plan.segments[index]
+        var next = options
+        var settings = next.shotSettings(forID: id) ?? UnifyShotSettings()
+        if settings.kept {
+            settings = UnifyShotSettings()
+        } else {
+            settings.kept = true
+            if segment.kind == .clip {
+                settings.sourceStart = segment.sourceStart
+            }
+            settings.duration = segment.duration
+            if settings.reason == nil { settings.reason = segment.reason }
+        }
+        next.setShotSettings(settings, forID: id)
+        options = next
+    }
+
+    /// Pin or unpin `url`. Kept for callers addressing a single-use file directly.
+    func toggleKeep(_ url: URL) {
+        if let prepared,
+           let target = prepared.plan.segments.first(where: { seg in
+               guard let item = seg.item, prepared.keys.indices.contains(item) else { return false }
+               return prepared.keys[item].url.standardizedFileURL.path == url.standardizedFileURL.path
+           }) {
+            toggleKeep(segmentIndex: target.index)
+            return
+        }
+        var next = options
+        var settings = next.shotSettings(for: url) ?? UnifyShotSettings()
+        if settings.kept {
+            settings = UnifyShotSettings()
+        } else {
+            settings.kept = true
+        }
+        next.setShotSettings(settings, for: url)
+        options = next
+    }
+
+    /// Drops files that were removed from the project from the remembered Edit for Me pool.
+    func dropFromEditForMePool(_ urls: Set<URL>) {
+        guard !urls.isEmpty else { return }
+        let removedPaths = Set(urls.map { $0.standardizedFileURL.path })
+        editForMePool?.removeAll { removedPaths.contains($0.standardizedFileURL.path) }
+        editForMeCandidates.removeAll { removedPaths.contains($0.item.url.standardizedFileURL.path) }
+        swapCycle = nil
+    }
+
+    func dismissEditForMeNotice() {
+        editForMeNotice = nil
+    }
+
+    func cancelEditForMe() {
+        guard isEditingForMe else { return }
+        stopEditForMe()
+    }
+
+    /// The reel is no longer the one Edit for Me read, so its result would undo the change.
+    private func reelChanged() {
+        guard !settlingShape else { return }
+        if isEditingForMe {
+            stopEditForMe(saying: Self.editForMeStopped)
+        } else {
+            // A slider drag is many changes. The first stops the run, and the rest leave the reason up.
+            stopEditForMe(saying: editForMeNotice == Self.editForMeStopped ? editForMeNotice : nil)
+        }
+    }
+
+    private func stopEditForMe(saying notice: String? = nil) {
+        reelGeneration &+= 1
+        editForMeTask?.cancel()
+        editForMeTask = nil
+        swapTask?.cancel()
+        swapTask = nil
+        swapCycle = nil
+        if isSwappingShot { isSwappingShot = false }
+        if isEditingForMe { isEditingForMe = false }
+        if editForMeProgress != nil { editForMeProgress = nil }
+        if editForMeNotice != notice { editForMeNotice = notice }
+    }
+
+    /// Build a first cut from the files in the reel (or `fallbackPool` when the reel is empty), leaving kept shots as
+    /// they are. It is one step to undo. Any change to the reel meanwhile stops it, and the reel's own status and
+    /// issues are never touched.
+    func editForMe(candidates fallbackPool: [URL]) {
+        stopEditForMe()
+        // The reel's own files come first, in its order.
+        let used = Set(selection.map(\.standardizedFileURL.path))
+        let rest = (editForMePool ?? []).filter { !used.contains($0.standardizedFileURL.path) }
+        let files = selection.isEmpty ? fallbackPool : selection + rest
+        guard !files.isEmpty else {
+            onFailure?(FailureText(
+                doing: Self.editForMeAction,
+                unaffected: "Your reel is unchanged.",
+                reason: "Add at least one photo or video first."
+            ))
+            return
+        }
+        let generation = reelGeneration
+        let reelCount = selection.count
+        isEditingForMe = true
+        editForMeProgress = nil
+        editForMeTask = Task { [weak self] in
+            do {
+                guard let outcome = try await self?.firstCut(of: files, reelCount: reelCount, generation: generation) else { return }
+                try Task.checkCancellation()
+                guard let self, self.reelGeneration == generation else { return }
+                self.editForMeTask = nil
+                self.isEditingForMe = false
+                self.editForMeProgress = nil
+                self.useFirstCut(outcome.result, candidates: outcome.candidates, from: files)
+                self.onSuccess?(Self.editForMeAction)
+            } catch {
+                guard let self, self.reelGeneration == generation else { return }
+                self.editForMeTask = nil
+                self.isEditingForMe = false
+                self.editForMeProgress = nil
+                if error is CancellationError { return }
+                self.onFailure?(FailureText(
+                    doing: Self.editForMeAction,
+                    unaffected: "Your reel is unchanged.",
+                    reason: FailureText.plainReason(for: error)
+                ))
+            }
+        }
+    }
+
+    /// Shared candidate-gathering pipeline for Edit for Me and Swap Shot: gathers evidence and grades, filters
+    /// unusable pool entries while keeping shot IDs aligned, measures files off the main actor, and resolves signals.
+    private func gatherEditForMeCandidates(
+        from files: [URL],
+        reelCount: Int,
+        options rawOptions: UnifyOptions,
+        findMissingMoments: Bool,
+        progress: (@Sendable (UnifyEditProgress) async -> Void)? = nil
+    ) async throws -> (candidates: [UnifyEditCandidate], measured: Measured) {
+        var options = rawOptions
+        options.draft = false
+        let evidence = await editForMeEvidence?(files) ?? [:]
+        try Task.checkCancellation()
+        let resolved = grades?(files) ?? files.map { _ in (Grade(), Data()) }
+        let sources = zip(files, resolved).map { url, entry in
+            UnifySource(url: url, grade: entry.grade, moments: clipMoments?(url) ?? ClipMoments())
+        }
+        let pool = try await Unify.editForMePool(sources, reelCount: reelCount, options: options, evidence: evidence)
+        // The disk may be slow, so files are never checked on the main actor.
+        let urls = pool.sources.map(\.url)
+        let soundtrack = options.audio.soundtrack
+        let stamps = await Task.detached(priority: .userInitiated) {
+            (files: urls.map { UnifyWorkspace.fileStamp($0) }, soundtrack: soundtrack.map { UnifyWorkspace.fileStamp($0) })
+        }.value
+        try Task.checkCancellation()
+        let fingerprints = Dictionary(zip(files, resolved).map { ($0, $1.fingerprint) }) { first, _ in first }
+        let keys = zip(urls, stamps.files).map { url, stamp in
+            Source(url: url, fingerprint: (fingerprints[url] ?? Data()) + stamp + Self.momentsStamp(clipMoments?(url)))
+        }
+        var measureOptions = options
+        measureOptions.shotIDs = nil
+        let clocks = currentCameraClocks
+        let snapshot = Snapshot(sources: pool.sources, keys: keys, options: measureOptions,
+                                soundtrackStamp: stamps.soundtrack, cameraClocks: clocks)
+        let measured = try await measure(snapshot, reporting: false)
+        guard currentCameraClocks == clocks else { throw CancellationError() }
+        let candidates = try await Unify.editForMeCandidates(
+            pool,
+            items: measured.items,
+            options: options,
+            findMissingMoments: findMissingMoments,
+            progress: progress
+        )
+        guard currentCameraClocks == clocks else { throw CancellationError() }
+        if findMissingMoments {
+            knownMomentsCheckedKeys.removeAll()
+        }
+        try Task.checkCancellation()
+        return (candidates: candidates, measured: measured)
+    }
+
+    private func firstCut(
+        of files: [URL],
+        reelCount: Int,
+        generation: Int
+    ) async throws -> (result: UnifyEditForMeResult, candidates: [UnifyEditCandidate]) {
+        let gathered = try await gatherEditForMeCandidates(
+            from: files,
+            reelCount: reelCount,
+            options: options,
+            findMissingMoments: true
+        ) { [weak self] update in
+            await MainActor.run {
+                guard let self, self.isEditingForMe, self.reelGeneration == generation else { return }
+                self.editForMeProgress = update
+            }
+        }
+        let result = try Unify.editForMe(gathered.candidates, options: gathered.measured.options,
+                                         soundtrack: gathered.measured.soundtrack)
+        return (result: result, candidates: gathered.candidates)
+    }
+
+    private func useFirstCut(_ result: UnifyEditForMeResult, candidates: [UnifyEditCandidate], from files: [URL]) {
+        var edited = result.commit.options
+        // A new reel takes the shape of its pictures, as it does when files are added.
+        edited.canvas = options.canvas
+        if history.canvasFollowsMedia, let canvas = UnifyPlan.canvasFollowing(result.items) { edited.canvas = canvas }
+        knownMomentsCheckedKeys.removeAll()
+        replay(UnifyCommit(files: result.commit.files, options: edited), label: "Edit for Me")
+        editForMePool = files
+        editForMeCandidates = candidates
+        editForMeNotice = result.notice
+    }
+
+    // MARK: Swap Shot
+
+    /// 0-based shot index among photo/clip segments (excluding title/end cards) for a planned segment index.
+    private func shotOrdinal(forSegmentIndex segmentIndex: Int) -> Int? {
+        guard let plan, plan.segments.indices.contains(segmentIndex) else { return nil }
+        let segment = plan.segments[segmentIndex]
+        guard segment.kind == .photo || segment.kind == .clip else { return nil }
+        var ordinal = 0
+        for candidate in plan.segments {
+            if candidate.index == segmentIndex { return ordinal }
+            if candidate.kind == .photo || candidate.kind == .clip { ordinal += 1 }
+        }
+        return nil
+    }
+
+    /// The reel's own slots first (preserving repeats so `reelCount == selection.count`), followed by deduplicated
+    /// unused files from the remembered Edit for Me pool and fallback pool.
+    private func effectiveSwapPool(fallback fallbackPool: [URL]) -> [URL] {
+        var seen = Set(selection.map(\.standardizedFileURL.path))
+        var extras: [URL] = []
+        for url in (editForMePool ?? []) + fallbackPool {
+            let path = url.standardizedFileURL.path
+            if seen.insert(path).inserted { extras.append(url) }
+        }
+        return selection + extras
+    }
+
+    /// Options with `shotIDs` sliced by `prepared.healthyIndices` so healthy slots keep their own IDs when an
+    /// unreadable file sits elsewhere in `selection`.
+    private func healthyOptions(for prepared: Prepared) -> UnifyOptions {
+        var healthy = options
+        let allIDs = options.resolvedShotIDs(for: selection)
+        guard prepared.healthyIndices.allSatisfy({ allIDs.indices.contains($0) }) else { return healthy }
+        let ids = prepared.healthyIndices.map { allIDs[$0] }
+        let healthyPaths = prepared.sources.map(\.url.standardizedFileURL.path)
+        let hasRepeats = Set(healthyPaths).count < healthyPaths.count
+        healthy.shotIDs = (hasRepeats || ids != healthyPaths) ? ids : nil
+        return healthy
+    }
+
+    /// Reinserts any unreadable `selection` slots into a commit built from healthy sources so Swap Shot and Duplicate
+    /// Shot never silently drop unreadable files or scramble shot IDs.
+    private func reinsertUnreadableSlots(into healthyCommit: UnifyCommit, prepared: Prepared) -> UnifyCommit {
+        let healthySet = Set(prepared.healthyIndices)
+        guard healthySet.count < selection.count else { return healthyCommit }
+        let allIDs = options.resolvedShotIDs(for: selection)
+        var nextFiles = healthyCommit.files
+        var nextIDs = healthyCommit.shotIDs
+        var nextOptions = healthyCommit.options
+        var usedIDs = Set(nextIDs)
+        for index in selection.indices where !healthySet.contains(index) {
+            let url = selection[index]
+            let origID = allIDs[index]
+            let id = usedIDs.insert(origID).inserted ? origID : UnifyOptions.nextShotID(existing: usedIDs)
+            usedIDs.insert(id)
+            let insertAt = min(index, nextFiles.count)
+            nextFiles.insert(url, at: insertAt)
+            nextIDs.insert(id, at: insertAt)
+            if let saved = options.shotSettings(forID: origID) {
+                nextOptions.setShotSettings(saved, forID: id)
+            }
+        }
+        nextOptions.shotIDs = nextIDs
+        return UnifyCommit(files: nextFiles, options: nextOptions)
+    }
+
+    /// Plain-English reason why Swap Shot cannot run on `segmentIndex`, or nil when another Moment or unused file
+    /// can be offered. Synchronous and zero-I/O so SwiftUI controls and context menus can call it directly.
+    func swapShotUnavailableReason(forSegmentIndex segmentIndex: Int, fallbackPool: [URL]) -> String? {
+        if isEditingForMe { return "Wait for Edit for Me to finish." }
+        if isSwappingShot { return "Swapping this shot…" }
+        if isUpdating { return "Wait for the reel to finish updating." }
+        guard let prepared, prepared.plan.segments.indices.contains(segmentIndex) else {
+            return "Select a shot on the timeline first."
+        }
+        let segment = prepared.plan.segments[segmentIndex]
+        guard segment.kind == .photo || segment.kind == .clip,
+              let shotIndex = shotOrdinal(forSegmentIndex: segmentIndex),
+              let itemIndex = segment.item,
+              prepared.items.indices.contains(itemIndex) else {
+            return "Select a shot on the timeline first."
+        }
+        if let cycle = swapCycle, cycle.slotIndex == shotIndex, cycle.committedState == commit, cycle.choices.count > 1 {
+            return nil
+        }
+
+        let item = prepared.items[itemIndex]
+        let currentPath = item.url.standardizedFileURL.path
+        let currentRange: ClosedRange<Double>? = if segment.kind == .clip, let start = segment.sourceStart {
+            start...(start + max(0, segment.sourceDuration ?? segment.duration))
+        } else {
+            nil
+        }
+
+        // Check cached Edit for Me candidates first when available.
+        if !editForMeCandidates.isEmpty {
+            let byPath = Dictionary(editForMeCandidates.map { ($0.item.url.standardizedFileURL.path, $0) }) { first, _ in first }
+            let shotSegments = prepared.plan.segments.filter { $0.kind == .photo || $0.kind == .clip }
+            let reelCandidates: [UnifyEditCandidate] = shotSegments.compactMap { seg in
+                guard let idx = seg.item, prepared.items.indices.contains(idx) else { return nil }
+                let it = prepared.items[idx]
+                return byPath[it.url.standardizedFileURL.path] ?? UnifyEditCandidate(item: it)
+            }
+            if reelCandidates.count == shotSegments.count,
+               !Unify.swapAlternatives(forShotAt: shotIndex, in: reelCandidates, pool: editForMeCandidates,
+                                       options: healthyOptions(for: prepared), plan: prepared.plan).isEmpty {
+                return nil
+            }
+        }
+
+        // Check another known Moment inside the trimmed range on the same clip not overlapping any shot of this clip.
+        if item.kind == .clip, currentRange != nil {
+            let usedRanges: [ClosedRange<Double>] = prepared.plan.segments.compactMap { seg in
+                guard seg.kind == .clip, seg.source == currentPath, let start = seg.sourceStart else { return nil }
+                let dur = seg.sourceDuration ?? seg.duration
+                return dur > 0 ? start...(start + dur) : nil
+            }
+            if Unify.hasUnusedKnownMoment(in: item, trim: options.trim, avoiding: usedRanges) {
+                return nil
+            }
+        }
+
+        // Check whether there is any other file in the pool not already in the reel.
+        let inReel = Set(selection.map(\.standardizedFileURL.path))
+        let hasOtherFile = effectiveSwapPool(fallback: fallbackPool).contains { url in
+            let path = url.standardizedFileURL.path
+            return path != currentPath && !inReel.contains(path)
+        }
+        if hasOtherFile { return nil }
+        return item.kind == .clip
+            ? "No other Moments on this clip or other files to swap in."
+            : "No other files to swap in."
+    }
+
+    /// Replaces the shot at `segmentIndex` with the next best choice (another Moment on the same clip or another
+    /// usable file from the pool) in one undo step, without moving or changing any other shot. Pressing it again
+    /// advances through the choices and comes round to the first.
+    func swapShot(atSegmentIndex segmentIndex: Int, fallbackPool: [URL]) {
+        guard swapShotUnavailableReason(forSegmentIndex: segmentIndex, fallbackPool: fallbackPool) == nil,
+              let prepared,
+              let shotIndex = shotOrdinal(forSegmentIndex: segmentIndex) else { return }
+
+        // Continue an active swap cycle immediately without re-measuring.
+        if let cycle = swapCycle, cycle.slotIndex == shotIndex, cycle.committedState == commit, cycle.choices.count > 1 {
+            let nextIndex = (cycle.currentIndex + 1) % cycle.choices.count
+            let nextChoice = cycle.choices[nextIndex]
+            let swapped = Unify.applySwap(at: shotIndex, to: nextChoice, in: prepared.sources.map(\.url),
+                                          options: healthyOptions(for: prepared), plan: prepared.plan)
+            let nextCommit = reinsertUnreadableSlots(into: swapped, prepared: prepared)
+            commitSwap(nextCommit, segmentIndex: segmentIndex,
+                       nextCycle: SwapCycle(slotIndex: shotIndex, choices: cycle.choices,
+                                            currentIndex: nextIndex, committedState: nextCommit))
+            return
+        }
+
+        let segment = prepared.plan.segments[segmentIndex]
+        guard let itemIndex = segment.item, prepared.items.indices.contains(itemIndex) else { return }
+        let currentItem = prepared.items[itemIndex]
+        let currentChoice = UnifyShotAlternative(
+            file: currentItem.url.standardizedFileURL.path,
+            start: segment.kind == .clip ? segment.sourceStart : nil,
+            duration: segment.duration,
+            reason: segment.reason ?? shotID(forSegmentIndex: segmentIndex).flatMap { options.shotSettings(forID: $0)?.reason }
+        )
+        let poolURLs = effectiveSwapPool(fallback: fallbackPool)
+
+        // Fast path: every pool file is already in `editForMeCandidates`.
+        let byPath = Dictionary(editForMeCandidates.map { ($0.item.url.standardizedFileURL.path, $0) }) { first, _ in first }
+        let poolCovered = !editForMeCandidates.isEmpty
+            && poolURLs.allSatisfy { byPath[$0.standardizedFileURL.path] != nil }
+        if poolCovered {
+            let shotSegments = prepared.plan.segments.filter { $0.kind == .photo || $0.kind == .clip }
+            let reelCandidates: [UnifyEditCandidate] = shotSegments.compactMap { seg in
+                guard let idx = seg.item, prepared.items.indices.contains(idx) else { return nil }
+                let it = prepared.items[idx]
+                return byPath[it.url.standardizedFileURL.path] ?? UnifyEditCandidate(item: it)
+            }
+            if reelCandidates.count == shotSegments.count {
+                let alternatives = Unify.swapAlternatives(forShotAt: shotIndex, in: reelCandidates,
+                                                          pool: editForMeCandidates,
+                                                          options: healthyOptions(for: prepared), plan: prepared.plan)
+                applyInitialSwap(alternatives: alternatives, currentChoice: currentChoice, shotIndex: shotIndex,
+                                 segmentIndex: segmentIndex, prepared: prepared)
+                return
+            }
+        }
+
+        // Slow path: measure uncached pool files off the main actor without disturbing reel status or issues.
+        let generation = reelGeneration
+        let reelCount = selection.count
+        let startOptions = options
+        isSwappingShot = true
+        swapTask?.cancel()
+        swapTask = Task { [weak self] in
+            do {
+                guard let self else { return }
+                let gathered = try await self.gatherEditForMeCandidates(
+                    from: poolURLs,
+                    reelCount: reelCount,
+                    options: startOptions,
+                    findMissingMoments: false
+                )
+                guard self.reelGeneration == generation, let livePrepared = self.prepared else { return }
+                self.swapTask = nil
+                self.isSwappingShot = false
+                self.editForMeCandidates = gathered.candidates
+                let candidateByPath = Dictionary(gathered.candidates.map { ($0.item.url.standardizedFileURL.path, $0) }) { first, _ in first }
+                let shotSegments = livePrepared.plan.segments.filter { $0.kind == .photo || $0.kind == .clip }
+                let reelCandidates: [UnifyEditCandidate] = shotSegments.compactMap { seg in
+                    guard let idx = seg.item, livePrepared.items.indices.contains(idx) else { return nil }
+                    let it = livePrepared.items[idx]
+                    return candidateByPath[it.url.standardizedFileURL.path] ?? UnifyEditCandidate(item: it)
+                }
+                let alternatives = reelCandidates.count == shotSegments.count
+                    ? Unify.swapAlternatives(forShotAt: shotIndex, in: reelCandidates, pool: gathered.candidates,
+                                             options: self.healthyOptions(for: livePrepared), plan: livePrepared.plan)
+                    : []
+                self.applyInitialSwap(alternatives: alternatives, currentChoice: currentChoice, shotIndex: shotIndex,
+                                      segmentIndex: segmentIndex, prepared: livePrepared)
+            } catch {
+                guard let self, self.reelGeneration == generation else { return }
+                self.swapTask = nil
+                self.isSwappingShot = false
+                if error is CancellationError { return }
+                self.onFailure?(FailureText(
+                    doing: Self.swapShotAction,
+                    unaffected: "Your reel is unchanged.",
+                    reason: FailureText.plainReason(for: error)
+                ))
+            }
+        }
+    }
+
+    private func applyInitialSwap(
+        alternatives: [UnifyShotAlternative],
+        currentChoice: UnifyShotAlternative,
+        shotIndex: Int,
+        segmentIndex: Int,
+        prepared: Prepared
+    ) {
+        guard let first = alternatives.first else {
+            onFailure?(FailureText(
+                doing: Self.swapShotAction,
+                unaffected: "Your reel is unchanged.",
+                reason: "There are no other usable Moments or files to swap in."
+            ))
+            return
+        }
+        let choices = [currentChoice] + alternatives
+        let swapped = Unify.applySwap(at: shotIndex, to: first, in: prepared.sources.map(\.url),
+                                      options: healthyOptions(for: prepared), plan: prepared.plan)
+        let nextCommit = reinsertUnreadableSlots(into: swapped, prepared: prepared)
+        commitSwap(nextCommit, segmentIndex: segmentIndex,
+                   nextCycle: SwapCycle(slotIndex: shotIndex, choices: choices, currentIndex: 1, committedState: nextCommit))
+    }
+
+    private func commitSwap(_ nextCommit: UnifyCommit, segmentIndex: Int, nextCycle: SwapCycle) {
+        let keptPool = editForMePool
+        let keptCandidates = editForMeCandidates
+        pendingInspectedSegment = segmentIndex
+        replay(nextCommit, label: "Swap Shot", preservingPool: true)
+        editForMePool = keptPool
+        editForMeCandidates = keptCandidates
+        swapCycle = nextCycle
+        onSuccess?(Self.swapShotAction)
+    }
+
+    /// Adds the same recording again immediately after `segmentIndex`, starting with its next best unused Moment
+    /// (or the part after this one if there is no other), as one undo step.
+    func duplicateShot(atSegmentIndex segmentIndex: Int) {
+        guard !isUpdating,
+              let prepared,
+              let shotIndex = shotOrdinal(forSegmentIndex: segmentIndex) else { return }
+        let duplicated = Unify.duplicateShot(
+            at: shotIndex,
+            in: prepared.sources.map(\.url),
+            items: prepared.items,
+            options: healthyOptions(for: prepared),
+            plan: prepared.plan
+        )
+        let nextCommit = reinsertUnreadableSlots(into: duplicated, prepared: prepared)
+        let keptPool = editForMePool
+        let keptCandidates = editForMeCandidates
+        pendingInspectedSegment = segmentIndex + 1
+        replay(nextCommit, label: "Duplicate Shot", preservingPool: true)
+        editForMePool = keptPool
+        editForMeCandidates = keptCandidates
+    }
+
     /// Source URL of the currently inspected storyboard shot, or nil for title/end cards or when no shot is selected.
     var inspectedShotURL: URL? {
         guard let index = inspectedSegment else { return nil }
@@ -615,9 +1318,9 @@ final class UnifyWorkspace: ObservableObject {
     func reorderSegment(fromIndex: Int, toIndex: Int) {
         guard options.order == .given,
               fromIndex != toIndex,
-              let fromURL = sourceURL(forSegmentIndex: fromIndex),
-              let toURL = sourceURL(forSegmentIndex: toIndex) else { return }
-        move(fromURL, onto: toURL)
+              let fromSel = selectionIndex(forSegmentIndex: fromIndex),
+              let toSel = selectionIndex(forSegmentIndex: toIndex) else { return }
+        moveShot(atSelectionIndex: fromSel, toSelectionIndex: toSel)
     }
 
     /// Commits a resized transition duration from the NLE timeline bowtie/diamond drag.
@@ -653,7 +1356,17 @@ final class UnifyWorkspace: ObservableObject {
             trimCardDuration(segmentIndex: segmentIndex, newDuration: proposed)
         case .photo:
             let clamped = min(20.0, max(0.5, (proposed * 10).rounded() / 10))
-            options.photoSeconds = clamped
+            // After Edit for Me each shot has its own length, so a trim changes this one and leaves the others.
+            let isEdited = options.shots.values.contains { !$0.kept }
+            if let id = shotID(forSegmentIndex: segmentIndex), isEdited || options.shotSettings(forID: id) != nil {
+                var shot = options.shotSettings(forID: id) ?? UnifyShotSettings()
+                shot.duration = clamped
+                var next = options
+                next.setShotSettings(shot, forID: id)
+                options = next
+            } else {
+                options.photoSeconds = clamped
+            }
         case .clip:
             break
         }
@@ -661,8 +1374,8 @@ final class UnifyWorkspace: ObservableObject {
 
     /// Removes the currently selected shot (or title/end card) from the reel. Undoable with ⌘Z.
     func removeSelectedSegment() {
-        if let url = inspectedShotURL {
-            remove(url)
+        if let index = inspectedSegment, selectionIndex(forSegmentIndex: index) != nil {
+            removeShot(atSegmentIndex: index)
             return
         }
         guard let plan, let index = inspectedSegment, plan.segments.indices.contains(index) else { return }
@@ -755,24 +1468,36 @@ final class UnifyWorkspace: ObservableObject {
 
     /// Undo the last change to the Unify selection, order or options. Grade edits are undone on their own tabs.
     func undo() {
+        let stopsEditing = isEditingForMe
         guard let step = history.undo(from: commit) else { return }
         restore(step.state)
+        if !stopsEditing { editForMeNotice = nil }
         offersCanvasChoice = startedEmpty && selection.isEmpty
         onStateChanged?()
     }
 
     func redo() {
+        let stopsEditing = isEditingForMe
         guard let step = history.redo(from: commit) else { return }
         restore(step.state)
+        if !stopsEditing { editForMeNotice = nil }
         onStateChanged?()
     }
 
     /// Replace the selection and options with `recorded`, such as a reel recipe read with `UnifyCommit.read(from:)`
     /// or the result of a workflow's Unify steps. It is one undoable step named `label`, and is recorded as one.
-    func replay(_ recorded: UnifyCommit, label: String = "Open Reel Settings") {
-        let recorded = UnifyCommit(files: VirtualCopyKey.mediaFiles(of: recorded.files), options: recorded.options)
+    func replay(_ recorded: UnifyCommit, label: String = "Open Reel Settings", preservingPool: Bool = false) {
+        // A file can be in the Reel more than once, so repeats stay.
+        var options = recorded.options
+        // Settings follow each shot when a virtual copy becomes its original.
+        options.shotIDs = recorded.shotIDs
+        let recorded = UnifyCommit(files: recorded.files.map(\.mediaFile), options: options)
         let previous = commit
         guard history.record(from: previous, to: recorded, label: label) else { return }
+        if !preservingPool, recorded.files != previous.files {
+            editForMePool = nil
+            editForMeCandidates = []
+        }
         restore(recorded)
         onCommit?(previous, recorded, label, false)
         onStateChanged?()
@@ -797,6 +1522,7 @@ final class UnifyWorkspace: ObservableObject {
     /// Stashes the user's current reel selection, options, and undo history, then clears the reel for a guided tutorial (`UX-287`).
     /// Runs inside `applyingCommit = true` so zero undo or Automation entries are recorded.
     func stashReelForTutorial() {
+        stopEditForMe()
         if stashedTutorialReel == nil {
             stashedTutorialReel = (selection: selection, options: options, history: history)
         }
@@ -813,6 +1539,10 @@ final class UnifyWorkspace: ObservableObject {
     /// Runs inside `applyingCommit = true` so zero undo or Automation entries are recorded.
     func restoreStashedReelAfterTutorial() {
         guard let stashed = stashedTutorialReel else { return }
+        stopEditForMe()
+        editForMePool = nil
+        editForMeCandidates = []
+        pendingInspectedSegment = nil
         stashedTutorialReel = nil
         applyingCommit = true
         defer { applyingCommit = false }
@@ -827,7 +1557,10 @@ final class UnifyWorkspace: ObservableObject {
     // MARK: Planning
 
     /// Re-read grades and plan again. Call when the tab appears, since edits happen on other tabs.
-    func refresh() { scheduleRefresh(after: .zero) }
+    func refresh() {
+        knownMomentsCheckedKeys.removeAll()
+        scheduleRefresh(after: .zero)
+    }
 
     private func scheduleRefresh(after delay: Duration = .milliseconds(160), force: Bool = false) {
         refreshTask?.cancel()
@@ -853,6 +1586,7 @@ final class UnifyWorkspace: ObservableObject {
         let targets = Set(url.map { [$0] } ?? Array(issues.keys))
         items = items.filter { !targets.contains($0.key.url) }
         speechMeasuredKeys = speechMeasuredKeys.filter { items[$0] != nil }
+        knownMomentsCheckedKeys = knownMomentsCheckedKeys.filter { items[$0] != nil }
         itemUse = itemUse.filter { items[$0.key] != nil }
         for target in targets { issues[target] = nil }
         if url == nil, soundtrackIssue != nil { retrySoundtrack() }
@@ -888,12 +1622,22 @@ final class UnifyWorkspace: ObservableObject {
         let resolved = grades?(selection) ?? selection.map { _ in (Grade(), Data()) }
         var options = options
         options.draft = false
-        return Snapshot(sources: zip(selection, resolved).map { UnifySource(url: $0, grade: $1.grade) },
-                        keys: zip(selection, resolved).map { url, resolved in
-                            Source(url: url, fingerprint: resolved.fingerprint + Self.fileStamp(url))
-                        },
-                        options: options, soundtrackStamp: options.audio.soundtrack.map(Self.fileStamp),
-                        cameraClocks: cameraClocks?() ?? CameraClocks())
+        let sources = zip(selection, resolved).map { url, entry in
+            UnifySource(url: url, grade: entry.grade, moments: clipMoments?(url) ?? ClipMoments())
+        }
+        let keys = zip(selection, resolved).map { url, entry in
+            Source(url: url, fingerprint: entry.fingerprint + Self.fileStamp(url) + Self.momentsStamp(clipMoments?(url)))
+        }
+        return Snapshot(sources: sources, keys: keys, options: options,
+                        soundtrackStamp: options.audio.soundtrack.map(Self.fileStamp),
+                        cameraClocks: currentCameraClocks)
+    }
+
+    private nonisolated static func momentsStamp(_ moments: ClipMoments?) -> Data {
+        guard let moments, !moments.moments.isEmpty else { return Data() }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        return (try? encoder.encode(moments)) ?? Data()
     }
 
     /// The identity, size and modification time of the file at `url`, following symbolic links, or a fixed marker
@@ -912,9 +1656,17 @@ final class UnifyWorkspace: ObservableObject {
 
     /// Re-plan with updated camera clock corrections so Date order reflects the new offsets.
     func cameraClocksChanged() {
+        cachedCameraClocks = currentCameraClocks
         items.removeAll()
         speechMeasuredKeys.removeAll()
+        knownMomentsCheckedKeys.removeAll()
         itemUse.removeAll()
+        editForMeCandidates = []
+        if isEditingForMe {
+            stopEditForMe(saying: "Edit for Me stopped because camera clocks changed.")
+        } else {
+            stopEditForMe(saying: editForMeNotice)
+        }
         scheduleRefresh()
     }
 
@@ -982,34 +1734,74 @@ final class UnifyWorkspace: ObservableObject {
         history.settleCanvas(canvas)
         guard canvas != options.canvas else { return }
         applyingCommit = true
+        settlingShape = true
         options.canvas = canvas
+        settlingShape = false
         applyingCommit = false
         onCommit?(before, commit, "Set Reel Shape", false)
         onStateChanged?()
     }
 
-    /// Analyze the sources not yet measured with their current grade and file, then plan off the main actor.
+    /// Measure the sources, then plan off the main actor.
+    private func prepare(_ snapshot: Snapshot, reporting: Bool) async throws -> Prepared {
+        let measured = try await measure(snapshot, reporting: reporting)
+        let (options, plan) = try await Self.makePlan(measured.items, options: measured.options, staysShort: !isProjectReel,
+                                                      soundtrack: measured.soundtrack, itemIssues: measured.itemIssues)
+        return Prepared(sources: measured.sources, keys: measured.keys, healthyIndices: measured.healthyIndices,
+                        snapshotKeys: snapshot.keys, options: options, signature: snapshot.signature,
+                        items: measured.items, soundtrack: measured.soundtrack, plan: plan,
+                        failedIssues: measured.failed)
+    }
+
+    private struct Measured {
+        let sources: [UnifySource]
+        let keys: [Source]
+        let healthyIndices: [Int]
+        let items: [UnifyItem]
+        let options: UnifyOptions
+        let soundtrack: UnifySoundtrack?
+        /// Why files could not be read, by file and as the plan lists them.
+        let failed: [URL: String]
+        let itemIssues: [UnifyPlan.ItemIssue]
+    }
+
+    /// Analyze the sources not yet measured with their current grade and file.
     /// Analysis is cached per file revision and grade; the analyses this plan uses are held locally, so pruning by a
     /// plan that finishes first cannot remove them. When some files fail analysis and at least one healthy source
     /// remains, the failures are isolated into `issues` and `plan.itemIssues` so healthy shots stay playable and
-    /// exportable (`UX-292`).
-    private func prepare(_ snapshot: Snapshot, reporting: Bool) async throws -> Prepared {
+    /// exportable (`UX-292`). Without `reporting` the reel's own status and issues stay as they are.
+    private func measure(_ snapshot: Snapshot, reporting: Bool) async throws -> Measured {
         try snapshot.options.validate()
         let measuresSpeech = snapshot.options.audio.soundtrack != nil && snapshot.options.audio.duck
         let cameraClocks = snapshot.cameraClocks
+        if cachedCameraClocks != currentCameraClocks {
+            cachedCameraClocks = currentCameraClocks
+            items.removeAll()
+            speechMeasuredKeys.removeAll()
+            knownMomentsCheckedKeys.removeAll()
+            itemUse.removeAll()
+            editForMeCandidates = []
+        }
         var analyzed: [Source: UnifyItem] = [:]
         if currentCameraClocks == cameraClocks {
             for key in snapshot.keys {
                 if let item = items[key] {
                     let needsSpeech = measuresSpeech && item.hasAudio && item.speechRanges == nil
                         && !speechMeasuredKeys.contains(key)
-                    if !needsSpeech {
+                    let needsKnownMoments = item.kind == .clip && item.knownMoments.isEmpty
+                        && !knownMomentsCheckedKeys.contains(key)
+                    if !needsSpeech && !needsKnownMoments {
                         analyzed[key] = item
                     }
                 }
             }
         }
-        let missing = snapshot.keys.indices.filter { analyzed[snapshot.keys[$0]] == nil }
+        // Deduplicate by `Source` key so repeated shots of the same file are only analysed once.
+        var queuedKeys: Set<Source> = []
+        let missing = snapshot.keys.indices.filter { index in
+            let key = snapshot.keys[index]
+            return analyzed[key] == nil && queuedKeys.insert(key).inserted
+        }
         // Every file is tried, so one unreadable file is reported alongside any others rather than hiding them.
         var failed: [URL: String] = [:]
         if reporting, !missing.isEmpty { status = .analyzing(done: 0, total: missing.count) }
@@ -1022,15 +1814,22 @@ final class UnifyWorkspace: ObservableObject {
             upcoming.withLock { $0.popFirst() }
         }, analyse: { index -> (Int, Result<UnifyItem?, any Error>) in
             // Another plan may have measured it since.
-            if await self.currentCameraClocks == cameraClocks, let cached = await self.items[keys[index]] {
+            if await self.currentCameraClocks == cameraClocks, var cached = await self.items[keys[index]] {
                 let alreadyTried = await self.speechMeasuredKeys.contains(keys[index])
-                if !measuresSpeech || !cached.hasAudio || cached.speechRanges != nil || alreadyTried {
+                let alreadyCheckedMoments = await self.knownMomentsCheckedKeys.contains(keys[index])
+                let needsSpeech = measuresSpeech && cached.hasAudio && cached.speechRanges == nil && !alreadyTried
+                let needsKnownMoments = cached.kind == .clip && cached.knownMoments.isEmpty && !alreadyCheckedMoments
+                if !needsSpeech && !needsKnownMoments {
                     return (index, .success(cached))
                 }
                 do {
-                    var updated = cached
-                    updated.speechRanges = try await Unify.measuredSpeechRanges(for: sources[index])
-                    return (index, .success(updated))
+                    if needsSpeech {
+                        cached.speechRanges = try await Unify.measuredSpeechRanges(for: sources[index])
+                    }
+                    if needsKnownMoments, let duration = cached.duration {
+                        cached.knownMoments = await Unify.knownMoments(for: sources[index], duration: duration)
+                    }
+                    return (index, .success(cached))
                 } catch {
                     return (index, .failure(error))
                 }
@@ -1054,6 +1853,9 @@ final class UnifyWorkspace: ObservableObject {
                     if measuresSpeech && item.hasAudio {
                         speechMeasuredKeys.insert(key)
                     }
+                    if item.kind == .clip {
+                        knownMomentsCheckedKeys.insert(key)
+                    }
                 }
                 analyzed[key] = item
                 if reporting { issues[key.url] = nil }
@@ -1070,19 +1872,31 @@ final class UnifyWorkspace: ObservableObject {
         var healthySources: [UnifySource] = []
         var healthyKeys: [Source] = []
         var healthyItems: [UnifyItem] = []
+        var healthyIndices: [Int] = []
         var itemIssues: [UnifyPlan.ItemIssue] = []
+        var seenFailedPaths: Set<String> = []
         for (index, key) in snapshot.keys.enumerated() {
             if let item = analyzed[key] {
                 healthySources.append(snapshot.sources[index])
                 healthyKeys.append(key)
                 healthyItems.append(item)
-            } else if let reason = failed[key.url] {
+                healthyIndices.append(index)
+            } else if let reason = failed[key.url], seenFailedPaths.insert(key.url.standardizedFileURL.path).inserted {
                 itemIssues.append(UnifyPlan.ItemIssue(file: key.url.path, readError: reason))
             }
         }
         if healthyItems.isEmpty {
             if reporting, !failed.isEmpty { issues.merge(failed) { $1 } }
-            throw ItemFailure(names: snapshot.keys.map(\.url).filter { failed[$0] != nil }.map(\.lastPathComponent))
+            var seenNames: Set<String> = []
+            let names = snapshot.keys.map(\.url).compactMap { url -> String? in
+                guard failed[url] != nil, seenNames.insert(url.standardizedFileURL.path).inserted else { return nil }
+                return url.lastPathComponent
+            }
+            throw ItemFailure(names: names)
+        }
+        var healthyOptions = snapshot.options
+        if let existingIDs = snapshot.options.shotIDs, existingIDs.count == snapshot.keys.count {
+            healthyOptions.shotIDs = healthyIndices.map { existingIDs[$0] }
         }
         if reporting, !failed.isEmpty {
             issues.merge(failed) { $1 }
@@ -1116,11 +1930,9 @@ final class UnifyWorkspace: ObservableObject {
             }
         }
         try Task.checkCancellation()
-        let (options, plan) = try await Self.makePlan(healthyItems, options: snapshot.options, staysShort: !isProjectReel,
-                                                      soundtrack: soundtrack, itemIssues: itemIssues)
-        return Prepared(sources: healthySources, keys: healthyKeys, snapshotKeys: snapshot.keys,
-                        options: options, signature: snapshot.signature, items: healthyItems,
-                        soundtrack: soundtrack, plan: plan, failedIssues: failed)
+        return Measured(sources: healthySources, keys: healthyKeys, healthyIndices: healthyIndices,
+                        items: healthyItems, options: healthyOptions, soundtrack: soundtrack,
+                        failed: failed, itemIssues: itemIssues)
     }
 
     /// Plan on a background thread: a long clip's loudest-window search must not stall the interface.
@@ -1165,6 +1977,7 @@ final class UnifyWorkspace: ObservableObject {
         for key in drop {
             items[key] = nil
             speechMeasuredKeys.remove(key)
+            knownMomentsCheckedKeys.remove(key)
             itemUse[key] = nil
         }
         if !drop.isEmpty {
@@ -1224,6 +2037,16 @@ final class UnifyWorkspace: ObservableObject {
             inspectedSegment = next.plan.activeSegments(at: start).last?.index
             renderThumbnails(next)
             return
+        }
+        if let pending = pendingInspectedSegment {
+            pendingInspectedSegment = nil
+            if next.plan.segments.indices.contains(pending) {
+                inspectedSegment = pending
+                inspectTime = next.plan.posterTime(for: pending)
+                renderStill()
+                renderThumbnails(next)
+                return
+            }
         }
         if keepsPlace, let earlier {
             inspectTime = next.plan.time(following: inspectTime, in: earlier)
@@ -2394,6 +3217,10 @@ extension UnifyWorkspace {
     /// sidecar-save notification. Planning refreshes immediately against the new selection and options.
     func loadFromProject(_ state: ProjectUnifyState) {
         pausePlayback()
+        stopEditForMe()
+        editForMePool = nil
+        editForMeCandidates = []
+        pendingInspectedSegment = nil
         // Closed before its first media set the shape, so it still does.
         startedEmpty = state.canvasFollowsMedia
         offersCanvasChoice = state.canvasFollowsMedia && state.commit.files.isEmpty
@@ -2416,6 +3243,10 @@ extension UnifyWorkspace {
     func relink(_ moves: ProjectPathRemap) {
         func moved(_ state: UnifyCommit) -> UnifyCommit { (try? moves.updated(state)) ?? state }
         history.relink(moved)
+        stopEditForMe(saying: isEditingForMe ? Self.editForMeStopped : editForMeNotice)
+        editForMePool = editForMePool.map { moved(UnifyCommit(files: $0, options: UnifyOptions())).files }
+        editForMeCandidates = []
+        pendingInspectedSegment = nil
         if let stashed = stashedTutorialReel {
             let state = moved(UnifyCommit(files: stashed.selection, options: stashed.options))
             var history = stashed.history
@@ -2471,6 +3302,10 @@ extension UnifyWorkspace {
         stopReverseShuttle()
         idlePreviewTask?.cancel()
         idlePreviewTask = nil
+        stopEditForMe()
+        editForMePool = nil
+        editForMeCandidates = []
+        pendingInspectedSegment = nil
         discardDraft()
         startedEmpty = false
         offersCanvasChoice = false
@@ -2493,7 +3328,9 @@ extension UnifyWorkspace {
         exports = []
         forgetPlayback()
         items = [:]
+        cachedCameraClocks = currentCameraClocks
         speechMeasuredKeys = []
+        knownMomentsCheckedKeys = []
         itemUse = [:]
         soundtracks = [:]
         validatedSoundtrack = nil
@@ -2504,6 +3341,45 @@ extension UnifyWorkspace {
         refreshTask?.cancel()
         refreshTask = nil
         pendingRefresh = false
+    }
+}
+
+@MainActor
+extension Workspace {
+    /// Files Edit for Me uses when the reel is empty: the library selection when any files are selected,
+    /// otherwise every file shown in the library.
+    var unifyEditForMePool: [URL] {
+        if !unify.selection.isEmpty { return unify.selection }
+        let visible = unifyVisibleMedia
+        if !batchSelection.isEmpty {
+            let ordered = visible.filter { batchSelection.contains($0) }
+            if !ordered.isEmpty { return ordered }
+        }
+        return visible
+    }
+
+    /// Files Swap Shot may pull in when they aren't already in the reel. Rejects are left out.
+    var unifySwapPool: [URL] {
+        unifyVisibleMedia.filter { workflow.mark(for: $0) != .reject }
+    }
+
+    /// What the project knows about `urls`. Stars nobody has read are left unknown, so Edit for Me looks them up. Camera
+    /// tags are read first, because a clip's input decides which of its analyses apply.
+    func unifyEditForMeEvidence(for urls: [URL]) async -> [String: UnifyEditEvidence] {
+        let changed = await PreviewMedia.CameraLogTags.shared.inspect(videosAwaitingCameraTags(urls))
+        if !changed.isEmpty { cameraTagsChanged(changed) }
+        var result: [String: UnifyEditEvidence] = [:]
+        for url in urls {
+            let mark = workflow.mark(for: url)
+            let stars = cameraFacts(url).map { mark.stars(camera: max($0.stars, cameraStars(of: url))) }
+            result[url.standardizedFileURL.path] = UnifyEditEvidence(mark: mark, stars: stars, moments: clipMoments(for: url))
+        }
+        return result
+    }
+
+    func runUnifyEditForMe() {
+        LuttySectionRegistry.open("unify.reel")
+        unify.editForMe(candidates: unifyEditForMePool)
     }
 }
 

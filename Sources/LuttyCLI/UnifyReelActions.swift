@@ -35,35 +35,36 @@ struct HeadlessUnifyReel {
     }
 
     mutating func perform(_ edit: WorkspaceInteraction.UnifyEdit) throws {
-        var files = commit.files
-        var options = commit.options
+        let next: UnifyCommit
         switch edit {
         case .add(let paths):
             let urls = try paths.map(Self.source)
-            files += urls.filter { url in !files.contains { $0.path == url.path } }
+            let added = urls.filter { url in !commit.files.contains { $0.path == url.path } }
+            next = commit.appending(added)
         case .remove(let paths):
             let removed = Set(paths.map { Self.normalized($0).path })
-            files.removeAll { removed.contains($0.path) }
+            next = commit.removing(paths: removed)
         case .clear:
-            files = []
+            next = UnifyCommit(files: [], options: commit.options)
         case .move(let file, let before):
             // As the storyboard's drop does: just before `before`, or at the end.
             let path = Self.normalized(file).path
             let target = before.map { Self.normalized($0).path }
             guard target != path else { return }
-            guard let from = files.firstIndex(where: { $0.path == path }) else {
+            guard let from = commit.files.firstIndex(where: { $0.path == path }) else {
                 throw CLIError.usage("Move needs a file in the Unify reel.")
             }
-            let url = files.remove(at: from)
-            let slot = target.flatMap { target in files.firstIndex { $0.path == target } }
+            var remaining = commit.files
+            remaining.remove(at: from)
+            let slot = target.flatMap { target in remaining.firstIndex { $0.path == target } }
             if target != nil, slot == nil { throw CLIError.usage("Move before needs a file in the Unify reel.") }
-            files.insert(url, at: slot ?? files.endIndex)
+            next = commit.movingShot(from: from, to: slot ?? (commit.files.count - 1))
         case .style(let style):
-            options = options.choosing(style)
+            next = UnifyCommit(files: commit.files, options: commit.options.choosing(style))
         case .defaults:
-            options = options.withStyleDefaults()
+            next = UnifyCommit(files: commit.files, options: commit.options.withStyleDefaults())
         case .options(let patch):
-            options = try Self.merging(patch, into: options)
+            next = UnifyCommit(files: commit.files, options: try Self.merging(patch, into: commit.options))
         case .recipe(let folder):
             let recipe: UnifyCommit
             do { recipe = try UnifyCommit.read(from: URL(fileURLWithPath: WorkspaceState.path(folder), isDirectory: true)) }
@@ -80,7 +81,6 @@ struct HeadlessUnifyReel {
             commit = result
             return
         }
-        let next = UnifyCommit(files: files, options: options)
         clock += 10
         if history.record(from: commit, to: next, at: clock) != nil { commit = next }
     }

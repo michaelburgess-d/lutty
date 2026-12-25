@@ -170,6 +170,8 @@ final class Workspace: ObservableObject {
         unifyLoaded = true
         let model = UnifyWorkspace(jobs: jobs)
         model.grades = { [weak self] files in self?.unifyGrades(for: files) ?? [] }
+        model.clipMoments = { [weak self] url in self?.clipMoments(for: url) ?? ClipMoments() }
+        model.editForMeEvidence = { [weak self] files in await self?.unifyEditForMeEvidence(for: files) ?? [:] }
         model.cameraClocks = { [weak self] in self?.cameraClocks ?? CameraClocks() }
         model.onCommit = { [weak self] before, after, label, coalesces in
             if self?.lastCommandNotice != nil { self?.lastCommandNotice = nil }
@@ -533,6 +535,11 @@ final class Workspace: ObservableObject {
     var colourPickTask: Task<Void, Never>? {
         didSet { teardownBag.track("colourPickTask", task: colourPickTask) }
     }
+    /// The answer of Check Exposure for the file, edit and frame on screen (`ExposureCheckControls.swift`).
+    @Published var exposureCheck: ShownExposureCheck?
+    @Published var exposureCheckTask: Task<Void, Never>? {
+        didSet { teardownBag.track("exposureCheckTask", task: exposureCheckTask) }
+    }
     /// One-shot flag consumed by `StylesPanel` to jump straight to `+ Add Mask › Brush` presets (Plan 106 / Plan 108).
     @Published var pendingOpenBrushPresets: Bool = false
 
@@ -823,6 +830,7 @@ final class Workspace: ObservableObject {
                 quickLookOriginalSelectionChanged()
                 clearBrushTileGuardNotice()
                 endPickingColour()
+                clearExposureCheck()
                 if stylesDrilledMaskID != nil { stylesDrilledMaskID = nil }
                 carouselSplitFocusSlide = nil
                 exportSelectionChanged()
@@ -2445,6 +2453,7 @@ final class Workspace: ObservableObject {
     @Published var playing = false {
         didSet {
             if playing {
+                clearExposureCheck()
                 frameFXPreview.exitLoop(workspace: self, redraw: false)
                 frameFXPreview.cancelPausedRender()
             } else if oldValue != playing {
@@ -2594,6 +2603,7 @@ final class Workspace: ObservableObject {
     }
 
     private func gradeDidChange(from oldValue: Grade) {
+        clearExposureCheck()
         do {
             if oldValue.timeline != grade.timeline {
                 refreshTimelineSegments()
@@ -2730,6 +2740,7 @@ final class Workspace: ObservableObject {
             let changed = playbackPosition.seconds != newValue
             playbackPosition.seconds = newValue
             if changed {
+                clearExposureCheck()
                 frameFXPreview.schedulePausedPreviewIfNeeded(workspace: self)
             }
         }
@@ -3261,6 +3272,17 @@ final class Workspace: ObservableObject {
             }
         }
         teardownBag.storeNotificationObserver("autoBiasStoreChange", token: autoBiasObserver)
+        let sharedHistoryObserver = NotificationCenter.default.addObserver(
+            forName: .luttySharedHistoryDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, !self.hasActiveProject else { return }
+                self.projectSession.sharedItems = await SharedHistoryStore.shared.resolvedEntries()
+            }
+        }
+        teardownBag.storeNotificationObserver("sharedHistoryChange", token: sharedHistoryObserver)
         loadExportSets()
         loadUserExportPresets()
     }

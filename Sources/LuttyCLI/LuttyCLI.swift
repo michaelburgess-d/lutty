@@ -238,6 +238,9 @@ struct LuttyCLI {
             }
             return try await ProjectCommands.runWithProject(command, projectPath: project)
         }
+        if command.command.id.hasPrefix("shared ") {
+            return try await SharedCommands.run(command, project: project)
+        }
         if let project {
             let id = command.command.id
             if !isGlobalOnlyCommand(id) {
@@ -418,7 +421,7 @@ struct LuttyCLI {
             let snapshot = try WorkspaceLock.loadSnapshot(at: URL(fileURLWithPath: path))
             return try await WorkspaceOperation(command: command, state: snapshot, manifestFiles: manifest).run().0
         }
-        if id == "media cull auto-pick" || id == "media cull reject-flagged" {
+        if id == "media cull auto-pick" || id == "media cull suggest" || id == "media cull reject-flagged" {
             let snapshot = try WorkspaceLock.loadSnapshot(at: URL(fileURLWithPath: path))
             try await CullCommands.warmCache(command, state: snapshot)
         }
@@ -522,6 +525,7 @@ struct LuttyCLI {
         "shots grade list",
         "shots grade show",
         "picture show",
+        "picture check",
         "picture colour list",
         "text list",
         "look links",
@@ -538,6 +542,7 @@ struct LuttyCLI {
         "transcript analyze",
         "transcript show",
         "transcript review",
+        "transcript export",
         "motion show",
         "fx list",
         "history list",
@@ -547,6 +552,7 @@ struct LuttyCLI {
         "audio profile",
         "grade match show",
         "export preflight",
+        "export course",
         "media cull analyze",
         "media cull list",
         "media cull groups",
@@ -571,6 +577,7 @@ struct LuttyCLI {
         "grade match set",
         "grade match remove",
         "media cull auto-pick",
+        "media cull suggest",
         "media cull reject-flagged",
         "media moments keep-only",
         "media missing relink-folder",
@@ -582,7 +589,8 @@ struct LuttyCLI {
     static func isGlobalOnlyCommand(_ id: String) -> Bool {
         if id.hasPrefix("settings ") || id.hasPrefix("export sets ") || id.hasPrefix("export presets ")
             || id.hasPrefix("models ") || id.hasPrefix("analysis ") || id.hasPrefix("shortcuts ")
-            || id.hasPrefix("tutorial ") || id.hasPrefix("updates ") || id.hasPrefix("photos ") {
+            || id.hasPrefix("tutorial ") || id.hasPrefix("updates ") || id.hasPrefix("photos ")
+            || id.hasPrefix("shared ") {
             return true
         }
         switch id {

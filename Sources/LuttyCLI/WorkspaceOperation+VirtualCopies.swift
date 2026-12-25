@@ -4,7 +4,7 @@ import LuttyFoundation
 import LuttyProject
 
 extension WorkspaceOperation {
-    /// `media copy list|create|delete`: second versions of a file, each with an edit of its own. The `file` of a copy
+    /// `media copy list|create|rename|delete`: second versions of a file, each with an edit of its own. The `file` of a copy
     /// goes wherever another command takes a file of the project.
     mutating func virtualCopies() throws -> (Any, WorkspaceState?) {
         guard state.isProject else { throw CLIError.usage("Virtual copies need a project. Add --project PATH.") }
@@ -18,16 +18,34 @@ extension WorkspaceOperation {
         if id == "media copy list" { return (reply(), nil) }
         let copies = state.virtualCopyPaths(of: file).compactMap { path in state.virtualCopies?[path].map { (path, $0) } }
         if id == "media copy create" {
+            let from = try state.item(command["file"])
+            let startingDecision: Decision
+            let suggestedName: String?
+            if let snapshotName = command["from-snapshot"] {
+                guard let snapshot = state.snapshots(for: from).named(snapshotName) else {
+                    throw CLIError.failed("E_INVALID", "This file has no snapshot called “\(snapshotName)”.")
+                }
+                startingDecision = restoredDecision(from: snapshot, for: from)
+                suggestedName = snapshot.name
+            } else {
+                startingDecision = state.decision(from)
+                suggestedName = nil
+            }
             let taken = copies.map(\.1.name)
             let copy: VirtualCopy
             do {
-                copy = try VirtualCopy(name: command["name"] ?? VirtualCopy.freeName(taken: taken), taken: taken)
+                if let explicit = command["name"] {
+                    copy = try VirtualCopy(name: explicit, taken: taken)
+                } else if let suggestedName, let fromSnapshot = try? VirtualCopy(name: suggestedName, taken: taken) {
+                    copy = fromSnapshot
+                } else {
+                    copy = try VirtualCopy(name: VirtualCopy.freeName(taken: taken), taken: taken)
+                }
             } catch {
                 throw CLIError.failed("E_INVALID", error.localizedDescription)
             }
-            let from = try state.item(command["file"])
             let path = VirtualCopyKey.path(copying: file, id: UUID())
-            state.decisions[path] = state.decision(from)
+            state.decisions[path] = startingDecision
             // A copy starts unlinked, or changing its look would change the original's too.
             state.decisions[path]?.lookLink = nil
             if let defaults = state.inheritedDefaults?[from] { state.inheritedDefaults?[path] = defaults }
@@ -38,6 +56,20 @@ extension WorkspaceOperation {
         guard let name = command["name"] else { throw CLIError.usage("Provide --name.") }
         guard let found = copies.first(where: { $0.1.name.localizedCaseInsensitiveCompare(name) == .orderedSame }) else {
             throw CLIError.failed("E_INVALID", "This file has no copy called “\(name)”.")
+        }
+        if id == "media copy rename" {
+            guard let newName = command["to"] else { throw CLIError.usage("Provide --to.") }
+            var copy = found.1
+            let taken = copies.filter { $0.0 != found.0 }.map(\.1.name)
+            do {
+                try copy.rename(newName, taken: taken)
+            } catch {
+                throw CLIError.failed("E_INVALID", error.localizedDescription)
+            }
+            guard copy.name != found.1.name else { return (reply(), nil) }
+            state.virtualCopies?[found.0] = copy
+            VirtualCopyNames.set(copy.name, for: found.0)
+            return (reply(), state)
         }
         AdditionalCommands.forget(found.0, in: &state)
         return (reply(), state)

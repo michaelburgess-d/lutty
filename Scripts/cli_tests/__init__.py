@@ -81,6 +81,7 @@ from .test_contract import (
 )
 from .test_frames import frames_delivery, frames_help
 from .test_export import (
+    export_course,
     export_inspect,
     bundled_examples,
     export_quick,
