@@ -52,11 +52,11 @@ Generated from `Command.all` in the `lutty-cli` contract. Run `Scripts/dev docs`
 
 ## camera
 
-- `camera card days`
-- `camera card list [--date YYYY-MM-DD | --from DATE --to DATE] [--kind photo|clip] [--min-rating N] [--protected] [--marked] [--limit N]`
-- `camera card mark pick|5|reject|unmarked|camera NAME... [--date YYYY-MM-DD | --from DATE --to DATE] [--dry-run]`
-- `camera card pull DIR [NAME...] [--date YYYY-MM-DD | --from DATE --to DATE] [--kind photo|clip] [--min-rating N] [--protected] [--marked] [--limit N] [--files all|raw|jpeg|movie] [--dry-run]`
-- `camera card thumbnail NAME FILE.jpg [--date YYYY-MM-DD] [--large]`
+- `camera card days [--card VOLUME]`
+- `camera card list [--card VOLUME] [--date YYYY-MM-DD | --from DATE --to DATE] [--kind photo|clip] [--min-rating N] [--protected] [--marked] [--limit N]`
+- `camera card mark pick|5|reject|unmarked|camera NAME... [--card VOLUME] [--date YYYY-MM-DD | --from DATE --to DATE] [--dry-run]`
+- `camera card pull DIR [NAME...] [--card VOLUME] [--date YYYY-MM-DD | --from DATE --to DATE] [--kind photo|clip] [--min-rating N] [--protected] [--marked] [--limit N] [--files all|raw|jpeg|movie] [--dry-run]`
+- `camera card thumbnail NAME FILE.jpg [--card VOLUME] [--date YYYY-MM-DD] [--large]`
 - `camera detect`
 - `camera focus [X Y] [--frame FILE.jpg]`
 - `camera help`
@@ -77,6 +77,24 @@ Generated from `Command.all` in the `lutty-cli` contract. Run `Scripts/dev docs`
 - `camera shoot [DIR] [--count N | --burst S | --watch S] [--originals none|raw|jpeg|all] [--save-proofs] [--no-focus] [--mode photo|movie] [--set NAME=VALUE]...`
 - `camera status`
 
+## clips
+
+- `clips add FILE --start S --end S [--title T]`
+- `clips chapters FILE [OUTPUT.txt]`
+- `clips contents FILE [OUTPUT.csv] [--preset ID]`
+- `clips export FILE FOLDER [--preset ID] [--name PATTERN] [--shape original|9x16|1x1|4x5] [--captions on|off] [--title-card on|off] [--title-style ID] [--dry-run]`
+- `clips find FILE --split moments|silence [--lead-in S] [--lead-out S] [--min-length S] [--short merge|drop]`
+- `clips merge FILE N`
+- `clips move FILE N --to M`
+- `clips options FILE [--name PATTERN] [--shape original|9x16|1x1|4x5] [--captions on|off] [--title-card on|off] [--title-style ID]`
+- `clips redo`
+- `clips remove FILE N`
+- `clips set FILE N [--start S] [--end S] [--title T] [--include on|off]`
+- `clips show FILE`
+- `clips split FILE N --at S`
+- `clips titles FILE [--dry-run]`
+- `clips undo`
+
 ## collection
 
 - `collection add NAME PHOTO... | NAME FILM (--at TIME,... | --plan FILE [--picks N,...]) [--position N] [--edits on|off] [--repeat] [--dry-run]`
@@ -87,14 +105,21 @@ Generated from `Command.all` in the `lutty-cli` contract. Run `Scripts/dev docs`
 - `collection list`
 - `collection look NAME [--source FILE | --picture N,...] [--layer film|collection] (--style STYLE | --lut FILE | --strength N | --clear) [--strength N]`
 - `collection move NAME PICTURE... --to N`
-- `collection proof NAME FILE.pdf [--page a4|a5|letter|square] [--orientation landscape|portrait] [--margin MM] [--captions] [--credits] [--skip-missing] [--dry-run]`
+- `collection page NAME [--page a4|a5|letter|square] [--orientation landscape|portrait] [--layout single|pair|contact-sheet] [--columns 2-6] [--fit whole|fill] [--margin MM] [--captions on|off] [--credits on|off]`
+- `collection proof NAME FILE.pdf [--page a4|a5|letter|square] [--orientation landscape|portrait] [--layout single|pair|contact-sheet] [--columns 2-6] [--fit whole|fill] [--margin MM] [--captions] [--credits] [--skip-missing] [--dry-run]`
 - `collection redo`
 - `collection remove NAME PICTURE...`
 - `collection rename NAME NEW`
-- `collection search NAME TEXT [--source FILE] [--limit N]`
-- `collection set NAME PICTURE... [--rating 0-5] [--note TEXT] [--pin on|off] [--step N | --at TIME]`
+- `collection search NAME TEXT [--source FILE] [--limit N] [--no-text]`
+- `collection set NAME PICTURE... [--rating 0-5] [--note TEXT] [--pin on|off] [--step N | --at TIME] [--focus X,Y|centre]`
 - `collection show NAME`
 - `collection source NAME FILE [--edits on|off] [--title TEXT] [--accept]`
+- `collection style apply STYLE COLLECTION [--font NAME]`
+- `collection style list`
+- `collection style remove STYLE`
+- `collection style rename STYLE NEW`
+- `collection style save STYLE --from COLLECTION [--replace]`
+- `collection style show STYLE`
 - `collection undo`
 
 ## composite
