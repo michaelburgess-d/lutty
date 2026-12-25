@@ -7,7 +7,7 @@ from pathlib import Path
 import subprocess
 import wave
 
-from .harness import ffprobe_movie, scenario
+from .harness import cli_path, ffprobe_movie, scenario
 from .test_project import _pcall
 
 
@@ -57,19 +57,19 @@ def clips(cli, root):
     project = root / "Lesson.luttyproj"
     _write_tone_and_silence_video(film, root)
 
-    # Subtitle sidecar beside the film: cues crossing clip 1's edges (0.2..2.2) and none in clip 2 (4.5..7.0).
+    # Subtitle sidecar beside the film: cues crossing clip 1's frame-exact edges (0.25..2.25) and none in clip 2 (4.5..7.0).
     srt_beside = root / "Lesson.srt"
     srt_beside.write_text(
         "1\n"
-        "00:00:00,000 --> 00:00:01,000\n"
+        "00:00:00,000 --> 00:00:01,050\n"
         "Opening line\n"
         "\n"
         "2\n"
-        "00:00:01,200 --> 00:00:01,800\n"
+        "00:00:01,250 --> 00:00:01,850\n"
         "Middle line\n"
         "\n"
         "3\n"
-        "00:00:02,000 --> 00:00:02,600\n"
+        "00:00:02,050 --> 00:00:02,650\n"
         "Edge line\n",
         encoding="utf-8",
     )
@@ -88,7 +88,7 @@ def clips(cli, root):
     assert first["end"] <= 3.5 and second["start"] >= 3.5, found["clips"]
 
     # Edit titles, trim, split, merge, reorder, and verify non-consecutive merge is refused.
-    edited = call("set", film, 1, "--title", "Intro", "--start", "0.2", "--end", "2.2")
+    edited = call("set", film, 1, "--title", "Intro", "--start", "0.25", "--end", "2.25")
     assert edited["clips"][0]["title"] == "Intro"
     assert abs(edited["clips"][0]["duration"] - 2.0) < 1e-6, edited["clips"][0]
 
@@ -107,6 +107,10 @@ def clips(cli, root):
     assert undone["undone"] == "Move Clip" and undone["redo"] == "Move Clip", undone
     shown = call("show", film)
     assert shown["clips"][0]["start"] < shown["clips"][1]["start"], shown["clips"]
+    redone = call("redo")
+    assert redone["redone"] == "Move Clip", redone
+    assert call("show", film)["clips"][0]["start"] > call("show", film)["clips"][1]["start"]
+    call("undo")
 
     call("add", film, "--start", "2.6", "--end", "3.8", "--title", "Pause")
     call("set", film, 3, "--include", "off")
@@ -205,15 +209,28 @@ def clips(cli, root):
             assert "captionsFile" not in row, row
             assert not video_path.with_suffix(".srt").exists(), video_path
 
-    # A fixed-aspect preset states a problem on incompatible shapes without blocking compatible ones.
+    # A fixed-aspect preset states a problem on incompatible shapes without blocking compatible ones,
+    # while Original on a mismatched fixed-shape preset stays exportable with a non-blocking bars note.
     yt_plan = call("export", film, multi_dir, "--preset", "youtube-1080p", "--shape", "original,9x16", "--captions", "off", "--dry-run")
     yt_original = [c for c in yt_plan["clips"] if c["shape"] == "original"]
     yt_vertical = [c for c in yt_plan["clips"] if c["shape"] == "9x16"]
-    assert all("problem" not in c for c in yt_original), yt_original
+    assert len(yt_original) == 2 and len(yt_vertical) == 2, yt_plan
+    assert all("problem" not in c and "note" not in c for c in yt_original), yt_original
     assert all("problem" in c for c in yt_vertical), yt_vertical
 
-    # Chapters: starts at 0:00, adds Opening when first clip starts after 0:00, warns without blocking, and refuses overwrite.
-    call("set", film, 1, "--start", "1.2", "--end", "2.2", "--title", "Introduction")
+    reel_plan = call("export", film, multi_dir, "--preset", "instagram-reel", "--shape", "original,9x16", "--captions", "off", "--dry-run")
+    reel_original = [c for c in reel_plan["clips"] if c["shape"] == "original"]
+    reel_vertical = [c for c in reel_plan["clips"] if c["shape"] == "9x16"]
+    assert len(reel_original) == 2 and len(reel_vertical) == 2, reel_plan
+    assert all("problem" not in c and "bars" in c.get("note", "").lower() for c in reel_original), reel_original
+    assert all("problem" not in c and "note" not in c for c in reel_vertical), reel_vertical
+
+    wa_plan = call("export", film, multi_dir, "--preset", "whatsapp-480p", "--shape", "9x16", "--captions", "off", "--dry-run")
+    assert len(wa_plan["clips"]) == 2 and all("problem" not in c for c in wa_plan["clips"]), wa_plan
+
+    # Chapters: starts at 0:00, adds Opening when first clip starts after 0:00, warns without blocking,
+    # deduplicates same-second starts, and refuses overwrite.
+    call("set", film, 1, "--start", "1.25", "--end", "2.25", "--title", "Introduction")
     call("set", film, 2, "--title", "Demo")
     chapters_printed = call("chapters", film)
     assert chapters_printed["text"].startswith("0:00 Opening\n0:01 Introduction\n"), chapters_printed
@@ -221,8 +238,62 @@ def clips(cli, root):
 
     chapters_file = root / "chapters.txt"
     chapters_written = call("chapters", film, chapters_file)
-    assert Path(chapters_written["output"]) == chapters_file, chapters_written
+    assert chapters_written["output"] == cli_path(chapters_file), chapters_written
     assert chapters_file.read_text(encoding="utf-8") == chapters_printed["text"]
     call("chapters", film, chapters_file, expected=("E_EXISTS", 1))
+
+    call("add", film, "--start", "1.75", "--end", "2.25", "--title", "Same Second")
+    dedup_chapters = call("chapters", film)
+    assert dedup_chapters["text"].count("0:01 ") == 1 and "Same Second" not in dedup_chapters["text"], dedup_chapters
+    assert any("Same Second" in w for w in dedup_chapters["warnings"]), dedup_chapters
+    call("undo")
+
+    # Timeline gaps inside a clip are preserved in exported duration and caption timing.
+    call("set", film, 1, "--start", "0.25", "--end", "2.25", "--title", "Gapped")
+    _pcall(cli, project, "select", film)
+    _pcall(cli, project, "timeline", "split", "1.0")
+    _pcall(cli, project, "timeline", "split", "1.5")
+    segs = _pcall(cli, project, "timeline", "list")["segments"]
+    gap_seg = next(s for s in segs if abs(s["sourceStart"] - 1.0) < 0.1 and abs(s["sourceEnd"] - 1.5) < 0.1)
+    _pcall(cli, project, "timeline", "delete", gap_seg["id"], "--keep-gap")
+
+    gap_dir = root / "exports-gap"
+    gap_dir.mkdir()
+    gap_exported = call("export", film, gap_dir, "--preset", "original", "--shape", "original", "--captions", "on")
+    assert gap_exported["count"] == 2 and gap_exported["failed"] == [], gap_exported
+    gapped_clip = gap_exported["saved"][0]
+    assert abs(gapped_clip["duration"] - 2.0) <= 0.1, gapped_clip
+    probed_gap = ffprobe_movie(Path(gapped_clip["file"]))
+    assert abs(float(probed_gap["format"]["duration"]) - 2.0) <= 0.25, probed_gap
+    expected_gap_srt = (
+        "1\n"
+        "00:00:00,000 --> 00:00:00,750\n"
+        "Opening line\n"
+        "\n"
+        "2\n"
+        "00:00:01,250 --> 00:00:01,600\n"
+        "Middle line\n"
+        "\n"
+        "3\n"
+        "00:00:01,800 --> 00:00:02,000\n"
+        "Edge line\n"
+    )
+    assert Path(gapped_clip["captionsFile"]).read_text(encoding="utf-8") == expected_gap_srt
+    _pcall(cli, project, "timeline", "reset")
+
+    # A sub-frame clip gets a row problem without blocking ready clips.
+    call("add", film, "--start", "3.00", "--end", "3.01", "--title", "Tiny")
+    tiny_plan = call("export", film, gap_dir, "--preset", "original", "--shape", "original", "--captions", "off", "--dry-run")
+    tiny_rows = [c for c in tiny_plan["clips"] if c["title"] == "Tiny"]
+    other_rows = [c for c in tiny_plan["clips"] if c["title"] != "Tiny"]
+    assert len(tiny_rows) == 1 and "problem" in tiny_rows[0] and "frame" in tiny_rows[0]["problem"].lower(), tiny_rows
+    assert len(other_rows) == 2 and all("problem" not in c for c in other_rows), other_rows
+
+    # A non-empty sequence blocks removing the film, whereas an empty sequence does not.
+    _pcall(cli, project, "project", "media", "remove", film, expected=("E_MEDIA", 1))
+    while call("show", film)["count"] > 0:
+        call("remove", film, 1)
+    assert call("show", film)["count"] == 0
+    _pcall(cli, project, "project", "media", "remove", film)
 
     assert json.loads((project / "clips.json").read_text())["schemaVersion"] == 1

@@ -882,18 +882,20 @@ final class ClipSequenceController: ObservableObject {
                 var sequence = initialSequence
                 var captionsUnavailable = false
                 if requestedCaptions {
-                    if let self, self.projectGeneration == project, self.filmGeneration == filmGen, self.checkingSubtitles {
-                        await self.subtitleTask?.value
-                        try Task.checkCancellation()
-                    }
                     let subtitlesAvailable: Bool
                     if let self, self.projectGeneration == project, self.filmGeneration == filmGen,
-                       let inspected = self.subtitleSource {
+                       let inspected = self.subtitleSource, !self.checkingSubtitles {
                         subtitlesAvailable = inspected.isAvailable
                     } else {
-                        subtitlesAvailable = await ClipCaptions.inspect(film: filmURL).isAvailable
+                        let inspected = await ClipCaptions.inspect(film: filmURL)
+                        try Task.checkCancellation()
+                        if let self, self.projectGeneration == project, self.filmGeneration == filmGen,
+                           self.subtitleSource == nil {
+                            self.subtitleSource = inspected
+                            self.checkingSubtitles = false
+                        }
+                        subtitlesAvailable = inspected.isAvailable
                     }
-                    try Task.checkCancellation()
                     if !subtitlesAvailable {
                         sequence.captions = false
                         captionsUnavailable = true
