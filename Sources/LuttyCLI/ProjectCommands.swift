@@ -180,7 +180,7 @@ enum ProjectCommands {
     // MARK: - project info
 
     private static func info(projectPath: String) async throws -> [String: Any] {
-        try await ProjectWorkspaceBridge.withLockedProject(at: projectPath, exclusive: false) { opened in
+        try await ProjectWorkspaceBridge.withLockedProject(at: projectPath, exclusive: false, lastSavedIfOpen: true) { opened in
             let exportPlan = try await computeExportPlan(for: opened, configOverride: nil)
             let diskUsageBytes = ProjectPackageStore.diskUsageBytes(at: opened.packageURL)
             let resolvedCount = opened.resolvedMedia.count(where: { $0.tier != .missing })
@@ -327,7 +327,7 @@ enum ProjectCommands {
     // MARK: - project tabs list / set
 
     private static func tabsList(projectPath: String) async throws -> [String: Any] {
-        try await ProjectWorkspaceBridge.withLockedProject(at: projectPath, exclusive: false) { opened in
+        try await ProjectWorkspaceBridge.withLockedProject(at: projectPath, exclusive: false, lastSavedIfOpen: true) { opened in
             tabsPayload(for: opened.manifest)
         }
     }
@@ -633,7 +633,7 @@ enum ProjectCommands {
     }
 
     private static func mediaStatus(projectPath: String) async throws -> [String: Any] {
-        try await ProjectWorkspaceBridge.withLockedProject(at: projectPath, exclusive: false) { opened in
+        try await ProjectWorkspaceBridge.withLockedProject(at: projectPath, exclusive: false, lastSavedIfOpen: true) { opened in
             var countsByTier: [String: Int] = [
                 ProjectResolutionTier.packageRelative.rawValue: 0,
                 ProjectResolutionTier.siblingRelative.rawValue: 0,
@@ -678,7 +678,7 @@ enum ProjectCommands {
         let includeStyles = command["include-styles"] != nil
         let dryRun = command["dry-run"] != nil
 
-        return try await ProjectWorkspaceBridge.withLockedProject(at: projectPath, exclusive: !dryRun) { opened in
+        return try await ProjectWorkspaceBridge.withLockedProject(at: projectPath, exclusive: !dryRun, lastSavedIfOpen: true) { opened in
             var styleURLs: [URL] = []
             if includeStyles {
                 let snapshot = try await opened.libraryStore.loadSnapshot()
@@ -693,7 +693,7 @@ enum ProjectCommands {
                 for path in snapshot.styles {
                     appendStylePath(path)
                 }
-                for edit in snapshot.edits.values {
+                for edit in snapshot.edits.values.flatMap({ [$0] + ($0.snapshots ?? []).map(\.edit) }) {
                     appendStylePath(edit.look)
                     appendStylePath(edit.technical)
                     for layer in edit.styleLayers ?? [] {
@@ -766,7 +766,7 @@ enum ProjectCommands {
         let force = command["force"] != nil
         let name = try resolveProjectName(command["name"], fallbackPackageURL: destURL, kind: kind)
 
-        return try await ProjectWorkspaceBridge.withLockedProject(at: projectPath, exclusive: false) { opened in
+        return try await ProjectWorkspaceBridge.withLockedProject(at: projectPath, exclusive: false, lastSavedIfOpen: true) { opened in
             let selectedURLs = try await resolveSpawnMediaURLs(scope: scope, kind: kind, in: opened)
             var reelOptions = UnifyOptions()
             if kind == .reel {
@@ -862,7 +862,7 @@ enum ProjectCommands {
         let planOnly = command["plan"] != nil
         let overwrite = command["overwrite"] != nil
 
-        return try await ProjectWorkspaceBridge.withLockedProject(at: projectPath, exclusive: false) { opened in
+        return try await ProjectWorkspaceBridge.withLockedProject(at: projectPath, exclusive: false, lastSavedIfOpen: true) { opened in
             var effectiveConfig = opened.exportConfiguration
             var explicitOutputFileURL: URL?
 

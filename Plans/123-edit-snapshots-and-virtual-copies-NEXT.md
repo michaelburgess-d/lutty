@@ -2,6 +2,8 @@
 
 Keep several named, independent versions of one photo's or clip's edit — `Warm`, `Mono`, `Client v2`, `Vertical cut` — without duplicating the media file. A **snapshot** freezes the current edit under a name you can return to; a **virtual copy** turns a snapshot into a sibling item in Media that can be developed, compared and exported independently while still pointing at the same source file. Approved for `-NEXT` on 7 Dec 2026.
 
+**Snapshots, first version built on 25 December 2026.** Take, restore and delete named snapshots in History or with `lutty-cli edit snapshot`. They are saved with the file's edit. Not built: previewing a snapshot before restoring it, the summary of what each contains, sharing one as a recipe, and virtual copies, which need a version for every saved edit, mark and export.
+
 ## Why
 
 Lutty has one edit per item. Trying a second direction (a monochrome pass, a tighter vertical edit of the same take, a client's requested variant) means overwriting the first, leaning on Undo as a versioning system, or saving a recipe and remembering to re-apply it. Recipes ([NEXT-FEATURES](../Docs/NEXT-FEATURES.md)) move settings between items but are not versions *of* an item: applying one replaces what you had. Photographers expect Lightroom-style virtual copies; video editors expect duplicate timelines. Lutty's per-project edit store (plans 101–104) makes this cheap: an edit is data, not pixels.
