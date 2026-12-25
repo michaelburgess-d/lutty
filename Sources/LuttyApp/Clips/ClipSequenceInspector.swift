@@ -19,7 +19,8 @@ struct ClipSequencePrimaryActionHeader: View {
 
             if !clips.problemPlannedClips.isEmpty {
                 let count = clips.problemPlannedClips.count
-                let label = count == 1 ? "1 clip can’t be exported" : "\(count) clips can’t be exported"
+                let noun = clips.hasMultipleShapes ? (count == 1 ? "file" : "files") : (count == 1 ? "clip" : "clips")
+                let label = "\(count) \(noun) can’t be exported"
                 Button { if let first = clips.problemPlannedClips.first { clips.select(first.id) } } label: {
                     Label(label, systemImage: "exclamationmark.triangle.fill")
                         .font(LuttyTheme.captionFont.weight(.medium)).foregroundStyle(LuttyTheme.warning)
@@ -47,10 +48,14 @@ struct ClipSequencePrimaryActionHeader: View {
 
     private var running: PrimaryActionHeader.Running? {
         guard clips.exporting else { return nil }
+        let unit = clips.exportTotal == 1 ? "file" : "files"
+        let title = (clips.exportedCount == 0 && clips.exportFraction == 0)
+            ? "Getting ready"
+            : "Exporting \(clips.exportedCount) of \(clips.exportTotal) \(unit)"
         return .init(
-            title: clips.exportedCount == 0 ? "Getting ready" : "Exporting \(clips.exportedCount) of \(clips.exportTotal)",
+            title: title,
             fraction: clips.exportFraction > 0 ? clips.exportFraction : nil, cancelTitle: "Cancel Export",
-            cancelDetail: "Stops this export. Clips already finished stay in the folder.", cancel: clips.cancelExport
+            cancelDetail: "Stops this export. Files already finished stay in the folder.", cancel: clips.cancelExport
         )
     }
 
@@ -61,7 +66,7 @@ struct ClipSequencePrimaryActionHeader: View {
             return .init(message: "Find or add clips to export") { clips.workspace?.openInspectorSection("media.clips.setup") }
         }
         if clips.includedClips.isEmpty { return .init(message: "Tick at least one clip to export") }
-        return .init(message: "Fix the clips marked in the list to export") {
+        return .init(message: "Fix the items marked in the list to export") {
             if let first = clips.problemPlannedClips.first { clips.select(first.id) }
         }
     }
@@ -73,7 +78,9 @@ struct ClipSequencePrimaryActionHeader: View {
                         dismissal: .dismiss { clips.exportError = nil })
         } else if let completion = clips.lastExportCompletion {
             let saved = completion.saved.count
-            let title = saved > 0 ? "Exported \(saved) \(saved == 1 ? "clip" : "clips")" : "No clips were exported"
+            let useFiles = clips.hasMultipleShapes || Set(completion.saved.map(\.id)).count != saved
+            let noun = useFiles ? (saved == 1 ? "file" : "files") : (saved == 1 ? "clip" : "clips")
+            let title = saved > 0 ? "Exported \(saved) \(noun)" : "No clips were exported"
             let severity: LuttyNoticeSeverity = completion.failed.isEmpty ? .info : (saved > 0 ? .warning : .error)
             LuttyBanner(
                 severity: severity, title: title, message: completionMessage(completion),
@@ -86,9 +93,21 @@ struct ClipSequencePrimaryActionHeader: View {
     }
 
     private func completionMessage(_ completion: ClipSequenceController.ExportCompletion) -> String {
-        var parts = completion.saved.isEmpty ? [] : ["Saved in “\(completion.folder.lastPathComponent)”."]
+        var parts: [String] = []
+        if !completion.saved.isEmpty {
+            let captionCount = completion.saved.count { $0.captionsFile != nil }
+            if captionCount > 0 {
+                let captionNoun = captionCount == 1 ? "caption file" : "caption files"
+                parts.append("Saved in “\(completion.folder.lastPathComponent)” with \(captionCount) \(captionNoun).")
+            } else {
+                parts.append("Saved in “\(completion.folder.lastPathComponent)”.")
+            }
+        }
         if !completion.failed.isEmpty {
-            let listed = completion.failed.prefix(4).map { "\($0.title) (\($0.reason))" }.joined(separator: "; ")
+            let showShape = clips.hasMultipleShapes
+            let listed = completion.failed.prefix(4).map { failure in
+                showShape ? "\(failure.title) · \(failure.shape.title) (\(failure.reason))" : "\(failure.title) (\(failure.reason))"
+            }.joined(separator: "; ")
             let more = completion.failed.count > 4 ? " and \(completion.failed.count - 4) more" : ""
             parts.append("Failed (\(completion.failed.count)): \(listed)\(more).")
         }
@@ -182,16 +201,24 @@ struct ClipSequenceInspector: View {
         return LuttyDisclosure("Selected Clip", id: "media.clips.clip",
                                detail: clip.map { clips.activeSequence.displayTitle($0) } ?? "None selected") {
             if let clip {
-                let planned = clips.plannedByID[clip.id], frameStep = 1.0 / max(1.0, clips.filmFPS)
-                if let problem = planned?.problem {
-                    LuttyBanner(severity: .warning, title: "This clip can’t be exported", message: problem,
-                                dismissal: .whileTrue("Clears when this clip’s range fits the edited film."))
+                let plannedItems = clips.plannedByClipID[clip.id] ?? []
+                let problems = uniqueProblems(in: plannedItems)
+                let readyDuration = plannedItems.first(where: { $0.problem == nil })?.duration
+                let frameStep = 1.0 / max(1.0, clips.filmFPS)
+                if !problems.isEmpty {
+                    let allFailed = plannedItems.allSatisfy { $0.problem != nil }
+                    LuttyBanner(
+                        severity: .warning,
+                        title: allFailed ? "This clip can’t be exported" : "Some shapes can’t be exported",
+                        message: problems.joined(separator: " "),
+                        dismissal: .whileTrue("Clears when this clip’s range and preset match the export.")
+                    )
                 }
                 VStack(alignment: .leading, spacing: 4) {
                     timeRow("Range", "\(FrameSearch.timecode(clip.start)) – \(FrameSearch.timecode(clip.end))")
                     timeRow("Length", ClipSequenceController.formatLength(max(0, clip.end - clip.start)))
-                    if let planned, planned.problem == nil, abs(planned.duration - (clip.end - clip.start)) > 0.05 {
-                        timeRow("Exported length", ClipSequenceController.formatLength(planned.duration), secondary: true)
+                    if let readyDuration, abs(readyDuration - (clip.end - clip.start)) > 0.05 {
+                        timeRow("Exported length", ClipSequenceController.formatLength(readyDuration), secondary: true)
                     }
                 }
                 .accessibilityElement(children: .combine)
@@ -201,6 +228,17 @@ struct ClipSequenceInspector: View {
                 LuttyRowNote("Select a clip in the list to nudge its start or end by a frame or a second.")
             }
         }
+    }
+
+    private func uniqueProblems(in items: [PlannedClip]) -> [String] {
+        var seen: Set<String> = []
+        var result: [String] = []
+        for item in items {
+            if let problem = item.problem, seen.insert(problem).inserted {
+                result.append(problem)
+            }
+        }
+        return result
     }
 
     private func timeRow(_ label: String, _ value: String, secondary: Bool = false) -> some View {
@@ -228,12 +266,16 @@ struct ClipSequenceInspector: View {
 
     private var exportSection: some View {
         let folderName = clips.resolvedExportDirectory?.lastPathComponent ?? "Clips"
-        let pattern = clips.activeSequence.namePattern
+        let sequence = clips.activeSequence
+        let pattern = sequence.namePattern
         return LuttyDisclosure("Export", id: "media.clips.export", detail: clips.selectedPresetTitle) {
             LuttyPicker("Preset", selection: $clips.presetID,
                         choices: clips.videoPresets.map { LuttyChoice($0.id, $0.title) })
                 .optionTooltip("Preset", detail: "Video format and quality for each exported clip.")
                 .accessibilityIdentifier("lutty.clips.export.preset")
+
+            shapesControls(selected: sequence.shapes)
+            captionsControls(sequence: sequence)
 
             VStack(alignment: .leading, spacing: 4) {
                 Text("Name Pattern").font(LuttyTheme.captionFont.weight(.medium)).foregroundStyle(LuttyTheme.secondary)
@@ -248,9 +290,10 @@ struct ClipSequenceInspector: View {
                     .onChange(of: patternFocused) { _, focused in if !focused { clips.commitPendingGesture() } }
                     .onSubmit { clips.commitPendingGesture() }.onDisappear { clips.commitPendingGesture() }
                     .accessibilityLabel("File name pattern")
-                    .optionTooltip("Name Pattern", detail: "Tokens: {index:02}, {index}, {title}, {source}.")
+                    .optionTooltip("Name Pattern", detail: "Tokens: {index:02}, {index}, {title}, {source}, {shape}.")
                     .accessibilityIdentifier("lutty.clips.export.namePattern")
-                Text("Tokens: {index:02}, {index}, {title}, {source}").font(LuttyTheme.captionFont).foregroundStyle(LuttyTheme.muted)
+                Text("Tokens: {index:02}, {index}, {title}, {source}, {shape}")
+                    .font(LuttyTheme.captionFont).foregroundStyle(LuttyTheme.muted)
             }
 
             LuttyFormRow("Folder") {
@@ -266,37 +309,198 @@ struct ClipSequenceInspector: View {
                 }
             }
 
+            chaptersControls
+
             if let planError = clips.planError {
                 LuttyBanner(severity: .warning, title: "Couldn’t preview file names", message: planError,
                             dismissal: .whileTrue("Clears when the export plan succeeds."))
             } else if !clips.plannedClips.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("PLANNED FILES").font(LuttyTheme.eyebrowFont).foregroundStyle(LuttyTheme.secondary)
-                    ForEach(clips.plannedClips) { item in
-                        HStack(alignment: .top, spacing: 6) {
-                            if let problem = item.problem {
-                                Image(systemName: "exclamationmark.triangle.fill").font(LuttyTheme.captionFont)
-                                    .foregroundStyle(LuttyTheme.warning).accessibilityHidden(true)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(item.file.lastPathComponent).font(LuttyTheme.captionFont.monospacedDigit())
-                                        .foregroundStyle(LuttyTheme.secondary).lineLimit(1).truncationMode(.middle)
-                                    Text(problem).font(LuttyTheme.captionFont).foregroundStyle(LuttyTheme.warning)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                }
-                            } else {
-                                Text(item.file.lastPathComponent).font(LuttyTheme.captionFont.monospacedDigit())
-                                    .foregroundStyle(LuttyTheme.primary).lineLimit(1).truncationMode(.middle)
-                                Spacer(minLength: 4)
-                                Text(ClipSequenceController.formatLength(item.duration))
-                                    .font(LuttyTheme.captionFont.monospacedDigit()).foregroundStyle(LuttyTheme.secondary)
-                            }
-                        }
-                        .accessibilityElement(children: .combine)
-                    }
-                }
-                .accessibilityElement(children: .contain)
-                .accessibilityLabel("Planned export files").accessibilityIdentifier("lutty.clips.export.plan")
+                plannedFilesView
             }
         }
+    }
+
+    private func shapesControls(selected: [ClipShape]) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Shapes").font(LuttyTheme.captionFont.weight(.medium)).foregroundStyle(LuttyTheme.secondary)
+            HStack(spacing: 4) {
+                ForEach(ClipShape.allCases) { shape in
+                    let isSelected = selected.contains(shape)
+                    let isOnlySelected = isSelected && selected.count == 1
+                    Button { clips.toggleShape(shape) } label: {
+                        HStack(spacing: 4) {
+                            if isSelected {
+                                Image(systemName: "checkmark")
+                                    .font(LuttyTheme.microFont.weight(.semibold))
+                                    .foregroundStyle(LuttyTheme.accent)
+                                    .accessibilityHidden(true)
+                            }
+                            Text(shape.title)
+                                .font(LuttyTheme.secondaryFont.weight(isSelected ? .semibold : .medium))
+                                .foregroundStyle(isSelected ? LuttyTheme.primary : LuttyTheme.secondary)
+                                .lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: LuttyTheme.formControlHeight)
+                        .background {
+                            LuttyTheme.optionSurface(selected: isSelected, cornerRadius: LuttyTheme.fieldCornerRadius)
+                        }
+                        .luttySelectedUnderline(isSelected)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .luttyPressFocus(cornerRadius: LuttyTheme.fieldCornerRadius)
+                    .accessibilityLabel("\(shape.title) shape")
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
+                    .optionTooltip(
+                        shape.title,
+                        detail: isOnlySelected
+                            ? "Keep at least one shape selected. Choose another shape before turning this one off."
+                            : (isSelected ? "Stop exporting a \(shape.title) version of each clip." : "Also export a \(shape.title) version of each clip.")
+                    )
+                    .accessibilityIdentifier("lutty.clips.export.shape.\(shape.rawValue)")
+                }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Export shapes")
+            .accessibilityIdentifier("lutty.clips.export.shapes")
+        }
+    }
+
+    @ViewBuilder
+    private func captionsControls(sequence: ClipSequence) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Toggle(
+                "Write .srt captions",
+                isOn: Binding(
+                    get: { clips.effectiveCaptionsEnabled },
+                    set: { clips.setCaptions($0) }
+                )
+            )
+            .optionTooltip("Write .srt Captions", detail: clips.captionsTooltipDetail)
+            .luttyDisabled(reason: clips.captionsUnavailableReason, title: "Write .srt captions")
+            .accessibilityIdentifier("lutty.clips.export.captions")
+
+            if let reason = clips.captionsUnavailableReason {
+                if sequence.captions && !clips.checkingSubtitles {
+                    LuttyRowNote("Captions are turned on for this sequence, but unavailable right now. \(reason) Clips will export without captions until subtitles are available.")
+                } else {
+                    LuttyRowNote(reason)
+                }
+            } else if clips.effectiveCaptionsEnabled {
+                if clips.embeddedSubtitleTracks.count > 1 {
+                    LuttyPicker(
+                        "Subtitle Track",
+                        selection: Binding(
+                            get: { clips.selectedCaptionTrackID },
+                            set: { clips.setCaptionTrack($0) }
+                        ),
+                        choices: clips.embeddedSubtitleTracks.map { track in
+                            let language = track.language.isEmpty || track.language == "und" ? "Track \(track.id)" : "Track \(track.id) (\(track.language))"
+                            return LuttyChoice(track.id, language)
+                        }
+                    )
+                    .optionTooltip("Subtitle Track", detail: "Embedded subtitle track to cut captions from.")
+                    .accessibilityIdentifier("lutty.clips.export.captionTrack")
+                } else if let summary = clips.subtitleSource?.summary(selectedTrack: sequence.captionTrack) {
+                    LuttyRowNote(summary)
+                }
+            }
+        }
+    }
+
+    private var chaptersControls: some View {
+        let unavailableReason = clips.chapterListUnavailableReason
+        return VStack(alignment: .leading, spacing: 6) {
+            Text("Chapter List").font(LuttyTheme.captionFont.weight(.medium)).foregroundStyle(LuttyTheme.secondary)
+            LuttyFlowLayout(spacing: LuttyTheme.rowSpacing, rowSpacing: LuttyTheme.rowSpacing) {
+                LuttyIconButton(
+                    title: "Save Chapter List…",
+                    systemImage: "doc.text",
+                    detail: "Save a plain text chapter list for the full edited film.",
+                    prominent: false,
+                    showsTitle: true
+                ) { clips.saveChapterList() }
+                .luttyDisabled(reason: unavailableReason, title: "Save Chapter List")
+                .accessibilityIdentifier("lutty.clips.export.saveChapters")
+
+                LuttyIconButton(
+                    title: "Copy Chapter List",
+                    systemImage: "doc.on.doc",
+                    detail: "Copy the chapter list for the full edited film to the clipboard.",
+                    prominent: false,
+                    showsTitle: true
+                ) { clips.copyChapterList() }
+                .luttyDisabled(reason: unavailableReason, title: "Copy Chapter List")
+                .accessibilityIdentifier("lutty.clips.export.copyChapters")
+            }
+            if unavailableReason == nil, let warnings = clips.chapterList?.warnings, !warnings.isEmpty {
+                LuttyBanner(
+                    severity: .warning,
+                    title: "Chapter list notice",
+                    message: warnings.joined(separator: " "),
+                    dismissal: .whileTrue("Clears when there are at least 3 chapters of 10 seconds or longer.")
+                )
+            }
+        }
+    }
+
+    private var plannedFilesView: some View {
+        let readyVideos = clips.plannedClips.count { $0.problem == nil }
+        let readyCaptions = clips.plannedClips.count { $0.problem == nil && $0.captionsFile != nil }
+        let summary: String? = if readyCaptions > 0 {
+            "\(readyVideos) video, \(readyCaptions) .srt"
+        } else if clips.hasMultipleShapes {
+            "\(readyVideos) video"
+        } else {
+            nil
+        }
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Text("PLANNED FILES").font(LuttyTheme.eyebrowFont).foregroundStyle(LuttyTheme.secondary)
+                if let summary {
+                    Spacer(minLength: 4)
+                    Text(summary).font(LuttyTheme.captionFont.monospacedDigit()).foregroundStyle(LuttyTheme.muted)
+                }
+            }
+            ForEach(clips.plannedClips, id: \.planKey) { item in
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(alignment: .top, spacing: 6) {
+                        if let problem = item.problem {
+                            Image(systemName: "exclamationmark.triangle.fill").font(LuttyTheme.captionFont)
+                                .foregroundStyle(LuttyTheme.warning).accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.file.lastPathComponent).font(LuttyTheme.captionFont.monospacedDigit())
+                                    .foregroundStyle(LuttyTheme.secondary).lineLimit(1).truncationMode(.middle)
+                                Text(problem).font(LuttyTheme.captionFont).foregroundStyle(LuttyTheme.warning)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        } else {
+                            Text(item.file.lastPathComponent).font(LuttyTheme.captionFont.monospacedDigit())
+                                .foregroundStyle(LuttyTheme.primary).lineLimit(1).truncationMode(.middle)
+                            Spacer(minLength: 4)
+                            Text(ClipSequenceController.formatLength(item.duration))
+                                .font(LuttyTheme.captionFont.monospacedDigit()).foregroundStyle(LuttyTheme.secondary)
+                        }
+                    }
+                    if item.problem == nil {
+                        if let srt = item.captionsFile {
+                            HStack(spacing: 4) {
+                                Image(systemName: "captions.bubble").font(LuttyTheme.microFont)
+                                    .foregroundStyle(LuttyTheme.secondary).accessibilityHidden(true)
+                                Text(srt.lastPathComponent).font(LuttyTheme.captionFont.monospacedDigit())
+                                    .foregroundStyle(LuttyTheme.secondary).lineLimit(1).truncationMode(.middle)
+                            }
+                            .padding(.leading, 12)
+                        } else if let note = item.captionsNote {
+                            Text(note).font(LuttyTheme.captionFont).foregroundStyle(LuttyTheme.muted)
+                                .padding(.leading, 12)
+                        }
+                    }
+                }
+                .accessibilityElement(children: .combine)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Planned export files").accessibilityIdentifier("lutty.clips.export.plan")
     }
 }

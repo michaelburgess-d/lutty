@@ -18,8 +18,11 @@ enum ClipCommands {
         Command("clips remove FILE N", 2...2),
         Command("clips undo"),
         Command("clips redo"),
-        Command("clips export FILE FOLDER [--preset ID] [--name PATTERN] [--dry-run]",
-                2...2, values: ["preset", "name"], flags: ["dry-run"]),
+        Command("clips options FILE [--name PATTERN] [--shape original|9x16|1x1|4x5] [--captions on|off]",
+                1...1, values: ["name", "shape", "captions"]),
+        Command("clips export FILE FOLDER [--preset ID] [--name PATTERN] [--shape original|9x16|1x1|4x5] [--captions on|off] [--dry-run]",
+                2...2, values: ["preset", "name", "shape", "captions"], flags: ["dry-run"]),
+        Command("clips chapters FILE [OUTPUT.txt]", 1...2),
     ]
 
     /// The project as it was read. Slow media work runs after the lock is released.
@@ -90,8 +93,12 @@ enum ClipCommands {
                 }
                 result[undoes ? "undone" : "redone"] = label
                 return result
+            case "clips options":
+                return try await options(c, project)
             case "clips export":
                 return try await export(c, project)
+            case "clips chapters":
+                return try await chapters(c, project)
             default:
                 throw CLIError.pending(c.command.id)
             }
@@ -210,6 +217,29 @@ enum ClipCommands {
         }
     }
 
+    private static func parseShapes(_ raw: String) throws -> [ClipShape] {
+        let parts = raw.split(separator: ",", omittingEmptySubsequences: false)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+        guard !parts.isEmpty, parts.allSatisfy({ !$0.isEmpty }) else {
+            throw CLIError.usage("Invalid --shape '\(raw)'. Choose from original, 9x16, 1x1, 4x5 (comma-separated).")
+        }
+        var shapes: [ClipShape] = []
+        shapes.reserveCapacity(parts.count)
+        for part in parts {
+            guard let shape = ClipShape(rawValue: part) else {
+                throw CLIError.usage("Invalid --shape '\(part)'. Choose from original, 9x16, 1x1, 4x5 (comma-separated).")
+            }
+            if !shapes.contains(shape) {
+                shapes.append(shape)
+            }
+        }
+        return shapes
+    }
+
+    private static func parseCaptions(_ raw: String, invocation c: Invocation) throws -> Bool {
+        try c.choice(raw, from: ["on", "off"], label: "captions") == "on"
+    }
+
     // MARK: - Commands that read media
 
     private static func find(_ c: Invocation, _ project: String) async throws -> [String: Any] {
@@ -243,6 +273,9 @@ enum ClipCommands {
             var sequence = ClipSequence(path: film.path, split: split, rules: rules, clips: clips)
             if let existing = sequences[film.path] {
                 sequence.namePattern = existing.namePattern
+                sequence.shapes = existing.shapes
+                sequence.captions = existing.captions
+                sequence.captionTrack = existing.captionTrack
             }
             sequences.set(sequence, "Find Clips")
             return film.path
@@ -298,7 +331,62 @@ enum ClipCommands {
         }
     }
 
+    private static func options(_ c: Invocation, _ project: String) async throws -> [String: Any] {
+        let namePattern = c["name"]
+        let shapes = try c["shape"].map(parseShapes)
+        let captions = try c["captions"].map { try parseCaptions($0, invocation: c) }
+        let hasUpdates = namePattern != nil || shapes != nil || captions != nil
+
+        let snapshot = try await read(project, c)
+        let film = try resolveFilm(c.arguments[0], media: snapshot.media)
+        let subtitleSource = await ClipCaptions.inspect(film: film)
+
+        if !hasUpdates {
+            let sequence = snapshot.sequences[film.path] ?? ClipSequence(path: film.path)
+            var result = summary(snapshot.sequences)
+            result["exists"] = snapshot.sequences[film.path] != nil
+            result["file"] = film.path
+            result["namePattern"] = sequence.namePattern
+            result["shapes"] = sequence.shapes.map(\.rawValue)
+            result["captions"] = sequence.captions
+            result["captionsAvailable"] = subtitleSource.isAvailable
+            if let reason = subtitleSource.unavailableReason {
+                result["captionsUnavailableReason"] = reason
+            }
+            return result
+        }
+
+        if captions == true, !subtitleSource.isAvailable {
+            throw CLIError.failed("E_CLIPS", subtitleSource.unavailableReason ?? "This video has no subtitles.")
+        }
+
+        var result = try await change(project, c) { sequences, _ in
+            if sequences[film.path] != nil {
+                try sequences.edit(film.path, "Change Clip Options") { sequence in
+                    if let namePattern { sequence.namePattern = namePattern }
+                    if let shapes { sequence.shapes = shapes }
+                    if let captions { sequence.captions = captions }
+                }
+            } else {
+                var created = ClipSequence(path: film.path, split: .manual)
+                if let namePattern { created.namePattern = namePattern }
+                if let shapes { created.shapes = shapes }
+                if let captions { created.captions = captions }
+                sequences.set(created, "Change Clip Options")
+            }
+            return film.path
+        }
+        result["captionsAvailable"] = subtitleSource.isAvailable
+        if let reason = subtitleSource.unavailableReason {
+            result["captionsUnavailableReason"] = reason
+        }
+        return result
+    }
+
     private static func export(_ c: Invocation, _ project: String) async throws -> [String: Any] {
+        let overrideShapes = try c["shape"].map(parseShapes)
+        let overrideCaptions = try c["captions"].map { try parseCaptions($0, invocation: c) }
+
         let snapshot = try await read(project, c)
         let film = try resolveFilm(c.arguments[0], media: snapshot.media)
         guard var sequence = snapshot.sequences[film.path] else {
@@ -309,6 +397,12 @@ enum ClipCommands {
         }
         if let pattern = c["name"] {
             sequence.namePattern = pattern
+        }
+        if let overrideShapes {
+            sequence.shapes = overrideShapes
+        }
+        if let overrideCaptions {
+            sequence.captions = overrideCaptions
         }
         let preset = c["preset"] ?? ExportPresetCatalog.originalID
         let folder = URL(fileURLWithPath: WorkspaceState.path(c.arguments[1]))
@@ -323,6 +417,8 @@ enum ClipCommands {
                 "folder": folder.path,
                 "preset": preset,
                 "namePattern": sequence.namePattern,
+                "shapes": sequence.shapes.map(\.rawValue),
+                "captions": sequence.captions,
                 "dryRun": true,
                 "count": planned.count,
                 "clips": planned.map(plannedRow),
@@ -335,11 +431,67 @@ enum ClipCommands {
             "folder": folder.path,
             "preset": preset,
             "namePattern": sequence.namePattern,
+            "shapes": sequence.shapes.map(\.rawValue),
+            "captions": sequence.captions,
             "dryRun": false,
             "count": result.saved.count,
             "saved": result.saved.map(plannedRow),
-            "failed": result.failed.map { ["id": $0.id.uuidString, "title": $0.title, "reason": $0.reason] },
+            "failed": result.failed.map { [
+                "id": $0.id.uuidString,
+                "title": $0.title,
+                "shape": $0.shape.rawValue,
+                "reason": $0.reason,
+            ] },
         ]
+    }
+
+    private static func chapters(_ c: Invocation, _ project: String) async throws -> [String: Any] {
+        let snapshot = try await read(project, c)
+        let film = try resolveFilm(c.arguments[0], media: snapshot.media)
+        guard let sequence = snapshot.sequences[film.path] else {
+            throw CLIError.failed(
+                "E_CLIPS",
+                "This project has no clip sequence for \(film.lastPathComponent). Run clips find or clips add first."
+            )
+        }
+        let filmGrade = try await grade(film, in: snapshot.state)
+        let list = try await ClipChapters.build(sequence, grade: filmGrade)
+
+        var outputPath: String?
+        if c.arguments.count == 2 {
+            let outputURL = URL(fileURLWithPath: WorkspaceState.path(c.arguments[1])).standardizedFileURL
+            if FileManager.default.fileExists(atPath: outputURL.path) {
+                throw CLIError.failed("E_EXISTS", "Output already exists at \(outputURL.path).")
+            }
+            do {
+                try ClipChapters.write(list, to: outputURL, overwrite: false)
+            } catch let error as NSError where error.domain == NSPOSIXErrorDomain && error.code == Int(EEXIST) {
+                throw CLIError.failed("E_EXISTS", "Output already exists at \(outputURL.path).")
+            }
+            outputPath = outputURL.path
+        }
+
+        var response: [String: Any] = [
+            "file": film.path,
+            "count": list.chapters.count,
+            "text": list.text,
+            "warnings": list.warnings,
+            "chapters": list.chapters.map { chapter in
+                var entry: [String: Any] = [
+                    "seconds": chapter.seconds,
+                    "timestamp": chapter.timestamp,
+                    "title": chapter.title,
+                ]
+                if let clipID = chapter.clipID {
+                    entry["clipID"] = clipID.uuidString
+                }
+                return entry
+            },
+        ]
+        if let outputPath {
+            response["output"] = outputPath
+        }
+        return response
     }
 
     private static func grade(_ file: URL, in state: WorkspaceState) async throws -> Grade {
@@ -360,6 +512,8 @@ enum ClipCommands {
             "file": sequence.path,
             "split": sequence.split.rawValue,
             "namePattern": sequence.namePattern,
+            "shapes": sequence.shapes.map(\.rawValue),
+            "captions": sequence.captions,
             "rules": [
                 "leadIn": sequence.rules.leadIn,
                 "leadOut": sequence.rules.leadOut,
@@ -387,12 +541,18 @@ enum ClipCommands {
             "id": item.id.uuidString,
             "index": item.index,
             "title": item.title,
+            "shape": item.shape.rawValue,
             "start": item.start,
             "end": item.end,
             "duration": item.duration,
             "file": item.file.path,
             "filename": item.file.lastPathComponent,
         ]
+        if let captionsFile = item.captionsFile {
+            row["captionsFile"] = captionsFile.path
+            row["captionsFilename"] = captionsFile.lastPathComponent
+        }
+        if let captionsNote = item.captionsNote { row["captionsNote"] = captionsNote }
         if let problem = item.problem { row["problem"] = problem }
         return row
     }

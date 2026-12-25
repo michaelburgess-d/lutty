@@ -84,7 +84,7 @@ struct ClipSequencePageView: View {
             .frame(maxWidth: 440).frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             let _ = clips.posterRevision
-            let sequence = clips.activeSequence, plannedMap = clips.plannedByID
+            let sequence = clips.activeSequence, plannedMap = clips.plannedByClipID
             let includedNumbers = items.filter(\.isIncluded).enumerated().reduce(into: [UUID: Int]()) { $0[$1.element.id] = $1.offset + 1 }
             ScrollViewReader { scroll in
                 ScrollView {
@@ -94,7 +94,7 @@ struct ClipSequencePageView: View {
                                 clips: clips, clip: clip, displayTitle: sequence.displayTitle(clip),
                                 index: index, totalCount: items.count, exportNumber: includedNumbers[clip.id],
                                 isSelected: clips.selectedClipID == clip.id, isDropTarget: dropTargetIndex.value == index,
-                                poster: clips.poster(for: clip), planned: plannedMap[clip.id]
+                                poster: clips.poster(for: clip), plannedItems: plannedMap[clip.id] ?? []
                             )
                             .id(clip.id)
                             .onAppear { clips.rowAppeared(clip.id) }.onDisappear { clips.rowDisappeared(clip.id) }
@@ -117,7 +117,7 @@ struct ClipSequencePageView: View {
 private struct ClipSequenceRowView: View {
     let clips: ClipSequenceController, clip: SequenceClip, displayTitle: String
     let index: Int, totalCount: Int, exportNumber: Int?, isSelected: Bool, isDropTarget: Bool
-    let poster: CGImage?, planned: PlannedClip?
+    let poster: CGImage?, plannedItems: [PlannedClip]
     @StateObject private var hover = LuttyHoverBox()
     @StateObject private var titleDraft = ValueBox<String>("")
     @FocusState private var titleFocused: Bool
@@ -126,6 +126,8 @@ private struct ClipSequenceRowView: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: LuttyTheme.cardCornerRadius)
         let length = max(0, clip.end - clip.start), playReason = clips.playInViewerUnavailableReason(for: clip)
+        let readyItems = plannedItems.filter { $0.problem == nil }
+        let problemItems = plannedItems.filter { $0.problem != nil }
         HStack(spacing: 10) {
             Button { clips.toggleIncluded(clip.id) } label: {
                 Image(systemName: clip.isIncluded ? "checkmark.square.fill" : "square").font(LuttyTheme.iconMediumFont)
@@ -161,13 +163,7 @@ private struct ClipSequenceRowView: View {
                     Text("\(FrameSearch.timecode(clip.start)) – \(FrameSearch.timecode(clip.end)) · \(ClipSequenceController.formatLength(length))")
                         .font(LuttyTheme.captionFont.monospacedDigit())
                         .foregroundStyle(clip.isIncluded ? LuttyTheme.secondary : LuttyTheme.muted).lineLimit(1)
-                    if let problem = planned?.problem {
-                        Label(problem, systemImage: "exclamationmark.triangle.fill")
-                            .font(LuttyTheme.captionFont.weight(.medium)).foregroundStyle(LuttyTheme.warning).lineLimit(1)
-                    } else if let planned {
-                        Text(planned.file.lastPathComponent).font(LuttyTheme.captionFont.monospacedDigit())
-                            .foregroundStyle(LuttyTheme.muted).lineLimit(1).truncationMode(.middle)
-                    }
+                    plannedStatusSummary(ready: readyItems, problems: problemItems)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -196,13 +192,53 @@ private struct ClipSequenceRowView: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel(["Clip \(rowPosition) of \(totalCount)", displayTitle, clip.isIncluded ? "Included" : "Left out",
                              "\(FrameSearch.timecode(clip.start)) to \(FrameSearch.timecode(clip.end)), \(ClipSequenceController.formatLength(length))",
-                             planned?.problem].compactMap { $0 }.joined(separator: ", "))
+                             problemItems.first?.problem].compactMap { $0 }.joined(separator: ", "))
         .accessibilityAction(named: "Move Up") { clips.moveClip(clip.id, toIndex: index - 1) }
         .accessibilityAction(named: "Move Down") { clips.moveClip(clip.id, toIndex: index + 1) }
         .accessibilityAction(named: "Split Clip") { clips.promptSplitClip(clip.id) }
         .accessibilityAction(named: "Merge with Next") { clips.mergeWithNext(clip.id) }
         .accessibilityAction(named: "Remove Clip") { clips.remove(clip.id) }
         .accessibilityIdentifier("lutty.clips.row.\(rowPosition)")
+    }
+
+    @ViewBuilder
+    private func plannedStatusSummary(ready: [PlannedClip], problems: [PlannedClip]) -> some View {
+        if !problems.isEmpty && ready.isEmpty, let firstProblem = problems.first?.problem {
+            Label(firstProblem, systemImage: "exclamationmark.triangle.fill")
+                .font(LuttyTheme.captionFont.weight(.medium)).foregroundStyle(LuttyTheme.warning).lineLimit(1)
+        } else if !problems.isEmpty {
+            let detail = problems.compactMap { item in
+                item.problem.map { "\(item.shape.title): \($0)" }
+            }.joined(separator: " ")
+            Label("\(ready.count) ready, \(problems.count) can’t export", systemImage: "exclamationmark.triangle.fill")
+                .font(LuttyTheme.captionFont.weight(.medium)).foregroundStyle(LuttyTheme.warning).lineLimit(1)
+                .optionTooltip("Some Shapes Unavailable", detail: detail)
+        } else if ready.count == 1, let only = ready.first {
+            let suffix = only.captionsFile != nil ? " + .srt" : ""
+            Text(only.file.lastPathComponent + suffix)
+                .font(LuttyTheme.captionFont.monospacedDigit())
+                .foregroundStyle(LuttyTheme.muted).lineLimit(1).truncationMode(.middle)
+                .optionTooltip("Planned Output", detail: plannedFileTooltip(for: ready))
+        } else if ready.count > 1 {
+            let hasCaptions = ready.contains { $0.captionsFile != nil }
+            let shapesText = ready.map(\.shape.title).joined(separator: ", ")
+            let label = "\(ready.count) files (\(shapesText))\(hasCaptions ? " + .srt" : "")"
+            Text(label)
+                .font(LuttyTheme.captionFont.monospacedDigit())
+                .foregroundStyle(LuttyTheme.muted).lineLimit(1).truncationMode(.tail)
+                .optionTooltip("Planned Outputs", detail: plannedFileTooltip(for: ready))
+        }
+    }
+
+    private func plannedFileTooltip(for items: [PlannedClip]) -> String {
+        var names: [String] = []
+        for item in items {
+            names.append(item.file.lastPathComponent)
+            if let srt = item.captionsFile {
+                names.append(srt.lastPathComponent)
+            }
+        }
+        return names.joined(separator: "\n")
     }
 
     private var posterThumbnail: some View {

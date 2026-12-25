@@ -44,11 +44,35 @@ def _write_tone_and_silence_video(path: Path, scratch: Path) -> None:
     )
 
 
+def _video_dimensions(movie_path: Path) -> tuple[int, int]:
+    probed = ffprobe_movie(movie_path)
+    video_streams = [s for s in probed["streams"] if s.get("codec_type") == "video"]
+    assert video_streams, probed
+    return int(video_streams[0]["width"]), int(video_streams[0]["height"])
+
+
 @scenario(name="clips", tier="full", needs_samples=False, needs_ffmpeg=True, serial=True, tags=("project", "export"))
 def clips(cli, root):
     film = root / "Lesson.mp4"
     project = root / "Lesson.luttyproj"
     _write_tone_and_silence_video(film, root)
+
+    # Subtitle sidecar beside the film: cues crossing clip 1's edges (0.2..2.2) and none in clip 2 (4.5..7.0).
+    srt_beside = root / "Lesson.srt"
+    srt_beside.write_text(
+        "1\n"
+        "00:00:00,000 --> 00:00:01,000\n"
+        "Opening line\n"
+        "\n"
+        "2\n"
+        "00:00:01,200 --> 00:00:01,800\n"
+        "Middle line\n"
+        "\n"
+        "3\n"
+        "00:00:02,000 --> 00:00:02,600\n"
+        "Edge line\n",
+        encoding="utf-8",
+    )
 
     cli.call("project", "init", project, "--kind", "edit", without_workspace=True)
     _pcall(cli, project, "project", "media", "add", film)
@@ -115,5 +139,90 @@ def clips(cli, root):
         probed = ffprobe_movie(output_file)
         actual_duration = float(probed["format"]["duration"])
         assert abs(actual_duration - clip["duration"]) <= 0.25, (actual_duration, clip)
+
+    # Options: inspect defaults, save shapes and captions, and verify undo/redo.
+    default_opts = call("options", film)
+    assert default_opts["shapes"] == ["original"] and default_opts["captions"] is False, default_opts
+    assert default_opts["captionsAvailable"] is True, default_opts
+
+    saved_opts = call("options", film, "--shape", "original,9x16", "--captions", "on", "--name", "{index:02} - {title}")
+    assert saved_opts["shapes"] == ["original", "9x16"] and saved_opts["captions"] is True, saved_opts
+    call("undo")
+    assert call("options", film)["shapes"] == ["original"]
+    call("redo")
+    assert call("options", film)["shapes"] == ["original", "9x16"]
+
+    # Two shapes + captions: 2 files per clip with right dimensions, planned == exported, relative trimmed .srt.
+    multi_dir = root / "exports-multi"
+    multi_dir.mkdir()
+    existing_srt = multi_dir / "01 - Intro (original).srt"
+    existing_srt.write_text("keep existing captions\n", encoding="utf-8")
+
+    multi_plan = call("export", film, multi_dir, "--preset", "original", "--dry-run")
+    assert multi_plan["dryRun"] is True and multi_plan["count"] == 4, multi_plan
+    multi_planned_names = [c["filename"] for c in multi_plan["clips"]]
+    assert len(set(multi_planned_names)) == 4, multi_planned_names
+    assert "01 - Intro (original).mp4" not in multi_planned_names, multi_planned_names
+
+    # Clip 2 has no dialogue cues, so its plan rows carry no captionsFile and explain why.
+    clip2_plan_rows = [c for c in multi_plan["clips"] if c["index"] == 2]
+    assert len(clip2_plan_rows) == 2, clip2_plan_rows
+    for row in clip2_plan_rows:
+        assert "captionsFile" not in row and row.get("captionsNote"), row
+
+    multi_exported = call("export", film, multi_dir, "--preset", "original")
+    assert multi_exported["dryRun"] is False and multi_exported["count"] == 4 and multi_exported["failed"] == [], multi_exported
+    multi_exported_names = [c["filename"] for c in multi_exported["saved"]]
+    assert multi_exported_names == multi_planned_names, (multi_exported_names, multi_planned_names)
+    assert existing_srt.read_text(encoding="utf-8") == "keep existing captions\n"
+
+    expected_srt = (
+        "1\n"
+        "00:00:00,000 --> 00:00:00,800\n"
+        "Opening line\n"
+        "\n"
+        "2\n"
+        "00:00:01,000 --> 00:00:01,600\n"
+        "Middle line\n"
+        "\n"
+        "3\n"
+        "00:00:01,800 --> 00:00:02,000\n"
+        "Edge line\n"
+    )
+    for row in multi_exported["saved"]:
+        video_path = Path(row["file"])
+        assert video_path.is_file() and video_path.stat().st_size > 0, row
+        w, h = _video_dimensions(video_path)
+        if row["shape"] == "original":
+            assert w > h and (w, h) == (64, 36), (w, h, row)
+        elif row["shape"] == "9x16":
+            assert h > w and abs((w / h) - (9.0 / 16.0)) <= 0.05, (w, h, row)
+        if row["index"] == 1:
+            srt_path = Path(row["captionsFile"])
+            assert srt_path.is_file() and srt_path.stem == video_path.stem and srt_path.suffix == ".srt", row
+            assert srt_path.read_text(encoding="utf-8") == expected_srt, srt_path.read_text(encoding="utf-8")
+        else:
+            assert "captionsFile" not in row, row
+            assert not video_path.with_suffix(".srt").exists(), video_path
+
+    # A fixed-aspect preset states a problem on incompatible shapes without blocking compatible ones.
+    yt_plan = call("export", film, multi_dir, "--preset", "youtube-1080p", "--shape", "original,9x16", "--captions", "off", "--dry-run")
+    yt_original = [c for c in yt_plan["clips"] if c["shape"] == "original"]
+    yt_vertical = [c for c in yt_plan["clips"] if c["shape"] == "9x16"]
+    assert all("problem" not in c for c in yt_original), yt_original
+    assert all("problem" in c for c in yt_vertical), yt_vertical
+
+    # Chapters: starts at 0:00, adds Opening when first clip starts after 0:00, warns without blocking, and refuses overwrite.
+    call("set", film, 1, "--start", "1.2", "--end", "2.2", "--title", "Introduction")
+    call("set", film, 2, "--title", "Demo")
+    chapters_printed = call("chapters", film)
+    assert chapters_printed["text"].startswith("0:00 Opening\n0:01 Introduction\n"), chapters_printed
+    assert chapters_printed["warnings"], chapters_printed
+
+    chapters_file = root / "chapters.txt"
+    chapters_written = call("chapters", film, chapters_file)
+    assert Path(chapters_written["output"]) == chapters_file, chapters_written
+    assert chapters_file.read_text(encoding="utf-8") == chapters_printed["text"]
+    call("chapters", film, chapters_file, expected=("E_EXISTS", 1))
 
     assert json.loads((project / "clips.json").read_text())["schemaVersion"] == 1

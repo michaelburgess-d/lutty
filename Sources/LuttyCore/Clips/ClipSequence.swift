@@ -1,6 +1,63 @@
 import Foundation
 import LuttyFoundation
 
+/// Output frame shape for clips in a sequence.
+public enum ClipShape: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
+    case original = "original"
+    case vertical = "9x16"
+    case square = "1x1"
+    case portrait = "4x5"
+
+    public var id: Self { self }
+
+    public var title: String {
+        switch self {
+        case .original: "Original"
+        case .vertical: "9:16"
+        case .square: "1:1"
+        case .portrait: "4:5"
+        }
+    }
+
+    public var aspectString: String? {
+        switch self {
+        case .original: nil
+        case .vertical: "9:16"
+        case .square: "1:1"
+        case .portrait: "4:5"
+        }
+    }
+
+    public var ratio: Double? {
+        switch self {
+        case .original: nil
+        case .vertical: 9.0 / 16.0
+        case .square: 1.0
+        case .portrait: 4.0 / 5.0
+        }
+    }
+
+    public var frameCrop: FrameCrop {
+        switch self {
+        case .original: .original
+        case .vertical: .vertical
+        case .square: .square
+        case .portrait: .portrait
+        }
+    }
+
+    /// Deduplicates while preserving order, falling back to `[.original]` when empty.
+    public static func normalized(_ shapes: [ClipShape]) -> [ClipShape] {
+        var seen: Set<ClipShape> = []
+        var result: [ClipShape] = []
+        result.reserveCapacity(shapes.count)
+        for shape in shapes where seen.insert(shape).inserted {
+            result.append(shape)
+        }
+        return result.isEmpty ? [.original] : result
+    }
+}
+
 /// One clip in a film's sequence, addressed in seconds of the original file.
 public struct SequenceClip: Identifiable, Codable, Equatable, Sendable {
     public let id: UUID
@@ -46,14 +103,68 @@ public struct ClipSequence: Codable, Equatable, Sendable {
     public var split: ClipSplit
     public var rules: ClipRules
     public var namePattern: String
+    /// Non-empty ordered set of shapes exported for each clip.
+    public var shapes: [ClipShape] {
+        didSet {
+            let normalized = ClipShape.normalized(shapes)
+            if shapes != normalized {
+                shapes = normalized
+            }
+        }
+    }
+    /// When true, writes an `.srt` file beside each exported clip from the film's subtitles.
+    public var captions: Bool
+    /// Preferred embedded subtitle stream index when there is no subtitle file beside the film.
+    public var captionTrack: Int?
     public private(set) var clips: [SequenceClip]
 
-    public init(path: String, split: ClipSplit = .manual, rules: ClipRules = .init(), clips: [SequenceClip] = []) {
+    private enum CodingKeys: String, CodingKey {
+        case path, split, rules, namePattern, shapes, captions, captionTrack, clips
+    }
+
+    public init(
+        path: String,
+        split: ClipSplit = .manual,
+        rules: ClipRules = .init(),
+        namePattern: String = ClipSequence.defaultNamePattern,
+        shapes: [ClipShape] = [.original],
+        captions: Bool = false,
+        captionTrack: Int? = nil,
+        clips: [SequenceClip] = []
+    ) {
         self.path = CanonicalPath.standardized(path)
         self.split = split
         self.rules = rules
-        self.namePattern = Self.defaultNamePattern
+        self.namePattern = namePattern
+        self.shapes = ClipShape.normalized(shapes)
+        self.captions = captions
+        self.captionTrack = captionTrack
         self.clips = clips
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        path = try container.decode(String.self, forKey: .path)
+        split = try container.decodeIfPresent(ClipSplit.self, forKey: .split) ?? .manual
+        rules = try container.decodeIfPresent(ClipRules.self, forKey: .rules) ?? ClipRules()
+        namePattern = try container.decodeIfPresent(String.self, forKey: .namePattern) ?? Self.defaultNamePattern
+        let decodedShapes = try container.decodeIfPresent([ClipShape].self, forKey: .shapes) ?? [.original]
+        shapes = ClipShape.normalized(decodedShapes)
+        captions = try container.decodeIfPresent(Bool.self, forKey: .captions) ?? false
+        captionTrack = try container.decodeIfPresent(Int.self, forKey: .captionTrack)
+        clips = try container.decodeIfPresent([SequenceClip].self, forKey: .clips) ?? []
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(path, forKey: .path)
+        try container.encode(split, forKey: .split)
+        try container.encode(rules, forKey: .rules)
+        try container.encode(namePattern, forKey: .namePattern)
+        try container.encode(ClipShape.normalized(shapes), forKey: .shapes)
+        try container.encode(captions, forKey: .captions)
+        try container.encodeIfPresent(captionTrack, forKey: .captionTrack)
+        try container.encode(clips, forKey: .clips)
     }
 
     public func displayTitle(_ clip: SequenceClip) -> String {

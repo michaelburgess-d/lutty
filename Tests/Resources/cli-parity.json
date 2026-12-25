@@ -7744,6 +7744,16 @@
       "inCLIdoc": true
     },
     {
+      "id": "clips options",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "clips chapters",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
       "id": "collection list",
       "inCapabilities": true,
       "inCLIdoc": true

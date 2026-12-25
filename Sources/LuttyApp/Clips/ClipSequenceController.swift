@@ -8,6 +8,7 @@ import LuttyCore
 import LuttyDesignSystem
 import LuttyFoundation
 import LuttyProject
+import UniformTypeIdentifiers
 
 /// Owns the open project's per-film clip sequences, review selection, live edits, posters, export planning and export.
 /// Saved inside the project as `clips.json`, with its own undo stack like Collections.
@@ -39,10 +40,13 @@ final class ClipSequenceController: ObservableObject {
 
     @Published private(set) var filmDuration = 0.0
     @Published private(set) var filmFPS = 30.0
+    @Published private(set) var subtitleSource: ClipSubtitleSource?
+    @Published private(set) var checkingSubtitles = false
     @Published private(set) var posterRevision = 0
     private var posterCache: [PosterKey: CGImage] = [:], posterOrder: [PosterKey] = []
     private var visibleClipIDs: Set<UUID> = [], posterTasks: [UUID: Task<Void, Never>] = [:], failedPosters: Set<PosterKey> = []
     private var filmInfoTask: Task<Void, Never>?
+    private var subtitleTask: Task<Void, Never>?
 
     @Published private(set) var finding = false
     @Published var findNotice: String?
@@ -55,6 +59,7 @@ final class ClipSequenceController: ObservableObject {
         didSet { if oldValue != destinationDirectory { exportError = nil; schedulePlanRefresh() } }
     }
     @Published private(set) var plannedClips: [PlannedClip] = []
+    @Published private(set) var chapterList: ClipChapterList?
     @Published private(set) var planning = false
     @Published private(set) var planError: String?
     private var planTask: Task<Void, Never>?
@@ -89,9 +94,14 @@ final class ClipSequenceController: ObservableObject {
     var selectedClipIndex: Int? { selectedClipID.flatMap { id in activeClips.firstIndex { $0.id == id } } }
     var includedClips: [SequenceClip] { activeClips.filter(\.isIncluded) }
     var totalIncludedDuration: Double { includedClips.reduce(0) { $0 + max(0, $1.end - $1.start) } }
-    var plannedByID: [UUID: PlannedClip] { Dictionary(uniqueKeysWithValues: plannedClips.map { ($0.id, $0) }) }
+    var hasMultipleShapes: Bool { activeSequence.shapes.count > 1 }
+    var plannedByClipID: [UUID: [PlannedClip]] { Dictionary(grouping: plannedClips, by: \.id) }
     var problemPlannedClips: [PlannedClip] { plannedClips.filter { $0.problem != nil } }
-    var readyExportCount: Int { plannedClips.isEmpty ? includedClips.count : plannedClips.count { $0.problem == nil } }
+    var readyExportCount: Int {
+        plannedClips.isEmpty
+            ? includedClips.count * activeSequence.shapes.count
+            : plannedClips.count { $0.problem == nil }
+    }
     var canExport: Bool { !exporting && !finding && filmURL != nil && !includedClips.isEmpty && readyExportCount > 0 }
     var videoPresets: [ExportPresetDefinition] { ExportPresetCatalog.presets(for: .video).filter { $0.id != "poster-frame" } }
     var selectedPresetTitle: String { ExportPresetCatalog.definition(for: presetID)?.title ?? "Original" }
@@ -100,6 +110,39 @@ final class ClipSequenceController: ObservableObject {
     var canRedo: Bool { liveSequence == nil && store.redoLabel != nil }
     var undoTitle: String? { liveEditLabel ?? store.undoLabel }
     var redoTitle: String? { liveSequence == nil ? store.redoLabel : nil }
+
+    var canToggleCaptions: Bool { !checkingSubtitles && subtitleSource?.isAvailable == true }
+    var effectiveCaptionsEnabled: Bool { activeSequence.captions && subtitleSource?.isAvailable == true }
+    var captionsUnavailableReason: String? {
+        if filmURL == nil { return "Open a video first." }
+        if checkingSubtitles { return "Checking this video for subtitles…" }
+        return subtitleSource?.unavailableReason
+    }
+    var captionsTooltipDetail: String {
+        if let reason = captionsUnavailableReason { return reason }
+        if let summary = subtitleSource?.summary(selectedTrack: activeSequence.captionTrack) {
+            return "Write an .srt caption file beside each exported video. \(summary)."
+        }
+        return "Write an .srt caption file beside each exported video, cut and retimed to match each clip."
+    }
+    var embeddedSubtitleTracks: [FrameTrack] {
+        if case .embedded(let tracks) = subtitleSource { return tracks }
+        return []
+    }
+    var selectedCaptionTrackID: Int {
+        subtitleSource?.resolvedTrack(preferred: activeSequence.captionTrack)?.id
+            ?? embeddedSubtitleTracks.first?.id
+            ?? 0
+    }
+
+    var chapterListUnavailableReason: String? {
+        if filmURL == nil { return "Open a video first." }
+        if includedClips.isEmpty { return "Tick at least one clip to build a chapter list." }
+        if !planning, let list = chapterList, list.chapters.isEmpty {
+            return "No included clips appear in the edited film."
+        }
+        return nil
+    }
 
     var resolvedExportDirectory: URL? {
         if let destinationDirectory { return destinationDirectory }
@@ -114,14 +157,28 @@ final class ClipSequenceController: ObservableObject {
     var primaryExportTitle: String {
         let ready = readyExportCount
         guard !includedClips.isEmpty, ready > 0 else { return "Export Clips" }
-        if !problemPlannedClips.isEmpty { return ready == 1 ? "Export 1 Ready Clip" : "Export \(ready) Ready Clips" }
+        let useFiles = hasMultipleShapes || ready != includedClips.count
+        if !problemPlannedClips.isEmpty {
+            if useFiles { return ready == 1 ? "Export 1 Ready File" : "Export \(ready) Ready Files" }
+            return ready == 1 ? "Export 1 Ready Clip" : "Export \(ready) Ready Clips"
+        }
+        if useFiles { return ready == 1 ? "Export 1 File" : "Export \(ready) Files" }
         return ready == 1 ? "Export 1 Clip" : "Export \(ready) Clips"
     }
 
     var exportConsequence: String {
-        ([selectedPresetTitle] + [resolvedExportDirectory.map {
-            $0.standardizedFileURL.pathComponents.filter { $0 != "/" }.suffix(2).joined(separator: "/")
-        }].compactMap { $0 }).joined(separator: " · ")
+        var parts = [selectedPresetTitle]
+        let shapes = activeSequence.shapes
+        if shapes.count > 1 || shapes != [.original] {
+            parts.append(shapes.map(\.title).joined(separator: ", "))
+        }
+        if effectiveCaptionsEnabled {
+            parts.append(".srt")
+        }
+        if let folder = resolvedExportDirectory {
+            parts.append(folder.standardizedFileURL.pathComponents.filter { $0 != "/" }.suffix(2).joined(separator: "/"))
+        }
+        return parts.joined(separator: " · ")
     }
 
     var sidecarForSave: ProjectClipSequences? {
@@ -144,7 +201,7 @@ final class ClipSequenceController: ObservableObject {
         let savedOpen: Bool = if case .bool(let flag) = viewState.unknownFields["clipsOpen"] { flag } else { false }
         isOpen = [.mediaEdit, .reel].contains(projectKind) && viewState.lastPage == Page.media.automationName && savedOpen && filmURL != nil
         syncSelection()
-        if isOpen { loadFilmInfo(); schedulePlanRefresh() }
+        if isOpen { loadFilmInfo(); loadSubtitleInfo(); schedulePlanRefresh() }
     }
 
     func persistViewState(into viewState: inout ProjectViewState) {
@@ -171,7 +228,7 @@ final class ClipSequenceController: ObservableObject {
         if let ret = returnFilmURL { returnFilmURL = moves.newURL(for: ret).standardizedFileURL }
         guard changed else { return }
         filmGeneration += 1; clearPosters()
-        if isOpen { loadFilmInfo(); scheduleVisiblePosters(); schedulePlanRefresh() }
+        if isOpen { loadFilmInfo(); loadSubtitleInfo(); scheduleVisiblePosters(); schedulePlanRefresh() }
         workspace?.scheduleProjectSidecarSave()
     }
 
@@ -193,7 +250,7 @@ final class ClipSequenceController: ObservableObject {
         returnFilmURL = nil
         if workspace.page != .media { workspace.page = .media }
         if !isOpen { isOpen = true; workspace.scheduleProjectSidecarSave(marksChange: false) }
-        syncSelection(); loadFilmInfo(); scheduleVisiblePosters(); schedulePlanRefresh()
+        syncSelection(); loadFilmInfo(); loadSubtitleInfo(); scheduleVisiblePosters(); schedulePlanRefresh()
     }
 
     func close() {
@@ -203,7 +260,7 @@ final class ClipSequenceController: ObservableObject {
     }
 
     func returnFromMedia() { guard let target = returnFilmURL ?? filmURL else { return }; returnFilmURL = nil; open(film: target) }
-    func pageAppeared() { loadFilmInfo(); scheduleVisiblePosters(); schedulePlanRefresh() }
+    func pageAppeared() { loadFilmInfo(); loadSubtitleInfo(); scheduleVisiblePosters(); schedulePlanRefresh() }
     func pageDisappeared() { commitPendingGesture(); cancelPosters(); cancelPlan() }
 
     // MARK: - Undo / Redo & Live Gestures
@@ -271,7 +328,7 @@ final class ClipSequenceController: ObservableObject {
     private func afterStoreMutation() { syncSelection(); scheduleVisiblePosters(); schedulePlanRefresh(); workspace?.scheduleProjectSidecarSave() }
     private func syncSelection() { if let id = selectedClipID, activeClips.contains(where: { $0.id == id }) { return }; selectedClipID = activeClips.first?.id }
 
-    // MARK: - Setup & Find Clips
+    // MARK: - Setup, Export Options & Find Clips
 
     func setSplit(_ split: ClipSplit) { if activeSequence.split != split { editSequence("Change Split Method") { $0.split = split } } }
     func updateRules(label: String, live: Bool, _ change: (inout ClipRules) -> Void) {
@@ -279,6 +336,35 @@ final class ClipSequenceController: ObservableObject {
     }
     func typeNamePattern(_ pattern: String) {
         if activeSequence.namePattern != pattern { applyLiveEdit(label: "Change Name Pattern") { $0.namePattern = pattern } }
+    }
+
+    func toggleShape(_ shape: ClipShape) {
+        var shapes = activeSequence.shapes
+        if shapes.contains(shape) {
+            guard shapes.count > 1 else {
+                luttyAnnounce("Keep at least one shape selected.", group: "clips.shapes")
+                return
+            }
+            shapes.removeAll { $0 == shape }
+            editSequence("Change Export Shapes") { $0.shapes = shapes }
+            luttyAnnounce("Removed \(shape.title)", group: "clips.shapes")
+        } else {
+            let selected = Set(shapes).union([shape])
+            let ordered = ClipShape.allCases.filter { selected.contains($0) }
+            editSequence("Change Export Shapes") { $0.shapes = ordered }
+            luttyAnnounce("Added \(shape.title)", group: "clips.shapes")
+        }
+    }
+
+    func setCaptions(_ enabled: Bool) {
+        if enabled, !canToggleCaptions { return }
+        guard activeSequence.captions != enabled else { return }
+        editSequence(enabled ? "Include Captions" : "Exclude Captions") { $0.captions = enabled }
+    }
+
+    func setCaptionTrack(_ trackID: Int) {
+        guard activeSequence.captionTrack != trackID else { return }
+        editSequence("Change Subtitle Track") { $0.captionTrack = trackID }
     }
 
     func findClips() {
@@ -297,8 +383,16 @@ final class ClipSequenceController: ObservableObject {
                     workspace.jobs.finish(jobID, state: .cancelled, detail: "Cancelled"); return
                 }
                 self.finding = false; self.findTask = nil
-                var next = ClipSequence(path: path, split: current.split, rules: current.rules, clips: found)
-                next.namePattern = current.namePattern
+                let next = ClipSequence(
+                    path: path,
+                    split: current.split,
+                    rules: current.rules,
+                    namePattern: current.namePattern,
+                    shapes: current.shapes,
+                    captions: current.captions,
+                    captionTrack: current.captionTrack,
+                    clips: found
+                )
                 self.store.set(next, "Find Clips"); self.hasStoredClips = true
                 self.selectedClipID = found.first?.id; self.afterStoreMutation()
                 workspace.succeeded(doing: "find clips")
@@ -413,6 +507,81 @@ final class ClipSequenceController: ObservableObject {
         luttyAnnounce("Removed clip")
     }
 
+    // MARK: - Chapter List
+
+    func copyChapterList() {
+        resolveChapterListForAction { [weak self] list in
+            guard let self else { return }
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(list.text, forType: .string)
+            let count = list.chapters.count
+            let noun = count == 1 ? "chapter" : "chapters"
+            let status = "Copied \(count) \(noun) to the clipboard."
+            self.workspace?.reportWorkflowStatus(status)
+            luttyAnnounce(status)
+        }
+    }
+
+    func saveChapterList() {
+        resolveChapterListForAction { [weak self] list in
+            guard let self, let filmURL = self.filmURL else { return }
+            let stem = filmURL.deletingPathExtension().lastPathComponent
+            let defaultDir = self.resolvedExportDirectory?.deletingLastPathComponent() ?? filmURL.deletingLastPathComponent()
+            guard let destination = FileDialogService.chooseSaveURL(
+                title: "Save Chapter List",
+                message: "Save a plain text chapter list for the full edited film.",
+                prompt: "Save",
+                defaultFileName: "\(stem) Chapters.txt",
+                allowedContentTypes: [.plainText],
+                directoryURL: defaultDir
+            ) else { return }
+            do {
+                try ClipChapters.write(list, to: destination, overwrite: true)
+                self.workspace?.succeeded(doing: "save the chapter list")
+                let status = "Saved chapter list to \(destination.lastPathComponent)."
+                self.workspace?.reportWorkflowStatus(status)
+                luttyAnnounce(status)
+            } catch {
+                self.workspace?.report(error, doing: "save the chapter list",
+                                       unaffected: "Your clip sequence and film are unchanged.")
+            }
+        }
+    }
+
+    private func resolveChapterListForAction(_ action: @escaping @MainActor (ClipChapterList) -> Void) {
+        commitPendingGesture()
+        guard let filmURL, !includedClips.isEmpty else { return }
+        if let existing = chapterList, !planning {
+            guard !existing.chapters.isEmpty else {
+                workspace?.reportWorkflowStatus("No included clips appear in the edited film.")
+                return
+            }
+            action(existing)
+            return
+        }
+        let sequence = activeSequence
+        let grade = preparedGrade(for: filmURL)
+        let project = projectGeneration, filmGen = filmGeneration
+        Task { [weak self] in
+            do {
+                let built = try await ClipChapters.build(sequence, grade: grade)
+                guard !Task.isCancelled, let self,
+                      self.projectGeneration == project, self.filmGeneration == filmGen else { return }
+                self.chapterList = built
+                self.workspace?.succeeded(doing: "build the chapter list")
+                guard !built.chapters.isEmpty else {
+                    self.workspace?.reportWorkflowStatus("No included clips appear in the edited film.")
+                    return
+                }
+                action(built)
+            } catch {
+                guard !FailureText.isCancellation(error), !Task.isCancelled else { return }
+                self?.workspace?.report(error, doing: "build the chapter list",
+                                        unaffected: "Your clip sequence and film are unchanged.")
+            }
+        }
+    }
+
     // MARK: - Keyboard & Viewer Playback
 
     func handleKey(_ event: NSEvent) -> Bool {
@@ -455,7 +624,7 @@ final class ClipSequenceController: ObservableObject {
         if !workspace.playing { workspace.togglePlayback() }
     }
 
-    // MARK: - Film Info & Posters
+    // MARK: - Film Info, Subtitles & Posters
 
     private func loadFilmInfo() {
         filmInfoTask?.cancel(); guard let filmURL else { return }
@@ -467,6 +636,28 @@ final class ClipSequenceController: ObservableObject {
             guard let info = try? await GradeEngine.videoInfo(filmURL),
                   !Task.isCancelled, let self, self.projectGeneration == project, self.filmGeneration == filmGen else { return }
             self.filmDuration = info.duration; self.filmFPS = info.fps > 0 ? info.fps : 30
+        }
+    }
+
+    private func loadSubtitleInfo() {
+        subtitleTask?.cancel()
+        guard let filmURL else {
+            subtitleSource = nil
+            checkingSubtitles = false
+            return
+        }
+        checkingSubtitles = true
+        let project = projectGeneration, filmGen = filmGeneration
+        subtitleTask = Task { [weak self] in
+            let source = await ClipCaptions.inspect(film: filmURL)
+            guard !Task.isCancelled, let self,
+                  self.projectGeneration == project, self.filmGeneration == filmGen else { return }
+            let changed = self.subtitleSource != source
+            self.subtitleSource = source
+            self.checkingSubtitles = false
+            if changed, self.activeSequence.captions {
+                self.schedulePlanRefresh()
+            }
         }
     }
 
@@ -511,11 +702,19 @@ final class ClipSequenceController: ObservableObject {
 
     // MARK: - Export Planning & Export
 
+    private func sequenceForExport() -> ClipSequence {
+        var sequence = activeSequence
+        if sequence.captions && subtitleSource?.isAvailable != true {
+            sequence.captions = false
+        }
+        return sequence
+    }
+
     func schedulePlanRefresh() {
         cancelPlan()
-        let sequence = activeSequence
+        let sequence = sequenceForExport()
         guard isOpen, let filmURL, let folder = resolvedExportDirectory, !sequence.clips.isEmpty else {
-            plannedClips = []; planError = nil; return
+            plannedClips = []; chapterList = nil; planError = nil; return
         }
         let grade = preparedGrade(for: filmURL), options = ClipExportOptions(preset: presetID)
         let project = projectGeneration, filmGen = filmGeneration
@@ -524,9 +723,10 @@ final class ClipSequenceController: ObservableObject {
             try? await Task.sleep(for: .milliseconds(120)); guard !Task.isCancelled else { return }
             do {
                 let planned = try await ClipExport.plan(sequence, grade: grade, to: folder, options: options)
+                let chapters = try? await ClipChapters.build(sequence, grade: grade)
                 guard !Task.isCancelled, let self, self.projectGeneration == project,
                       self.filmGeneration == filmGen, self.planGeneration == expected else { return }
-                self.plannedClips = planned; self.planError = nil; self.planning = false
+                self.plannedClips = planned; self.chapterList = chapters; self.planError = nil; self.planning = false
             } catch {
                 guard !Task.isCancelled, let self, self.projectGeneration == project,
                       self.filmGeneration == filmGen, self.planGeneration == expected else { return }
@@ -552,8 +752,9 @@ final class ClipSequenceController: ObservableObject {
     func startExport() {
         commitPendingGesture()
         guard let workspace, let filmURL, let folder = resolvedExportDirectory, canExport else { return }
-        let sequence = activeSequence, grade = preparedGrade(for: filmURL), options = ClipExportOptions(preset: presetID)
-        exportError = nil; lastExportCompletion = nil; exportedCount = 0; exportTotal = readyExportCount; exportFraction = 0; exporting = true
+        let sequence = sequenceForExport(), grade = preparedGrade(for: filmURL), options = ClipExportOptions(preset: presetID)
+        let plannedFileTotal = plannedClips.isEmpty ? includedClips.count * sequence.shapes.count : plannedClips.count
+        exportError = nil; lastExportCompletion = nil; exportedCount = 0; exportTotal = plannedFileTotal; exportFraction = 0; exporting = true
         let filmName = filmURL.lastPathComponent
         let jobID = workspace.jobs.start(
             "Export Clips from \(filmName)", kind: .export, detail: folder.lastPathComponent, outputURL: folder,
@@ -568,8 +769,13 @@ final class ClipSequenceController: ObservableObject {
                 let result = try await ClipExport.run(sequence, grade: grade, to: folder, options: options, progress: progress)
                 let completion = ExportCompletion(folder: folder, saved: result.saved, failed: result.failed)
                 self?.exportEnded(completion, project: project)
-                let count = result.saved.count, noun = count == 1 ? "clip" : "clips"
-                let detail = result.failed.isEmpty ? "Saved \(count) \(noun)" : "Saved \(count) \(noun), \(result.failed.count) failed"
+                let count = result.saved.count
+                let captionCount = result.saved.count { $0.captionsFile != nil }
+                let noun = count == 1 ? "file" : "files"
+                let captionPart = captionCount > 0 ? " and \(captionCount) .srt" : ""
+                let detail = result.failed.isEmpty
+                    ? "Saved \(count) \(noun)\(captionPart)"
+                    : "Saved \(count) \(noun)\(captionPart), \(result.failed.count) failed"
                 let revealURL = result.saved.first?.file ?? folder
                 workspace.jobs.finish(
                     jobID, state: count == 0 && !result.failed.isEmpty ? .failed : .completed, detail: detail, outputURL: folder,
@@ -594,7 +800,8 @@ final class ClipSequenceController: ObservableObject {
     private func exportProgressed(_ done: Int, of count: Int, fraction: Double, job: UUID, project: Int) {
         let clamped = fraction.isFinite ? min(1, max(0, fraction)) : 0
         if project == projectGeneration { exportedCount = done; exportTotal = count; exportFraction = clamped }
-        workspace?.jobs.updateFraction(job, fraction: clamped, detail: count > 0 ? "Exporting \(done) of \(count)" : "Exporting")
+        let unit = count == 1 ? "file" : "files"
+        workspace?.jobs.updateFraction(job, fraction: clamped, detail: count > 0 ? "Exporting \(done) of \(count) \(unit)" : "Exporting")
     }
 
     private func exportEnded(_ completion: ExportCompletion?, project: Int) {
@@ -608,11 +815,13 @@ final class ClipSequenceController: ObservableObject {
 
     private func resetFilmState() {
         selectedClipID = nil; sheet = nil; findNotice = nil; exportError = nil; lastExportCompletion = nil
-        plannedClips = []; planError = nil; filmDuration = 0; filmFPS = 30; clearPosters()
+        plannedClips = []; chapterList = nil; planError = nil; filmDuration = 0; filmFPS = 30
+        subtitleSource = nil; checkingSubtitles = false; clearPosters()
     }
     private func cancelPlan() { planTask?.cancel(); planTask = nil; planning = false }
     private func cancelFilmScopedTasks() {
         cancelPosters(); filmInfoTask?.cancel(); filmInfoTask = nil
+        subtitleTask?.cancel(); subtitleTask = nil; checkingSubtitles = false
         findTask?.cancel(); findTask = nil; finding = false; cancelPlan()
     }
     func cancelAllTasks() {
