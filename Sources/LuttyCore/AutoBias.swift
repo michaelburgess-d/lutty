@@ -228,13 +228,6 @@ public struct AutoBiasSliderRecord: Codable, Equatable, Sendable {
         }
     }
 
-    /// Removes recorded entries for `controls`.
-    public mutating func remove(controls: Set<StyleAutoControl>) {
-        for styleControl in StyleAutoControl.allCases where controls.contains(styleControl) {
-            entries.removeValue(forKey: AutoBias.control(for: styleControl))
-        }
-    }
-
     /// Returns the active slider offsets for controls still at the value Auto left, or `nil` if none match.
     public func activeBias(in picture: PictureAdjustments) -> AutoBias? {
         var offsets: [AutoBias.Control: Double] = [:]
@@ -248,30 +241,15 @@ public struct AutoBiasSliderRecord: Codable, Equatable, Sendable {
         return try? AutoBias(offsets: offsets)
     }
 
-    /// Returns a copy of `picture` with every active control restored to `withoutBias`.
-    /// Controls the person moved since Auto ran are left untouched.
-    public func removingActive(from picture: PictureAdjustments) -> PictureAdjustments {
+    /// Returns a copy of `picture` with active controls back at `withoutBias`. Controls the person moved since Auto ran
+    /// are left untouched. With `newHome`, only the controls it covers move: turning Normalise Source on puts the tweak
+    /// in `grade.autoBias`, and it must not stay on the slider as well.
+    public func removingActive(from picture: PictureAdjustments, movedTo newHome: AutoBias? = nil) -> PictureAdjustments {
+        guard let active = activeBias(in: picture) else { return picture }
         var result = picture
-        for (control, entry) in entries {
-            let keyPath = control.keyPath
-            let current = PictureAdjustments.clamp(result[keyPath: keyPath], to: control.range)
-            if abs(current - entry.withBias) <= Self.matchTolerance {
-                result[keyPath: keyPath] = entry.withoutBias
-            }
-        }
-        return result
-    }
-
-    /// Returns active controls that overlap `newBias` to `withoutBias`, so turning Normalise Source on
-    /// moves the tweak into `grade.autoBias` without counting it twice.
-    public func removingActive(overlapping newBias: AutoBias, from picture: PictureAdjustments) -> PictureAdjustments {
-        var result = picture
-        for (control, entry) in entries where newBias.offsets[control] != nil {
-            let keyPath = control.keyPath
-            let current = PictureAdjustments.clamp(result[keyPath: keyPath], to: control.range)
-            if abs(current - entry.withBias) <= Self.matchTolerance {
-                result[keyPath: keyPath] = entry.withoutBias
-            }
+        for (control, entry) in entries where active.offsets[control] != nil {
+            if let newHome, newHome.offsets[control] == nil { continue }
+            result[keyPath: control.keyPath] = entry.withoutBias
         }
         return result
     }

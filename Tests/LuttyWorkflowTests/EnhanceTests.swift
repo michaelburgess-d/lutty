@@ -169,6 +169,49 @@ struct EnhanceTests {
         #expect(partial.outcomes[1].summary == "Frame reader failed.")
         #expect(partial.after.cropRectangle == nil)
         #expect(partial.after.picture.exposure == 0.35 && partial.after.audio.normalizeLoudness)
+
+        try await verifyRememberedTweaksCountOnce()
+    }
+
+    private func verifyRememberedTweaksCountOnce() async throws {
+        let saved = try AutoBias(offsets: [.exposure: 0.2, .warmth: 0.3])
+        let steps: [EnhanceStep] = [.tone, .whiteBalance]
+        func run(_ grade: Grade, bias: AutoBias?) async throws -> EnhanceResult {
+            try await Enhance.run(grade, source: Self.still, options: .init(steps: steps, autoBias: bias),
+                                  analyzers: Self.analyzers())
+        }
+        let plain = try await run(Grade(), bias: nil).after.picture
+
+        // Normalise Source off: the tweaks are on the sliders and nowhere else.
+        let off = try await run(Grade(), bias: saved)
+        #expect(abs(off.after.picture.exposure - 0.55) < 1e-9 && abs(off.after.picture.warmth - 0.16) < 1e-9)
+        #expect(off.after.autoBias == nil && off.unbiasedPicture == plain)
+
+        // Normalise Source on: the tweaks are in the file's offset and the sliders hold plain Auto.
+        var normalised = Grade()
+        normalised.autoMode = .auto
+        let on = try await run(normalised, bias: saved)
+        #expect(on.after.picture == plain && on.after.autoBias == saved)
+        normalised.autoBias = try AutoBias(offsets: [.warmth: 0.1])
+        let kept = try await run(normalised, bias: saved)
+        #expect(kept.after.picture == plain && kept.after.autoBias == normalised.autoBias)
+        #expect(GradeEngine.styleControlMeasurementGrade(normalised).autoBias == nil)
+
+        // Turning tweaks off moves only the sliders still where Auto left them, and does nothing after Undo.
+        var record = AutoBiasSliderRecord()
+        record.record(controls: off.estimatedControls, withoutBias: plain, withBias: off.after.picture)
+        #expect(record.activeBias(in: off.after.picture).map { Set($0.offsets.keys) } == [.exposure, .warmth])
+        var moved = off.after.picture
+        moved.exposure = 1
+        #expect(record.activeBias(in: moved).map { Set($0.offsets.keys) } == [.warmth])
+        let cleared = record.removingActive(from: moved)
+        #expect(cleared.exposure == 1 && cleared.warmth == plain.warmth)
+        #expect(record.activeBias(in: Grade().picture) == nil)
+        #expect(record.removingActive(from: Grade().picture) == Grade().picture)
+
+        // Turning Normalise Source on takes off the sliders only what the file's offset now covers.
+        let handedOver = record.removingActive(from: off.after.picture, movedTo: try AutoBias(offsets: [.warmth: 0.3]))
+        #expect(handedOver.warmth == plain.warmth && handedOver.exposure == off.after.picture.exposure)
     }
 
     @Test func manualEditsSkipOnlyTheirOwningDisjointStep() async throws {

@@ -84,8 +84,6 @@ public struct EnhanceResult: Sendable {
     /// The resulting Picture values as plain Auto would have set them (before `options.autoBias`),
     /// when Tone, White Balance or Vibrance ran through the style estimator.
     public let unbiasedPicture: PictureAdjustments?
-    /// The Personal Auto offset that shifted `unbiasedPicture` to `after.picture`, if any.
-    public let appliedAutoBias: AutoBias?
     /// The picture steps (`.tone`, `.whiteBalance`, `.vibrance`) that actually ran through the estimator.
     public let estimatedSteps: Set<EnhanceStep>
     /// The `StyleAutoControl`s that actually ran through the estimator.
@@ -98,7 +96,6 @@ public struct EnhanceResult: Sendable {
         outcomes: [EnhanceOutcome],
         source: URL,
         unbiasedPicture: PictureAdjustments? = nil,
-        appliedAutoBias: AutoBias? = nil,
         estimatedSteps: Set<EnhanceStep> = [],
         estimatedControls: Set<StyleAutoControl> = []
     ) {
@@ -107,7 +104,6 @@ public struct EnhanceResult: Sendable {
         self.outcomes = outcomes
         self.source = source
         self.unbiasedPicture = unbiasedPicture
-        self.appliedAutoBias = appliedAutoBias
         self.estimatedSteps = estimatedSteps
         self.estimatedControls = estimatedControls
     }
@@ -492,23 +488,12 @@ public enum Enhance {
             }
             finalUnbiased = unbiasedPicture
         }
-        let normaliseOn = grade.autoMode.resolved(for: source, input: grade.input.supported(for: source)) != .off
-        let appliedBias: AutoBias?
-        if !normaliseOn,
-           let finalUnbiased,
-           let diff = try? AutoBias.difference(from: finalUnbiased, to: after.picture),
-           !diff.isEmpty {
-            appliedBias = diff
-        } else {
-            appliedBias = nil
-        }
         return EnhanceResult(
             before: grade,
             after: after,
             outcomes: outcomes,
             source: source,
             unbiasedPicture: finalUnbiased,
-            appliedAutoBias: appliedBias,
             estimatedSteps: estimatedSteps,
             estimatedControls: estimatedControls
         )

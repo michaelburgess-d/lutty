@@ -150,12 +150,6 @@ public struct AutoBiasSuggestionEvidence: Codable, Equatable, Sendable {
         return true
     }
 
-    /// Removes every recorded observation for `fileID` across all camera/kind groups (used on Undo).
-    @discardableResult
-    public mutating func removeFile(fileID: String) -> Bool {
-        removeFiles([fileID])
-    }
-
     /// Removes every recorded observation for any file in `fileIDs` across all camera/kind groups.
     @discardableResult
     public mutating func removeFiles(_ fileIDs: Set<String>) -> Bool {

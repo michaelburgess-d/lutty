@@ -265,26 +265,8 @@ extension WorkspaceOperation {
                 let normaliseOn = item.grade.autoMode.resolved(
                     for: source, input: item.grade.input.supported(for: source)
                 ) != .off
-                if !dryRun, !result.estimatedControls.isEmpty, let raw = result.unbiasedPicture {
-                    var baseline = decision.autoBiasBaseline ?? raw
-                    for control in StyleAutoControl.allCases where result.estimatedControls.contains(control) {
-                        baseline[keyPath: control.keyPath] = raw[keyPath: control.keyPath]
-                    }
-                    decision.autoBiasBaseline = baseline
-                    if normaliseOn {
-                        if var record = decision.autoBiasSliderRecord {
-                            record.remove(controls: result.estimatedControls)
-                            decision.autoBiasSliderRecord = record.isEmpty ? nil : record
-                        }
-                    } else {
-                        var record = decision.autoBiasSliderRecord ?? AutoBiasSliderRecord()
-                        record.record(
-                            controls: result.estimatedControls,
-                            withoutBias: raw,
-                            withBias: decision.picture ?? PictureAdjustments()
-                        )
-                        decision.autoBiasSliderRecord = record.isEmpty ? nil : record
-                    }
+                if !dryRun, let raw = result.unbiasedPicture {
+                    decision.recordAuto(controls: result.estimatedControls, plain: raw, normaliseSourceOn: normaliseOn)
                 }
                 changed = true
                 next.decisions[file] = decision

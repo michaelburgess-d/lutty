@@ -330,12 +330,7 @@ public struct AutoBiasStore: Sendable {
         }
     }
 
-    /// Removes every observation recorded for `fileID` (for example after Undo).
-    public func removeObservedFile(fileID: String) throws {
-        try removeObservedFiles([fileID])
-    }
-
-    /// Removes every observation recorded for any file in `fileIDs` in one locked write.
+    /// Removes every observation recorded for any file in `fileIDs` in one locked write (for example after Undo).
     public func removeObservedFiles(_ fileIDs: Set<String>) throws {
         guard !fileIDs.isEmpty, FileManager.default.fileExists(atPath: suggestionsFile.path) else { return }
         try withLock {

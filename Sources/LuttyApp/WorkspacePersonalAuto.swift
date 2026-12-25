@@ -398,13 +398,13 @@ extension Workspace {
         if let existingBias = grade.autoBias {
             var next = grade
             next.autoMode = mode
-            if let record = personalAutoBaselines[context.source]?.sliderRecord {
-                next.picture = record.removingActive(overlapping: existingBias, from: next.picture)
-            }
+            let record = personalAutoBaselines[context.source]?.sliderRecord ?? AutoBiasSliderRecord()
+            next.picture = record.removingActive(from: next.picture, movedTo: existingBias)
             personalAutoBaselines[context.source] = PersonalAutoBaseline(
                 picture: next.picture,
                 fromEnabling: true,
-                countsForSuggestions: true
+                countsForSuggestions: true,
+                sliderRecord: record // Undo puts the tweaks back on the sliders, so the chip needs it.
             )
             if next.picture != grade.picture {
                 edit("Change Auto", scope: .styles, grade: next)
@@ -428,15 +428,16 @@ extension Workspace {
             var next = self.grade
             next.autoMode = mode
             if case .success(let resolved) = lookup.resolved { next.autoBias = resolved?.offset }
-            if let newBias = next.autoBias,
-               let record = self.personalAutoBaselines[context.source]?.sliderRecord {
-                next.picture = record.removingActive(overlapping: newBias, from: next.picture)
+            let record = self.personalAutoBaselines[context.source]?.sliderRecord ?? AutoBiasSliderRecord()
+            if let newBias = next.autoBias {
+                next.picture = record.removingActive(from: next.picture, movedTo: newBias)
             }
             // The sliders as they are just before normalisation applies, which is what the user nudges from.
             self.personalAutoBaselines[context.source] = PersonalAutoBaseline(
                 picture: next.picture,
                 fromEnabling: true,
-                countsForSuggestions: true
+                countsForSuggestions: true,
+                sliderRecord: record
             )
             self.edit("Change Auto", scope: .styles, grade: next)
             self.applyPersonalAutoLookup(lookup, context: context)
@@ -472,7 +473,8 @@ extension Workspace {
         personalAutoBaselines[context.source] = PersonalAutoBaseline(
             picture: grade.picture,
             fromEnabling: false,
-            countsForSuggestions: false
+            countsForSuggestions: false,
+            sliderRecord: personalAutoBaselines[context.source]?.sliderRecord ?? AutoBiasSliderRecord()
         )
         personalAutoNotice = "Remember My Tweaks now measures changes from the current Adjustments values."
     }
@@ -840,17 +842,11 @@ extension Workspace {
         for control in StyleAutoControl.allCases where controls.contains(control) {
             baseline.picture[keyPath: control.keyPath] = rawPicture[keyPath: control.keyPath]
         }
-        if normaliseSourceOn {
-            baseline.sliderRecord.remove(controls: controls)
-        } else {
+        if !normaliseSourceOn {
             baseline.sliderRecord.record(controls: controls, withoutBias: rawPicture, withBias: appliedPicture)
         }
-        if countsForSuggestions {
-            baseline.fromEnabling = true
-            baseline.countsForSuggestions = true
-        } else {
-            baseline.countsForSuggestions = false
-        }
+        if countsForSuggestions { baseline.fromEnabling = true }
+        baseline.countsForSuggestions = countsForSuggestions
         personalAutoBaselines[asset] = baseline
     }
 
@@ -910,8 +906,9 @@ extension Workspace {
         personalAutoPendingSuggestionAsset = nil
     }
 
-    /// Cancels delayed suggestion recording when a slider drag starts so mid-drag values are never written.
+    /// Holds a delayed suggestion recording until the drag ends, so mid-drag values are never written.
     func personalAutoSliderEditingBegan() {
+        if personalAutoSuggestionDebounceTask != nil { personalAutoPendingSuggestionAsset = selection }
         cancelPersonalAutoSuggestionDebounce()
     }
 
@@ -1003,17 +1000,12 @@ extension Workspace {
         }
     }
 
-    /// Clears Auto baselines for files whose covered Picture sliders were overwritten externally (paste, recipe,
-    /// Automation, linked looks, Batch Enhance) so those changes never count as manual post-Auto tweaks.
+    /// Stops counting files whose covered Picture sliders were overwritten externally (paste, recipe, Automation,
+    /// linked looks, Batch Enhance), so those changes never count as manual post-Auto tweaks. What Auto left stays
+    /// known: Undo can put it back on the sliders.
     func personalAutoExternalGradesApplied(_ changes: [EditHistoryChange]) {
         for change in changes where AutoBias.controlsChanged(from: change.before.picture, to: change.after.picture) {
-            personalAutoBaselines[change.media] = nil
-            if personalAutoPendingSuggestionAsset == change.media {
-                personalAutoPendingSuggestionAsset = nil
-            }
-            if selection == change.media {
-                cancelPersonalAutoSuggestionDebounce()
-            }
+            personalAutoStopSuggestions(for: change.media)
         }
     }
 

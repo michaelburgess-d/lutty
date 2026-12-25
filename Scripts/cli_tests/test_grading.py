@@ -475,15 +475,18 @@ def personal_auto_camera_tags(cli, root):
 
     # Coverage 5: save-from --apply-here --include-fallback (undoable) and style auto applying/baselining My Auto
     cli.call("media", "select", cam_a1)
-    cli.call("picture", "set", '{"warmth":0.30,"contrast":-0.10}')
+    cli.call("picture", "set", '{"warmth":0.30,"contrast":-0.10,"vignette":0.25}')
+    cli.call("picture", "colour", "add", "--colour", "3366cc", "--saturation", 0.4)
     applied_save = cli.call("auto", "bias", "save-from", "--apply-here", "--include-fallback")
     assert applied_save["key"] == {"camera": {"make": "Apple", "model": "iPhone 17 Pro"}, "kind": "still"}
     assert applied_save["offset"] == {"warmth": 0.3, "contrast": -0.1}
     shown_after_apply = cli.call("grade", "show", "--file", cam_a1)
     assert shown_after_apply["autoBias"] == {"warmth": 0.3, "contrast": -0.1}
-    assert "picture" not in shown_after_apply
-    listed_keys = [entry["key"] for entry in cli.call("auto", "bias", "list", without_workspace=True)["entries"]]
-    assert {"kind": "still"} in listed_keys
+    left = shown_after_apply["picture"]
+    assert left["vignette"] == 0.25 and len(left["colours"]) == 1, left
+    assert not left.get("warmth") and not left.get("contrast"), left
+    listed = cli.call("auto", "bias", "list", without_workspace=True)["entries"]
+    assert [e["offset"] for e in listed if e["key"] == {"kind": "still"}] == [{"warmth": 0.3, "contrast": -0.1}], listed
     assert cli.call("history", "undo", "--scope", "styles")["edits"][0]["label"] == "Remember My Tweaks"
     restored_a1 = cli.call("grade", "show", "--file", cam_a1)
     assert "autoBias" not in restored_a1 and restored_a1["picture"]["warmth"] == 0.3
@@ -501,6 +504,40 @@ def personal_auto_camera_tags(cli, root):
     from_style_auto = cli.call("auto", "bias", "save-from")
     assert from_style_auto["key"] == {"camera": {"make": "Apple", "model": "iPhone 17 Pro"}, "kind": "still"}
     assert abs(from_style_auto["offset"]["warmth"] - 0.45) < 0.02, from_style_auto
+
+    # Turning tweaks off returns only a slider still where Auto left it
+    assert cli.call("auto", "bias", "clear")["cleared"] is False
+    cli.call("style", "auto", "--controls", "warmth")
+    assert cli.call("auto", "bias", "clear")["cleared"] is True
+    assert abs(cli.call("grade", "show").get("picture", {}).get("warmth", 0) - raw_warmth) < 0.001
+    cli.call("history", "undo", "--scope", "styles")
+    assert abs(cli.call("grade", "show")["picture"]["warmth"] - styled_warmth) < 0.001
+
+    # Turning Normalise Source on moves the tweak off the slider; one Undo puts it back
+    normalised = cli.call("grade", "auto", "auto")
+    assert normalised["autoBias"] == {"warmth": 0.3, "contrast": -0.1}, normalised
+    assert abs(normalised.get("picture", {}).get("warmth", 0) - raw_warmth) < 0.001, normalised
+    cli.call("history", "undo", "--scope", "styles")
+    undone = cli.call("grade", "show")
+    assert "autoBias" not in undone and abs(undone["picture"]["warmth"] - styled_warmth) < 0.001, undone
+
+    # With Normalise Source on, style auto and edit enhance keep the tweak in the file's offset only
+    cli.call("grade", "auto", "auto")
+    cli.call("auto", "bias", "clear")
+    styled = cli.call("style", "auto", "--controls", "warmth")["results"][0]
+    estimated = styled["estimate"]["adjustments"].get("warmth", 0.0)
+    shown = cli.call("grade", "show")
+    assert shown["autoBias"] == {"warmth": 0.3}, shown
+    assert abs(shown.get("picture", {}).get("warmth", 0) - estimated) < 0.001, shown
+    cli.call("media", "select", cam_b1)
+    cli.call("auto", "bias", "clear")
+    cli.call("edit", "enhance", "--steps", "tone")
+    enhanced = cli.call("grade", "show")
+    assert enhanced["autoBias"] == {"contrast": -0.1}, enhanced
+    cli.call("auto", "bias", "remove", "--kind", "still", without_workspace=True)
+    cli.call("history", "undo")
+    cli.call("edit", "enhance", "--steps", "tone")
+    assert cli.call("grade", "show").get("picture") == enhanced.get("picture")
 
 
 @scenario(name="shot_match", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("grading",))

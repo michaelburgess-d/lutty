@@ -1,6 +1,20 @@
 import Foundation
 import LuttyCore
 
+extension Decision {
+    /// Keeps what plain Auto would have set for `controls`, and what remembered tweaks added to the sliders.
+    mutating func recordAuto(controls: Set<StyleAutoControl>, plain: PictureAdjustments, normaliseSourceOn: Bool) {
+        guard !controls.isEmpty else { return }
+        var baseline = autoBiasBaseline ?? plain
+        for control in controls { baseline[keyPath: control.keyPath] = plain[keyPath: control.keyPath] }
+        autoBiasBaseline = baseline
+        guard !normaliseSourceOn else { return }
+        var record = autoBiasSliderRecord ?? AutoBiasSliderRecord()
+        record.record(controls: controls, withoutBias: plain, withBias: picture ?? PictureAdjustments())
+        autoBiasSliderRecord = record.isEmpty ? nil : record
+    }
+}
+
 enum AutoBiasCommands {
     struct CameraRead: Sendable {
         let camera: AutoBiasCameraIdentity?
@@ -44,7 +58,7 @@ enum AutoBiasCommands {
                 decision.autoBias = try entry?.resolvedOffset()
             }
             if before == .off, let activeBias = decision.autoBias, let record = decision.autoBiasSliderRecord {
-                let stripped = record.removingActive(overlapping: activeBias, from: decision.picture ?? PictureAdjustments())
+                let stripped = record.removingActive(from: decision.picture ?? PictureAdjustments(), movedTo: activeBias)
                 decision.picture = stripped.isIdentity ? nil : stripped
                 decision.autoBiasSliderRecord = nil
             }
