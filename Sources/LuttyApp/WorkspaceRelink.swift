@@ -263,6 +263,11 @@ extension Workspace {
         let movesEnhance = librarySlice.enhanceByFile[relink.from] != nil
         let movesNotes = librarySlice.postNotes[relink.from] != nil
         let movesFacts = librarySlice.cameraFacts[relink.from] != nil
+        let movesSnapshots = !(librarySlice.edits[relink.from]?.snapshots ?? []).isEmpty
+            || !(librarySlice.edits[relink.to]?.snapshots ?? []).isEmpty
+            || virtualCopies(of: missing).contains { copy in
+                !(librarySlice.edits[LibraryPathKey.normalizedFilePath(copy.path)]?.snapshots ?? []).isEmpty
+            }
         let mark = workflow.mark(for: missing)
         if mark != .unmarked { librarySlice.marks[relink.from] = mark }
         relink.apply(to: &librarySlice, pending: &pendingLibraryMutations, bookmark: bookmark,
@@ -270,6 +275,7 @@ extension Workspace {
         loadedLibraryFiles.insert(relink.to)
         if movesEnhance { enhancePreferenceRevision += 1 }
         if movesNotes { postNotesRevision += 1 }
+        if movesSnapshots { snapshotsRevision += 1 }
         if movesFacts { picturesChanged() }
         workflow.replaceMarks(librarySlice.marks.isEmpty ? nil : librarySlice.marks)
         if let orders = libraryGlobal.profileGridOrder, let moved = relink.updated(profileGridOrder: orders) {
