@@ -60,14 +60,14 @@ extension Workspace {
                 bases.insert(folder)
                 if destinations.count > 1 { folder.append(path: destination.folderName, directoryHint: .isDirectory) }
                 guard make(folder) else { return nil }
-                let name = source.deletingPathExtension().lastPathComponent + "__" + destination.rawValue
+                let name = source.itemStem + "__" + destination.rawValue
                 files.append(job(source, to: names.allocate(folder.appending(path: "\(name).\(format)")), grade, preset: preset, fills: chosen.fills, settings,
                                  kind: .files))
             }
         }
         var folder: URL?
         if let frame, ready.count >= CarouselBatchPlan.minimumSlideCount {
-            let name = Self.sanitisedExportStem(activeProject?.displayName, fallback: first.deletingPathExtension().lastPathComponent)
+            let name = Self.sanitisedExportStem(activeProject?.displayName, fallback: first.itemStem)
             let place = resolvedCarouselOutputFolder(for: first, preferredSubfolderName: "\(name)-carousel")
             let plan = CarouselBatchPlan.resolve(sources: Array(ready.prefix(CarouselBatchPlan.maximumSlideCount)), directory: place, options: CarouselBatchOptions(frame: frame),
                                                  reserving: reservedExportDestinations, extraSettings: settings)

@@ -2,7 +2,9 @@
 
 Keep several named, independent versions of one photo's or clip's edit — `Warm`, `Mono`, `Client v2`, `Vertical cut` — without duplicating the media file. A **snapshot** freezes the current edit under a name you can return to; a **virtual copy** turns a snapshot into a sibling item in Media that can be developed, compared and exported independently while still pointing at the same source file. Approved for `-NEXT` on 7 Dec 2026.
 
-**Snapshots, first version built on 25 December 2026.** Take, restore and delete named snapshots in History or with `lutty-cli edit snapshot`. They are saved with the file's edit. Not built: previewing a snapshot before restoring it, the summary of what each contains, sharing one as a recipe, and virtual copies, which need a version for every saved edit, mark and export.
+**Snapshots, first version built on 25 December 2026.** Take, restore and delete named snapshots in History or with `lutty-cli edit snapshot`. They are saved with the file's edit. Not built: previewing a snapshot before restoring it, the summary of what each contains, and sharing one as a recipe.
+
+**Virtual copies, first version written on 25 December 2026.** Make, name and delete a copy from the file menu, the Edit menu, the Command Palette or with `lutty-cli media copy`. A copy sits after its file, starts with its edit and exports under its own name. It needs no new table: it is a saved edit under a path that stands for it (`VirtualCopyKey`), and the project’s list of files never names it. Only Photo & Video projects have copies. Not built: stacks and a badge, renaming, copies made from a snapshot, a Copy source in Compare, and copies in Reel, Composite and Automation.
 
 ## Why
 

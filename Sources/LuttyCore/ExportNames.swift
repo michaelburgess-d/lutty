@@ -39,7 +39,7 @@ public struct ExportNames {
         return directory.caseSensitive ? path : path.folding(options: .caseInsensitive, locale: Locale(identifier: "en_US_POSIX"))
     }
 
-    public mutating func allocate(_ original: URL) -> URL {
+    public mutating func allocate(_ original: URL, overwritingExisting: Bool = false) -> URL {
         let baseKey = key(for: original)
         var suffix = nextSuffix[baseKey] ?? 0
         let parent = original.deletingLastPathComponent()
@@ -49,7 +49,7 @@ public struct ExportNames {
             let key = suffix == 0 ? baseKey : key(for: candidate)
             suffix += 1
             var info = stat()
-            if !reserved.contains(key), lstat(candidate.path, &info) != 0 {
+            if !reserved.contains(key), overwritingExisting || lstat(candidate.path, &info) != 0 {
                 reserved.insert(key)
                 nextSuffix[baseKey] = suffix
                 return candidate

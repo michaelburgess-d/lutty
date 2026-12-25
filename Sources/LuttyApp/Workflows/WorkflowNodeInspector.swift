@@ -740,7 +740,7 @@ struct WorkflowNodePaletteView: View {
                     LuttyIconButton(
                         title: "Record Steps…",
                         systemImage: "record.circle",
-                        detail: "Record edits on \(selection.lastPathComponent) directly into this workflow.",
+                        detail: "Record edits on \(selection.itemName) directly into this workflow.",
                         showsTitle: true
                     ) {
                         workspace.beginWorkflowRecording(on: selection)

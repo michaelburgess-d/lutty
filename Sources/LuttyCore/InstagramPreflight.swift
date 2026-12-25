@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import LuttyFoundation
 import ImageIO
 
 /// Severity level for a local export preflight finding.
@@ -50,7 +51,7 @@ public enum InstagramPreflight {
     /// Returns `0` when the URL is unreadable or not an image.
     public static func retainedStillMetadataBytes(at url: URL) -> Int64 {
         guard url.isFileURL,
-              let source = CGImageSourceCreateWithURL(url as CFURL, nil) else {
+              let source = CGImageSourceCreateWithURL(url.mediaFile as CFURL, nil) else {
             return 0
         }
         let index = CGImageSourceGetPrimaryImageIndex(source)

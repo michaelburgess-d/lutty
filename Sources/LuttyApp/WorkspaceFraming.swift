@@ -601,7 +601,7 @@ extension Workspace {
             autoFrameTask = nil
             autoFraming = false
             guard selection == asset, cropEditing else {
-                if status == Self.autoFrameSearching { status = selection?.lastPathComponent ?? "" }
+                if status == Self.autoFrameSearching { status = selection?.itemName ?? "" }
                 return
             }
             let advice: FrameAdvice
@@ -649,7 +649,7 @@ extension Workspace {
         autoFrameTask = nil
         autoFrameRequest += 1
         autoFraming = false
-        if status == Self.autoFrameSearching { status = selection?.lastPathComponent ?? "" }
+        if status == Self.autoFrameSearching { status = selection?.itemName ?? "" }
     }
 
     /// Steps the draft back to how it was before the last Auto Frame suggestion.

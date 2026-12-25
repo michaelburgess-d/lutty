@@ -4,6 +4,7 @@ import CoreImage
 import LuttyAppServices
 import LuttyCore
 import LuttyDesignSystem
+import LuttyFoundation
 import LuttyProject
 import LuttyUnify
 import SwiftUI
@@ -728,7 +729,7 @@ final class FinishScreen: ObservableObject {
     }
 
     /// The shot shown large can't be in the Reel.
-    var isLargeUnreadable: Bool { isReelUnreadable || large.flatMap { reelIfLoaded?.issues[$0.photo] } != nil }
+    var isLargeUnreadable: Bool { isReelUnreadable || large.flatMap { reelIfLoaded?.issues[$0.photo.mediaFile] } != nil }
 
     private func drawLarge() {
         largeTask?.cancel()
@@ -748,7 +749,7 @@ final class FinishScreen: ObservableObject {
         largeTask = Task { [weak self] in
             let image: CGImage?
             if framing == .reel {
-                image = await reel?.picture(of: photo)
+                image = await reel?.picture(of: photo.mediaFile)
             } else {
                 let drawing = Task.detached(priority: .userInitiated) { [grade = state.grade] in
                     framing == .carousel ? try? await pictures.drawSlide(photo, with: grade, frame: slideFrame)
@@ -906,7 +907,7 @@ final class FinishScreen: ObservableObject {
             }
         } catch {
             if error is CancellationError || Task.isCancelled { return .stopped }
-            return .failed(FileManager.default.fileExists(atPath: photo.path) ? .unreadable : .missing)
+            return .failed(FileManager.default.fileExists(atPath: photo.mediaFile.path) ? .unreadable : .missing)
         }
     }
 

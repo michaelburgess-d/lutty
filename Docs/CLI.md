@@ -34,13 +34,15 @@ Pass global options before the command. Each structured command writes one JSON 
 | Exit | Meaning |
 |---|---|
 | 0 | Command ran. A batch can include individual failed jobs. Check `result.failures` and each job's `status`. |
-| 1 | Operational failure. Error codes include `E_MEDIA`, `E_LOOK`, `E_EXISTS`, `E_WORKSPACE`, `E_PLAYBACK`, `E_SCREENSHOT`, `E_PLACES`, `E_UNIFY`, `E_CANCELLED`, and `E_OPERATION`. |
+| 1 | Operational failure. Error codes include `E_MEDIA`, `E_LOOK`, `E_EXISTS`, `E_WORKSPACE`, `E_PLAYBACK`, `E_SCREENSHOT`, `E_PLACES`, `E_UNIFY`, `E_CANCELLED`, and `E_OPERATION`. Also when an export job failed, was cancelled or wrote no file, or its disk is paused because it was full: `result.outputs` still lists the files that were written. |
 | 2 | Invalid command, argument, or option. `error.code` is `E_USAGE`. |
 | 3 | A recognized operation or option is pending. `error.code` is `E_NOT_IMPLEMENTED`, and `error.message` is the feature ID. |
 
 Capability statuses are `ready`, `partial`, and `planned`. A partial command runs its supported options and returns exit 3 for the others. Pending requests leave workspace state untouched. Relative paths resolve against the caller’s working directory. Filenames with spaces are passed as one shell argument. The workspace lock serializes changes across same-workspace commands. Preview operations and export planning leave decisions unchanged.
 
 Success payloads are stable for tests. `media list` includes `items`, `count`, and `current`. `grade show` returns the item decision. Render commands return an absolute `output`, dimensions, and the playback timestamp when applicable. `export plan` returns the preset, jobs, and skipped inputs. `export run` returns per-job results and a failure count. Queue cancellation may report `cancelling` until the worker has released the encoder and its temporary files. Use `export wait` to observe completion. If a destination fills up, jobs on that volume wait until the failed job is retried. A successful visual capture returns `output`, `page`, `window`, and `backend`.
+
+`help COMMAND --json` describes one command and `help --all --json` all of them: `id`, `usage`, `status`, `arguments` (`min`, `max`), `options` (`name`, `takesValue`, `repeatable`, `values`), `changes`, `dryRun` and `projectKinds`. `help --all` also lists every error code. `changes` is `none`, `edits` or `depends` (on the options or arguments). It covers projects, workspaces, settings, saved libraries and the camera, not output files: a command listed as `none` can still write or replace the file you name. The older `frame SOURCE OUTPUT` and `export SOURCE OUTPUT` aren't in the list.
 
 ## Find Frames
 
@@ -235,6 +237,14 @@ For a target-size export, pass a byte cap in the production preset settings, for
 For scene rendering of a Sony RAW still, use `grade input camera-raw`. Video generation frame references with no explicit input inherit the media default, including a detected Apple Log tag. They accept `tint`, with zero as the default for older requests. A style layer can include `halation` beside glow and grain. Look-import results expose ramp analysis, a suggested role, warnings and approximated preset operations. Input styles accept 3DL and Hald tables as well as cube and CLF/CTF files.
 
 Export settings accept `fillColor` for colour fill and `matteColor` and `matteWidth` for borders. A matte sets `padding` even when source and output aspects match. Supported plans accept `dynamicRange=hlg` for HDR video, `colorSpace=srgb|display-p3|adobe-rgb|prophoto-rgb` for stills, `bitDepth=8|16` for PNG/TIFF (and `bitDepth=10` with `hdr=on` on `custom-photo` HEIF), `dpi=1...2400`, `includeMetadata=on|off`, `stripGPS=on|off`, `compression=lzw|none|deflate` for TIFF, `orientation=auto|landscape|portrait` for 300 DPI Print presets, and `viewing=bt1886` for still viewing. Set `codec=h264` to select eight-bit SDR on YouTube presets.
+
+### Virtual copies
+
+`media copy list|create|delete` keeps second versions of a file, each with its own edit, in a Photo & Video project. `media copy create --name Mono --file PATH` starts one from the file's edit; without `--name` it is called Copy 1, Copy 2 and so on. The reply gives each copy a `file`. Use that wherever a command takes a file of the project, such as `picture set --file`, `media select` or `export`. A copy exports as `NAME - Mono`. `media copy delete --name Mono --file PATH` deletes the copy and its edit, never the file.
+
+### Transcript editing
+
+`transcript analyze [--file PATH] [--language auto|BCP47] [--engine auto|apple] [--force]` transcribes a video on this Mac and keeps the result. `transcript show [--after TOKEN_ID] [--limit N]` lists the words with their times in the file and in the edited video. `transcript review fillers|pauses|selection [--min-pause SEC] [--from ID] [--through ID]` suggests cuts and changes nothing. Save its JSON, then `transcript apply REVIEW_PATH --ids ID,ID [--accept-estimated]` makes the chosen cuts as one undo step. A review is refused once the timeline or the transcript has changed, and so is one file of a take that was recorded as separate files.
 
 ### Edit and batch examples
 
@@ -753,6 +763,12 @@ dist/lutty-cli project validate ~/Projects/Autumn.luttyproj
   - `export.newProject.photoPreset` and `export.newProject.videoPreset`: `original`, `lastUsed` or a preset ID.
   - `record.stopCue.onAir` (`recording` or `recordingAndBroadcast`).
   - `timeline.reelPreviewsWhileIdle` (default `true`).
+
+### Undo between commands
+
+Undo and redo steps are saved in the project's `cli-history.json` (100 steps, 4 MiB; the oldest go first). They belong to that project only: Save As leaves them behind, and renaming the package, changing its kind, removing media, relinking, consolidating, or files being found in a new place clears them. If the same edit was changed in Lutty since, `history undo` refuses with `E_HISTORY`. Relinks, Record attachments and Composite steps that write another file aren't kept.
+
+`--enqueue` returns at once with no outputs. `export quick` uses an export's settings only once a file has been written.
 
 ## Guided tutorials, updates and generated reference docs
 

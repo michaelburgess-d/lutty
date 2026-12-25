@@ -8022,6 +8022,21 @@
       "inCLIdoc": true
     },
     {
+      "id": "media copy list",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "media copy create",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "media copy delete",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
       "id": "media missing list",
       "inCapabilities": true,
       "inCLIdoc": true
@@ -8713,6 +8728,26 @@
     },
     {
       "id": "timeline reset",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "transcript analyze",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "transcript show",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "transcript review",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "transcript apply",
       "inCapabilities": true,
       "inCLIdoc": true
     },

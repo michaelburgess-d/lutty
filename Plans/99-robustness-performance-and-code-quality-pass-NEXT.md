@@ -2,7 +2,7 @@
 
 ## First work on the merged app
 
-**Built on 25 December 2026.** Relinking, from the app or CLI and in a Composite, is one step that can be undone. An interrupted relink finishes when the project next opens, and Save As can be cancelled. Every video and photo export is checked before it is delivered, with an optional full scan in Activity and as `export inspect`. Left: the Sony recovery checklist, which needs the camera, and items 1 and 3's checks in the real app.
+**Built on 25 December 2026.** Relinking, from the app or CLI and in a Composite, is one step that can be undone. An interrupted relink finishes when the project next opens, and Save As can be cancelled. Every video and photo export is checked before it is delivered, with an optional full scan in Activity and as `export inspect`. Reel covers, GIF and WebP files are checked too. A file that is moved while its project is open keeps its edits, and Lutty follows it or offers to find it. Left: the Sony recovery checklist, which needs the camera, and items 1 and 3's checks in the real app.
 
 Start these fixes now. The final audit below comes after the release features. Use the [current issues](../Docs/OPEN_ISSUES.md) as leads to reproduce against main, keeping confirmed defects separate from untested risks. Capture the build and fixture for each result.
 

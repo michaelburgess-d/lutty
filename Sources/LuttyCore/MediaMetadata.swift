@@ -1,6 +1,7 @@
 import AVFoundation
 import CoreMedia
 import Foundation
+import LuttyFoundation
 import ImageIO
 import os
 
@@ -345,7 +346,7 @@ public enum MediaMetadataReader {
     private static func readFile(_ source: URL) async -> MediaMetadata {
         var result = MediaMetadata()
         guard source.isFileURL, !Task.isCancelled else { return result }
-        let file = source.resolvingSymlinksInPath()
+        let file = source.mediaFile.resolvingSymlinksInPath()
         guard let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .creationDateKey, .fileSizeKey]),
               values.isRegularFile == true, !Task.isCancelled else { return result }
         result.fileCreationDate = validDate(values.creationDate)

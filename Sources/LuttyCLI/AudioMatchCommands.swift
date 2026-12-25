@@ -1,6 +1,7 @@
 import CoreMedia
 import Foundation
 import LuttyCore
+import LuttyFoundation
 import LuttyWorkflow
 
 enum AudioMatchCommands {
@@ -182,11 +183,12 @@ enum AudioMatchCommands {
         let referenceURL: URL?
         let keepReferenceUnchanged: Bool
         if let rawReference = command["reference"] {
-            let refURL = URL(fileURLWithPath: WorkspaceState.path(rawReference)).standardizedFileURL
-            let isRegular = (try? refURL.resolvingSymlinksInPath()
+            let refURL = URL(fileURLWithPath: WorkspaceState.mediaPath(rawReference)).standardizedFileURL
+            let sourceFile = refURL.mediaFile
+            let isRegular = (try? sourceFile.resolvingSymlinksInPath()
                 .resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
-            guard isRegular, FileManager.default.isReadableFile(atPath: refURL.path) else {
-                throw CLIError.failed("E_MEDIA", "Reference clip is unavailable: \(refURL.lastPathComponent).")
+            guard isRegular, FileManager.default.isReadableFile(atPath: sourceFile.path) else {
+                throw CLIError.failed("E_MEDIA", "Reference clip is unavailable: \(refURL.itemName).")
             }
             guard GradeEngine.isVideo(refURL) else {
                 throw CLIError.usage("Audio Match reference must be a video asset.")

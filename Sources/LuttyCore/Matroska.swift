@@ -2,6 +2,7 @@ import AVFoundation
 import CryptoKit
 import Darwin
 import Foundation
+import LuttyFoundation
 import os
 
 struct FFmpegTools: Sendable {
@@ -292,7 +293,7 @@ enum MatroskaMedia {
 
     private static func localFile(_ source: URL) throws -> URL {
         guard source.isFileURL else { throw LuttyError.message("Choose a local MKV file.") }
-        let resolved = source.standardizedFileURL.resolvingSymlinksInPath()
+        let resolved = source.mediaFile.standardizedFileURL.resolvingSymlinksInPath()
         let attributes = try resolved.resourceValues(forKeys: [.isRegularFileKey, .isReadableKey])
         guard attributes.isRegularFile == true, attributes.isReadable == true else {
             throw LuttyError.message("The selected media must be a readable local file.")
