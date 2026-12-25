@@ -2,6 +2,7 @@ import Compression
 import CoreGraphics
 import CoreMedia
 import CryptoKit
+import Darwin
 import Foundation
 import os
 
@@ -158,7 +159,14 @@ public final class MaskTrackFrameCache: @unchecked Sendable {
     }
 
     public func frameCount(forTrack trackKey: String) -> Int {
-        state.withLock { $0.trackIndices[trackKey]?.count ?? 0 }
+        state.withLock { s in
+            let prefix = "\(trackKey)@"
+            return s.trackIndices.reduce(into: 0) { count, pair in
+                if pair.key == trackKey || pair.key.hasPrefix(prefix) {
+                    count += pair.value.count
+                }
+            }
+        }
     }
 
     public func removeAll(forTrack trackKey: String? = nil) {
@@ -169,10 +177,14 @@ public final class MaskTrackFrameCache: @unchecked Sendable {
                 s.totalBytes = 0
                 return
             }
-            guard let indices = s.trackIndices.removeValue(forKey: trackKey) else { return }
-            for idx in indices {
-                if let removed = s.entries.removeValue(forKey: CacheKey(trackKey: trackKey, frameIndex: idx)) {
-                    s.totalBytes -= removed.bytes
+            let prefix = "\(trackKey)@"
+            let matching = s.trackIndices.keys.filter { $0 == trackKey || $0.hasPrefix(prefix) }
+            for key in matching {
+                guard let indices = s.trackIndices.removeValue(forKey: key) else { continue }
+                for idx in indices {
+                    if let removed = s.entries.removeValue(forKey: CacheKey(trackKey: key, frameIndex: idx)) {
+                        s.totalBytes -= removed.bytes
+                    }
                 }
             }
         }
@@ -421,14 +433,15 @@ public final class MaskTrackHandle: @unchecked Sendable, Equatable {
     /// Decodes frame `index` as an 8-bit grayscale `CGImage`, backed by `MaskTrackFrameCache`.
     public func decodeFrame(at index: Int) -> CGImage? {
         guard records.indices.contains(index) else { return nil }
-        if let cached = frameCache.image(trackKey: key, frameIndex: index) {
+        let cacheKey = "\(key)@\(contentDigest)"
+        if let cached = frameCache.image(trackKey: cacheKey, frameIndex: index) {
             return cached
         }
         guard let pixels = decodePixels(at: index),
               let image = SmartMatteResult.makeGray8Image(pixels: pixels, width: width, height: height) else {
             return nil
         }
-        frameCache.insert(image, bytes: pixels.count, trackKey: key, frameIndex: index)
+        frameCache.insert(image, bytes: pixels.count, trackKey: cacheKey, frameIndex: index)
         return image
     }
 
@@ -549,6 +562,10 @@ public enum MaskTrackStore {
         guard FileManager.default.createFile(atPath: stagedURL.path, contents: nil) else {
             throw LuttyError.message("Could not create staged mask track pack.")
         }
+        var published = false
+        defer {
+            if !published { try? FileManager.default.removeItem(at: stagedURL) }
+        }
         do {
             let handle = try FileHandle(forWritingTo: stagedURL)
             defer { try? handle.close() }
@@ -612,17 +629,25 @@ public enum MaskTrackStore {
             try handle.seek(toOffset: 0)
             try handle.write(contentsOf: header)
             try handle.synchronize()
-        } catch {
-            try? FileManager.default.removeItem(at: stagedURL)
-            throw error
         }
 
-        // Publish atomically over `url`.
-        if FileManager.default.fileExists(atPath: url.path) {
-            _ = try FileManager.default.replaceItemAt(url, withItemAt: stagedURL)
-        } else {
-            try FileManager.default.moveItem(at: stagedURL, to: url)
+        // Publish atomically over `url` with a single rename so an existing pack is never missing.
+        var renameErrno: Int32 = 0
+        let renamed = stagedURL.withUnsafeFileSystemRepresentation { src in
+            url.withUnsafeFileSystemRepresentation { dst in
+                guard let src, let dst else {
+                    renameErrno = EINVAL
+                    return Int32(-1)
+                }
+                let result = Darwin.rename(src, dst)
+                if result != 0 { renameErrno = errno }
+                return result
+            }
         }
+        guard renamed == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: renameErrno) ?? .EIO)
+        }
+        published = true
     }
 
     /// Writes a `.lmask` v1 pack atomically to `url`.

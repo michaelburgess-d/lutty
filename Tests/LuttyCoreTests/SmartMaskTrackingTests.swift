@@ -233,6 +233,33 @@ struct SmartMaskTrackingTests {
         // Where frames are further apart, so is the reach of each.
         #expect(shows(56))
         #expect(matte.resolvedImage(atEditedTime: 43.0 / 30, timeline: TimelineEdits()) == nil)
+
+        // 7. Rewriting a mask track pack with the same key must not serve stale frames from MaskTrackFrameCache.
+        let sharedCache = MaskTrackFrameCache(maxFramesPerTrack: 8, maxTotalBytes: 1024 * 1024)
+        let rewriteURL = dir.appending(path: "rewrite.lmask")
+        try MaskTrackStore.writePack(
+            to: rewriteURL, width: width, height: height,
+            frames: [MaskTrackFrameInput(pts: .zero, pixels: [UInt8](repeating: 40, count: width * height))],
+            cuts: [], coverage: [MaskTrackRange(start: 0, end: 1)]
+        )
+        let firstHandle = try MaskTrackStore.open(fileURL: rewriteURL, key: "same-key", frameCache: sharedCache)
+        let firstImg = try #require(firstHandle.decodeFrame(at: 0))
+        #expect(try #require(SmartMatteRefinement.extractGray8(from: firstImg)).first == 40)
+
+        try MaskTrackStore.writePack(
+            to: rewriteURL, width: width, height: height,
+            frames: [MaskTrackFrameInput(pts: .zero, pixels: [UInt8](repeating: 200, count: width * height))],
+            cuts: [], coverage: [MaskTrackRange(start: 0, end: 1)]
+        )
+        let secondHandle = try MaskTrackStore.open(fileURL: rewriteURL, key: "same-key", frameCache: sharedCache)
+        let secondImg = try #require(secondHandle.decodeFrame(at: 0))
+        #expect(try #require(SmartMatteRefinement.extractGray8(from: secondImg)).first == 200)
+        // The older handle still reads its own pack's frame without cross-poisoning.
+        let firstAgain = try #require(firstHandle.decodeFrame(at: 0))
+        #expect(try #require(SmartMatteRefinement.extractGray8(from: firstAgain)).first == 40)
+        #expect(sharedCache.frameCount(forTrack: "same-key") == 2)
+        sharedCache.removeAll(forTrack: "same-key")
+        #expect(sharedCache.frameCount(forTrack: "same-key") == 0)
     }
 
     @Test func guidedFilterAndBrushOverSmartMaskOrderAndParity() throws {
