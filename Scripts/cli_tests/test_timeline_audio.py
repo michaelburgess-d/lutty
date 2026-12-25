@@ -364,6 +364,77 @@ def nle_timeline(cli, root):
     cli.call("history", "redo")
     assert [seg["gainDB"] for seg in cli.call("timeline", "list")["segments"]] == [0, 0]
 
+    # 12. Plan 21 step 2: `timeline level-dialogue` (--dry-run, apply, peak limit, non-speech untouched, idempotence, undo).
+    speech_expr = "(0.5*sin(2*PI*550*t)+0.35*sin(2*PI*1100*t)+0.15*sin(2*PI*1800*t))*(0.05+0.475*(1-cos(2*PI*4*t)))"
+    dialogue_expr = (
+        f"lt(t,1.2)*0.12*{speech_expr}"
+        f"+gte(t,1.2)*lt(t,2.4)*0.30*{speech_expr}"
+        f"+gte(t,2.4)*lt(t,3.6)*0.45*{speech_expr}"
+        f"+gte(t,3.6)*lt(t,4.8)*0.15*sin(2*PI*1000*t)"
+        f"+gte(t,4.8)*(0.12*{speech_expr}+between(t,5.30,5.305)*0.75*sin(2*PI*8000*t))"
+    )
+    dialogue_clip = root / "dialogue-level.mov"
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+            "-f", "lavfi", "-i", "color=c=0x304050:s=64x36:r=30:d=6.0",
+            "-f", "lavfi", "-i", f"aevalsrc='{dialogue_expr}':s=48000:d=6.0",
+            "-filter_complex", "[1:a]aformat=channel_layouts=stereo[a]",
+            "-map", "0:v", "-map", "[a]",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", "-shortest", str(dialogue_clip),
+        ],
+        check=True,
+        timeout=30,
+    )
+    cli.call("media", "add", str(dialogue_clip))
+    cli.call("media", "select", str(dialogue_clip))
+    for split_t in ("1.2", "2.4", "3.6", "4.8"):
+        cli.call("timeline", "split", split_t)
+    dlg_segs = cli.call("timeline", "list")["segments"]
+    assert len(dlg_segs) == 5 and all(seg["gainDB"] == 0 for seg in dlg_segs), dlg_segs
+
+    # Dry run reports per-shot suggestions without mutating the workspace or history.
+    lock_path = Path(str(cli.workspace) + ".lock")
+    lock_path.unlink(missing_ok=True)
+    before_dry = digest(cli.workspace)
+    hist_before_dry = len(cli.call("history", "list")["undo"])
+    dry_level = cli.call("timeline", "level-dialogue", "--dry-run")
+    assert not lock_path.exists()
+    assert digest(cli.workspace) == before_dry
+    assert len(cli.call("history", "list")["undo"]) == hist_before_dry
+    assert dry_level["dryRun"] is True and dry_level["applied"] is False and dry_level["changed"] is True, dry_level
+    assert len(dry_level["shots"]) == 5 and dry_level["speechShotCount"] == 4, dry_level
+    dry_shots = dry_level["shots"]
+    assert dry_shots[0]["hasClearSpeech"] and dry_shots[0]["suggestedGainDB"] > 1.0, dry_shots[0]
+    assert dry_shots[2]["hasClearSpeech"] and dry_shots[2]["suggestedGainDB"] < -1.0, dry_shots[2]
+    assert abs(dry_shots[0]["speechLUFSAfter"] - dry_shots[2]["speechLUFSAfter"]) <= 0.5, (dry_shots[0], dry_shots[2])
+    assert not dry_shots[3]["hasClearSpeech"] and not dry_shots[3]["changed"], dry_shots[3]
+    assert dry_shots[3]["suggestedGainDB"] == 0 and dry_shots[3]["reason"] == "noClearSpeech", dry_shots[3]
+    assert dry_shots[4]["hasClearSpeech"] and "heldBackByPeakLimit" in dry_shots[4]["flags"], dry_shots[4]
+    assert dry_shots[4]["suggestedGainDB"] < dry_shots[0]["suggestedGainDB"], (dry_shots[4], dry_shots[0])
+    assert dry_shots[4]["truePeakAfterDBTP"] <= -1.0 + 1e-6, dry_shots[4]
+
+    # Apply sets shot volumes in one undo step labelled "Level Dialogue".
+    applied_level = cli.call("timeline", "level-dialogue")
+    assert applied_level["dryRun"] is False and applied_level["applied"] is True and applied_level["changed"] is True, applied_level
+    assert applied_level["message"].startswith("Levelled "), applied_level
+    assert cli.call("history", "list")["undo"][0]["label"] == "Level Dialogue"
+    assert [seg["gainDB"] for seg in applied_level["segments"]] == [s["suggestedGainDB"] for s in applied_level["shots"]], applied_level
+    assert applied_level["segments"][3]["gainDB"] == 0, applied_level["segments"][3]
+
+    # Running a second time changes nothing and adds no undo step.
+    after_apply = digest(cli.workspace)
+    hist_after_apply = len(cli.call("history", "list")["undo"])
+    second_level = cli.call("timeline", "level-dialogue")
+    assert second_level["applied"] is False and second_level["changed"] is False and second_level["changedCount"] == 0, second_level
+    assert second_level["message"], second_level
+    assert digest(cli.workspace) == after_apply
+    assert len(cli.call("history", "list")["undo"]) == hist_after_apply
+
+    # One timeline undo restores all 5 shots to 0 dB.
+    cli.call("history", "undo", "--scope", "timeline")
+    assert [seg["gainDB"] for seg in cli.call("timeline", "list")["segments"]] == [0, 0, 0, 0, 0]
+
 
 @scenario(name="speed_ramps_conform", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("timeline",))
 def speed_ramps_conform(cli, root):
