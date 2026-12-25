@@ -2,6 +2,7 @@
 import CoreGraphics
 @preconcurrency import CoreImage
 import CoreMedia
+import CoreVideo
 import Foundation
 import ImageIO
 import Vision
@@ -130,16 +131,17 @@ public enum CompositeAnalysis {
         }
     }
 
-    /// Target interval between lightweight full-recording scan frames (seconds).
+    /// Target interval between sequential whole-recording scan frames (seconds).
     public static let defaultScanStepSeconds: Double = 2.0
-    /// Modest regular interval at which full Vision face/text + panel analysis runs even when frames look static.
+    /// Modest regular interval at which full Vision face/text + panel analysis runs even when frames are static.
     public static let periodicFullAnalysisIntervalSeconds: Double = 60.0
 
-    /// Scans the whole recording at roughly `defaultScanStepSeconds` intervals (with `sampleCount` acting as a minimum
-    /// floor that cannot reduce coverage), compares small frames for picture changes, runs full Vision face/text and
-    /// panel analysis at start, end, every change (plus the frame immediately before each change), after any decode
-    /// failure, and every `periodicFullAnalysisIntervalSeconds`, records actual decoded frame timestamps, scans audio
-    /// silence bounds, and returns the analyzed `CompositeRegionDetectionResult`.
+    /// Scans the whole recording sequentially with `AVAssetReader` at roughly `defaultScanStepSeconds`
+    /// intervals (with `sampleCount` acting as a minimum floor that cannot reduce coverage). Runs full Vision
+    /// face/text and panel analysis on every sampled frame, skipping only when a frame is practically identical
+    /// to the last analysed frame under a strict local 16×9 grid check (and never skipping past
+    /// `periodicFullAnalysisIntervalSeconds` or at start/end). Records actual decoded frame timestamps, scans
+    /// audio silence bounds, and returns the analyzed `CompositeRegionDetectionResult`.
     public static func detectRegions(
         at recordingURL: URL,
         sampleCount: Int = 8,
@@ -232,176 +234,223 @@ public enum CompositeAnalysis {
         let minSamples = max(1, sampleCount)
         let coverageSamples = Int(floor(durationSeconds / defaultScanStepSeconds)) + 1
         let scanCount = max(minSamples, coverageSamples)
-
-        let timestamps: [Double]
-        if scanCount == 1 {
-            timestamps = [min(max(0, durationSeconds * 0.5), max(0, durationSeconds - 1e-3))]
+        let effectiveStep: Double
+        if scanCount <= 1 {
+            effectiveStep = durationSeconds
         } else if scanCount == minSamples && coverageSamples < minSamples {
-            timestamps = (0..<scanCount).map { idx in
-                let frac = (Double(idx) + 0.5) / Double(scanCount)
-                return min(max(0, durationSeconds - 1e-3), max(0, frac * durationSeconds))
-            }
+            effectiveStep = max(0.05, durationSeconds / Double(scanCount))
         } else {
-            let maxTime = max(0, durationSeconds - min(0.05, durationSeconds * 0.01))
-            let step = maxTime / Double(scanCount - 1)
-            timestamps = (0..<scanCount).map { Double($0) * step }
+            effectiveStep = min(defaultScanStepSeconds, max(0.05, durationSeconds / Double(scanCount - 1)))
         }
-
-        let effectiveStep = scanCount > 1 ? (durationSeconds / Double(scanCount)) : durationSeconds
 
         var observations: [CompositeRegionSampleObservation] = []
         var decodedScanTimes: [Double] = []
         var failedSampleTimes: [Double] = []
+        var scannedFrameCount = 0
+        var fullAnalysisCount = 0
         decodedScanTimes.reserveCapacity(scanCount)
+        observations.reserveCapacity(scanCount)
 
-        func resolvedActualSeconds(_ actual: CMTime, fallback: Double) -> Double {
-            if actual.isNumeric && actual.seconds.isFinite {
-                return min(durationSeconds, max(0.0, actual.seconds))
+        let ciContext = CIContext(options: [
+            .cacheIntermediates: false,
+            .workingColorSpace: GradeEngine.sRGB,
+        ])
+
+        var lastSampledSec: Double?
+        var lastSampledObservation: CompositeRegionSampleObservation?
+        var lastFullSec: Double = -.infinity
+        var lastFullRaster: RasterBuffer?
+        var sawDecodeFailureSinceLastSample = false
+
+        func recordMissingTail(after startSec: Double) {
+            let step = max(0.1, effectiveStep)
+            var t = max(0.0, startSec + step)
+            while t <= durationSeconds + 1e-4 {
+                failedSampleTimes.append(min(durationSeconds, t))
+                t += step
             }
-            return min(durationSeconds, max(0.0, fallback))
-        }
-
-        if scanCount <= max(minSamples, 6) {
-            // Short clip: decode directly at analysis resolution once per frame.
-            let fullGenerator = AVAssetImageGenerator(asset: asset)
-            fullGenerator.appliesPreferredTrackTransform = true
-            fullGenerator.maximumSize = CGSize(width: 640, height: 360)
-            let tol = CMTime(seconds: min(0.25, max(0.02, effectiveStep * 0.25)), preferredTimescale: 600)
-            fullGenerator.requestedTimeToleranceBefore = tol
-            fullGenerator.requestedTimeToleranceAfter = tol
-
-            observations.reserveCapacity(scanCount)
-            for (idx, requestedSeconds) in timestamps.enumerated() {
-                try Task.checkCancellation()
-                let cmTime = CMTime(seconds: requestedSeconds, preferredTimescale: 600)
-                do {
-                    let (cgImage, actualCMTime) = try await fullGenerator.image(at: cmTime)
-                    try Task.checkCancellation()
-                    let actualSec = resolvedActualSeconds(actualCMTime, fallback: requestedSeconds)
-                    decodedScanTimes.append(actualSec)
-                    observations.append(analyzeFrame(cgImage, at: actualSec))
-                } catch is CancellationError {
-                    throw CancellationError()
-                } catch {
-                    failedSampleTimes.append(requestedSeconds)
-                }
-                progress?(0.90 * Double(idx + 1) / Double(max(1, scanCount)))
-            }
-        } else {
-            // Full-recording two-tier scan: lightweight 160x90 change sweep + full 640x360 Vision analysis at
-            // start, end, visual changes (pinning both pre-change and at-change frames), decode recoveries, and
-            // every `periodicFullAnalysisIntervalSeconds`.
-            let scanGenerator = AVAssetImageGenerator(asset: asset)
-            scanGenerator.appliesPreferredTrackTransform = true
-            scanGenerator.maximumSize = CGSize(width: 160, height: 90)
-            let scanTol = CMTime(seconds: min(0.85, max(0.02, effectiveStep * 0.40)), preferredTimescale: 600)
-            scanGenerator.requestedTimeToleranceBefore = scanTol
-            scanGenerator.requestedTimeToleranceAfter = scanTol
-
-            let fullGenerator = AVAssetImageGenerator(asset: asset)
-            fullGenerator.appliesPreferredTrackTransform = true
-            fullGenerator.maximumSize = CGSize(width: 640, height: 360)
-            let fullTol = CMTime(seconds: 0.05, preferredTimescale: 600)
-            fullGenerator.requestedTimeToleranceBefore = fullTol
-            fullGenerator.requestedTimeToleranceAfter = fullTol
-
-            var lastAnalyzedIndex: Int?
-            var lastFullTime: Double = -.infinity
-            var lastFullThumb: ScanThumbnail?
-            var prevThumb: ScanThumbnail?
-            var prevActualTime: Double?
-            var prevActualCMTime: CMTime?
-            var prevScanIndex: Int?
-            var prevScanFailed = false
-
-            func runFullAnalysis(at cmTime: CMTime, fallbackSeconds: Double, index: Int) async throws -> Bool {
-                try Task.checkCancellation()
-                do {
-                    let (fullImage, fullActual) = try await fullGenerator.image(at: cmTime)
-                    try Task.checkCancellation()
-                    let fullSec = resolvedActualSeconds(fullActual, fallback: fallbackSeconds)
-                    if let prevObs = observations.last, abs(prevObs.timeSeconds - fullSec) < 1e-4 {
-                        lastAnalyzedIndex = index
-                        return true
-                    }
-                    observations.append(analyzeFrame(fullImage, at: fullSec))
-                    lastAnalyzedIndex = index
-                    lastFullTime = fullSec
-                    return true
-                } catch is CancellationError {
-                    throw CancellationError()
-                } catch {
-                    failedSampleTimes.append(fallbackSeconds)
-                    return false
-                }
-            }
-
-            for (idx, requestedSeconds) in timestamps.enumerated() {
-                try Task.checkCancellation()
-                let cmTime = CMTime(seconds: requestedSeconds, preferredTimescale: 600)
-                do {
-                    let (thumbImage, actualCMTime) = try await scanGenerator.image(at: cmTime)
-                    try Task.checkCancellation()
-                    let actualSec = resolvedActualSeconds(actualCMTime, fallback: requestedSeconds)
-                    let thumb = makeScanThumbnail(thumbImage)
-
-                    let changedFromPrev = prevThumb.map { thumbnailsDiffer($0, thumb) } ?? false
-                    let changedFromLastFull = lastFullThumb.map { thumbnailsDiffer($0, thumb) } ?? false
-                    let frameChanged = changedFromPrev || changedFromLastFull
-                    let periodicDue = (actualSec - lastFullTime) >= periodicFullAnalysisIntervalSeconds
-                    let isEndpoint = (idx == 0 || idx == scanCount - 1)
-                    let shouldAnalyze = isEndpoint || frameChanged || periodicDue || prevScanFailed
-
-                    var analyzedOK = true
-                    if shouldAnalyze {
-                        // Pin the last pre-change frame so transition boundaries stay tight to within one scan step.
-                        if frameChanged,
-                           let prevIdx = prevScanIndex,
-                           lastAnalyzedIndex != prevIdx,
-                           let prevCM = prevActualCMTime,
-                           let prevSec = prevActualTime {
-                            _ = try await runFullAnalysis(at: prevCM, fallbackSeconds: prevSec, index: prevIdx)
-                        }
-                        analyzedOK = try await runFullAnalysis(at: actualCMTime, fallbackSeconds: actualSec, index: idx)
-                        if analyzedOK {
-                            lastFullThumb = thumb
-                        }
-                    }
-
-                    if analyzedOK {
-                        decodedScanTimes.append(actualSec)
-                        prevThumb = thumb
-                        prevActualTime = actualSec
-                        prevActualCMTime = actualCMTime
-                        prevScanIndex = idx
-                        prevScanFailed = false
-                    } else {
-                        prevThumb = nil
-                        prevActualTime = nil
-                        prevActualCMTime = nil
-                        prevScanIndex = nil
-                        prevScanFailed = true
-                    }
-                } catch is CancellationError {
-                    throw CancellationError()
-                } catch {
-                    // Pin the last good frame before a decode failure so the unsure gap begins right after it.
-                    if let prevIdx = prevScanIndex,
-                       lastAnalyzedIndex != prevIdx,
-                       let prevCM = prevActualCMTime,
-                       let prevSec = prevActualTime {
-                        _ = try await runFullAnalysis(at: prevCM, fallbackSeconds: prevSec, index: prevIdx)
-                    }
-                    failedSampleTimes.append(requestedSeconds)
-                    prevThumb = nil
-                    prevActualTime = nil
-                    prevActualCMTime = nil
-                    prevScanIndex = nil
-                    prevScanFailed = true
-                }
-                progress?(0.90 * Double(idx + 1) / Double(max(1, scanCount)))
+            if failedSampleTimes.isEmpty {
+                failedSampleTimes.append(0.0)
             }
         }
+
+        func fillHeldFrames(from prevSec: Double, to targetSec: Double, using observation: CompositeRegionSampleObservation, includeTarget: Bool) {
+            let step = max(0.05, effectiveStep)
+            var t = prevSec + step
+            let limit = includeTarget ? targetSec + 1e-4 : targetSec - 0.15
+            while t < limit {
+                let clamped = min(durationSeconds, min(targetSec, t))
+                var held = observation
+                held.timeSeconds = clamped
+                observations.append(held)
+                decodedScanTimes.append(clamped)
+                t += step
+            }
+            if includeTarget, let last = decodedScanTimes.last, targetSec - last > 0.05 {
+                let clamped = min(durationSeconds, targetSec)
+                var held = observation
+                held.timeSeconds = clamped
+                observations.append(held)
+                decodedScanTimes.append(clamped)
+            }
+        }
+
+        func analyzeSampleBuffer(_ sampleBuffer: CMSampleBuffer, at actualSec: Double, forceFull: Bool) -> Bool {
+            guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer),
+                  let cgImage = renderAnalysisCGImage(
+                      from: pixelBuffer,
+                      geometry: geometry,
+                      ciContext: ciContext,
+                      maxWidth: 640,
+                      maxHeight: 360
+                  ) else {
+                failedSampleTimes.append(actualSec)
+                lastFullRaster = nil
+                sawDecodeFailureSinceLastSample = true
+                return false
+            }
+
+            scannedFrameCount += 1
+            let compareRaster = downsampleRGBA(cgImage, maxWidth: 160, maxHeight: 90)
+            let periodicDue = (actualSec - lastFullSec) >= periodicFullAnalysisIntervalSeconds
+            let canReuseLast: Bool
+            if !forceFull,
+               !periodicDue,
+               !sawDecodeFailureSinceLastSample,
+               let prevFullRaster = lastFullRaster,
+               lastSampledObservation != nil,
+               framesPracticallyIdentical(prevFullRaster, compareRaster) {
+                canReuseLast = true
+            } else {
+                canReuseLast = false
+            }
+
+            let observation: CompositeRegionSampleObservation
+            if canReuseLast, var reused = lastSampledObservation {
+                reused.timeSeconds = actualSec
+                observation = reused
+            } else {
+                observation = analyzeFrame(cgImage, at: actualSec)
+                fullAnalysisCount += 1
+                lastFullSec = actualSec
+                lastFullRaster = compareRaster
+            }
+
+            if let prev = observations.last, abs(prev.timeSeconds - actualSec) < 1e-4 {
+                observations[observations.count - 1] = observation
+            } else {
+                observations.append(observation)
+            }
+            decodedScanTimes.append(actualSec)
+            lastSampledSec = actualSec
+            lastSampledObservation = observation
+            sawDecodeFailureSinceLastSample = false
+            return true
+        }
+
+        // Single sequential pass with AVAssetReader (no per-frame seeking), wrapped in autoreleasepool
+        // so decoded buffers and Core Image / Vision temporaries stay bounded over multi-hour classes.
+        do {
+            let reader = try AVAssetReader(asset: asset)
+            let decodeSettings: [String: Any] = [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            ]
+            let output = AVAssetReaderTrackOutput(track: videoTrack, outputSettings: decodeSettings)
+            output.alwaysCopiesSampleData = false
+            guard reader.canAdd(output) else {
+                recordMissingTail(after: -effectiveStep)
+                throw LuttyError.message("Could not set up sequential reader.")
+            }
+            reader.add(output)
+            guard reader.startReading() else {
+                recordMissingTail(after: -effectiveStep)
+                throw LuttyError.message("Could not start sequential reader.")
+            }
+            defer { reader.cancelReading() }
+
+            var nextTargetTime = 0.0
+            var lastDecodedEndSec = 0.0
+            var trailingBuffer: CMSampleBuffer?
+
+            while true {
+                try Task.checkCancellation()
+                var reachedEOF = false
+                autoreleasepool {
+                    guard let sampleBuffer = output.copyNextSampleBuffer() else {
+                        reachedEOF = true
+                        return
+                    }
+                    let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+                    guard pts.isNumeric, pts.seconds.isFinite else {
+                        let fallback = min(durationSeconds, max(0.0, nextTargetTime))
+                        failedSampleTimes.append(fallback)
+                        lastFullRaster = nil
+                        sawDecodeFailureSinceLastSample = true
+                        return
+                    }
+                    let actualSec = min(durationSeconds, max(0.0, pts.seconds))
+                    let dur = CMSampleBufferGetDuration(sampleBuffer)
+                    let frameDur = (dur.isNumeric && dur.seconds.isFinite && dur.seconds > 0) ? dur.seconds : 0.0
+                    lastDecodedEndSec = max(lastDecodedEndSec, min(durationSeconds, actualSec + frameDur))
+
+                    if lastSampledSec != nil && actualSec < nextTargetTime - 1e-4 {
+                        // Only hold the final trailing buffer near EOF so normal scanning holds zero buffers.
+                        if actualSec >= max(0.0, durationSeconds - effectiveStep) {
+                            trailingBuffer = sampleBuffer
+                        }
+                        return
+                    }
+
+                    trailingBuffer = nil
+                    if !sawDecodeFailureSinceLastSample,
+                       let prevSec = lastSampledSec,
+                       let prevObs = lastSampledObservation,
+                       actualSec - prevSec > effectiveStep * 1.25 {
+                        // Sequential VFR hold: no frames existed in the stream between prevSec and actualSec.
+                        fillHeldFrames(from: prevSec, to: actualSec, using: prevObs, includeTarget: false)
+                    }
+
+                    let isFirst = (lastSampledSec == nil)
+                    _ = analyzeSampleBuffer(sampleBuffer, at: actualSec, forceFull: isFirst)
+                    nextTargetTime = actualSec + effectiveStep
+                    progress?(0.90 * min(1.0, actualSec / durationSeconds))
+                }
+                if reachedEOF { break }
+            }
+
+            if reader.status == .completed {
+                if let trailing = trailingBuffer {
+                    try Task.checkCancellation()
+                    autoreleasepool {
+                        let pts = CMSampleBufferGetPresentationTimeStamp(trailing)
+                        if pts.isNumeric, pts.seconds.isFinite {
+                            let trailingSec = min(durationSeconds, max(0.0, pts.seconds))
+                            if lastSampledSec == nil || trailingSec > (lastSampledSec ?? -1.0) + 0.05 {
+                                _ = analyzeSampleBuffer(trailing, at: trailingSec, forceFull: true)
+                            }
+                        }
+                    }
+                    trailingBuffer = nil
+                }
+                if !sawDecodeFailureSinceLastSample,
+                   let prevSec = lastSampledSec,
+                   let prevObs = lastSampledObservation,
+                   lastDecodedEndSec - prevSec > effectiveStep * 0.5 {
+                    fillHeldFrames(from: prevSec, to: lastDecodedEndSec, using: prevObs, includeTarget: true)
+                }
+            } else {
+                trailingBuffer = nil
+                recordMissingTail(after: lastSampledSec ?? -effectiveStep)
+            }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            if failedSampleTimes.isEmpty {
+                recordMissingTail(after: lastSampledSec ?? -effectiveStep)
+            }
+        }
+
+        progress?(0.90)
 
         try Task.checkCancellation()
         let silenceBounds: (start: Double?, end: Double?)
@@ -422,7 +471,7 @@ public enum CompositeAnalysis {
             sampleTimes: decodedScanTimes,
             failedTimes: failedSampleTimes,
             durationSeconds: durationSeconds,
-            maxContiguousGapSeconds: max(4.5, effectiveStep * 2.5)
+            nominalStepSeconds: effectiveStep
         )
 
         let result = CompositeRegions.analyze(
@@ -436,9 +485,9 @@ public enum CompositeAnalysis {
             hasAudio: hasAudio,
             failedSampleTimes: failedSampleTimes,
             checkedRanges: checkedRanges,
-            scannedFrameCount: scanCount,
-            fullAnalysisCount: observations.count,
-            boundaryPadSeconds: effectiveStep
+            scannedFrameCount: max(scannedFrameCount, decodedScanTimes.count),
+            fullAnalysisCount: fullAnalysisCount,
+            boundaryPadSeconds: nil
         )
         progress?(1.0)
         return result
@@ -599,124 +648,126 @@ public enum CompositeAnalysis {
         return (trimStart, trimEnd)
     }
 
-    // MARK: - Lightweight Whole-Recording Change Detection
+    // MARK: - Strict Local Practically-Identical Skip & Frame Rendering
 
-    private struct ScanThumbnail {
-        let width: Int
-        let height: Int
-        let rgba: [UInt8]
-        let cellMeans: [(r: Double, g: Double, b: Double)]
-        let rowEdges: [Double]
-        let colEdges: [Double]
+    private static func renderAnalysisCGImage(
+        from pixelBuffer: CVPixelBuffer,
+        geometry: VideoFrameGeometry,
+        ciContext: CIContext,
+        maxWidth: Int,
+        maxHeight: Int
+    ) -> CGImage? {
+        let raw = CIImage(cvPixelBuffer: pixelBuffer)
+        let oriented = geometry.present(raw, cleanRect: CVImageBufferGetCleanRect(pixelBuffer))
+        let extent = oriented.extent
+        guard !extent.isEmpty, extent.width > 0, extent.height > 0 else { return nil }
+        let scale = min(1.0, min(Double(maxWidth) / Double(extent.width), Double(maxHeight) / Double(extent.height)))
+        var image = oriented
+        if extent.origin != .zero {
+            image = image.transformed(by: CGAffineTransform(translationX: -extent.minX, y: -extent.minY))
+        }
+        if scale < 0.999 {
+            image = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        }
+        let targetRect = CGRect(
+            x: 0,
+            y: 0,
+            width: max(4, Int((Double(extent.width) * scale).rounded())),
+            height: max(4, Int((Double(extent.height) * scale).rounded()))
+        )
+        return ciContext.createCGImage(image.cropped(to: targetRect), from: targetRect)
     }
 
-    private static func makeScanThumbnail(_ cgImage: CGImage) -> ScanThumbnail {
-        let raster = downsampleRGBA(cgImage, maxWidth: 64, maxHeight: 36)
-        let w = raster.width
-        let h = raster.height
-        let rgba = raster.rgba
-        let luma = raster.luma
+    /// Strict local comparison on a 160×90 raster divided into a 16×9 grid (144 cells).
+    /// Returns `true` only when no single cell changed meaningfully and overall changed pixels are < 0.5%,
+    /// so even one small changed camera tile or chat badge triggers full Vision analysis.
+    private static func framesPracticallyIdentical(_ a: RasterBuffer, _ b: RasterBuffer) -> Bool {
+        guard a.width == b.width, a.height == b.height, a.rgba.count == b.rgba.count else {
+            return false
+        }
+        let w = a.width
+        let h = a.height
+        let pixelCount = w * h
+        guard pixelCount > 0 else { return false }
 
-        let gridCols = 8
-        let gridRows = 6
-        var cellMeans: [(r: Double, g: Double, b: Double)] = []
-        cellMeans.reserveCapacity(gridCols * gridRows)
+        let gridCols = 16
+        let gridRows = 9
+        let pixelDiffThreshold = 12
+        var totalChangedPixels = 0
+
         for gy in 0..<gridRows {
             let y0 = (gy * h) / gridRows
             let y1 = max(y0 + 1, ((gy + 1) * h) / gridRows)
             for gx in 0..<gridCols {
                 let x0 = (gx * w) / gridCols
                 let x1 = max(x0 + 1, ((gx + 1) * w) / gridCols)
-                var sr = 0.0
-                var sg = 0.0
-                var sb = 0.0
-                var count = 0
+                var cellPixels = 0
+                var cellChanged = 0
+                var sumDiff = 0.0
                 for y in y0..<min(h, y1) {
                     let row = y * w
                     for x in x0..<min(w, x1) {
                         let off = (row + x) * 4
-                        sr += Double(rgba[off])
-                        sg += Double(rgba[off + 1])
-                        sb += Double(rgba[off + 2])
+                        let dr = abs(Int(a.rgba[off]) - Int(b.rgba[off]))
+                        let dg = abs(Int(a.rgba[off + 1]) - Int(b.rgba[off + 1]))
+                        let db = abs(Int(a.rgba[off + 2]) - Int(b.rgba[off + 2]))
+                        sumDiff += Double(dr + dg + db) / 3.0
+                        if max(dr, max(dg, db)) > pixelDiffThreshold {
+                            cellChanged += 1
+                            totalChangedPixels += 1
+                        }
+                        cellPixels += 1
+                    }
+                }
+                guard cellPixels > 0 else { continue }
+                let cellMeanDiff = sumDiff / Double(cellPixels)
+                let cellChangedFrac = Double(cellChanged) / Double(cellPixels)
+                if cellMeanDiff >= 5.0 || cellChangedFrac >= 0.10 {
+                    return false
+                }
+            }
+        }
+        return Double(totalChangedPixels) / Double(pixelCount) < 0.005
+    }
+
+    /// Extracts an 8×8 luma thumbnail for one panel so `CompositeRegions` can spot person changes even
+    /// when a name label disappears.
+    private static func extractTileThumbnail(
+        _ rect: CompositeRect,
+        in raster: RasterBuffer
+    ) -> CompositeRegionTileThumbnail {
+        let w = raster.width
+        let h = raster.height
+        let x0 = max(0, min(w - 1, Int((rect.x * Double(w)).rounded(.down))))
+        let x1 = max(x0 + 1, min(w, Int(((rect.x + rect.width) * Double(w)).rounded(.up))))
+        let y0 = max(0, min(h - 1, Int((rect.y * Double(h)).rounded(.down))))
+        let y1 = max(y0 + 1, min(h, Int(((rect.y + rect.height) * Double(h)).rounded(.up))))
+        let pw = max(1, x1 - x0)
+        let ph = max(1, y1 - y0)
+
+        var values: [UInt8] = []
+        values.reserveCapacity(64)
+        for gy in 0..<8 {
+            let sy0 = y0 + (gy * ph) / 8
+            let sy1 = max(sy0 + 1, y0 + ((gy + 1) * ph) / 8)
+            for gx in 0..<8 {
+                let sx0 = x0 + (gx * pw) / 8
+                let sx1 = max(sx0 + 1, x0 + ((gx + 1) * pw) / 8)
+                var sum: Float = 0
+                var count = 0
+                for y in sy0..<min(y1, sy1) {
+                    let row = y * w
+                    for x in sx0..<min(x1, sx1) {
+                        sum += raster.luma[row + x]
                         count += 1
                     }
                 }
-                let inv = 1.0 / Double(max(1, count))
-                cellMeans.append((r: sr * inv, g: sg * inv, b: sb * inv))
+                let mean = count > 0 ? (sum / Float(count)) : 0
+                let byte = UInt8(max(0, min(255, Int((mean * 255.0).rounded()))))
+                values.append(byte)
             }
         }
-
-        var rowEdges = [Double](repeating: 0, count: h)
-        var colEdges = [Double](repeating: 0, count: w)
-        if w >= 2 && h >= 2 {
-            for y in 0..<h {
-                let row = y * w
-                let nextRow = min(h - 1, y + 1) * w
-                var sum: Float = 0
-                for x in 0..<w {
-                    let c = luma[row + x]
-                    let g = min(1.0, abs(luma[row + min(w - 1, x + 1)] - c) + abs(luma[nextRow + x] - c))
-                    sum += g
-                    colEdges[x] += Double(g)
-                }
-                rowEdges[y] = Double(sum) / Double(w)
-            }
-            for x in 0..<w {
-                colEdges[x] /= Double(h)
-            }
-        }
-
-        return ScanThumbnail(
-            width: w,
-            height: h,
-            rgba: rgba,
-            cellMeans: cellMeans,
-            rowEdges: rowEdges,
-            colEdges: colEdges
-        )
-    }
-
-    private static func thumbnailsDiffer(_ a: ScanThumbnail, _ b: ScanThumbnail) -> Bool {
-        guard a.width == b.width, a.height == b.height, a.rgba.count == b.rgba.count else {
-            return true
-        }
-        let pixelCount = a.width * a.height
-        guard pixelCount > 0 else { return false }
-
-        var changedPixels = 0
-        for i in 0..<pixelCount {
-            let off = i * 4
-            let dr = abs(Int(a.rgba[off]) - Int(b.rgba[off]))
-            let dg = abs(Int(a.rgba[off + 1]) - Int(b.rgba[off + 1]))
-            let db = abs(Int(a.rgba[off + 2]) - Int(b.rgba[off + 2]))
-            if max(dr, max(dg, db)) > 24 {
-                changedPixels += 1
-            }
-        }
-        if Double(changedPixels) / Double(pixelCount) >= 0.12 {
-            return true
-        }
-
-        var changedCells = 0
-        var maxCellDiff = 0.0
-        for idx in 0..<min(a.cellMeans.count, b.cellMeans.count) {
-            let ca = a.cellMeans[idx]
-            let cb = b.cellMeans[idx]
-            let diff = (abs(ca.r - cb.r) + abs(ca.g - cb.g) + abs(ca.b - cb.b)) / 3.0
-            if diff >= 22.0 {
-                changedCells += 1
-            }
-            if diff > maxCellDiff {
-                maxCellDiff = diff
-            }
-        }
-        if changedCells >= 5 || maxCellDiff >= 48.0 {
-            return true
-        }
-
-        let rowDiff = zip(a.rowEdges, b.rowEdges).reduce(0.0) { $0 + abs($1.0 - $1.1) } / Double(max(1, a.rowEdges.count))
-        let colDiff = zip(a.colEdges, b.colEdges).reduce(0.0) { $0 + abs($1.0 - $1.1) } / Double(max(1, a.colEdges.count))
-        return max(rowDiff, colDiff) >= 0.05
+        return CompositeRegionTileThumbnail(rect: rect, luma: values)
     }
 
     // MARK: - Per-Frame Pixel & Vision Analysis
@@ -748,6 +799,7 @@ public enum CompositeAnalysis {
         )
         let refinedPanels = refinePanelsWithLocalGaps(globalPanels, raster: raster, faces: faces.map(\.rect))
         let metrics = refinedPanels.map { measurePanelMetrics($0, in: raster) }
+        let thumbnails = refinedPanels.map { extractTileThumbnail($0, in: raster) }
 
         return CompositeRegionSampleObservation(
             timeSeconds: timeSeconds,
@@ -758,7 +810,8 @@ public enum CompositeAnalysis {
             faces: faces,
             ocrTexts: ocrTexts,
             panelMetrics: metrics,
-            predetectedPanels: refinedPanels
+            predetectedPanels: refinedPanels,
+            tileThumbnails: thumbnails
         )
     }
 
@@ -1047,7 +1100,6 @@ public enum CompositeAnalysis {
         let y1 = max(y0 + 2, min(h, Int(((rect.y + rect.height) * Double(h)).rounded(.up))))
 
         let luma = raster.luma
-        let rgba = raster.rgba
 
         var totalPixels = 0
         var flatPixels = 0
@@ -1074,41 +1126,16 @@ public enum CompositeAnalysis {
             }
         }
 
-        // Measure perimeter highlight ring (bright, saturated pixels along the outer 2px border).
-        let borderThickness = max(1, min(3, min(x1 - x0, y1 - y0) / 10))
-        var borderPixels = 0
-        var highlightPixels = 0
-        for y in y0..<y1 {
-            let onHorizEdge = (y - y0) < borderThickness || (y1 - 1 - y) < borderThickness
-            for x in x0..<x1 {
-                let onVertEdge = (x - x0) < borderThickness || (x1 - 1 - x) < borderThickness
-                guard onHorizEdge || onVertEdge else { continue }
-                let offset = (y * w + x) * 4
-                let r = Double(rgba[offset + 0]) / 255.0
-                let g = Double(rgba[offset + 1]) / 255.0
-                let b = Double(rgba[offset + 2]) / 255.0
-                let hi = max(r, max(g, b))
-                let lo = min(r, min(g, b))
-                let chroma = hi - lo
-                borderPixels += 1
-                if hi >= 0.45 && chroma >= 0.35 {
-                    highlightPixels += 1
-                }
-            }
-        }
-
         let invTotal = 1.0 / Double(max(1, totalPixels))
         let flatness = Double(flatPixels) * invTotal
         let edgeSharpness = min(1.0, Double(sharpPixels) * invTotal * 4.0)
         let textureEnergy = min(1.0, Double(midTexturePixels) * invTotal * 1.8)
-        let highlightScore = Double(highlightPixels) / Double(max(1, borderPixels))
 
         return CompositeRegionPanelMetrics(
             rect: rect,
             flatness: flatness,
             edgeSharpness: edgeSharpness,
-            textureEnergy: textureEnergy,
-            borderHighlightScore: highlightScore
+            textureEnergy: textureEnergy
         )
     }
 
@@ -1126,14 +1153,7 @@ public enum CompositeAnalysis {
             return []
         }
 
-        // Optional Stage 4 mouth landmarks when faces are present.
-        let landmarksRequest = VNDetectFaceLandmarksRequest()
-        landmarksRequest.revision = VNDetectFaceLandmarksRequestRevision3
-        landmarksRequest.inputFaceObservations = faceResults
-        try? handler.perform([landmarksRequest])
-        let landmarkObservations = landmarksRequest.results ?? faceResults
-
-        return landmarkObservations.compactMap { face -> CompositeRegionFaceObservation? in
+        return faceResults.compactMap { face -> CompositeRegionFaceObservation? in
             let box = face.boundingBox
             guard box.width > 0.01, box.height > 0.01 else { return nil }
             let topLeft = CompositeRect(
@@ -1142,29 +1162,11 @@ public enum CompositeAnalysis {
                 width: Double(box.width),
                 height: Double(box.height)
             )
-            let mouthRatio = extractMouthOpenRatio(from: face)
             return CompositeRegionFaceObservation(
                 rect: topLeft,
-                mouthOpenRatio: mouthRatio,
                 confidence: Double(face.confidence)
             )
         }
-    }
-
-    private static func extractMouthOpenRatio(from observation: VNFaceObservation) -> Double? {
-        guard let landmarks = observation.landmarks else { return nil }
-        let lips = landmarks.innerLips ?? landmarks.outerLips
-        guard let lips, lips.pointCount >= 4 else { return nil }
-        let pts = lips.normalizedPoints
-        var minY = CGFloat.infinity
-        var maxY = -CGFloat.infinity
-        for p in pts {
-            minY = min(minY, p.y)
-            maxY = max(maxY, p.y)
-        }
-        let span = Double(maxY - minY)
-        guard span.isFinite, span >= 0 else { return nil }
-        return span
     }
 
     private static func detectText(in cgImage: CGImage) -> [CompositeRegionOCRText] {
