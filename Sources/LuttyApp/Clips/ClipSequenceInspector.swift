@@ -48,6 +48,15 @@ struct ClipSequencePrimaryActionHeader: View {
 
     private var running: PrimaryActionHeader.Running? {
         guard clips.exporting else { return nil }
+        if !clips.isExportingActiveFilm {
+            let otherName = clips.exportingFilmURL?.lastPathComponent ?? "another film"
+            return .init(
+                title: "Exporting \(otherName)…",
+                fraction: nil, cancelTitle: "Cancel Export",
+                cancelDetail: "Stops the export running for \(otherName). Files already finished stay in the folder.",
+                cancel: clips.cancelExport
+            )
+        }
         let unit = clips.exportTotal == 1 ? "file" : "files"
         let title = (clips.exportedCount == 0 && clips.exportFraction == 0)
             ? "Getting ready"
@@ -99,6 +108,8 @@ struct ClipSequencePrimaryActionHeader: View {
             if captionCount > 0 {
                 let captionNoun = captionCount == 1 ? "caption file" : "caption files"
                 parts.append("Saved in “\(completion.folder.lastPathComponent)” with \(captionCount) \(captionNoun).")
+            } else if completion.captionsOmitted {
+                parts.append("Saved in “\(completion.folder.lastPathComponent)”. No captions were written because subtitles were unavailable.")
             } else {
                 parts.append("Saved in “\(completion.folder.lastPathComponent)”.")
             }
@@ -120,6 +131,7 @@ struct ClipSequencePrimaryActionHeader: View {
 struct ClipSequenceInspector: View {
     @ObservedObject var clips: ClipSequenceController
     @StateObject private var patternDraft = ValueBox<String>("")
+    @StateObject private var showAllPlanned = ValueBox<Bool>(false)
     @FocusState private var patternFocused: Bool
 
     var body: some View {
@@ -130,19 +142,23 @@ struct ClipSequenceInspector: View {
 
     private var setupSection: some View {
         let sequence = clips.activeSequence
+        let findDisabledReason = clips.finding ? "Wait for Find Clips to finish." : nil
         return LuttyDisclosure("Setup", id: "media.clips.setup", detail: sequence.split.displayTitle) {
             LuttySegments(title: "Split by", selection: Binding(get: { clips.activeSequence.split }, set: { clips.setSplit($0) }),
                           choices: ClipSplit.allCases.map { LuttyChoice($0, $0.displayTitle) },
                           showsTitle: true, detail: { $0.tooltipDetail })
+                .luttyDisabled(reason: findDisabledReason)
                 .accessibilityIdentifier("lutty.clips.setup.split")
 
             ruleSlider("Before", "Change Lead-In", sequence.rules.leadIn, 0...5, 0.1, 0.4,
                        "Seconds kept before each clip", "Seconds of footage kept before each found clip.", "leadIn") { $0.leadIn = $1 }
+                .luttyDisabled(reason: findDisabledReason)
             ruleSlider("After", "Change Lead-Out", sequence.rules.leadOut, 0...5, 0.1, 0.4,
                        "Seconds kept after each clip", "Seconds of footage kept after each found clip.", "leadOut") { $0.leadOut = $1 }
             ruleSlider("Shortest clip", "Change Shortest Clip", sequence.rules.minimumLength, 0.5...30, 0.5, 2.0,
                        "Shortest clip length", "Clips shorter than this are joined onto a neighbour or left out.",
                        "minimumLength") { $0.minimumLength = $1 }
+                .luttyDisabled(reason: findDisabledReason)
 
             LuttySegments(
                 title: "Short clips",
@@ -151,6 +167,7 @@ struct ClipSequenceInspector: View {
                 choices: ClipRules.ShortClips.allCases.map { LuttyChoice($0, $0.displayTitle) },
                 showsTitle: true, detail: { $0.tooltipDetail }
             )
+            .luttyDisabled(reason: findDisabledReason)
             .accessibilityIdentifier("lutty.clips.setup.shortClips")
 
             if clips.finding {
@@ -203,6 +220,7 @@ struct ClipSequenceInspector: View {
             if let clip {
                 let plannedItems = clips.plannedByClipID[clip.id] ?? []
                 let problems = uniqueProblems(in: plannedItems)
+                let notes = uniqueNotes(in: plannedItems)
                 let readyDuration = plannedItems.first(where: { $0.problem == nil })?.duration
                 let frameStep = 1.0 / max(1.0, clips.filmFPS)
                 if !problems.isEmpty {
@@ -213,6 +231,9 @@ struct ClipSequenceInspector: View {
                         message: problems.joined(separator: " "),
                         dismissal: .whileTrue("Clears when this clip’s range and preset match the export.")
                     )
+                }
+                if !notes.isEmpty {
+                    LuttyRowNote(notes.joined(separator: " "))
                 }
                 VStack(alignment: .leading, spacing: 4) {
                     timeRow("Range", "\(FrameSearch.timecode(clip.start)) – \(FrameSearch.timecode(clip.end))")
@@ -236,6 +257,17 @@ struct ClipSequenceInspector: View {
         for item in items {
             if let problem = item.problem, seen.insert(problem).inserted {
                 result.append(problem)
+            }
+        }
+        return result
+    }
+
+    private func uniqueNotes(in items: [PlannedClip]) -> [String] {
+        var seen: Set<String> = []
+        var result: [String] = []
+        for item in items where item.problem == nil {
+            if let note = item.note, seen.insert(note).inserted {
+                result.append(note)
             }
         }
         return result
@@ -327,6 +359,7 @@ struct ClipSequenceInspector: View {
                 ForEach(ClipShape.allCases) { shape in
                     let isSelected = selected.contains(shape)
                     let isOnlySelected = isSelected && selected.count == 1
+                    let shapePhrase = shape == .original ? "the original" : "a \(shape.title)"
                     Button { clips.toggleShape(shape) } label: {
                         HStack(spacing: 4) {
                             if isSelected {
@@ -355,7 +388,7 @@ struct ClipSequenceInspector: View {
                         shape.title,
                         detail: isOnlySelected
                             ? "Keep at least one shape selected. Choose another shape before turning this one off."
-                            : (isSelected ? "Stop exporting a \(shape.title) version of each clip." : "Also export a \(shape.title) version of each clip.")
+                            : (isSelected ? "Stop exporting \(shapePhrase) version of each clip." : "Also export \(shapePhrase) version of each clip.")
                     )
                     .accessibilityIdentifier("lutty.clips.export.shape.\(shape.rawValue)")
                 }
@@ -438,13 +471,18 @@ struct ClipSequenceInspector: View {
                     severity: .warning,
                     title: "Chapter list notice",
                     message: warnings.joined(separator: " "),
-                    dismissal: .whileTrue("Clears when there are at least 3 chapters of 10 seconds or longer.")
+                    dismissal: .whileTrue("Clears when all included clips appear in the film and meet YouTube’s chapter rules.")
                 )
             }
         }
     }
 
     private var plannedFilesView: some View {
+        let limit = 20
+        let total = clips.plannedClips.count
+        let visibleItems: [PlannedClip] = (showAllPlanned.value || total <= limit)
+            ? clips.plannedClips
+            : Array(clips.plannedClips.prefix(limit))
         let readyVideos = clips.plannedClips.count { $0.problem == nil }
         let readyCaptions = clips.plannedClips.count { $0.problem == nil && $0.captionsFile != nil }
         let summary: String? = if readyCaptions > 0 {
@@ -462,7 +500,7 @@ struct ClipSequenceInspector: View {
                     Text(summary).font(LuttyTheme.captionFont.monospacedDigit()).foregroundStyle(LuttyTheme.muted)
                 }
             }
-            ForEach(clips.plannedClips, id: \.planKey) { item in
+            ForEach(visibleItems, id: \.planKey) { item in
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(alignment: .top, spacing: 6) {
                         if let problem = item.problem {
@@ -483,6 +521,11 @@ struct ClipSequenceInspector: View {
                         }
                     }
                     if item.problem == nil {
+                        if let note = item.note {
+                            Text(note).font(LuttyTheme.captionFont).foregroundStyle(LuttyTheme.muted)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(.leading, 12)
+                        }
                         if let srt = item.captionsFile {
                             HStack(spacing: 4) {
                                 Image(systemName: "captions.bubble").font(LuttyTheme.microFont)
@@ -493,11 +536,21 @@ struct ClipSequenceInspector: View {
                             .padding(.leading, 12)
                         } else if let note = item.captionsNote {
                             Text(note).font(LuttyTheme.captionFont).foregroundStyle(LuttyTheme.muted)
+                                .fixedSize(horizontal: false, vertical: true)
                                 .padding(.leading, 12)
                         }
                     }
                 }
                 .accessibilityElement(children: .combine)
+            }
+            if total > limit {
+                Button(showAllPlanned.value ? "Show fewer" : "Show all \(total) files") {
+                    showAllPlanned.value.toggle()
+                }
+                .buttonStyle(.plain)
+                .font(LuttyTheme.captionFont.weight(.medium))
+                .foregroundStyle(LuttyTheme.accent)
+                .accessibilityIdentifier("lutty.clips.export.planToggle")
             }
         }
         .accessibilityElement(children: .contain)

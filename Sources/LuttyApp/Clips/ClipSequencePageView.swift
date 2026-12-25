@@ -91,7 +91,7 @@ struct ClipSequencePageView: View {
                     LazyVStack(spacing: LuttyTheme.rowSpacing) {
                         ForEach(Array(items.enumerated()), id: \.element.id) { index, clip in
                             ClipSequenceRowView(
-                                clips: clips, clip: clip, displayTitle: sequence.displayTitle(clip),
+                                clips: clips, clip: clip, displayTitle: sequence.displayTitle(clip, number: index + 1),
                                 index: index, totalCount: items.count, exportNumber: includedNumbers[clip.id],
                                 isSelected: clips.selectedClipID == clip.id, isDropTarget: dropTargetIndex.value == index,
                                 poster: clips.poster(for: clip), plannedItems: plannedMap[clip.id] ?? []
@@ -103,6 +103,19 @@ struct ClipSequencePageView: View {
                                     delegate: ClipRowDropDelegate(targetIndex: index, draggedID: draggedID,
                                                                   dropTargetIndex: dropTargetIndex, clips: clips))
                         }
+                        Color.clear
+                            .frame(height: 18)
+                            .overlay(alignment: .top) {
+                                if dropTargetIndex.value == items.count {
+                                    RoundedRectangle(cornerRadius: LuttyTheme.microCornerRadius)
+                                        .fill(LuttyTheme.accent).frame(height: 2).padding(.horizontal, 6)
+                                }
+                            }
+                            .contentShape(Rectangle())
+                            .onDrop(of: [UTType.plainText],
+                                    delegate: ClipRowDropDelegate(targetIndex: items.count, draggedID: draggedID,
+                                                                  dropTargetIndex: dropTargetIndex, clips: clips))
+                            .accessibilityHidden(true)
                     }
                     .padding(14)
                 }
@@ -231,14 +244,19 @@ private struct ClipSequenceRowView: View {
     }
 
     private func plannedFileTooltip(for items: [PlannedClip]) -> String {
-        var names: [String] = []
+        var lines: [String] = []
         for item in items {
-            names.append(item.file.lastPathComponent)
+            lines.append(item.file.lastPathComponent)
+            if let note = item.note {
+                lines.append(note)
+            }
             if let srt = item.captionsFile {
-                names.append(srt.lastPathComponent)
+                lines.append(srt.lastPathComponent)
+            } else if let captionsNote = item.captionsNote {
+                lines.append(captionsNote)
             }
         }
-        return names.joined(separator: "\n")
+        return lines.joined(separator: "\n")
     }
 
     private var posterThumbnail: some View {
@@ -296,10 +314,14 @@ private struct ClipRowDropDelegate: DropDelegate {
     func performDrop(info: DropInfo) -> Bool {
         defer { draggedID.value = nil; dropTargetIndex.value = nil }
         guard let dragged = draggedID.value, let provider = info.itemProviders(for: [UTType.plainText]).first else { return false }
-        let destination = targetIndex
+        let insertionIndex = targetIndex
         _ = provider.loadObject(ofClass: String.self) { [clips] text, _ in
             guard text == dragged.uuidString else { return }
-            Task { @MainActor in clips.moveClip(dragged, toIndex: destination) }
+            Task { @MainActor in
+                let current = clips.activeClips.firstIndex(where: { $0.id == dragged })
+                let destination = current.map { $0 < insertionIndex ? insertionIndex - 1 : insertionIndex } ?? insertionIndex
+                clips.moveClip(dragged, toIndex: destination)
+            }
         }
         return true
     }
