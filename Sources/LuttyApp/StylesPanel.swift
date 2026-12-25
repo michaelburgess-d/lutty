@@ -52,7 +52,7 @@ struct StylesPanel: View {
         Group {
             // section-inventory: header
             if workspace.drilledLocalMaskLayer == nil {
-                EditingScopeLine(workspace: workspace)
+                EditingScopeLine(workspace: workspace, hasStyles: true)
             }
 
             // section-inventory: header
