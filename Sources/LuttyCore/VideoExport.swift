@@ -607,6 +607,8 @@ struct ExportVideoSource {
         let frameProcessingQuality = plan.frameProcessing?.quality ?? configuration.frameProcessing.quality
 
         try Task.checkCancellation()
+        // The download reports nothing, so it must not run under the audio stages' short limit.
+        onActivity?("preparing")
         if configuration.allowModelDownload,
            Self.superResolutionEngages(plan: plan),
            SuperResolutionAsset.status() != "ready" {
