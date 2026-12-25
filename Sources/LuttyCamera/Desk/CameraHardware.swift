@@ -61,6 +61,13 @@ public struct CameraHardware: Sendable {
             } else {
                 watcher = SimulatedWatcher(link, name: urls.first?.lastPathComponent ?? "Camera card")
             }
+        } else if parts[0] == "simulated-cards" {
+            let list = folders.enumerated().map { index, url in
+                let maker = CardMaker.recognise(url)
+                return FoundCamera(key: "simulated-\(index)", name: maker?.readerName ?? url.lastPathComponent,
+                                   link: .storage([url]), capabilities: maker?.capabilities ?? .sony)
+            }
+            watcher = SimulatedWatcher(found: list)
         } else {
             watcher = SimulatedWatcher(link)
         }

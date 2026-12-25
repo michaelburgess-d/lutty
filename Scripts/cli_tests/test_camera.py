@@ -6,9 +6,11 @@ import ftplib
 import hashlib
 import io
 import json
+import os
 import re
 import signal
 import socket
+import stat
 import struct
 import subprocess
 import time
@@ -198,6 +200,80 @@ def camera_desk(cli, root):
     remote = f"simulated:{card}"
     assert [row["name"] for row in camera(cli, "card", "list", "--kind", "clip", kind=remote)["entries"]] == ["C0001", "C0002"]
     assert [row["name"] for row in camera(cli, "card", "list", "--marked", kind=remote)["entries"]] == ["C0002"]
+
+    # camera card days/list/mark/thumbnail/pull work directly on a mounted Sony card (auto-detected or --card)
+    # and match Remote Shoot on the same card.
+    remote_days = camera(cli, "card", "days", kind=remote)
+    assert remote_days["source"] == "camera" and remote_days["days"] == ["2026-12-22"], remote_days
+    for args, kind in [((), f"simulated-storage:{card}"), (("--card", card), "simulated-none")]:
+        card_days = camera(cli, "card", "days", *args, kind=kind)
+        assert card_days["source"] == "card" and card_days["days"] == remote_days["days"] and card_days["volumes"] == [str(card)], card_days
+    remote_list = camera(cli, "card", "list", kind=remote)
+    card_list = camera(cli, "card", "list", kind=f"simulated-storage:{card}")
+    assert card_list["source"] == "card" and card_list["volumes"] == [str(card)], card_list
+    assert [row["name"] for row in card_list["entries"]] == [row["name"] for row in remote_list["entries"]] == ["DSC00007", "C0001", "C0002"]
+    assert [row["name"] for row in camera(cli, "card", "list", "--card", card, "--kind", "clip", kind="simulated-none")["entries"]] == ["C0001", "C0002"]
+    assert [row["name"] for row in camera(cli, "card", "list", "--card", card, "--marked", kind="simulated-none")["entries"]] == ["C0002"]
+    assert len(camera(cli, "card", "list", "--card", card, "--limit", "1", kind="simulated-none")["entries"]) == 1
+
+    photo_on_card = card / "DCIM/100MSDCF/DSC00007.JPG"
+    os.chflags(photo_on_card, stat.UF_IMMUTABLE)
+    try:
+        protected = camera(cli, "card", "list", "--card", card, "--protected", kind="simulated-none")["entries"]
+        assert [row["name"] for row in protected] == ["DSC00007"] and protected[0]["protected"] is True, protected
+    finally:
+        os.chflags(photo_on_card, 0)
+
+    card_marks_dir = root / "card-marks"
+    card_marks_dir.mkdir(parents=True, exist_ok=True)
+    card_marks_env = {"LUTTY_CAMERA": "simulated-none", "LUTTY_STATE_DIR": str(card_marks_dir)}
+    marked_card = cli.call("camera", "card", "mark", "5", "DSC00007", "--card", card, without_workspace=True, env_overrides=card_marks_env)
+    assert marked_card["source"] == "card" and marked_card["names"] == ["DSC00007"], marked_card
+    card_rated = cli.call("camera", "card", "list", "--card", card, "--min-rating", "5", without_workspace=True, env_overrides=card_marks_env)["entries"]
+    assert [(r["name"], r["mark"]) for r in card_rated] == [("DSC00007", "pick")], card_rated
+    remote_rated = cli.call("camera", "card", "list", "--min-rating", "5", without_workspace=True,
+                            env_overrides={"LUTTY_CAMERA": remote, "LUTTY_STATE_DIR": str(card_marks_dir)})["entries"]
+    assert [(r["name"], r["mark"]) for r in remote_rated] == [("DSC00007", "pick")], remote_rated
+
+    sony_thumb = root / "sony-thumb.jpg"
+    got_thumb = camera(cli, "card", "thumbnail", "DSC00007", sony_thumb, "--card", card, kind="simulated-none")
+    assert got_thumb["source"] == "card" and sony_thumb.read_bytes().startswith(b"\xff\xd8"), got_thumb
+    sony_thumb_lg = root / "sony-thumb-large.jpg"
+    camera(cli, "card", "thumbnail", "DSC00007", sony_thumb_lg, "--large", "--card", card, kind="simulated-none")
+    assert sony_thumb_lg.read_bytes().startswith(b"\xff\xd8")
+    camera(cli, "card", "thumbnail", "DSC00007", sony_thumb, "--card", card, kind="simulated-none", expected=("E_EXISTS", 1))
+    camera(cli, "card", "thumbnail", "NOPE", root / "sony-nope.jpg", "--card", card, kind="simulated-none", expected=("E_CARD", 1))
+
+    pull_shared = root / "sony-pull-shared"
+    pull_remote = camera(cli, "card", "pull", pull_shared, "DSC00007", kind=remote)
+    assert pull_remote["source"] == "camera" and pull_remote["files"][0]["outcome"] == "copied", pull_remote
+    pull_again = camera(cli, "card", "pull", pull_shared, "DSC00007", "--card", card, kind="simulated-none")
+    assert pull_again["source"] == "card" and pull_again["files"][0]["outcome"] == "alreadyThere", pull_again
+    assert [p.name for p in pull_shared.iterdir()] == ["DSC00007.JPG"]
+
+    pull_card_dir = root / "sony-pull-card"
+    planned_card = camera(cli, "card", "pull", pull_card_dir, "DSC00007", "--card", card, "--dry-run", kind="simulated-none")
+    assert planned_card["dryRun"] and planned_card["count"] == 1 and not pull_card_dir.exists(), planned_card
+    pull_card = camera(cli, "card", "pull", pull_card_dir, "DSC00007", "--card", card, kind="simulated-none")
+    assert pull_card["files"][0]["outcome"] == "copied" and pull_card["files"][0]["sha256"] == pull_remote["files"][0]["sha256"], pull_card
+    assert (pull_card_dir / "DSC00007.JPG").read_bytes() == (pull_shared / "DSC00007.JPG").read_bytes() == picture
+    (pull_card_dir / "DSC00007.JPG").write_bytes(b"mine")
+    camera(cli, "card", "pull", pull_card_dir, "DSC00007", "--card", card, kind="simulated-none")
+    assert (pull_card_dir / "DSC00007.JPG").read_bytes() == b"mine" and (pull_card_dir / "DSC00007 (2).JPG").read_bytes() == picture
+
+    c1 = card / "PRIVATE/M4ROOT/CLIP/C0001.MP4"
+    c1_bytes = c1.read_bytes()
+    os.utime(c1, (1_798_000_000, 1_798_000_000))
+    part_key = f"{len(c1_bytes):x}-{1_798_000_000 * 1000:x}"
+    (pull_card_dir / f".C0001.MP4.{part_key}.lutty-part").write_bytes(c1_bytes[:32768])
+    resumed = camera(cli, "card", "pull", pull_card_dir, "C0001", "--card", card, kind="simulated-none")
+    assert resumed["files"][0]["outcome"] == "resumed" and resumed["files"][0]["sha256"] == hashlib.sha256(c1_bytes).hexdigest(), resumed
+    assert (pull_card_dir / "C0001.MP4").read_bytes() == c1_bytes
+    assert not [p for p in pull_card_dir.iterdir() if p.name.startswith(".")]
+    camera(cli, "card", "days", "--card", root / "missing", kind="simulated-none", expected=("E_CARD", 1))
+    help_text = camera(cli, "help")["guide"]
+    assert "--card" in help_text and "two storages" in help_text and ".LRF" in help_text
+    assert photo_on_card.read_bytes() == picture
 
     # A look becomes a table for the camera, with what it cannot hold named.
     recipe = root / "Warm Film.json"
@@ -405,12 +481,15 @@ def dji_drone_card(cli, root):
 
     before_vol1, before_vol2 = snapshot(vol1), snapshot(vol2)
 
-    def drone_call(*args, kind):
+    def drone_call(*args, kind, expected=None, state_dir=None):
         env = {"LUTTY_CAMERA": kind, "LUTTY_CAMERA_USB_PRODUCT": fake_serial}
-        return cli.call("camera", *args, without_workspace=True, env_overrides=env)
+        if state_dir is not None:
+            env["LUTTY_STATE_DIR"] = str(state_dir)
+        return cli.call("camera", *args, without_workspace=True, env_overrides=env, expected=expected)
 
     # Cabled drone joins both volumes as "DJI Avata 2", omits Sony Remote Shoot guidance, and leaks no serial word.
-    detected = drone_call("detect", kind=f"simulated-drone:{vol1}:{vol2}")
+    drone_kind = f"simulated-drone:{vol1}:{vol2}"
+    detected = drone_call("detect", kind=drone_kind)
     assert fake_serial not in json.dumps(detected), detected
     assert detected["count"] == 1, detected
     conn = detected["connections"][0]
@@ -426,9 +505,97 @@ def dji_drone_card(cli, root):
 
     # Listing both volumes survives the damaged MP4, ignores .LRF files, leaves both volumes untouched, and leaks no serial word.
     out = root / "share"
-    latest = drone_call("latest", out, kind=f"simulated-drone:{vol1}:{vol2}")
+    latest = drone_call("latest", out, kind=drone_kind)
     assert fake_serial not in json.dumps(latest), latest
     assert latest["source"] == "card" and latest["files"][0]["from"] == "DJI_20261225080000_0003_D.JPG", latest
     assert not any(p.suffix.upper() == ".LRF" for p in out.iterdir())
+
+    # camera card days & list across both storages (cabled, reader and --card), ignoring .LRF and leaking no serial word.
+    days_res = drone_call("card", "days", kind=drone_kind)
+    assert fake_serial not in json.dumps(days_res), days_res
+    assert days_res["source"] == "card" and days_res["card"] == "DJI Avata 2" and days_res["volumes"] == [str(vol1), str(vol2)], days_res
+    days = days_res["days"]
+    assert len(days) >= 2 and days == sorted(days), days_res
+    reader_days = drone_call("card", "days", kind=f"simulated-storage:{vol1}")
+    assert reader_days["card"] == "DJI drone" and reader_days["volumes"] == [str(vol1)] and fake_serial not in json.dumps(reader_days)
+    explicit_days = drone_call("card", "days", "--card", vol2, kind="simulated-none")
+    assert explicit_days["source"] == "card" and explicit_days["card"] == "DJI drone" and explicit_days["volumes"] == [str(vol2)]
+    assert len(explicit_days["days"]) == 1, explicit_days
+
+    listed = drone_call("card", "list", "--from", days[0], "--to", days[-1], kind=drone_kind)
+    assert fake_serial not in json.dumps(listed), listed
+    assert listed["source"] == "card" and listed["card"] == "DJI Avata 2" and listed["count"] == 4, listed
+    assert not any(f["name"].upper().endswith(".LRF") for e in listed["entries"] for f in e["files"]), listed
+    assert all("rating" not in e and "protected" not in e and "shotMarks" not in e for e in listed["entries"]), listed
+    vol1_clip = str(vol1 / "DCIM/DJI_001/DJI_20261225060000_0001_D.MP4")
+    vol2_clip = str(vol2 / "DCIM/DJI_001/DJI_20261225060000_0001_D.MP4")
+    dupes = [e for e in listed["entries"] if e["name"] == "DJI_20261225060000_0001_D"]
+    assert len(dupes) == 2 and {e["files"][0]["path"] for e in dupes} == {vol1_clip, vol2_clip}, dupes
+
+    photos = drone_call("card", "list", "--from", days[0], "--to", days[-1], "--kind", "photo", kind=drone_kind)
+    assert [e["name"] for e in photos["entries"]] == ["DJI_20261225080000_0003_D"], photos
+    clips = drone_call("card", "list", "--from", days[0], "--to", days[-1], "--kind", "clip", kind=drone_kind)
+    assert clips["count"] == 3, clips
+    assert len(drone_call("card", "list", "--from", days[0], "--to", days[-1], "--limit", "2", kind=drone_kind)["entries"]) == 2
+    photo_day = photos["entries"][0]["taken"][:10]
+    assert any(e["name"] == "DJI_20261225080000_0003_D" for e in drone_call("card", "list", "--date", photo_day, kind=drone_kind)["entries"])
+
+    # Filters a DJI card cannot answer fail clearly instead of returning an empty list.
+    for flag in (("--min-rating", "5"), ("--protected",), ("--marked",)):
+        err = drone_call("card", "list", *flag, kind=drone_kind, expected=("E_CARD", 1))
+        assert flag[0] in err and fake_serial not in err, err
+    drone_call("card", "pull", root / "no-pull", "--protected", kind=drone_kind, expected=("E_CARD", 1))
+    assert not (root / "no-pull").exists()
+
+    # Multiple cards connected: Lutty names them and asks for --card.
+    sony_vol = root / "sony-card"
+    (sony_vol / "DCIM/100MSDCF").mkdir(parents=True)
+    multi_err = drone_call("card", "list", kind=f"simulated-cards:{vol1}:{sony_vol}", expected=("E_USAGE", 2))
+    assert ("DJI drone" in multi_err and "Camera card" in multi_err and str(vol1) in multi_err
+            and str(sony_vol) in multi_err and "--card" in multi_err and fake_serial not in multi_err), multi_err
+    assert drone_call("card", "days", "--card", vol1, kind=f"simulated-cards:{vol1}:{sony_vol}")["volumes"] == [str(vol1)]
+
+    # Same-named clips on the two storages are separately pullable by path, never overwritten, and reused on repeat.
+    pull_dir = root / "drone-pull"
+    v1_bytes = (vol1 / "DCIM/DJI_001/DJI_20261225060000_0001_D.MP4").read_bytes()
+    v2_bytes = (vol2 / "DCIM/DJI_001/DJI_20261225060000_0001_D.MP4").read_bytes()
+    p1 = drone_call("card", "pull", pull_dir, vol1_clip, "--from", days[0], "--to", days[-1], kind=drone_kind)
+    assert fake_serial not in json.dumps(p1) and p1["count"] == 1 and p1["files"][0]["outcome"] == "copied" and p1["files"][0]["path"] == vol1_clip, p1
+    assert p1["files"][0]["sha256"] == hashlib.sha256(v1_bytes).hexdigest() and open(p1["files"][0]["file"], "rb").read() == v1_bytes
+    p2 = drone_call("card", "pull", pull_dir, vol2_clip, "--from", days[0], "--to", days[-1], kind=drone_kind)
+    assert p2["count"] == 1 and p2["files"][0]["outcome"] == "copied" and p2["files"][0]["path"] == vol2_clip, p2
+    assert p2["files"][0]["sha256"] == hashlib.sha256(v2_bytes).hexdigest() and open(p2["files"][0]["file"], "rb").read() == v2_bytes
+    assert sorted(p.name for p in pull_dir.iterdir()) == ["DJI_20261225060000_0001_D (2).MP4", "DJI_20261225060000_0001_D.MP4"]
+    assert drone_call("card", "pull", pull_dir, vol1_clip, "--from", days[0], "--to", days[-1], kind=drone_kind)["files"][0]["outcome"] == "alreadyThere"
+    assert drone_call("card", "pull", pull_dir, vol2_clip, "--from", days[0], "--to", days[-1], kind=drone_kind)["files"][0]["outcome"] == "alreadyThere"
+    assert len(list(pull_dir.iterdir())) == 2
+    dry_dir = root / "drone-dry"
+    dry = drone_call("card", "pull", dry_dir, "--from", days[0], "--to", days[-1], "--dry-run", kind=drone_kind)
+    assert dry["dryRun"] and dry["count"] == 4 and not dry_dir.exists() and not any(f["name"].upper().endswith(".LRF") for f in dry["files"]), dry
+
+    # Thumbnails: ambiguous bare name asks for path; paths select each clip; damaged MP4 fails cleanly.
+    by_path = {e["files"][0]["path"]: e for e in listed["entries"]}
+    vol1_day, vol2_day = by_path[vol1_clip]["taken"][:10], by_path[vol2_clip]["taken"][:10]
+    if vol1_day == vol2_day:
+        ambig = drone_call("card", "thumbnail", "DJI_20261225060000_0001_D", root / "ambig.jpg", "--date", vol1_day, kind=drone_kind, expected=("E_CARD", 1))
+        assert vol1_clip in ambig and vol2_clip in ambig and fake_serial not in ambig and not (root / "ambig.jpg").exists(), ambig
+    t1 = root / "drone-t1.jpg"
+    drone_call("card", "thumbnail", vol1_clip, t1, "--date", vol1_day, kind=drone_kind)
+    assert t1.read_bytes().startswith(b"\xff\xd8")
+    t2 = root / "drone-t2-large.jpg"
+    drone_call("card", "thumbnail", vol2_clip, t2, "--date", vol2_day, "--large", kind=drone_kind)
+    assert t2.read_bytes() == sample_jpeg
+    dmg_day = next(e["taken"][:10] for e in listed["entries"] if e["name"] == "DJI_20261225070000_0002_D")
+    drone_call("card", "thumbnail", "DJI_20261225070000_0002_D", root / "dmg.jpg", "--date", dmg_day, kind=drone_kind, expected=("E_CARD", 1))
+    assert not (root / "dmg.jpg").exists()
+
+    # camera card mark stays on this Mac and keeps same-named clips on the two storages separate.
+    drone_marks = root / "drone-marks"
+    drone_marks.mkdir(parents=True, exist_ok=True)
+    marked_drone = drone_call("card", "mark", "pick", vol1_clip, "--from", days[0], "--to", days[-1], kind=drone_kind, state_dir=drone_marks)
+    assert marked_drone["count"] == 1 and marked_drone["mark"] == "pick" and fake_serial not in json.dumps(marked_drone), marked_drone
+    after_mark = {e["files"][0]["path"]: e for e in drone_call("card", "list", "--from", days[0], "--to", days[-1], kind=drone_kind, state_dir=drone_marks)["entries"]}
+    assert after_mark[vol1_clip].get("mark") == "pick" and "mark" not in after_mark[vol2_clip], after_mark
+
     assert snapshot(vol1) == before_vol1 and snapshot(vol2) == before_vol2
 

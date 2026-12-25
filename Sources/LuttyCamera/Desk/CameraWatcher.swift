@@ -130,6 +130,11 @@ public final class SimulatedWatcher: CameraWatching {
         watcher = CameraWatcher(sources: [source])
     }
 
+    init(found: [FoundCamera]) {
+        source = Source(list: .init(initialState: found))
+        watcher = CameraWatcher(sources: [source])
+    }
+
     public func presences() -> AsyncStream<[CameraPresence]> { watcher.presences() }
 
     /// Connects, changes or (with nil) disconnects the simulated camera.

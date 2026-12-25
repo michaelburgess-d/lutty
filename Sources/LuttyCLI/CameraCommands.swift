@@ -25,13 +25,13 @@ enum CameraCommands {
         .init("camera record [DIR] --seconds S [--log on|off] [--set NAME=VALUE]...", 0...1,
               values: common + ["seconds", "log", "set"], repeatable: ["set"]),
         .init("camera focus [X Y] [--frame FILE.jpg]", 0...2, values: common + ["frame"]),
-        .init("camera card days", values: common, nameWords: 3),
-        .init("camera card list \(selectors)", values: common + selectorValues, flags: selectorFlags, nameWords: 3),
-        .init("camera card pull DIR [NAME...] \(selectors) [--files all|raw|jpeg|movie] [--dry-run]", 1...200,
-              values: common + selectorValues + ["files"], flags: selectorFlags + ["dry-run"], nameWords: 3),
-        .init("camera card mark pick|5|reject|unmarked|camera NAME... [--date YYYY-MM-DD | --from DATE --to DATE] [--dry-run]", 2...200,
-              values: common + ["date", "from", "to"], flags: ["dry-run"], nameWords: 3),
-        .init("camera card thumbnail NAME FILE.jpg [--date YYYY-MM-DD] [--large]", 2...2, values: common + ["date"],
+        .init("camera card days [--card VOLUME]", values: common + ["card"], nameWords: 3),
+        .init("camera card list [--card VOLUME] \(selectors)", values: common + ["card"] + selectorValues, flags: selectorFlags, nameWords: 3),
+        .init("camera card pull DIR [NAME...] [--card VOLUME] \(selectors) [--files all|raw|jpeg|movie] [--dry-run]", 1...200,
+              values: common + ["card"] + selectorValues + ["files"], flags: selectorFlags + ["dry-run"], nameWords: 3),
+        .init("camera card mark pick|5|reject|unmarked|camera NAME... [--card VOLUME] [--date YYYY-MM-DD | --from DATE --to DATE] [--dry-run]", 2...200,
+              values: common + ["card", "date", "from", "to"], flags: ["dry-run"], nameWords: 3),
+        .init("camera card thumbnail NAME FILE.jpg [--card VOLUME] [--date YYYY-MM-DD] [--large]", 2...2, values: common + ["card", "date"],
               flags: ["large"], nameWords: 3),
         latestCommand,
         .init("camera looks list", values: common, nameWords: 3),
@@ -59,20 +59,8 @@ enum CameraCommands {
         case "camera shoot": return try await shoot(command)
         case "camera record": return try await record(command)
         case "camera focus": return try await focus(command)
-        case "camera card days":
-            return try await withCamera(command) { session, _ in Report(["days": try await session.cardDays().map(\.dayDescription)]) }
-        case "camera card list":
-            let selection = try Selection(command)
-            return try await withCamera(command) { session, _ in
-                let contents = try await selection.contents(session), marks = await RollMarkStore.standard.all()
-                let entries = contents.map { content in
-                    var row = contentJSON(content)
-                    // Only when it was chosen in Lutty: "rating" stays what the camera says.
-                    row["mark"] = marks[RollItem.id(name: content.stem, taken: content.created)]?.rawValue
-                    return row
-                }
-                return Report(["entries": entries, "count": contents.count])
-            }
+        case "camera card days": return try await days(command)
+        case "camera card list": return try await list(command)
         case "camera card pull": return try await pull(command)
         case "camera card mark": return try await mark(command)
         case "camera card thumbnail": return try await thumbnail(command)
@@ -386,6 +374,45 @@ enum CameraCommands {
             }
         }
 
+        private func stars(_ item: RollItem, _ marks: [RollItem.ID: MediaMark]) -> Int {
+            switch marks[item.id] {
+            case .pick: 5
+            case .reject, .unmarked: 0
+            case nil: item.rating
+            }
+        }
+
+        func validate(for card: MountedCard) throws {
+            if minimumRating != nil, !card.hasCameraStars {
+                throw CLIError.failed("E_CARD", "\(card.name) does not store star ratings, so --min-rating cannot be used here.")
+            }
+            if isProtected, !card.hasProtection {
+                throw CLIError.failed("E_CARD", "\(card.name) does not mark protected files, so --protected cannot be used here.")
+            }
+            if isMarked, !card.hasShotMarks {
+                throw CLIError.failed("E_CARD", "\(card.name) does not have Shot Marks, so --marked cannot be used here.")
+            }
+        }
+
+        static func matches(_ token: String, file: CardFile) -> Bool {
+            token == file.name || token == file.stem || token == file.path
+        }
+
+        static func matches(_ token: String, file: VolumeCardEntry.File) -> Bool {
+            if !token.contains("/") {
+                return token == file.name || token == file.stem
+            }
+            if token == file.path || token == file.url.deletingPathExtension().path(percentEncoded: false) {
+                return true
+            }
+            let fileURL = file.url.standardizedFileURL.resolvingSymlinksInPath()
+            let tokenURL = CameraCommands.url(token).standardizedFileURL.resolvingSymlinksInPath()
+            let filePath = fileURL.path(percentEncoded: false)
+            let tokenPath = tokenURL.path(percentEncoded: false)
+            return tokenPath == filePath
+                || tokenPath == fileURL.deletingPathExtension().path(percentEncoded: false)
+        }
+
         /// Without dates, the latest day that has pictures.
         func contents(_ session: CameraSession) async throws -> [CardContent] {
             var first = first, last = last
@@ -398,8 +425,80 @@ enum CameraCommands {
             return Array(try await session.cardContents(from: first, through: last).filter { content in
                 (kind == nil || content.kind == kind) && stars(content, marks) >= (minimumRating ?? .min)
                     && (!isProtected || content.isProtected) && (!isMarked || content.shotMarks > 0)
-                    && (names.isEmpty || content.files.contains { names.contains($0.name) || names.contains($0.stem) })
+                    && (names.isEmpty || content.files.contains { file in names.contains { Self.matches($0, file: file) } })
             }.prefix(limit))
+        }
+
+        func entries(_ roll: VolumeRoll, card: MountedCard) async throws -> [VolumeCardEntry] {
+            try validate(for: card)
+            let all = try await roll.cardEntries()
+            var first = first, last = last
+            if first == nil {
+                first = all.map(\.item.taken.startOfDay).max()
+                last = first
+            }
+            guard let first, let last else { return [] }
+            let start = first.startOfDay, end = last.nextDay
+            let marks = await RollMarkStore.standard.all()
+            return Array(all.filter { entry in
+                entry.item.taken >= start && entry.item.taken < end
+                    && (kind == nil || (entry.item.kind == .clip ? CardContent.Kind.clip : .still) == kind)
+                    && (minimumRating == nil || stars(entry.item, marks) >= (minimumRating ?? .min))
+                    && (!isProtected || entry.item.isProtected)
+                    && (!isMarked || entry.item.hasShotMarks)
+                    && (names.isEmpty || entry.files.contains { file in names.contains { Self.matches($0, file: file) } })
+            }.prefix(limit))
+        }
+    }
+
+    private static func days(_ c: Invocation) async throws -> Any {
+        if let card = try await cardSource(c) {
+            return try await withCard {
+                let entries = try await VolumeRoll(volumes: card.volumes).cardEntries()
+                let days = Set(entries.map(\.item.taken.startOfDay)).sorted().map(\.dayDescription)
+                return card.report(["days": days])
+            }
+        }
+        return try await withCamera(c) { session, _ in
+            Report(["source": "camera", "days": try await session.cardDays().map(\.dayDescription)])
+        }
+    }
+
+    private static func list(_ c: Invocation) async throws -> Any {
+        let selection = try Selection(c)
+        if let card = try await cardSource(c) {
+            try selection.validate(for: card)
+            return try await withCard { [selection] in
+                let roll = VolumeRoll(volumes: card.volumes)
+                let entries = try await selection.entries(roll, card: card)
+                let marks = await RollMarkStore.standard.all()
+                let rows = entries.map { cardEntryJSON($0, card: card, mark: marks[$0.item.id]) }
+                return card.report(["entries": rows, "count": rows.count])
+            }
+        }
+        return try await withCamera(c) { [selection] session, _ in
+            let contents = try await selection.contents(session), marks = await RollMarkStore.standard.all()
+            let entries = contents.map { content in
+                var row = contentJSON(content)
+                // Only when it was chosen in Lutty: "rating" stays what the camera says.
+                row["mark"] = marks[RollItem.id(name: content.stem, taken: content.created)]?.rawValue
+                return row
+            }
+            return Report(["source": "camera", "entries": entries, "count": contents.count])
+        }
+    }
+
+    private static func saveMarks(_ ids: [RollItem.ID], mark: MediaMark?) async throws {
+        guard !ids.isEmpty else { return }
+        try await withCheckedThrowingContinuation { (saved: CheckedContinuation<Void, any Error>) in
+            // A failed save is tried again later and reports again, which a command does not wait for.
+            let once = OSAllocatedUnfairLock(initialState: Optional(saved))
+            RollMarkStore.standard.save(Dictionary(ids.map { ($0, mark) }, uniquingKeysWith: { $1 })) { error in
+                once.withLock { waiting in
+                    defer { waiting = nil }
+                    return waiting
+                }?.resume(with: error.map(Result.failure) ?? .success(()))
+            }
         }
     }
 
@@ -407,30 +506,36 @@ enum CameraCommands {
     private static func mark(_ c: Invocation) async throws -> Any {
         let name = try c.choice(c.arguments[0], from: ["pick", "5", "reject", "unmarked", "camera"], label: "mark")
         let mark = name == "5" ? .pick : MediaMark(rawValue: name)
+        let label = name == "5" ? "pick" : name
         var selection = try Selection(c)
         selection.names = Set(c.arguments.dropFirst())
         let isDryRun = c["dry-run"] != nil
+        if let card = try await cardSource(c) {
+            return try await withCard { [selection] in
+                let roll = VolumeRoll(volumes: card.volumes)
+                let entries = try await selection.entries(roll, card: card)
+                let missing = selection.names.filter { wanted in
+                    !entries.contains { entry in entry.files.contains { Selection.matches(wanted, file: $0) } }
+                }.sorted()
+                guard missing.isEmpty else {
+                    throw CameraError.card("Not on the card for the chosen dates: \(missing.joined(separator: ", ")).")
+                }
+                let ids = entries.map(\.item.id)
+                if !isDryRun { try await saveMarks(ids, mark: mark) }
+                return card.report(["mark": label, "names": entries.map(\.item.name), "count": ids.count, "dryRun": isDryRun])
+            }
+        }
         return try await withCamera(c) { [selection] session, _ in
             let contents = try await selection.contents(session)
-            let found = Set(contents.flatMap { $0.files.flatMap { [$0.name, $0.stem] } })
-            let missing = selection.names.subtracting(found).sorted()
+            let missing = selection.names.filter { wanted in
+                !contents.contains { content in content.files.contains { Selection.matches(wanted, file: $0) } }
+            }.sorted()
             guard missing.isEmpty else {
                 throw CameraError.card("Not on the card for the chosen dates: \(missing.joined(separator: ", ")).")
             }
             let ids = contents.map { RollItem.id(name: $0.stem, taken: $0.created) }
-            if !isDryRun {
-                try await withCheckedThrowingContinuation { (saved: CheckedContinuation<Void, any Error>) in
-                    // A failed save is tried again later and reports again, which a command does not wait for.
-                    let once = OSAllocatedUnfairLock(initialState: Optional(saved))
-                    RollMarkStore.standard.save(Dictionary(ids.map { ($0, mark) }, uniquingKeysWith: { $1 })) { error in
-                        once.withLock { waiting in
-                            defer { waiting = nil }
-                            return waiting
-                        }?.resume(with: error.map(Result.failure) ?? .success(()))
-                    }
-                }
-            }
-            return Report(["mark": name == "5" ? "pick" : name, "names": contents.compactMap { $0.files.first?.stem }, "count": ids.count,
+            if !isDryRun { try await saveMarks(ids, mark: mark) }
+            return Report(["source": "camera", "mark": label, "names": contents.compactMap { $0.files.first?.stem }, "count": ids.count,
                            "dryRun": isDryRun])
         }
     }
@@ -440,49 +545,102 @@ enum CameraCommands {
         selection.names = Set(c.arguments.dropFirst())
         let files = try c.choice(c["files"] ?? "all", from: ["all", "raw", "jpeg", "movie"], label: "files")
         let folder = url(c.arguments[0]), isDryRun = c["dry-run"] != nil
+        if let card = try await cardSource(c) {
+            try selection.validate(for: card)
+            return try await withCard { [selection] in
+                let roll = VolumeRoll(volumes: card.volumes)
+                let entries = try await selection.entries(roll, card: card)
+                let jobs = entries.flatMap { entry in entry.files.map { (entry, $0) } }.filter { _, file in
+                    files == "all" || file.kind.rawValue == files || (files == "jpeg" && file.kind == .heif)
+                }.filter { _, file in
+                    selection.names.isEmpty || selection.names.contains { Selection.matches($0, file: file) }
+                }
+                let missing = selection.names.filter { wanted in
+                    !jobs.contains { Selection.matches(wanted, file: $0.1) }
+                }.sorted()
+                guard missing.isEmpty else {
+                    throw CameraError.card("Not on the card for the chosen dates: \(missing.joined(separator: ", ")).")
+                }
+                let total = jobs.reduce(UInt64(0)) { $0 + $1.1.size }
+                guard !isDryRun else {
+                    return card.report(["files": jobs.map { cardFileJSON($0.1) }, "count": jobs.count, "bytes": total, "dryRun": true])
+                }
+                try makeFolder(folder)
+                var rows: [[String: Any]] = [], seconds = 0.0, copied: UInt64 = 0
+                for (_, file) in jobs {
+                    try Task.checkCancellation()
+                    let pulled = try await roll.pull(file, into: folder)
+                    if pulled.outcome == .copied || pulled.outcome == .resumed {
+                        seconds += pulled.seconds
+                        copied += pulled.bytes
+                    }
+                    rows.append(pulledCardJSON(file, pulled))
+                }
+                return card.report(["files": rows, "count": rows.count, "bytes": total,
+                                    "megabytesPerSecond": seconds > 0 ? round(Double(copied) / 1e6 / seconds, 1) : 0])
+            }
+        }
         return try await withCamera(c) { [selection] session, _ in
             let contents = try await selection.contents(session)
             let jobs = contents.flatMap { content in content.files.map { (content, $0) } }.filter { _, file in
                 files == "all" || file.kind.rawValue == files || (files == "jpeg" && file.kind == .heif)
-            }.filter { content, file in
+            }.filter { _, file in
                 // A name with an extension asks for that file, a bare name for all files of the shot.
-                selection.names.isEmpty || selection.names.contains(file.name) || selection.names.contains(file.stem)
+                selection.names.isEmpty || selection.names.contains { Selection.matches($0, file: file) }
             }
-            let found = Set(jobs.flatMap { [$0.1.name, $0.1.stem] })
-            let missing = selection.names.subtracting(found).sorted()
+            let missing = selection.names.filter { wanted in
+                !jobs.contains { Selection.matches(wanted, file: $0.1) }
+            }.sorted()
             guard missing.isEmpty else {
                 throw CameraError.card("Not on the card for the chosen dates: \(missing.joined(separator: ", ")).")
             }
             let total = jobs.reduce(UInt64(0)) { $0 + $1.1.size }
             guard !isDryRun else {
-                return Report(["files": jobs.map { fileJSON($0.1) }, "count": jobs.count, "bytes": total, "dryRun": true])
+                return Report(["source": "camera", "files": jobs.map { fileJSON($0.1) }, "count": jobs.count, "bytes": total, "dryRun": true])
             }
             try makeFolder(folder)
             var rows: [[String: Any]] = [], seconds = 0.0, copied: UInt64 = 0
             for (content, file) in jobs {
                 let pulled = try await session.pull(file, of: content, into: folder)
-                if pulled.outcome == .copied {
+                if pulled.outcome == .copied || pulled.outcome == .resumed {
                     seconds += pulled.seconds
                     copied += pulled.bytes
                 }
                 rows.append(pulledJSON(file, pulled))
             }
-            return Report(["files": rows, "count": rows.count, "bytes": total,
+            return Report(["source": "camera", "files": rows, "count": rows.count, "bytes": total,
                            "megabytesPerSecond": seconds > 0 ? round(Double(copied) / 1e6 / seconds, 1) : 0])
         }
     }
 
     private static func thumbnail(_ c: Invocation) async throws -> Any {
         var selection = try Selection(c)
-        selection.names = [c.arguments[0]]
+        let wanted = c.arguments[0]
+        selection.names = [wanted]
         let output = url(c.arguments[1]), isLarge = c["large"] != nil
+        if let card = try await cardSource(c) {
+            return try await withCard { [selection] in
+                let roll = VolumeRoll(volumes: card.volumes)
+                let matches = try await selection.entries(roll, card: card)
+                guard !matches.isEmpty else {
+                    throw CameraError.card("\(wanted) is not on the card for that date.")
+                }
+                guard matches.count == 1 else {
+                    let paths = matches.compactMap { $0.files.first?.path }.joined(separator: ", ")
+                    throw CameraError.card("More than one file matches \(wanted): \(paths). Name the path from camera card list, or choose a volume with --card.")
+                }
+                let jpeg = try await roll.preview(matches[0].item, isLarge ? .screen : .tile)
+                let file = try save(jpeg, to: output.deletingLastPathComponent(), named: output.lastPathComponent)
+                return card.report(["file": file, "bytes": jpeg.count])
+            }
+        }
         return try await withCamera(c) { [selection] session, _ in
             guard let content = try await selection.contents(session).first else {
-                throw CameraError.card("\(selection.names.first ?? "It") is not on the card for that date.")
+                throw CameraError.card("\(wanted) is not on the card for that date.")
             }
             let jpeg = try await session.thumbnail(content, isLarge: isLarge)
             let file = try save(jpeg, to: output.deletingLastPathComponent(), named: output.lastPathComponent)
-            return Report(["file": file, "bytes": jpeg.count])
+            return Report(["source": "camera", "file": file, "bytes": jpeg.count])
         }
     }
 
@@ -549,6 +707,24 @@ enum CameraCommands {
         func sleep(_ duration: Duration) async throws {
             let end = ContinuousClock.now.advanced(by: duration)
             while ContinuousClock.now < end, !isRequested { try await Task.sleep(for: min(.milliseconds(50), end - .now)) }
+        }
+    }
+
+    /// Runs mounted-card work so Ctrl-C or SIGTERM cancels the task cleanly and removes unfinished copies.
+    private static func withCard(_ body: @escaping @Sendable () async throws -> Report) async throws -> [String: Any] {
+        let work = Task { try await body() }
+        let signals = [SIGINT, SIGTERM].map { number in
+            signal(number, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: number, queue: .global())
+            source.setEventHandler { work.cancel() }
+            source.resume()
+            return source
+        }
+        let outcome = await work.result
+        signals.forEach { $0.cancel() }
+        do { return try outcome.get().json } catch {
+            if error is CancellationError { throw CLIError.failed("E_CANCELLED", "Stopped.") }
+            throw failure(error)
         }
     }
 
@@ -697,6 +873,33 @@ enum CameraCommands {
         return row
     }
 
+    private static func cardFileJSON(_ file: VolumeCardEntry.File, isSLog3: Bool? = nil) -> [String: Any] {
+        var row: [String: Any] = ["name": file.name, "path": file.path, "kind": file.kind.rawValue, "bytes": file.size]
+        if let isSLog3 { row["sLog3"] = isSLog3 }
+        return row
+    }
+
+    private static func cardEntryJSON(_ entry: VolumeCardEntry, card: MountedCard, mark: MediaMark?) -> [String: Any] {
+        var row: [String: Any] = [
+            "kind": entry.item.kind.rawValue,
+            "name": entry.item.name,
+            "taken": entry.item.taken.description,
+            "files": entry.files.map { cardFileJSON($0, isSLog3: entry.item.kind == .clip && card.hasShotMarks ? entry.item.isSLog3 : nil) },
+        ]
+        if card.hasCameraStars { row["rating"] = max(0, entry.item.rating) }
+        if card.hasProtection { row["protected"] = entry.item.isProtected }
+        if card.hasShotMarks { row["shotMarks"] = entry.item.hasShotMarks ? 1 : 0 }
+        row["mark"] = mark?.rawValue
+        return row
+    }
+
+    private static func pulledCardJSON(_ file: VolumeCardEntry.File, _ pulled: PulledFile) -> [String: Any] {
+        var row: [String: Any] = ["name": file.name, "path": file.path, "file": pulled.url.path, "bytes": pulled.bytes,
+                                  "outcome": pulled.outcome.rawValue, "seconds": round(pulled.seconds, 2)]
+        row["sha256"] = pulled.sha256
+        return row
+    }
+
     // MARK: Help
 
     static var guide: [String: Any] {
@@ -708,7 +911,7 @@ enum CameraCommands {
     }
 
     static let help = """
-        Camera — control a Sony camera over USB, copy from its card and send it looks
+        Camera — control a Sony camera over USB, read recognised camera and drone cards and send looks
         Tested on the A7C II. No workspace or driver is needed. macOS may ask once whether your
         terminal app may use files on a removable volume. Allow it, or no camera is found.
 
@@ -733,7 +936,7 @@ enum CameraCommands {
           lutty-cli camera settings --mode movie
           Allowed values depend on the mode. Use the names exactly as listed.
           detect says what is connected and in which USB mode, and opens nothing. It also
-          finds a mounted card.
+          finds mounted Sony and DJI cards.
 
         2. Change a setting for good
           lutty-cli camera set iso 400
@@ -780,11 +983,24 @@ enum CameraCommands {
           lutty-cli camera card list --date 2026-12-22 --min-rating 3
           lutty-cli camera card pull ./selects --date 2026-12-22 --protected --dry-run
           lutty-cli camera card pull ./selects DSC00012 C0003.MP4 --date 2026-12-22
+          lutty-cli camera card list --card /Volumes/Untitled
           lutty-cli camera card thumbnail DSC00012 preview.jpg --large
+          Works with a Sony camera in Remote Shoot or Mass Storage mode, a DJI drone on a
+          cable, and a recognised Sony or DJI card in a reader. Nothing is ever written to
+          the card, and DJI .LRF preview files are never listed or copied.
+          Without --card, a Sony camera in Remote Shoot is used first, else the one
+          recognised card that is connected. If several are connected, Lutty names them
+          and asks for --card VOLUME.
+          When a drone has two storages with the same file name on both, camera card list
+          shows both entries with their full path. Pass that path as NAME to pull,
+          thumbnail or mark just one of them, or choose one storage with --card VOLUME.
           Without dates the latest day is used. Filters combine: --kind photo|clip,
           --min-rating 1..5, --protected, --marked (has a Shot Mark), --files, --limit.
-          Marks from the Camera page of the app count for --min-rating: five stars given
-          there are 5, a reject or cleared stars are 0. The list shows them as "mark".
+          Filters a card cannot answer (such as --min-rating, --protected or --marked on a
+          DJI card) fail with E_CARD instead of returning an empty list.
+          Marks from camera card mark or the Camera page stay on this Mac and count for
+          --min-rating on Sony cards: five stars are 5, a reject or cleared stars are 0.
+          The list shows them as "mark".
           Every copy is checked against its size and read back from disk (sha256).
           Files are never replaced. The same file again gives alreadyThere. A different
           file with that name becomes "NAME (2)". An interrupted copy resumes when you run
