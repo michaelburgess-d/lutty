@@ -186,6 +186,12 @@ public enum LinkedLooks {
         return stale
     }
 
+    /// The link a file has once an earlier edit of it is put back. Another look is this file's own, so it leaves the
+    /// link rather than changing the others.
+    public static func linkAfterRestoring(_ restored: Grade, over current: Grade) -> UUID? {
+        changed(from: current, to: restored) ? nil : current.lookLink
+    }
+
     /// Links `files` into a new group with `id`. All files take the shared look of the first (lead) file; any file
     /// previously in another group moves into this one.
     public static func linking(

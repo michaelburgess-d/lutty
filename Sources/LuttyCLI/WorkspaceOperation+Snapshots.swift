@@ -38,6 +38,7 @@ extension WorkspaceOperation {
         } else if restored.auto != AutoMode.off.rawValue {
             restored.autoBiasBaseline = restored.picture ?? PictureAdjustments()
         }
+        restored.lookLink = LinkedLooks.linkAfterRestoring(restored.lookGrade(), over: current.lookGrade())
         guard !WorkspaceHistory.decisionsEqual(current, restored) else {
             return (try json(restored), nil)
         }
