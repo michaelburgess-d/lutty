@@ -125,7 +125,7 @@ public enum DialogueLevelling {
         }
     }
 
-    private struct SanitizedOptions {
+    fileprivate struct SanitizedOptions {
         let maxBoostDB: Double
         let maxCutDB: Double
         let deadbandDB: Double

@@ -36,23 +36,6 @@ public enum CompositeAnalysis {
     ///
     /// Returns an empty dictionary when ducking is off, there is no music source, there is no primary
     /// voice, or the voice cannot be measured (in which case `CompositePlanner.plan` keeps clip-span ducking).
-    public static func measurePrimaryVoiceSpeechRanges(
-        for project: CompositeProject,
-        sourceDurations: [String: CMTime] = [:],
-        sourceEdits: [String: CompositeSourceEditOverrides] = [:],
-        baseDirectory: URL? = nil,
-        useCache: Bool = true
-    ) async throws -> [String: [SpeechActivityRange]] {
-        try await measurePrimaryVoiceSpeechRanges(
-            for: project,
-            sourceDurations: sourceDurations,
-            sourceEdits: sourceEdits,
-            baseDirectory: baseDirectory,
-            cache: useCache ? .shared : nil
-        )
-    }
-
-    /// Package entry point allowing callers and tests to inject a dedicated `AnalysisCache` or `nil`.
     package static func measurePrimaryVoiceSpeechRanges(
         for project: CompositeProject,
         sourceDurations: [String: CMTime] = [:],
