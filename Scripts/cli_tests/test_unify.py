@@ -510,7 +510,8 @@ def named_preparation_inputs(cli, root):
     for stream in (dumps([str(photo)]), str(photo) + "\n", str(photo) + "\0"):
         streamed = cli.call("unify", "plan", "--files-from", "-", "--options-file", options,
                             stdin=stream, without_workspace=True)
-        assert streamed["inputs"] == named["inputs"] == [str(photo)]
+        # A file named twice is two shots.
+        assert streamed["inputs"] == [str(photo)] and named["inputs"] == [str(photo)] * 2
         assert streamed["options"] == named["options"] and named["options"]["style"] == "noir"
 
     output = root / "fifo.mp4"
