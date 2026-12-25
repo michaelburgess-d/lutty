@@ -269,16 +269,17 @@ enum ClipCommands {
         let moments = snapshot.state.moments(for: film.path)
         let clips = try await ClipFinder.find(in: film, split: split, moments: moments, rules: rules)
 
-        return try await change(project, c) { sequences, _ in
-            var sequence = ClipSequence(path: film.path, split: split, rules: rules, clips: clips)
-            if let existing = sequences[film.path] {
+        return try await change(project, c) { sequences, media in
+            let lockedFilm = try resolveFilm(c.arguments[0], media: media)
+            var sequence = ClipSequence(path: lockedFilm.path, split: split, rules: rules, clips: clips)
+            if let existing = sequences[lockedFilm.path] {
                 sequence.namePattern = existing.namePattern
                 sequence.shapes = existing.shapes
                 sequence.captions = existing.captions
                 sequence.captionTrack = existing.captionTrack
             }
             sequences.set(sequence, "Find Clips")
-            return film.path
+            return lockedFilm.path
         }
     }
 
@@ -295,15 +296,16 @@ enum ClipCommands {
         let duration = try await GradeEngine.videoInfo(film).duration
         let clip = SequenceClip(start: start, end: end, title: title, isIncluded: true)
 
-        return try await change(project, c) { sequences, _ in
-            if sequences[film.path] != nil {
-                try sequences.edit(film.path, "Add Clip") { try $0.add(clip, duration: duration) }
+        return try await change(project, c) { sequences, media in
+            let lockedFilm = try resolveFilm(c.arguments[0], media: media)
+            if sequences[lockedFilm.path] != nil {
+                try sequences.edit(lockedFilm.path, "Add Clip") { try $0.add(clip, duration: duration) }
             } else {
-                var created = ClipSequence(path: film.path, split: .manual)
+                var created = ClipSequence(path: lockedFilm.path, split: .manual)
                 try created.add(clip, duration: duration)
                 sequences.set(created, "Add Clip")
             }
-            return film.path
+            return lockedFilm.path
         }
     }
 
@@ -360,21 +362,22 @@ enum ClipCommands {
             throw CLIError.failed("E_CLIPS", subtitleSource.unavailableReason ?? "This video has no subtitles.")
         }
 
-        var result = try await change(project, c) { sequences, _ in
-            if sequences[film.path] != nil {
-                try sequences.edit(film.path, "Change Clip Options") { sequence in
+        var result = try await change(project, c) { sequences, media in
+            let lockedFilm = try resolveFilm(c.arguments[0], media: media)
+            if sequences[lockedFilm.path] != nil {
+                try sequences.edit(lockedFilm.path, "Change Clip Options") { sequence in
                     if let namePattern { sequence.namePattern = namePattern }
                     if let shapes { sequence.shapes = shapes }
                     if let captions { sequence.captions = captions }
                 }
             } else {
-                var created = ClipSequence(path: film.path, split: .manual)
+                var created = ClipSequence(path: lockedFilm.path, split: .manual)
                 if let namePattern { created.namePattern = namePattern }
                 if let shapes { created.shapes = shapes }
                 if let captions { created.captions = captions }
                 sequences.set(created, "Change Clip Options")
             }
-            return film.path
+            return lockedFilm.path
         }
         result["captionsAvailable"] = subtitleSource.isAvailable
         if let reason = subtitleSource.unavailableReason {
@@ -529,7 +532,7 @@ enum ClipCommands {
                     "end": clip.end,
                     "duration": max(0, clip.end - clip.start),
                     "title": clip.title,
-                    "displayTitle": sequence.displayTitle(clip),
+                    "displayTitle": sequence.displayTitle(clip, number: index + 1),
                     "included": clip.isIncluded,
                 ] as [String: Any]
             },
@@ -553,6 +556,7 @@ enum ClipCommands {
             row["captionsFilename"] = captionsFile.lastPathComponent
         }
         if let captionsNote = item.captionsNote { row["captionsNote"] = captionsNote }
+        if let note = item.note { row["note"] = note }
         if let problem = item.problem { row["problem"] = problem }
         return row
     }

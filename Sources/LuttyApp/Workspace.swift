@@ -278,7 +278,7 @@ final class Workspace: ObservableObject {
         return controller
     }()
     /// True when the active project type offers Clip Sequences (Photo & Video and Reel).
-    var supportsClips: Bool { supportsCollections }
+    var supportsClips: Bool { hasActiveProject && (activeProject?.kind.supportsClipSequences ?? false) }
     /// True when Media is showing the Clip Sequence page.
     var clipsActive: Bool {
         page == .media && clipsLoaded && clips.isOpen && supportsClips

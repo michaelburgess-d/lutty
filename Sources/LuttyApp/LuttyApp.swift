@@ -702,6 +702,7 @@ private struct FileSaveMenuCommands: View {
             let quickExportAvailability = ActionAvailability.firstBlocker([
                 loaded,
                 projectOpen,
+                .when(!workspace.clipsActive, disabledReason: "Use Export Clips on this page instead."),
                 quickExportKindBlocker,
             ])
             let quickExportEnabledDetail: String = switch projectKind {
@@ -1263,6 +1264,7 @@ private struct RevertEditsMenuButton: View {
     var body: some View {
         let availability = ActionAvailability.firstBlocker([
             .when(workspace.loadedExamples, disabledReason: "Library is still loading."),
+            .when(!workspace.clipsActive, disabledReason: "Revert Edits isn’t used in Clip Sequences."),
             .when(workspace.selection != nil, item: "Revert Edits", requirement: "select media first"),
             .when(workspace.selection.map { workspace.isEdited($0) } ?? false, disabledReason: "No edits to revert."),
         ])

@@ -138,6 +138,11 @@ public enum ClipChapters {
             chapters.append(ClipChapter(seconds: 0, timestamp: formatTime(0), title: "Opening", clipID: nil))
         }
         for item in placed {
+            if let previous = chapters.last, previous.seconds == item.wholeSeconds {
+                let stamp = formatTime(item.wholeSeconds)
+                warnings.append("“\(item.title)” starts in the same second as “\(previous.title)” (\(stamp)) and was left out of the chapter list.")
+                continue
+            }
             chapters.append(ClipChapter(
                 seconds: item.wholeSeconds,
                 timestamp: formatTime(item.wholeSeconds),

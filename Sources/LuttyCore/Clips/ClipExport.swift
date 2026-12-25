@@ -21,6 +21,8 @@ public struct PlannedClip: Codable, Equatable, Identifiable, Sendable {
     public var captionsFile: URL?
     /// Note when captions are enabled but no `.srt` will be written for this clip (e.g. no spoken words).
     public var captionsNote: String?
+    /// Non-blocking note about this output (e.g. when Original is letterboxed inside a fixed-shape preset).
+    public var note: String?
     /// Why it can't be exported, such as being cut out of the edited film or a preset that cannot make this shape.
     public var problem: String?
 
@@ -28,7 +30,7 @@ public struct PlannedClip: Codable, Equatable, Identifiable, Sendable {
     public var planKey: String { "\(id.uuidString)-\(shape.rawValue)" }
 
     private enum CodingKeys: String, CodingKey {
-        case id, index, title, shape, start, end, duration, file, captionsFile, captionsNote, problem
+        case id, index, title, shape, start, end, duration, file, captionsFile, captionsNote, note, problem
     }
 
     public init(
@@ -42,6 +44,7 @@ public struct PlannedClip: Codable, Equatable, Identifiable, Sendable {
         file: URL,
         captionsFile: URL? = nil,
         captionsNote: String? = nil,
+        note: String? = nil,
         problem: String? = nil
     ) {
         self.id = id
@@ -54,6 +57,7 @@ public struct PlannedClip: Codable, Equatable, Identifiable, Sendable {
         self.file = file
         self.captionsFile = captionsFile
         self.captionsNote = captionsNote
+        self.note = note
         self.problem = problem
     }
 
@@ -69,6 +73,7 @@ public struct PlannedClip: Codable, Equatable, Identifiable, Sendable {
         file = try container.decode(URL.self, forKey: .file)
         captionsFile = try container.decodeIfPresent(URL.self, forKey: .captionsFile)
         captionsNote = try container.decodeIfPresent(String.self, forKey: .captionsNote)
+        note = try container.decodeIfPresent(String.self, forKey: .note)
         problem = try container.decodeIfPresent(String.self, forKey: .problem)
     }
 }
@@ -122,7 +127,7 @@ public struct ClipExportResult: Codable, Equatable, Sendable {
 
 public enum ClipExport {
     private enum ShapeRoute: Sendable {
-        case supported(aspect: String, settings: [String: String], cropToShape: Bool)
+        case supported(aspect: String, settings: [String: String], cropToShape: Bool, note: String?)
         case incompatible(reason: String)
     }
 
@@ -300,13 +305,16 @@ public enum ClipExport {
                 if let captionsURL = item.planned.captionsFile, let srtText = item.srtText {
                     do {
                         try ClipCaptions.writeSRT(srtText, to: captionsURL)
+                    } catch is CancellationError {
+                        throw CancellationError()
                     } catch {
+                        if Task.isCancelled { throw CancellationError() }
                         completed.captionsFile = nil
                         failed.append(ClipExportResult.Failure(
                             id: item.planned.id,
                             title: item.planned.title,
                             shape: item.planned.shape,
-                            reason: "Video saved, but captions could not be written: \(error.localizedDescription)"
+                            reason: "Video saved, but captions could not be written: \(plainCaptionError(error))"
                         ))
                     }
                 }
@@ -535,14 +543,31 @@ public enum ClipExport {
         }
 
         let sourceCues: [FrameCue]?
+        let captionLoadNote: String?
         if sequence.captions {
-            sourceCues = try await ClipCaptions.loadCues(for: film, track: sequence.captionTrack).cues
+            do {
+                sourceCues = try await ClipCaptions.loadCues(for: film, track: sequence.captionTrack).cues
+                captionLoadNote = nil
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                if Task.isCancelled { throw CancellationError() }
+                sourceCues = nil
+                captionLoadNote = "No captions will be written: \(plainCaptionError(error))"
+            }
         } else {
             sourceCues = nil
+            captionLoadNote = nil
         }
 
+        let sourceCropAspect: Double? = sourceBounds.flatMap { bounds in
+            let crop = grade.cropBounds(in: bounds)
+            return (crop.width > 0 && crop.height > 0) ? Double(crop.width / crop.height) : nil
+        }
         let shapes = ClipShape.normalized(sequence.shapes)
-        let shapeRoutes = Dictionary(uniqueKeysWithValues: shapes.map { ($0, resolveShapeRoute($0, options: options)) })
+        let shapeRoutes = Dictionary(uniqueKeysWithValues: shapes.map {
+            ($0, resolveShapeRoute($0, options: options, sourceCropAspect: sourceCropAspect))
+        })
         let oldTimeline = grade.timeline
         let oldSegments = oldTimeline.segments(sourceDuration: sourceDuration)
         let oldDuration = oldSegments.last?.end ?? 0
@@ -642,6 +667,8 @@ public enum ClipExport {
                                 } else {
                                     clipCaptionsNote = "No captions in this clip."
                                 }
+                            } else if let captionLoadNote {
+                                clipCaptionsNote = captionLoadNote
                             }
                         } else {
                             clipProblem = "This clip is shorter than one video frame."
@@ -663,23 +690,27 @@ public enum ClipExport {
                 let route = shapeRoutes[shape] ?? .incompatible(reason: "This preset can’t make a \(shape.title) clip.")
 
                 let rowProblem: String?
+                let rowNote: String?
                 let aspect: String
                 let settings: [String: String]
                 let cropToShape: Bool
                 if let clipProblem {
                     rowProblem = clipProblem
+                    rowNote = nil
                     aspect = "keep"
                     settings = options.settings
                     cropToShape = false
                 } else {
                     switch route {
-                    case let .supported(resolvedAspect, resolvedSettings, needsShapeCrop):
+                    case let .supported(resolvedAspect, resolvedSettings, needsShapeCrop, shapeNote):
                         rowProblem = nil
+                        rowNote = shapeNote
                         aspect = resolvedAspect
                         settings = resolvedSettings
                         cropToShape = needsShapeCrop
                     case let .incompatible(reason):
                         rowProblem = reason
+                        rowNote = nil
                         aspect = "keep"
                         settings = options.settings
                         cropToShape = false
@@ -712,6 +743,7 @@ public enum ClipExport {
                         file: allocated.video,
                         captionsFile: allocated.srt,
                         captionsNote: rowProblem == nil ? clipCaptionsNote : nil,
+                        note: rowNote,
                         problem: rowProblem
                     ),
                     grade: finalGrade,
@@ -783,11 +815,8 @@ public enum ClipExport {
         }
     }
 
-    private static func resolveShapeRoute(_ shape: ClipShape, options: ClipExportOptions) -> ShapeRoute {
-        guard shape != .original, let targetRatio = shape.ratio, let aspectText = shape.aspectString else {
-            return .supported(aspect: "keep", settings: options.settings, cropToShape: false)
-        }
-
+    private static func resolveShapeRoute(_ shape: ClipShape, options: ClipExportOptions,
+                                          sourceCropAspect: Double?) -> ShapeRoute {
         let baseID: String
         let presetTitle: String
         let savedSettings: [String: String]
@@ -802,30 +831,82 @@ public enum ClipExport {
             savedSettings = [:]
         }
 
+        let fixedPresetAspect: (label: String, ratio: Double)? = {
+            if baseID == "custom-video" || baseID == "custom" {
+                if let lockedRaw = savedSettings["aspect"],
+                   !["original", "free"].contains(lockedRaw.lowercased()),
+                   let lockedRatio = FrameCrop.parseRatio(lockedRaw) {
+                    return (lockedRaw, lockedRatio)
+                }
+                return nil
+            }
+            if let definition = ExportPresetCatalog.definition(for: baseID),
+               definition.aspect != "original",
+               definition.aspect != "custom",
+               !definition.aspect.isEmpty,
+               let presetRatio = definition.targetAspectRatio {
+                return (definition.aspect, presetRatio)
+            }
+            return nil
+        }()
+
+        guard shape != .original, let targetRatio = shape.ratio, let aspectText = shape.aspectString else {
+            // Never refuse Original on a fixed-shape preset; match normal export and note any letterboxing.
+            var note: String?
+            if let fixed = fixedPresetAspect,
+               let sourceCropAspect, sourceCropAspect > 0,
+               abs(fixed.ratio - sourceCropAspect) / max(fixed.ratio, sourceCropAspect) > 0.02 {
+                let matchingShape = ClipShape.allCases.first { candidate in
+                    guard let ratio = candidate.ratio else { return false }
+                    return abs(ratio - fixed.ratio) / max(ratio, fixed.ratio) <= 0.02
+                }
+                if let matchingShape {
+                    note = "Fitted into \(fixed.label) with bars. Choose \(matchingShape.title) to fill the frame."
+                } else {
+                    note = "Fitted into \(fixed.label) with bars."
+                }
+            }
+            return .supported(aspect: "keep", settings: options.settings, cropToShape: false, note: note)
+        }
+
         if baseID == "custom-video" || baseID == "custom" {
-            if let lockedRaw = savedSettings["aspect"],
-               !["original", "free"].contains(lockedRaw.lowercased()),
-               let lockedRatio = FrameCrop.parseRatio(lockedRaw),
-               abs(lockedRatio - targetRatio) / max(lockedRatio, targetRatio) > 0.02 {
-                return .incompatible(reason: "\(presetTitle) exports \(lockedRaw) only and can’t make a \(shape.title) clip.")
+            if let fixed = fixedPresetAspect,
+               abs(fixed.ratio - targetRatio) / max(fixed.ratio, targetRatio) > 0.02 {
+                return .incompatible(reason: "\(presetTitle) exports \(fixed.label) only and can’t make a \(shape.title) clip.")
             }
             var merged = options.settings
             merged["aspect"] = aspectText
-            return .supported(aspect: "set", settings: merged, cropToShape: false)
+            return .supported(aspect: "set", settings: merged, cropToShape: false, note: nil)
         }
 
-        if let definition = ExportPresetCatalog.definition(for: baseID),
-           let presetRatio = definition.targetAspectRatio {
-            if abs(presetRatio - targetRatio) / max(presetRatio, targetRatio) <= 0.02 {
-                return .supported(aspect: "set", settings: options.settings, cropToShape: false)
+        if let fixed = fixedPresetAspect {
+            if abs(fixed.ratio - targetRatio) / max(fixed.ratio, targetRatio) <= 0.02 {
+                return .supported(aspect: "set", settings: options.settings, cropToShape: false, note: nil)
             }
             return .incompatible(
-                reason: "\(presetTitle) exports \(definition.aspect) only and can’t make a \(shape.title) clip."
+                reason: "\(presetTitle) exports \(fixed.label) only and can’t make a \(shape.title) clip."
             )
         }
 
         // Source-shaped video presets (Original, High-def video, WhatsApp, Prototype) match the clip's crop.
-        return .supported(aspect: "keep", settings: options.settings, cropToShape: true)
+        return .supported(aspect: "keep", settings: options.settings, cropToShape: true, note: nil)
+    }
+
+    private static func plainCaptionError(_ error: Error) -> String {
+        if let lutty = error as? LuttyError {
+            return lutty.localizedDescription
+        }
+        let nsError = error as NSError
+        if nsError.domain == NSPOSIXErrorDomain {
+            switch Int32(nsError.code) {
+            case EEXIST: return "a caption file with that name already exists."
+            case ENOSPC: return "the destination drive is full."
+            case EACCES, EPERM: return "permission to write to the destination folder was denied."
+            case EROFS: return "the destination folder is read-only."
+            default: return "the caption file could not be saved."
+            }
+        }
+        return "the subtitle file could not be read or saved."
     }
 
     /// Mirrors `ProductionExport.Configuration.resolve` aspect trimming for source-shaped presets:

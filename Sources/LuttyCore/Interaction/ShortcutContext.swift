@@ -25,6 +25,7 @@ public struct ShortcutContext: Equatable, Sendable {
     public var recordCompositeActive: Bool
     public var cullMode: Bool
     public var collectionMode: Bool
+    public var clipsMode: Bool
     public var collectionHasSelection: Bool
     public var collectionCanExport: Bool
     public var cullInGroup: Bool
@@ -79,6 +80,7 @@ public struct ShortcutContext: Equatable, Sendable {
         recordCompositeActive: Bool = false,
         cullMode: Bool = false,
         collectionMode: Bool = false,
+        clipsMode: Bool = false,
         collectionHasSelection: Bool = false,
         collectionCanExport: Bool = false,
         cullInGroup: Bool = false,
@@ -125,6 +127,7 @@ public struct ShortcutContext: Equatable, Sendable {
         self.recordCompositeActive = recordCompositeActive
         self.cullMode = cullMode
         self.collectionMode = collectionMode
+        self.clipsMode = clipsMode
         self.collectionHasSelection = collectionHasSelection
         self.collectionCanExport = collectionCanExport
         self.cullInGroup = cullInGroup
@@ -217,7 +220,7 @@ public struct ShortcutContext: Equatable, Sendable {
 
     /// Resolved tray transport for the current page, media, Record subtab, and Capture phase.
     public var activeTrayTransport: TrayTransport {
-        if collectionActive { return .none }
+        if collectionActive || clipsActive { return .none }
         return WorkspaceSurface.resolved(page: page).transport(
             video: isVideo,
             page: page,
@@ -230,6 +233,8 @@ public struct ShortcutContext: Equatable, Sendable {
     public var cullActive: Bool { page == "media" && cullMode }
     /// Collections is open on the Media tab.
     public var collectionActive: Bool { page == "media" && collectionMode }
+    /// Clip Sequence is open on the Media tab.
+    public var clipsActive: Bool { page == "media" && clipsMode }
 
     /// Where commands can claim a key now. The app, the CLI and the shortcut guide all use this.
     public func activeScopes() -> Set<ShortcutScope> {
@@ -237,6 +242,8 @@ public struct ShortcutContext: Equatable, Sendable {
         guard page != Self.hubPage else { return [.global] }
         // Collections hides the library and clip player so keys can never reach Media's hidden selection.
         if collectionActive { return [.global, .browser, .marks, .collection] }
+        // Clip Sequences hides the library, clip player, and timeline so Media shortcuts never leak through.
+        if clipsActive { return [.global, .browser] }
         var scopes: Set<ShortcutScope> = [.global, .browser]
         if gridShown || page == "media" || page == "batch" { scopes.insert(.grid) }
         switch activeTrayTransport {
@@ -304,7 +311,7 @@ public struct ShortcutContext: Equatable, Sendable {
 
     public func canPerformCullShortcut(_ action: ShortcutAction) -> Bool {
         switch action {
-        case .toggleCullMode: page == "media"
+        case .toggleCullMode: page == "media" && !clipsActive
         case .toggleGroupStacks, .toggleCullOverlay, .cullPicks, .cullReview, .cullAll: cullActive
         case .toggleFaceLoupe: cullActive && hasSelection
         case .toggleFiveStars: cullActive && markUnavailableReason == nil
@@ -571,7 +578,7 @@ public struct ShortcutContext: Equatable, Sendable {
         case .addTitle, .addText, .addWatermark, .crop, .rotateLeft, .rotateRight, .flipHorizontal, .flipVertical,
              .resetGeometry, .autoFrame, .resetPicture, .resetEdits, .quickLookOriginal,
              .pickFocusPoint, .toggleDepthOverlay, .findSimilar:
-            hasSelection && !collectionActive
+            hasSelection && !collectionActive && !clipsActive
         case .firstPage, .secondPage, .thirdPage:
             pageUnavailableReason(action) == nil ? nil : false
         case .toggleStabilisation, .previewFrameEffects, .toggleFrameEffectsPreview:

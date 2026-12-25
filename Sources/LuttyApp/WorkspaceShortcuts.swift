@@ -77,20 +77,21 @@ extension Workspace {
             isNativeVideo: clipsActive ? false : (selection.map { isVideo && !MediaFormats.isMatroska($0) } ?? false),
             cropEditing: cropEditing,
             retouchEditing: retouchEditing,
-            selectedTimelineSegment: selectedTimelineSegment != nil,
-            selectedTimelineItem: selectedTransitionSectionID != nil || selectedVideoFXID != nil
-                || selectedTimelineKeyframeID != nil,
-            timelineInView: timelineItemsInView,
-            selectedTextOverlay: selectedTextOverlay != nil && (page == .text || timelineItemsInView),
-            hasSelectedMoment: hasSelectedMoment,
-            hasSelectedSuggestedMoment: hasSelectedSuggestedMoment,
-            hasMoments: hasMomentLane,
+            selectedTimelineSegment: clipsActive ? false : selectedTimelineSegment != nil,
+            selectedTimelineItem: clipsActive ? false : (selectedTransitionSectionID != nil || selectedVideoFXID != nil
+                || selectedTimelineKeyframeID != nil),
+            timelineInView: clipsActive ? false : timelineItemsInView,
+            selectedTextOverlay: clipsActive ? false : (selectedTextOverlay != nil && (page == .text || timelineItemsInView)),
+            hasSelectedMoment: clipsActive ? false : hasSelectedMoment,
+            hasSelectedSuggestedMoment: clipsActive ? false : hasSelectedSuggestedMoment,
+            hasMoments: clipsActive ? false : hasMomentLane,
             momentsRunning: moments.running,
-            canKeepOnlyMoments: canKeepOnlyMoments,
+            canKeepOnlyMoments: clipsActive ? false : canKeepOnlyMoments,
             unifyHasPlan: page == .unify ? (unify.plan != nil) : (unifyLoaded && unify.plan != nil),
             recordCompositeActive: isCompositeActive,
-            cullMode: cullOn,
+            cullMode: clipsActive ? false : cullOn,
             collectionMode: collectionsActive,
+            clipsMode: clipsActive,
             collectionHasSelection: collectionsActive && !collections.isSearchActive && !collections.selectedPlacementIDs.isEmpty,
             collectionCanExport: collectionsActive && collections.canExport,
             cullInGroup: cullOn && selection.flatMap(cull.group(for:)) != nil,
@@ -99,18 +100,18 @@ extension Workspace {
             multiPreviewActive: multiPreviewEffective,
             markTargetsEmpty: clipsActive ? true : markTargets.isEmpty,
             libraryMarksLoaded: libraryMarksLoaded,
-            hasShotMatch: activeShotMatch?.reference.path?.isEmpty == false,
+            hasShotMatch: clipsActive ? false : (activeShotMatch?.reference.path?.isEmpty == false),
             isComparingMatchReference: isComparingMatchReference,
             viewerReferenceCompareAllowed: viewerReferenceCompareAllowed,
             shotMatchRunning: shotMatchState.isRunning,
             canEditActiveShotMatch: canEditActiveShotMatch,
-            hasCaption: selection != nil && !currentPostNotes.caption.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            hasCaption: clipsActive ? false : (selection != nil && !currentPostNotes.caption.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty),
             hasLastShareableExport: !lastShareableExportOutputs.isEmpty,
             recordSection: activeRecordSection,
             recordPhase: activeRecordPhase,
             compositeHasDuration: (loadedRecord?.composite.duration ?? 0) > 0,
             recordReviewHasMedia: loadedRecord?.reviewPlayback.isLoaded ?? false,
-            hasBatchSelection: !batchSelection.isEmpty,
+            hasBatchSelection: clipsActive ? false : !batchSelection.isEmpty,
             hasCompositeReturnTarget: compositeReturn.isActive || loadedRecord?.composite.activeEditorReturnContext != nil,
             gridShown: columnRegions.showsSelector && columnRegions.selector == .grid,
             brushEditing: brushEditing,
@@ -255,6 +256,7 @@ extension Workspace {
         if clipsActive {
             if action == .undo { return clipsLoaded && clips.canUndo }
             if action == .redo { return clipsLoaded && clips.canRedo }
+            if action == .quickExport { return false }
         }
         return switch action {
         case .playPause: page == .unify ? unify.canTogglePlayback : true
@@ -347,7 +349,7 @@ extension Workspace {
         // Cull mode's single keys and ⌥ chords act only in Cull mode on Media (WorkspaceCull.swift);
         // G also toggles clip-version stacks on Media, Batch, or when the Grid selector is open.
         case .toggleGroupStacks:
-            context.canPerformCullShortcut(.toggleGroupStacks) || (!context.cullActive && !versions.stacks.isEmpty)
+            !clipsActive && (context.canPerformCullShortcut(.toggleGroupStacks) || (!context.cullActive && !versions.stacks.isEmpty))
         default: true
         }
     }
@@ -558,10 +560,12 @@ extension Workspace {
                 semantic.findSimilar(to: selection)
             }
         case .selectVisible:
+            if clipsActive { return }
             if collectionsActive { collections.selectAll() }
             else if page == .unify { unify.add(unifyVisibleMedia) }
             else { selectShown() }
         case .clearSelection:
+            if clipsActive { return }
             if collectionsActive { collections.clearSelection() }
             else if page == .unify { unify.clear() }
             else { clearSelection() }

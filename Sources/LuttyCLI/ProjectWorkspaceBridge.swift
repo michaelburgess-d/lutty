@@ -104,11 +104,11 @@ enum ProjectWorkspaceBridge {
             return
         }
         if commandID.hasPrefix("clips ") {
-            guard manifest.kind.supportsExportTab else {
+            guard manifest.kind.supportsClipSequences else {
                 throw CLIError.failed(
                     "E_PROJECT_KIND_MISMATCH",
                     "Project '\(manifest.name)' is a \(manifest.kind.displayName) project. "
-                        + "Clip sequences are not available in Live Stream projects."
+                        + "Clip sequences belong to Photo & Video and Reel projects."
                 )
             }
             return

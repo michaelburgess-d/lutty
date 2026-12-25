@@ -315,10 +315,20 @@ extension ProjectPathRemap {
 // MARK: - Project files
 
 extension ProjectPathRemap {
+    /// Updates file paths kept in `viewState.unknownFields`, such as `clipsFilmPath`.
+    func apply(to viewState: inout ProjectViewState) {
+        guard !isEmpty else { return }
+        if case .string(let path) = viewState.unknownFields["clipsFilmPath"],
+           let moved = newPath(for: path) {
+            viewState.unknownFields["clipsFilmPath"] = .string(moved)
+        }
+    }
+
     /// Updates everything in memory that names a file in a project, except its manifest.
     func apply(to project: inout OpenedProjectPackage) throws {
         guard !isEmpty else { return }
         project.manifest.removedMedia = project.manifest.removedMedia.map { $0.following(self) }
+        apply(to: &project.manifest.viewState)
         if let changed = try updated(project.exportConfiguration) { project.exportConfiguration = changed }
         if let state = project.unifyState, let changed = try updated(state) { project.unifyState = changed }
         if let composite = project.compositeProject, let changed = try updated(composite) {

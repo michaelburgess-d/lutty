@@ -143,4 +143,7 @@ public enum ProjectKind: String, Codable, CaseIterable, Hashable, Identifiable, 
 
     /// Whether this kind shows the Export rail tab. Live Stream presents On Air instead (Plan 103).
     public var supportsExportTab: Bool { self != .stream }
+
+    /// Whether this kind offers Clip Sequences (Photo & Video and Reel).
+    public var supportsClipSequences: Bool { self == .mediaEdit || self == .reel }
 }

@@ -572,7 +572,12 @@ extension Workspace {
         let savedClipsOpen: Bool = if case .bool(let flag) = viewState.unknownFields["clipsOpen"] { flag } else { false }
         if opened.clips != nil || clipsLoaded || savedClipsOpen {
             let remappedClips = opened.clips.map { (try? relinks.updated($0)) ?? $0 }
-            clips.loadFromProject(remappedClips, viewState: viewState, projectKind: manifest.kind, relinks: relinks)
+            clips.loadFromProject(
+                remappedClips,
+                viewState: viewState,
+                projectKind: manifest.kind,
+                relinks: opened.pathRemap.followed(by: relinks)
+            )
         }
         applyProjectViewState(viewState, kind: manifest.kind)
         automation.clampRunScope(for: activeTabPolicy)

@@ -72,6 +72,7 @@ extension OpenedProjectPackage {
         next.manifest.kind = live.manifest.kind
         next.manifest.tabOverrides = live.manifest.tabOverrides
         next.manifest.viewState = live.manifest.viewState
+        pathRemap.apply(to: &next.manifest.viewState)
         next.manifest.includesExamples = live.manifest.includesExamples
         next.manifest.modifiedAt = max(live.manifest.modifiedAt, manifest.modifiedAt)
         if live.manifest.linkedFolder?.absolutePath != manifest.linkedFolder?.absolutePath {
@@ -121,6 +122,8 @@ extension OpenedProjectPackage {
         if let state = live.record, try pathRemap.updated(state) != nil { return true }
         if let state = live.collections, try pathRemap.updated(state) != nil { return true }
         if let state = live.clips, try pathRemap.updated(state) != nil { return true }
+        if case .string(let path) = live.manifest.viewState.unknownFields["clipsFilmPath"],
+           pathRemap.newPath(for: path) != nil { return true }
         return false
     }
 
