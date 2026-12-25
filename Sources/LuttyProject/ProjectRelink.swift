@@ -53,7 +53,8 @@ public enum ProjectRelink {
     /// could not tell the two files apart afterwards.
     public static func useProblem(
         _ replacement: URL, reel: UnifyCommit?, composite: CompositeProject?, compositeFolder: URL?,
-        collections: ProjectCollections?
+        collections: ProjectCollections?,
+        clipSequences: ProjectClipSequences? = nil
     ) -> String? {
         let probe = ProjectPathRemap(files: [LibraryPathKey.normalizedFilePath(replacement.path): "/"])
         let place: String? = if let reel, (try? probe.updated(reel)) != nil {
@@ -62,6 +63,8 @@ public enum ProjectRelink {
             "the Composite"
         } else if let collections, (try? probe.updated(collections)) != nil {
             "a collection"
+        } else if let clipSequences, (try? probe.updated(clipSequences)) != nil {
+            "a clip sequence"
         } else {
             nil
         }
@@ -88,7 +91,7 @@ public enum ProjectRelink {
             }
             if let problem = useProblem(move.replacement, reel: opened.unifyState?.commit,
                                         composite: opened.compositeProject, compositeFolder: opened.compositeFolder,
-                                        collections: opened.collections) {
+                                        collections: opened.collections, clipSequences: opened.clipSequences) {
                 throw ProjectRelinkRefusal(problem)
             }
         }
@@ -177,6 +180,7 @@ extension ProjectSidecars {
         if let record { try ProjectPackageStore.saveRecordState(record, in: packageURL) }
         if let batch { try ProjectPackageStore.saveBatchState(batch, in: packageURL) }
         if let collections { try ProjectPackageStore.saveCollections(collections, in: packageURL) }
+        if let clipSequences { try ProjectPackageStore.saveClipSequences(clipSequences, in: packageURL) }
         try ProjectPackageStore.saveExportConfiguration(exportConfiguration, in: packageURL)
         var manifest = manifest
         manifest.pendingMoves = nil
