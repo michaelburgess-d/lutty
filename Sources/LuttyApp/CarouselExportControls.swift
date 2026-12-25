@@ -307,6 +307,7 @@ struct BatchCarouselExportControls: View {
             // Inline numbered aspect-cropped slide strip (`UX-251`, `UXP-12`).
             if !targets.isEmpty {
                 slideStrip(options: options)
+                    .tutorialTarget(.reorderCarousel)
             }
 
             Toggle("Number prefix (01_, 02_, …)", isOn: $workspace.batchCarouselOptions.numberPrefix)

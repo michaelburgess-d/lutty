@@ -302,6 +302,7 @@ extension Workspace {
         }
         func export(_ mode: BatchExportMode) {
             if mode == .exportSet { tutorials.perform(.exportSets) }
+            if mode == .carousel { tutorials.perform(.exportCarousel) }
             guard batchExportMode != mode else { return }
             batchExportMode = mode
             if mode == .carousel && effectiveCarouselDeliveryMode == .splitPanorama { ensureValidCarouselSplitSlideCount() }

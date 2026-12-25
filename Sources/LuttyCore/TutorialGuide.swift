@@ -303,6 +303,18 @@ public struct TutorialAction: Hashable, Sendable {
         case reelCover = "reel-cover"
         /// Copied the tutorial source's caption (Copy Caption under Post Notes).
         case copyCaption = "copy-caption"
+        /// Switched Export's deliverable to Carousel (`⌃2` or clicking Carousel).
+        case exportCarousel = "export-carousel"
+        /// Reordered slides in Export › Carousel or Profile Grid.
+        case reorderCarousel = "reorder-carousel"
+        /// Reordered shots in a Reel (dragging on the timeline, or Earlier / Later).
+        case reelReorder = "reel-reorder"
+        /// Swapped a clip in a Reel (removed one and added another).
+        case reelSwap = "reel-swap"
+        /// Changed a Reel's transition or transition length.
+        case reelTransition = "reel-transition"
+        /// Changed a Reel's sound (Original sound, Normalise loudness, Noise reduction, mute, or Soundtrack).
+        case reelAudio = "reel-audio"
     }
 
     public let kind: Kind
@@ -370,6 +382,8 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
     case teachLive = "teach-live"
     case flyPickShare = "fly-pick-share"
     case shareToPost = "share-to-post"
+    case dayOutToPost = "day-out-to-post"
+    case oneVideoManyClips = "one-video-many-clips"
 
     public var id: Self { self }
 
@@ -452,6 +466,8 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .teachLive: "Teach on Zoom or Teams"
         case .flyPickShare: "Fly, Pick, Share"
         case .shareToPost: "Turn a Share into a Post"
+        case .dayOutToPost: "From a Day Out to a Post"
+        case .oneVideoManyClips: "One Video from Many Clips"
         }
     }
 
@@ -497,6 +513,8 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .teachLive: "antenna.radiowaves.left.and.right"
         case .flyPickShare: "airplane"
         case .shareToPost: "rectangle.portrait"
+        case .dayOutToPost: "rectangle.stack"
+        case .oneVideoManyClips: "film"
         }
     }
 
@@ -541,6 +559,8 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .teachLive: "Set up your own class, check layouts and learn the live keys"
         case .flyPickShare: "Trim a drone flight, colour it and copy it for WhatsApp"
         case .shareToPost: "Give a clip you sent a new shape, cover and caption"
+        case .dayOutToPost: "Pick the best shots, match their look, order slides and export a carousel"
+        case .oneVideoManyClips: "Trim clips, build a Reel, swap a shot, set transitions and sound, and export"
         }
     }
 
@@ -568,6 +588,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .snapAndSend: .photos
         case .teachLive: .recordAndStream
         case .flyPickShare, .shareToPost: .video
+        case .dayOutToPost, .oneVideoManyClips: .manyFiles
         }
     }
 
@@ -579,6 +600,8 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .teachLive: "teach-live"
         case .flyPickShare: "fly-pick-share"
         case .shareToPost: "share-to-post"
+        case .dayOutToPost: "day-out-to-post"
+        case .oneVideoManyClips: "one-video-many-clips"
         default: nil
         }
     }
@@ -640,7 +663,9 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .snapAndSend: .teachLive
         case .teachLive: .flyPickShare
         case .flyPickShare: .shareToPost
-        case .shareToPost: nil
+        case .shareToPost: .dayOutToPost
+        case .dayOutToPost: .oneVideoManyClips
+        case .oneVideoManyClips: nil
         }
     }
 
@@ -686,6 +711,8 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .teachLive: "Your Stream setup is ready and kept. When you are ready to rehearse or teach, choose your camera and screen under Sources, press Go On Air, share \"Lutty Stream\" in Zoom or Teams, and leave Zoom’s \"Optimize for video clip\" off. Open Full Help for live keys and the 15-minute rehearsal."
         case .flyPickShare: "You trimmed a clip to its best part, coloured it and copied a WhatsApp-sized MP4 with ⇧⌘E. Press ⌘V in the chat to send it. With a real drone, press ⇧⌘K, choose a flight and press ↩ to open it in Lutty. Open Full Help for drone settings, cards and what to check."
         case .shareToPost: "You gave a clip a 9:16 crop, chose its cover, copied its caption and exported a Reel, all from the original file. For your iPhone, use Share… for AirDrop, or Save to Photos in Activity. Open Full Help for keeping the WhatsApp version as it was, feed posts and Stories."
+        case .dayOutToPost: "You reviewed a set in Cull, gave it Warm, matched the other shots in Batch, ordered the slides and exported a 4:5 carousel folder with location left out. For a faster route on your own shoot, click Style N Photos in Cull to open Style & Send (M matches light, ⌥← and ⌥→ reorder, 1/2/3 switches Files, Carousel and Reel). Copy files from Finder and press ⌘V in WhatsApp, or use Save to Photos. Open Full Help for Sony, iPhone and Reel options."
+        case .oneVideoManyClips: "You trimmed a clip with Q and W, built a Reel from three clips, chose Highlights, reordered the shots, swapped one clip, set its transition and sound, previewed it and exported one MP4. Copy the finished file from Finder and press ⌘V in WhatsApp, or save it to Photos. For faster highlights on a long clip, try Moments (M, then Keep Only Moments) before adding it. Open Full Help for music, Beat Sync and vertical Reels."
         }
     }
 
@@ -730,6 +757,8 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .teachLive: Self.teachLiveSteps
         case .flyPickShare: Self.flyPickShareSteps
         case .shareToPost: Self.shareToPostSteps
+        case .dayOutToPost: Self.dayOutToPostSteps
+        case .oneVideoManyClips: Self.oneVideoManyClipsSteps
         }
     }
 
@@ -1155,6 +1184,38 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         .init(.init(.revealExport), on: "export", "Show in Finder", "Click Show in Finder on the finished export card. The Reel is selected, with its cover beside it, ready to post.")
     ]
 
+    private static let dayOutToPostSteps: [TutorialStep] = [
+        .init(.init(.tab, "media"), "Open Media (no camera needed)", "Click Media (or press ⌘1) to practise on bundled samples. With a Sony camera, card or iPhone, press ⇧⌘K for Camera instead."),
+        .init(.init(.cull, "enter"), on: "media", samples: ["Sony-RX100V-Flower", "Lavender-Rec709", "Pacific-Arena-Cove-Stereo"], "Enter Cull", "Press ⌥C (or click Cull in the Media title). Lutty groups bursts and flags blurred shots so you can pick the best quickly."),
+        .init(.init(.mark, MediaMark.pick.rawValue), on: "media", "Give five stars", "Press P (or 5) to keep a shot you like, or X to reject it. Cull moves straight to the next one."),
+        .init(.init(.tab, "looks"), "Open Styles", "Press ⌘2 (or click Styles) to set the look on one shot first."),
+        .init(.init(.style, StockLook.warm.rawValue), on: "looks", "Apply Warm", "Click Warm once. Next you will match the rest of the set to this shot."),
+        .init(.init(.tab, "batch"), "Open Batch", "Press ⌘7 (or click Batch) to bring the other shots in line with it."),
+        .init(.init(.select, "3"), on: "batch", samples: ["Sony-RX100V-Flower", "Lavender-Rec709", "Pacific-Arena-Cove-Stereo"], "Select the set", "Press ⌥⌘A to select every shown sample, or Command-click the three highlighted ones in the Media Tray."),
+        .init(.init(.applyKind, "Match"), on: "batch", "Choose Match", "Under Apply, click Match. It compares each selected shot against the one on screen."),
+        .init(.init(.apply), on: "batch", "Match the other shots", "Press ⌘↩ or click Match 2 Files. Their light and colour line up with your chosen shot; one Undo restores them."),
+        .init(.init(.tab, "export"), "Open Export", "Press ⌘9 (or click Export) to turn the set into a carousel."),
+        .init(.init(.exportCarousel), on: "export", "Switch to Carousel", "Press ⌃2 (or click Carousel in the Export title). Carousel sets every slide to one frame size and numbers them in order."),
+        .init(.init(.reorderCarousel), on: "export", "Order the slides", "Drag a slide in the strip to change the order, or click one and press ⌥← or ⌥→. Slide 01 is your cover."),
+        .init(.init(.export), on: "export", "Export the carousel", "Press ⌘↩ or click Export Carousel (3 Slides). Lutty saves numbered 4:5 slides in one folder, with location left out.")
+    ]
+
+    private static let oneVideoManyClipsSteps: [TutorialStep] = [
+        .init(.init(.tab, "media"), "Open Media", "Click Media (or press ⌘1) to trim a clip before putting your Reel together."),
+        .init(.init(.example, TutorialExampleKind.video.rawValue), on: "media", samples: ["Pacific-Arena-Cove-Stereo"], "Open a clip", "Click the highlighted Pacific Ocean clip under Examples. Any trim you make here carries straight into the Reel."),
+        .init(.init(.trimStart), on: "media", "Trim to where it gets good", "Click the timeline ruler where the best part starts and press Q — or drag the shot’s left edge right."),
+        .init(.init(.trimEnd), on: "media", "Trim the end", "Click where that part ends and press W — or drag the shot’s right edge left."),
+        .init(.init(.tab, "unify"), "Open Reel", "Press ⌘6 (or click Reel in the rail) to put several clips into one video."),
+        .init(.init(.reelAdd, "3"), on: "unify", samples: ["Pacific-Arena-Cove-Stereo", "Lavender-Rec709", "Lavender-Stereo-Demo"], "Add your clips", "Click the three highlighted clips in the Media Tray. Each click adds a clip to the end of the Reel; clicking again removes it."),
+        .init(.init(.reelStyle, "highlights"), on: "unify", "Choose a template", "Under Template, click Highlights for brisk pacing and punchy colour. Use Pacing below whenever you want longer or shorter shots."),
+        .init(.init(.reelReorder), on: "unify", "Put the shots in order", "Drag any shot left or right on the Reel timeline — or select a shot and click Earlier or Later above it."),
+        .init(.init(.reelSwap), on: "unify", samples: ["Lavender-SLog3-Cine-Derived"], "Swap one clip", "Select a shot on the timeline and press ⌫ (or click Remove) — the original file stays untouched. Then click the highlighted clip in the Media Tray to add it in its place."),
+        .init(.init(.reelTransition), on: "unify", "Set the transition", "Under Transitions and Motion, choose a Transition (such as Dissolve or Cut) or drag Transition length."),
+        .init(.init(.reelAudio), on: "unify", "Check the sound", "Under Audio, set Original sound (Keep or Mute), turn on Normalise loudness, adjust Noise reduction or choose a Soundtrack."),
+        .init(.init(.reelDraft), on: "unify", "Play the preview", "Press Space (or click Play) to watch and hear the Reel from start to finish before exporting."),
+        .init(.init(.reelExport), on: "unify", "Export the Reel", "Click Export Reel (or press ⌘↩) and save your MP4. The tutorial finishes when the file is ready.")
+    ]
+
     /// Counts a matching event once and leaves unrelated events untouched. Count-valued steps (`select`, `reel-add`)
     /// match by plain equality: the app emits the step's own count once that many samples are in place.
     public func index(after current: Int, event: TutorialAction) -> Int {
@@ -1375,7 +1436,8 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
             // Whole-job scenario tutorials
             case .trimStart, .trimEnd, .revealExport,
                  .streamConnectApp, .streamDisplayPreset, .streamSafeArea, .streamLayout, .streamFocus, .streamRecordToo,
-                 .copyForWhatsApp, .reelCover, .copyCaption:
+                 .copyForWhatsApp, .reelCover, .copyCaption,
+                 .exportCarousel, .reorderCarousel, .reelReorder, .reelSwap, .reelTransition, .reelAudio:
                 if let stray = value {
                     problems.append(.init(guide: guideID, step: stepNumber, message: "Action '\(step.action.kind.rawValue)' must not carry a value ('\(stray)')."))
                 }

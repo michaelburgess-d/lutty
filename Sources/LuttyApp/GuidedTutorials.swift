@@ -215,19 +215,31 @@ enum TutorialTarget: Hashable {
     case reelCover
     /// Copied the source's caption under Export › Post Notes. Mark the caption, which has to be written first.
     case copyCaption
+    /// Export's deliverable switched to Carousel. Mark the Export title's deliverable switcher.
+    case exportCarousel
+    /// Slides reordered in Export › Carousel or Profile Grid. Mark the slide strip.
+    case reorderCarousel
+    /// Shots reordered in a Reel. Mark the Reel timeline.
+    case reelReorder
+    /// A clip swapped in a Reel (removed one and added another). Mark the Media Tray.
+    case reelSwap
+    /// A Reel's transition or transition length changed. Mark the Transition picker.
+    case reelTransition
+    /// A Reel's sound changed (Original sound, Normalise loudness, Noise reduction, mute, or Soundtrack). Mark Original sound.
+    case reelAudio
 
     var area: TutorialArea {
         switch self {
         // A section reached from a grouped title, such as Workflows under Batch, has no rail icon of its own.
         case .tab(let page): page.railPage == page ? .rail : .window
-        case .play, .scrub, .split, .speed, .freeze, .select, .reelAdd, .trimStart, .trimEnd,
+        case .play, .scrub, .split, .speed, .freeze, .select, .reelAdd, .reelReorder, .reelSwap, .trimStart, .trimEnd,
              .streamSafeArea, .streamLayout, .streamFocus, .copyForWhatsApp: .preview
         case .addMoment: .preview // VIDEO tutorials (round 2): Add Moment sits beside the timeline.
         case .pause: .window
         // MEDIA, PROJECTS & EXPORT tutorials: the project menu, the Project Hub and Enhance sit on the stage; the
         // Export deliverable switcher is a grouped page's title.
         case .closeProject, .newProject, .saveProject, .openProject, .enhance, .enhanceResult: .preview
-        case .exportSets: .window
+        case .exportSets, .exportCarousel: .window
         default: .inspector
         }
     }
@@ -237,6 +249,7 @@ enum TutorialTarget: Hashable {
     var followsSource: Bool {
         switch self {
         case .select, .applyKind, .apply, .batchPreset, .batchExport, .reelAdd, .reelStyle, .reelDraft, .reelExport,
+             .reelReorder, .reelSwap, .reelTransition, .reelAudio, .exportCarousel, .reorderCarousel,
              .pause, .saveWorkflow, .runWorkflow, .cullEnter, .mark, .cullSelectPicks:
             false
         // MEDIA, PROJECTS & EXPORT tutorials: project steps close and reopen the library, and the ranking chip
@@ -276,8 +289,9 @@ enum TutorialTarget: Hashable {
         case .closeProject, .newProject, .saveProject, .openProject, .enhance, .enhanceResult: false
         // The crop is moved on the picture before it is applied.
         case .applyCrop: false
-        // Whole-job scenario tutorials: scrubbing before Q/W or a cover, edge drags, typing, menus, Show in Finder, and Stream off-air rehearsal keys need the window.
+        // Whole-job scenario tutorials: scrubbing before Q/W or a cover, edge drags, typing, menus, Show in Finder, Carousel/Reel editing, and Stream off-air rehearsal keys need the window.
         case .trimStart, .trimEnd, .revealExport, .copyForWhatsApp, .reelCover, .copyCaption,
+             .reorderCarousel, .reelReorder, .reelSwap, .reelTransition, .reelAudio,
              .streamConnectApp, .streamDisplayPreset, .streamSafeArea, .streamLayout, .streamFocus, .streamRecordToo: false
         default: true
         }
@@ -401,6 +415,12 @@ extension TutorialTarget {
         case .copyForWhatsApp: .init(.copyForWhatsApp)
         case .reelCover: .init(.reelCover)
         case .copyCaption: .init(.copyCaption)
+        case .exportCarousel: .init(.exportCarousel)
+        case .reorderCarousel: .init(.reorderCarousel)
+        case .reelReorder: .init(.reelReorder)
+        case .reelSwap: .init(.reelSwap)
+        case .reelTransition: .init(.reelTransition)
+        case .reelAudio: .init(.reelAudio)
         }
     }
 
@@ -549,6 +569,12 @@ extension TutorialTarget {
         case .copyForWhatsApp: self = .copyForWhatsApp
         case .reelCover: self = .reelCover
         case .copyCaption: self = .copyCaption
+        case .exportCarousel: self = .exportCarousel
+        case .reorderCarousel: self = .reorderCarousel
+        case .reelReorder: self = .reelReorder
+        case .reelSwap: self = .reelSwap
+        case .reelTransition: self = .reelTransition
+        case .reelAudio: self = .reelAudio
         }
     }
 }
@@ -620,6 +646,9 @@ final class GuidedTutorials: ObservableObject {
         var stashedWorkflowDraft: Bool = false
         /// True when the user's existing Unify reel was stashed for this tutorial (`UX-287`).
         var stashedUnifyReel: Bool = false
+        /// Baseline Reel clips captured when a `.reelSwap` step starts, and whether any baseline clip was removed.
+        var reelSwapBaseline: Set<URL>?
+        var reelSwapRemoved = false
 
         var step: TutorialStep { steps[index] }
         /// The first export job the tutorial waits for. Non-nil while a single or Batch export renders.
@@ -743,6 +772,8 @@ final class GuidedTutorials: ObservableObject {
         guard var current = run, !current.isWaiting else { return }
         current.skippedSteps.append(current.step.title)
         current.pendingReelChoice = false
+        current.reelSwapBaseline = nil
+        current.reelSwapRemoved = false
         if case .example(let kind) = current.step.target, current.source == nil {
             let sample = Self.resolve(current.step, in: examples).first ?? kind.preferred(in: examples)
             if let sample {
@@ -826,6 +857,8 @@ final class GuidedTutorials: ObservableObject {
             current.recentSamples = used
             current.samples += used.filter { !current.samples.contains($0) }
         }
+        current.reelSwapBaseline = nil
+        current.reelSwapRemoved = false
         current.index = next
         run = current
     }
@@ -870,12 +903,29 @@ final class GuidedTutorials: ObservableObject {
         perform(.select(required))
     }
 
-    /// Emits `reelAdd(n)` once the Unify reel holds n of the step's samples. `TutorialCoach` calls it whenever the
-    /// reel or the step changes.
+    /// Emits `reelAdd(n)` once the Unify reel holds n of the step's samples, or `reelSwap` once a shot is removed
+    /// and a replacement clip is in the reel. `TutorialCoach` calls it whenever the reel or the step changes.
     func reelChanged(_ sources: [URL]) {
         guard run?.pendingReelChoice == false else { return }
-        guard case .reelAdd(let required) = expected, count(in: Set(sources)) >= required else { return }
-        perform(.reelAdd(required))
+        switch expected {
+        case .reelAdd(let required):
+            guard count(in: Set(sources)) >= required else { return }
+            perform(.reelAdd(required))
+        case .reelSwap:
+            guard var current = run else { return }
+            let now = Set(sources)
+            let baseline = current.reelSwapBaseline ?? now
+            let removed = current.reelSwapRemoved || !baseline.isSubset(of: now)
+            let added = !now.subtracting(baseline).isEmpty
+            current.reelSwapBaseline = baseline
+            current.reelSwapRemoved = removed
+            run = current
+            if removed, !now.isEmpty, added || count(in: now) > 0 {
+                perform(.reelSwap)
+            }
+        default:
+            break
+        }
     }
 
     private func count(in urls: Set<URL>) -> Int {

@@ -553,6 +553,8 @@ struct MediaPanel: View {
                 TutorialStartLink(guide: .snapAndSend, workspace: workspace)
                 TutorialStartLink(guide: .flyPickShare, workspace: workspace)
                 TutorialStartLink(guide: .shareToPost, workspace: workspace)
+                TutorialStartLink(guide: .dayOutToPost, workspace: workspace)
+                TutorialStartLink(guide: .oneVideoManyClips, workspace: workspace)
             }
         }
     }

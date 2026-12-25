@@ -355,7 +355,8 @@ struct StyleTile: View {
         }
         workspace.activateStyleTileFromLibrary(look)
         if let stock = look?.stockLook, workspace.tutorials.expected == .style(stock) {
-            if let source = workspace.tutorials.run?.source, workspace.selection == source {
+            let source = workspace.tutorials.run?.source
+            if let current = workspace.selection, source == nil || current == source {
                 workspace.tutorials.perform(.style(stock))
             }
         } else if modifiers.contains(.option) {

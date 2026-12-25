@@ -134,6 +134,7 @@ extension Workspace {
     func markFiles(_ mark: MediaMark, urls: Set<URL>) {
         let changed = urls.count { workflow.mark(for: $0) != mark }
         guard markMedia(mark, urls: urls) else { return }
+        tutorials.perform(.mark(mark))
         reportWorkflowStatus(LibrarySelection.markStatus(mark, changed: changed))
     }
 
