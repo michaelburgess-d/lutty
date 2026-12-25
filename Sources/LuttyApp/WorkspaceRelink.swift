@@ -280,6 +280,7 @@ extension Workspace {
         if unifyLoaded { unify.relink(moves) }
         loadedRecord?.composite.relink(moves)
         if collectionsLoaded { collections.relink(moves) }
+        if clipsLoaded { clips.relink(moves) }
     }
 
     // MARK: Undo and Redo

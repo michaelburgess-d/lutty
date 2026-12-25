@@ -54,6 +54,9 @@ extension Workspace {
         if collectionsLoaded {
             collections.commitPendingGesture()
         }
+        if clipsLoaded {
+            clips.commitPendingGesture()
+        }
     }
 
     /// Pure workspace facts used by `ShortcutContext` for scope resolution and shortcut availability.
@@ -68,10 +71,10 @@ extension Workspace {
         }
         return ShortcutContext(
             page: page.automationName,
-            hasSelection: selection != nil,
-            isVideo: isVideo,
-            isStill: selection.map(GradeEngine.isStill) ?? false,
-            isNativeVideo: selection.map { isVideo && !MediaFormats.isMatroska($0) } ?? false,
+            hasSelection: clipsActive ? false : selection != nil,
+            isVideo: clipsActive ? false : isVideo,
+            isStill: clipsActive ? false : (selection.map(GradeEngine.isStill) ?? false),
+            isNativeVideo: clipsActive ? false : (selection.map { isVideo && !MediaFormats.isMatroska($0) } ?? false),
             cropEditing: cropEditing,
             retouchEditing: retouchEditing,
             selectedTimelineSegment: selectedTimelineSegment != nil,
@@ -94,7 +97,7 @@ extension Workspace {
             cullCompareWithBest: cullOn && cull.compareWithBest,
             cullCanCompareWithBest: cullOn && canCompareWithBest,
             multiPreviewActive: multiPreviewEffective,
-            markTargetsEmpty: markTargets.isEmpty,
+            markTargetsEmpty: clipsActive ? true : markTargets.isEmpty,
             libraryMarksLoaded: libraryMarksLoaded,
             hasShotMatch: activeShotMatch?.reference.path?.isEmpty == false,
             isComparingMatchReference: isComparingMatchReference,
@@ -163,6 +166,7 @@ extension Workspace {
             perform(step)
             return true
         }
+        if clipsActive, clips.handleKey(event) { return true }
         guard let match = shortcuts.match(event, in: shortcutContext) else { return false }
         switch (match.command, match.phase) {
         // The brush's own canvas pans, and may see the key after this.
@@ -248,16 +252,20 @@ extension Workspace {
         }
         let context = shortcutContext
         if let allowed = context.canPerformAppShortcut(action) { return allowed }
+        if clipsActive {
+            if action == .undo { return clipsLoaded && clips.canUndo }
+            if action == .redo { return clipsLoaded && clips.canRedo }
+        }
         return switch action {
         case .playPause: page == .unify ? unify.canTogglePlayback : true
         // Settings focuses its search bar; Styles and Media focus their inspector's search; every other tab with media focuses the media selector's.
-        case .focusSearch: (collectionsActive && collections.canSearch) || (!collectionsActive && (page == .settings || page == .media || page == .looks || showsTraySelector))
+        case .focusSearch: (collectionsActive && collections.canSearch) || (!collectionsActive && !clipsActive && (page == .settings || page == .media || page == .looks || showsTraySelector))
         case .deleteSection: timelineDeleteTarget != nil
         case .trimStartToPlayhead, .trimEndToPlayhead: shotToTrimAtPlayhead != nil
         case .trimStartEarlier, .trimStartLater, .trimEndEarlier, .trimEndLater: shotToTrimByFrame != nil
         case .fullScreenPreview:
             previewFullscreen
-                || (!collectionsActive && selection != nil && WorkspaceSurface.stagePages.contains(page.automationName))
+                || (!collectionsActive && !clipsActive && selection != nil && WorkspaceSurface.stagePages.contains(page.automationName))
         case .freezeFrame: canInsertFreezeFrame
         case .openSegmentSpeed: speedTarget != nil || selectedFreezeFrame != nil
         case .resetSegmentSpeed: speedTarget != nil
@@ -310,9 +318,9 @@ extension Workspace {
         case .applyBatch: batchApplyUnavailableReason == nil
         case .revealOutput: exportJobs.contains { $0.status == .done }
         case .reviewGeneration: generation.canReview
-        case .copyEdits: !collectionsActive && page.hasEditTargets && selection != nil
+        case .copyEdits: !collectionsActive && !clipsActive && page.hasEditTargets && selection != nil
         case .pasteEdits, .pasteEditsSpecial, .sameAsPrevious:
-            !collectionsActive && page.hasEditTargets && !editPasteTargets.isEmpty && !EditClipboard.shared.applying
+            !collectionsActive && !clipsActive && page.hasEditTargets && !editPasteTargets.isEmpty && !EditClipboard.shared.applying
         case .enhance: enhanceUnavailableReason == nil
         case .retouch: retouchEditing || ((page == .touchUp || page == .picture) && retouchUnavailableReason == nil)
         case .nextRetouchSource:

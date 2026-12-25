@@ -1,0 +1,675 @@
+import AppKit
+import AVFoundation
+import Combine
+import CoreGraphics
+import CoreMedia
+import Foundation
+import LuttyCore
+import LuttyDesignSystem
+import LuttyFoundation
+import LuttyProject
+
+/// Owns the open project's per-film clip sequences, review selection, live edits, posters, export planning and export.
+/// Saved inside the project as `clips.json`, with its own undo stack like Collections.
+@MainActor
+final class ClipSequenceController: ObservableObject {
+    enum Edge: Sendable { case start, end }
+    enum Sheet: Identifiable, Equatable {
+        case add(defaultStart: Double, defaultEnd: Double)
+        case split(clipID: UUID, clipTitle: String, start: Double, end: Double, defaultTime: Double)
+        var id: String { if case .split(let id, _, _, _, _) = self { "split-\(id.uuidString)" } else { "add" } }
+    }
+    struct ExportCompletion: Equatable { let folder: URL; let saved: [PlannedClip]; let failed: [ClipExportResult.Failure] }
+    struct PosterKey: Hashable, Sendable { let path: String; let tenthSecond: Int }
+
+    private static let posterCacheLimit = 180, maxConcurrentPosters = 4, minimumGap = 0.05
+    weak var workspace: Workspace?
+    private var durationObserver: AnyCancellable?
+
+    @Published private(set) var store = ProjectClipSequences()
+    private(set) var hasStoredClips = false
+    @Published var isOpen = false
+    @Published private(set) var filmURL: URL?
+    @Published var returnFilmURL: URL?
+    @Published var selectedClipID: UUID?
+    @Published var sheet: Sheet?
+    @Published var liveSequence: ClipSequence?
+    private var liveEditLabel: String?
+    private var gestureCommitTask: Task<Void, Never>?
+
+    @Published private(set) var filmDuration = 0.0
+    @Published private(set) var filmFPS = 30.0
+    @Published private(set) var posterRevision = 0
+    private var posterCache: [PosterKey: CGImage] = [:], posterOrder: [PosterKey] = []
+    private var visibleClipIDs: Set<UUID> = [], posterTasks: [UUID: Task<Void, Never>] = [:], failedPosters: Set<PosterKey> = []
+    private var filmInfoTask: Task<Void, Never>?
+
+    @Published private(set) var finding = false
+    @Published var findNotice: String?
+    private var findTask: Task<Void, Never>?
+
+    @Published var presetID: String = ExportPresetCatalog.originalID {
+        didSet { if oldValue != presetID { exportError = nil; schedulePlanRefresh() } }
+    }
+    @Published var destinationDirectory: URL? {
+        didSet { if oldValue != destinationDirectory { exportError = nil; schedulePlanRefresh() } }
+    }
+    @Published private(set) var plannedClips: [PlannedClip] = []
+    @Published private(set) var planning = false
+    @Published private(set) var planError: String?
+    private var planTask: Task<Void, Never>?
+    private var planGeneration = 0
+
+    @Published private(set) var exporting = false
+    @Published private(set) var exportedCount = 0
+    @Published private(set) var exportTotal = 0
+    @Published private(set) var exportFraction = 0.0
+    @Published var exportError: String?
+    @Published var lastExportCompletion: ExportCompletion?
+    private var exportTask: Task<Void, Never>?
+    private var projectGeneration = 0, filmGeneration = 0
+
+    init(workspace: Workspace) {
+        self.workspace = workspace
+        durationObserver = workspace.$sourceDuration.dropFirst().removeDuplicates().sink { [weak self] _ in
+            MainActor.assumeIsolated { if self?.isOpen == true { self?.objectWillChange.send() } }
+        }
+    }
+
+    // MARK: - Derived State
+
+    var canonicalFilmPath: String? { filmURL.map { CanonicalPath.standardized($0.path) } }
+    var activeSequence: ClipSequence {
+        guard let path = canonicalFilmPath else { return ClipSequence(path: "") }
+        if let liveSequence, liveSequence.path == path { return liveSequence }
+        return store[path] ?? ClipSequence(path: path)
+    }
+    var activeClips: [SequenceClip] { activeSequence.clips }
+    var selectedClip: SequenceClip? { selectedClipID.flatMap { id in activeClips.first { $0.id == id } } }
+    var selectedClipIndex: Int? { selectedClipID.flatMap { id in activeClips.firstIndex { $0.id == id } } }
+    var includedClips: [SequenceClip] { activeClips.filter(\.isIncluded) }
+    var totalIncludedDuration: Double { includedClips.reduce(0) { $0 + max(0, $1.end - $1.start) } }
+    var plannedByID: [UUID: PlannedClip] { Dictionary(uniqueKeysWithValues: plannedClips.map { ($0.id, $0) }) }
+    var problemPlannedClips: [PlannedClip] { plannedClips.filter { $0.problem != nil } }
+    var readyExportCount: Int { plannedClips.isEmpty ? includedClips.count : plannedClips.count { $0.problem == nil } }
+    var canExport: Bool { !exporting && !finding && filmURL != nil && !includedClips.isEmpty && readyExportCount > 0 }
+    var videoPresets: [ExportPresetDefinition] { ExportPresetCatalog.presets(for: .video).filter { $0.id != "poster-frame" } }
+    var selectedPresetTitle: String { ExportPresetCatalog.definition(for: presetID)?.title ?? "Original" }
+    var usedFiles: [URL] { store.files }
+    var canUndo: Bool { liveSequence != nil || store.undoLabel != nil }
+    var canRedo: Bool { liveSequence == nil && store.redoLabel != nil }
+    var undoTitle: String? { liveEditLabel ?? store.undoLabel }
+    var redoTitle: String? { liveSequence == nil ? store.redoLabel : nil }
+
+    var resolvedExportDirectory: URL? {
+        if let destinationDirectory { return destinationDirectory }
+        guard let workspace, let filmURL else { return nil }
+        let root = workspace.mainExportDestination ?? workspace.defaultExportDirectory(for: filmURL, batch: false)
+        let stem = filmURL.deletingPathExtension().lastPathComponent
+        let cleaned = "\(stem) Clips".replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return root.appending(path: cleaned.isEmpty ? "Clips" : cleaned, directoryHint: .isDirectory)
+    }
+
+    var primaryExportTitle: String {
+        let ready = readyExportCount
+        guard !includedClips.isEmpty, ready > 0 else { return "Export Clips" }
+        if !problemPlannedClips.isEmpty { return ready == 1 ? "Export 1 Ready Clip" : "Export \(ready) Ready Clips" }
+        return ready == 1 ? "Export 1 Clip" : "Export \(ready) Clips"
+    }
+
+    var exportConsequence: String {
+        ([selectedPresetTitle] + [resolvedExportDirectory.map {
+            $0.standardizedFileURL.pathComponents.filter { $0 != "/" }.suffix(2).joined(separator: "/")
+        }].compactMap { $0 }).joined(separator: " · ")
+    }
+
+    var sidecarForSave: ProjectClipSequences? {
+        guard hasStoredClips || !store.files.isEmpty || liveSequence != nil else { return nil }
+        guard let liveSequence, let liveEditLabel else { return store }
+        var saved = store; Self.writeSequence(liveSequence, label: liveEditLabel, into: &saved); return saved
+    }
+
+    // MARK: - Project Lifecycle
+
+    func loadFromProject(_ saved: ProjectClipSequences?, viewState: ProjectViewState,
+                         projectKind: ProjectKind, relinks: ProjectPathRemap = ProjectPathRemap()) {
+        resetForProjectSwitch()
+        store = saved ?? ProjectClipSequences(); hasStoredClips = saved != nil
+        if case .string(let rawPath) = viewState.unknownFields["clipsFilmPath"], !rawPath.isEmpty {
+            filmURL = URL(fileURLWithPath: relinks.newPath(for: rawPath) ?? rawPath).standardizedFileURL
+        }
+        if case .string(let rawPreset) = viewState.unknownFields["clipsPresetID"],
+           ExportPresetCatalog.definition(for: rawPreset)?.supports(isVideo: true) == true { presetID = rawPreset }
+        let savedOpen: Bool = if case .bool(let flag) = viewState.unknownFields["clipsOpen"] { flag } else { false }
+        isOpen = [.mediaEdit, .reel].contains(projectKind) && viewState.lastPage == Page.media.automationName && savedOpen && filmURL != nil
+        syncSelection()
+        if isOpen { loadFilmInfo(); schedulePlanRefresh() }
+    }
+
+    func persistViewState(into viewState: inout ProjectViewState) {
+        viewState.unknownFields["clipsOpen"] = isOpen && canonicalFilmPath != nil ? .bool(true) : nil
+        viewState.unknownFields["clipsFilmPath"] = canonicalFilmPath.map { .string($0) }
+        viewState.unknownFields["clipsPresetID"] = presetID != ExportPresetCatalog.originalID ? .string(presetID) : nil
+    }
+
+    func resetForProjectSwitch() {
+        cancelAllTasks(); discardLiveGesture()
+        store = ProjectClipSequences(); hasStoredClips = false; isOpen = false
+        filmURL = nil; returnFilmURL = nil; destinationDirectory = nil
+        presetID = ExportPresetCatalog.originalID; visibleClipIDs = []; resetFilmState()
+    }
+
+    func relink(_ moves: ProjectPathRemap) {
+        commitPendingGesture()
+        var changed = false
+        if let updated = try? moves.updated(store) { store = updated; hasStoredClips = true; changed = true }
+        if let current = filmURL {
+            let remapped = moves.newURL(for: current).standardizedFileURL
+            if remapped != current { filmURL = remapped; changed = true }
+        }
+        if let ret = returnFilmURL { returnFilmURL = moves.newURL(for: ret).standardizedFileURL }
+        guard changed else { return }
+        filmGeneration += 1; clearPosters()
+        if isOpen { loadFilmInfo(); scheduleVisiblePosters(); schedulePlanRefresh() }
+        workspace?.scheduleProjectSidecarSave()
+    }
+
+    func fileEditsChanged() { if isOpen { schedulePlanRefresh() } }
+
+    // MARK: - Navigation & Mode
+
+    func open(film rawURL: URL) {
+        guard let workspace, workspace.supportsClips else { return }
+        let url = rawURL.standardizedFileURL
+        guard GradeEngine.isVideo(url) else { workspace.reportWorkflowStatus("Select a video to make a clip sequence."); return }
+        if workspace.collectionsLoaded { workspace.collections.close() }
+        if workspace.frameFinderOpen { workspace.closeFrameFinder() }
+        if workspace.cull.isCullMode { workspace.setCullMode(false) }
+        if workspace.playing { workspace.stopTransport() }
+        if workspace.previewFullscreen { workspace.leavePreviewFullscreen() }
+        if workspace.selection != url { workspace.select(url) }
+        if filmURL != url { commitPendingGesture(); cancelFilmScopedTasks(); filmGeneration += 1; filmURL = url; resetFilmState() }
+        returnFilmURL = nil
+        if workspace.page != .media { workspace.page = .media }
+        if !isOpen { isOpen = true; workspace.scheduleProjectSidecarSave(marksChange: false) }
+        syncSelection(); loadFilmInfo(); scheduleVisiblePosters(); schedulePlanRefresh()
+    }
+
+    func close() {
+        commitPendingGesture(); guard isOpen else { return }
+        isOpen = false; sheet = nil; cancelPosters(); cancelPlan()
+        workspace?.scheduleProjectSidecarSave(marksChange: false)
+    }
+
+    func returnFromMedia() { guard let target = returnFilmURL ?? filmURL else { return }; returnFilmURL = nil; open(film: target) }
+    func pageAppeared() { loadFilmInfo(); scheduleVisiblePosters(); schedulePlanRefresh() }
+    func pageDisappeared() { commitPendingGesture(); cancelPosters(); cancelPlan() }
+
+    // MARK: - Undo / Redo & Live Gestures
+
+    @discardableResult func undo() -> String? { applyHistory(isUndo: true) }
+    @discardableResult func redo() -> String? { applyHistory(isUndo: false) }
+
+    private func applyHistory(isUndo: Bool) -> String? {
+        commitPendingGesture()
+        guard let label = isUndo ? store.undo() : store.redo() else { return nil }
+        hasStoredClips = true; afterStoreMutation(); return label
+    }
+
+    func commitPendingGesture() {
+        gestureCommitTask?.cancel(); gestureCommitTask = nil
+        guard let pending = liveSequence, let label = liveEditLabel else { return }
+        liveSequence = nil; liveEditLabel = nil
+        let existing = store[pending.path]
+        if existing == pending || (existing == nil && pending == ClipSequence(path: pending.path)) { return }
+        Self.writeSequence(pending, label: label, into: &store)
+        hasStoredClips = true; workspace?.scheduleProjectSidecarSave(); schedulePlanRefresh()
+    }
+
+    func discardLiveGesture() { gestureCommitTask?.cancel(); gestureCommitTask = nil; liveSequence = nil; liveEditLabel = nil }
+
+    private static func writeSequence(_ sequence: ClipSequence, label: String, into store: inout ProjectClipSequences) {
+        if store[sequence.path] != nil { try? store.edit(sequence.path, label) { $0 = sequence } }
+        else { store.set(sequence, label) }
+    }
+
+    private func applyLiveEdit(label: String, commitImmediately: Bool = false, coalesce: Bool = false,
+                               refreshesPosters: Bool = false, refreshesPlan: Bool = true,
+                               _ change: (inout ClipSequence) throws -> Void) {
+        if let liveEditLabel, liveEditLabel != label { commitPendingGesture() }
+        var working = activeSequence; guard !working.path.isEmpty else { return }
+        let before = working
+        do { try change(&working) } catch { workspace?.reportWorkflowStatus(FailureText.plainReason(for: error)); return }
+        guard working != before else { if commitImmediately { commitPendingGesture() }; return }
+        liveSequence = working; liveEditLabel = label
+        if commitImmediately { commitPendingGesture(); return }
+        if coalesce {
+            gestureCommitTask?.cancel()
+            gestureCommitTask = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(400))
+                if !Task.isCancelled { self?.commitPendingGesture() }
+            }
+        } else { workspace?.scheduleProjectSidecarSave() }
+        if refreshesPosters { scheduleVisiblePosters() }
+        if refreshesPlan { schedulePlanRefresh() }
+    }
+
+    private func editSequenceThrowing(_ label: String, _ change: (inout ClipSequence) throws -> Void) throws {
+        guard let path = canonicalFilmPath else { throw LuttyError.message("Open a video first.") }
+        commitPendingGesture()
+        if store[path] != nil { try store.edit(path, label, change) }
+        else { var seq = ClipSequence(path: path); try change(&seq); store.set(seq, label) }
+        hasStoredClips = true; afterStoreMutation()
+    }
+
+    private func editSequence(_ label: String, _ change: (inout ClipSequence) throws -> Void) {
+        do { try editSequenceThrowing(label, change) }
+        catch { let reason = FailureText.plainReason(for: error); workspace?.reportWorkflowStatus(reason); luttyAnnounce(reason) }
+    }
+
+    private func afterStoreMutation() { syncSelection(); scheduleVisiblePosters(); schedulePlanRefresh(); workspace?.scheduleProjectSidecarSave() }
+    private func syncSelection() { if let id = selectedClipID, activeClips.contains(where: { $0.id == id }) { return }; selectedClipID = activeClips.first?.id }
+
+    // MARK: - Setup & Find Clips
+
+    func setSplit(_ split: ClipSplit) { if activeSequence.split != split { editSequence("Change Split Method") { $0.split = split } } }
+    func updateRules(label: String, live: Bool, _ change: (inout ClipRules) -> Void) {
+        applyLiveEdit(label: label, commitImmediately: !live, refreshesPlan: false) { change(&$0.rules) }
+    }
+    func typeNamePattern(_ pattern: String) {
+        if activeSequence.namePattern != pattern { applyLiveEdit(label: "Change Name Pattern") { $0.namePattern = pattern } }
+    }
+
+    func findClips() {
+        guard let workspace, let filmURL, let path = canonicalFilmPath, !finding else { return }
+        commitPendingGesture(); findTask?.cancel(); finding = true; findNotice = nil
+        let current = activeSequence, storedMoments = workspace.clipMoments(for: filmURL)
+        let moments: ClipMoments? = storedMoments.moments.isEmpty ? nil : storedMoments
+        let project = projectGeneration, filmGen = filmGeneration
+        let jobID = workspace.jobs.start("Find Clips in \(filmURL.lastPathComponent)", kind: .analysis,
+                                         detail: current.split.displayTitle, scope: filmURL.lastPathComponent,
+                                         cancellation: { [weak self] in self?.cancelFind() })
+        findTask = Task { [weak self] in
+            do {
+                let found = try await ClipFinder.find(in: filmURL, split: current.split, moments: moments, rules: current.rules)
+                guard !Task.isCancelled, let self, self.projectGeneration == project, self.filmGeneration == filmGen else {
+                    workspace.jobs.finish(jobID, state: .cancelled, detail: "Cancelled"); return
+                }
+                self.finding = false; self.findTask = nil
+                var next = ClipSequence(path: path, split: current.split, rules: current.rules, clips: found)
+                next.namePattern = current.namePattern
+                self.store.set(next, "Find Clips"); self.hasStoredClips = true
+                self.selectedClipID = found.first?.id; self.afterStoreMutation()
+                workspace.succeeded(doing: "find clips")
+                let noun = found.count == 1 ? "clip" : "clips"
+                workspace.jobs.finish(jobID, state: .completed, detail: "Found \(found.count) \(noun)",
+                                      attachment: ActivityAttachment(resultCount: found.count))
+                if found.isEmpty {
+                    let msg: String = switch current.split {
+                    case .moments: "No clips were found from Moments. Run Find Moments on this video first, or try Silence."
+                    case .silence: "No clips were found with these silence rules. Try lowering Shortest clip."
+                    case .manual: "No clips yet. Use Add Clip to add ranges by hand."
+                    }
+                    self.findNotice = msg; luttyAnnounce(msg)
+                } else { luttyAnnounce("Found \(found.count) \(noun)") }
+            } catch {
+                guard let self else { return }
+                if self.projectGeneration == project && self.filmGeneration == filmGen { self.finding = false; self.findTask = nil }
+                if FailureText.isCancellation(error) || Task.isCancelled {
+                    workspace.jobs.finish(jobID, state: .cancelled, detail: "Cancelled")
+                } else {
+                    workspace.report(error, doing: "find clips", unaffected: "Your existing clip list is unchanged.", job: jobID)
+                }
+            }
+        }
+    }
+
+    func cancelFind() { findTask?.cancel(); findTask = nil; finding = false }
+
+    // MARK: - Clip Editing
+
+    func select(_ id: UUID?) { if selectedClipID != id { commitPendingGesture(); selectedClipID = id } }
+    func selectAdjacent(delta: Int) {
+        let clips = activeClips; guard !clips.isEmpty else { return }
+        select(clips[selectedClipIndex.map { min(clips.count - 1, max(0, $0 + delta)) } ?? (delta < 0 ? clips.count - 1 : 0)].id)
+    }
+    func toggleIncluded(_ id: UUID) {
+        guard let clip = activeClips.first(where: { $0.id == id }) else { return }
+        let next = !clip.isIncluded, duration = max(filmDuration, clip.end)
+        editSequence(next ? "Include Clip" : "Leave Out Clip") { try $0.update(id, duration: duration) { $0.isIncluded = next } }
+    }
+    func typeTitle(_ title: String, for id: UUID) {
+        guard let clip = activeClips.first(where: { $0.id == id }), clip.title != title else { return }
+        applyLiveEdit(label: "Rename Clip") { try $0.update(id, duration: max(filmDuration, clip.end)) { $0.title = title } }
+    }
+
+    func nudge(_ id: UUID, edge: Edge, by delta: Double) {
+        guard let clip = activeClips.first(where: { $0.id == id }) else { return }
+        let duration = max(filmDuration, clip.end)
+        let target = edge == .start
+            ? min(max(0, clip.start + delta), max(0, clip.end - Self.minimumGap))
+            : max(clip.start + Self.minimumGap, min(duration, clip.end + delta))
+        guard abs(target - (edge == .start ? clip.start : clip.end)) > 1e-6 else { return }
+        applyLiveEdit(label: edge == .start ? "Nudge Clip Start" : "Nudge Clip End", coalesce: true, refreshesPosters: true) {
+            try $0.update(id, duration: duration) { if edge == .start { $0.start = target } else { $0.end = target } }
+        }
+        luttyAnnounce("\(edge == .start ? "Start" : "End") \(FrameSearch.timecode(target))", group: "clips.nudge")
+    }
+
+    func moveClip(_ id: UUID, toIndex destination: Int, coalesce: Bool = false) {
+        let clips = activeClips; guard let current = clips.firstIndex(where: { $0.id == id }) else { return }
+        let bounded = min(max(0, destination), max(0, clips.count - 1)); guard bounded != current else { return }
+        if coalesce { applyLiveEdit(label: "Reorder Clips", coalesce: true) { try $0.move([id], to: bounded) } }
+        else { editSequence("Reorder Clips") { try $0.move([id], to: bounded) } }
+        if let pos = activeClips.firstIndex(where: { $0.id == id }) {
+            luttyAnnounce("Moved to \(pos + 1) of \(activeClips.count)", group: "clips.reorder")
+        }
+    }
+
+    func reorderSelected(by delta: Int) { if let id = selectedClipID, let i = selectedClipIndex { moveClip(id, toIndex: i + delta, coalesce: true) } }
+
+    func promptAddClip() {
+        commitPendingGesture()
+        let duration = max(1.0, filmDuration), lastEnd = activeClips.map(\.end).max() ?? 0
+        let start = lastEnd < duration - 0.5 ? lastEnd : 0
+        let end = min(duration, start + min(10.0, max(1.0, duration - start)))
+        sheet = .add(defaultStart: start, defaultEnd: max(start + Self.minimumGap, end))
+    }
+
+    func promptSplitClip(_ id: UUID? = nil) {
+        guard let targetID = id ?? selectedClipID, let clip = activeClips.first(where: { $0.id == targetID }) else { return }
+        commitPendingGesture()
+        sheet = .split(clipID: clip.id, clipTitle: activeSequence.displayTitle(clip),
+                       start: clip.start, end: clip.end, defaultTime: (clip.start + clip.end) / 2)
+    }
+
+    func addClip(start: Double, end: Double, title: String) -> String? {
+        let clip = SequenceClip(start: start, end: end, title: title.trimmingCharacters(in: .whitespacesAndNewlines))
+        do {
+            try editSequenceThrowing("Add Clip") { try $0.add(clip, duration: max(filmDuration, end)) }
+            selectedClipID = clip.id; sheet = nil; luttyAnnounce("Added \(activeSequence.displayTitle(clip))"); return nil
+        } catch { return FailureText.plainReason(for: error) }
+    }
+
+    func splitClip(_ id: UUID, at seconds: Double) -> String? {
+        do {
+            try editSequenceThrowing("Split Clip") { try $0.split(id, at: seconds) }
+            sheet = nil; luttyAnnounce("Split clip at \(FrameSearch.timecode(seconds))"); return nil
+        } catch { return FailureText.plainReason(for: error) }
+    }
+
+    func canMergeWithNext(_ id: UUID) -> Bool { activeClips.firstIndex(where: { $0.id == id }).map { $0 + 1 < activeClips.count } ?? false }
+    func mergeWithNext(_ id: UUID) {
+        guard canMergeWithNext(id) else { return }
+        editSequence("Merge Clips") { try $0.mergeWithNext(id) }; luttyAnnounce("Merged with next clip")
+    }
+
+    func remove(_ id: UUID) {
+        let clips = activeClips; guard let index = clips.firstIndex(where: { $0.id == id }) else { return }
+        let remaining = clips.filter { $0.id != id }
+        editSequence("Remove Clip") { try $0.remove([id]) }
+        selectedClipID = remaining.isEmpty ? nil : remaining[min(index, remaining.count - 1)].id
+        luttyAnnounce("Removed clip")
+    }
+
+    // MARK: - Keyboard & Viewer Playback
+
+    func handleKey(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown, NSApp.modalWindow == nil,
+              let window = event.window, window.isKeyWindow, !(window is NSPanel),
+              !window.isSheet, window.attachedSheet == nil else { return false }
+        let textual = window.firstResponder as? NSTextView
+        if textual?.isEditable == true || textual?.isFieldEditor == true { return false }
+        if window.firstResponder is NSControl, event.modifierFlags.intersection([.command, .option, .control]).isEmpty,
+           [49, 36, 48, 123, 124, 125, 126].contains(event.keyCode) { return false }
+        let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        switch event.keyCode {
+        case 53 where mods.isEmpty && !event.isARepeat: close(); return true
+        case 126 where mods.isEmpty: selectAdjacent(delta: -1); return true
+        case 125 where mods.isEmpty: selectAdjacent(delta: 1); return true
+        case 126 where mods == .option: reorderSelected(by: -1); return true
+        case 125 where mods == .option: reorderSelected(by: 1); return true
+        case 51, 117 where mods.isEmpty && !event.isARepeat:
+            guard let id = selectedClipID else { return false }; remove(id); return true
+        default: return false
+        }
+    }
+
+    func playInViewerUnavailableReason(for clip: SequenceClip) -> String? {
+        guard let workspace, let filmURL else { return "Open a video first." }
+        guard workspace.selection == filmURL, workspace.player.currentItem != nil else { return "Wait for the video to finish loading." }
+        if workspace.grade.timeline.hasEdits,
+           !(workspace.sourceDuration > 0 && workspace.grade.timeline.editedTime(forSourceTime: clip.start, sourceDuration: workspace.sourceDuration) != nil) {
+            return "This clip’s start is cut out of the edited film."
+        }
+        return nil
+    }
+
+    func playInViewer(_ clip: SequenceClip) {
+        guard let workspace, let filmURL, playInViewerUnavailableReason(for: clip) == nil else { return }
+        let target: Double? = workspace.grade.timeline.hasEdits
+            ? workspace.grade.timeline.editedTime(forSourceTime: clip.start, sourceDuration: workspace.sourceDuration) : clip.start
+        guard let target else { return }
+        returnFilmURL = filmURL; close(); workspace.scrub(to: target, precise: true)
+        if !workspace.playing { workspace.togglePlayback() }
+    }
+
+    // MARK: - Film Info & Posters
+
+    private func loadFilmInfo() {
+        filmInfoTask?.cancel(); guard let filmURL else { return }
+        if let workspace, workspace.selection == filmURL, workspace.isSourceDurationReady, workspace.sourceDuration > 0 {
+            filmDuration = workspace.sourceDuration
+        }
+        let project = projectGeneration, filmGen = filmGeneration
+        filmInfoTask = Task { [weak self] in
+            guard let info = try? await GradeEngine.videoInfo(filmURL),
+                  !Task.isCancelled, let self, self.projectGeneration == project, self.filmGeneration == filmGen else { return }
+            self.filmDuration = info.duration; self.filmFPS = info.fps > 0 ? info.fps : 30
+        }
+    }
+
+    func poster(for clip: SequenceClip) -> CGImage? { posterKey(for: clip).flatMap { posterCache[$0] } }
+    func rowAppeared(_ id: UUID) { visibleClipIDs.insert(id); scheduleVisiblePosters() }
+    func rowDisappeared(_ id: UUID) { visibleClipIDs.remove(id); posterTasks.removeValue(forKey: id)?.cancel() }
+
+    private func posterKey(for clip: SequenceClip) -> PosterKey? {
+        canonicalFilmPath.map { PosterKey(path: $0, tenthSecond: Int((max(0, (clip.start + clip.end) / 2) * 10).rounded())) }
+    }
+
+    private nonisolated static func extractPoster(from url: URL, at seconds: Double) async -> CGImage? {
+        guard let asset = try? await MediaFormats.prepareVideoAsset(url), !Task.isCancelled else { return nil }
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true; generator.maximumSize = CGSize(width: 240, height: 136)
+        return try? await generator.image(at: CMTime(seconds: seconds, preferredTimescale: 600)).image
+    }
+
+    private func scheduleVisiblePosters() {
+        guard isOpen, let filmURL else { return }
+        for clip in activeClips where visibleClipIDs.contains(clip.id) {
+            guard posterTasks.count < Self.maxConcurrentPosters else { break }
+            guard posterTasks[clip.id] == nil, let key = posterKey(for: clip),
+                  posterCache[key] == nil, !failedPosters.contains(key) else { continue }
+            let mid = max(0, (clip.start + clip.end) / 2), project = projectGeneration, filmGen = filmGeneration, clipID = clip.id
+            posterTasks[clipID] = Task { [weak self] in
+                let image = await Self.extractPoster(from: filmURL, at: mid)
+                guard !Task.isCancelled, let self, self.projectGeneration == project, self.filmGeneration == filmGen else { return }
+                self.posterTasks[clipID] = nil
+                if let image {
+                    self.posterCache[key] = image; self.posterOrder.removeAll { $0 == key }; self.posterOrder.append(key)
+                    while self.posterOrder.count > Self.posterCacheLimit { self.posterCache.removeValue(forKey: self.posterOrder.removeFirst()) }
+                    self.posterRevision &+= 1
+                } else { self.failedPosters.insert(key) }
+                self.scheduleVisiblePosters()
+            }
+        }
+    }
+
+    private func cancelPosters() { for task in posterTasks.values { task.cancel() }; posterTasks = [:] }
+    private func clearPosters() { cancelPosters(); posterCache = [:]; posterOrder = []; failedPosters = []; posterRevision &+= 1 }
+
+    // MARK: - Export Planning & Export
+
+    func schedulePlanRefresh() {
+        cancelPlan()
+        let sequence = activeSequence
+        guard isOpen, let filmURL, let folder = resolvedExportDirectory, !sequence.clips.isEmpty else {
+            plannedClips = []; planError = nil; return
+        }
+        let grade = preparedGrade(for: filmURL), options = ClipExportOptions(preset: presetID)
+        let project = projectGeneration, filmGen = filmGeneration
+        planGeneration &+= 1; let expected = planGeneration; planning = true
+        planTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(120)); guard !Task.isCancelled else { return }
+            do {
+                let planned = try await ClipExport.plan(sequence, grade: grade, to: folder, options: options)
+                guard !Task.isCancelled, let self, self.projectGeneration == project,
+                      self.filmGeneration == filmGen, self.planGeneration == expected else { return }
+                self.plannedClips = planned; self.planError = nil; self.planning = false
+            } catch {
+                guard !Task.isCancelled, let self, self.projectGeneration == project,
+                      self.filmGeneration == filmGen, self.planGeneration == expected else { return }
+                self.planning = false
+                if !FailureText.isCancellation(error) { self.planError = FailureText.plainReason(for: error) }
+            }
+        }
+    }
+
+    func chooseDestinationDirectoryPanel() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false; panel.canChooseDirectories = true; panel.canCreateDirectories = true
+        panel.title = "Choose Export Folder"; panel.message = "Choose where exported clips will be saved."; panel.prompt = "Choose"
+        panel.directoryURL = destinationDirectory ?? resolvedExportDirectory?.deletingLastPathComponent()
+        if panel.runModal() == .OK, let folder = panel.url?.standardizedFileURL { destinationDirectory = folder }
+    }
+
+    func revealLastExportInFinder() {
+        guard let completion = lastExportCompletion else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([completion.saved.first?.file ?? completion.folder])
+    }
+
+    func startExport() {
+        commitPendingGesture()
+        guard let workspace, let filmURL, let folder = resolvedExportDirectory, canExport else { return }
+        let sequence = activeSequence, grade = preparedGrade(for: filmURL), options = ClipExportOptions(preset: presetID)
+        exportError = nil; lastExportCompletion = nil; exportedCount = 0; exportTotal = readyExportCount; exportFraction = 0; exporting = true
+        let filmName = filmURL.lastPathComponent
+        let jobID = workspace.jobs.start(
+            "Export Clips from \(filmName)", kind: .export, detail: folder.lastPathComponent, outputURL: folder,
+            scope: filmName, sourceDestination: .exportQueue, cancellation: { [weak self] in self?.cancelExport() }
+        )
+        let project = projectGeneration
+        exportTask = Task { [weak self] in
+            do {
+                let progress: @Sendable (Int, Int, Double) async -> Void = { [weak self] done, count, fraction in
+                    await self?.exportProgressed(done, of: count, fraction: fraction, job: jobID, project: project)
+                }
+                let result = try await ClipExport.run(sequence, grade: grade, to: folder, options: options, progress: progress)
+                let completion = ExportCompletion(folder: folder, saved: result.saved, failed: result.failed)
+                self?.exportEnded(completion, project: project)
+                let count = result.saved.count, noun = count == 1 ? "clip" : "clips"
+                let detail = result.failed.isEmpty ? "Saved \(count) \(noun)" : "Saved \(count) \(noun), \(result.failed.count) failed"
+                let revealURL = result.saved.first?.file ?? folder
+                workspace.jobs.finish(
+                    jobID, state: count == 0 && !result.failed.isEmpty ? .failed : .completed, detail: detail, outputURL: folder,
+                    attachment: ActivityAttachment(resultCount: count),
+                    actions: ActivityRowActions(onReveal: { NSWorkspace.shared.activateFileViewerSelecting([revealURL]) })
+                )
+                workspace.succeeded(doing: "export the clip sequence")
+                luttyAnnounce("\(detail) in \(folder.lastPathComponent)")
+            } catch {
+                self?.exportEnded(nil, project: project)
+                if FailureText.isCancellation(error) || Task.isCancelled {
+                    workspace.jobs.finish(jobID, state: .cancelled, detail: "Cancelled")
+                } else {
+                    if self?.projectGeneration == project { self?.exportError = FailureText.plainReason(for: error) }
+                    workspace.report(error, doing: "export the clip sequence",
+                                     unaffected: "Your clip sequence and film are unchanged.", job: jobID)
+                }
+            }
+        }
+    }
+
+    private func exportProgressed(_ done: Int, of count: Int, fraction: Double, job: UUID, project: Int) {
+        let clamped = fraction.isFinite ? min(1, max(0, fraction)) : 0
+        if project == projectGeneration { exportedCount = done; exportTotal = count; exportFraction = clamped }
+        workspace?.jobs.updateFraction(job, fraction: clamped, detail: count > 0 ? "Exporting \(done) of \(count)" : "Exporting")
+    }
+
+    private func exportEnded(_ completion: ExportCompletion?, project: Int) {
+        guard project == projectGeneration else { return }; exporting = false; exportTask = nil; lastExportCompletion = completion
+    }
+
+    func cancelExport() { exportTask?.cancel() }
+    func cancelExportAndWait() async { guard let task = exportTask else { return }; task.cancel(); await task.value }
+
+    // MARK: - Cleanup & Helpers
+
+    private func resetFilmState() {
+        selectedClipID = nil; sheet = nil; findNotice = nil; exportError = nil; lastExportCompletion = nil
+        plannedClips = []; planError = nil; filmDuration = 0; filmFPS = 30; clearPosters()
+    }
+    private func cancelPlan() { planTask?.cancel(); planTask = nil; planning = false }
+    private func cancelFilmScopedTasks() {
+        cancelPosters(); filmInfoTask?.cancel(); filmInfoTask = nil
+        findTask?.cancel(); findTask = nil; finding = false; cancelPlan()
+    }
+    func cancelAllTasks() {
+        projectGeneration += 1; filmGeneration += 1; cancelFilmScopedTasks()
+        gestureCommitTask?.cancel(); gestureCommitTask = nil; exportTask?.cancel(); exportTask = nil
+        exporting = false; exportedCount = 0; exportTotal = 0; exportFraction = 0
+    }
+
+    private func preparedGrade(for url: URL) -> Grade {
+        guard let workspace else { return Grade() }
+        var decision = workspace.resolvedGrade(for: url)
+        if decision.textOverlays.contains(where: { TextTokens.containsTokens($0.content) }),
+           let cached = workspace.cachedTextTokenMetadata(for: url) {
+            decision.textTokenContext = TextTokenContext(source: url, metadata: cached,
+                                                         savedPlaces: workspace.placeNames.savedNames,
+                                                         index: workspace.textTokenIndex(for: url))
+        }
+        return decision
+    }
+
+    static func formatLength(_ seconds: Double) -> String {
+        let clamped = max(0, seconds)
+        if clamped < 60 { return String(format: "%.1f s", clamped) }
+        let mins = Int(clamped) / 60
+        return String(format: "%d:%04.1f", mins, clamped - Double(mins * 60))
+    }
+}
+
+extension ClipSplit {
+    var displayTitle: String { switch self { case .moments: "Moments"; case .silence: "Silence"; case .manual: "By Hand" } }
+    var tooltipDetail: String {
+        switch self {
+        case .moments: "Split this video using its detected moments."
+        case .silence: "Split this video at quiet pauses in speech or sound."
+        case .manual: "Build the clip list yourself, or add ranges by hand."
+        }
+    }
+}
+
+extension ClipRules.ShortClips {
+    var displayTitle: String { switch self { case .merge: "Join"; case .drop: "Leave out" } }
+    var tooltipDetail: String {
+        switch self {
+        case .merge: "Join clips shorter than Shortest clip onto a neighbour."
+        case .drop: "Leave out clips shorter than Shortest clip."
+        }
+    }
+}
+
+@MainActor
+extension Workspace {
+    /// The single selected video when one video is targeted for Clip Sequence, or nil.
+    var singleSelectedVideoForClips: URL? {
+        if clipsActive, let film = clips.filmURL { return film }
+        if batchSelection.count > 1 { return nil }
+        let target = batchSelection.count == 1 ? batchSelection.first : selection
+        guard let target, GradeEngine.isVideo(target) else { return nil }
+        return target
+    }
+}

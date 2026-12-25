@@ -49,6 +49,9 @@ struct PreviewTopStripBar<Leading: View, Trailing: View>: View {
                 if workspace.collectionsLoaded {
                     CollectionReturnButton(workspace: workspace, collections: workspace.collections)
                 }
+                if workspace.clipsLoaded {
+                    ClipSequenceReturnButton(workspace: workspace, clips: workspace.clips)
+                }
                 if showsProjectDivider {
                     PreviewTopStripDivider()
                 }
