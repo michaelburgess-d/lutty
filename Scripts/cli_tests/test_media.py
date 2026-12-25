@@ -532,7 +532,8 @@ def media_missing(cli, root):
     write_jpeg_with_camera(b, make="Sony", model="ILCE-7M4")
     # On a case-insensitive volume, relinking must match both /private and letter-case variants of a missing path.
     relink_d_arg = d
-    if os.pathconf(str(media_dir), "PC_CASE_SENSITIVE") == 0:
+    # _PC_CASE_SENSITIVE, which Python has no name for.
+    if os.pathconf(str(media_dir), 11) == 0:
         relink_d_arg = d.resolve().with_name("SHOT-D.JPG")
     relinked_to_dismissed = cli.call("media", "missing", "relink", relink_d_arg, b)
     assert relinked_to_dismissed["old"] == cli_path(d) and relinked_to_dismissed["new"] == cli_path(b)

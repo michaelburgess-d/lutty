@@ -530,6 +530,10 @@ def virtual_copies(cli, root):
 
     # The copy is still the current file for the next command, so an edit can't land on the original by mistake.
     assert call("picture", "show")["picture"]["exposure"] == -2
+    # Every file on show, where a new project exports only the current one.
+    config = json.loads((project / "export.json").read_text())
+    config["mediaEdit"]["scope"] = "shown"
+    (project / "export.json").write_text(json.dumps(config))
     all_dir = root / "all"
     exported = call("project", "export", "--destination", all_dir)
     proj_files = [path for path in all_dir.iterdir() if path.is_file()]
