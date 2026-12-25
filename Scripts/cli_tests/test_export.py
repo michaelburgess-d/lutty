@@ -2157,6 +2157,7 @@ def export_course(cli, root):
             "-map", "[v]", "-map", "[a]",
             "-c:v", "libx264", "-pix_fmt", "yuv420p",
             "-c:a", "aac", "-b:a", "96k",
+            "-metadata", "creation_time=2020-01-02T03:04:05Z",
             "-shortest", str(clip),
         ],
         check=True,
@@ -2183,14 +2184,16 @@ def export_course(cli, root):
     cli.call("media", "add", clip)
     cli.call("media", "select", clip)
 
-    # 1. Validation before exporting anything (ts-builder rules and missing transcript).
+    # 1. Validation before exporting anything (ts-builder rules, trailing newlines, and missing transcript).
     uncreated_dir = root / "not-created-yet"
     cli.call("export", "course", uncreated_dir, "--id", "123bad", "--title", "Valid", expected=("E_USAGE", 2))
     cli.call("export", "course", uncreated_dir, "--id", "../escape", "--title", "Valid", expected=("E_USAGE", 2))
+    cli.call("export", "course", uncreated_dir, "--id", "demo-join\n", "--title", "Valid", expected=("E_USAGE", 2))
     cli.call("export", "course", uncreated_dir, "--id", "demo-join", "--title", "   ", expected=("E_USAGE", 2))
     cli.call("export", "course", uncreated_dir, "--id", "demo-join", "--title", "Valid", "--kind", "bogus", expected=("E_USAGE", 2))
     cli.call("export", "course", uncreated_dir, "--id", "demo-join", "--title", "Valid", "--alt", "  ", expected=("E_USAGE", 2))
     cli.call("export", "course", uncreated_dir, "--id", "demo-join", "--title", "Valid", "--lang", "123", expected=("E_USAGE", 2))
+    cli.call("export", "course", uncreated_dir, "--id", "demo-join", "--title", "Valid", "--lang", "en-GB\n", expected=("E_USAGE", 2))
     no_transcript = cli.call(
         "export", "course", uncreated_dir,
         "--id", "demo-join", "--title", "Join two tables",
@@ -2200,15 +2203,32 @@ def export_course(cli, root):
     assert "transcript analyze" in no_transcript, no_transcript
     assert not uncreated_dir.exists(), "failed pre-checks must not create the destination folder"
 
-    # Transcribe and apply a cut so captions and video both reflect the edited clip.
+    # Transcribe, apply an imported custom look (whose name must not leak into MP4 metadata), and cut a filler.
+    secret_look = root / "SecretClientLook.cube"
+    secret_look.write_text(
+        "TITLE \"SecretClientLook\"\n"
+        "LUT_3D_SIZE 2\n"
+        "0.0 0.0 0.0\n"
+        "1.0 0.0 0.0\n"
+        "0.0 1.0 0.0\n"
+        "1.0 1.0 0.0\n"
+        "0.0 0.0 1.0\n"
+        "1.0 0.0 1.0\n"
+        "0.0 1.0 1.0\n"
+        "1.0 1.0 1.0\n",
+        encoding="utf-8",
+    )
+    cli.call("look", "import", secret_look)
+    cli.call("look", "select", secret_look)
     cli.call("transcript", "analyze", env_overrides=env_overrides)
     cli.call("timeline", "split", "0.5")
     cli.call("timeline", "split", "0.875")
     cut_segment = cli.call("timeline", "inspect")["segments"][1]
     cli.call("timeline", "delete", cut_segment["id"])
 
-    # 2. First export into a media folder with an existing media.toml containing comments, CRLF endings, and another entry.
-    media_dir = root / "courseware" / "unit01-sql" / "learner" / "module01-joins" / "media"
+    # 2. First export into a folder with an existing media.toml containing comments, CRLF endings,
+    # another entry with arrays, multi-line strings, script, and [[media.voices]], plus a different-files entry.
+    media_dir = root / "courseware" / "unit01-sql" / "learner" / "module01-joins" / "clips"
     media_dir.mkdir(parents=True)
     media_toml = media_dir / "media.toml"
     existing_prefix = (
@@ -2218,11 +2238,30 @@ def export_course(cli, root):
         'id = "existing-clip" # inline comment\r\n'
         'kind = "screencast"\r\n'
         'title = "Keep this entry untouched"\r\n'
-        'file = "existing-clip.mp4"\r\n'
-        'captions = "existing-clip.vtt"\r\n'
-        'transcript = "existing-clip.md"\r\n'
+        'script = "script-owned.md"\r\n'
+        'alt = """Multi-line\r\n'
+        '[[media]] not a header\r\n'
+        '"""\r\n'
+        'review-manifests = [\r\n'
+        '  "review/a.json",\r\n'
+        '  "review/b.json",\r\n'
+        ']\r\n'
         'poster = "existing-clip.png"\r\n'
         "minutes = 1.5\r\n"
+        "[[media.voices]]\r\n"
+        'name = "Alice"\r\n'
+        'file = "alice-owned.mp4"\r\n'
+        'captions = "alice-owned.vtt"\r\n'
+        "\r\n"
+        "[[media]]\r\n"
+        'id = "m-grain"\r\n'
+        'kind = "animation"\r\n'
+        'title = "Name the grain"\r\n'
+        'file = "grain.webm"\r\n'
+        'captions = "grain.en.vtt"\r\n'
+        'transcript = "grain.md"\r\n'
+        'poster = "grain.png"\r\n'
+        "minutes = 0.5\r\n"
     )
     media_toml.write_bytes(existing_prefix.encode("utf-8"))
 
@@ -2240,7 +2279,7 @@ def export_course(cli, root):
     assert digest(cli.workspace) == workspace_before, "export course must not mutate the workspace"
     assert first["id"] == "demo-join" and first["kind"] == "demo" and first["lang"] == "en-GB", first
     assert first["replaced"] is False, first
-    assert first["lessonLine"] == "![Demonstrate joining two tables](media/demo-join.mp4){media=demo-join}", first
+    assert first["lessonLine"] == "![Demonstrate joining two tables](clips/demo-join.mp4){media=demo-join}", first
 
     video_path = media_dir / "demo-join.mp4"
     vtt_path = media_dir / "demo-join.vtt"
@@ -2261,7 +2300,7 @@ def export_course(cli, root):
         "demo-join.md", "demo-join.mp4", "demo-join.png", "demo-join.vtt", "media.toml",
     ]
 
-    # Verify exported video, poster, captions, transcript, and privacy (no GPS or serial tags).
+    # Verify exported video, poster, captions, transcript, and privacy (no date, look name, source name, GPS or serial).
     movie_info = ffprobe_movie(video_path)
     video_streams = [s for s in movie_info["streams"] if s.get("codec_type") == "video"]
     assert len(video_streams) == 1 and video_streams[0]["codec_name"] == "h264", movie_info
@@ -2269,6 +2308,11 @@ def export_course(cli, root):
     assert abs(exported_duration - 3.625) < 0.25, exported_duration
     format_tags = {k.lower(): str(v) for k, v in movie_info["format"].get("tags", {}).items()}
     assert not any("location" in k or "serial" in k or "gps" in k for k in format_tags), format_tags
+    mp4_bytes = video_path.read_bytes()
+    assert b"SecretClientLook" not in mp4_bytes, "imported look name must not appear in exported MP4"
+    assert b"course-source" not in mp4_bytes, "source clip name must not appear in exported MP4"
+    assert b"2020-01-02" not in mp4_bytes and "2020-01-02" not in json.dumps(movie_info), format_tags
+    assert "date" not in format_tags and "description" not in format_tags and "comment" not in format_tags, format_tags
 
     assert image_size(poster_path) == (64, 36)
     poster_meta = inspect_still_metadata([poster_path])[str(poster_path)]
@@ -2282,16 +2326,18 @@ def export_course(cli, root):
     assert cue_ends, vtt_text
     last_cue_end = max(int(h) * 3600 + int(m) * 60 + float(s) for h, m, s in cue_ends)
     md_text = md_path.read_text(encoding="utf-8")
+    assert md_text.startswith("# Join two tables\n\n"), md_text
+    assert "course-source" not in md_text, md_text
     assert "Open the file." in md_text and "Then save it." in md_text and "um" not in md_text, md_text
 
-    # Verify media.toml kept the existing comment and entry byte-for-byte, kept CRLF, and passes ts-builder rules.
+    # Verify media.toml kept existing comments, arrays, voices, and entries byte-for-byte, kept CRLF, and passes ts-builder rules.
     toml_raw = media_toml.read_bytes()
     assert toml_raw.startswith(existing_prefix.encode("utf-8")), toml_raw
     assert b"\r\n" in toml_raw and b"\n" not in toml_raw.replace(b"\r\n", b""), toml_raw
     catalogue = tomllib.loads(toml_raw.decode("utf-8"))
-    assert list(catalogue.keys()) == ["media"] and len(catalogue["media"]) == 2, catalogue
-    assert catalogue["media"][0]["id"] == "existing-clip", catalogue
-    entry = catalogue["media"][1]
+    assert list(catalogue.keys()) == ["media"] and len(catalogue["media"]) == 3, catalogue
+    assert catalogue["media"][0]["id"] == "existing-clip" and catalogue["media"][1]["id"] == "m-grain", catalogue
+    entry = catalogue["media"][2]
     assert entry["id"] == "demo-join" and entry["kind"] == "demo" and entry["title"] == "Join two tables", entry
     assert entry["file"] == "demo-join.mp4" and entry["captions"] == "demo-join.vtt", entry
     assert entry["transcript"] == "demo-join.md" and entry["poster"] == "demo-join.png", entry
@@ -2312,11 +2358,12 @@ def export_course(cli, root):
         env_overrides=env_overrides,
     )
     assert second["replaced"] is True, second
-    assert second["lessonLine"] == "![Updated join demo](media/demo-join.mp4){media=demo-join}", second
+    assert second["lessonLine"] == "![Updated join demo](clips/demo-join.mp4){media=demo-join}", second
     assert sorted(p.name for p in media_dir.iterdir()) == [
         "demo-join.md", "demo-join.mp4", "demo-join.png", "demo-join.vtt", "media.toml",
     ]
     assert digest(poster_path) != first_poster_digest, "poster at 2.5 s (orange) must differ from 0.4 s (blue)"
+    assert md_path.read_text(encoding="utf-8").startswith("# Join two tables (updated)\n\n")
 
     replaced_raw = media_toml.read_bytes()
     assert replaced_raw.startswith(existing_prefix.encode("utf-8")), replaced_raw
@@ -2325,16 +2372,40 @@ def export_course(cli, root):
     assert b'lang = "en-GB"\r\n' in replaced_raw, replaced_raw
     assert b"\n" not in replaced_raw.replace(b"\r\n", b""), replaced_raw
     replaced_catalogue = tomllib.loads(replaced_raw.decode("utf-8"))
-    assert len(replaced_catalogue["media"]) == 2, replaced_catalogue
-    updated_entry = replaced_catalogue["media"][1]
+    assert len(replaced_catalogue["media"]) == 3, replaced_catalogue
+    updated_entry = replaced_catalogue["media"][2]
     assert updated_entry["title"] == "Join two tables (updated)" and updated_entry["kind"] == "screencast", updated_entry
     assert updated_entry["alt"] == "Author custom field" and updated_entry["lang"] == "en-GB", updated_entry
 
-    # 4. Refusal for files Lutty does not own, source file protection, and unsafe media.toml.
+    # 4. Refusal for entries with other files, voices-owned files (case-insensitively), unowned files, source file, and unsafe media.toml.
+    toml_before_refusal = digest(media_toml)
+    cli.call(
+        "export", "course", media_dir,
+        "--id", "m-grain", "--title", "Must not hijack m-grain",
+        env_overrides=env_overrides,
+        expected=("E_EXISTS", 1),
+    )
+    assert digest(media_toml) == toml_before_refusal and not (media_dir / "m-grain.mp4").exists()
+
+    # Refuses overwriting a voice or script file belonging to another entry, even with different letter case.
+    cli.call(
+        "export", "course", media_dir,
+        "--id", "Alice-Owned", "--title", "Must not overwrite voice file",
+        env_overrides=env_overrides,
+        expected=("E_EXISTS", 1),
+    )
+    cli.call(
+        "export", "course", media_dir,
+        "--id", "Script-Owned", "--title", "Must not overwrite script file",
+        env_overrides=env_overrides,
+        expected=("E_EXISTS", 1),
+    )
+    assert digest(media_toml) == toml_before_refusal
+    assert not (media_dir / "Alice-Owned.mp4").exists() and not (media_dir / "Script-Owned.md").exists()
+
     stranger = media_dir / "stranger.mp4"
     stranger.write_bytes(b"hand-made video")
     stranger_digest = digest(stranger)
-    toml_before_refusal = digest(media_toml)
     refused_unowned = cli.call(
         "export", "course", media_dir,
         "--id", "stranger", "--title", "Should not overwrite",

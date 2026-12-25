@@ -12,9 +12,9 @@ enum CourseClipExport {
     ]
 
     static func run(_ command: Invocation, state: WorkspaceState) async throws -> [String: Any] {
-        // 1. Validate inputs against ts-builder's rules before touching any file.
+        // 1. Validate inputs against ts-builder's rules before exporting anything.
         guard let id = command["id"],
-              id.range(of: #"^[A-Za-z][A-Za-z0-9_.-]*$"#, options: .regularExpression) != nil else {
+              id.range(of: #"\A[A-Za-z][A-Za-z0-9_.-]*\z"#, options: .regularExpression) != nil else {
             throw CLIError.usage("Specify a valid --id starting with a letter and using only letters, digits, hyphens, underscores, or dots.")
         }
         guard let rawTitle = command["title"] else { throw CLIError.usage("Specify --title TITLE for the course clip.") }
@@ -22,11 +22,10 @@ enum CourseClipExport {
         guard !title.isEmpty else { throw CLIError.usage("The title must not be empty.") }
         let kind = try command.choice(command["kind"] ?? "demo", from: allowedKinds, label: "kind")
         let lang: String? = try command["lang"].map { raw in
-            let tag = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard tag.range(of: #"^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*$"#, options: .regularExpression) != nil else {
+            guard raw.range(of: #"\A[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*\z"#, options: .regularExpression) != nil else {
                 throw CLIError.usage("Language tag must be a valid BCP 47 tag such as en-GB.")
             }
-            return tag
+            return raw
         }
         let requestedPoster = try command["poster"].map { try command.number($0, in: 0...86_400, label: "poster") }
         let explicitAlt: String? = try command["alt"].map { raw in
@@ -37,8 +36,7 @@ enum CourseClipExport {
 
         // 2. Resolve source video, destination paths, and target safety.
         let file = try state.item(command["file"])
-        let sourceURL = URL(fileURLWithPath: file)
-        let sourceMedia = sourceURL.mediaFile
+        let sourceURL = URL(fileURLWithPath: file), sourceMedia = sourceURL.mediaFile
         guard GradeEngine.isVideo(sourceMedia) else { throw CLIError.usage("Choose a video for export course.") }
         guard FileManager.default.fileExists(atPath: sourceMedia.path) else {
             throw CLIError.failed("E_MEDIA", "The media file could not be read.")
@@ -51,13 +49,14 @@ enum CourseClipExport {
         let layout = CourseLayout.resolve(mediaFolder: mediaFolder, id: id)
         try ensureSafeTargets(layout.allTargets, source: sourceMedia, state: state)
 
-        // 3. Read existing media.toml (if present) and verify ownership before exporting.
-        let originalTOML = try OriginalTOML.load(at: layout.tomlURL)
+        // 3. Read existing media.toml, verify ownership, and snapshot target states before exporting.
+        let originalTOML = try OriginalTOML.load(at: layout.tomlURL, targetID: id)
         let replacing = try verifyOwnership(layout: layout, id: id, catalogue: originalTOML?.catalogue)
+        let targetSnapshots = try snapshotMediaTargets(layout.mediaTargets)
 
         // 4. Require sound and a current transcript via TranscriptFile before encoding anything.
         let decision = state.decision(file)
-        let (vttText, markdownText) = try await generateTranscriptFiles(sourceURL: sourceURL, decision: decision)
+        let (vttText, markdownText) = try await generateTranscriptFiles(sourceURL: sourceURL, title: title, decision: decision)
         let lastCaptionEnd = try lastWebVTTCaptionEnd(vttText)
         guard !markdownText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw CLIError.failed("E_OPERATION", "The generated transcript was empty, so nothing was exported.")
@@ -78,7 +77,7 @@ enum CourseClipExport {
         let mediaStaging = try makeStagingDirectory(in: mediaFolder, prefix: ".lutty-course-")
         defer { try? FileManager.default.removeItem(at: mediaStaging) }
         let tomlParent = layout.tomlURL.deletingLastPathComponent()
-        let sameTOMLFolder = CanonicalPath.standardized(tomlParent.path) == CanonicalPath.standardized(mediaFolder.path)
+        let sameTOMLFolder = pathKey(tomlParent) == pathKey(mediaFolder)
         let tomlStaging = sameTOMLFolder ? mediaStaging : try makeStagingDirectory(in: tomlParent, prefix: ".lutty-course-toml-")
         defer { if !sameTOMLFolder { try? FileManager.default.removeItem(at: tomlStaging) } }
 
@@ -88,10 +87,11 @@ enum CourseClipExport {
         let stagedPoster = mediaStaging.appending(path: "\(id).png")
         let stagedTOML = tomlStaging.appending(path: "media.toml")
 
-        // 5a. Export MP4 through ProductionExport.runVerified (never .mov; no location or serial number).
+        // 5a. Export MP4 via ProductionExport.runVerified (never .mov; no date, look name, location or serial).
         let videoPublished = try await runExport(
             source: sourceURL, grade: grade, destination: stagedVideo,
-            preset: ExportPresetCatalog.originalID, settings: ["stripGPS": "true"], label: "\(id).mp4"
+            preset: ExportPresetCatalog.originalID, settings: ["stripGPS": "true"],
+            includeVideoMetadata: false, label: "\(id).mp4"
         )
         let exportedDuration: Double
         do { exportedDuration = try await GradeEngine.videoInfo(stagedVideo).duration } catch {
@@ -107,7 +107,7 @@ enum CourseClipExport {
         if let requestedPoster { posterSettings["time"] = String(requestedPoster) }
         let posterPublished = try await runExport(
             source: sourceURL, grade: grade, destination: stagedPoster,
-            preset: "poster-frame", settings: posterSettings, label: "\(id).png"
+            preset: "poster-frame", settings: posterSettings, includeVideoMetadata: false, label: "\(id).png"
         )
 
         // 5c. Stage VTT, Markdown, and updated media.toml.
@@ -120,7 +120,7 @@ enum CourseClipExport {
             ("poster", MediaCatalogue.encodeString(layout.rel(layout.posterURL))), ("minutes", formatMinutes(minutes)),
         ]
         if let lang { pairs.append(("lang", MediaCatalogue.encodeString(lang))) }
-        let updatedTOML = try originalTOML?.catalogue.applying(id: id, pairs: pairs)
+        let updatedTOML = try originalTOML?.catalogue.applying(pairs: pairs)
             ?? MediaCatalogue.renderNewTable(pairs: pairs, lineEnding: "\n")
 
         do {
@@ -134,8 +134,9 @@ enum CourseClipExport {
             try requireNonEmptyFile(url, label: label)
         }
 
-        // 6. Commit all 5 files with rollback and media.toml LAST, then verify every file exists.
+        // 6. Re-verify every target is still untouched, commit with rollback (media.toml LAST), then verify on disk.
         try ensureSafeTargets(layout.allTargets, source: sourceMedia, state: state)
+        try verifyMediaTargetsUnchanged(targetSnapshots)
         try OriginalTOML.verifyUnchanged(originalTOML, at: layout.tomlURL)
         let placements: [(staged: URL, destination: URL, label: String)] = [
             (stagedVideo, layout.videoURL, "\(id).mp4"), (stagedVTT, layout.vttURL, "\(id).vtt"),
@@ -155,7 +156,7 @@ enum CourseClipExport {
                 "transcript": layout.mdURL.path, "poster": layout.posterURL.path, "mediaToml": layout.tomlURL.path,
             ],
             "outputs": placements.map(\.destination.path),
-            "lessonLine": "![\(escapeMarkdownAlt(altText))](media/\(id).mp4){media=\(id)}",
+            "lessonLine": "![\(escapeMarkdownAlt(altText))](\(mediaFolder.lastPathComponent)/\(id).mp4){media=\(id)}",
         ]
         if let lang { result["lang"] = lang }
         let warnings = videoPublished.warnings + posterPublished.warnings
@@ -165,7 +166,7 @@ enum CourseClipExport {
 
     // MARK: - Single TranscriptFile & ProductionExport Wrappers
 
-    private static func generateTranscriptFiles(sourceURL: URL, decision: Decision) async throws -> (vtt: String, markdown: String) {
+    private static func generateTranscriptFiles(sourceURL: URL, title: String, decision: Decision) async throws -> (vtt: String, markdown: String) {
         let audio = decision.audio ?? AudioEdits()
         do { try TranscriptFile.requireSound(audio) } catch let error as LuttyError {
             throw CLIError.failed("E_OPERATION", "\(error.localizedDescription) Nothing was exported.")
@@ -180,7 +181,7 @@ enum CourseClipExport {
         do {
             return (
                 try await TranscriptFile.vtt.text(for: sourceURL, document: document, timeline: timeline, audio: audio),
-                try await TranscriptFile.markdown.text(for: sourceURL, document: document, timeline: timeline, audio: audio)
+                try await TranscriptFile.markdown.text(for: sourceURL, document: document, timeline: timeline, audio: audio, title: title)
             )
         } catch let error as LuttyError {
             throw CLIError.failed("E_OPERATION", "\(error.localizedDescription) Nothing was exported.")
@@ -190,13 +191,15 @@ enum CourseClipExport {
     }
 
     private static func runExport(
-        source: URL, grade: Grade, destination: URL, preset: String, settings: [String: String], label: String
+        source: URL, grade: Grade, destination: URL, preset: String, settings: [String: String],
+        includeVideoMetadata: Bool, label: String
     ) async throws -> ProductionExport.Published {
         let published: ProductionExport.Published
         do {
             published = try await ProductionExport.runVerified(
                 source: source, grade: grade, destination: destination,
-                preset: preset, aspect: "keep", includeLocation: false, settings: settings
+                preset: preset, aspect: "keep", includeLocation: false,
+                settings: settings, includeVideoMetadata: includeVideoMetadata
             )
         } catch let error as CLIError { throw error } catch {
             throw CLIError.failed("E_EXPORT", "Could not export \(label): \(error.localizedDescription)")
@@ -223,7 +226,7 @@ enum CourseClipExport {
             return CourseLayout(
                 videoURL: mediaFolder.appending(path: "\(id).mp4"), vttURL: mediaFolder.appending(path: "\(id).vtt"),
                 mdURL: mediaFolder.appending(path: "\(id).md"), posterURL: mediaFolder.appending(path: "\(id).png"),
-                tomlURL: useParent ? parent : inside, relativePrefix: useParent ? "media/" : ""
+                tomlURL: useParent ? parent : inside, relativePrefix: useParent ? "\(mediaFolder.lastPathComponent)/" : ""
             )
         }
     }
@@ -233,7 +236,7 @@ enum CourseClipExport {
         let identity: UnifyFileIdentity?
         let catalogue: MediaCatalogue
 
-        static func load(at url: URL) throws -> OriginalTOML? {
+        static func load(at url: URL, targetID: String) throws -> OriginalTOML? {
             guard pathExists(url) else { return nil }
             let identity = UnifyFileIdentity.regularFile(at: url), data: Data
             do { data = try Data(contentsOf: url) } catch {
@@ -242,7 +245,7 @@ enum CourseClipExport {
             guard let text = String(data: data, encoding: .utf8) else {
                 throw CLIError.failed("E_EXPORT", "\(url.path) is not valid UTF-8, so nothing was changed.")
             }
-            return OriginalTOML(data: data, identity: identity, catalogue: try MediaCatalogue.parse(text, path: url.path))
+            return OriginalTOML(data: data, identity: identity, catalogue: try MediaCatalogue.parse(text, targetID: targetID, path: url.path))
         }
 
         static func verifyUnchanged(_ original: OriginalTOML?, at url: URL) throws {
@@ -256,6 +259,8 @@ enum CourseClipExport {
             }
         }
     }
+
+    private static func pathKey(_ url: URL) -> String { CanonicalPath.standardized(url.path).lowercased() }
 
     private static func pathExists(_ url: URL) -> Bool {
         if case .present = UnifyPathState.at(url) { return true }
@@ -277,8 +282,8 @@ enum CourseClipExport {
         let sources = [source.path] + state.files + state.looks.map(\.path) + (state.compositeProject?.sources.map(\.path) ?? [])
         for raw in sources where !raw.isEmpty {
             let url = URL(fileURLWithPath: VirtualCopyKey.sourcePath(of: raw))
-            protectedPaths.insert(CanonicalPath.standardized(url.path))
-            protectedPaths.insert(url.resolvingSymlinksInPath().standardizedFileURL.path)
+            protectedPaths.insert(pathKey(url))
+            protectedPaths.insert(pathKey(url.resolvingSymlinksInPath()))
             if let id = UnifyFileIdentity.resolved(url) { protectedIDs.append((id.device, id.inode)) }
         }
         for target in targets {
@@ -287,9 +292,8 @@ enum CourseClipExport {
             case .otherItem: throw CLIError.failed("E_EXPORT", "Refusing to overwrite a folder, link, or special item at \(target.path).")
             case let .unreadable(reason): throw CLIError.failed("E_IO", reason)
             }
-            let std = CanonicalPath.standardized(target.path), real = target.resolvingSymlinksInPath().standardizedFileURL.path
             let fileID = UnifyFileIdentity.regularFile(at: target)
-            if protectedPaths.contains(std) || protectedPaths.contains(real)
+            if protectedPaths.contains(pathKey(target)) || protectedPaths.contains(pathKey(target.resolvingSymlinksInPath()))
                 || fileID.map({ id in protectedIDs.contains { $0.0 == id.device && $0.1 == id.inode } }) == true {
                 throw CLIError.failed("E_EXPORT", "Refusing to overwrite a source file being edited: \(target.lastPathComponent).")
             }
@@ -298,31 +302,65 @@ enum CourseClipExport {
 
     private static func verifyOwnership(layout: CourseLayout, id: String, catalogue: MediaCatalogue?) throws -> Bool {
         let tomlDir = layout.tomlURL.deletingLastPathComponent(), name = layout.tomlURL.lastPathComponent
-        func resolvePath(_ raw: String?) -> String? {
+        func resolveKey(_ raw: String?) -> String? {
             guard let raw, !raw.isEmpty, !raw.hasPrefix("/") else { return nil }
-            return CanonicalPath.standardized(tomlDir.appending(path: raw).path)
+            return pathKey(tomlDir.appending(path: raw))
         }
-        let entries = catalogue?.entries ?? [], matches = entries.filter { $0.id == id }
-        guard matches.count <= 1 else { throw CLIError.failed("E_EXPORT", "\(name) has more than one entry for '\(id)', so nothing was changed.") }
-        let own = matches.first
-        if let own, own.hasUnsupportedOwnership {
-            throw CLIError.failed("E_EXPORT", "The existing entry for '\(id)' in \(name) cannot be replaced safely.")
-        }
-        for other in entries where other.id != id {
-            let owned = Set(["file", "captions", "transcript", "poster"].compactMap { resolvePath(other.value($0)) })
-            for target in layout.mediaTargets where owned.contains(CanonicalPath.standardized(target.url.path)) {
-                throw CLIError.failed("E_EXISTS", "\(target.url.lastPathComponent) belongs to '\(other.id ?? "another entry")' in \(name), so nothing was changed.")
+
+        // Another entry's files (including script and voices) can never be overwritten.
+        for other in catalogue?.otherOwnedPaths ?? [] {
+            let ownedKeys = Set(other.paths.compactMap(resolveKey))
+            for target in layout.mediaTargets where ownedKeys.contains(pathKey(target.url)) {
+                throw CLIError.failed("E_EXISTS", "\(target.url.lastPathComponent) belongs to '\(other.owner)' in \(name), so nothing was changed.")
             }
         }
+
+        if let own = catalogue?.targetEntry {
+            // All four of the existing entry's file fields must point to this clip's own files.
+            for target in layout.mediaTargets {
+                guard resolveKey(own.value(target.field)) == pathKey(target.url) else {
+                    throw CLIError.failed(
+                        "E_EXISTS",
+                        "The existing entry for '\(id)' in \(name) points at different files (\(target.field)), so nothing was changed."
+                    )
+                }
+            }
+            return true
+        }
+
+        // No existing entry for this id: refuse if any of the four target files already exists.
         for target in layout.mediaTargets where pathExists(target.url) {
-            guard let own else {
-                throw CLIError.failed("E_EXISTS", "\(target.url.lastPathComponent) already exists, and \(name) has no entry for '\(id)' pointing at it. Nothing was changed.")
-            }
-            guard resolvePath(own.value(target.field)) == CanonicalPath.standardized(target.url.path) else {
-                throw CLIError.failed("E_EXISTS", "\(target.url.lastPathComponent) already exists, and the '\(id)' entry in \(name) does not point at it. Nothing was changed.")
+            throw CLIError.failed(
+                "E_EXISTS",
+                "\(target.url.lastPathComponent) already exists, and \(name) has no entry for '\(id)' pointing at it. Nothing was changed."
+            )
+        }
+        return false
+    }
+
+    private static func snapshotMediaTargets(_ targets: [(field: String, url: URL)]) throws -> [(url: URL, identity: UnifyFileIdentity?)] {
+        try targets.map { target in
+            switch UnifyDestination.check(target.url) {
+            case .missing: return (target.url, nil)
+            case let .regularFile(observed): return (target.url, observed.identity)
+            case .otherItem: throw CLIError.failed("E_EXPORT", "Refusing to overwrite a folder, link, or special item at \(target.url.path).")
+            case let .unreadable(reason): throw CLIError.failed("E_IO", reason)
             }
         }
-        return own != nil
+    }
+
+    private static func verifyMediaTargetsUnchanged(_ snapshots: [(url: URL, identity: UnifyFileIdentity?)]) throws {
+        for item in snapshots {
+            let label = item.url.lastPathComponent
+            switch (item.identity, UnifyDestination.check(item.url)) {
+            case (nil, .missing): continue
+            case (nil, _):
+                throw CLIError.failed("E_EXISTS", "\(label) appeared while exporting, so nothing was replaced.")
+            case let (expected?, .regularFile(now)) where now.identity == expected: continue
+            default:
+                throw CLIError.failed("E_EXPORT", "\(label) changed while exporting, so nothing was replaced.")
+            }
+        }
     }
 
     private static func makeStagingDirectory(in parent: URL, prefix: String) throws -> URL {
@@ -403,7 +441,7 @@ enum CourseClipExport {
             throw CLIError.failed("E_OPERATION", "Generated captions must begin with WEBVTT. Nothing was exported.")
         }
         func seconds(_ token: String) -> Double? {
-            guard token.range(of: #"^(?:\d{2,}:)?\d{2}:\d{2}\.\d{3}$"#, options: .regularExpression) != nil else { return nil }
+            guard token.range(of: #"\A(?:\d{2,}:)?\d{2}:\d{2}\.\d{3}\z"#, options: .regularExpression) != nil else { return nil }
             let p = token.split(separator: ":").compactMap { Double($0) }
             guard (2...3).contains(p.count), p[p.count - 1] < 60, p[p.count - 2] < 60 else { return nil }
             return p.reversed().enumerated().reduce(0.0) { $0 + $1.element * pow(60.0, Double($1.offset)) }
@@ -430,48 +468,92 @@ enum CourseClipExport {
     }
 }
 
-// MARK: - Plain Line-Based media.toml Editor
+// MARK: - Line-Based Surgical Editor for media.toml
 
+/// Passes every other `[[media]]` entry through byte for byte (including arrays, inline tables,
+/// multi-line strings and `[[media.voices]]`), while strictly editing only the matched target entry.
 private struct MediaCatalogue {
     struct Line { let content, ending: String; var full: String { content + ending } }
     struct Field { let key: String; let lineIndex: Int; let prefix, suffix: String; let stringValue: String? }
-    struct Entry {
+    struct TargetEntry {
         var lastFieldLine: Int
         var fields: [String: Field] = [:]
-        var id: String? { fields["id"]?.stringValue }
-        var hasUnsupportedOwnership: Bool { fields["manifest"] != nil || fields["url"] != nil || fields["voices"] != nil }
         func value(_ key: String) -> String? { fields[key]?.stringValue }
     }
+    struct OtherEntryPaths { let owner: String; let paths: [String] }
 
-    let lines: [Line], entries: [Entry], eol: String
+    let lines: [Line]
+    let eol: String
+    let targetEntry: TargetEntry?
+    let otherOwnedPaths: [OtherEntryPaths]
 
-    static func parse(_ text: String, path: String) throws -> MediaCatalogue {
+    static func parse(_ text: String, targetID: String, path: String) throws -> MediaCatalogue {
         let lines = splitLines(text), eol = lines.first(where: { !$0.ending.isEmpty })?.ending ?? "\n"
-        var entries: [Entry] = []
+        struct Section { let headerLine: Int; var endLine: Int; var hasVoicesSubtable = false }
+        var sections: [Section] = []
+        var multilineDelim: String? = nil
+        var bracketDepth = 0
+
+        // Pass 1: locate [[media]] table boundaries while skipping strings, comments, and brackets.
         for (index, line) in lines.enumerated() {
             let raw = (index == 0 && line.content.hasPrefix("\u{FEFF}")) ? String(line.content.dropFirst()) : line.content
-            let trimmed = raw.trimmingCharacters(in: CharacterSet(charactersIn: " \t"))
-            if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
-            if trimmed.hasPrefix("[") {
-                guard trimmed.range(of: #"^\[\[\s*media\s*\]\](?:\s*(?:#.*)?)?$"#, options: .regularExpression) != nil else {
+            if multilineDelim == nil && bracketDepth == 0 {
+                let trimmed = raw.trimmingCharacters(in: CharacterSet(charactersIn: " \t"))
+                if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
+                if trimmed.hasPrefix("[") {
+                    if trimmed.range(of: #"\A\[\[\s*media\s*\]\](?:\s*(?:#.*)?)?\z"#, options: .regularExpression) != nil {
+                        if !sections.isEmpty { sections[sections.count - 1].endLine = index }
+                        sections.append(Section(headerLine: index, endLine: lines.count))
+                        continue
+                    }
+                    if trimmed.range(of: #"\A\[\[\s*media\s*\.\s*voices\s*\]\](?:\s*(?:#.*)?)?\z"#, options: .regularExpression) != nil {
+                        guard !sections.isEmpty else {
+                            throw CLIError.failed("E_EXPORT", "\(path): line \(index + 1): [[media.voices]] appears before [[media]], so nothing was changed.")
+                        }
+                        sections[sections.count - 1].hasVoicesSubtable = true
+                        continue
+                    }
                     throw CLIError.failed("E_EXPORT", "\(path): line \(index + 1): unsupported table header in media.toml, so nothing was changed.")
                 }
-                entries.append(Entry(lastFieldLine: index)); continue
+                guard !sections.isEmpty else {
+                    throw CLIError.failed("E_EXPORT", "\(path): line \(index + 1): media.toml only supports [[media]] entries, so nothing was changed.")
+                }
             }
-            guard !entries.isEmpty else {
-                throw CLIError.failed("E_EXPORT", "\(path): line \(index + 1): media.toml only supports [[media]] entries, so nothing was changed.")
-            }
-            let field = try parseLine(line.content, lineIndex: index, path: path), last = entries.count - 1
-            guard entries[last].fields[field.key] == nil else {
-                throw CLIError.failed("E_EXPORT", "\(path): line \(index + 1): duplicate key '\(field.key)' in media.toml, so nothing was changed.")
-            }
-            entries[last].fields[field.key] = field; entries[last].lastFieldLine = index
+            try advanceDelimiters(in: raw, lineNo: index + 1, path: path, multilineDelim: &multilineDelim, bracketDepth: &bracketDepth)
         }
-        return MediaCatalogue(lines: lines, entries: entries, eol: eol)
+        guard multilineDelim == nil, bracketDepth == 0 else {
+            throw CLIError.failed("E_EXPORT", "\(path): unclosed string or bracket in media.toml, so nothing was changed.")
+        }
+
+        // Pass 2: read IDs and owned paths from other entries; strictly parse only the matching target entry.
+        var matchedSection: Section? = nil
+        var otherOwned: [OtherEntryPaths] = []
+        for section in sections {
+            let summary = try scanSectionSummary(lines: lines, start: section.headerLine + 1, end: section.endLine, path: path)
+            if summary.id == targetID {
+                guard matchedSection == nil else {
+                    throw CLIError.failed("E_EXPORT", "\(path): media.toml has more than one entry for '\(targetID)', so nothing was changed.")
+                }
+                matchedSection = section
+            } else {
+                otherOwned.append(OtherEntryPaths(owner: summary.id ?? "another entry", paths: summary.ownedPaths))
+            }
+        }
+
+        let target: TargetEntry?
+        if let section = matchedSection {
+            guard !section.hasVoicesSubtable else {
+                throw CLIError.failed("E_EXPORT", "\(path): the existing entry for '\(targetID)' uses [[media.voices]] and cannot be replaced safely.")
+            }
+            target = try parseTargetSection(lines: lines, headerLine: section.headerLine, endLine: section.endLine, id: targetID, path: path)
+        } else {
+            target = nil
+        }
+        return MediaCatalogue(lines: lines, eol: eol, targetEntry: target, otherOwnedPaths: otherOwned)
     }
 
-    func applying(id: String, pairs: [(String, String)]) throws -> String {
-        guard let existing = entries.first(where: { $0.id == id }) else {
+    func applying(pairs: [(String, String)]) throws -> String {
+        guard let existing = targetEntry else {
             let prefix = lines.map(\.full).joined(), block = Self.renderNewTable(pairs: pairs, lineEnding: eol)
             if prefix.isEmpty { return block }
             let sep = prefix.hasSuffix(eol + eol) ? "" : ((prefix.hasSuffix("\n") || prefix.hasSuffix("\r")) ? eol : eol + eol)
@@ -519,42 +601,138 @@ private struct MediaCatalogue {
         return result
     }
 
-    private static func parseLine(_ raw: String, lineIndex: Int, path: String) throws -> Field {
+    private static func advanceDelimiters(in line: String, lineNo: Int, path: String, multilineDelim: inout String?, bracketDepth: inout Int) throws {
+        var i = line.startIndex
+        while i < line.endIndex {
+            if let delim = multilineDelim {
+                if delim == "\"\"\"" && line[i] == "\\" {
+                    let next = line.index(after: i)
+                    i = next < line.endIndex ? line.index(after: next) : next
+                    continue
+                }
+                if line[i...].hasPrefix(delim) {
+                    i = line.index(i, offsetBy: 3)
+                    let q: Character = delim == "\"\"\"" ? "\"" : "'"
+                    var extra = 0
+                    while i < line.endIndex && line[i] == q && extra < 2 { i = line.index(after: i); extra += 1 }
+                    multilineDelim = nil
+                    continue
+                }
+                i = line.index(after: i); continue
+            }
+            let ch = line[i]
+            if ch == "#" { return }
+            if line[i...].hasPrefix("\"\"\"") { multilineDelim = "\"\"\""; i = line.index(i, offsetBy: 3); continue }
+            if line[i...].hasPrefix("'''") { multilineDelim = "'''"; i = line.index(i, offsetBy: 3); continue }
+            if ch == "\"" {
+                (_, i) = try decodeBasicString(in: line, from: i, lineNo: lineNo, path: path); continue
+            }
+            if ch == "'" {
+                let s = line.index(after: i)
+                guard let end = line[s...].firstIndex(of: "'") else {
+                    throw CLIError.failed("E_EXPORT", "\(path): line \(lineNo): unclosed string in media.toml, so nothing was changed.")
+                }
+                i = line.index(after: end); continue
+            }
+            if ch == "[" || ch == "{" { bracketDepth += 1 }
+            else if ch == "]" || ch == "}" {
+                bracketDepth -= 1
+                if bracketDepth < 0 {
+                    throw CLIError.failed("E_EXPORT", "\(path): line \(lineNo): unexpected '\(ch)' in media.toml, so nothing was changed.")
+                }
+            }
+            i = line.index(after: i)
+        }
+    }
+
+    /// Scans one `[[media]]` section without altering it, extracting its `id` and all owned file paths (`file`, `captions`, `transcript`, `poster`, `script`, and `voices`).
+    private static func scanSectionSummary(lines: [Line], start: Int, end: Int, path: String) throws -> (id: String?, ownedPaths: [String]) {
+        var entryID: String? = nil
+        var paths: [String] = []
+        var inVoicesSubtable = false
+        var inInlineVoices = false
+        var multilineDelim: String? = nil
+        var bracketDepth = 0
+
+        for idx in start..<end {
+            let raw = lines[idx].content
+            if multilineDelim == nil && bracketDepth == 0 {
+                inInlineVoices = false
+                let trimmed = raw.trimmingCharacters(in: CharacterSet(charactersIn: " \t"))
+                if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
+                if trimmed.hasPrefix("[[") { inVoicesSubtable = true; continue }
+                if let eq = raw.range(of: #"\A[ \t]*[A-Za-z0-9_-]+[ \t]*=[ \t]*"#, options: .regularExpression) {
+                    let key = String(raw[..<eq.upperBound]).split(separator: "=", maxSplits: 1)[0].trimmingCharacters(in: CharacterSet(charactersIn: " \t"))
+                    if key == "id", !inVoicesSubtable {
+                        let parsed = try parsePlainLine(raw, lineIndex: idx, path: path)
+                        guard entryID == nil, let value = parsed.stringValue else {
+                            throw CLIError.failed("E_EXPORT", "\(path): line \(idx + 1): invalid or duplicate id in media.toml, so nothing was changed.")
+                        }
+                        entryID = value
+                    } else if ["file", "captions", "transcript", "poster", "script"].contains(key) {
+                        if let parsed = try? parsePlainLine(raw, lineIndex: idx, path: path), let value = parsed.stringValue {
+                            paths.append(value)
+                        }
+                    } else if key == "voices" {
+                        inInlineVoices = true
+                        paths.append(contentsOf: extractVoicePaths(from: String(raw[eq.upperBound...])))
+                    }
+                }
+            } else if inInlineVoices && multilineDelim == nil {
+                paths.append(contentsOf: extractVoicePaths(from: raw))
+            }
+            try advanceDelimiters(in: raw, lineNo: idx + 1, path: path, multilineDelim: &multilineDelim, bracketDepth: &bracketDepth)
+        }
+        return (entryID, paths)
+    }
+
+    private static func extractVoicePaths(from text: String) -> [String] {
+        let pattern = #"\b(?:file|captions)[ \t]*=[ \t]*(?:"((?:[^"\\]|\\.)*)"|'([^']*)')"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        let ns = text as NSString
+        return regex.matches(in: text, range: NSRange(location: 0, length: ns.length)).compactMap { match in
+            if match.range(at: 1).location != NSNotFound { return ns.substring(with: match.range(at: 1)) }
+            if match.range(at: 2).location != NSNotFound { return ns.substring(with: match.range(at: 2)) }
+            return nil
+        }
+    }
+
+    private static func parseTargetSection(lines: [Line], headerLine: Int, endLine: Int, id: String, path: String) throws -> TargetEntry {
+        var entry = TargetEntry(lastFieldLine: headerLine)
+        for idx in (headerLine + 1)..<endLine {
+            let trimmed = lines[idx].content.trimmingCharacters(in: CharacterSet(charactersIn: " \t"))
+            if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
+            let field = try parsePlainLine(lines[idx].content, lineIndex: idx, path: path)
+            guard entry.fields[field.key] == nil else {
+                throw CLIError.failed("E_EXPORT", "\(path): line \(idx + 1): duplicate key '\(field.key)' in entry '\(id)', so nothing was changed.")
+            }
+            guard !["manifest", "url", "voices"].contains(field.key) else {
+                throw CLIError.failed("E_EXPORT", "\(path): the existing entry for '\(id)' uses '\(field.key)' and cannot be replaced safely.")
+            }
+            entry.fields[field.key] = field
+            entry.lastFieldLine = idx
+        }
+        return entry
+    }
+
+    private static func parsePlainLine(_ raw: String, lineIndex: Int, path: String) throws -> Field {
         func refuse(_ why: String) -> CLIError { .failed("E_EXPORT", "\(path): line \(lineIndex + 1): \(why), so nothing was changed.") }
         let bom = (lineIndex == 0 && raw.hasPrefix("\u{FEFF}")) ? "\u{FEFF}" : ""
         let body = bom.isEmpty ? raw : String(raw.dropFirst())
-        guard let eqRange = body.range(of: #"^[ \t]*[A-Za-z0-9_-]+[ \t]*=[ \t]*"#, options: .regularExpression) else {
-            throw refuse("media.toml cannot be understood safely")
+        guard let eqRange = body.range(of: #"\A[ \t]*[A-Za-z0-9_-]+[ \t]*=[ \t]*"#, options: .regularExpression) else {
+            throw refuse("entry cannot be updated safely")
         }
         let prefix = bom + String(body[..<eqRange.upperBound])
         let key = String(body[..<eqRange.upperBound]).split(separator: "=", maxSplits: 1)[0].trimmingCharacters(in: CharacterSet(charactersIn: " \t"))
         let i = eqRange.upperBound
         guard i < body.endIndex else { throw refuse("missing value for '\(key)' in media.toml") }
         if body[i...].hasPrefix("\"\"\"") || body[i...].hasPrefix("'''") || body[i] == "{" || body[i] == "[" {
-            throw refuse("media.toml uses a multi-line or structured value for '\(key)'")
+            throw refuse("entry uses a multi-line or structured value for '\(key)'")
         }
         let afterValue: String.Index, stringValue: String?
         if body[i] == "\"" {
-            var cur = body.index(after: i), decoded = "", closed = false
-            let escapes: [Character: Character] = ["b": "\u{08}", "t": "\t", "n": "\n", "f": "\u{0C}", "r": "\r", "\"": "\"", "\\": "\\"]
-            while cur < body.endIndex {
-                if body[cur] == "\"" { cur = body.index(after: cur); closed = true; break }
-                if body[cur] == "\\" {
-                    let esc = body.index(after: cur)
-                    guard esc < body.endIndex else { break }
-                    if let mapped = escapes[body[esc]] { decoded.append(mapped); cur = body.index(after: esc) }
-                    else if body[esc] == "u" || body[esc] == "U" {
-                        let hs = body.index(after: esc)
-                        guard let he = body.index(hs, offsetBy: body[esc] == "u" ? 4 : 8, limitedBy: body.endIndex),
-                              let code = UInt32(body[hs..<he], radix: 16), let sc = UnicodeScalar(code) else {
-                            throw refuse("invalid unicode escape in media.toml")
-                        }
-                        decoded.unicodeScalars.append(sc); cur = he
-                    } else { throw refuse("unsupported escape in media.toml") }
-                } else { decoded.append(body[cur]); cur = body.index(after: cur) }
-            }
-            guard closed else { throw refuse("unclosed string in media.toml") }
-            afterValue = cur; stringValue = decoded
+            let (decoded, next) = try decodeBasicString(in: body, from: i, lineNo: lineIndex + 1, path: path)
+            afterValue = next; stringValue = decoded
         } else if body[i] == "'" {
             let s = body.index(after: i)
             guard let end = body[s...].firstIndex(of: "'") else { throw refuse("unclosed string in media.toml") }
@@ -571,5 +749,28 @@ private struct MediaCatalogue {
         let trailing = suffix.trimmingCharacters(in: CharacterSet(charactersIn: " \t"))
         guard trailing.isEmpty || trailing.hasPrefix("#") else { throw refuse("unexpected text in media.toml") }
         return Field(key: key, lineIndex: lineIndex, prefix: prefix, suffix: suffix, stringValue: stringValue)
+    }
+
+    private static func decodeBasicString(in line: String, from quote: String.Index, lineNo: Int, path: String) throws -> (String, String.Index) {
+        func refuse(_ why: String) -> CLIError { .failed("E_EXPORT", "\(path): line \(lineNo): \(why), so nothing was changed.") }
+        var cur = line.index(after: quote), decoded = ""
+        let escapes: [Character: Character] = ["b": "\u{08}", "t": "\t", "n": "\n", "f": "\u{0C}", "r": "\r", "\"": "\"", "\\": "\\"]
+        while cur < line.endIndex {
+            if line[cur] == "\"" { return (decoded, line.index(after: cur)) }
+            if line[cur] == "\\" {
+                let esc = line.index(after: cur)
+                guard esc < line.endIndex else { throw refuse("unclosed string in media.toml") }
+                if let mapped = escapes[line[esc]] { decoded.append(mapped); cur = line.index(after: esc) }
+                else if line[esc] == "u" || line[esc] == "U" {
+                    let hs = line.index(after: esc)
+                    guard let he = line.index(hs, offsetBy: line[esc] == "u" ? 4 : 8, limitedBy: line.endIndex),
+                          let code = UInt32(line[hs..<he], radix: 16), let sc = UnicodeScalar(code) else {
+                        throw refuse("invalid unicode escape in media.toml")
+                    }
+                    decoded.unicodeScalars.append(sc); cur = he
+                } else { throw refuse("unsupported escape in media.toml") }
+            } else { decoded.append(line[cur]); cur = line.index(after: cur) }
+        }
+        throw refuse("unclosed string in media.toml")
     }
 }
