@@ -261,6 +261,74 @@ private let colourGrid: [SIMD3<Float>] = {
         area: .point(CGPoint(x: 0.75, y: 0.5))
     ).get()
     #expect(abs(disabledSample.hue - 120) < 10, "expected green from disabled/timed layer's full earlier adjustment, got \(disabledSample)")
+
+    // Check Exposure warns about large areas that lost their detail, and offers only a change that brings it back.
+    // `level` is the red of each pixel. Green and blue are `tint` lower.
+    func exposure(_ name: String, _ picture: PictureAdjustments = PictureAdjustments(), tint: Int = 0,
+                  space: CGColorSpace = GradeEngine.sRGB, _ level: (Int, Int) -> Int) async throws -> ExposureCheck {
+        let url = folder.appending(path: name + ".png")
+        if !FileManager.default.fileExists(atPath: url.path) {
+            let pixels = try makePicture(width: 64, height: 36) { x, y in
+                let red = level(x, y), other = UInt8(max(0, red - tint))
+                return (UInt8(red), other, other)
+            }
+            try writePicture(try #require(pixels.copy(colorSpace: space)), to: url)
+        }
+        var grade = Grade()
+        grade.autoMode = .off
+        grade.picture = picture
+        return try await engine.checkExposure(source: url, grade: grade)
+    }
+    // The right side runs from light grey to nearly white, and the edit pushes almost all of it to white.
+    func paleSky(_ x: Int, _ y: Int) -> Int { x < 40 ? 128 : 238 + (x - 40) * 13 / 23 }
+    var harsh = PictureAdjustments()
+    harsh.highlights = 1
+    harsh.contrast = 1
+    let blown = try await exposure("sky", harsh, paleSky)
+    #expect(blown.side == .bright && blown.lostBeforeEdit == false && blown.noFixReason == nil, "\(blown)")
+    #expect(abs(blown.brightArea - 0.35) < 0.06 && blown.time == nil, "\(blown)")
+    let fix = try #require(blown.fix)
+    #expect(fix.control == .highlights && fix.value < 1, "\(blown)")
+    var softer = harsh
+    softer.highlights = fix.value
+    let recovered = try await exposure("sky", softer, paleSky)
+    #expect(recovered.brightArea < blown.brightArea * 0.3, "\(recovered)")
+    let clipped = try await exposure("clipped") { x, _ in x < 40 ? 128 : 255 }
+    #expect(clipped.side == .bright && clipped.lostBeforeEdit == true && clipped.noFixReason != nil && clipped.fix == nil, "\(clipped)")
+    // One channel is enough to lose detail, but a vivid colour that Display P3 holds is not lost.
+    let red = try await exposure("red", tint: 127) { x, _ in x < 40 ? 128 : 255 }
+    #expect(red.side == .bright && red.brightArea > 0.3 && red.whiteArea == 0, "\(red)")
+    let vivid = try await exposure("vivid", tint: 190, space: StillColorSpace.displayP3.cgColorSpace) { x, _ in x < 40 ? 128 : 250 }
+    #expect(vivid.inDisplayP3 && vivid.side == nil && vivid.brightArea == 0, "\(vivid)")
+    // Shadows that Black Point closed come back without it, also when they fill most of the picture.
+    var crushed = PictureAdjustments()
+    crushed.blackPoint = 1
+    func shade(_ x: Int) -> Int { 5 + (x - 10) * 20 / 53 }
+    let closed = try await exposure("shade", crushed) { x, _ in x < 10 ? 128 : shade(x) }
+    #expect(closed.side == .dark && closed.darkArea > 0.6, "\(closed)")
+    #expect(closed.fix?.control == .blackPoint && closed.fix?.value == 0, "\(closed)")
+    // Black that is in the file is meant to be black, whatever the edit does.
+    let night = try await exposure("night", crushed) { x, _ in x < 40 ? 0 : 128 }
+    #expect(night.darkArea == 0 && night.side == nil && night.fix == nil, "\(night)")
+    // A flat patch that turned white has lost nothing, and doesn't hide the shadows that did.
+    var both = harsh
+    both.blackPoint = 1
+    let mixed = try await exposure("mixed", both) { x, _ in x < 20 ? 244 : x < 30 ? 128 : shade(x) }
+    #expect(mixed.side == .dark && mixed.brightArea > 0.25 && mixed.darkArea > 0.4, "\(mixed)")
+    let glint = try await exposure("glint") { x, y in (30..<34).contains(x) && (16..<20).contains(y) ? 255 : 128 }
+    #expect(glint.brightArea > 0 && glint.brightArea < 0.02 && glint.side == nil, "\(glint)")
+    // Show Area leaves the lost pixels as they are and tints the rest, with what was black before the edit.
+    let patches = pixelRow([SIMD3(repeating: 0.5), SIMD3(repeating: 0), SIMD3(repeating: 0.05), SIMD3(repeating: 1)], height: 4)
+    for (side, lost) in [(ExposureCheck.Side.bright, 3), (.dark, 2)] {
+        var marking = Grade()
+        marking.autoMode = .off
+        marking.picture = crushed
+        let overlay = StyleMaskOverlay(lostDetail: ExposureCheck(side: side))
+        let marked = engine.readRow(engine.render(patches, with: marking, maskOverlay: overlay))
+        for (index, pixel) in marked.enumerated() {
+            #expect((pixel.x > pixel.y + 0.1) == (index != lost), "\(side): \(marked)")
+        }
+    }
 }
 
 @Test(.fastTest, .timeLimit(.minutes(1))) func sceneKernelMatchesItsCPUReferenceIncludingAutoAndPictureShape() throws {

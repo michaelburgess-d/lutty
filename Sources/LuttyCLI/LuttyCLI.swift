@@ -511,6 +511,7 @@ struct LuttyCLI {
         "shots grade list",
         "shots grade show",
         "picture show",
+        "picture check",
         "picture colour list",
         "text list",
         "look links",

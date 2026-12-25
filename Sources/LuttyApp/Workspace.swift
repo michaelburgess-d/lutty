@@ -500,6 +500,11 @@ final class Workspace: ObservableObject {
     var colourPickTask: Task<Void, Never>? {
         didSet { teardownBag.track("colourPickTask", task: colourPickTask) }
     }
+    /// The answer of Check Exposure for the file, edit and frame on screen (`ExposureCheckControls.swift`).
+    @Published var exposureCheck: ShownExposureCheck?
+    @Published var exposureCheckTask: Task<Void, Never>? {
+        didSet { teardownBag.track("exposureCheckTask", task: exposureCheckTask) }
+    }
     /// One-shot flag consumed by `StylesPanel` to jump straight to `+ Add Mask › Brush` presets (Plan 106 / Plan 108).
     @Published var pendingOpenBrushPresets: Bool = false
 
@@ -790,6 +795,7 @@ final class Workspace: ObservableObject {
                 quickLookOriginalSelectionChanged()
                 clearBrushTileGuardNotice()
                 endPickingColour()
+                clearExposureCheck()
                 if stylesDrilledMaskID != nil { stylesDrilledMaskID = nil }
                 carouselSplitFocusSlide = nil
                 exportSelectionChanged()
@@ -2412,6 +2418,7 @@ final class Workspace: ObservableObject {
     @Published var playing = false {
         didSet {
             if playing {
+                clearExposureCheck()
                 frameFXPreview.exitLoop(workspace: self, redraw: false)
                 frameFXPreview.cancelPausedRender()
             } else if oldValue != playing {
@@ -2560,6 +2567,7 @@ final class Workspace: ObservableObject {
     }
 
     private func gradeDidChange(from oldValue: Grade) {
+        clearExposureCheck()
         do {
             if oldValue.timeline != grade.timeline {
                 refreshTimelineSegments()
@@ -2696,6 +2704,7 @@ final class Workspace: ObservableObject {
             let changed = playbackPosition.seconds != newValue
             playbackPosition.seconds = newValue
             if changed {
+                clearExposureCheck()
                 frameFXPreview.schedulePausedPreviewIfNeeded(workspace: self)
             }
         }

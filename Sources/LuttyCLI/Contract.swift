@@ -346,6 +346,7 @@ struct Command {
         .init("picture show [--file PATH]", values: ["file"]),
         .init("picture set JSON [--file PATH | --scope SCOPE] [--dry-run]", 1...1, values: ["file", "scope"], flags: ["dry-run"]),
         .init("picture reset [--file PATH | --scope SCOPE] [--dry-run]", values: ["file", "scope"], flags: ["dry-run"]),
+        .init("picture check [PATH] [--time SECONDS]", 0...1, values: ["time"]),
         .init("picture colour list [--file PATH]", values: ["file"], nameWords: 3),
         .init("picture colour add [--at X,Y] [--colour HEX] [--time SECONDS] [--hue N] [--saturation N] [--brightness N] [--range N] [--feather N] [--file PATH | --scope SCOPE] [--dry-run]",
               values: ["at", "colour", "time", "hue", "saturation", "brightness", "range", "feather", "file", "scope"],
