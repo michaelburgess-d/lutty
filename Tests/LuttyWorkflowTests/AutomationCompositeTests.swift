@@ -97,6 +97,20 @@ struct AutomationCompositeTests {
         try shifted.validate()
         #expect(shifted.scenes.first?.layoutID == "title-card")
         #expect(shifted.sources.allSatisfy { abs($0.offsetSeconds - 2.0) < 1e-6 })
+
+        // Editing the card's words and length afterwards replays too, in a project without the same recordings.
+        var scenes = shifted.scenes
+        scenes[0].titleCard?.title = "Chapter 2"
+        scenes[1].cameraSourceID = "missing-source"
+        let edited = try Self.saved(steps(shifting: true) + [
+            AutomationCompositeStep(title: "Edit Title Card", change: .scenes(scenes, layouts: [])),
+            AutomationCompositeStep(title: "Change Title Card Length", change: .titleCardLength(seconds: 4, atSeconds: 0)),
+        ]).applyingComposite(to: base)
+        #expect(edited.scenes.first?.titleCard?.title == "Chapter 2")
+        #expect(edited.scenes[1].cameraSourceID == nil)
+        #expect(edited.scenes.first?.durationSeconds == 4)
+        #expect(edited.scenes[1].startSeconds == shifted.scenes[1].startSeconds + 2)
+        #expect(edited.sources.allSatisfy { abs($0.offsetSeconds - 4.0) < 1e-6 })
     }
 
     @Test func layoutStudioStepsReplayOntoTheSceneTheyName() throws {

@@ -514,6 +514,12 @@ final class AutomationWorkspace: ObservableObject {
     /// Records a committed Composite step while Composite or workflow recording is active.
     func captureComposite(_ step: AutomationCompositeStep) {
         guard recordingComposite || recordingAsset != nil else { return }
+        // Typing a title is one edit, so its step takes each new version.
+        if let index = draft.composite.firstIndex(where: { $0.id == step.id }), (try? step.validate()) != nil {
+            draft.composite[index] = step
+            unsaved = true
+            return
+        }
         guard totalRecordedStepCount < AutomationWorkflow.stepLimit else {
             message = "This workflow has reached its step limit."
             recordingComposite = false

@@ -1459,9 +1459,9 @@
       ],
       "status": "partial",
       "history": "n/a",
-      "missing": "WorkspaceHistory omits compound/multi-field CLI edits (edit reset/recipe/copy-from/enhance, look select/apply/remove, grade input/auto, auto bias update, style auto, automation apply) and Unify reel edits.",
+      "missing": "Unify reel edits are not in the CLI's history.",
       "decision": "extend",
-      "reason": "Proposal: extend WorkspaceHistory to record all mutating edit commands as single transactions."
+      "reason": "Proposal: record Unify edits in WorkspaceHistory."
     },
     {
       "kind": "shortcutAction",
@@ -1472,9 +1472,9 @@
       ],
       "status": "partial",
       "history": "n/a",
-      "missing": "Same coverage gap as history undo; unjournaled mutating commands clear pending redo.",
+      "missing": "Unify reel edits are not in the CLI's history.",
       "decision": "extend",
-      "reason": "Proposal: extend WorkspaceHistory to record all mutating edit commands as single transactions."
+      "reason": "Proposal: record Unify edits in WorkspaceHistory."
     },
     {
       "kind": "shortcutAction",
@@ -2994,9 +2994,9 @@
       ],
       "status": "partial",
       "history": "n/a",
-      "missing": "CLI WorkspaceHistory does not yet record compound edits (edit reset/recipe/copy-from/enhance, look apply/select, grade input/auto, style auto, auto bias update, automation apply).",
+      "missing": "Unify reel edits are not in the CLI's history.",
       "decision": "extend",
-      "reason": "Proposal: extend WorkspaceHistory to cover all mutating CLI edit commands."
+      "reason": "Proposal: record Unify edits in WorkspaceHistory."
     },
     {
       "kind": "uiAction",
@@ -4306,13 +4306,17 @@
       "id": "shotGrades",
       "where": "Sources/LuttyCore/AutomationWorkflow.swift:427",
       "cli": [
-        "automation apply"
+        "automation apply",
+        "shots grade list",
+        "shots grade show",
+        "shots grade set",
+        "shots grade reset"
       ],
-      "status": "partial",
+      "status": "covered",
       "history": "recorded",
-      "missing": "No direct CLI command to inspect or edit shot grades; the shots grade commands exist but are not registered.",
-      "decision": "add",
-      "reason": "Proposal: wire dormant shots grade list/show/set/reset into Contract.swift and record automation apply in WorkspaceHistory."
+      "missing": "",
+      "decision": "none",
+      "reason": ""
     },
     {
       "kind": "automationStep",
