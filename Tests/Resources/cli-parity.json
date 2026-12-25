@@ -3592,6 +3592,32 @@
     },
     {
       "kind": "workspaceMethod",
+      "id": "Workspace.linkLooks",
+      "where": "Sources/LuttyApp/WorkspaceEditing.swift:762",
+      "cli": [
+        "look link"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.unlinkLooks",
+      "where": "Sources/LuttyApp/WorkspaceEditing.swift:804",
+      "cli": [
+        "look unlink"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
       "id": "Workspace.savePersonalAuto",
       "where": "Sources/LuttyApp/WorkspacePersonalAuto.swift:438",
       "cli": [
@@ -8046,6 +8072,16 @@
       "inCLIdoc": true
     },
     {
+      "id": "look link",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "look links",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
       "id": "look list",
       "inCapabilities": true,
       "inCLIdoc": true
@@ -8062,6 +8098,11 @@
     },
     {
       "id": "look select",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "look unlink",
       "inCapabilities": true,
       "inCLIdoc": true
     },
