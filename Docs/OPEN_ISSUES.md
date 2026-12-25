@@ -9,7 +9,7 @@ All are described in [what to fix first](../Plans/scenarios/investigation.md), w
 - **Don't share a tidied class recording.** With Hide Others on, learners' faces and names can still appear full size. Being fixed on `stream/recording`.
 - **Cutting one file of a take** still puts camera and screen out of step, now with a warning. Use Remove Passage, which cuts every file of the take.
 - **Stalled exports that still wait:** `--export-cover`, or a network disk that hangs while the finished file is moved. A stuck analysis can hold up later analysis in the same worker.
-- **Drone clips:** Originals dragged out of Media still hold the location and serial number.
+- **Drone clips:** Originals dragged out of Media still hold the location and serial number. Lutty now says so when you drag one out or show it in Finder.
 
 ## Lutty Snap for iPhone (Plan 190) · 25 December 2026
 
@@ -43,6 +43,7 @@ None of this has been seen in the open app.
 - **Clip Sequences** exports aren't added to the Shared list, so their film gets no kept copy.
 - **No kept copy** is made when the card is already gone as the share is recorded, or for an original that was relinked without one. A file changed before its first copy loses the earlier version.
 - **Undo after reopening a relinked item** leaves the list on the new place. A Relink choice isn't remembered if the project's drive is away.
+- **A photo shared from the system's temporary folder** counts as the original while it exists.
 - **`shared.json`** is limited to 8 MB.
 - **Kept copies haven't been tested** with real cards, exFAT, FAT file times after a time-zone change, or a damaged list replaced during clean-up.
 
@@ -59,7 +60,6 @@ None of this has been seen in the open app.
 ## Collections (Plan 179) · 25 December 2026
 
 - **Needs a person:** dragging, right-click menus, VoiceOver and Full Keyboard Access.
-- **The status bar says "1 selected"** when several pictures are selected with ⇧→.
 - **Automation doesn't record collection changes.** Undo and the command line cover them. Whether it should is the owner's decision.
 - **Proof preview and search have not been opened in the app.**
 - **Picture search in a collection is untested on real footage,** because no search model is installed here. It also loads the whole saved picture index into memory.
@@ -119,22 +119,18 @@ None of this has been seen in the open app.
 ## Replacing a passage and Drafts (Plan 167) · 25 December 2026
 
 - **Replace Screen:** a replacement video moved in Finder isn't followed; use Relink. A replaced range left over a gap has no special handling.
+- **Deleting a shot without closing the gap** under a Replace Voice range makes the export refuse, with a message. Restoring a snapshot from before a voice file was relinked can ask for the file again.
 - **Replace Voice:** Captions over a replaced passage are refused: export the video, then transcribe that file. Reel and Composite exports refuse these clips: export the clip first.
 - **Replace Voice recording** was tested with a generated source, not a real microphone.
 - **Replace Screen, Replace Voice and Drafts** haven't been tried in the running app, including recording.
 
 ## Clip Sequences, DJI drones and guides · 25 December 2026
 
-- **A clip or trim that starts after a short replacement file has run out** is refused, though the full film exports. It affects Replace Screen and Replace Voice. Collections is fixing it.
-- **The title card preview** shows black instead of a replaced screen. The exported clip is right. Collections is fixing it.
-- **Avata 2:** not checked with a real drone, by cable (internal storage and microSD) or card reader. The location notice doesn't appear for its clips, whose position is in the `djmd` track.
-- **Trim & Send and similar guides** probably get stuck if Media was left in Cull. Collections' next set has the fix.
+- **Avata 2:** not checked with a real drone, by cable (internal storage and microSD) or card reader.
 - **Dragging clips out** needs a manual check.
 - **A Sony left on USB with its card in a reader** can make a card command wait up to 12 seconds. `--card` avoids it.
 - **Clip edges:** transitions near a clip's edge get shorter. Clips in differing audio formats may differ slightly in loudness.
 - **Title cards** may overlap the film's own opening text. Their preview shows stabilisation only if the film is already analysed.
-- **Suggest Titles** can end a sentence early at an abbreviation such as "Plan B."
-- **Clip keys** aren't in the `?` guide.
 
 ## Shortcut guide (Plan 189) · 23 December 2026
 

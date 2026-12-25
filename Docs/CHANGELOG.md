@@ -63,6 +63,7 @@ Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet u
 - **Command-line exports** — `lutty-cli export` returns an error if any file wasn’t written, tries a stuck queued export once more, and takes `--file` in `export run` and `export quick`.
 - **Export a course clip** — `lutty-cli export course` puts a clip, its captions, transcript and poster in a ts-builder course.
 - **Command list for scripts** — `lutty-cli help --all` describes every command.
+- **Edits stay when a project opens** — Files used only in a Reel or Composite keep their edits while the project's linked folder is read.
 
 ## v2.2.0 — 2026-12-23
 
