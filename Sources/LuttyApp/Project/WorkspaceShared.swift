@@ -370,6 +370,15 @@ extension Workspace {
             return
         }
 
+        // Other project types don't show virtual copies, and the file itself has its own edit.
+        guard opened.item.virtualCopyID == nil || activeProject?.kind == .mediaEdit else {
+            presentSharedMessage(
+                Self.sentence("This virtual copy only opens in a Photo & Video project. Change this project’s type back, "
+                              + "then open the copy again.", then: opened.restoredNotice),
+                doing: Self.openingSharedItem)
+            return
+        }
+
         if let oldURL = opened.oldURL, isMissing(oldURL) {
             let result = await relinkFiles([.init(missing: oldURL, replacement: originalURL)])
             guard isStillOpen() else { return }
@@ -403,7 +412,7 @@ extension Workspace {
 
         // The edit of a virtual copy goes back to that copy, never over the edit the file itself has.
         var target = originalURL
-        if let id = opened.item.virtualCopyID, activeProject?.kind == .mediaEdit {
+        if let id = opened.item.virtualCopyID {
             target = Self.virtualCopy(id, of: originalURL)
             guard media.contains(target) else {
                 remakeSharedVirtualCopy(of: originalURL, for: opened)
@@ -556,6 +565,7 @@ extension Workspace {
     private static func originalProblem(_ resolved: ResolvedSharedItem) -> String {
         if resolved.isOriginalUnmountedVolume { return "isn’t connected" }
         guard let path = resolved.item.originalPath, FileManager.default.fileExists(atPath: path) else { return "is gone" }
+        if SharedOriginalCopies.isInCache(URL(fileURLWithPath: path)) { return "was only in Lutty’s temporary files" }
         return "has changed"
     }
 

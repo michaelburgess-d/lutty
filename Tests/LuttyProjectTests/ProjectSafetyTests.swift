@@ -1169,6 +1169,18 @@ struct ProjectSafetyTests {
             #expect(await pairStore.lastOriginals(removing: one.id).isEmpty)
             #expect(await pairStore.lastOriginals().count == 1)
 
+            // A camera file still in the cache will be deleted without asking, so its copy is already the last original.
+            let cache = URL.cachesDirectory.appending(path: "lutty-tests-\(UUID().uuidString)", directoryHint: .isDirectory)
+            defer { try? FileManager.default.removeItem(at: cache) }
+            let shot = cache.appending(path: "shot.jpg")
+            try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
+            try Self.write(Data("shot".utf8), to: shot)
+            let cacheStore = SharedHistoryStore(file: dir.appending(path: "cache/shared.json"))
+            let cached = try await Self.share(shot, in: cacheStore)
+            #expect(await cacheStore.resolveForOpen(cached).isOriginalAvailable)
+            await SharedOriginalCopies.drainPending(in: cacheStore)
+            #expect(await cacheStore.lastOriginals(removing: cached.id).map(\.id) == [cached.id])
+
             // Clear List and Remove All Copies also delete copies that no entry uses.
             #expect(await pairStore.hasUnlistedCopies() == false)
             try Data("unlisted".utf8).write(to: pairStore.originalsDirectory.appending(path: "\(UUID().uuidString).jpg"))

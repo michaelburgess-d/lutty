@@ -106,11 +106,19 @@ public enum SharedOriginalCopies: Sendable {
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> Bool {
         let resolvedPath = LibraryPathKey.normalizedFilePath(source.mediaFile.resolvingSymlinksInPath().standardizedFileURL.path)
-        let cachesPath = LibraryPathKey.normalizedFolderPath(URL.cachesDirectory.resolvingSymlinksInPath().standardizedFileURL.path)
         let tempPath = LibraryPathKey.normalizedFolderPath(URL.temporaryDirectory.resolvingSymlinksInPath().standardizedFileURL.path)
-        if resolvedPath.hasPrefix(cachesPath + "/") || resolvedPath.hasPrefix(tempPath + "/") {
-            return true
-        }
+        return resolvedPath.hasPrefix(tempPath + "/") || isInCache(source, environment: environment)
+    }
+
+    /// True when `source` is in `Caches` or `LUTTY_CACHE_DIR`. Lutty and macOS delete these files without asking, so one
+    /// never counts as an original that is still there.
+    public static func isInCache(
+        _ source: URL,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
+        let resolvedPath = LibraryPathKey.normalizedFilePath(source.mediaFile.resolvingSymlinksInPath().standardizedFileURL.path)
+        let cachesPath = LibraryPathKey.normalizedFolderPath(URL.cachesDirectory.resolvingSymlinksInPath().standardizedFileURL.path)
+        if resolvedPath.hasPrefix(cachesPath + "/") { return true }
         if let customCache = environment["LUTTY_CACHE_DIR"], !customCache.isEmpty {
             let customPath = LibraryPathKey.normalizedFolderPath(
                 URL(fileURLWithPath: customCache).resolvingSymlinksInPath().standardizedFileURL.path
