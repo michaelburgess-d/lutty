@@ -66,9 +66,9 @@ struct UnifyPlanner {
         try options.validate()
         guard !items.isEmpty else { throw LuttyError.message("Add at least one photo or video to make a reel.") }
         var warnings: [String] = []
-        var order = orderedIndices()
-        var ranges = try order.map { try Self.trimmedRange(items[$0], trim: options.trim) }
         let resolvedIDs = options.resolvedShotIDs(for: items.map(\.url))
+        var order = orderedIndices(resolvedIDs: resolvedIDs)
+        var ranges = try order.map { try Self.trimmedRange(items[$0], trim: options.trim) }
         var shotConfigs: [UnifyShotSettings?] = order.map { options.shotSettings(forID: resolvedIDs[$0]) }
 
         var fixedDurations: [Double?] = Array(repeating: nil, count: order.count)
@@ -347,8 +347,35 @@ struct UnifyPlanner {
         }
     }
 
-    private func orderedIndices() -> [Int] {
-        Self.playOrder(dates: items.map(\.captureDate), order: options.order, seed: options.seed)
+    private func orderedIndices(resolvedIDs: [String]) -> [Int] {
+        var order = Self.playOrder(dates: items.map(\.captureDate), order: options.order, seed: options.seed)
+        guard options.order == .date else { return order }
+        // Keep multiple shots from the same recording in filmed order while keeping each shot's ID attached.
+        let positionsByPath = Dictionary(grouping: order.indices, by: { items[order[$0]].url.standardizedFileURL.path })
+        for positions in positionsByPath.values where positions.count > 1 {
+            let sortedItems = positions.map { order[$0] }.sorted { lhs, rhs in
+                let leftStart = filmedStart(forItemAt: lhs, shotID: resolvedIDs[lhs])
+                let rightStart = filmedStart(forItemAt: rhs, shotID: resolvedIDs[rhs])
+                if abs(leftStart - rightStart) > 1e-6 { return leftStart < rightStart }
+                return lhs < rhs
+            }
+            for (slot, itemIndex) in zip(positions, sortedItems) {
+                order[slot] = itemIndex
+            }
+        }
+        return order
+    }
+
+    private func filmedStart(forItemAt index: Int, shotID: String) -> Double {
+        let item = items[index]
+        guard item.kind == .clip else { return 0 }
+        if let explicit = options.shotSettings(forID: shotID)?.sourceStart, explicit.isFinite {
+            return max(0, explicit)
+        }
+        if options.style == .highlights, !options.fullClips, let moment = item.bestMoment {
+            return max(0, moment.lowerBound)
+        }
+        return 0
     }
 
     /// The order files with these capture dates play in.

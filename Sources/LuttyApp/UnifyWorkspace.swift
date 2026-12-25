@@ -87,6 +87,7 @@ final class UnifyWorkspace: ObservableObject {
         let options: UnifyOptions
         /// The soundtrack file's identity, size and modification time; nil without a soundtrack.
         let soundtrack: Data?
+        let cameraClocks: CameraClocks
     }
 
     /// Everything a plan was made from. Item indices in the plan refer to `sources` (healthy files only).
@@ -113,8 +114,9 @@ final class UnifyWorkspace: ObservableObject {
         let keys: [Source]
         let options: UnifyOptions
         let soundtrackStamp: Data?
+        let cameraClocks: CameraClocks
 
-        var signature: Signature { Signature(keys: keys, options: options, soundtrack: soundtrackStamp) }
+        var signature: Signature { Signature(keys: keys, options: options, soundtrack: soundtrackStamp, cameraClocks: cameraClocks) }
     }
 
     /// A soundtrack's analysis and the file it was made from.
@@ -283,6 +285,8 @@ final class UnifyWorkspace: ObservableObject {
     var clipMoments: ((URL) -> ClipMoments)?
     /// Supplies the marks, stars and Moments the project has for Edit for Me, once each file's input is known.
     var editForMeEvidence: (@MainActor ([URL]) async -> [String: UnifyEditEvidence])?
+    /// Supplies the active project's camera clock corrections for Date ordering.
+    var cameraClocks: (() -> CameraClocks)?
     /// Told about each committed change to the selection, order or options, for Automation recording: the state
     /// before and after, its label, and whether it may join the previous change (a slider drag). Undo and redo are
     /// not reported, as editor undo is not recorded either.
@@ -312,6 +316,9 @@ final class UnifyWorkspace: ObservableObject {
     /// Analysis by file and grade revision, including each clip's audio activity envelope. Pruned after each plan
     /// to the selected revisions plus a few recent ones, so undoing an edit does not analyse again.
     private var items: [Source: UnifyItem] = [:]
+    /// The camera clock offsets under which `items` were measured, so any clock change drops stale dates even if
+    /// `cameraClocksChanged()` was not called directly (e.g. Style & Send's short Reel).
+    private var cachedCameraClocks = CameraClocks()
     /// Cached keys for which speech measurement has already been attempted (including failures),
     /// so ducking does not re-measure clips forever when speech cannot be measured.
     private var speechMeasuredKeys: Set<Source> = []
@@ -930,8 +937,11 @@ final class UnifyWorkspace: ObservableObject {
         }
         var measureOptions = options
         measureOptions.shotIDs = nil
-        let snapshot = Snapshot(sources: pool.sources, keys: keys, options: measureOptions, soundtrackStamp: stamps.soundtrack)
+        let clocks = currentCameraClocks
+        let snapshot = Snapshot(sources: pool.sources, keys: keys, options: measureOptions,
+                                soundtrackStamp: stamps.soundtrack, cameraClocks: clocks)
         let measured = try await measure(snapshot, reporting: false)
+        guard currentCameraClocks == clocks else { throw CancellationError() }
         let candidates = try await Unify.editForMeCandidates(
             pool,
             items: measured.items,
@@ -939,6 +949,7 @@ final class UnifyWorkspace: ObservableObject {
             findMissingMoments: findMissingMoments,
             progress: progress
         )
+        guard currentCameraClocks == clocks else { throw CancellationError() }
         if findMissingMoments {
             knownMomentsCheckedKeys.removeAll()
         }
@@ -1610,7 +1621,8 @@ final class UnifyWorkspace: ObservableObject {
             Source(url: url, fingerprint: entry.fingerprint + Self.fileStamp(url) + Self.momentsStamp(clipMoments?(url)))
         }
         return Snapshot(sources: sources, keys: keys, options: options,
-                        soundtrackStamp: options.audio.soundtrack.map(Self.fileStamp))
+                        soundtrackStamp: options.audio.soundtrack.map(Self.fileStamp),
+                        cameraClocks: currentCameraClocks)
     }
 
     private nonisolated static func momentsStamp(_ moments: ClipMoments?) -> Data {
@@ -1631,6 +1643,24 @@ final class UnifyWorkspace: ObservableObject {
     /// Plan again when the saved grades may have changed while the Unify tab is on screen, for example after undo or
     /// redo of an editor edit. Unchanged grades leave the storyboard as it is.
     func gradesChanged() { scheduleRefresh() }
+
+    private var currentCameraClocks: CameraClocks { cameraClocks?() ?? CameraClocks() }
+
+    /// Re-plan with updated camera clock corrections so Date order reflects the new offsets.
+    func cameraClocksChanged() {
+        cachedCameraClocks = currentCameraClocks
+        items.removeAll()
+        speechMeasuredKeys.removeAll()
+        knownMomentsCheckedKeys.removeAll()
+        itemUse.removeAll()
+        editForMeCandidates = []
+        if isEditingForMe {
+            stopEditForMe(saying: "Edit for Me stopped because camera clocks changed.")
+        } else {
+            stopEditForMe(saying: editForMeNotice)
+        }
+        scheduleRefresh()
+    }
 
     private func rebuild(force: Bool = false) async {
         let snapshot = snapshot()
@@ -1735,15 +1765,26 @@ final class UnifyWorkspace: ObservableObject {
     private func measure(_ snapshot: Snapshot, reporting: Bool) async throws -> Measured {
         try snapshot.options.validate()
         let measuresSpeech = snapshot.options.audio.soundtrack != nil && snapshot.options.audio.duck
+        let cameraClocks = snapshot.cameraClocks
+        if cachedCameraClocks != currentCameraClocks {
+            cachedCameraClocks = currentCameraClocks
+            items.removeAll()
+            speechMeasuredKeys.removeAll()
+            knownMomentsCheckedKeys.removeAll()
+            itemUse.removeAll()
+            editForMeCandidates = []
+        }
         var analyzed: [Source: UnifyItem] = [:]
-        for key in snapshot.keys {
-            if let item = items[key] {
-                let needsSpeech = measuresSpeech && item.hasAudio && item.speechRanges == nil
-                    && !speechMeasuredKeys.contains(key)
-                let needsKnownMoments = item.kind == .clip && item.knownMoments.isEmpty
-                    && !knownMomentsCheckedKeys.contains(key)
-                if !needsSpeech && !needsKnownMoments {
-                    analyzed[key] = item
+        if currentCameraClocks == cameraClocks {
+            for key in snapshot.keys {
+                if let item = items[key] {
+                    let needsSpeech = measuresSpeech && item.hasAudio && item.speechRanges == nil
+                        && !speechMeasuredKeys.contains(key)
+                    let needsKnownMoments = item.kind == .clip && item.knownMoments.isEmpty
+                        && !knownMomentsCheckedKeys.contains(key)
+                    if !needsSpeech && !needsKnownMoments {
+                        analyzed[key] = item
+                    }
                 }
             }
         }
@@ -1765,7 +1806,7 @@ final class UnifyWorkspace: ObservableObject {
             upcoming.withLock { $0.popFirst() }
         }, analyse: { index -> (Int, Result<UnifyItem?, any Error>) in
             // Another plan may have measured it since.
-            if var cached = await self.items[keys[index]] {
+            if await self.currentCameraClocks == cameraClocks, var cached = await self.items[keys[index]] {
                 let alreadyTried = await self.speechMeasuredKeys.contains(keys[index])
                 let alreadyCheckedMoments = await self.knownMomentsCheckedKeys.contains(keys[index])
                 let needsSpeech = measuresSpeech && cached.hasAudio && cached.speechRanges == nil && !alreadyTried
@@ -1787,7 +1828,8 @@ final class UnifyWorkspace: ObservableObject {
             }
             do {
                 return (index, .success(try await Unify.analyze([sources[index]], engine: engine,
-                                                                measuresSpeech: measuresSpeech).first))
+                                                                measuresSpeech: measuresSpeech,
+                                                                cameraClocks: cameraClocks).first))
             } catch {
                 return (index, .failure(error))
             }
@@ -1798,12 +1840,14 @@ final class UnifyWorkspace: ObservableObject {
                 guard let item = try result.get() else {
                     throw LuttyError.message("\(key.url.lastPathComponent) could not be read.")
                 }
-                items[key] = item
-                if measuresSpeech && item.hasAudio {
-                    speechMeasuredKeys.insert(key)
-                }
-                if item.kind == .clip {
-                    knownMomentsCheckedKeys.insert(key)
+                if currentCameraClocks == cameraClocks {
+                    items[key] = item
+                    if measuresSpeech && item.hasAudio {
+                        speechMeasuredKeys.insert(key)
+                    }
+                    if item.kind == .clip {
+                        knownMomentsCheckedKeys.insert(key)
+                    }
                 }
                 analyzed[key] = item
                 if reporting { issues[key.url] = nil }
@@ -1849,7 +1893,9 @@ final class UnifyWorkspace: ObservableObject {
         if reporting, !failed.isEmpty {
             issues.merge(failed) { $1 }
         }
-        touch(healthyKeys)
+        if currentCameraClocks == cameraClocks {
+            touch(healthyKeys)
+        }
         if reporting { status = .planning }
         var soundtrack: UnifySoundtrack?
         if let url = snapshot.options.audio.soundtrack, let stamp = snapshot.soundtrackStamp {
@@ -3274,6 +3320,7 @@ extension UnifyWorkspace {
         exports = []
         forgetPlayback()
         items = [:]
+        cachedCameraClocks = currentCameraClocks
         speechMeasuredKeys = []
         knownMomentsCheckedKeys = []
         itemUse = [:]

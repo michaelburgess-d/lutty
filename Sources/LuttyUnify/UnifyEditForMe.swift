@@ -723,6 +723,14 @@ private struct UnifyFirstCut {
         if options.order == .date {
             let played = UnifyPlanner.playOrder(dates: kept.map(\.date), order: .date, seed: 0)
             kept = played.map { kept[$0] }
+            // Keep multiple kept shots from the same recording in the order they were filmed.
+            let positionsByPath = Dictionary(grouping: kept.indices, by: { kept[$0].candidate.path })
+            for positions in positionsByPath.values where positions.count > 1 {
+                let ordered = positions.map { kept[$0] }.sorted { ($0.part?.lowerBound ?? 0) < ($1.part?.lowerBound ?? 0) }
+                for (slot, shot) in zip(positions, ordered) {
+                    kept[slot] = shot
+                }
+            }
         }
 
         // Build primary shots (one per recording not yet in `kept`) and extra non-overlapping Moment shots.
@@ -1322,7 +1330,16 @@ private struct UnifyFirstCut {
         for (index, shot) in kept.enumerated() {
             var place = (index + 1) * others.count / (kept.count + 1)
             if let date = shot.date {
-                place = others.firstIndex(where: { ($0.date ?? .distantFuture) > date }) ?? others.count
+                place = others.firstIndex(where: { other in
+                    let otherDate = other.date ?? .distantFuture
+                    if otherDate != date { return otherDate > date }
+                    if other.candidate.path == shot.candidate.path,
+                       let keptStart = shot.part?.lowerBound,
+                       let otherStart = other.part?.lowerBound {
+                        return otherStart > keptStart
+                    }
+                    return false
+                }) ?? others.count
             }
             places.append(max(place, places.last ?? 0))
         }

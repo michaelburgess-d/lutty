@@ -82,6 +82,8 @@ enum UnifyCommands {
         let editForMe: Bool
         /// Marks, stars and saved Moments the workspace has, by standardized file path.
         let evidence: [String: UnifyEditEvidence]
+        /// Per-camera clock corrections from the workspace/project for Date ordering.
+        let cameraClocks: CameraClocks
         /// Each source's saved decision, and the imported styles they resolve against.
         private let decisions: [Decision]
         private let library: [URL]
@@ -128,7 +130,7 @@ enum UnifyCommands {
             } else {
                 nil
             }
-            if let scope, let state { files = try state.scope(scope) }
+            if let scope, let state { files = try await state.orderedScope(scope) }
             if let workflow {
                 // The same replay the app's "Apply to Unify" uses, from the reel these arguments describe.
                 let draft = options.draft
@@ -221,6 +223,7 @@ enum UnifyCommands {
             }
             self.init(sources: sources, options: options, workflow: workflow, preflightIssues: preflightIssues,
                       editForMe: editForMe, evidence: evidence,
+                      cameraClocks: state?.resolvedCameraClocks ?? CameraClocks(),
                       decisions: decisions, library: library, moments: moments, enhanceDeclines: enhanceDeclines,
                       skippedMomentOperations: 0, referenceGrade: workflow.flatMap { workflow in
                           state.flatMap { AutomationCommands.referenceGradeLookup(for: workflow, in: $0) }
@@ -229,7 +232,8 @@ enum UnifyCommands {
 
         private init(sources: [UnifySource], options: UnifyOptions, workflow: AutomationWorkflow?,
                      preflightIssues: [UnifyPlan.ItemIssue], editForMe: Bool,
-                     evidence: [String: UnifyEditEvidence], decisions: [Decision], library: [URL],
+                     evidence: [String: UnifyEditEvidence], cameraClocks: CameraClocks,
+                     decisions: [Decision], library: [URL],
                      moments: [ClipMoments], enhanceDeclines: [Set<EnhanceStep>], skippedMomentOperations: Int,
                      referenceGrade: (@Sendable (URL) -> Grade?)?, workflowWarnings: [String] = []) {
             self.sources = sources
@@ -238,6 +242,7 @@ enum UnifyCommands {
             self.preflightIssues = preflightIssues
             self.editForMe = editForMe
             self.evidence = evidence
+            self.cameraClocks = cameraClocks
             self.decisions = decisions
             self.library = library
             self.moments = moments
@@ -287,7 +292,7 @@ enum UnifyCommands {
                 }
             }
             return Input(sources: graded, options: options, workflow: workflow, preflightIssues: preflightIssues,
-                         editForMe: editForMe, evidence: evidence,
+                         editForMe: editForMe, evidence: evidence, cameraClocks: cameraClocks,
                          decisions: decisions, library: library, moments: moments, enhanceDeclines: enhanceDeclines,
                          skippedMomentOperations: skippedMoments, referenceGrade: referenceGrade, workflowWarnings: warnings)
         }
@@ -409,7 +414,8 @@ enum UnifyCommands {
                         progress: (@Sendable (Double) async -> Void)? = nil) async throws -> UnifyProject {
         do {
             return try await Unify.prepare(input.sources, options: input.options,
-                                           measuresSpeech: measuresSpeech, progress: progress)
+                                           measuresSpeech: measuresSpeech, cameraClocks: input.cameraClocks,
+                                           progress: progress)
         } catch is CancellationError {
             throw CLIError.failed("E_CANCELLED", "The Unify job was cancelled.")
         } catch {
@@ -425,6 +431,7 @@ enum UnifyCommands {
                 options: input.options,
                 initialIssues: input.preflightIssues,
                 measuresSpeech: measuresSpeech,
+                cameraClocks: input.cameraClocks,
                 progress: progress
             )
         } catch is CancellationError {
@@ -457,7 +464,8 @@ enum UnifyCommands {
                                                      evidence: input.evidence)
             var measureOptions = input.options
             measureOptions.shotIDs = nil
-            let measured = try await Unify.prepareCollectingIssues(pool.sources, options: measureOptions, progress: progress)
+            let measured = try await Unify.prepareCollectingIssues(pool.sources, options: measureOptions,
+                                                                   cameraClocks: input.cameraClocks, progress: progress)
             let result = try await Unify.editForMe(pool, items: measured.items, options: input.options,
                                                    soundtrack: measured.soundtrack)
             var options = result.commit.options

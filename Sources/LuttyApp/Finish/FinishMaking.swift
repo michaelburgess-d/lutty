@@ -176,6 +176,7 @@ extension FinishScreen {
             return workspace.unifyGrades(for: files)
         }
         reel.clipMoments = { [weak self] url in self?.workspace.clipMoments(for: url) ?? ClipMoments() }
+        reel.cameraClocks = { [weak self] in self?.workspace.cameraClocks ?? CameraClocks() }
         reel.showsExportResult = { [weak self] in self?.isOpen == true }
         reel.onFailure = { [weak workspace] in workspace?.report($0, isRecorded: true) }
         reel.onSuccess = { [weak workspace] in workspace?.succeeded(doing: $0) }

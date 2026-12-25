@@ -170,6 +170,7 @@ final class Workspace: ObservableObject {
         model.grades = { [weak self] files in self?.unifyGrades(for: files) ?? [] }
         model.clipMoments = { [weak self] url in self?.clipMoments(for: url) ?? ClipMoments() }
         model.editForMeEvidence = { [weak self] files in await self?.unifyEditForMeEvidence(for: files) ?? [:] }
+        model.cameraClocks = { [weak self] in self?.cameraClocks ?? CameraClocks() }
         model.onCommit = { [weak self] before, after, label, coalesces in
             if self?.lastCommandNotice != nil { self?.lastCommandNotice = nil }
             self?.automation.captureUnify(before: before, after: after, title: label, mergeKey: coalesces ? label : nil)
@@ -2116,6 +2117,7 @@ final class Workspace: ObservableObject {
     @Published var exportReelCover = false
     @Published var exportWriteCaptionSidecar = false
     @Published var profileGridOrderRevision = 0
+    @Published var cameraClocksRevision = 0
     @Published var postNotesRevision = 0
     @Published var snapshotsRevision = 0
     @Published var lastCompletedExportOutputs: [URL] = [] {

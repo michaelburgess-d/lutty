@@ -19,17 +19,16 @@ extension Workspace {
 
     // MARK: - The order
 
-    private static let finishOrderKey = "style-and-send"
+    private static let finishOrderKey = CameraClocks.finishOrderKey
     /// The order the project keeps for Style & Send. Empty until something is moved.
-    private var finishOrder: [String] { libraryGlobal.profileGridOrder?[Self.finishOrderKey] ?? [] }
+    var finishOrder: [String] { libraryGlobal.profileGridOrder?[Self.finishOrderKey] ?? [] }
 
-    /// The five-star files in the order they were put in, and new ones after them as the library has them.
+    /// The five-star files in the order they were put in, and new ones after them by corrected capture time
+    /// (undated files last, in library order).
     var finishPicks: [URL] {
-        let picks = pickedMedia, order = finishOrder
-        guard !order.isEmpty else { return picks }
-        let places = Dictionary(order.enumerated().map { ($1, $0) }) { first, _ in first }
-        return picks.enumerated().map { (places[LibraryPathKey.normalizedFilePath($1.path)] ?? .max, $0, $1) }
-            .sorted { ($0.0, $0.1) < ($1.0, $1.1) }.map(\.2)
+        cameraClocks.orderedPicks(pickedMedia, savedOrder: finishOrder) { url in
+            cachedMetadata(for: url)
+        }
     }
 
     /// Saves `picks` as the new order, as one step that can be undone. A file without its stars now keeps a place at the end.

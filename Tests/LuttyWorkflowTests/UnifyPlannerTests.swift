@@ -596,6 +596,66 @@ private func activity(duration: Double, loud: ClosedRange<Double>) -> UnifyActiv
     #expect(withoutCopy.plan.segments.filter(\.kept).map(\.source) == [keptClip.url.path])
     #expect(withoutCopy.items.contains { $0.url == dupBest.url })
     #expect(!withoutCopy.items.contains { $0.url == dupCopy.url })
+
+    // Order by date with a repeated recording and a corrected camera clock: the clock-corrected shot moves ahead,
+    // the two shots of the repeated recording stay in filmed order, and their shot IDs travel with them.
+    let baseTime = Date(timeIntervalSince1970: 1_700_000_000)
+    let sonyTime = baseTime.addingTimeInterval(3_600) // 10:00 on Sony
+    let phoneRefTime = baseTime.addingTimeInterval(3_600 + 7_200) // 12:00 on iPhone (2 h fast)
+    let matched = try CameraClocks().matching(
+        reference: .init(date: sonyTime, make: "Sony", model: "ILCE-7CM2"),
+        other: .init(date: phoneRefTime, make: "Apple", model: "iPhone 16 Pro")
+    )
+    let clocks = matched.clocks
+    let sonyDate = clocks.corrected(sonyTime, make: "Sony", model: "ILCE-7CM2")
+    let phoneDate = clocks.corrected(baseTime.addingTimeInterval(1_800 + 7_200), make: "Apple", model: "iPhone 16 Pro") // 09:30 corrected
+    #expect(phoneDate < sonyDate)
+
+    let repeatedClip = UnifyItem(
+        url: URL(fileURLWithPath: "/media/sony-clip.mov"),
+        kind: .clip, width: 1920, height: 1080, duration: 25, fps: 30, captureDate: sonyDate
+    )
+    let phonePhoto = photo("iphone-earlier", date: phoneDate)
+    let replacementPhoto = photo("replacement", date: phoneDate)
+
+    var clockDateOpts = UnifyOptions(style: .slideshow)
+    clockDateOpts.order = .date
+    clockDateOpts.transition = .cut
+    clockDateOpts.targetSeconds = 20
+    // Put the later Moment (14...19) in slot 0 under "shot:2" and the earlier Moment (2...7) in slot 2 under path.
+    clockDateOpts.shotIDs = ["shot:2", phonePhoto.url.path, repeatedClip.url.path]
+    clockDateOpts.setShotSettings(UnifyShotSettings(kept: true, sourceStart: 14, duration: 5), forID: "shot:2")
+    clockDateOpts.setShotSettings(UnifyShotSettings(kept: true, sourceStart: 2, duration: 5), forID: repeatedClip.url.path)
+    let clockItems = [repeatedClip, phonePhoto, repeatedClip]
+    let clockDatePlan = try Unify.plan(items: clockItems, options: clockDateOpts)
+    #expect(clockDatePlan.segments.compactMap(\.item) == [1, 2, 0])
+    #expect(clockDatePlan.segments[0].source == phonePhoto.url.path)
+    #expect(near(clockDatePlan.segments[1].sourceStart ?? -1, 2, 1e-6))
+    #expect(near(clockDatePlan.segments[2].sourceStart ?? -1, 14, 1e-6))
+
+    let swappedDate = Unify.applySwap(
+        at: 0,
+        to: UnifyShotAlternative(file: replacementPhoto.url.path, duration: 3),
+        in: clockItems.map(\.url),
+        options: clockDateOpts,
+        plan: clockDatePlan
+    )
+    #expect(swappedDate.files == [replacementPhoto.url, repeatedClip.url, repeatedClip.url])
+    #expect(swappedDate.options.shotIDs == [replacementPhoto.url.path, repeatedClip.url.path, "shot:2"])
+    #expect(near(swappedDate.options.shotSettings(forID: repeatedClip.url.path)?.sourceStart ?? -1, 2, 1e-6))
+    #expect(near(swappedDate.options.shotSettings(forID: "shot:2")?.sourceStart ?? -1, 14, 1e-6))
+
+    var candLater = UnifyEditCandidate(item: repeatedClip)
+    candLater.shotID = "shot:2"
+    var candPhone = UnifyEditCandidate(item: phonePhoto)
+    candPhone.shotID = phonePhoto.url.path
+    var candEarlier = UnifyEditCandidate(item: repeatedClip)
+    candEarlier.shotID = repeatedClip.url.path
+    let clockEditCut = try Unify.editForMe([candLater, candPhone, candEarlier], options: clockDateOpts)
+    #expect(clockEditCut.commit.files == [phonePhoto.url, repeatedClip.url, repeatedClip.url])
+    #expect(clockEditCut.commit.options.shotIDs == [phonePhoto.url.path, repeatedClip.url.path, "shot:2"])
+    #expect(near(clockEditCut.plan.segments[1].sourceStart ?? -1, 2, 1e-6))
+    #expect(near(clockEditCut.plan.segments[2].sourceStart ?? -1, 14, 1e-6))
 }
 
 @Test(.fastTest, .timeLimit(.minutes(1))) func unifyTrimsClipsToTheirSoundAndLoudestPartAndNeverToNothing() throws {

@@ -26,10 +26,11 @@ public extension Unify {
     /// Speech activity ranges are measured only when `measuresSpeech` is true.
     static func analyze(_ sources: [UnifySource], engine: GradeEngine? = nil,
                         measuresSpeech: Bool = false,
+                        cameraClocks: CameraClocks = CameraClocks(),
                         progress: (@Sendable (Double) async -> Void)? = nil) async throws -> [UnifyItem] {
         try Task.checkCancellation()
         var items: [UnifyItem] = []
-        try await analyzeInOrder(sources, engine: engine ?? GradeEngine(), measuresSpeech: measuresSpeech) { index, result in
+        try await analyzeInOrder(sources, engine: engine ?? GradeEngine(), measuresSpeech: measuresSpeech, cameraClocks: cameraClocks) { index, result in
             let source = sources[index]
             try Task.checkCancellation()
             do {
@@ -50,6 +51,7 @@ public extension Unify {
     /// Analyze the sources (and the soundtrack when Beat Sync needs it), then plan the reel.
     static func prepare(_ sources: [UnifySource], options: UnifyOptions,
                         measuresSpeech: Bool? = nil,
+                        cameraClocks: CameraClocks = CameraClocks(),
                         progress: (@Sendable (Double) async -> Void)? = nil) async throws -> UnifyProject {
         try options.validate()
         // The render mixes any soundtrack, Beat Sync or not, so reject one it cannot mix before planning.
@@ -58,7 +60,7 @@ public extension Unify {
         let share = soundtrackURL == nil ? 0.99 : 0.85
         let shouldMeasureSpeech = measuresSpeech ?? (options.audio.soundtrack != nil && options.audio.duck)
         async let pendingSoundtrack = analyzeSoundtrack(ifSet: soundtrackURL)
-        let items = try await analyze(sources, measuresSpeech: shouldMeasureSpeech) { await progress?($0 * share) }
+        let items = try await analyze(sources, measuresSpeech: shouldMeasureSpeech, cameraClocks: cameraClocks) { await progress?($0 * share) }
         let soundtrack = try await pendingSoundtrack
         try Task.checkCancellation()
         let plan = try plan(items: items, options: options, soundtrack: soundtrack)
@@ -76,6 +78,7 @@ public extension Unify {
         engine: GradeEngine = GradeEngine(),
         initialIssues: [UnifyPlan.ItemIssue] = [],
         measuresSpeech: Bool? = nil,
+        cameraClocks: CameraClocks = CameraClocks(),
         progress: (@Sendable (Double) async -> Void)? = nil
     ) async throws -> UnifyProject {
         try Task.checkCancellation()
@@ -91,7 +94,7 @@ public extension Unify {
         var itemIssues = initialIssues
         var seenFailedPaths: Set<String> = []
         async let pendingSoundtrack = analyzeSoundtrack(ifSet: soundtrackURL)
-        try await analyzeInOrder(sources, engine: engine, measuresSpeech: shouldMeasureSpeech) { index, result in
+        try await analyzeInOrder(sources, engine: engine, measuresSpeech: shouldMeasureSpeech, cameraClocks: cameraClocks) { index, result in
             let source = sources[index]
             try Task.checkCancellation()
             do {
@@ -140,6 +143,7 @@ public extension Unify {
     /// An error `consume` throws stops the rest.
     private static func analyzeInOrder(_ sources: [UnifySource], engine: GradeEngine,
                                        measuresSpeech: Bool,
+                                       cameraClocks: CameraClocks,
                                        consume: (Int, Result<UnifyItem, any Error>) async throws -> Void) async throws {
         let next = OSAllocatedUnfairLock(initialState: 0)
         try await withOrderedAnalysis(limit: analysisWidth(for: sources), read: { () -> Int? in
@@ -150,7 +154,7 @@ public extension Unify {
             }
         }, analyse: { index -> (Int, Result<UnifyItem, any Error>) in
             do {
-                return (index, .success(try await analyze(sources[index], engine: engine, measuresSpeech: measuresSpeech)))
+                return (index, .success(try await analyze(sources[index], engine: engine, measuresSpeech: measuresSpeech, cameraClocks: cameraClocks)))
             } catch {
                 return (index, .failure(error))
             }
@@ -166,7 +170,8 @@ public extension Unify {
     }
 
     private static func analyze(_ source: UnifySource, engine: GradeEngine,
-                                measuresSpeech: Bool) async throws -> UnifyItem {
+                                measuresSpeech: Bool,
+                                cameraClocks: CameraClocks) async throws -> UnifyItem {
         let url = source.url
         let hasEdits = source.grade.unifyHasEdits(for: url)
         if GradeEngine.isStill(url) {
@@ -175,18 +180,23 @@ public extension Unify {
                                                            input: grade.input, engine: engine)
             let crop = grade.cropBounds(in: CGRect(origin: .zero, size: size))
             let luma = engine.unifyMeanLuma(engine.render(proxy, with: grade, includeText: false)) ?? 0.45
+            let fallbackDate = stillDate(url, properties: properties)
+            let metadata = try? await MediaMetadataReader.read(url)
+            let date = cameraClocks.correctedCaptureDate(for: metadata) ?? fallbackDate
             return UnifyItem(url: url, kind: .photo, width: Int(crop.width), height: Int(crop.height),
-                             meanLuma: luma, captureDate: stillDate(url, properties: properties), hasEdits: hasEdits)
+                             meanLuma: luma, captureDate: date, hasEdits: hasEdits)
         }
         guard GradeEngine.isVideo(url) else {
             throw LuttyError.message("This is not a supported photo or video.")
         }
         return try await analyzeClip(source, hasEdits: hasEdits, engine: engine,
-                                     measuresSpeech: measuresSpeech, on: MediaReaderQueue("unify.analysis"))
+                                     measuresSpeech: measuresSpeech, cameraClocks: cameraClocks,
+                                     on: MediaReaderQueue("unify.analysis"))
     }
 
     private static func analyzeClip(_ source: UnifySource, hasEdits: Bool, engine: GradeEngine,
                                     measuresSpeech: Bool,
+                                    cameraClocks: CameraClocks,
                                     on queue: isolated MediaReaderQueue) async throws -> UnifyItem {
         let url = source.url
         let clip = try await UnifyClip(url, timeline: source.grade.timeline)
@@ -210,10 +220,17 @@ public extension Unify {
             speechRanges = nil
         }
         let knownMoments = await knownMoments(for: source, duration: clip.duration)
+        let metadata = try? await MediaMetadataReader.read(url)
+        let date: Date?
+        if let captureDate = cameraClocks.correctedCaptureDate(for: metadata) {
+            date = captureDate
+        } else {
+            date = await videoDate(clip.original, url: url)
+        }
         return UnifyItem(url: url, kind: .clip, width: Int(crop.width), height: Int(crop.height),
                          duration: clip.duration, fps: clip.fps, hasAudio: hasAudio,
                          meanLuma: lumas.reduce(0, +) / Double(lumas.count),
-                         captureDate: await videoDate(clip.original, url: url), hasEdits: hasEdits,
+                         captureDate: date, hasEdits: hasEdits,
                          activity: activity, speechRanges: speechRanges, knownMoments: knownMoments)
     }
 
