@@ -191,7 +191,7 @@ public struct TranscriptApplyResult: Sendable {
 
 // MARK: - Frame Grid Abstraction
 
-/// Frame-boundary snapper abstracting `VideoFrameTimeline` for exact snapping in app, CLI, and unit tests.
+/// Frame-boundary snapper abstracting `VideoFrameTimeline` for exact snapping in unit tests.
 public struct TranscriptFrameSnapper: Sendable {
     public let snapBoundary: @Sendable (CMTime, Bool) throws -> CMTime
     public let countFrames: @Sendable (Range<CMTime>) -> Int
@@ -236,6 +236,15 @@ public enum TranscriptEditor {
         timeline: TimelineEdits,
         sourceDuration: CMTime
     ) -> String {
+        basisDigest(transcriptDigest: document.contentDigest, timeline: timeline, sourceDuration: sourceDuration)
+    }
+
+    /// Overload accepting a precomputed `document.contentDigest` to avoid re-hashing every token repeatedly.
+    package static func basisDigest(
+        transcriptDigest: String,
+        timeline: TimelineEdits,
+        sourceDuration: CMTime
+    ) -> String {
         struct BasisInput: Encodable {
             let transcriptDigest: String
             let sourceDuration: RationalTimestamp
@@ -244,7 +253,7 @@ public enum TranscriptEditor {
             let conformedRate: FrameRate?
         }
         let payload = BasisInput(
-            transcriptDigest: document.contentDigest,
+            transcriptDigest: transcriptDigest,
             sourceDuration: RationalTimestamp(sourceDuration),
             sections: timeline.canonicalCacheProjection,
             transitions: timeline.transitions,
@@ -298,6 +307,28 @@ public enum TranscriptEditor {
         }
     }
 
+    /// O(log N) binary search for the visible spoken token active at `editedSeconds`.
+    public static func activeTokenID(at editedSeconds: Double, in visibleTokens: [ProjectedTranscriptToken]) -> String? {
+        guard editedSeconds.isFinite, !visibleTokens.isEmpty else { return nil }
+        let tolerance = 0.02
+        var low = 0
+        var high = visibleTokens.count
+        while low < high {
+            let mid = low + (high - low) / 2
+            let end = visibleTokens[mid].editedRange?.end.seconds ?? -Double.infinity
+            if end + tolerance <= editedSeconds {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+        guard low < visibleTokens.count, let range = visibleTokens[low].editedRange else { return nil }
+        if editedSeconds >= range.start.seconds - tolerance && editedSeconds < range.end.seconds + tolerance {
+            return visibleTokens[low].id
+        }
+        return nil
+    }
+
     /// Async wrapper using exact `VideoFrameTimeline` presentation sample boundaries for real media clips.
     package static func buildReview(
         kind: TranscriptReviewKind,
@@ -308,7 +339,7 @@ public enum TranscriptEditor {
         fromTokenID: String? = nil,
         throughTokenID: String? = nil
     ) async throws -> TranscriptReview {
-        let sourceDuration = await frames.durationTime
+        let sourceDuration = frames.durationTime
         let segments: [TimelineSegment]
         if timeline.hasRetimeEdits {
             segments = try await frames.retimedSegments(for: timeline)
@@ -318,8 +349,8 @@ public enum TranscriptEditor {
             segments = timeline.segments(sourceDuration: sourceDuration)
         }
         let transitions = timeline.resolvedTransitions(segments: segments, sourceDuration: sourceDuration)
+        let rawSectionBounds = rawClipBoundsBySectionID(timeline: timeline, sourceDuration: sourceDuration)
 
-        // Pre-snap boundaries through the actor so synchronous review logic stays exact.
         let candidates = try rawCandidateRanges(
             kind: kind,
             document: document,
@@ -333,8 +364,9 @@ public enum TranscriptEditor {
         for candidate in candidates {
             let snappedStart = try await frames.frameBoundary(at: candidate.rawStart, roundingUp: candidate.snapInward)
             let snappedEnd = try await frames.frameBoundary(at: candidate.rawEnd, roundingUp: !candidate.snapInward)
-            let clampedStart = min(max(candidate.segment.sourceStartTime, snappedStart), candidate.segment.sourceEndTime)
-            let clampedEnd = min(max(clampedStart, snappedEnd), candidate.segment.sourceEndTime)
+            let (boundStart, boundEnd) = clampedSectionBounds(for: candidate.segment, rawBounds: rawSectionBounds)
+            let clampedStart = min(max(boundStart, snappedStart), boundEnd)
+            let clampedEnd = min(max(clampedStart, snappedEnd), boundEnd)
             let count = clampedEnd > clampedStart ? await frames.frameCount(in: clampedStart..<clampedEnd) : 0
             snappedByIndex.append((clampedStart, clampedEnd, count))
         }
@@ -366,6 +398,7 @@ public enum TranscriptEditor {
     ) throws -> TranscriptReview {
         let segments = timeline.segments(sourceDuration: sourceDuration)
         let transitions = timeline.resolvedTransitions(segments: segments, sourceDuration: sourceDuration)
+        let rawSectionBounds = rawClipBoundsBySectionID(timeline: timeline, sourceDuration: sourceDuration)
         let candidates = try rawCandidateRanges(
             kind: kind,
             document: document,
@@ -379,8 +412,9 @@ public enum TranscriptEditor {
         for candidate in candidates {
             let s = try snapper.snapBoundary(candidate.rawStart, candidate.snapInward)
             let e = try snapper.snapBoundary(candidate.rawEnd, !candidate.snapInward)
-            let clampedStart = min(max(candidate.segment.sourceStartTime, s), candidate.segment.sourceEndTime)
-            let clampedEnd = min(max(clampedStart, e), candidate.segment.sourceEndTime)
+            let (boundStart, boundEnd) = clampedSectionBounds(for: candidate.segment, rawBounds: rawSectionBounds)
+            let clampedStart = min(max(boundStart, s), boundEnd)
+            let clampedEnd = min(max(clampedStart, e), boundEnd)
             let count = clampedEnd > clampedStart ? snapper.countFrames(clampedStart..<clampedEnd) : 0
             snapped.append((clampedStart, clampedEnd, count))
         }
@@ -437,8 +471,7 @@ public enum TranscriptEditor {
             throw LuttyError.message("Select at least one cut to apply.")
         }
 
-        let sourceRanges = chosen.map(\.sourceRange.cmTimeRange)
-        let mergedRanges = mergeRanges(sourceRanges)
+        let mergedRanges = mergeRanges(chosen.map(\.sourceRange.cmTimeRange))
         var updated = timeline
         guard updated.remove(sourceRanges: mergedRanges, sourceDuration: sourceDuration) else {
             throw LuttyError.message("Cannot apply these cuts because no playable frames would remain.")
@@ -475,6 +508,29 @@ public enum TranscriptEditor {
         let defaultChecked: Bool
     }
 
+    private static func rawClipBoundsBySectionID(
+        timeline: TimelineEdits,
+        sourceDuration: CMTime
+    ) -> [UUID: (start: CMTime, end: CMTime)] {
+        var bounds: [UUID: (start: CMTime, end: CMTime)] = [:]
+        for seg in timeline.segments(sourceDuration: sourceDuration) where seg.kind == .clip {
+            bounds[seg.sectionID] = (seg.sourceStartTime, seg.sourceEndTime)
+        }
+        return bounds
+    }
+
+    private static func clampedSectionBounds(
+        for segment: TimelineSegment,
+        rawBounds: [UUID: (start: CMTime, end: CMTime)]
+    ) -> (CMTime, CMTime) {
+        guard let raw = rawBounds[segment.sectionID] else {
+            return (segment.sourceStartTime, segment.sourceEndTime)
+        }
+        let lower = max(segment.sourceStartTime, raw.start)
+        let upper = max(lower, min(segment.sourceEndTime, raw.end))
+        return (lower, upper)
+    }
+
     private static func rawCandidateRanges(
         kind: TranscriptReviewKind,
         document: TranscriptDocument,
@@ -483,24 +539,21 @@ public enum TranscriptEditor {
         fromTokenID: String?,
         throughTokenID: String?
     ) throws -> [RawCandidate] {
+        let clips = segments.filter { $0.kind == .clip }
         let projected = projectTokens(document: document, segments: segments)
-        let visibleBySegment = Dictionary(grouping: projected.filter(\.isVisible)) { $0.segmentID! }
         let visibleTokens = projected.filter(\.isVisible)
         let visibleIndexByID = Dictionary(uniqueKeysWithValues: visibleTokens.enumerated().map { ($0.element.id, $0.offset) })
-        let clipsByID = Dictionary(uniqueKeysWithValues: segments.filter { $0.kind == .clip }.map { ($0.id, $0) })
 
         func contextAround(firstID: String?, lastID: String?) -> (String, String) {
             let beforeText: String
             if let firstID, let idx = visibleIndexByID[firstID], idx > 0 {
-                let start = max(0, idx - 3)
-                beforeText = visibleTokens[start..<idx].map(\.token.text).joined(separator: " ")
+                beforeText = visibleTokens[max(0, idx - 3)..<idx].map(\.token.text).joined(separator: " ")
             } else {
                 beforeText = ""
             }
             let afterText: String
             if let lastID, let idx = visibleIndexByID[lastID], idx + 1 < visibleTokens.count {
-                let end = min(visibleTokens.count, idx + 4)
-                afterText = visibleTokens[(idx + 1)..<end].map(\.token.text).joined(separator: " ")
+                afterText = visibleTokens[(idx + 1)..<min(visibleTokens.count, idx + 4)].map(\.token.text).joined(separator: " ")
             } else {
                 afterText = ""
             }
@@ -518,40 +571,30 @@ public enum TranscriptEditor {
             }
             let lo = min(i0, i1)
             let hi = max(i0, i1)
-            let slice = projected[lo...hi].filter(\.isVisible)
-            guard !slice.isEmpty else {
-                throw LuttyError.message("None of the selected words are visible in the current timeline.")
-            }
+            let selectedTokens = Array(document.tokens[lo...hi])
+            var result: [RawCandidate] = []
 
-            // Split selection by segment so a retained gap or retime seam divides cleanly.
-            var groups: [[ProjectedTranscriptToken]] = []
-            for item in slice {
-                if let lastSeg = groups.last?.first?.segmentID, lastSeg == item.segmentID {
-                    groups[groups.count - 1].append(item)
-                } else {
-                    groups.append([item])
+            // Intersect the selected tokens with every overlapping clip segment so words straddling
+            // an existing split are cut cleanly on both sides rather than leaving a fragment behind.
+            for segment in clips {
+                let overlapping = selectedTokens.filter { token in
+                    let r = token.sourceRange.cmTimeRange
+                    return max(r.lowerBound, segment.sourceStartTime) < min(r.upperBound, segment.sourceEndTime)
                 }
-            }
-
-            return groups.compactMap { group -> RawCandidate? in
-                guard let first = group.first, let last = group.last,
-                      let segID = first.segmentID, let segment = clipsByID[segID] else { return nil }
-                let rawStart = max(segment.sourceStartTime, first.token.sourceRange.start.cmTime)
-                let rawEnd = min(segment.sourceEndTime, last.token.sourceRange.end.cmTime)
-                guard rawEnd > rawStart else { return nil }
-                let words = group.map(\.token.text)
-                let label: String
-                if words.count <= 4 {
-                    label = "“\(words.joined(separator: " "))”"
-                } else {
-                    label = "“\(words.prefix(2).joined(separator: " ")) … \(words.suffix(2).joined(separator: " "))”"
-                }
+                guard let first = overlapping.first, let last = overlapping.last else { continue }
+                let rawStart = max(segment.sourceStartTime, first.sourceRange.start.cmTime)
+                let rawEnd = min(segment.sourceEndTime, last.sourceRange.end.cmTime)
+                guard rawEnd > rawStart else { continue }
+                let words = overlapping.map(\.text)
+                let label = words.count <= 4
+                    ? "“\(words.joined(separator: " "))”"
+                    : "“\(words.prefix(2).joined(separator: " ")) … \(words.suffix(2).joined(separator: " "))”"
                 let (before, after) = contextAround(firstID: first.id, lastID: last.id)
-                let edgeUncertain = isUncertainToken(first.token) || isUncertainToken(last.token)
-                return RawCandidate(
+                let edgeUncertain = isUncertainToken(first) || isUncertainToken(last)
+                result.append(RawCandidate(
                     proposalKind: .selection,
                     label: label,
-                    tokenIDs: group.map(\.id),
+                    tokenIDs: overlapping.map(\.id),
                     segment: segment,
                     rawStart: rawStart,
                     rawEnd: rawEnd,
@@ -560,85 +603,117 @@ public enum TranscriptEditor {
                     contextAfter: after,
                     edgeUncertain: edgeUncertain,
                     defaultChecked: true
-                )
+                ))
             }
+            guard !result.isEmpty else {
+                throw LuttyError.message("None of the selected words are visible in the current timeline.")
+            }
+            return result
 
         case .fillers:
             guard TranscriptFillerDetector.isSupported(language: document.language) else {
                 return []
             }
             var result: [RawCandidate] = []
-            for item in visibleTokens where item.isFiller {
-                guard let segID = item.segmentID, let segment = clipsByID[segID] else { continue }
-                let rawStart = max(segment.sourceStartTime, item.token.sourceRange.start.cmTime)
-                let rawEnd = min(segment.sourceEndTime, item.token.sourceRange.end.cmTime)
-                guard rawEnd > rawStart else { continue }
-                let (before, after) = contextAround(firstID: item.id, lastID: item.id)
-                result.append(RawCandidate(
-                    proposalKind: .filler,
-                    label: "“\(item.token.text)”",
-                    tokenIDs: [item.id],
-                    segment: segment,
-                    rawStart: rawStart,
-                    rawEnd: rawEnd,
-                    snapInward: false,
-                    contextBefore: before,
-                    contextAfter: after,
-                    edgeUncertain: isUncertainToken(item.token),
-                    defaultChecked: false
-                ))
+            for token in document.tokens where TranscriptFillerDetector.isFiller(token.text, language: document.language) {
+                let range = token.sourceRange.cmTimeRange
+                guard range.lowerBound < range.upperBound else { continue }
+                let (before, after) = contextAround(firstID: token.id, lastID: token.id)
+                for segment in clips {
+                    let rawStart = max(segment.sourceStartTime, range.lowerBound)
+                    let rawEnd = min(segment.sourceEndTime, range.upperBound)
+                    guard rawEnd > rawStart else { continue }
+                    result.append(RawCandidate(
+                        proposalKind: .filler,
+                        label: "“\(token.text)”",
+                        tokenIDs: [token.id],
+                        segment: segment,
+                        rawStart: rawStart,
+                        rawEnd: rawEnd,
+                        snapInward: false,
+                        contextBefore: before,
+                        contextAfter: after,
+                        edgeUncertain: isUncertainToken(token),
+                        defaultChecked: false
+                    ))
+                }
             }
             return result
 
         case .pauses:
+            guard let activity = document.audioActivity else { return [] }
             let clampedMin = TranscriptReview.clampMinimumPause(minPause)
             let edgePad = TimelineEdits.roundedTime(TranscriptReview.retainedPauseEdgeSeconds)
             var result: [RawCandidate] = []
-            for segment in segments where segment.kind == .clip {
-                let segTokens = (visibleBySegment[segment.id] ?? [])
-                    .sorted { $0.token.sourceRange.start < $1.token.sourceRange.start }
-                if segTokens.count >= 2 {
-                    for idx in 0..<(segTokens.count - 1) {
-                        let prev = segTokens[idx]
-                        let next = segTokens[idx + 1]
-                        let gapStart = max(segment.sourceStartTime, prev.token.sourceRange.end.cmTime)
-                        let gapEnd = min(segment.sourceEndTime, next.token.sourceRange.start.cmTime)
-                        let gapSeconds = (gapEnd - gapStart).seconds
-                        guard gapSeconds >= clampedMin else { continue }
-                        let cutStart = gapStart + edgePad
-                        let cutEnd = gapEnd - edgePad
-                        guard cutEnd > cutStart else { continue }
-                        if let activity = document.audioActivity {
-                            guard activity.isQuiet(from: cutStart.seconds, to: cutEnd.seconds) else { continue }
-                        }
-                        let before = visibleIndexByID[prev.id].map { i in
-                            visibleTokens[max(0, i - 2)...i].map(\.token.text).joined(separator: " ")
-                        } ?? prev.token.text
-                        let after = visibleIndexByID[next.id].map { i in
-                            visibleTokens[i..<min(visibleTokens.count, i + 3)].map(\.token.text).joined(separator: " ")
-                        } ?? next.token.text
-                        result.append(RawCandidate(
-                            proposalKind: .pause,
-                            label: "Pause",
-                            tokenIDs: [],
-                            segment: segment,
-                            rawStart: cutStart,
-                            rawEnd: cutEnd,
-                            snapInward: true,
-                            contextBefore: before,
-                            contextAfter: after,
-                            edgeUncertain: false,
-                            defaultChecked: true
-                        ))
+
+            for segment in clips {
+                let segTokens = document.tokens
+                    .filter { token in
+                        let r = token.sourceRange.cmTimeRange
+                        return max(r.lowerBound, segment.sourceStartTime) < min(r.upperBound, segment.sourceEndTime)
                     }
-                } else if let activity = document.audioActivity, document.tokens.isEmpty {
-                    // When no speech tokens were recognized, detect strictly interior quiet spans bounded by audio activity.
-                    let interior = interiorQuietSpans(in: segment, activity: activity, minPauseSeconds: clampedMin)
+                    .sorted { $0.sourceRange.start < $1.sourceRange.start }
+
+                if segTokens.count >= 2 {
+                    var maxEnd = min(segment.sourceEndTime, segTokens[0].sourceRange.end.cmTime)
+                    var lastLeadingToken = segTokens[0]
+                    for idx in 1..<segTokens.count {
+                        let next = segTokens[idx]
+                        let nextStart = max(segment.sourceStartTime, next.sourceRange.start.cmTime)
+                        let nextEnd = min(segment.sourceEndTime, next.sourceRange.end.cmTime)
+                        if nextStart > maxEnd {
+                            let gapStart = max(segment.sourceStartTime, maxEnd)
+                            let gapEnd = min(segment.sourceEndTime, nextStart)
+                            let gapEditedStart = segment.editedTime(forSourceTime: gapStart)
+                            let gapEditedEnd = segment.editedTime(forSourceTime: gapEnd)
+                            if (gapEditedEnd - gapEditedStart).seconds >= clampedMin {
+                                let cutEditedStart = gapEditedStart + edgePad
+                                let cutEditedEnd = gapEditedEnd - edgePad
+                                if cutEditedEnd > cutEditedStart {
+                                    let cutStart = max(gapStart, segment.sourceTime(at: cutEditedStart))
+                                    let cutEnd = min(gapEnd, segment.sourceTime(at: cutEditedEnd))
+                                    if cutEnd > cutStart,
+                                       activity.isQuiet(from: cutStart.seconds, to: cutEnd.seconds),
+                                       !overlapsAnyToken(start: cutStart, end: cutEnd, in: segTokens) {
+                                        let before = visibleIndexByID[lastLeadingToken.id].map { i in
+                                            visibleTokens[max(0, i - 2)...i].map(\.token.text).joined(separator: " ")
+                                        } ?? lastLeadingToken.text
+                                        let after = visibleIndexByID[next.id].map { i in
+                                            visibleTokens[i..<min(visibleTokens.count, i + 3)].map(\.token.text).joined(separator: " ")
+                                        } ?? next.text
+                                        result.append(RawCandidate(
+                                            proposalKind: .pause,
+                                            label: "Pause",
+                                            tokenIDs: [],
+                                            segment: segment,
+                                            rawStart: cutStart,
+                                            rawEnd: cutEnd,
+                                            snapInward: true,
+                                            contextBefore: before,
+                                            contextAfter: after,
+                                            edgeUncertain: false,
+                                            defaultChecked: true
+                                        ))
+                                    }
+                                }
+                            }
+                        }
+                        if nextEnd >= maxEnd {
+                            maxEnd = nextEnd
+                            lastLeadingToken = next
+                        }
+                    }
+                } else if document.tokens.isEmpty {
+                    let interior = interiorQuietSpans(in: segment, activity: activity, minEditedPauseSeconds: clampedMin)
                     for span in interior {
-                        let cutStart = span.lowerBound + edgePad
-                        let cutEnd = span.upperBound - edgePad
-                        guard cutEnd > cutStart else { continue }
-                        guard activity.isQuiet(from: cutStart.seconds, to: cutEnd.seconds) else { continue }
+                        let gapEditedStart = segment.editedTime(forSourceTime: span.lowerBound)
+                        let gapEditedEnd = segment.editedTime(forSourceTime: span.upperBound)
+                        let cutEditedStart = gapEditedStart + edgePad
+                        let cutEditedEnd = gapEditedEnd - edgePad
+                        guard cutEditedEnd > cutEditedStart else { continue }
+                        let cutStart = max(span.lowerBound, segment.sourceTime(at: cutEditedStart))
+                        let cutEnd = min(span.upperBound, segment.sourceTime(at: cutEditedEnd))
+                        guard cutEnd > cutStart, activity.isQuiet(from: cutStart.seconds, to: cutEnd.seconds) else { continue }
                         result.append(RawCandidate(
                             proposalKind: .pause,
                             label: "Pause",
@@ -673,9 +748,8 @@ public enum TranscriptEditor {
         snapped: [(start: CMTime, end: CMTime, frameCount: Int)]
     ) -> TranscriptReview {
         let basis = basisDigest(document: document, timeline: timeline, sourceDuration: sourceDuration)
-        let projected = projectTokens(document: document, segments: segments)
-        let visibleBySegment = Dictionary(grouping: projected.filter(\.isVisible)) { $0.segmentID! }
         let activeTransitions = transitions.filter { $0.transition.isActive }
+        let baselineRawTransitions = timeline.resolvedTransitions(sourceDuration: sourceDuration).filter { $0.transition.isActive }
         let freezes = segments.filter(\.isFreeze)
 
         var proposals: [TranscriptCutProposal] = []
@@ -688,7 +762,6 @@ public enum TranscriptEditor {
 
         var serial = 0
         for (candidate, snap) in zip(candidates, snapped) {
-            // Drop sub-frame pauses entirely per Plan 20.
             if candidate.proposalKind == .pause, (snap.end <= snap.start || snap.frameCount <= 0) {
                 continue
             }
@@ -703,14 +776,23 @@ public enum TranscriptEditor {
             var blockedReason: String?
             if sourceEnd <= sourceStart || snap.frameCount <= 0 {
                 blockedReason = "Too short after snapping to video frames."
-            } else if touchesTransition(editedStart: editedStart.seconds, editedEnd: editedEnd.seconds, transitions: activeTransitions) {
-                blockedReason = "Touches a transition."
+            } else if let transitionReason = transitionBlockReason(
+                editedStart: editedStart.seconds,
+                editedEnd: editedEnd.seconds,
+                transitions: activeTransitions
+            ) {
+                blockedReason = transitionReason
             } else if touchesFreeze(segment: candidate.segment, sourceStart: sourceStart, sourceEnd: sourceEnd, freezes: freezes) {
                 blockedReason = "Touches a freeze frame."
             } else {
                 var probe = timeline
                 if !probe.remove(sourceRanges: [sourceStart..<sourceEnd], sourceDuration: sourceDuration) {
                     blockedReason = "Would remove the last playable frame."
+                } else if let impactReason = transitionImpactReason(
+                    before: baselineRawTransitions,
+                    after: probe.resolvedTransitions(sourceDuration: sourceDuration).filter { $0.transition.isActive }
+                ) {
+                    blockedReason = impactReason
                 }
             }
 
@@ -719,11 +801,14 @@ public enum TranscriptEditor {
             if candidate.proposalKind == .pause {
                 touchesNeighbourWord = false
             } else {
-                let segTokens = visibleBySegment[candidate.segment.id] ?? []
-                touchesNeighbourWord = segTokens.contains { other in
+                touchesNeighbourWord = document.tokens.contains { other in
                     guard !selectedSet.contains(other.id) else { return false }
-                    let r = other.token.sourceRange.cmTimeRange
-                    return max(sourceStart, r.lowerBound) < min(sourceEnd, r.upperBound)
+                    let r = other.sourceRange.cmTimeRange
+                    // Only consider tokens present in this segment.
+                    let inSegStart = max(r.lowerBound, candidate.segment.sourceStartTime)
+                    let inSegEnd = min(r.upperBound, candidate.segment.sourceEndTime)
+                    guard inSegEnd > inSegStart else { return false }
+                    return max(sourceStart, inSegStart) < min(sourceEnd, inSegEnd)
                 }
             }
 
@@ -761,23 +846,66 @@ public enum TranscriptEditor {
 
     private static func isUncertainToken(_ token: TranscriptToken) -> Bool {
         if token.precision != .word { return true }
-        if let confidence = token.confidence, confidence < TranscriptAnalyzer.directCutConfidenceThreshold {
-            return true
-        }
-        return false
+        guard let confidence = token.confidence else { return true }
+        return confidence < TranscriptAnalyzer.directCutConfidenceThreshold
     }
 
-    private static func touchesTransition(
+    private static func overlapsAnyToken(start: CMTime, end: CMTime, in tokens: [TranscriptToken]) -> Bool {
+        tokens.contains { token in
+            let r = token.sourceRange.cmTimeRange
+            return max(start, r.lowerBound) < min(end, r.upperBound)
+        }
+    }
+
+    /// Protects the full union of each transition's video window, J/L audio split span, and audio crossfade window.
+    private static func transitionBlockReason(
         editedStart: Double,
         editedEnd: Double,
         transitions: [ResolvedTransitionSpan]
-    ) -> Bool {
+    ) -> String? {
         let eps = 1e-4
-        return transitions.contains { span in
-            let w0 = span.windowStartEditedTime - eps
-            let w1 = span.windowEndEditedTime + eps
-            return max(editedStart, w0) < min(editedEnd, w1)
+        for span in transitions {
+            let join = span.joinEditedTime
+            let videoStart = join - span.effectiveDuration * 0.5
+            let videoEnd = join + span.effectiveDuration * 0.5
+            let audioJoin = join + span.effectiveAudioSplitOffset
+            let splitStart = min(join, audioJoin)
+            let splitEnd = max(join, audioJoin)
+            let audioStart = audioJoin - span.effectiveAudioCrossfade * 0.5
+            let audioEnd = audioJoin + span.effectiveAudioCrossfade * 0.5
+
+            let unionStart = min(videoStart, splitStart, audioStart) - eps
+            let unionEnd = max(videoEnd, splitEnd, audioEnd) + eps
+            guard max(editedStart, unionStart) < min(editedEnd, unionEnd) else { continue }
+            if span.effectiveDuration > 0, max(editedStart, videoStart - eps) < min(editedEnd, videoEnd + eps) {
+                return "Touches a transition."
+            }
+            return "Touches a transition’s sound."
         }
+        return nil
+    }
+
+    /// Detects if a proposed cut would drop or clamp an active transition's handles or sound.
+    private static func transitionImpactReason(
+        before: [ResolvedTransitionSpan],
+        after: [ResolvedTransitionSpan]
+    ) -> String? {
+        guard !before.isEmpty else { return nil }
+        let afterByID = Dictionary(uniqueKeysWithValues: after.map { ($0.incomingSectionID, $0) })
+        let eps = 1e-4
+        for span in before {
+            guard let next = afterByID[span.incomingSectionID] else {
+                return span.effectiveDuration > 0 ? "Touches a transition." : "Touches a transition’s sound."
+            }
+            if next.effectiveDuration + eps < span.effectiveDuration {
+                return "Touches a transition."
+            }
+            if next.effectiveAudioCrossfade + eps < span.effectiveAudioCrossfade
+                || abs(next.effectiveAudioSplitOffset - span.effectiveAudioSplitOffset) > eps {
+                return "Touches a transition’s sound."
+            }
+        }
+        return nil
     }
 
     private static func touchesFreeze(
@@ -798,7 +926,7 @@ public enum TranscriptEditor {
     private static func interiorQuietSpans(
         in segment: TimelineSegment,
         activity: TranscriptAudioActivity,
-        minPauseSeconds: Double
+        minEditedPauseSeconds: Double
     ) -> [Range<CMTime>] {
         let range = activity.binIndices(from: segment.sourceStartTime.seconds, to: segment.sourceEndTime.seconds)
         guard !range.isEmpty else { return [] }
@@ -807,25 +935,28 @@ public enum TranscriptEditor {
         let lastVoiced = range.last { activity.rmsDeciDBFS[$0] >= threshold }
         guard let firstVoiced, let lastVoiced, lastVoiced > firstVoiced else { return [] }
 
-        let minBins = max(1, Int(ceil(minPauseSeconds / activity.binDurationSeconds)))
         var spans: [Range<CMTime>] = []
         var runStart: Int?
+        func appendIfLongEnough(startBin: Int, endBin: Int) {
+            let s = max(segment.sourceStartTime, TimelineEdits.roundedTime(activity.startOffsetSeconds + Double(startBin) * activity.binDurationSeconds))
+            let e = min(segment.sourceEndTime, TimelineEdits.roundedTime(activity.startOffsetSeconds + Double(endBin) * activity.binDurationSeconds))
+            guard e > s else { return }
+            let editedSpan = (segment.editedTime(forSourceTime: e) - segment.editedTime(forSourceTime: s)).seconds
+            if editedSpan >= minEditedPauseSeconds {
+                spans.append(s..<e)
+            }
+        }
+
         for idx in (firstVoiced + 1)..<lastVoiced {
             if activity.rmsDeciDBFS[idx] < threshold {
                 if runStart == nil { runStart = idx }
             } else if let start = runStart {
-                if idx - start >= minBins {
-                    let s = max(segment.sourceStartTime, TimelineEdits.roundedTime(activity.startOffsetSeconds + Double(start) * activity.binDurationSeconds))
-                    let e = min(segment.sourceEndTime, TimelineEdits.roundedTime(activity.startOffsetSeconds + Double(idx) * activity.binDurationSeconds))
-                    if e > s { spans.append(s..<e) }
-                }
+                appendIfLongEnough(startBin: start, endBin: idx)
                 runStart = nil
             }
         }
-        if let start = runStart, lastVoiced - start >= minBins {
-            let s = max(segment.sourceStartTime, TimelineEdits.roundedTime(activity.startOffsetSeconds + Double(start) * activity.binDurationSeconds))
-            let e = min(segment.sourceEndTime, TimelineEdits.roundedTime(activity.startOffsetSeconds + Double(lastVoiced) * activity.binDurationSeconds))
-            if e > s { spans.append(s..<e) }
+        if let start = runStart {
+            appendIfLongEnough(startBin: start, endBin: lastVoiced)
         }
         return spans
     }
