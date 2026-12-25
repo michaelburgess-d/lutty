@@ -434,6 +434,9 @@ struct CollectionsInspector: View {
                 }
             }
         }
+        .sheet(item: $collections.pageStyleSheet) { sheet in
+            CollectionPageStyleSheetHost(collections: collections, sheet: sheet)
+        }
     }
 
     @ViewBuilder
@@ -461,15 +464,39 @@ struct CollectionsInspector: View {
 
     @ViewBuilder
     private var proofControls: some View {
-        LuttyPicker("Page", selection: $collections.proof.page,
-                    choices: CollectionProofOptions.Page.allCases.map { LuttyChoice($0, $0.title) })
-            .optionTooltip("Page", detail: "The size of each page in the PDF.")
-            .accessibilityIdentifier("lutty.collections.saveAs.page")
+        let style = collections.activePageStyle
 
-        if collections.proof.page != .square {
+        if let loadError = collections.pageStylesLoadError {
+            LuttyBanner(
+                severity: .warning,
+                title: "Saved page styles can’t be read",
+                message: FailureText.plain(loadError),
+                dismissal: .whileTrue("Clears when the saved page styles file can be read.")
+            )
+            .accessibilityIdentifier("lutty.collections.saveAs.pageStyleError")
+        }
+
+        pageStyleRow
+            .onAppear { collections.refreshSavedPageStyles() }
+
+        LuttyPicker(
+            "Page",
+            selection: Binding(
+                get: { style.page },
+                set: { collections.setProofPage($0) }
+            ),
+            choices: CollectionProofOptions.Page.allCases.map { LuttyChoice($0, $0.title) }
+        )
+        .optionTooltip("Page", detail: "The size of each page in the PDF.")
+        .accessibilityIdentifier("lutty.collections.saveAs.page")
+
+        if style.page != .square {
             LuttySegments(
                 title: "Orientation",
-                selection: $collections.proof.isPortrait,
+                selection: Binding(
+                    get: { style.isPortrait },
+                    set: { collections.setProofPortrait($0) }
+                ),
                 choices: [LuttyChoice(false, "Landscape"), LuttyChoice(true, "Portrait")],
                 showsTitle: true,
                 detail: { $0 ? "Pages are taller than they are wide." : "Pages are wider than they are tall." }
@@ -479,28 +506,128 @@ struct CollectionsInspector: View {
 
         LuttySlider(
             title: "Margin",
-            value: $collections.proof.margin,
+            value: Binding(
+                get: { style.margin },
+                set: { collections.setProofMargin($0, live: true) }
+            ),
             range: CollectionProofOptions.margins,
             step: 1,
-            readout: String(format: "%.0f mm", collections.proof.margin),
-            resetTo: 15
+            readout: String(format: "%.0f mm", style.margin),
+            resetTo: CollectionPageStyle.defaultMargin,
+            onEditingChanged: { editing in
+                if !editing { collections.commitPendingGesture() }
+            }
         )
         .accessibilityIdentifier("lutty.collections.saveAs.margin")
 
-        Toggle("Add captions", isOn: $collections.proof.captioned)
-            .optionTooltip("Add Captions", detail: "Puts each picture’s number, file name and time in the bottom margin.")
-            .accessibilityIdentifier("lutty.collections.saveAs.captions")
-
-        Toggle("Add credits", isOn: $collections.proof.credited)
-            .optionTooltip(
-                "Add Credits",
-                detail: "Draws each film’s saved title and active subtitles on its frames. Private notes are never printed."
+        Toggle(
+            "Add captions",
+            isOn: Binding(
+                get: { style.captioned },
+                set: { collections.setProofCaptioned($0) }
             )
-            .accessibilityLabel("Add credits")
-            .accessibilityIdentifier("lutty.collections.saveAs.credits")
+        )
+        .optionTooltip("Add Captions", detail: "Puts each picture’s number, file name and time in the bottom margin.")
+        .accessibilityLabel("Add captions")
+        .accessibilityIdentifier("lutty.collections.saveAs.captions")
 
-        if collections.proof.credited, !collections.activeCollectionHasCredits {
+        Toggle(
+            "Add credits",
+            isOn: Binding(
+                get: { style.credited },
+                set: { collections.setProofCredited($0) }
+            )
+        )
+        .optionTooltip(
+            "Add Credits",
+            detail: "Draws each film’s saved title and active subtitles on its frames. Private notes are never printed."
+        )
+        .accessibilityLabel("Add credits")
+        .accessibilityIdentifier("lutty.collections.saveAs.credits")
+
+        if style.credited, !collections.activeCollectionHasCredits {
             LuttyRowNote("No films in this collection have a saved title or subtitles yet.")
+        }
+    }
+
+    private var pageStyleRow: some View {
+        let savedStyles = collections.savedPageStyles
+        let matching = collections.matchingSavedPageStyle
+        let menuTitle: String = if let matching {
+            matching.name
+        } else if collections.canResetPageStyle {
+            "Custom"
+        } else {
+            "Default"
+        }
+
+        return LuttyFormRow("Page style", field: true) {
+            LuttyTitleMenu(
+                menuTitle,
+                isActive: matching != nil,
+                fillsWidth: true,
+                detail: "Apply a saved page style, save these page settings for other projects, or reset to the defaults.",
+                accessibilityLabel: "Page style, \(menuTitle)"
+            ) {
+                if !savedStyles.isEmpty {
+                    ForEach(savedStyles) { saved in
+                        Button {
+                            collections.requestApplyPageStyle(saved)
+                        } label: {
+                            let label = "\(saved.name) — \(saved.style.summary)"
+                            if matching?.name == saved.name {
+                                Label(label, systemImage: "checkmark")
+                            } else {
+                                Text(label)
+                            }
+                        }
+                    }
+                    Divider()
+                }
+
+                Button("Save as Page Style…", systemImage: "square.and.arrow.down") {
+                    collections.promptSavePageStyle()
+                }
+                .disabled(collections.pageStylesLoadError != nil)
+
+                if savedStyles.count == 1, let only = savedStyles.first {
+                    Button("Rename…", systemImage: "pencil") {
+                        collections.promptRenamePageStyle(only)
+                    }
+                    .disabled(collections.pageStylesLoadError != nil)
+
+                    Button("Remove…", systemImage: "trash", role: .destructive) {
+                        collections.promptRemovePageStyle(only)
+                    }
+                    .disabled(collections.pageStylesLoadError != nil)
+                } else if savedStyles.count > 1 {
+                    Menu("Rename…") {
+                        ForEach(savedStyles) { saved in
+                            Button(saved.name) {
+                                collections.promptRenamePageStyle(saved)
+                            }
+                        }
+                    }
+                    .disabled(collections.pageStylesLoadError != nil)
+
+                    Menu("Remove…") {
+                        ForEach(savedStyles) { saved in
+                            Button(saved.name, role: .destructive) {
+                                collections.promptRemovePageStyle(saved)
+                            }
+                        }
+                    }
+                    .disabled(collections.pageStylesLoadError != nil)
+                }
+
+                Divider()
+
+                Button("Reset to Defaults", systemImage: "arrow.counterclockwise") {
+                    collections.resetPageStyleToDefaults()
+                }
+                .disabled(!collections.canResetPageStyle)
+            }
+            .accessibilityIdentifier("lutty.collections.saveAs.pageStyle")
         }
     }
 

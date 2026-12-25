@@ -8,25 +8,25 @@ import LuttyCore
 import LuttyFoundation
 import UniformTypeIdentifiers
 
-public struct CollectionProofOptions: Equatable, Sendable {
-    public enum Page: String, CaseIterable, Sendable {
-        case a4, a5, letter, square
-
-        /// Short side, then long side, in points.
-        var size: CGSize {
-            switch self {
-            case .a4: CGSize(width: 595.28, height: 841.89)
-            case .a5: CGSize(width: 419.53, height: 595.28)
-            case .letter: CGSize(width: 612, height: 792)
-            case .square: CGSize(width: 595.28, height: 595.28)
-            }
+public extension CollectionPageSize {
+    /// Short side, then long side, in points.
+    var size: CGSize {
+        switch self {
+        case .a4: CGSize(width: 595.28, height: 841.89)
+        case .a5: CGSize(width: 419.53, height: 595.28)
+        case .letter: CGSize(width: 612, height: 792)
+        case .square: CGSize(width: 595.28, height: 595.28)
         }
     }
+}
+
+public struct CollectionProofOptions: Equatable, Sendable {
+    public typealias Page = CollectionPageSize
 
     public var page = Page.a4
     public var isPortrait = false
     /// Millimetres on every side.
-    public var margin = 15.0
+    public var margin = CollectionPageStyle.defaultMargin
     /// Each page's number, file name and time, in the bottom margin.
     public var captioned = false
     public var credited = false
@@ -36,7 +36,15 @@ public struct CollectionProofOptions: Equatable, Sendable {
 
     public init() {}
 
-    public static let margins = 0.0...50.0
+    public init(pageStyle: CollectionPageStyle) {
+        self.page = pageStyle.page
+        self.isPortrait = pageStyle.isPortrait
+        self.margin = pageStyle.margin
+        self.captioned = pageStyle.captioned
+        self.credited = pageStyle.credited
+    }
+
+    public static let margins = CollectionPageStyle.margins
     public static let lowResolutionPPI = 150
 
     public var pageSize: CGSize {
