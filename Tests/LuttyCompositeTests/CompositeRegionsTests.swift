@@ -831,6 +831,86 @@ struct CompositeRegionsTests {
         }
     }
 
+    /// A look at a class: a shared screen of real text beside the teacher, or something else in the same two boxes.
+    private func classLook(_ time: Double, showsPersonInScreen: Bool = false, tileInCamera: Bool = false) -> CompositeRegionSampleObservation {
+        let screen = CompositeRect(x: 0.02, y: 0.05, width: 0.70, height: 0.90)
+        let camera = CompositeRect(x: 0.74, y: 0.05, width: 0.24, height: 0.45)
+        return CompositeRegionSampleObservation(
+            timeSeconds: time,
+            faces: [CompositeRegionFaceObservation(rect: CompositeRect(x: 0.80, y: 0.12, width: 0.12, height: 0.25), confidence: 0.95)],
+            ocrTexts: showsPersonInScreen ? [] : [
+                CompositeRegionOCRText(text: "Lesson 4: Optics and Refraction", rect: CompositeRect(x: 0.08, y: 0.14, width: 0.45, height: 0.06)),
+                CompositeRegionOCRText(text: "Measure the index in glass and water", rect: CompositeRect(x: 0.08, y: 0.26, width: 0.45, height: 0.06)),
+            ],
+            panelMetrics: [
+                showsPersonInScreen ? CompositeRegionPanelMetrics(rect: screen, flatness: 0.2, edgeSharpness: 0.1, textureEnergy: 0.6)
+                    : CompositeRegionPanelMetrics(rect: screen, flatness: 0.85, edgeSharpness: 0.45, textureEnergy: 0.05),
+                CompositeRegionPanelMetrics(rect: camera, flatness: 0.20, edgeSharpness: 0.10, textureEnergy: 0.60),
+            ],
+            predetectedPanels: [screen, camera],
+            suddenChange: tileInCamera ? CompositeRect(x: 0.78, y: 0.30, width: 0.10, height: 0.18) : nil
+        )
+    }
+
+    /// Someone who takes the screen's box, or a tile that appears over the teacher, starts a part of its own. Answering
+    /// the parts before and after never shows it.
+    @Test(arguments: [true, false])
+    func someoneInTheSameBoxIsAskedAboutSeparately(inScreen: Bool) throws {
+        let looks = (0...15).map { index in
+            let isThere = (6...9).contains(index)
+            return classLook(Double(index) * 2, showsPersonInScreen: inScreen && isThere,
+                             tileInCamera: !inScreen && (index == 6 || index == 10))
+        }
+        let found = CompositeRegions.analyze(samples: looks, frameSize: CGSize(width: 640, height: 360),
+                                             durationSeconds: 30, recordingPath: "/tmp/class.mp4")
+        var project = CompositeProject.fromSingleRecording(
+            recordingPath: "/tmp/class.mp4", stretches: found.stretches, durationSeconds: 30, hasAudio: false,
+            hideIgnoredRegions: true, checkedRanges: found.checkedRanges)
+        for issue in CompositeRegions.privacyIssues(in: project) {
+            let hasPerson = issue.startSeconds < 18 && (issue.endSeconds ?? 30) > 12
+            if let camera = issue.cameraOptions.first, !hasPerson {
+                #expect(issue.canShowScreen)
+                project = project.answeringPrivacyIssue(issue, with: .showScreenAndCamera(sourceID: camera.id))
+            }
+        }
+        func shown(_ time: Double) -> Int {
+            CompositeRegions.shownRects(in: project, sourcePath: "/tmp/class.mp4", atNativeSeconds: time).count
+        }
+        #expect(shown(4) == 2 && shown(27) == 2)
+        for time in stride(from: 12.0, through: 18, by: 0.5) { #expect(shown(time) == 0, "At \(time) s") }
+    }
+
+    /// A layout that only one look found is not shown up to its neighbours, which found something else.
+    @Test func aLayoutSeenOnceStaysCovered() {
+        let person = CompositeRegionSampleObservation(
+            timeSeconds: 14, faces: [CompositeRegionFaceObservation(rect: CompositeRect(x: 0.35, y: 0.2, width: 0.3, height: 0.45), confidence: 0.96)],
+            predetectedPanels: [.full])
+        let looks = [0, 2, 4, 6, 8].map { person.at($0) } + [classLook(12)] + [16, 18, 20, 22].map { person.at($0) }
+        let found = CompositeRegions.analyze(samples: looks, frameSize: CGSize(width: 640, height: 360),
+                                             durationSeconds: 24, recordingPath: "/tmp/class.mp4")
+        #expect(found.stretches.filter { $0.startSeconds < 16 && $0.endSeconds > 8 }.allSatisfy { $0.regions.isEmpty })
+    }
+
+    /// A cut whose length rounds must not leave the next part of the recording blank.
+    @Test func aCutBeforeAnsweringKeepsTheTeacher() throws {
+        let teacher = CompositeRect(x: 0.02, y: 0.03, width: 0.96, height: 0.94)
+        var project = CompositeProject.fromSingleRecording(
+            recordingPath: "/tmp/class.mp4",
+            stretches: [
+                CompositeRegionStretch(id: "a", startSeconds: 0, endSeconds: 14, regions: [
+                    CompositeDetectedRegion(id: "screen", role: .screen, rect: teacher, confidence: 0.98)]),
+                CompositeRegionStretch(id: "b", startSeconds: 14, endSeconds: 30, regions: [
+                    CompositeDetectedRegion(id: "teacher", role: .camera, rect: teacher)], isUnsure: true),
+            ],
+            durationSeconds: 30, hasAudio: false, hideIgnoredRegions: true,
+            checkedRanges: [CompositeCheckedTimeRange(startSeconds: 0, endSeconds: 30)])
+        project = try CompositePlanner.removing([5..<12.337127], from: project)
+        let issue = try #require(CompositeRegions.privacyIssues(in: project).first)
+        let camera = try #require(issue.cameraOptions.first?.id)
+        project = project.answeringPrivacyIssue(issue, with: .confirmCamera(sourceID: camera))
+        #expect(project.scenes.last?.cameraSourceID == camera)
+    }
+
     @Test func audioCarrierRebalanceAndUniqueIgnoreIDs() throws {
         // Removing the source that carries the recording's sound hands its audio edits and level to another one.
         let stretch = CompositeRegionStretch(
@@ -1068,7 +1148,7 @@ struct CompositeRegionsTestsMedia {
         #expect(detected.silenceTrimStart == nil && detected.silenceTrimEnd == nil)
 
         // 4b. A 12-second class clip with a clear shared screen (real slide text) and a learner who appears
-        //     for 2 seconds only (t = 6.0..8.0) is caught by default 2s scanning, refused while unchecked,
+        //     for 2 seconds (t = 6.0..8.0) and again for a third of a second between two looks (9.5 s) is caught, refused while unchecked,
         //     covered on single-frame inspection, and exports with ZERO learner pixels while keeping the slide.
         let slideW = 480
         let slideH = 270
@@ -1090,8 +1170,8 @@ struct CompositeRegionsTestsMedia {
             frameRate: extraFPS,
             frameCount: 72, // 12.0 seconds at 6 fps
             colorForPixel: { frameIndex, x, y in
-                if (36..<48).contains(frameIndex) {
-                    // 2-second-only learner appearance (6.0s..8.0s): two bright magenta tiles.
+                if (36..<48).contains(frameIndex) || (57..<59).contains(frameIndex) {
+                    // Learner appearances: two bright magenta tiles.
                     let inLeftTile = (24..<220).contains(x) && (24..<150).contains(y)
                     let inRightTile = (260..<456).contains(x) && (24..<150).contains(y)
                     return (inLeftTile || inRightTile) ? (235, 30, 225) : (0, 0, 0)
@@ -1223,5 +1303,13 @@ struct CompositeRegionsTestsMedia {
         let splitCam = splitPixels[0.13, 0.215]
         #expect(splitFocus.g > splitFocus.r + 50 && splitFocus.g > splitFocus.b + 50)
         #expect(splitCam.r > splitCam.g + 50 && splitCam.r > splitCam.b + 50)
+    }
+}
+
+private extension CompositeRegionSampleObservation {
+    func at(_ time: Double) -> Self {
+        var copy = self
+        copy.timeSeconds = time
+        return copy
     }
 }

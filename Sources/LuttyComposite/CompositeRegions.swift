@@ -389,6 +389,8 @@ public struct CompositeRegionSampleObservation: Codable, Equatable, Hashable, Se
     public var predetectedPanels: [CompositeRect]?
     /// Optional tiny per-panel luma thumbnails for person-change checks when name labels disappear.
     public var tileThumbnails: [CompositeRegionTileThumbnail]
+    /// Where a tile appeared or went away in one step just before this frame, if one did.
+    public var suddenChange: CompositeRect?
 
     public init(
         timeSeconds: Double,
@@ -400,7 +402,8 @@ public struct CompositeRegionSampleObservation: Codable, Equatable, Hashable, Se
         ocrTexts: [CompositeRegionOCRText] = [],
         panelMetrics: [CompositeRegionPanelMetrics] = [],
         predetectedPanels: [CompositeRect]? = nil,
-        tileThumbnails: [CompositeRegionTileThumbnail] = []
+        tileThumbnails: [CompositeRegionTileThumbnail] = [],
+        suddenChange: CompositeRect? = nil
     ) {
         self.timeSeconds = timeSeconds
         self.rowEdgeProfile = rowEdgeProfile
@@ -412,6 +415,7 @@ public struct CompositeRegionSampleObservation: Codable, Equatable, Hashable, Se
         self.panelMetrics = panelMetrics
         self.predetectedPanels = predetectedPanels
         self.tileThumbnails = tileThumbnails
+        self.suddenChange = suddenChange
     }
 }
 
@@ -1249,7 +1253,17 @@ public enum CompositeRegions {
     private struct EvaluatedSample {
         let timeSeconds: Double
         let panels: [SampleClassifiedPanel]
+        let suddenChange: CompositeRect?
+
+        /// Whether the sudden change happened inside a camera picture, where someone else may have appeared.
+        var changesACamera: Bool {
+            guard let suddenChange else { return false }
+            return panels.contains { $0.role == .camera && CompositeRegions.overlapFraction(of: suddenChange, inside: $0.rect) >= 0.5 }
+        }
     }
+
+    /// Note of a part whose camera picture changed suddenly. Its row is never joined to another one.
+    static let suddenChangeNote = "Someone may have appeared"
 
     private enum TimelineSample {
         case good(EvaluatedSample)
@@ -1371,7 +1385,7 @@ public enum CompositeRegions {
                     lumaThumbnail: matchedThumb?.luma
                 )
             }
-            return EvaluatedSample(timeSeconds: sample.timeSeconds, panels: classified)
+            return EvaluatedSample(timeSeconds: sample.timeSeconds, panels: classified, suddenChange: sample.suddenChange)
         }
 
         // 2. Merge decoded samples and decode failures into one ordered timeline.
@@ -1389,6 +1403,8 @@ public enum CompositeRegions {
         //    split on ordinary movement, and checking consecutive frames for abrupt camera cuts.
         var segments: [RawSegment] = []
         var segmentCameraNames: [String?] = []
+        /// Segments with a sudden change inside a camera picture at either end.
+        var suddenSegments: Set<Int> = []
         for entry in timeline {
             switch entry {
             case let .failed(t):
@@ -1402,6 +1418,7 @@ public enum CompositeRegions {
                 if case var .good(existing) = segments.last,
                    let anchor = existing.first,
                    let previous = existing.last,
+                   !sample.changesACamera,
                    let updatedNames = matchLayoutContinuingSegment(
                        anchor: anchor.panels,
                        previous: previous.panels,
@@ -1412,6 +1429,7 @@ public enum CompositeRegions {
                     segments[segments.count - 1] = .good(existing)
                     segmentCameraNames = updatedNames
                 } else {
+                    if sample.changesACamera { suddenSegments.formUnion([segments.count - 1, segments.count]) }
                     segments.append(.good([sample]))
                     segmentCameraNames = significantPanels(sample.panels).map {
                         $0.role == .camera ? normalizedParticipantName(from: $0.label) : nil
@@ -1480,6 +1498,7 @@ public enum CompositeRegions {
             let samples: [EvaluatedSample]?
             let isUnsure: Bool
             let fallbackLabel: String
+            var note: String?
         }
 
         let explicitMinPad = boundaryPadSeconds.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil } ?? 0.0
@@ -1497,124 +1516,41 @@ public enum CompositeRegions {
         }
 
         var planned: [PlannedStretch] = []
-        var pendingUnsure: [RawSegment] = []
         var cursor = 0.0
 
-        func flushPendingUnsure(from rangeStart: Double, to rangeEnd: Double) {
-            let spanEnd = max(rangeStart, rangeEnd)
-            guard spanEnd - rangeStart > 1e-4 else {
-                pendingUnsure.removeAll()
-                return
-            }
-            if pendingUnsure.isEmpty {
-                planned.append(PlannedStretch(
-                    start: rangeStart,
-                    end: spanEnd,
-                    samples: nil,
-                    isUnsure: true,
-                    fallbackLabel: "Layout changed"
-                ))
-                return
-            }
-            if pendingUnsure.count == 1 {
-                let seg = pendingUnsure[0]
-                switch seg {
-                case let .good(group):
-                    planned.append(PlannedStretch(
-                        start: rangeStart,
-                        end: spanEnd,
-                        samples: group,
-                        isUnsure: true,
-                        fallbackLabel: "Unsure section"
-                    ))
-                case .failed:
-                    planned.append(PlannedStretch(
-                        start: rangeStart,
-                        end: spanEnd,
-                        samples: nil,
-                        isUnsure: true,
-                        fallbackLabel: "Frame could not be read"
-                    ))
-                }
-                pendingUnsure.removeAll()
-                return
-            }
-
-            let count = pendingUnsure.count
-            var segCursor = rangeStart
-            for (pIdx, seg) in pendingUnsure.enumerated() {
-                let segEnd: Double
-                if pIdx == count - 1 {
-                    segEnd = spanEnd
-                } else {
-                    let nextSeg = pendingUnsure[pIdx + 1]
-                    let mid = (seg.lastTime + nextSeg.firstTime) * 0.5
-                    let minSlice = (spanEnd - segCursor) / Double(count - pIdx)
-                    let clamped = min(spanEnd - 1e-3 * Double(count - 1 - pIdx), max(segCursor + 1e-3, mid))
-                    segEnd = (clamped > segCursor + 1e-4 && clamped < spanEnd - 1e-4)
-                        ? clamped
-                        : (segCursor + minSlice)
-                }
-                if segEnd > segCursor + 1e-4 {
-                    switch seg {
-                    case let .good(group):
-                        planned.append(PlannedStretch(
-                            start: segCursor,
-                            end: segEnd,
-                            samples: group,
-                            isUnsure: true,
-                            fallbackLabel: "Unsure section"
-                        ))
-                    case .failed:
-                        planned.append(PlannedStretch(
-                            start: segCursor,
-                            end: segEnd,
-                            samples: nil,
-                            isUnsure: true,
-                            fallbackLabel: "Frame could not be read"
-                        ))
-                    }
-                    segCursor = segEnd
-                }
-            }
-            pendingUnsure.removeAll()
+        /// A layout holds only between two looks that both found it. Time between looks that differ, and a layout found
+        /// by one look alone, has no regions and stays covered.
+        func cover(to end: Double, label: String = "Layout changed") {
+            guard end - cursor > 1e-4 else { return }
+            planned.append(PlannedStretch(start: cursor, end: end, samples: nil, isUnsure: true, fallbackLabel: label))
+            cursor = end
         }
 
         for (idx, seg) in segments.enumerated() {
-            if let confirmed = confirmedSpans[idx], case let .good(group) = seg {
-                let cStart = max(cursor, confirmed.start)
-                let cEnd = max(cStart, confirmed.end)
-                if cEnd - cStart > 0.02 {
-                    if cStart > cursor + 1e-4 {
-                        flushPendingUnsure(from: cursor, to: cStart)
-                    } else {
-                        pendingUnsure.removeAll()
-                    }
-                    planned.append(PlannedStretch(
-                        start: cStart,
-                        end: cEnd,
-                        samples: group,
-                        isUnsure: false,
-                        fallbackLabel: "Section"
-                    ))
-                    cursor = cEnd
-                } else {
-                    pendingUnsure.append(seg)
-                }
-            } else {
-                pendingUnsure.append(seg)
+            switch seg {
+            case let .failed(first, last):
+                cover(to: first)
+                cover(to: idx == segments.count - 1 ? effectiveEnd : max(last, segments[idx + 1].firstTime),
+                      label: "Frame could not be read")
+            case let .good(group):
+                let confirmed = confirmedSpans[idx]
+                let start = max(cursor, confirmed?.start ?? (idx == 0 ? 0 : group[0].timeSeconds))
+                let end = confirmed?.end ?? (idx == segments.count - 1 ? effectiveEnd : group[group.count - 1].timeSeconds)
+                guard group.count >= 2, end - start > 0.02 else { continue }
+                cover(to: start)
+                let isSudden = suddenSegments.contains(idx)
+                planned.append(PlannedStretch(
+                    start: start, end: end, samples: group, isUnsure: confirmed == nil || isSudden,
+                    fallbackLabel: "Section", note: isSudden ? suddenChangeNote : nil))
+                cursor = end
             }
         }
-
-        if cursor < effectiveEnd - 1e-4 || planned.isEmpty {
-            let tailEnd = max(cursor + 0.001, effectiveEnd)
-            flushPendingUnsure(from: cursor, to: tailEnd)
-        }
+        cover(to: planned.isEmpty ? max(0.001, effectiveEnd) : effectiveEnd)
 
         let multiStretch = planned.count > 1
         let stretches: [CompositeRegionStretch] = planned.enumerated().map { idx, item in
             if let group = item.samples, !group.isEmpty {
-                return buildStretch(
+                var stretch = buildStretch(
                     index: idx,
                     multiStretch: multiStretch,
                     startSeconds: item.start,
@@ -1623,6 +1559,8 @@ public enum CompositeRegions {
                     frameSize: frameSize,
                     isUnsure: item.isUnsure
                 )
+                stretch.note = item.note
+                return stretch
             } else {
                 return makeUnsureStretch(
                     index: idx,
@@ -1843,7 +1781,9 @@ public enum CompositeRegions {
             let rect = clampedRect(rawRect) ?? .full
             let pxW = max(1, Int((rect.width * Double(frameSize.width)).rounded()))
             let pxH = max(1, Int((rect.height * Double(frameSize.height)).rounded()))
-            let avgConf = cluster.confidences.reduce(0, +) / Double(max(1, cluster.confidences.count))
+            // A screen is only as certain as its least certain look, so a learner in its place never averages away.
+            let avgConf = cluster.role == .screen ? cluster.confidences.min() ?? 0
+                : cluster.confidences.reduce(0, +) / Double(max(1, cluster.confidences.count))
             let stabilityBoost = Double(cluster.rects.count) / Double(max(1, samples.count))
             let finalConf = min(0.99, max(0.05, avgConf * (0.75 + 0.25 * stabilityBoost)))
 
@@ -1936,6 +1876,11 @@ public enum CompositeRegions {
 
             for (idxB, panelB) in b.enumerated() where !usedB.contains(idxB) {
                 guard panelA.role == panelB.role && iou(panelA.rect, panelB.rect) >= 0.65 else { continue }
+                // The same box that no longer looks like a shared screen may be a person.
+                if panelA.role == .screen,
+                   (panelA.confidence >= minimumConfidentScreenConfidence) != (panelB.confidence >= minimumConfidentScreenConfidence) {
+                    continue
+                }
                 if panelA.role == .camera {
                     let nameB = normalizedParticipantName(from: panelB.label)
                     if let knownName, let nameB {
@@ -2550,7 +2495,10 @@ public enum CompositeRegions {
             func sameRowSignature(_ lhs: [CompositeSource], _ rhs: [CompositeSource]) -> Bool {
                 let lhsScreens = lhs.filter { $0.role == .screen }
                 let rhsScreens = rhs.filter { $0.role == .screen }
-                guard lhsScreens.isEmpty == rhsScreens.isEmpty else { return false }
+                guard lhsScreens.isEmpty == rhsScreens.isEmpty,
+                      Set(lhsScreens.map { ($0.region?.confidence ?? 1) >= minimumConfidentScreenConfidence })
+                        == Set(rhsScreens.map { ($0.region?.confidence ?? 1) >= minimumConfidentScreenConfidence })
+                else { return false }
                 let lhsCams = lhs.filter { $0.role == .camera }
                 let rhsCams = rhs.filter { $0.role == .camera }
                 guard lhsCams.count == rhsCams.count else { return false }
@@ -2578,7 +2526,7 @@ public enum CompositeRegions {
             var idx = 0
             while idx < uncheckedStretches.count {
                 let first = uncheckedStretches[idx]
-                var groupStart = first.startSeconds
+                let groupStart = first.startSeconds
                 var groupEnd = first.endSeconds
                 var groupSources = sourcesIn(first)
                 var groupIgnores = ignoresIn(first)
@@ -2597,6 +2545,7 @@ public enum CompositeRegions {
 
                     let canAbsorbEmptyGap = (first.isUnsure || candidate.isUnsure) && (!groupHasMedia || !candHasMedia)
                     let sameAnswer = groupHasMedia && candHasMedia && sameRowSignature(groupSources, candSources)
+                        && groupNote != suddenChangeNote && candidate.note != suddenChangeNote
                     guard canAbsorbEmptyGap || sameAnswer else { break }
 
                     groupEnd = max(groupEnd, candidate.endSeconds)
@@ -3013,7 +2962,7 @@ public enum CompositeRegions {
                     stretches[idx].confirmedCameraID = confirmedCameraID
                     showedAny = true
                     for sIdx in copy.scenes.indices where copy.scenes[sIdx].layoutID != "title-card" && copy.scenes[sIdx].titleCard == nil {
-                        let native = CompositeProject.nativeTime(for: screenSource, atMasterSeconds: copy.scenes[sIdx].startSeconds)
+                        let native = CompositeProject.nativeTime(for: screenSource, atMasterSeconds: copy.scenes[sIdx].startSeconds + CompositeProject.sceneProbeSeconds)
                         if st.covers(timeSeconds: native) {
                             copy.scenes[sIdx].focusSourceID = screenSource.id
                             copy.scenes[sIdx].cameraSourceID = confirmedCameraID

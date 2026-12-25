@@ -362,7 +362,7 @@ extension CompositeProject {
                 continue
             }
             let t = copy.scenes[sIdx].startSeconds
-            let native = updatedTarget.map { Self.nativeTime(for: $0, atMasterSeconds: t) } ?? t
+            let native = updatedTarget.map { Self.nativeTime(for: $0, atMasterSeconds: t + Self.sceneProbeSeconds) } ?? t
             if targetRegion?.covers(timeSeconds: native) ?? true {
                 copy.scenes[sIdx].cameraSourceID = targetID
                 if copy.scenes[sIdx].focusSourceID == nil, let confidentScreenID {
@@ -393,7 +393,7 @@ extension CompositeProject {
                 continue
             }
             let t = copy.scenes[sIdx].startSeconds
-            let native = Self.nativeTime(for: updatedSource, atMasterSeconds: t)
+            let native = Self.nativeTime(for: updatedSource, atMasterSeconds: t + Self.sceneProbeSeconds)
             let isActive = updatedSource.region?.covers(timeSeconds: native) ?? true
 
             if previousRole == .camera && newRole != .camera {

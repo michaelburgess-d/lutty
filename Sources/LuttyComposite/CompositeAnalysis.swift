@@ -136,11 +136,64 @@ public enum CompositeAnalysis {
     /// Modest regular interval at which full Vision face/text + panel analysis runs even when frames are static.
     public static let periodicFullAnalysisIntervalSeconds: Double = 60.0
 
+    /// A frame's colours at 64 × 36 points, to notice between looks that something appeared.
+    private struct FrameGlance {
+        static let columns = 64, rows = 36
+        let time: Double
+        let colours: [UInt8]
+
+        init?(_ pixels: CVPixelBuffer, at time: Double) {
+            guard CVPixelBufferGetPixelFormatType(pixels) == kCVPixelFormatType_32BGRA,
+                  CVPixelBufferLockBaseAddress(pixels, .readOnly) == kCVReturnSuccess else { return nil }
+            defer { CVPixelBufferUnlockBaseAddress(pixels, .readOnly) }
+            guard let base = CVPixelBufferGetBaseAddress(pixels)?.assumingMemoryBound(to: UInt8.self) else { return nil }
+            let width = CVPixelBufferGetWidth(pixels), height = CVPixelBufferGetHeight(pixels)
+            let stride = CVPixelBufferGetBytesPerRow(pixels)
+            self.time = time
+            colours = [UInt8](unsafeUninitializedCapacity: Self.columns * Self.rows * 3) { buffer, count in
+                for row in 0..<Self.rows {
+                    let line = base + ((row * 2 + 1) * height / (Self.rows * 2)) * stride
+                    for column in 0..<Self.columns {
+                        let pixel = line + ((column * 2 + 1) * width / (Self.columns * 2)) * 4
+                        for channel in 0..<3 { buffer[count + channel] = pixel[channel] }
+                        count += 3
+                    }
+                }
+            }
+        }
+
+        /// The share of points that changed, and the box around them with how much of it changed.
+        func change(since other: FrameGlance) -> (share: Double, box: CompositeRect, fill: Double)? {
+            var changed = 0
+            var left = Self.columns, right = -1, top = Self.rows, bottom = -1
+            colours.withUnsafeBufferPointer { new in
+                other.colours.withUnsafeBufferPointer { old in
+                    for point in 0..<(Self.columns * Self.rows) {
+                        let i = point * 3
+                        guard abs(Int(new[i]) - Int(old[i])) > 40 || abs(Int(new[i + 1]) - Int(old[i + 1])) > 40
+                            || abs(Int(new[i + 2]) - Int(old[i + 2])) > 40 else { continue }
+                        changed += 1
+                        let column = point % Self.columns, row = point / Self.columns
+                        left = min(left, column); right = max(right, column)
+                        top = min(top, row); bottom = max(bottom, row)
+                    }
+                }
+            }
+            guard changed > 0 else { return nil }
+            let width = right - left + 1, height = bottom - top + 1
+            return (Double(changed) / Double(Self.columns * Self.rows),
+                    CompositeRect(x: Double(left) / Double(Self.columns), y: Double(top) / Double(Self.rows),
+                                  width: Double(width) / Double(Self.columns), height: Double(height) / Double(Self.rows)),
+                    Double(changed) / Double(width * height))
+        }
+    }
+
     /// Scans the whole recording sequentially with `AVAssetReader` at roughly `defaultScanStepSeconds`
     /// intervals (with `sampleCount` acting as a minimum floor that cannot reduce coverage). Runs full Vision
     /// face/text and panel analysis on every sampled frame, skipping only when a frame is practically identical
     /// to the last analysed frame under a strict local 16×9 grid check (and never skipping past
-    /// `periodicFullAnalysisIntervalSeconds` or at start/end). Records actual decoded frame timestamps, scans
+    /// `periodicFullAnalysisIntervalSeconds` or at start/end). Every frame between those looks is compared with the one
+    /// before it and one about half a second earlier, and a change big enough to be a person's tile gets its own look. Records actual decoded frame timestamps, scans
     /// audio silence bounds, and returns the analyzed `CompositeRegionDetectionResult`.
     public static func detectRegions(
         at recordingURL: URL,
@@ -294,7 +347,31 @@ public enum CompositeAnalysis {
             }
         }
 
-        func analyzeSampleBuffer(_ sampleBuffer: CMSampleBuffer, at actualSec: Double, forceFull: Bool) -> Bool {
+        var previousFrame: (buffer: CMSampleBuffer, glance: FrameGlance)?
+        var earlierGlance: FrameGlance?
+
+        /// Whether this frame needs its own look, after taking one at the last frame before a sudden change. `tile` is
+        /// where a solid tile appeared or went away in one step, which movement in a picture doesn't look like.
+        func change(at glance: FrameGlance) -> (needsLook: Bool, tile: CompositeRect?) {
+            guard let previous = previousFrame else { return (false, nil) }
+            var found: (needsLook: Bool, tile: CompositeRect?) = (false, nil)
+            if let change = glance.change(since: previous.glance), change.share >= 0.008, change.fill >= 0.35 {
+                found = (true, change.fill >= 0.6 ? change.box : nil)
+                if let last = observations.last, previous.glance.time > last.timeSeconds + 1e-4 {
+                    _ = analyzeSampleBuffer(previous.buffer, at: previous.glance.time, forceFull: false, isExtra: true)
+                }
+            } else if let earlierGlance, glance.time - earlierGlance.time >= 0.5 {
+                if let change = glance.change(since: earlierGlance), change.share >= 0.02 { found.needsLook = true }
+            } else {
+                return found
+            }
+            earlierGlance = glance
+            return found
+        }
+
+        /// `isExtra` looks fall between the regular ones and don't count towards how much was looked at.
+        func analyzeSampleBuffer(_ sampleBuffer: CMSampleBuffer, at actualSec: Double, forceFull: Bool,
+                                 suddenChange: CompositeRect? = nil, isExtra: Bool = false) -> Bool {
             guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer),
                   let cgImage = renderAnalysisCGImage(
                       from: pixelBuffer,
@@ -324,7 +401,7 @@ public enum CompositeAnalysis {
                 canReuseLast = false
             }
 
-            let observation: CompositeRegionSampleObservation
+            var observation: CompositeRegionSampleObservation
             if canReuseLast, var reused = lastSampledObservation {
                 reused.timeSeconds = actualSec
                 observation = reused
@@ -334,14 +411,18 @@ public enum CompositeAnalysis {
                 lastFullSec = actualSec
                 lastFullRaster = compareRaster
             }
+            observation.suddenChange = suddenChange
 
             if let prev = observations.last, abs(prev.timeSeconds - actualSec) < 1e-4 {
                 observations[observations.count - 1] = observation
             } else {
                 observations.append(observation)
             }
-            decodedScanTimes.append(actualSec)
-            lastSampledSec = actualSec
+            if !isExtra {
+                decodedScanTimes.append(actualSec)
+                lastSampledSec = actualSec
+            }
+            observation.suddenChange = nil
             lastSampledObservation = observation
             sawDecodeFailureSinceLastSample = false
             return true
@@ -396,7 +477,17 @@ public enum CompositeAnalysis {
                     let frameDur = (dur.isNumeric && dur.seconds.isFinite && dur.seconds > 0) ? dur.seconds : 0.0
                     lastDecodedEndSec = max(lastDecodedEndSec, min(durationSeconds, actualSec + frameDur))
 
+                    let glance = CMSampleBufferGetImageBuffer(sampleBuffer).flatMap { FrameGlance($0, at: actualSec) }
+                    let seen: (needsLook: Bool, tile: CompositeRect?) = glance.map { change(at: $0) } ?? (false, nil)
+                    let suddenChange = seen.tile.map { preferredTransform.isIdentity ? $0 : .full }
+                    previousFrame = glance.map { (sampleBuffer, $0) }
+                    if earlierGlance == nil { earlierGlance = glance }
+
                     if lastSampledSec != nil && actualSec < nextTargetTime - 1e-4 {
+                        if seen.needsLook {
+                            _ = analyzeSampleBuffer(sampleBuffer, at: actualSec, forceFull: false,
+                                                    suddenChange: suddenChange, isExtra: true)
+                        }
                         // Only hold the final trailing buffer near EOF so normal scanning holds zero buffers.
                         if actualSec >= max(0.0, durationSeconds - effectiveStep) {
                             trailingBuffer = sampleBuffer
@@ -414,7 +505,7 @@ public enum CompositeAnalysis {
                     }
 
                     let isFirst = (lastSampledSec == nil)
-                    _ = analyzeSampleBuffer(sampleBuffer, at: actualSec, forceFull: isFirst)
+                    _ = analyzeSampleBuffer(sampleBuffer, at: actualSec, forceFull: isFirst, suddenChange: suddenChange)
                     nextTargetTime = actualSec + effectiveStep
                     progress?(0.90 * min(1.0, actualSec / durationSeconds))
                 }

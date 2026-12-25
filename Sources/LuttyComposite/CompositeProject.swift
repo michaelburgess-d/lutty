@@ -2383,6 +2383,10 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
         return "\(base)-\(n)"
     }
 
+    /// How far into a scene to look for the part of the recording it shows. After a cut, rounding can put the scene's
+    /// exact start just before that part.
+    static let sceneProbeSeconds = 0.01
+
     /// Converts a master-timeline timestamp to source-native seconds accounting for its offset, trim and removed ranges.
     public static func nativeTime(for source: CompositeSource, atMasterSeconds masterSeconds: Double) -> Double {
         let trimStart = source.trimStartSeconds ?? 0
