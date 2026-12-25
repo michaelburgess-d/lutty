@@ -426,6 +426,60 @@ def export_quick(cli, root):
     assert cli.call("shared", "list", without_workspace=True, env_overrides=shared_env)["count"] == 0
     assert not thumb_path.exists()
 
+    # Trimmed clip + `export run --enqueue`: Reel creation (`unify run`) adds nothing to Shared,
+    # exporting a trimmed clip via `--enqueue` records one entry, and `shared open` preserves the trim.
+    clip_path = root / "shared-clip.mp4"
+    cli.call(
+        "unify", "run", clip_path, first, second,
+        "--options", '{"style":"slideshow","draft":true,"fps":24,"photoSeconds":1.0}',
+        without_workspace=True, env_overrides=shared_env,
+    )
+    assert clip_path.is_file()
+    assert cli.call("shared", "list", without_workspace=True, env_overrides=shared_env)["count"] == 0
+
+    cli.call("media", "add", clip_path)
+    cli.call("media", "select", clip_path)
+    cli.call("grade", "auto", "off")
+    full_timeline = cli.call("timeline", "inspect")
+    trim_split = cli.call("timeline", "split", "0.8")
+    cli.call("timeline", "delete", trim_split["segments"][0]["id"])
+    expected_timeline = cli.call("timeline", "inspect")
+    assert expected_timeline["totalDuration"] < full_timeline["totalDuration"] - 0.5, (expected_timeline, full_timeline)
+
+    enqueued = cli.call(
+        "export", "run", root / "shared-clip-out",
+        "--preset", "custom",
+        "--settings", '{"longEdge":160}',
+        "--enqueue",
+        env_overrides=shared_env,
+    )
+    assert len(enqueued["jobs"]) == 1, enqueued
+    enqueued_id = enqueued["jobs"][0]["id"]
+    waited = cli.call("export", "wait", enqueued_id, "--seconds", "30", env_overrides=shared_env)
+    assert waited["status"] == "done", waited
+
+    listed_clip = cli.call("shared", "list", without_workspace=True, env_overrides=shared_env)
+    assert listed_clip["count"] == 1, listed_clip
+    clip_entry = listed_clip["items"][0]
+    assert clip_entry["isVideo"] is True and clip_entry["originalAvailable"] is True, clip_entry
+
+    reopened_clip_proj = root / "reopened-clip.luttyproj"
+    cli.call(
+        "shared", "open", clip_entry["id"], "--project", reopened_clip_proj,
+        without_workspace=True, env_overrides=shared_env,
+    )
+    reopened_timeline = cli.call(
+        "--project", reopened_clip_proj, "timeline", "inspect",
+        without_workspace=True, env_overrides=shared_env,
+    )
+    assert abs(reopened_timeline["totalDuration"] - expected_timeline["totalDuration"]) < 0.05, (
+        reopened_timeline, expected_timeline
+    )
+    assert len(reopened_timeline["segments"]) == len(expected_timeline["segments"]), (
+        reopened_timeline, expected_timeline
+    )
+    assert reopened_timeline["totalDuration"] < full_timeline["totalDuration"] - 0.5, reopened_timeline
+
 
 @scenario(name="export_sets", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("export",))
 def export_sets(cli, root):

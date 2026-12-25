@@ -349,6 +349,8 @@ struct WorkspaceState: Codable {
         var deliveries: [DeliveryRecord]?
         var groupID: String? = nil
         var groupName: String? = nil
+        var projectID: UUID? = nil
+        var projectPath: String? = nil
     }
 
     static func path(_ value: String) -> String { CanonicalPath.standardized(value) }

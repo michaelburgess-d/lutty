@@ -490,8 +490,10 @@ extension Workspace {
             projectSession.unresolvedMedia.finishLoading(present: media)
             missingFiles = missingIncludingUnresolved(missingFiles)
             restoreProjectSelection(viewState: viewState, manifest: manifest, resolved: resolved)
+            projectSession.finishInitialMediaLoad()
         }
         if let linkedFolder = opened.resolvedLinkedFolder {
+            projectSession.isLoadingInitialMedia = true
             openFolder(linkedFolder, opensProject: true) { [weak self] in
                 guard let self, projectSession.mountID == mountID else { return }
                 // One removed while the folder was being read stays out.

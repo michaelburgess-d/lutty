@@ -35,7 +35,7 @@ enum SharedCommands {
         guard let item = await SharedHistoryStore.shared.item(id: id) else {
             throw CLIError.failed("E_NOT_FOUND", "No shared item matches '\(command.arguments[0])'.")
         }
-        let resolved = SharedHistoryStore.shared.resolve(item)
+        let resolved = await SharedHistoryStore.shared.resolveForOpen(item)
         var result = summaryJSON(resolved)
         result["edit"] = try json(item.edit.withoutBookmark())
         return result
@@ -49,7 +49,7 @@ enum SharedCommands {
         guard let item = await SharedHistoryStore.shared.item(id: id) else {
             throw CLIError.failed("E_NOT_FOUND", "No shared item matches '\(command.arguments[0])'.")
         }
-        let resolved = SharedHistoryStore.shared.resolve(item)
+        let resolved = await SharedHistoryStore.shared.resolveForOpen(item)
         guard resolved.hasOriginalOnThisMac else {
             throw CLIError.failed("E_MEDIA", "The original for this shared item is not on this Mac.")
         }
@@ -132,37 +132,48 @@ enum SharedCommands {
 
     // MARK: - Recording Completed CLI Shares
 
-    /// Records completed `export run` / `export quick` jobs into `SharedHistoryStore`. Never throws or fails an export.
-    static func recordCompletedExports(
-        jobs: [WorkspaceState.Job],
-        projectID: UUID? = nil,
-        projectPath: String? = nil
+    /// Records a single completed queued export job (`export run`, `export quick`, `export retry`,
+    /// `export batch`, `export split`, `export carousel`) into `SharedHistoryStore`. Never throws.
+    static func recordCompletedJob(_ job: WorkspaceState.Job, outputs: [URL]) async {
+        guard let recipe = job.recipe, !outputs.isEmpty else { return }
+        let sourceURL = URL(fileURLWithPath: job.file).standardizedFileURL
+        let presetID = recipe.preset
+        let presetTitle = (try? Preset.named(presetID))?.title ?? presetID
+        let edit = ProjectWorkspaceBridge.libraryEdit(from: recipe.decision, preserving: nil)
+        _ = await SharedHistoryStore.recordShareOffMain(
+            store: .shared,
+            source: sourceURL,
+            outputs: outputs,
+            edit: edit,
+            destinationID: presetID,
+            destinationName: presetTitle,
+            projectID: job.projectID,
+            projectPath: job.projectPath
+        )
+    }
+
+    /// Records a completed `project export` Photo & Video output into `SharedHistoryStore`. Never throws.
+    static func recordProjectExport(
+        source: URL,
+        outputs: [URL],
+        decision: Decision,
+        presetID: String,
+        projectID: UUID,
+        projectPath: String
     ) async {
-        let doneJobs = jobs.filter { $0.status == "done" }
-        guard !doneJobs.isEmpty else { return }
-        for job in doneJobs {
-            guard let recipe = job.recipe else { continue }
-            let sourceURL = URL(fileURLWithPath: job.file).standardizedFileURL
-            let outputs: [URL]
-            if let split = job.carouselSplitOutputs, !split.isEmpty {
-                outputs = split.map { URL(fileURLWithPath: $0).standardizedFileURL }
-            } else {
-                outputs = [URL(fileURLWithPath: job.output).standardizedFileURL]
-            }
-            let presetID = recipe.preset
-            let presetTitle = (try? Preset.named(presetID))?.title ?? presetID
-            let edit = ProjectWorkspaceBridge.libraryEdit(from: recipe.decision, preserving: nil)
-            _ = await SharedHistoryStore.recordShareOffMain(
-                store: .shared,
-                source: sourceURL,
-                outputs: outputs,
-                edit: edit,
-                destinationID: presetID,
-                destinationName: presetTitle,
-                projectID: projectID,
-                projectPath: projectPath
-            )
-        }
+        guard !outputs.isEmpty else { return }
+        let presetTitle = (try? Preset.named(presetID))?.title ?? presetID
+        let edit = ProjectWorkspaceBridge.libraryEdit(from: decision, preserving: nil)
+        _ = await SharedHistoryStore.recordShareOffMain(
+            store: .shared,
+            source: source,
+            outputs: outputs,
+            edit: edit,
+            destinationID: presetID,
+            destinationName: presetTitle,
+            projectID: projectID,
+            projectPath: projectPath
+        )
     }
 
     /// Records a completed `camera latest` photo into `SharedHistoryStore`. Never throws or fails the command.

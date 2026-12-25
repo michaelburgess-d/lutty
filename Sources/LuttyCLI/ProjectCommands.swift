@@ -1096,13 +1096,15 @@ enum ProjectCommands {
                 throw CLIError.usage("Preset '\(spec.presetID)' writes multiple files; use --destination DIR instead of a single OUTPUT file.")
             }
 
-            var grade = try state.decision(spec.sourcePath).grade(library: libraryURLs)
+            let decision = state.decision(spec.sourcePath)
+            var grade = try decision.grade(library: libraryURLs)
             grade.textTokenContext = await TextCommands.tokenContext(
                 for: spec.sourcePath,
                 in: state,
                 overlays: grade.textOverlays
             )
 
+            var specOutputs: [URL] = []
             for ext in formats {
                 let targetURL: URL
                 if let explicitOutputFileURL {
@@ -1140,12 +1142,23 @@ enum ProjectCommands {
                 if settings.mode == .presets {
                     LastExportPresets.record(spec.presetID, kind: GradeEngine.isVideo(sourceURL) ? .video : .photo)
                 }
+                specOutputs.append(targetURL)
                 outputs.append([
                     "source": spec.sourcePath,
                     "output": targetURL.path,
                     "preset": spec.presetID,
                     "warnings": published.warnings,
                 ])
+            }
+            if !specOutputs.isEmpty {
+                await SharedCommands.recordProjectExport(
+                    source: sourceURL,
+                    outputs: specOutputs,
+                    decision: decision,
+                    presetID: spec.presetID,
+                    projectID: opened.manifest.id,
+                    projectPath: opened.packageURL.path
+                )
             }
         }
 

@@ -282,7 +282,10 @@ struct ProjectSafetyTests {
             #expect(loadedOne.destinationID == "whatsapp")
             #expect(FileManager.default.fileExists(atPath: sharedStore.thumbnailURL(for: recorded.id).path))
 
-            // Sharing the same file, edit and destination within 60 seconds updates the existing entry.
+            // Sharing the same file, edit and destination within 60 seconds updates the existing entry
+            // and keeps all finished output files (e.g. multi-format exports).
+            let secondFinishedCopy = dir.appending(path: "clip__whatsapp.jpg")
+            try Data("copy2".utf8).write(to: secondFinishedCopy, options: .atomic)
             let updatedWithinMinute = try await sharedStore.record(
                 SharedItem(
                     date: baseTime.addingTimeInterval(30),
@@ -290,24 +293,74 @@ struct ProjectSafetyTests {
                     originalPath: originalFile.path,
                     destinationID: "whatsapp",
                     destinationName: "WhatsApp",
-                    outputPaths: [finishedCopy.path],
+                    outputPaths: [secondFinishedCopy.path],
                     edit: richEdit
                 )
             )
             #expect(updatedWithinMinute.id == recorded.id)
             #expect(await sharedStore.load().count == 1)
+            #expect(Set(updatedWithinMinute.outputPaths) == Set([finishedCopy.path, secondFinishedCopy.path]))
+            #expect(SharedHistoryStore.isFinishedCopy(finishedCopy, of: updatedWithinMinute))
+            #expect(SharedHistoryStore.isFinishedCopy(secondFinishedCopy, of: updatedWithinMinute))
 
-            // Deleting the original never resolves to the finished copy.
-            try FileManager.default.removeItem(at: originalFile)
-            let resolvedMissingOriginal = sharedStore.resolve(loadedOne)
+            // Moving the original is found by its bookmark; placing a different file at the old path
+            // does not fool resolution, and removing the moved original never falls back to a finished copy.
+            let movedOriginal = dir.appending(path: "moved-clip.mov")
+            try FileManager.default.moveItem(at: originalFile, to: movedOriginal)
+            let resolvedAfterMove = sharedStore.resolve(updatedWithinMinute)
+            #expect(resolvedAfterMove.resolvedOriginalURL?.standardizedFileURL == movedOriginal.standardizedFileURL)
+            let resolvedForOpenAfterMove = await sharedStore.resolveForOpen(updatedWithinMinute)
+            #expect(resolvedForOpenAfterMove.resolvedOriginalURL?.standardizedFileURL == movedOriginal.standardizedFileURL)
+
+            // A different file (different size) placed at the old path is rejected and falls through to the bookmark.
+            try Data("different-file-placed-at-old-path".utf8).write(to: originalFile, options: .atomic)
+            let resolvedWithImpostor = sharedStore.resolve(updatedWithinMinute)
+            #expect(resolvedWithImpostor.resolvedOriginalURL?.standardizedFileURL == movedOriginal.standardizedFileURL)
+            let resolvedForOpenWithImpostor = await sharedStore.resolveForOpen(updatedWithinMinute)
+            #expect(resolvedForOpenWithImpostor.resolvedOriginalURL?.standardizedFileURL == movedOriginal.standardizedFileURL)
+
+            // Once the moved original is gone too, neither the impostor nor any finished copy is opened.
+            try FileManager.default.removeItem(at: movedOriginal)
+            let resolvedMissingOriginal = sharedStore.resolve(updatedWithinMinute)
             #expect(resolvedMissingOriginal.resolvedOriginalURL == nil)
-            #expect(resolvedMissingOriginal.resolvedOutputURLs.count == 1)
-            #expect(SharedHistoryStore.isFinishedCopy(finishedCopy, of: loadedOne))
+            #expect(resolvedMissingOriginal.resolvedOutputURLs.count == 2)
+            let resolvedForOpenMissing = await sharedStore.resolveForOpen(updatedWithinMinute)
+            #expect(resolvedForOpenMissing.resolvedOriginalURL == nil)
+            try FileManager.default.removeItem(at: originalFile)
 
             // Remove deletes the entry and its thumbnail.
             _ = try await sharedStore.remove(id: recorded.id)
             #expect(await sharedStore.load().isEmpty)
             #expect(!FileManager.default.fileExists(atPath: sharedStore.thumbnailURL(for: recorded.id).path))
+
+            // Calling record from a cancelled task must never treat the healthy list as damaged.
+            let keptBeforeCancel = try await sharedStore.record(SharedItem(
+                date: baseTime,
+                isVideo: false,
+                originalPath: dir.appending(path: "kept-before-cancel.jpg").path,
+                destinationID: "whatsapp",
+                destinationName: "WhatsApp"
+            ))
+            let cancelledWrite = Task {
+                while !Task.isCancelled {
+                    await Task.yield()
+                }
+                _ = try? await sharedStore.record(SharedItem(
+                    date: baseTime.addingTimeInterval(120),
+                    isVideo: false,
+                    originalPath: dir.appending(path: "written-while-cancelled.jpg").path,
+                    destinationID: "whatsapp",
+                    destinationName: "WhatsApp"
+                ))
+            }
+            cancelledWrite.cancel()
+            _ = await cancelledWrite.value
+            let afterCancelledRecord = await sharedStore.load()
+            #expect(afterCancelledRecord.contains(where: { $0.id == keptBeforeCancel.id }))
+            #expect(afterCancelledRecord.count == 2)
+            let stateFilesAfterCancel = try FileManager.default.contentsOfDirectory(atPath: stateDir.path)
+            #expect(!stateFilesAfterCancel.contains { $0.hasPrefix("shared.unreadable-") })
+            try await sharedStore.clear()
 
             // Cap at 200 newest entries and remove evicted thumbnails.
             var recordedIDs: [UUID] = []

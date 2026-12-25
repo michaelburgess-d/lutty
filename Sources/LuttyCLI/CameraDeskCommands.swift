@@ -132,7 +132,19 @@ extension CameraCommands {
             let start = ContinuousClock.now
             var decision = Decision(file: photo.file.path)
             decision.auto = auto ?? (photo.item.startsWithAuto || c["raw"] != nil && photo.item.hasRAW ? "auto" : "off")
-            let (appliedDecision, grade) = try await look.applyWithDecision(to: decision, file: photo.file, keepsAuto: auto != nil)
+            var (appliedDecision, grade) = try await look.applyWithDecision(to: decision, file: photo.file, keepsAuto: auto != nil)
+            let isCropped = grade.crop != .original
+                || grade.cropRectangle.map { CropGeometry.isValid($0) && $0 != CropGeometry.full } == true
+            if !isCropped, target == .instagramFeed || target == .instagramStory, GradeEngine.isStill(photo.file) {
+                let rect = try await QuickDelivery.crop(for: photo.file, grade: grade, target: target, engine: engine)
+                let frameCrop: FrameCrop = target == .instagramFeed ? .portrait : .vertical
+                grade.crop = frameCrop
+                grade.cropRectangle = rect
+                appliedDecision.crop = frameCrop.rawValue
+                appliedDecision.rectangle = [
+                    Double(rect.origin.x), Double(rect.origin.y), Double(rect.size.width), Double(rect.size.height),
+                ]
+            }
             let file = try await QuickDelivery.write(photo.file, grade: grade, target: target, into: folder, engine: engine)
             await RollHistoryStore.standard.markHandled([photo.item.id])
             await SharedCommands.recordCameraLatest(source: photo.file, output: file, decision: appliedDecision, target: target)

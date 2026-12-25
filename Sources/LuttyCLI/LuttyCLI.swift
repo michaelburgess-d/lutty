@@ -583,17 +583,8 @@ struct LuttyCLI {
         id: String,
         workspacePath: String,
         jobs: [WorkspaceState.Job],
-        projectID: UUID? = nil,
-        projectPath: String? = nil,
         complete: inout [String: Any]
     ) async throws {
-        if id == "export run" || id == "export quick" {
-            await SharedCommands.recordCompletedExports(
-                jobs: jobs,
-                projectID: projectID,
-                projectPath: projectPath
-            )
-        }
         let wantsCover = command["export-cover"] != nil
         let wantsCaption = command["write-caption"] != nil
         let wantsCopy = command["copy"] != nil

@@ -1458,7 +1458,7 @@ final class CameraDesk: ObservableObject {
         let label: (id: String, name: String)? = switch destination {
         case .whatsApp: ("whatsapp", "WhatsApp")
         case .whatsAppHD: ("whatsapp-hd", "WhatsApp HD")
-        case .instagramPost: ("instagram-feed", "Instagram")
+        case .instagramPost: ("instagram-feed", "Instagram Feed")
         case .instagramStory: ("instagram-story", "Instagram Story")
         case .share: ("share", "Share")
         case .photos: ("photos", "Photos")

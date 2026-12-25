@@ -14,6 +14,10 @@ extension Workspace {
     private static let removingSharedItem = "remove the shared item"
     private static let clearingSharedItems = "clear the Shared list"
 
+    private struct ManifestIDHeader: Decodable {
+        let id: UUID
+    }
+
     /// Records a finished share off the main actor so it never delays or fails the export.
     func recordSharedExport(
         source: URL,
@@ -44,15 +48,23 @@ extension Workspace {
         }
     }
 
-    /// Shows the Shared list on the Project Hub, closing any open project with the normal unsaved-work questions.
+    /// Shows the Shared list on the Project Hub: asks about active camera copies and unsaved project
+    /// changes first, closes the current project inside the project transition, and leaves Camera Desk last.
     func showSharedList() {
         Task { @MainActor [weak self] in
             guard let self else { return }
+            if CameraDesk.loaded?.isCopyingOriginals == true {
+                guard LiveWorkQuestion.copyingFromCamera.confirm() else { return }
+            }
+            var closed = true
+            await withProjectTransition {
+                if self.hasActiveProject {
+                    closed = await self.closeCurrentProject(confirmUnsaved: true)
+                }
+            }
+            guard closed else { return }
             if CameraDesk.loaded?.isOpen == true {
                 CameraDesk.loaded?.leave()
-            }
-            if hasActiveProject {
-                guard await closeCurrentProject(confirmUnsaved: true) else { return }
             }
             await refreshProjectHubState()
             projectSession.sharedScrollToken = UUID()
@@ -102,18 +114,26 @@ extension Workspace {
         }
     }
 
-    /// Reopens a shared item with its edit.
+    /// Reopens a shared item with its edit inside a single project transition.
     ///
-    /// - If its project still exists, opens that project and selects the file; if the edit has changed since,
-    ///   restores the shared edit as one undo step.
-    /// - Otherwise makes a new project the way a dropped photo does, with the file and its shared edit.
-    /// - If the original moved, resolves it by bookmark and otherwise offers Relink without ever opening
-    ///   the finished copy as the original. If it is gone, says so plainly and leaves the entry in the list.
+    /// - Checks size first and then capture date when both are known; if the file at the old path isn't the
+    ///   original, tries the bookmark, then reports missing and offers Relink (never accepting a finished copy).
+    /// - If its project still exists with the same ID, opens that project, waits for folder-backed media to
+    ///   finish loading, selects the file (or shows the JPEG beside its RAW if the edit was made on the JPEG),
+    ///   and puts the shared edit back as one undo step if it changed.
+    /// - Read-only projects are never mutated: selects the file and says the shared edit can't be put back.
+    /// - Otherwise makes a new project like a dropped photo with the file and its shared edit.
     func openSharedItem(_ resolved: ResolvedSharedItem) async {
         guard !projectSession.isTransitioning else { return }
+        await withProjectTransition {
+            await self.performOpenSharedItem(resolved)
+        }
+    }
+
+    private func performOpenSharedItem(_ resolved: ResolvedSharedItem) async {
         let item = resolved.item
         let fresh = await Task.detached(priority: .userInitiated) {
-            SharedHistoryStore.shared.resolve(item)
+            await SharedHistoryStore.shared.resolveForOpen(item)
         }.value
 
         guard fresh.hasOriginalOnThisMac else {
@@ -145,15 +165,35 @@ extension Workspace {
             await refreshProjectHubState()
         }
 
-        // Open existing project if it is still mounted or on disk; otherwise create a new project.
+        // Verify whether the recorded project still exists AND has the same project ID.
         let projectAlreadyOpen = item.projectID != nil && activeProject?.id == item.projectID
-        if projectAlreadyOpen || fresh.resolvedProjectURL != nil {
-            if !projectAlreadyOpen, let projectURL = fresh.resolvedProjectURL {
+        var matchingProjectURL: URL?
+        if !projectAlreadyOpen, let candidateURL = fresh.resolvedProjectURL {
+            let matchesID = await Self.projectPackageMatchesID(at: candidateURL, expectedID: item.projectID)
+            if matchesID {
+                matchingProjectURL = candidateURL
+            }
+        }
+
+        if projectAlreadyOpen || matchingProjectURL != nil {
+            if !projectAlreadyOpen, let projectURL = matchingProjectURL {
                 await openProject(at: projectURL)
                 guard activeProject?.packageURL == projectURL.standardizedFileURL else {
                     // User cancelled closing unsaved work, or opening failed.
                     return
                 }
+                if let expectedID = item.projectID, activeProject?.id != expectedID {
+                    await openSharedItemInNewProject(originalURL: originalURL, edit: item.edit)
+                    return
+                }
+            }
+
+            // Wait until a folder-backed project has finished listing its files before touching selection or media.
+            await projectSession.waitForInitialMediaLoad()
+
+            if activeProject?.isReadOnly == true {
+                handleReadOnlySharedOpen(originalURL: originalURL, edit: item.edit)
+                return
             }
 
             if wasRelinked, let oldPath = item.originalPath {
@@ -176,28 +216,11 @@ extension Workspace {
                 return
             }
 
-            select(originalURL)
-            let sharedEdit = item.edit.withoutBookmark()
-            let currentGrade = resolvedGrade(for: originalURL)
-            let sharedGrade = savedGrade(sharedEdit, for: originalURL).refreshingStyles(currentStyles)
-            let change = EditHistoryChange(media: originalURL, before: currentGrade, after: sharedGrade)
-
-            if let scope = change.inferredScope {
-                if activeProject?.isReadOnly == true {
-                    let message = "This project is open read-only, so the shared edit wasn’t applied."
-                    status = message
-                    lastCommandNotice = message
-                } else {
-                    applyGradeChanges(
-                        [change],
-                        grades: [originalURL: sharedGrade],
-                        label: "Restore Shared Edit",
-                        scope: scope
-                    )
-                    let notice = "This is the edit you shared. Undo brings back the later one."
-                    status = notice
-                    lastCommandNotice = notice
-                }
+            let outcome = restoreSharedEdit(item.edit.withoutBookmark(), onto: originalURL, recordUndo: true)
+            if outcome.changed {
+                let notice = "This is the edit you shared. Undo brings back the later one."
+                status = notice
+                lastCommandNotice = notice
             }
 
             succeeded(doing: Self.openingSharedItem)
@@ -205,11 +228,14 @@ extension Workspace {
             return
         }
 
-        // No existing project: make a new project the way a dropped photo does, with the file and its shared edit.
+        await openSharedItemInNewProject(originalURL: originalURL, edit: item.edit)
+    }
+
+    private func openSharedItemInNewProject(originalURL: URL, edit: LibrarySnapshot.Edit) async {
         guard await createProject(kind: .mediaEdit, mediaURLs: [originalURL]) != nil else {
             return
         }
-        await ensureReferencedStylesLoaded(for: item.edit)
+        await ensureReferencedStylesLoaded(for: edit)
         if !media.contains(originalURL) {
             await addAndWait([originalURL], preservingOrder: true)
         }
@@ -221,39 +247,87 @@ extension Workspace {
             return
         }
 
-        select(originalURL)
-        let sharedGrade = savedGrade(item.edit.withoutBookmark(), for: originalURL).refreshingStyles(currentStyles)
-        applyingEditHistory = true
-        decisions[originalURL] = sharedGrade
-        if selection == originalURL {
-            let previousCover = grade.reelCover
-            grade = sharedGrade
-            if previousCover != sharedGrade.reelCover {
-                exportReelCover = sharedGrade.reelCover != nil
-            }
-            repairEditSelection()
-        } else {
-            saveDecision(sharedGrade, for: originalURL)
-        }
-        applyingEditHistory = false
-        saveDecision(sharedGrade, for: originalURL)
-        scheduleLibraryWrite()
+        _ = restoreSharedEdit(edit.withoutBookmark(), onto: originalURL, recordUndo: false)
+        succeeded(doing: Self.openingSharedItem)
+        projectSession.clearError(doing: Self.openingSharedItem)
+    }
 
+    /// Selects `originalURL` and restores `edit` onto it. When `originalURL` is a JPEG hidden behind its RAW,
+    /// puts the edit on `originalURL` first (and reveals both files if the edit is neutral) so that exact file
+    /// receives the edit and is the one shown.
+    private func restoreSharedEdit(
+        _ edit: LibrarySnapshot.Edit,
+        onto originalURL: URL,
+        recordUndo: Bool
+    ) -> (changed: Bool, grade: Grade) {
+        if picturePairs.isHidden(originalURL) {
+            let outcome = applySavedEdit(
+                edit,
+                to: originalURL,
+                recordUndo: recordUndo,
+                undoLabel: "Restore Shared Edit"
+            )
+            if picturePairs.isHidden(originalURL) {
+                setShowsBothFiles(true, of: originalURL)
+            }
+            select(originalURL)
+            return outcome
+        }
+        select(originalURL)
+        return applySavedEdit(
+            edit,
+            to: originalURL,
+            recordUndo: recordUndo,
+            undoLabel: "Restore Shared Edit"
+        )
+    }
+
+    private func handleReadOnlySharedOpen(originalURL: URL, edit: LibrarySnapshot.Edit) {
+        guard media.contains(originalURL) else {
+            presentSharedMessage(
+                "This project is read-only, so ‘\(originalURL.lastPathComponent)’ couldn’t be added to it.",
+                doing: Self.openingSharedItem
+            )
+            return
+        }
+        select(originalURL)
+        let before = resolvedGrade(for: originalURL)
+        var next = savedGrade(edit.withoutBookmark(), for: originalURL)
+        next.layerStyles = importedLayerStyles
+        next.timeline.rippleDelete = before.timeline.rippleDelete
+        next.lookLink = LinkedLooks.linkAfterRestoring(next, over: before)
+        if EditHistoryChange(media: originalURL, before: before, after: next).inferredScope != nil {
+            let message = "This project is read-only, so the shared edit can’t be put back."
+            status = message
+            lastCommandNotice = message
+        }
         succeeded(doing: Self.openingSharedItem)
         projectSession.clearError(doing: Self.openingSharedItem)
     }
 
     // MARK: - Helpers
 
+    private static func projectPackageMatchesID(at packageURL: URL, expectedID: UUID?) async -> Bool {
+        guard let expectedID else { return true }
+        return await Task.detached(priority: .userInitiated) {
+            let manifestURL = packageURL.appending(path: ProjectPackageLayout.manifestFileName)
+            guard let data = try? Data(contentsOf: manifestURL),
+                  let header = try? JSONDecoder().decode(ManifestIDHeader.self, from: data) else {
+                return false
+            }
+            return header.id == expectedID
+        }.value
+    }
+
     private func promptRelinkSharedOriginal(item: SharedItem, isUnmountedVolume: Bool) -> URL? {
         let alert = NSAlert()
         alert.alertStyle = .warning
         if isUnmountedVolume {
             alert.messageText = "‘\(item.displayName)’ isn’t connected."
-            alert.informativeText = "The drive or card holding the original isn’t mounted. Connect it and try again, or choose Relink… if you moved the original to this Mac. The entry stays on your Shared list."
+            alert.informativeText = "Connect the drive or card and try again, or choose Relink… if you moved it to this Mac. It stays in Shared."
         } else {
             alert.messageText = "The original ‘\(item.displayName)’ can’t be found."
-            alert.informativeText = "It may have been moved, renamed or deleted from its card. Choose Relink… to locate the original, or leave it on your Shared list."
+            alert.informativeText = "It may have been moved, renamed or deleted. Choose Relink… to find it, or leave it in Shared."
         }
         alert.addButton(withTitle: "Relink…")
         let cancelButton = alert.addButton(withTitle: "OK")
@@ -262,7 +336,7 @@ extension Workspace {
 
         let panel = NSOpenPanel()
         panel.title = "Find \(item.displayName)"
-        panel.message = "Choose the original photo or video for \(item.displayName)."
+        panel.message = "Choose the original photo or clip for \(item.displayName)."
         panel.prompt = "Relink"
         let extensions = item.isVideo ? MediaFormats.videoExtensions : MediaFormats.stillExtensions
         panel.allowedContentTypes = extensions.sorted().compactMap { UTType(filenameExtension: $0) }

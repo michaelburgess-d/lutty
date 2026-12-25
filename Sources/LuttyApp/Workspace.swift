@@ -3225,7 +3225,7 @@ final class Workspace: ObservableObject {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, !self.hasActiveProject else { return }
                 self.projectSession.sharedItems = await SharedHistoryStore.shared.resolvedEntries()
             }
         }

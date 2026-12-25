@@ -1061,7 +1061,16 @@ enum ProjectWorkspaceBridge {
             manifestFiles: manifestFiles
         )
         let (output, update) = try await operation.run()
-        let stateToQueue = update ?? before
+        var stateToQueue = update ?? before
+        if let response = output as? [String: Any],
+           let ids = (response["jobs"] as? [[String: Any]])?.compactMap({ $0["id"] as? String }),
+           !ids.isEmpty {
+            let queuedIDs = Set(ids)
+            for index in stateToQueue.jobs.indices where queuedIDs.contains(stateToQueue.jobs[index].id) {
+                stateToQueue.jobs[index].projectID = projectID
+                stateToQueue.jobs[index].projectPath = canonicalProjectPath
+            }
+        }
         try WorkspaceLock(tempWorkspace.path).save(stateToQueue)
 
         var finalResult = output
@@ -1084,8 +1093,6 @@ enum ProjectWorkspaceBridge {
                 id: id,
                 workspacePath: tempWorkspace.path,
                 jobs: jobs,
-                projectID: projectID,
-                projectPath: canonicalProjectPath,
                 complete: &complete
             )
             finalResult = complete

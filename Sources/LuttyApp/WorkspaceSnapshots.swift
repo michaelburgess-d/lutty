@@ -33,6 +33,29 @@ extension Workspace {
 
     /// Makes the snapshot the file's edit, as one step that Undo takes back.
     func restoreSnapshot(_ snapshot: EditSnapshot, to file: URL) {
+        let outcome = applySavedEdit(
+            snapshot.edit,
+            to: file,
+            recordUndo: true,
+            undoLabel: "Restore Snapshot “\(snapshot.name)”",
+            scope: .media
+        )
+        status = !outcome.changed
+            ? "This file already matches “\(snapshot.name)”."
+            : missingStyleWarning(for: outcome.grade) ?? "Restored “\(snapshot.name)”. Undo brings back the edit you had."
+        luttyAnnounce(status)
+    }
+
+    /// Restores a saved `LibrarySnapshot.Edit` onto `file`, keeping imported style layers,
+    /// linked-look isolation, ripple-delete preference and video timeline playback in sync.
+    @discardableResult
+    func applySavedEdit(
+        _ edit: LibrarySnapshot.Edit,
+        to file: URL,
+        recordUndo: Bool,
+        undoLabel: String,
+        scope: EditScope? = nil
+    ) -> (changed: Bool, grade: Grade) {
         LuttyOpenEdits.finish()
         finishPendingRetouchCommits()
         endBrushing()
@@ -41,23 +64,52 @@ extension Workspace {
         let resumeCrop = cropEditing
         if resumeCrop { cancelCrop() }
         defer { if resumeCrop, page == .picture { beginCrop() } }
+
         let before = resolvedGrade(for: file)
-        var next = savedGrade(snapshot.edit, for: file)
+        var next = savedGrade(edit, for: file)
         next.layerStyles = importedLayerStyles
         next.timeline.rippleDelete = before.timeline.rippleDelete
-        next.lookLink = LinkedLooks.linkAfterRestoring(next, over: before)
+        next.lookLink = recordUndo ? LinkedLooks.linkAfterRestoring(next, over: before) : nil
         let sourceTime = before.timeline.sourceTime(at: playhead, sourceDuration: sourceDuration)
-        let last = editHistory.availability(.undo).entry?.id
-        applyGradeChanges([EditHistoryChange(media: file, before: before, after: next)], grades: [file: next],
-                          label: "Restore Snapshot “\(snapshot.name)”", scope: .media)
+
+        let changed: Bool
+        if recordUndo {
+            let last = editHistory.availability(.undo).entry?.id
+            let change = EditHistoryChange(media: file, before: before, after: next)
+            if let resolvedScope = scope ?? change.inferredScope {
+                applyGradeChanges(
+                    [change],
+                    grades: [file: next],
+                    label: undoLabel,
+                    scope: resolvedScope
+                )
+            }
+            changed = editHistory.availability(.undo).entry?.id != last
+        } else {
+            var installed = next.refreshingStyles(currentStyles)
+            installed.layerStyles = importedLayerStyles
+            applyingEditHistory = true
+            decisions[file] = installed
+            if file == selection {
+                let previousCover = grade.reelCover
+                grade = installed
+                if previousCover != installed.reelCover {
+                    exportReelCover = installed.reelCover != nil
+                }
+                repairEditSelection()
+            } else {
+                saveDecision(installed, for: file)
+            }
+            applyingEditHistory = false
+            scheduleLibraryWrite()
+            changed = true
+        }
+
         if file == selection, isVideo, before.timeline != grade.timeline {
             let time = sourceTime.flatMap { grade.timeline.editedTime(forSourceTime: $0, sourceDuration: sourceDuration) }
             reloadTimeline(file, at: time ?? 0)
         }
-        status = editHistory.availability(.undo).entry?.id == last
-            ? "This file already matches “\(snapshot.name)”."
-            : missingStyleWarning(for: next) ?? "Restored “\(snapshot.name)”. Undo brings back the edit you had."
-        luttyAnnounce(status)
+        return (changed, next)
     }
 
     func applyHistorySnapshots(_ changes: [URL: Data]) {

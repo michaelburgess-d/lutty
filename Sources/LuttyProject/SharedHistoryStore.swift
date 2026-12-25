@@ -124,8 +124,8 @@ public struct SharedItem: Codable, Equatable, Identifiable, Sendable {
         return isVideo ? "Shared Video" : "Shared Photo"
     }
 
-    /// Human-readable destination label.
-    public var displayDestination: String {
+    /// Human-readable destination label, or `nil` when none was recorded (e.g. from another device).
+    public var displayDestination: String? {
         if let destinationName {
             let trimmed = destinationName.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty { return trimmed }
@@ -134,7 +134,7 @@ public struct SharedItem: Codable, Equatable, Identifiable, Sendable {
             let trimmed = destinationID.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty { return trimmed }
         }
-        return "Shared"
+        return nil
     }
 
     public var normalizedOriginalPath: String? {
@@ -302,10 +302,16 @@ public actor SharedHistoryStore {
         Self.resolve(item, thumbnailsDirectory: thumbnailsDirectory)
     }
 
+    /// Resolves `item` for opening, checking file size first and then capture date when both are known.
+    public nonisolated func resolveForOpen(_ item: SharedItem) async -> ResolvedSharedItem {
+        await Self.resolveForOpen(item, thumbnailsDirectory: thumbnailsDirectory)
+    }
+
     // MARK: - Mutating
 
-    /// Records a newly shared item, deduplicating within 60 seconds for the same file, edit and destination.
-    /// Keeps the newest `limit` entries and removes thumbnails for evicted entries.
+    /// Records a newly shared item, deduplicating within 60 seconds for the same file, edit and destination
+    /// while preserving all finished output paths. Keeps the newest `limit` entries and writes/removes
+    /// thumbnails under the store lock.
     @discardableResult
     public func record(_ incoming: SharedItem, thumbnailJPEG: Data? = nil) throws -> SharedItem {
         var storedItem = incoming
@@ -315,9 +321,8 @@ public actor SharedHistoryStore {
         let incomingDest = storedItem.destinationID
 
         var chosenItem = storedItem
-        _ = try performLockedMutation { current in
+        _ = try performLockedMutation(thumbnailJPEG: thumbnailJPEG) { current in
             var updated = current
-            var removedIDs: [UUID] = []
 
             if let incomingOriginal,
                let matchIndex = updated.firstIndex(where: { existing in
@@ -332,7 +337,17 @@ public actor SharedHistoryStore {
                 if let size = storedItem.originalFileSize { merged.originalFileSize = size }
                 if let captureDate = storedItem.captureDate { merged.captureDate = captureDate }
                 if let name = storedItem.destinationName { merged.destinationName = name }
-                if !storedItem.outputPaths.isEmpty { merged.outputPaths = storedItem.outputPaths }
+                if !storedItem.outputPaths.isEmpty {
+                    var combined: [String] = []
+                    var seen: Set<String> = []
+                    for path in storedItem.outputPaths + merged.outputPaths {
+                        let key = LibraryPathKey.normalizedFilePath(path)
+                        if seen.insert(key).inserted {
+                            combined.append(path)
+                        }
+                    }
+                    merged.outputPaths = combined
+                }
                 merged.projectID = storedItem.projectID
                 merged.projectPath = storedItem.projectPath
                 updated.insert(merged, at: 0)
@@ -342,26 +357,22 @@ public actor SharedHistoryStore {
                 chosenItem = storedItem
             }
 
-            if updated.count > limit {
-                removedIDs.append(contentsOf: updated[limit...].map(\.id))
-                updated = Array(updated.prefix(limit))
-            }
-            return (updated, removedIDs)
-        }
-
-        if let thumbnailJPEG, !thumbnailJPEG.isEmpty {
-            writeThumbnailBestEffort(thumbnailJPEG, for: chosenItem.id)
+            return (updated, [], chosenItem.id)
         }
         return chosenItem
     }
 
-    /// Updates a stored entry's original path and bookmark (e.g. after bookmark resolution or Relink).
+    /// Updates a stored entry's original path, bookmark, file size and capture date (e.g. after bookmark
+    /// resolution or Relink).
     @discardableResult
-    public func updateOriginal(id: UUID, url: URL) throws -> SharedItem? {
+    public func updateOriginal(id: UUID, url: URL) async throws -> SharedItem? {
         let standardized = url.standardizedFileURL
         let canonicalPath = LibraryPathKey.normalizedFilePath(standardized.path)
         let bookmark = Self.createBookmark(for: standardized)
-        let fileSize = (try? standardized.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init)
+        let metadata = try? await MediaMetadataReader.read(standardized, timeout: .seconds(2))
+        let fileSize = metadata?.fileSize
+            ?? (try? standardized.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init)
+        let captureDate = metadata?.captureDate ?? metadata?.fileCreationDate
         var updatedItem: SharedItem?
         _ = try performLockedMutation { current in
             var next = current
@@ -369,9 +380,10 @@ public actor SharedHistoryStore {
                 next[index].originalPath = canonicalPath
                 if let bookmark { next[index].originalBookmark = bookmark }
                 if let fileSize { next[index].originalFileSize = fileSize }
+                next[index].captureDate = captureDate
                 updatedItem = next[index]
             }
-            return (next, [])
+            return (next, [], nil)
         }
         return updatedItem
     }
@@ -388,16 +400,15 @@ public actor SharedHistoryStore {
                 }
                 return true
             }
-            return (remaining, removed)
+            return (remaining, removed, nil)
         }
     }
 
-    /// Clears all entries and removes their thumbnails while leaving files from newer versions untouched.
+    /// Clears all entries and removes their thumbnails under the lock while leaving files from newer versions untouched.
     public func clear() throws {
-        _ = try performLockedMutation { current in
-            ([], current.map(\.id))
+        _ = try performLockedMutation(clearAllThumbnails: true) { current in
+            ([], current.map(\.id), nil)
         }
-        removeAllThumbnailsBestEffort()
     }
 
     // MARK: - Off-Main Capture & Recording
@@ -494,13 +505,17 @@ public actor SharedHistoryStore {
     }
 
     /// Generates an upright ~320 px JPEG thumbnail for a finished image or video file.
+    /// Video frame extraction is bounded by a 2-second timeout so slow clips never stall completion.
     public static func makeThumbnailJPEG(from url: URL, maxLongEdge: Int = thumbnailMaxLongEdge) async -> Data? {
         guard isExistingRegularFile(at: url), maxLongEdge > 0 else { return nil }
         if GradeEngine.isVideo(url) {
-            let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
-            generator.appliesPreferredTrackTransform = true
-            generator.maximumSize = CGSize(width: maxLongEdge, height: maxLongEdge)
-            guard let cgImage = try? await generator.image(at: .zero).image else { return nil }
+            let cgImage: CGImage? = await withTimeout(.seconds(2)) {
+                let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+                generator.appliesPreferredTrackTransform = true
+                generator.maximumSize = CGSize(width: maxLongEdge, height: maxLongEdge)
+                return try? await generator.image(at: .zero).image
+            }
+            guard let cgImage else { return nil }
             return encodeJPEG(cgImage, quality: 0.80)
         }
         let options: [CFString: Any] = [
@@ -513,6 +528,22 @@ public actor SharedHistoryStore {
             return nil
         }
         return encodeJPEG(cgImage, quality: 0.80)
+    }
+
+    private static func withTimeout<T: Sendable>(
+        _ duration: Duration,
+        operation: @escaping @Sendable () async -> T?
+    ) async -> T? {
+        await withTaskGroup(of: T?.self) { group in
+            group.addTask { await operation() }
+            group.addTask {
+                try? await Task.sleep(for: duration)
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
+        }
     }
 
     private static func encodeJPEG(_ image: CGImage, quality: Double) -> Data? {
@@ -539,7 +570,8 @@ public actor SharedHistoryStore {
             guard !VolumeSpace.isUnmountedVolumePath(standardized) else { return false }
             guard isExistingRegularFile(at: standardized) else { return false }
             let key = LibraryPathKey.normalizedFilePath(standardized.path)
-            return !outputKeys.contains(key)
+            guard !outputKeys.contains(key) else { return false }
+            return matchesRecordedSize(standardized, expected: item.originalFileSize)
         }
 
         var resolvedOriginal: URL?
@@ -564,6 +596,79 @@ public actor SharedHistoryStore {
             }
         }
 
+        return makeResolvedItem(
+            item: item,
+            resolvedOriginal: resolvedOriginal,
+            isUnmounted: isUnmounted,
+            thumbnailsDirectory: thumbnailsDirectory
+        )
+    }
+
+    /// Resolves `item` for opening: checks file size first and then capture date when both are known.
+    /// If the file at the old path is not the original, falls through to the bookmark before reporting missing.
+    public static func resolveForOpen(_ item: SharedItem, thumbnailsDirectory: URL) async -> ResolvedSharedItem {
+        let outputKeys = Set(item.outputPaths.map { LibraryPathKey.normalizedFilePath($0) })
+
+        func matchesOriginalIdentity(_ candidate: URL) async -> Bool {
+            let standardized = candidate.standardizedFileURL
+            guard !VolumeSpace.isUnmountedVolumePath(standardized) else { return false }
+            guard isExistingRegularFile(at: standardized) else { return false }
+            let key = LibraryPathKey.normalizedFilePath(standardized.path)
+            guard !outputKeys.contains(key) else { return false }
+            guard matchesRecordedSize(standardized, expected: item.originalFileSize) else { return false }
+            if let expectedDate = item.captureDate {
+                let metadata = try? await MediaMetadataReader.read(standardized, timeout: .seconds(2))
+                if let actualDate = metadata?.captureDate ?? metadata?.fileCreationDate {
+                    guard abs(actualDate.timeIntervalSince(expectedDate)) <= 2.0 else { return false }
+                }
+            }
+            return true
+        }
+
+        var resolvedOriginal: URL?
+        var isUnmounted = false
+
+        if let rawPath = item.originalPath, !rawPath.isEmpty {
+            let pathURL = URL(fileURLWithPath: rawPath).standardizedFileURL
+            if await matchesOriginalIdentity(pathURL) {
+                resolvedOriginal = pathURL
+            } else if VolumeSpace.isUnmountedVolumePath(pathURL) {
+                isUnmounted = true
+            }
+        }
+
+        if resolvedOriginal == nil, let bookmark = item.originalBookmark,
+           let bookmarkedURL = resolveBookmark(bookmark) {
+            if await matchesOriginalIdentity(bookmarkedURL) {
+                resolvedOriginal = bookmarkedURL
+                isUnmounted = false
+            } else if VolumeSpace.isUnmountedVolumePath(bookmarkedURL) {
+                isUnmounted = true
+            }
+        }
+
+        return makeResolvedItem(
+            item: item,
+            resolvedOriginal: resolvedOriginal,
+            isUnmounted: isUnmounted,
+            thumbnailsDirectory: thumbnailsDirectory
+        )
+    }
+
+    private static func matchesRecordedSize(_ url: URL, expected: Int64?) -> Bool {
+        guard let expected else { return true }
+        guard let actual = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) else {
+            return false
+        }
+        return actual == expected
+    }
+
+    private static func makeResolvedItem(
+        item: SharedItem,
+        resolvedOriginal: URL?,
+        isUnmounted: Bool,
+        thumbnailsDirectory: URL
+    ) -> ResolvedSharedItem {
         let resolvedOutputs: [URL] = item.outputPaths.compactMap { rawPath in
             guard !rawPath.isEmpty else { return nil }
             let url = URL(fileURLWithPath: rawPath).standardizedFileURL
@@ -709,17 +814,19 @@ public actor SharedHistoryStore {
     // MARK: - Hardened Atomic I/O
 
     private func performLockedMutation(
-        _ transform: ([SharedItem]) -> (next: [SharedItem], removedIDs: [UUID])
+        thumbnailJPEG: Data? = nil,
+        clearAllThumbnails: Bool = false,
+        _ transform: ([SharedItem]) -> (next: [SharedItem], removedIDs: [UUID], thumbnailID: UUID?)
     ) throws -> [SharedItem] {
         try Self.validateNotSymlink(at: directory, expectDirectory: true)
         try Self.validateNotSymlink(at: file, expectDirectory: false)
 
-        let lockResult: Result<(items: [SharedItem], removedIDs: [UUID]), Error>
+        let lockResult: Result<[SharedItem], Error>
         do {
             lockResult = try POSIXFileLock.withExclusiveLock(at: lockFile, timeout: .seconds(5)) {
                 Result {
                     let current: [SharedItem]
-                    switch Self.readOutcome(from: file, limit: limit) {
+                    switch Self.readOutcome(from: file) {
                     case .missing:
                         current = []
                     case .loaded(let items):
@@ -744,23 +851,31 @@ public actor SharedHistoryStore {
                         next = Array(next.prefix(limit))
                     }
                     try writeDocument(sent: next)
-                    return (next, removedIDs)
+                    if clearAllThumbnails {
+                        removeAllThumbnailsBestEffort()
+                    } else {
+                        removeThumbnailsBestEffort(for: removedIDs)
+                    }
+                    if let thumbnailJPEG, !thumbnailJPEG.isEmpty,
+                       let thumbID = outcome.thumbnailID,
+                       next.contains(where: { $0.id == thumbID }) {
+                        writeThumbnailBestEffort(thumbnailJPEG, for: thumbID)
+                    }
+                    return next
                 }
             }
         } catch let error as POSIXError {
             throw LuttyError.message("Could not lock shared list: \(error.localizedDescription)")
         }
 
-        let outcome = try lockResult.get()
-        removeThumbnailsBestEffort(for: outcome.removedIDs)
-        return outcome.items
+        return try lockResult.get()
     }
 
     private func readOutcomeWithOptionalLock() -> DiskReadOutcome {
         guard let dirStat = FileStatIdentity.stat(at: directory),
               (dirStat.mode & S_IFMT) == S_IFDIR,
               FileStatIdentity.stat(at: file) != nil || FileStatIdentity.stat(at: lockFile) != nil else {
-            return Self.readOutcome(from: file, limit: limit)
+            return Self.readOutcome(from: file)
         }
         do {
             return try POSIXFileLock.withExclusiveLock(
@@ -768,10 +883,10 @@ public actor SharedHistoryStore {
                 createParentDirectory: false,
                 timeout: .seconds(5)
             ) {
-                Self.readOutcome(from: file, limit: limit)
+                Self.readOutcome(from: file)
             }
         } catch {
-            return Self.readOutcome(from: file, limit: limit)
+            return Self.readOutcome(from: file)
         }
     }
 
@@ -800,7 +915,7 @@ public actor SharedHistoryStore {
         try? FileManager.default.moveItem(at: file, to: aside)
     }
 
-    private static func readOutcome(from url: URL, limit: Int) -> DiskReadOutcome {
+    private static func readOutcome(from url: URL) -> DiskReadOutcome {
         do {
             try validateNotSymlink(at: url.deletingLastPathComponent(), expectDirectory: true)
             try validateNotSymlink(at: url, expectDirectory: false)
@@ -838,11 +953,11 @@ public actor SharedHistoryStore {
             return .corrupt("Unsupported shared list version.")
         }
 
-        return .loaded(Array(document.sent.prefix(limit)))
+        return .loaded(document.sent)
     }
 
     private static func readRegularFileNoFollow(_ url: URL, limit: Int) throws -> Data? {
-        try Task.checkCancellation()
+        // Must succeed even inside a cancelled task so cancellation never looks like a damaged file.
         let descriptor = url.withUnsafeFileSystemRepresentation { path -> Int32 in
             guard let path else { errno = EINVAL; return -1 }
             return Darwin.open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
@@ -874,7 +989,6 @@ public actor SharedHistoryStore {
         }
         var buffer = [UInt8](repeating: 0, count: 64 * 1024)
         while data.count <= limit {
-            try Task.checkCancellation()
             let requested = min(limit + 1 - data.count, buffer.count)
             let count = Darwin.read(descriptor, &buffer, requested)
             if count == 0 { return data }

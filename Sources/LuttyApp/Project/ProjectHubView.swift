@@ -810,15 +810,21 @@ private struct SharedItemTile: View {
         let available = resolved.isOriginalAvailable
         let hasOutputs = !resolved.resolvedOutputURLs.isEmpty
         let destination = item.displayDestination
-        let statusLine: String = if available {
-            "\(destination) · \(relativeDate)"
+        let detailText: String = if available {
+            relativeDate
         } else if !resolved.hasOriginalOnThisMac {
-            "\(destination) · Not on this Mac"
+            "Not on this Mac"
         } else if resolved.isOriginalUnmountedVolume {
-            "\(destination) · Drive not connected"
+            "Drive not connected"
         } else {
-            "\(destination) · Original missing"
+            "Original missing"
         }
+        let statusLine = destination.map { "\($0) · \(detailText)" } ?? detailText
+        let accessibilityText = destination.map { "\(item.displayName), \($0), shared \(relativeDate)" }
+            ?? "\(item.displayName), shared \(relativeDate)"
+        let availableTooltip = destination.map {
+            "Shared for \($0) \(relativeDate). Click to reopen with the edit it was shared with."
+        } ?? "Shared \(relativeDate). Click to reopen with the edit it was shared with."
 
         VStack(alignment: .leading, spacing: 0) {
             Button(action: onOpen) {
@@ -851,12 +857,12 @@ private struct SharedItemTile: View {
                 return .handled
             }
             .disabled(isBusy)
-            .accessibilityLabel("\(item.displayName), \(destination), shared \(relativeDate)")
+            .accessibilityLabel(accessibilityText)
             .accessibilityIdentifier("lutty.project.hub.shared.\(resolved.id.uuidString)")
             .optionTooltip(
                 item.displayName,
                 detail: available
-                    ? "Shared for \(destination) \(relativeDate). Click to reopen with the edit it was shared with."
+                    ? availableTooltip
                     : !resolved.hasOriginalOnThisMac
                         ? "This original isn’t on this Mac."
                         : resolved.isOriginalUnmountedVolume
