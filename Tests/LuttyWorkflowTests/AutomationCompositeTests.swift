@@ -3,6 +3,7 @@ import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 @testable import LuttyComposite
+@testable import LuttyProject
 @testable import LuttyWorkflow
 
 @Suite(.fastTest, .timeLimit(.minutes(1)))
@@ -355,6 +356,69 @@ struct AutomationCompositeTests {
         #expect(replayedOverride.hideIgnoredRegions == false)
         #expect(replayedOverride.sources.allSatisfy { abs(($0.trimStartSeconds ?? -1) - 1.5) < 1e-6 })
         #expect(replayedOverride.sources.allSatisfy { abs(($0.trimEndSeconds ?? -1) - 10.5) < 1e-6 })
+
+        // Replaying .applyRegions onto another recording (absolute OR relative path in another session folder)
+        // must go back to unchecked and refuse export.
+        let otherRecordingBase = CompositeProject(
+            id: "other-rec",
+            name: "Other Class",
+            sources: [
+                CompositeSource(id: "src-1", path: "/tmp/other-class.mp4", role: .screen, durationSeconds: 12.0),
+            ],
+            hideIgnoredRegions: true,
+            checkedRanges: [
+                CompositeRecordingCheckedRanges(
+                    sourcePath: "/tmp/other-class.mp4",
+                    ranges: [CompositeCheckedTimeRange(startSeconds: 0, endSeconds: 12.0)]
+                ),
+            ]
+        )
+        let replayedOther = try decoded.applyingComposite(to: otherRecordingBase)
+        #expect(replayedOther.checkedRanges == nil)
+        #expect(replayedOther.regionStretches.allSatisfy { $0.review == .notChecked && $0.confirmedCameraID == nil })
+        #expect(CompositeRegions.exportPrivacyBlocker(for: replayedOther) != nil)
+
+        let relWorkflow = try Self.saved([
+            AutomationCompositeStep(
+                title: "Apply Relative Regions",
+                change: .applyRegions(recordingPath: "recording.mp4", stretches: [stretch], hideIgnoredRegions: true)
+            ),
+        ])
+        let relOtherSession = CompositeProject(
+            id: "rel-session-b",
+            name: "Session B",
+            sources: [
+                CompositeSource(id: "src-1", path: "recording.mp4", role: .screen, durationSeconds: 12.0),
+            ],
+            sourceSessionDirectory: "/tmp/session-b",
+            hideIgnoredRegions: true,
+            checkedRanges: [
+                CompositeRecordingCheckedRanges(
+                    sourcePath: "recording.mp4",
+                    ranges: [CompositeCheckedTimeRange(startSeconds: 0, endSeconds: 12.0)]
+                ),
+            ]
+        )
+        let replayedRelative = try relWorkflow.applyingComposite(to: relOtherSession)
+        #expect(replayedRelative.checkedRanges == nil)
+        #expect(replayedRelative.regionStretches.allSatisfy { $0.review == .notChecked && $0.confirmedCameraID == nil })
+        #expect(CompositeRegions.exportPrivacyBlocker(for: replayedRelative, baseDirectory: URL(fileURLWithPath: "/tmp/session-b")) != nil)
+
+        // Relinking a reviewed Composite project via ProjectPathRemap goes back to unchecked and blocks export.
+        var reviewedFirst = first
+        reviewedFirst.checkedRanges = [
+            CompositeRecordingCheckedRanges(
+                sourcePath: "/tmp/zoom-call.mp4",
+                ranges: [CompositeCheckedTimeRange(startSeconds: 0, endSeconds: 12.0)]
+            ),
+        ]
+        #expect(CompositeRegions.exportPrivacyBlocker(for: reviewedFirst) == nil)
+        let remap = ProjectPathRemap(files: ["/tmp/zoom-call.mp4": "/tmp/relinked-class.mp4"])
+        let relinked = try #require(try remap.updated(reviewedFirst, relativeTo: nil))
+        #expect(relinked.checkedRanges == nil)
+        #expect(relinked.regionStretches.allSatisfy { $0.review == .notChecked && $0.confirmedCameraID == nil && $0.shownScreenID == nil })
+        #expect(CompositeRegions.exportPrivacyBlocker(for: relinked) != nil)
+        #expect(CompositeRegions.shownRects(in: relinked, sourcePath: "/tmp/relinked-class.mp4", atNativeSeconds: 2.0).isEmpty)
 
         // Invalid silenceTrimStart >= silenceTrimEnd is rejected by validate().
         let badSilenceTidy = AutomationWorkflow(

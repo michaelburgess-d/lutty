@@ -1729,7 +1729,7 @@ def composite_regions_cli(cli, root):
     assert detected_out.is_file(), detect_res
     assert json.loads(detected_out.read_text()) == detect_res, "detect --out JSON must match stdout result"
     assert detect_res["naturalSize"] == {"width": 320, "height": 180}, detect_res
-    assert detect_res["sampleCount"] == 3 and detect_res["durationSeconds"] > 0, detect_res
+    assert detect_res["sampleCount"] >= 3 and detect_res["durationSeconds"] > 0, detect_res
     assert len(detect_res["stretches"]) >= 1, detect_res
     for stretch in detect_res["stretches"]:
         assert {"id", "startSeconds", "endSeconds", "regions"} <= set(stretch.keys()), stretch
@@ -1757,7 +1757,6 @@ def composite_regions_cli(cli, root):
                 "id": "stretch-1",
                 "startSeconds": 0.0,
                 "endSeconds": 2.0,
-                "activeSpeakerRegionID": "cam-main",
                 "regions": [
                     {
                         "id": "scr-main",
@@ -1826,7 +1825,7 @@ def composite_regions_cli(cli, root):
     assert set(by_id.keys()) == {"screen-1", "camera-1", "ignore-1"}, by_id
     assert by_id["screen-1"]["role"] == "screen" and by_id["screen-1"]["pixelSize"] == {"width": 176, "height": 144}, by_id
     assert by_id["camera-1"]["role"] == "camera" and by_id["camera-1"]["isPresenter"] is True, by_id
-    assert by_id["ignore-1"]["role"] == "ignore" and by_id["ignore-1"]["style"] == "cover", by_id
+    assert by_id["ignore-1"]["role"] == "ignore", by_id
     assert listed["hideIgnoredRegions"] is True and listed["privacySuggestionActive"] is False, listed
     assert isinstance(listed["resolutionWarnings"], list), listed
 
@@ -1851,7 +1850,7 @@ def composite_regions_cli(cli, root):
     assert cam_rgb[1] > cam_rgb[0] + 70 and cam_rgb[1] > cam_rgb[2] + 70, f"expected green camera slot, got {cam_rgb}"
     assert focus_rgb[0] > focus_rgb[1] + 70 and focus_rgb[0] > focus_rgb[2] + 70, f"expected red screen slot, got {focus_rgb}"
 
-    # 7. composite regions set: invalid rect E_USAGE, geometry update, role conversion to/from ignore, --hide-others blur, --emit-workflow
+    # 7. composite regions set: invalid rect E_USAGE, --hide-others blur rejected, geometry update, role conversion, --emit-workflow
     cli.call(
         "composite", "regions", "set", proj_path, "screen-1",
         "--x", "0.8", "--width", "0.5",
@@ -1864,18 +1863,24 @@ def composite_regions_cli(cli, root):
         expected=("E_USAGE", 2),
         without_workspace=True,
     )
+    cli.call(
+        "composite", "regions", "set", proj_path, "camera-1",
+        "--hide-others", "blur",
+        expected=("E_USAGE", 2),
+        without_workspace=True,
+    )
 
     wf_path = root / "regions-workflow.json"
     edited = cli.call(
         "composite", "regions", "set", proj_path, "camera-1",
         "--x", "0.69", "--y", "0.09", "--width", "0.26", "--height", "0.36",
         "--label", "Presenter Cam",
-        "--hide-others", "blur",
+        "--hide-others", "cover",
         "--emit-workflow", wf_path,
         without_workspace=True,
     )
     assert edited["workflowPath"] == str(wf_path) and wf_path.is_file(), edited
-    assert edited["ignoreStyle"] == "blur" and edited["hideIgnoredRegions"] is True, edited
+    assert edited["hideIgnoredRegions"] is True, edited
     wf_valid = cli.call("automation", "validate", wf_path, without_workspace=True)
     assert wf_valid["version"] == 12 and len(wf_valid["compositeSteps"]) == 1, wf_valid
 
@@ -2041,19 +2046,51 @@ def composite_regions_cli(cli, root):
     assert pal_state["page"] == "unify" and pal_state["recordSection"] == "composite", pal_state
     assert pal_state["paletteDestination"] == "control:compositeRegions" and pal_state["inspector"], pal_state
 
-    # 13. Privacy refusal & review gate: a tiny class with a brief extra layout is refused while unchecked,
-    #     allows single-frame inspection, then exports cleanly once kept covered with zero extra-layout pixels.
+    # 13. Privacy refusal & review gate: a 12s class clip with real slide text and a learner who appears
+    #     for 2 seconds only (t = 6..8s) is caught by default 2s scanning, refused while unchecked,
+    #     covered in single-frame inspection, cleared in one answer per row, and exports with zero learner pixels.
+    from PIL import Image, ImageDraw, ImageFont
+
+    slide_png = root / "class-slide.png"
+    learner_png = root / "class-learner.png"
+    sw, sh = 480, 270
+
+    slide_img = Image.new("RGB", (sw, sh), (0, 0, 0))
+    slide_draw = ImageDraw.Draw(slide_img)
+    slide_draw.rectangle([12, 12, int(sw * 0.68) + 12, sh - 12], fill=(25, 220, 45))
+    slide_font = None
+    for font_path in ("/System/Library/Fonts/Helvetica.ttc", "/System/Library/Fonts/Supplemental/Arial.ttf"):
+        if Path(font_path).is_file():
+            try:
+                slide_font = ImageFont.truetype(font_path, 15)
+                break
+            except Exception:
+                pass
+    if slide_font is None:
+        slide_font = ImageFont.load_default()
+    for line_idx, line_text in enumerate((
+        "Lesson 4: Optics and Refraction",
+        "Snell's Law connects angles of light",
+        "Measure the index in glass and water",
+    )):
+        slide_draw.text((26, 36 + line_idx * 44), line_text, fill=(10, 10, 10), font=slide_font)
+    slide_img.save(slide_png)
+
+    learner_img = Image.new("RGB", (sw, sh), (0, 0, 0))
+    learner_draw = ImageDraw.Draw(learner_img)
+    learner_draw.rectangle([24, 24, 220, 150], fill=(235, 30, 225))
+    learner_draw.rectangle([260, 24, 456, 150], fill=(235, 30, 225))
+    learner_img.save(learner_png)
+
     class_clip = root / "tiny-class.mp4"
-    class_filter = (
-        "color=c=0x000000:s=160x90:r=24:d=2.0,"
-        "drawbox=x=4:y=4:w=108:h=82:color=0x22DD33:t=fill:enable='not(between(t,0.8,1.2))',"
-        "drawbox=x=10:y=10:w=60:h=30:color=0xEE22EE:t=fill:enable='between(t,0.8,1.2)',"
-        "drawbox=x=90:y=10:w=60:h=30:color=0xEE22EE:t=fill:enable='between(t,0.8,1.2)'"
-    )
     subprocess.run(
         [
             "ffmpeg", "-loglevel", "error", "-y",
-            "-f", "lavfi", "-i", class_filter,
+            "-loop", "1", "-t", "6.0", "-r", "6", "-i", str(slide_png),
+            "-loop", "1", "-t", "2.0", "-r", "6", "-i", str(learner_png),
+            "-loop", "1", "-t", "4.0", "-r", "6", "-i", str(slide_png),
+            "-filter_complex", "[0:v][1:v][2:v]concat=n=3:v=1:a=0[v]",
+            "-map", "[v]", "-r", "6",
             "-c:v", "libx264", "-pix_fmt", "yuv420p",
             str(class_clip),
         ],
@@ -2066,10 +2103,9 @@ def composite_regions_cli(cli, root):
         "--recording", class_clip,
         "--preset", "tidy",
         "--hide-others", "cover",
-        "--samples", "7",
         "--width", "160",
         "--height", "90",
-        "--fps", "24",
+        "--fps", "6",
         without_workspace=True,
     )
     assert class_created["privacySuggestionActive"] is True, class_created
@@ -2083,29 +2119,61 @@ def composite_regions_cli(cli, root):
     )
     assert not refused_mp4.exists(), "Refused export must not create an output file"
 
-    # Single-frame rendering remains allowed so the person can inspect any moment.
+    # Single-frame rendering remains allowed so the person can inspect any moment, and covers the 2s learner.
     check_png = root / "tiny-class-check.png"
-    cli.call("composite", "frame", check_png, class_proj, "--time", "1.0", without_workspace=True)
+    cli.call("composite", "frame", check_png, class_proj, "--time", "7.0", without_workspace=True)
     assert check_png.is_file(), "Single-frame check must succeed while export is refused"
+    chk_w, chk_h, chk_bpp, chk_px = read_png_pixels(check_png)
+    chk_magenta = sum(
+        1 for off in range(0, chk_w * chk_h * chk_bpp, chk_bpp)
+        if chk_px[off] > 150 and chk_px[off + 2] > 140 and chk_px[off + 1] < 110
+    )
+    assert chk_magenta == 0, f"Single-frame preview during 2s learner leaked {chk_magenta} magenta pixels"
 
-    # Check each listed issue by keeping it covered.
+    # Check each listed row using its issue id (one answer covers the whole coalesced row).
     for issue in class_created["privacyIssues"]:
-        target_id = issue.get("regionID") or "unchecked"
-        args = ["composite", "regions", "set", class_proj, target_id, "--review", "keep-covered"]
-        if not issue.get("regionID"):
-            args += ["--start", str(issue["startSeconds"])]
-            if issue.get("endSeconds") is not None:
-                args += ["--end", str(issue["endSeconds"])]
-        cli.call(*args, without_workspace=True)
+        cli.call(
+            "composite", "regions", "set", class_proj, issue["id"],
+            "--review", "keep-covered",
+            without_workspace=True,
+        )
 
     checked_list = cli.call("composite", "regions", "list", class_proj, without_workspace=True)
     assert checked_list["privacyIssues"] == [] and checked_list["privacySuggestionActive"] is False, checked_list
+
+    # Adding a missed section blocks export again; reviewing it by its section id clears only that section.
+    cli.call(
+        "composite", "regions", "set", class_proj, "missed-1",
+        "--add-section", "--start", "1.0", "--end", "1.5",
+        without_workspace=True,
+    )
+    cli.call(
+        "composite", "run", refused_mp4, class_proj,
+        expected=("E_PRIVACY_CHECK", 1),
+        without_workspace=True,
+    )
+    cli.call(
+        "composite", "regions", "set", class_proj, "missed-1",
+        "--review", "keep-covered",
+        without_workspace=True,
+    )
+    # Show screen on any split clean neighbour stretches created by inserting missed-1.
+    after_missed = cli.call("composite", "regions", "list", class_proj, without_workspace=True)
+    for issue in after_missed["privacyIssues"]:
+        action = "show-screen" if issue.get("canShowScreen") else "keep-covered"
+        cli.call(
+            "composite", "regions", "set", class_proj, issue["id"],
+            "--review", action,
+            without_workspace=True,
+        )
+    after_recheck = cli.call("composite", "regions", "list", class_proj, without_workspace=True)
+    assert after_recheck["privacyIssues"] == [], after_recheck
 
     clean_mp4 = root / "tiny-class-clean.mp4"
     cli.call("composite", "run", clean_mp4, class_proj, without_workspace=True)
     assert clean_mp4.is_file(), "Export must succeed once every issue is checked"
 
-    # Verify zero magenta (extra-layout) pixels reach any exported frame, while the green screen still renders.
+    # Verify zero magenta (2s learner) pixels reach ANY exported frame, while the green slide still renders.
     frames_dir = root / "tiny-class-frames"
     frames_dir.mkdir()
     subprocess.run(
@@ -2114,7 +2182,7 @@ def composite_regions_cli(cli, root):
         timeout=30,
     )
     frame_pngs = sorted(frames_dir.glob("f-*.png"))
-    assert len(frame_pngs) >= 24, f"Expected exported frames, got {len(frame_pngs)}"
+    assert len(frame_pngs) >= 60, f"Expected exported frames, got {len(frame_pngs)}"
     saw_green = False
     for idx, fpath in enumerate(frame_pngs):
         img = read_png_pixels(fpath)
@@ -2127,10 +2195,10 @@ def composite_regions_cli(cli, root):
                 magenta += 1
             if g > 150 and r < 90 and b < 90:
                 green += 1
-        assert magenta == 0, f"Exported frame {idx} leaked {magenta} magenta extra-layout pixels"
-        if idx == 0 and green > 500:
+        assert magenta == 0, f"Exported frame {idx} leaked {magenta} magenta 2s-learner pixels"
+        if idx == 0 and green > 300:
             saw_green = True
-    assert saw_green, "Main green screen layout should still render in exported frame 0"
+    assert saw_green, "Main green slide screen should still render in exported frame 0"
 
 
 @scenario(name="stream_cli", tier="full", needs_samples=False, needs_ffmpeg=False, tags=("stream",))
