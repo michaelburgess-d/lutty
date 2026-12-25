@@ -10,6 +10,13 @@ This file lists what is still open. Delivered work is in [CHANGELOG.md](CHANGELO
 - **Holding ⌥←** refreshes the whole set once for every key repeat.
 - **Not tested:** sending, Stop, Retry, quitting while a Reel is being prepared and switching project have no automated test. Speed with a large set or 4K clips is unknown.
 
+## Collections (Plan 179) · 25 December 2026
+
+- **The page has not been tried by hand:** layout, dragging, keyboard use, VoiceOver and Full Keyboard Access.
+- **Automation doesn't record collection changes.** Undo and the command line cover them. Whether it should is the owner's decision.
+- **Search in a collection is untested,** because no search model is installed here. It also loads the whole saved picture index into memory.
+- **⌘Z on a relink** that changed a collection is proved by a test, not in the app.
+
 ## Shot volume (Plan 140) · 25 December 2026
 
 - **Needs a person:** listening, hover, the cursor, ⌥-drag, Increase Contrast, VoiceOver, and that dragging while playing never restarts playback.

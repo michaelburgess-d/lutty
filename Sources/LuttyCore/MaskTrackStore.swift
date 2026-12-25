@@ -264,19 +264,21 @@ public final class MaskTrackHandle: @unchecked Sendable, Equatable {
         return merged.contains { $0.start <= lo && $0.end >= hi }
     }
 
-    /// Whether the mask picks nothing out in the frame shown at `time`. A time that was never tracked, such as one where
-    /// an object was lost, has no mask either. `known` keeps the answer for each frame.
-    func isBlank(atSourceTime time: CMTime, known: inout [Int: Bool]) -> Bool {
-        guard time.isNumeric, covers(sourceSeconds: time.seconds),
-              let index = nearestRecordIndex(to: time.seconds, maxDistance: localTolerance(atSeconds: time.seconds)) else {
-            return true
-        }
-        if let blank = known[index] { return blank }
+    /// Whether the mask picks anything out in the frame shown at `time`, or nil when that time was never tracked.
+    /// `known` keeps the answer for each frame.
+    func findsAnything(atSourceTime time: CMTime, known: inout [Int: Bool]) -> Bool? {
+        guard time.isNumeric else { return nil }
+        // The same tolerances as `frameWithTag`, which finds the frame to draw.
+        let tolerance = localTolerance(atSeconds: time.seconds)
+        let coverageTolerance = max(1e-3, 1.5 * nominalFrameDuration, tolerance)
+        guard coverageRanges.contains(where: { $0.contains(time.seconds, tolerance: coverageTolerance) }) else { return nil }
+        guard let index = nearestRecordIndex(to: time.seconds, maxDistance: tolerance) else { return false }
+        if let found = known[index] { return found }
         // A blank frame packs down to almost nothing, so most frames needn't be unpacked.
         let mayBeBlank = Int(records[index].compressedSize) <= width * height / 16 + 256
         let blank = mayBeBlank && decodePixels(at: index)?.allSatisfy { $0 == 0 } != false
-        known[index] = blank
-        return blank
+        known[index] = !blank
+        return !blank
     }
 
     /// Extracts the already-compressed chunk payload for `index` so multi-segment pack merges

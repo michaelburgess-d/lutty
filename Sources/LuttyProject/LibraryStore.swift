@@ -15,6 +15,10 @@ public actor LibraryStore {
     public let file: URL
     /// Every change is refused, whoever asks for it.
     public let isReadOnly: Bool
+    /// Another copy of Lutty is writing this database, so it is opened without the right to change or tidy it.
+    private let isInUse: Bool
+    /// What a database in use held when it was first read. Every later read gives the same.
+    private var savedSnapshot: LibrarySnapshot?
     private let supportedCapabilities: Set<String>
     private let busyTimeoutMilliseconds: Int32
     private var database: LibraryDatabase?
@@ -26,10 +30,12 @@ public actor LibraryStore {
         file: URL = URL.applicationSupportDirectory.appending(path: "Lutty/library.sqlite"),
         supportedCapabilities: Set<String> = LibraryCapability.supported,
         busyTimeoutMilliseconds: Int32 = 5_000,
-        isReadOnly: Bool = false
+        isReadOnly: Bool = false,
+        isInUse: Bool = false
     ) {
         self.file = file
-        self.isReadOnly = isReadOnly
+        self.isReadOnly = isReadOnly || isInUse
+        self.isInUse = isInUse
         self.supportedCapabilities = supportedCapabilities
         self.busyTimeoutMilliseconds = max(0, busyTimeoutMilliseconds)
     }
@@ -151,7 +157,10 @@ public actor LibraryStore {
     }
 
     public func loadSnapshot() throws -> LibrarySnapshot {
-        try moves.updated(withDatabase { try $0.loadSnapshot() })
+        if let savedSnapshot { return try moves.updated(savedSnapshot) }
+        let loaded = try withDatabase { try $0.loadSnapshot() }
+        if isInUse { savedSnapshot = loaded }
+        return try moves.updated(loaded)
     }
 
     public func remapFilePaths(_ mapping: [String: String]) throws -> Int {
@@ -180,7 +189,8 @@ public actor LibraryStore {
             let opened = try LibraryDatabase(
                 file: file,
                 supportedCapabilities: supportedCapabilities,
-                busyTimeoutMilliseconds: busyTimeoutMilliseconds
+                busyTimeoutMilliseconds: busyTimeoutMilliseconds,
+                isInUse: isInUse
             )
             database = opened
             db = opened

@@ -320,6 +320,8 @@ final class CompositeWorkspace: ObservableObject {
     var showsExportResult: (() -> Bool)?
     /// Reports committed Composite mutations as Automation steps when workflow recording is active.
     var onAutomationStep: ((AutomationCompositeStep) -> Void)?
+    /// Told when Undo takes back the edit that reported a step.
+    var onAutomationStepUndone: ((UUID) -> Void)?
     /// Persists camera `ClipMoments` extracted from Capture marks onto the camera file in `Workspace`.
     var onCameraMomentsExtracted: ((URL, ClipMoments) -> Void)?
     /// Synchronizes Composite canvas size / frame rate changes into Stream while Stream is idle.
@@ -494,6 +496,7 @@ final class CompositeWorkspace: ObservableObject {
             applied += 1
         }
         guard applied > 0 else { return }
+        takeBackAutomationSteps()
         syncHistoryFlags()
         replan(notifyPersistence: true)
         readFoundFiles(since: sources)
@@ -522,6 +525,10 @@ final class CompositeWorkspace: ObservableObject {
             applied += 1
         }
         guard applied > 0 else { return }
+        while let step = undoneSteps.last, step.depth <= undoLabelStack.count {
+            recordedSteps.append(undoneSteps.removeLast())
+            onAutomationStep?(step.step)
+        }
         syncHistoryFlags()
         replan(notifyPersistence: true)
         readFoundFiles(since: sources)
@@ -543,8 +550,27 @@ final class CompositeWorkspace: ObservableObject {
         undoLabelStack.append(title)
         if undoLabelStack.count > history.maxDepth {
             undoLabelStack.removeFirst(undoLabelStack.count - history.maxDepth)
+            recordedSteps = recordedSteps.compactMap { $0.depth > 1 ? ($0.depth - 1, $0.step) : nil }
         }
         redoLabelStack.removeAll()
+        undoneSteps.removeAll()
+        lastJoinedEdit = nil
+        recordedEditID = UUID()
+    }
+
+    /// The recorded step of the last edit. Edits that join it in Undo replace that step.
+    private var recordedEditID = UUID()
+
+    /// The step each edit sent to a workflow, with how many edits Undo held after it. Undo takes the step back.
+    private var recordedSteps: [(depth: Int, step: AutomationCompositeStep)] = []
+    /// What Undo took back, last first, for Redo to send again.
+    private var undoneSteps: [(depth: Int, step: AutomationCompositeStep)] = []
+
+    private func takeBackAutomationSteps() {
+        while let last = recordedSteps.last, last.depth > undoLabelStack.count {
+            undoneSteps.append(recordedSteps.removeLast())
+            onAutomationStepUndone?(last.step.id)
+        }
     }
 
     /// Edits that share a `joining` key within a second of each other become one undo step, so typing a word or
@@ -557,12 +583,24 @@ final class CompositeWorkspace: ObservableObject {
         let now = ProcessInfo.processInfo.systemUptime
         let isRecent = titleTyping != nil || now - (lastJoinedEdit?.at ?? 0) < 1
         let joins = key != nil && lastJoinedEdit?.key == key && isRecent && history.canUndo
-        if !joins { recordHistorySnapshot(currentHistorySnapshot, title: label) }
+        if !joins {
+            recordHistorySnapshot(currentHistorySnapshot, title: label)
+        }
         lastJoinedEdit = key.map { ($0, now) }
         project = next
         repairSelection()
         syncHistoryFlags()
         replan(notifyPersistence: true)
+    }
+
+    /// Commits a change to the scenes, and records all of them as the edit left them.
+    private func commitScenes(_ label: String, joining key: String? = nil, _ mutate: (inout CompositeProject) -> Void) {
+        let before = project
+        commit(label, joining: key, mutate)
+        guard project != before else { return }
+        let used = Set(project.scenes.map(\.layoutID))
+        emitAutomationStep(label, change: .scenes(project.scenes, layouts: project.customLayouts.filter { used.contains($0.id) }),
+                           id: recordedEditID)
     }
 
     private func syncHistoryFlags() {
@@ -599,6 +637,8 @@ final class CompositeWorkspace: ObservableObject {
         activeEditorReturnContext = nil
         pendingFixInEditorRequest = nil
         history.clear()
+        recordedSteps.removeAll()
+        undoneSteps.removeAll()
         undoLabelStack.removeAll()
         redoLabelStack.removeAll()
         lastJoinedEdit = nil
@@ -1008,7 +1048,7 @@ final class CompositeWorkspace: ObservableObject {
     func resetStudioLayoutToTemplate() {
         guard let targetID = selectedScene?.id,
               let idx = project.scenes.firstIndex(where: { $0.id == targetID }) else { return }
-        commit("Reset Layout to Template") { proj in
+        commitScenes("Reset Layout to Template") { proj in
             proj.scenes[idx].customLayout = nil
         }
         selectedStudioPartID = nil
@@ -1070,6 +1110,8 @@ final class CompositeWorkspace: ObservableObject {
         pause()
         loadedProjectDirectory = nil
         history.clear()
+        recordedSteps.removeAll()
+        undoneSteps.removeAll()
         undoLabelStack.removeAll()
         redoLabelStack.removeAll()
         syncHistoryFlags()
@@ -1178,13 +1220,13 @@ final class CompositeWorkspace: ObservableObject {
             || (active != nil && duration > 0 && atTime > (active!.startSeconds + 0.05))
 
         if shouldCutAtPlayhead {
-            commit("Cycle Focus") { proj in
+            commitScenes("Cycle Focus") { proj in
                 proj = proj.cyclingFocus(at: atTime)
             }
             selectedSceneID = project.scene(at: atTime)?.id ?? project.scenes.last?.id
         } else {
             let cutStart = selectedScene?.startSeconds ?? 0
-            commit("Cycle Focus") { proj in
+            commitScenes("Cycle Focus") { proj in
                 proj = proj.cyclingFocus(at: cutStart)
             }
         }
@@ -1195,7 +1237,7 @@ final class CompositeWorkspace: ObservableObject {
         let atTime = currentTime
         let active = activeSceneAtPlayhead
         let layoutID = active?.layoutID ?? "presenter"
-        commit("Cut Scene") { proj in
+        commitScenes("Cut Scene") { proj in
             proj = proj.switchingLayout(at: atTime, layoutID: layoutID, transitionIn: .cut)
             if layoutID == "title-card",
                let idx = proj.scenes.firstIndex(where: { abs($0.startSeconds - atTime) < 0.01 }),
@@ -1216,7 +1258,7 @@ final class CompositeWorkspace: ObservableObject {
     func updateSelectedScene(_ label: String, joining key: String? = nil, _ mutate: (inout CompositeScene) -> Void) {
         guard let targetID = selectedScene?.id,
               let idx = project.scenes.firstIndex(where: { $0.id == targetID }) else { return }
-        commit(label, joining: key.map { "\($0).\(targetID)" }) { proj in
+        commitScenes(label, joining: key.map { "\($0).\(targetID)" }) { proj in
             guard proj.scenes.indices.contains(idx) else { return }
             mutate(&proj.scenes[idx])
         }
@@ -1225,7 +1267,7 @@ final class CompositeWorkspace: ObservableObject {
     func deleteScene(id sceneID: String) {
         guard project.scenes.count > 1,
               let idx = project.scenes.firstIndex(where: { $0.id == sceneID }) else { return }
-        commit("Delete Scene") { proj in
+        commitScenes("Delete Scene") { proj in
             proj.scenes.remove(at: idx)
             if idx == 0, !proj.scenes.isEmpty {
                 proj.scenes[0].startSeconds = 0
@@ -1347,6 +1389,8 @@ final class CompositeWorkspace: ObservableObject {
             history = start.history
             undoLabelStack = start.undoLabels
             redoLabelStack = start.redoLabels
+            takeBackAutomationSteps()
+            undoneSteps.removeAll()
             syncHistoryFlags()
         }
         replan(notifyPersistence: changed)
@@ -1360,9 +1404,13 @@ final class CompositeWorkspace: ObservableObject {
 
     func setSelectedTitleCardSeconds(_ seconds: Double) {
         guard let scene = selectedScene, scene.titleCard != nil else { return }
+        let before = project
         commit("Change Title Card Length", joining: "titleCardLength.\(scene.id)") { proj in
             proj = proj.settingTitleCardSeconds(seconds, sceneID: scene.id)
         }
+        guard project != before else { return }
+        emitAutomationStep("Change Title Card Length",
+                           change: .titleCardLength(seconds: seconds, atSeconds: scene.startSeconds), id: recordedEditID)
     }
 
     // MARK: - Redo Marker Cut-Back
@@ -2028,7 +2076,7 @@ final class CompositeWorkspace: ObservableObject {
     func acceptSuggestedScene(id: String) {
         guard let item = suggestedScenes.first(where: { $0.id == id }) else { return }
         suggestedScenes.removeAll { $0.id == id }
-        commit("Accept Scene") { proj in
+        commitScenes("Accept Scene") { proj in
             let newScene = CompositeScene(
                 id: "scene-\(UUID().uuidString.prefix(8))",
                 name: item.layoutName,
@@ -2051,7 +2099,7 @@ final class CompositeWorkspace: ObservableObject {
         guard !items.isEmpty else { return }
         suggestedScenes = []
         let label = items.count == 1 ? "Accept 1 Scene" : "Accept \(items.count) Scenes"
-        commit(label) { proj in
+        commitScenes(label) { proj in
             proj.scenes = items.enumerated().map { idx, item in
                 CompositeScene(
                     id: "scene-\(idx + 1)",
@@ -2428,9 +2476,12 @@ final class CompositeWorkspace: ObservableObject {
         notice = "Applied \(label)."
     }
 
-    private func emitAutomationStep(_ title: String, change: AutomationCompositeStep.Change) {
+    private func emitAutomationStep(_ title: String, change: AutomationCompositeStep.Change, id: UUID = UUID()) {
         guard !isReplayingAutomation else { return }
-        onAutomationStep?(AutomationCompositeStep(title: title, change: change))
+        let step = AutomationCompositeStep(id: id, title: title, change: change)
+        recordedSteps.removeAll { $0.step.id == id }
+        recordedSteps.append((undoLabelStack.count, step))
+        onAutomationStep?(step)
     }
 
     func setProjectName(_ newName: String) {
