@@ -261,6 +261,69 @@ struct CompositionCoreTests {
         #expect(abs(small.right[19_200] - 0.30) < 1e-3)
         // Frame 23,999 (end of fade-out): voice A near 0 + voice B (0.1) = ~0.1.
         #expect(abs(small.left[23_999] - 0.1) < 1e-2)
+
+        // Speech-driven ducking envelope through CompositionAudioMixer: breath hold, long-pause recovery,
+        // seek-independent gain, bit-identical chunking, and bit-identical off/unity path.
+        let speechRate = 16_000.0
+        let speechDuration = CMTime(value: 28, timescale: 10) // 2.8 s
+        let speechEnv = SpeechDuckingEnvelope(
+            speechRanges: [
+                SpeechActivityRange(start: 0.2, end: 0.5),
+                SpeechActivityRange(start: 0.7, end: 1.0), // 0.20 s breath (< 0.45 s hold)
+                SpeechActivityRange(start: 2.2, end: 2.5), // 1.20 s pause (> 0.45 + 0.50 s)
+            ],
+            duckDB: -12.0,
+            parameters: .default
+        )
+        let compEnvelope = CompositionGainEnvelope(speechEnv)
+        let musicVoice = CompositionSyntheticVoice(
+            id: "music",
+            duration: speechDuration,
+            masterOffset: .zero,
+            gainEnvelope: compEnvelope
+        ) { _, _ in (0.2, 0.2) }
+        let chunkA = try drainMixer(
+            try CompositionAudioMixer(syntheticVoices: [musicVoice], duration: speechDuration, sampleRate: speechRate),
+            chunkFrames: 137
+        )
+        let chunkB = try drainMixer(
+            try CompositionAudioMixer(syntheticVoices: [musicVoice], duration: speechDuration, sampleRate: speechRate),
+            chunkFrames: 4_096
+        )
+        #expect(chunkA.left == chunkB.left && chunkA.right == chunkB.right)
+
+        let expectedSpeechDuck = Float(0.2 * pow(10.0, -12.0 / 20.0))
+        func frame(_ sec: Double) -> Int { Int((sec * speechRate).rounded()) }
+        // Before speech (0.04 s): unity; during speech (0.35 s) & breath (0.60 s): ducked;
+        // long pause (2.00 s): recovered to unity; second speech (2.35 s): ducked again.
+        #expect(abs(chunkA.left[frame(0.04)] - 0.2) < 1e-3)
+        #expect(abs(chunkA.left[frame(0.35)] - expectedSpeechDuck) < 1e-3)
+        #expect(abs(chunkA.left[frame(0.60)] - expectedSpeechDuck) < 1e-3)
+        #expect(abs(chunkA.left[frame(2.00)] - 0.2) < 1e-3)
+        #expect(abs(chunkA.left[frame(2.35)] - expectedSpeechDuck) < 1e-3)
+
+        // Ducking off (unity speech envelope) produces bit-identical output to plain `.unity`.
+        let unityVoiceFromSpeech = CompositionSyntheticVoice(
+            id: "music",
+            duration: speechDuration,
+            masterOffset: .zero,
+            gainEnvelope: CompositionGainEnvelope(SpeechDuckingEnvelope.unity)
+        ) { _, _ in (0.2, 0.2) }
+        let unityVoicePlain = CompositionSyntheticVoice(
+            id: "music",
+            duration: speechDuration,
+            masterOffset: .zero,
+            gainEnvelope: .unity
+        ) { _, _ in (0.2, 0.2) }
+        let unityA = try drainMixer(
+            try CompositionAudioMixer(syntheticVoices: [unityVoiceFromSpeech], duration: speechDuration, sampleRate: speechRate),
+            chunkFrames: 1_024
+        )
+        let unityB = try drainMixer(
+            try CompositionAudioMixer(syntheticVoices: [unityVoicePlain], duration: speechDuration, sampleRate: speechRate),
+            chunkFrames: 1_024
+        )
+        #expect(unityA.left == unityB.left && unityA.right == unityB.right)
     }
 
     @Test func audioMixerLookAheadLimiterClampsHotSumAndCompensatesLatency() throws {

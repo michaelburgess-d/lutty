@@ -76,7 +76,7 @@ final class UnifyWorkspace: ObservableObject {
 
     /// One source as it was when a plan was made: a fingerprint of its grade and of the file on disk, so editing the
     /// grade or replacing the file at the same path makes a new source.
-    struct Source: Hashable {
+    struct Source: Hashable, Sendable {
         let url: URL
         let fingerprint: Data
     }
@@ -281,6 +281,9 @@ final class UnifyWorkspace: ObservableObject {
     /// Analysis by file and grade revision, including each clip's audio activity envelope. Pruned after each plan
     /// to the selected revisions plus a few recent ones, so undoing an edit does not analyse again.
     private var items: [Source: UnifyItem] = [:]
+    /// Cached keys for which speech measurement has already been attempted (including failures),
+    /// so ducking does not re-measure clips forever when speech cannot be measured.
+    private var speechMeasuredKeys: Set<Source> = []
     /// When each analysis was last used, for pruning.
     private var itemUse: [Source: UInt64] = [:]
     private var useClock: UInt64 = 0
@@ -841,6 +844,7 @@ final class UnifyWorkspace: ObservableObject {
     func retry(_ url: URL? = nil) {
         let targets = Set(url.map { [$0] } ?? Array(issues.keys))
         items = items.filter { !targets.contains($0.key.url) }
+        speechMeasuredKeys = speechMeasuredKeys.filter { items[$0] != nil }
         itemUse = itemUse.filter { items[$0.key] != nil }
         for target in targets { issues[target] = nil }
         if url == nil, soundtrackIssue != nil { retrySoundtrack() }
@@ -972,8 +976,17 @@ final class UnifyWorkspace: ObservableObject {
     /// exportable (`UX-292`).
     private func prepare(_ snapshot: Snapshot, reporting: Bool) async throws -> Prepared {
         try snapshot.options.validate()
+        let measuresSpeech = snapshot.options.audio.soundtrack != nil && snapshot.options.audio.duck
         var analyzed: [Source: UnifyItem] = [:]
-        for key in snapshot.keys { if let item = items[key] { analyzed[key] = item } }
+        for key in snapshot.keys {
+            if let item = items[key] {
+                let needsSpeech = measuresSpeech && item.hasAudio && item.speechRanges == nil
+                    && !speechMeasuredKeys.contains(key)
+                if !needsSpeech {
+                    analyzed[key] = item
+                }
+            }
+        }
         let missing = snapshot.keys.indices.filter { analyzed[snapshot.keys[$0]] == nil }
         // Every file is tried, so one unreadable file is reported alongside any others rather than hiding them.
         var failed: [URL: String] = [:]
@@ -987,9 +1000,22 @@ final class UnifyWorkspace: ObservableObject {
             upcoming.withLock { $0.popFirst() }
         }, analyse: { index -> (Int, Result<UnifyItem?, any Error>) in
             // Another plan may have measured it since.
-            if let cached = await self.items[keys[index]] { return (index, .success(cached)) }
+            if let cached = await self.items[keys[index]] {
+                let alreadyTried = await self.speechMeasuredKeys.contains(keys[index])
+                if !measuresSpeech || !cached.hasAudio || cached.speechRanges != nil || alreadyTried {
+                    return (index, .success(cached))
+                }
+                do {
+                    var updated = cached
+                    updated.speechRanges = try await Unify.measuredSpeechRanges(for: sources[index])
+                    return (index, .success(updated))
+                } catch {
+                    return (index, .failure(error))
+                }
+            }
             do {
-                return (index, .success(try await Unify.analyze([sources[index]], engine: engine).first))
+                return (index, .success(try await Unify.analyze([sources[index]], engine: engine,
+                                                                measuresSpeech: measuresSpeech).first))
             } catch {
                 return (index, .failure(error))
             }
@@ -1001,6 +1027,9 @@ final class UnifyWorkspace: ObservableObject {
                     throw LuttyError.message("\(key.url.lastPathComponent) could not be read.")
                 }
                 items[key] = item
+                if measuresSpeech && item.hasAudio {
+                    speechMeasuredKeys.insert(key)
+                }
                 analyzed[key] = item
                 if reporting { issues[key.url] = nil }
             } catch {
@@ -1108,6 +1137,7 @@ final class UnifyWorkspace: ObservableObject {
         drop += unselected.sorted { (itemUse[$0] ?? 0) > (itemUse[$1] ?? 0) }.dropFirst(Self.retainedUnselected)
         for key in drop {
             items[key] = nil
+            speechMeasuredKeys.remove(key)
             itemUse[key] = nil
         }
         if !drop.isEmpty {
@@ -2436,6 +2466,7 @@ extension UnifyWorkspace {
         exports = []
         forgetPlayback()
         items = [:]
+        speechMeasuredKeys = []
         itemUse = [:]
         soundtracks = [:]
         validatedSoundtrack = nil

@@ -507,6 +507,7 @@ struct LuttyCLI {
         "media missing relink-folder",
         "shots grade set",
         "shots grade reset",
+        "timeline level-dialogue",
     ]
 
     private static func isGlobalOnlyCommand(_ id: String) -> Bool {
