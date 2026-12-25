@@ -433,11 +433,12 @@ final class TranscriptController: ObservableObject {
         let doing = format == .vtt ? "save the captions" : "save the transcript as Markdown"
         do {
             try TranscriptFile.requireCurrent(document, for: url)
+            try TranscriptFile.requireSound(workspace.grade.audio)
         } catch {
             workspace.report(error, doing: doing, unaffected: "No file was changed.")
             return
         }
-        let timeline = workspace.grade.timeline
+        let timeline = workspace.grade.timeline, audio = workspace.grade.audio
         let panel = NSSavePanel()
         panel.allowedContentTypes = [UTType(filenameExtension: format.fileExtension)].compactMap { $0 }
         panel.nameFieldStringValue = "\(url.itemStem).\(format.fileExtension)"
@@ -448,7 +449,7 @@ final class TranscriptController: ObservableObject {
         Task { [weak self, weak workspace] in
             do {
                 try await Task.detached(priority: .userInitiated) {
-                    let text = try await format.text(for: url, document: document, timeline: timeline)
+                    let text = try await format.text(for: url, document: document, timeline: timeline, audio: audio)
                     try TranscriptFile.save(text, to: destination, replacing: true)
                 }.value
                 workspace?.succeeded(doing: doing)

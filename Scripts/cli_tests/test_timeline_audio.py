@@ -1409,11 +1409,47 @@ def transcript_editing(cli, root):
     assert vtt.read_text() == "mine"
     export("vtt", clip, "--overwrite", expected=("E_USAGE", 2))
     assert captions() == after_cut
+
+    # --overwrite only replaces a normal file, and a folder that isn't there is named.
+    blocked, link = root / "folder.vtt", root / "link.vtt"
+    blocked.mkdir()
+    link.symlink_to(vtt)
+    for item in (blocked, link):
+        refused = export("vtt", item, "--overwrite", expected=("E_IO", 1))
+        assert item.name in refused and "can’t be replaced" in refused, refused
+    assert link.is_symlink() and vtt.read_text(encoding="utf-8") == after_cut
+    blocked.rmdir()
+    link.unlink()
+    for flags in ((), ("--overwrite",)):
+        refused = export("vtt", root / "nowhere" / "a.vtt", *flags, expected=("E_IO", 1))
+        assert "“nowhere”" in refused, refused
     assert digest(cli.workspace) == before_export
 
-    # A freeze and a slower shot move the words after them.
+    # Captions follow the sound where it is cut earlier (J) or later (L) than the picture: 0.3 s more of "um" is heard
+    # in place of "Open", then all of "um" in place of "the".
+    cli.call("timeline", "audio-split", "set", "0", "-0.3")
+    j_cut = captions()
+    assert "\n\n00:00:00.200 --> 00:00:01.225\num the file.\n\n" in j_cut, j_cut
+    cli.call("history", "undo")
+    cli.call("timeline", "audio-split", "set", "0", "0.3")
+    l_cut = captions()
+    assert "\n\n00:00:00.100 --> 00:00:01.225\nOpen um file.\n\n" in l_cut, l_cut
+    cli.call("history", "undo")
+
+    # A muted video has no words to save.
+    cli.call("audio", "set", '{"muted":true}')
+    assert "muted or removed" in export("vtt", vtt, "--overwrite", expected=("E_OPERATION", 1))
+    cli.call("history", "undo")
+    assert captions() == after_cut
+
+    # A freeze and a slower shot move the words after them. A word with a freeze inside it is timed where most of it is.
     cli.call("timeline", "freeze", "2.0", "--duration", "0.5")
     assert "00:00:02.725 --> 00:00:03.825\nThen save it.\n" in captions()
+    cli.call("history", "undo")
+    cli.call("timeline", "freeze", "2.625", "--duration", "0.8")
+    held = captions()
+    assert held.endswith("\n\n00:00:02.225 --> 00:00:03.225\nThen\n\n"
+                         "00:00:03.425 --> 00:00:04.425\nsave it.\n"), held
     cli.call("history", "undo")
     cli.call("timeline", "speed", "1", "0.5")
     slowed = captions()
@@ -1427,6 +1463,29 @@ def transcript_editing(cli, root):
     cli.call("timeline", "speed", "0", "1", "--pitch", "mute")
     assert "can be heard" in export("vtt", vtt, "--overwrite", expected=("E_OPERATION", 1))
     assert vtt.read_text(encoding="utf-8") == only_first
+
+    # A virtual copy in a project saves its own cut under its own name, from the original's transcript.
+    shoot = root / "shoot"
+    shoot.mkdir()
+    original = shoot / clip.name
+    shutil.copy(clip, original)
+    project = root / "Shoot.luttyproj"
+    cli.call("project", "init", project, "--kind", "edit", "--folder", shoot, without_workspace=True)
+
+    def in_project(*args):
+        return cli.call("--project", project, *args, without_workspace=True, env_overrides=file_env)
+
+    in_project("transcript", "analyze", "--file", original)
+    copy = in_project("media", "copy", "create", "--name", "Short", "--file", original)["copies"][0]["file"]
+    in_project("media", "select", copy)
+    in_project("timeline", "split", "0.5")
+    in_project("timeline", "delete", in_project("timeline", "inspect")["segments"][0]["id"])
+    for file, expected in (
+        (copy, "# dialogue - Short\n\n**00:00:00** um the file.\n\n**00:00:02** Then save it.\n"),
+        (original, "# dialogue\n\n**00:00:00** Open um the file.\n\n**00:00:02** Then save it.\n"),
+    ):
+        in_project("transcript", "export", "--format", "markdown", "--output", markdown, "--file", file, "--overwrite")
+        assert markdown.read_text(encoding="utf-8") == expected, markdown.read_text(encoding="utf-8")
 
     # A transcript of an earlier version of the file isn't used.
     os.utime(clip, (1, 1))
