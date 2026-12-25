@@ -127,7 +127,8 @@ None of this has been seen in the open app.
 
 ## Clip Sequences, DJI drones and guides · 25 December 2026
 
-- **Clips from a film with Replace Screen or Replace Voice:** exporting one is untested.
+- **A clip or trim that starts after a short replacement file has run out** is refused, though the full film exports. It affects Replace Screen and Replace Voice. Collections is fixing it.
+- **The title card preview** shows black instead of a replaced screen. The exported clip is right. Collections is fixing it.
 - **Avata 2:** not checked with a real drone, by cable (internal storage and microSD) or card reader. The location notice doesn't appear for its clips, whose position is in the `djmd` track.
 - **Trim & Send and similar guides** probably get stuck if Media was left in Cull. Collections' next set has the fix.
 - **Dragging clips out** needs a manual check.
