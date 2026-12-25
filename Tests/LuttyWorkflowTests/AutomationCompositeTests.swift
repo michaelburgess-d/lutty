@@ -79,7 +79,7 @@ struct AutomationCompositeTests {
         let first = try workflow.applyingComposite(to: base)
         try first.validate()
         #expect(try workflow.applyingComposite(to: base) == first)
-        #expect(first == base.applying(workflow.composite))
+        #expect(first == (try base.applying(workflow.composite)))
         #expect(first.output == output)
         #expect(first.audio.primaryVoiceSourceID == nil) // sanitized missing source reference
         #expect(first.audio.musicDuckDB == -18.0)
@@ -118,6 +118,46 @@ struct AutomationCompositeTests {
         #expect(edited.scenes.first?.durationSeconds == 4)
         #expect(edited.scenes[1].startSeconds == shifted.scenes[1].startSeconds + 2)
         #expect(edited.sources.allSatisfy { abs($0.offsetSeconds - 4.0) < 1e-6 })
+
+        // Remove Passage encodes start/end, replays onto every recording deterministically, and fails instead of skipping.
+        let removeStep = AutomationCompositeStep(
+            title: "Remove Passage",
+            change: .removePassage(startSeconds: 2.0, endSeconds: 5.0)
+        )
+        let cutWorkflow = try Self.saved([removeStep])
+        #expect(cutWorkflow.version == 20)
+        let cutProject = try cutWorkflow.applyingComposite(to: base)
+        #expect(try cutWorkflow.applyingComposite(to: base) == cutProject)
+        #expect(cutProject.sources.allSatisfy {
+            $0.removedRanges == [CompositeRemovedRange(startSeconds: 2.0, endSeconds: 5.0)]
+        })
+
+        // A replay that can't be applied fails with the thrown message rather than skipping.
+        let wholeTake = try Self.saved([
+            AutomationCompositeStep(title: "Remove All", change: .removePassage(startSeconds: 0.0, endSeconds: 15.0)),
+        ])
+        do {
+            _ = try wholeTake.applyingComposite(to: base)
+            Issue.record("Expected removing the whole take to throw")
+        } catch {
+            #expect(error.localizedDescription == "That would remove the whole take, so nothing was cut.")
+        }
+
+        let pastEnd = try Self.saved([
+            AutomationCompositeStep(title: "Remove After End", change: .removePassage(startSeconds: 15.0, endSeconds: 18.0)),
+        ])
+        do {
+            _ = try pastEnd.applyingComposite(to: base)
+            Issue.record("Expected removing outside all recordings to throw")
+        } catch {
+            #expect(error.localizedDescription == "Choose a part of the video to cut.")
+        }
+
+        // Invalid range is rejected at validation time.
+        let badRange = AutomationWorkflow(name: "Bad Passage", composite: [
+            AutomationCompositeStep(title: "Reversed", change: .removePassage(startSeconds: 5.0, endSeconds: 2.0)),
+        ])
+        #expect(throws: LuttyError.self) { try badRange.validate() }
     }
 
     @Test func layoutStudioStepsReplayOntoTheSceneTheyName() throws {

@@ -171,8 +171,13 @@ extension Workspace {
         guard workflow.hasCompositeSteps, automation.canEdit, !automation.running else { return }
         let composite = record.composite
         let result: CompositeProject
+        let sourceEdits = compositeSourceEdits(for: composite.project.sources, composite: composite)
         do {
-            result = try workflow.applyingComposite(to: composite.project)
+            result = try workflow.applyingComposite(
+                to: composite.project,
+                sourceDurations: composite.sourceDurations,
+                sourceEdits: sourceEdits
+            )
         } catch {
             let failure = FailureText(doing: "apply the workflow to Composite", unaffected: "The project is unchanged.",
                                       error: error)
