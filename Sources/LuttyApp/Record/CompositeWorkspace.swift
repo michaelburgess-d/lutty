@@ -3373,21 +3373,23 @@ final class CompositeWorkspace: ObservableObject {
 
     /// Confirms a camera in a privacy check row as "This Is Me" and keeps any flanking gap stretches inside the
     /// row's time range covered, all in one Undo step + Automation step.
-    func confirmPrivacyIssueCamera(sourceID: String, issue: CompositePrivacyIssue) {
+    /// `showingScreen` also shows the screen found in the row.
+    func confirmPrivacyIssueCamera(sourceID: String, issue: CompositePrivacyIssue, showingScreen: Bool = false) {
+        let title = showingScreen ? "Show Screen and Me" : "Confirm This Is Me"
         let baseDir = baseDirectory
         let durations = effectiveSourceDurationSeconds
         let before = project
-        commit("Confirm This Is Me") { proj in
+        commit(title) { proj in
             proj = proj.answeringPrivacyIssue(
                 issue,
-                with: .confirmCamera(sourceID: sourceID),
+                with: showingScreen ? .showScreenAndCamera(sourceID: sourceID) : .confirmCamera(sourceID: sourceID),
                 sourceDurations: durations,
                 baseDirectory: baseDir
             )
         }
         if project != before {
             let recURL = issue.sourcePath.map { CompositeSource.resolveFilePath($0, relativeTo: baseDir) }
-            emitCommittedRegionsAutomationStep("Confirm This Is Me", recordingURL: recURL)
+            emitCommittedRegionsAutomationStep(title, recordingURL: recURL)
         }
     }
 

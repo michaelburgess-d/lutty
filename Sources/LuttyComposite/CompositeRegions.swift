@@ -2845,7 +2845,8 @@ public enum CompositeRegions {
 
     /// Applies an explicit user privacy check choice:
     /// - `.keepCovered`: marks matching stretch(es) or unchecked span `.keptCovered` (never touches `checkedRanges`).
-    /// - `.showScreen`: shows ONLY the found `.screen` rectangle in a scanned stretch, keeping flanking gaps covered.
+    /// - `.showScreen`: shows the found `.screen` rectangle in a scanned stretch, beside the camera already confirmed there if any.
+    ///   Everything else and flanking gaps stay covered.
     /// - `.keepAllCovered`: marks every currently unchecked stretch and unchecked time span `.keptCovered` in one step.
     public static func applyingPrivacyReview(
         _ action: CompositePrivacyReviewAction,
@@ -3005,14 +3006,22 @@ public enum CompositeRegions {
                 if let screenSource {
                     stretches[idx].review = .shownAsFound
                     stretches[idx].shownScreenID = screenSource.id
-                    stretches[idx].confirmedCameraID = nil
+                    // A camera already confirmed as "This Is Me" here stays beside the screen.
+                    let confirmedCameraID = stretches[idx].confirmedCameraID.flatMap { id in
+                        copy.sources.contains { $0.id == id && $0.role == .camera && $0.region?.covers(timeSeconds: mid) == true } ? id : nil
+                    }
+                    stretches[idx].confirmedCameraID = confirmedCameraID
                     showedAny = true
                     for sIdx in copy.scenes.indices where copy.scenes[sIdx].layoutID != "title-card" && copy.scenes[sIdx].titleCard == nil {
                         let native = CompositeProject.nativeTime(for: screenSource, atMasterSeconds: copy.scenes[sIdx].startSeconds)
                         if st.covers(timeSeconds: native) {
                             copy.scenes[sIdx].focusSourceID = screenSource.id
-                            copy.scenes[sIdx].cameraSourceID = nil
-                            copy.scenes[sIdx].layoutID = "screen"
+                            copy.scenes[sIdx].cameraSourceID = confirmedCameraID
+                            if confirmedCameraID == nil {
+                                copy.scenes[sIdx].layoutID = "screen"
+                            } else if ["screen", "camera"].contains(copy.scenes[sIdx].layoutID) {
+                                copy.scenes[sIdx].layoutID = "presenter"
+                            }
                         }
                     }
                 } else {

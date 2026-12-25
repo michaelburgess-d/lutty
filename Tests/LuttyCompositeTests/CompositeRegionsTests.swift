@@ -785,6 +785,52 @@ struct CompositeRegionsTests {
         #expect(coveredOutside == 0)
     }
 
+    /// In a part Lutty is unsure of, the screen and the teacher can both be shown, in one answer or in two, in either order.
+    /// "This Is Me" alone never shows the screen, and the learner stays covered throughout.
+    @Test(arguments: [["both"], ["me", "screen"], ["screen", "me"], ["me"]])
+    func anUnsurePartCanShowTheScreenAndTheTeacher(answers: [String]) throws {
+        let screenRect = CompositeRect(x: 0, y: 0.1, width: 0.7, height: 0.8)
+        let teacherRect = CompositeRect(x: 0.72, y: 0.1, width: 0.25, height: 0.35)
+        let learnerRect = CompositeRect(x: 0.72, y: 0.5, width: 0.25, height: 0.35)
+        var project = CompositeProject.fromSingleRecording(
+            recordingPath: "/tmp/class.mp4",
+            stretches: [CompositeRegionStretch(
+                id: "stretch-1", startSeconds: 0, endSeconds: 10,
+                regions: [
+                    CompositeDetectedRegion(id: "screen", role: .screen, rect: screenRect, confidence: 0.6),
+                    CompositeDetectedRegion(id: "teacher", role: .camera, rect: teacherRect),
+                    CompositeDetectedRegion(id: "learner", role: .camera, rect: learnerRect),
+                ],
+                isUnsure: true
+            )],
+            durationSeconds: 10, hasAudio: false, hideIgnoredRegions: true,
+            checkedRanges: [CompositeCheckedTimeRange(startSeconds: 0, endSeconds: 10)]
+        )
+        func shown() -> (shown: [CompositeRect], covers: [CompositeRect]) {
+            CompositeRegions.frameRedaction(in: project, sourcePath: "/tmp/class.mp4", atNativeSeconds: 5)
+        }
+        #expect(shown().shown.isEmpty)
+        let issue = try #require(CompositeRegions.privacyIssues(in: project).first { $0.kind == .needsReview })
+        let screen = try #require(issue.screenSourceID)
+        let teacher = try #require(project.sources.first { $0.region?.rect == teacherRect }?.id)
+        for answer in answers {
+            switch answer {
+            case "both": project = project.answeringPrivacyIssue(issue, with: .showScreenAndCamera(sourceID: teacher))
+            case "me": project = project.answeringPrivacyIssue(issue, with: .confirmCamera(sourceID: teacher))
+            default: project = project.answeringPrivacyIssue(issue, with: .showScreen)
+            }
+        }
+        #expect(CompositeRegions.exportPrivacyBlocker(for: project) == nil)
+        let showsScreen = answers != ["me"]
+        #expect(shown().shown == (showsScreen ? [screenRect, teacherRect] : [teacherRect]))
+        #expect(shown().covers.contains(learnerRect))
+        #expect(project.scenes.first?.cameraSourceID == teacher)
+        if showsScreen {
+            #expect(project.scenes.first?.focusSourceID == screen)
+            #expect(project.scenes.first?.layoutID == "presenter")
+        }
+    }
+
     @Test func audioCarrierRebalanceAndUniqueIgnoreIDs() throws {
         // Removing the source that carries the recording's sound hands its audio edits and level to another one.
         let stretch = CompositeRegionStretch(

@@ -1191,8 +1191,8 @@ struct CompositePrivacyCheckSection: View {
                         onShowScreen: (issue.kind == .needsReview && issue.canShowScreen) ? {
                             composite.reviewPrivacyIssue(issue, action: .showScreen)
                         } : nil,
-                        onConfirmCamera: (issue.kind == .needsReview && !issue.cameraOptions.isEmpty) ? { camID in
-                            composite.confirmPrivacyIssueCamera(sourceID: camID, issue: issue)
+                        onConfirmCamera: (issue.kind == .needsReview && !issue.cameraOptions.isEmpty) ? { camID, showingScreen in
+                            composite.confirmPrivacyIssueCamera(sourceID: camID, issue: issue, showingScreen: showingScreen)
                         } : nil,
                         onLookAgain: (issue.kind == .uncheckedRange || issue.kind == .missingRegions) ? {
                             onBeforeJump?()
@@ -1207,13 +1207,13 @@ struct CompositePrivacyCheckSection: View {
 }
 
 /// Compact row showing one `CompositePrivacyIssue` with its time range, plain summary, Go To button,
-/// and explicit checking actions (`Keep Covered`, `Show Screen`, `This Is Me`, or `Look Again` / `Find Regions`).
+/// and explicit checking actions (`Keep Covered`, `Show Screen`, `Show Screen and Me`, `This Is Me`, or `Look Again` / `Find Regions`).
 struct CompositePrivacyIssueRow: View {
     let issue: CompositePrivacyIssue
     let onGoTo: () -> Void
     var onKeepCovered: (() -> Void)? = nil
     var onShowScreen: (() -> Void)? = nil
-    var onConfirmCamera: ((String) -> Void)? = nil
+    var onConfirmCamera: ((_ sourceID: String, _ showingScreen: Bool) -> Void)? = nil
     var onLookAgain: (() -> Void)? = nil
 
     private var rangeText: String? {
@@ -1278,12 +1278,19 @@ struct CompositePrivacyIssueRow: View {
                         }
                         if let onConfirmCamera, !issue.cameraOptions.isEmpty {
                             ForEach(issue.cameraOptions) { cam in
-                                let label = issue.cameraOptions.count == 1 ? "This Is Me" : "This Is Me (\(cam.label))"
-                                Button(label) {
-                                    onConfirmCamera(cam.id)
+                                let suffix = issue.cameraOptions.count == 1 ? "" : " (\(cam.label))"
+                                if issue.canShowScreen {
+                                    Button("Show Screen and Me\(suffix)") {
+                                        onConfirmCamera(cam.id, true)
+                                    }
+                                    .buttonStyle(LuttyButtonStyle())
+                                    .optionTooltip("Show Screen and Me", detail: "Shows the screen and \(cam.label) here and keeps everything else covered.")
+                                }
+                                Button("This Is Me\(suffix)") {
+                                    onConfirmCamera(cam.id, false)
                                 }
                                 .buttonStyle(LuttyButtonStyle())
-                                .optionTooltip("This Is Me", detail: "Shows \(cam.label) here. Carries over only when the same name is read elsewhere.")
+                                .optionTooltip("This Is Me", detail: "Shows only \(cam.label) here. Carries over only when the same name is read elsewhere.")
                             }
                         }
                         if let onLookAgain {

@@ -12,6 +12,7 @@ public enum CompositePrivacyRowAnswer: Equatable, Hashable, Sendable {
     case showScreen
     case keepAllCovered
     case confirmCamera(sourceID: String)
+    case showScreenAndCamera(sourceID: String)
 }
 
 /// Shared App↔CLI deterministic mutation helpers on `CompositeProject`.
@@ -246,6 +247,18 @@ extension CompositeProject {
                 rowStart: issue.startSeconds,
                 rowEnd: issue.endSeconds,
                 sourcePath: issue.sourcePath,
+                baseDirectory: baseDirectory
+            )
+        case let .showScreenAndCamera(sourceID):
+            return answeringPrivacyIssue(
+                issue,
+                with: .confirmCamera(sourceID: sourceID),
+                sourceDurations: sourceDurations,
+                baseDirectory: baseDirectory
+            ).answeringPrivacyIssue(
+                issue,
+                with: .showScreen,
+                sourceDurations: sourceDurations,
                 baseDirectory: baseDirectory
             )
         }
