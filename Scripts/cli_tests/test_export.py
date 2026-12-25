@@ -706,7 +706,7 @@ def export_quick(cli, root):
     worker_photo = root / "worker-photo.png"
     worker_photo.write_bytes(shared_photo_bytes)
     worker_stat = worker_photo.stat()
-    worker_entry_id = str(uuid4())
+    worker_entry_id = str(uuid4()).upper()
     (worker_state / "shared.json").write_text(json.dumps({
         "version": 1,
         "sent": [{
@@ -719,7 +719,6 @@ def export_quick(cli, root):
             "originalModifiedNanoseconds": int(worker_stat.st_mtime_ns % 1_000_000_000),
             "projectPath": str(reopened_proj.resolve()),
             "pendingCopy": True,
-            "edit": {},
         }],
     }))
     worker_argv = [str(cli.binary), "--shared-copy-worker"]
