@@ -364,6 +364,9 @@ final class CompositeWorkspace: ObservableObject {
         playback.$loadError.removeDuplicates().dropFirst()
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &playbackCancellables)
+        playback.$isPreparingSound.removeDuplicates().dropFirst()
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &playbackCancellables)
         playback.$duration.removeDuplicates().dropFirst()
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &playbackCancellables)
@@ -2696,6 +2699,7 @@ final class CompositeWorkspace: ObservableObject {
             speechActivityTask?.cancel()
             primaryVoiceSpeechKey = speechKey
             primaryVoiceSpeechRanges = [:]
+            playback.isMeasuringSpeech = speechKey != nil
             if let speechKey {
                 let projectSnapshot = planProject
                 let durationsSnapshot = sourceDurations
@@ -2709,6 +2713,7 @@ final class CompositeWorkspace: ObservableObject {
                         baseDirectory: baseSnapshot
                     )) ?? [:]
                     guard !Task.isCancelled, let self, self.primaryVoiceSpeechKey == speechKey else { return }
+                    self.playback.isMeasuringSpeech = false
                     guard !measured.isEmpty else { return }
                     self.primaryVoiceSpeechRanges = measured
                     self.replan(notifyPersistence: false)

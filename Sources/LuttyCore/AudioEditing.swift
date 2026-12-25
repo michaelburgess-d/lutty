@@ -65,14 +65,15 @@ public enum AudioEditing {
     }
 
     /// `transitions` are those of a clip without speed changes. A retimed carrier already holds its own. `levels` are
-    /// the shots' volumes now, whatever the source was built with.
+    /// the shots' volumes now, whatever the source was built with. `measuredGain` is a retimed source's normalization
+    /// gain when the caller has measured it for its own delivery.
     package static func playbackSession(for source: PlaybackSource, edits: AudioEdits, levels: ShotLevels,
-                                        analysis: LoudnessAnalysis?, waitsForRenderer: Bool = false,
+                                        analysis: LoudnessAnalysis?, measuredGain: Double? = nil, waitsForRenderer: Bool = false,
                                         startingAt: CMTime = .zero, transitions: [ResolvedTransitionSpan] = [])
         async throws -> (mix: AVAudioMix, session: PlaybackSession)? {
         if let retimed = source.retimed {
             return try await playbackSession(for: source.asset, retimed: retimed, edits: edits, levels: levels, analysis: analysis,
-                                             waitsForRenderer: waitsForRenderer, startingAt: startingAt)
+                                             measuredGain: measuredGain, waitsForRenderer: waitsForRenderer, startingAt: startingAt)
         }
         return try await playbackSession(for: source.asset, edits: edits, levels: levels, analysis: analysis,
                                          waitsForRenderer: waitsForRenderer, transitions: transitions)
@@ -358,7 +359,7 @@ public enum AudioEditing {
     }
 
     private static func playbackSession(for carrier: AVAsset, retimed: RetimedPlayback, edits: AudioEdits, levels: ShotLevels,
-                                        analysis: LoudnessAnalysis?, waitsForRenderer: Bool, startingAt: CMTime)
+                                        analysis: LoudnessAnalysis?, measuredGain: Double?, waitsForRenderer: Bool, startingAt: CMTime)
         async throws -> (mix: AVAudioMix, session: PlaybackSession)? {
         guard edits.isValid else { throw LuttyError.message("Audio adjustments are out of range.") }
         let tracks = try await carrier.loadTracks(withMediaType: .audio)
@@ -375,7 +376,9 @@ public enum AudioEditing {
                 let original = try await retimed.track(for: track.trackID, levels: levels)
                 let normalizedGain: Double
                 if edits.normalizeLoudness, !edits.silencesTrack {
-                    if let gain = matching?.gain(for: track.trackID, edits: edits, delivery: original.delivery) {
+                    if let measuredGain {
+                        normalizedGain = measuredGain
+                    } else if let gain = matching?.gain(for: track.trackID, edits: edits, delivery: original.delivery) {
                         normalizedGain = gain
                     } else {
                         normalizedGain = try await gain(for: original.input, edits: edits, delivery: original.delivery)

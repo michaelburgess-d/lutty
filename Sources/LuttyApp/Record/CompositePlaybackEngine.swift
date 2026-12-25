@@ -85,6 +85,8 @@ final class CompositePlaybackEngine: ObservableObject {
     @Published private(set) var playbackRate: Double = 1.0
     @Published private(set) var isLoading = false
     @Published private(set) var loadError: String?
+    /// Whether some sound still plays without its edits, for long enough to say so.
+    @Published private(set) var isPreparingSound = false
     @Published private(set) var halfScaleActive = false
     @Published private(set) var activeSceneID: String?
 
@@ -262,8 +264,13 @@ final class CompositePlaybackEngine: ObservableObject {
     private let teardownBox = TeardownBox()
     private var playAnchorHostTime: CFTimeInterval = 0
     private var playAnchorMasterTime: Double = 0
-    /// The sound of clips whose cuts have a transition, which the picture players can't mix.
+    /// The sound of clips with edits, which the picture players can't play.
     private let editedSound = CompositeEditedSoundPlayer()
+    /// Set while the music doesn't follow the speech yet.
+    var isMeasuringSpeech = false {
+        didSet { if isMeasuringSpeech != oldValue { updatePreparingSound() } }
+    }
+    private var preparingSoundTask: Task<Void, Never>?
 
     weak var metalView: CompositeCanvasMTKView?
 
@@ -284,6 +291,23 @@ final class CompositePlaybackEngine: ObservableObject {
         editedSound.onFailure = { [weak self] text in
             guard let self, self.loadError == nil else { return }
             self.loadError = text
+        }
+        editedSound.onPreparingChange = { [weak self] in self?.updatePreparingSound() }
+    }
+
+    private func updatePreparingSound() {
+        guard editedSound.isPreparing || isMeasuringSpeech else {
+            preparingSoundTask?.cancel()
+            preparingSoundTask = nil
+            if isPreparingSound { isPreparingSound = false }
+            return
+        }
+        guard preparingSoundTask == nil else { return }
+        preparingSoundTask = Task { [weak self] in
+            // Most sounds are ready at once, and the message shouldn't flash.
+            try? await Task.sleep(for: .milliseconds(500))
+            guard !Task.isCancelled else { return }
+            self?.isPreparingSound = true
         }
     }
 
