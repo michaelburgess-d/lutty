@@ -266,6 +266,7 @@ enum ProjectCommands {
                     // Reopen briefly so any package-relative managed media paths remap in edits.sqlite.
                     let reopened = try await ProjectPackageStore.open(at: targetURL, readOnly: false)
                     await reopened.libraryStore.checkpointAndClose()
+                    ProjectWorkspaceBridge.removeProjectHistoryIfPresent(in: targetURL)
                 }
             }
         } catch {
@@ -310,6 +311,9 @@ enum ProjectCommands {
             }
 
             try ProjectPackageStore.saveManifest(opened.manifest, in: opened.packageURL)
+            if newKind != oldKind {
+                ProjectWorkspaceBridge.removeProjectHistoryIfPresent(in: opened.packageURL)
+            }
             let policy = opened.manifest.tabPolicy
             let exportPlan = try await computeExportPlan(for: opened, configOverride: nil)
             return [
@@ -570,6 +574,7 @@ enum ProjectCommands {
                         opened.unifyState = unify
                     }
                 }
+                ProjectWorkspaceBridge.removeProjectHistoryIfPresent(in: opened.packageURL)
             }
 
             return [
@@ -633,6 +638,7 @@ enum ProjectCommands {
                 } catch let refusal as ProjectRelinkRefusal {
                     throw CLIError.failed("E_MEDIA", refusal.reason)
                 }
+                ProjectWorkspaceBridge.removeProjectHistoryIfPresent(in: opened.packageURL)
             }
 
             return [
@@ -721,6 +727,9 @@ enum ProjectCommands {
                 includeStyles: includeStyles,
                 dryRun: dryRun
             )
+            if !dryRun, result.copiedMediaCount > 0 || result.copiedStyleCount > 0 {
+                ProjectWorkspaceBridge.removeProjectHistoryIfPresent(in: opened.packageURL)
+            }
             return [
                 "dryRun": result.dryRun,
                 "copiedMediaCount": result.copiedMediaCount,

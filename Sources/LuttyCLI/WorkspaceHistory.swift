@@ -736,6 +736,10 @@ struct WorkspaceHistory: Codable {
                 return
             case .snapshots(let snapshots):
                 state.setSnapshots(snapshots, for: file)
+                if snapshots.isEmpty, removeIfDefault, state.virtualCopies?[file] == nil,
+                   WorkspaceHistory.decisionsEqual(decision, AdditionalCommands.defaultDecision(file, state: state)) {
+                    state.decisions[file] = nil
+                }
                 return
             }
             if removeIfDefault,
@@ -1212,6 +1216,51 @@ struct WorkspaceHistory: Codable {
             var updated = entry
             return updated.removeReferences(to: file) ? updated : nil
         }
+    }
+
+    /// Whether an entry can undo and redo cleanly inside a project package's `edits.sqlite` and sidecars.
+    /// Relinks, Record attachment changes, and Composite steps that write an external file or have no prior
+    /// `composite.json` are left out of saved project history.
+    private static func isSupportedInProject(_ entry: Entry) -> Bool {
+        switch entry.kind {
+        case .field(_, let patches, _):
+            !patches.isEmpty
+        case .compound(_, _, let patches, _, let removedLooks):
+            !patches.isEmpty || !removedLooks.isEmpty
+        case .compositeProject(_, _, let patch):
+            patch.projectFilePath == nil && patch.effectiveWorkspaceBefore != nil
+        case .recordAttachments, .relink:
+            false
+        }
+    }
+
+    func isValidForProject(listedFiles: Set<String>) -> Bool {
+        guard !isEmpty else { return false }
+        let allEntries = applied + undone
+        guard allEntries.allSatisfy(Self.isSupportedInProject) else { return false }
+        return allEntries.allSatisfy { entry in
+            entry.files.allSatisfy { listedFiles.contains($0) }
+        }
+    }
+
+    func preparedForProject(listedFiles: Set<String>) -> WorkspaceHistory? {
+        var copy = self
+        copy.applied = copy.applied.filter(Self.isSupportedInProject)
+        copy.undone = copy.undone.filter(Self.isSupportedInProject)
+        guard copy.isValidForProject(listedFiles: listedFiles) else { return nil }
+        return copy
+    }
+
+    mutating func dropOldest() -> Bool {
+        if !applied.isEmpty {
+            applied.removeFirst()
+            return true
+        }
+        if !undone.isEmpty {
+            undone.removeFirst()
+            return true
+        }
+        return false
     }
 
     private static let compoundCommands: Set<String> = [
