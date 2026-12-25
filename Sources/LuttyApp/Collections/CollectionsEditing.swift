@@ -687,4 +687,157 @@ extension CollectionsController {
         scheduleVisibleThumbnails()
         refreshLargeImage()
     }
+
+    // MARK: - Page Setup & Saved Page Styles
+
+    func setProofPage(_ page: CollectionPageSize) {
+        updatePageStyle(label: "Change Page Size", live: false) { $0.page = page }
+    }
+
+    func setProofPortrait(_ isPortrait: Bool) {
+        updatePageStyle(label: "Change Page Orientation", live: false) { $0.isPortrait = isPortrait }
+    }
+
+    func setProofMargin(_ margin: Double, live: Bool) {
+        let clamped = min(CollectionPageStyle.margins.upperBound, max(CollectionPageStyle.margins.lowerBound, margin))
+        updatePageStyle(label: "Change Margin", live: live) { $0.margin = clamped }
+    }
+
+    func setProofCaptioned(_ captioned: Bool) {
+        updatePageStyle(label: captioned ? "Add Captions" : "Remove Captions", live: false) { $0.captioned = captioned }
+    }
+
+    func setProofCredited(_ credited: Bool) {
+        updatePageStyle(label: credited ? "Add Credits" : "Remove Credits", live: false) { $0.credited = credited }
+    }
+
+    private func updatePageStyle(label: String, live: Bool, _ change: (inout CollectionPageStyle) -> Void) {
+        beginLiveEdit(label)
+        guard var working = activeCollection else { return }
+        var style = working.pageStyle ?? CollectionPageStyle()
+        change(&style)
+        let normalized: CollectionPageStyle? = style == CollectionPageStyle() ? nil : style
+        guard working.pageStyle != normalized else { return }
+        working.pageStyle = normalized
+        liveCollection = working
+        liveEditLabel = label
+        if !live { commitPendingGesture() }
+        handleProofOptionsChanged()
+    }
+
+    func effectivePageStyleForSaving() -> CollectionPageStyle {
+        activeCollection?.effectivePageStyle() ?? CollectionPageStyle()
+    }
+
+    var matchingSavedPageStyle: SavedCollectionPageStyle? {
+        let current = effectivePageStyleForSaving()
+        return savedPageStyles.first { $0.style == current }
+    }
+
+    var canResetPageStyle: Bool {
+        effectivePageStyleForSaving() != CollectionPageStyle()
+    }
+
+    func refreshSavedPageStyles() {
+        let store = CollectionPageStyleStore.shared
+        pageStylesLoadError = store.loadError
+        savedPageStyles = store.allStyles()
+    }
+
+    func resetPageStyleToDefaults() {
+        guard let collection = activeCollection else { return }
+        commitPendingGesture()
+        do {
+            try mutate {
+                try $0.edit(collection.id, "Reset Page Style") {
+                    try $0.applyPageStyle(CollectionPageStyle())
+                }
+            }
+            handleProofOptionsChanged()
+            luttyAnnounce("Reset page style to defaults")
+        } catch {
+            workspace?.reportWorkflowStatus(FailureText.plainReason(for: error))
+        }
+    }
+
+    func promptSavePageStyle() {
+        commitPendingGesture()
+        refreshSavedPageStyles()
+        guard pageStylesLoadError == nil else { return }
+        let suggested = matchingSavedPageStyle?.name ?? activeCollection?.name ?? "Page Style"
+        pageStyleSheet = .save(initialName: suggested)
+    }
+
+    func promptRenamePageStyle(_ saved: SavedCollectionPageStyle) {
+        commitPendingGesture()
+        refreshSavedPageStyles()
+        guard pageStylesLoadError == nil else { return }
+        pageStyleSheet = .rename(currentName: saved.name)
+    }
+
+    func promptRemovePageStyle(_ saved: SavedCollectionPageStyle) {
+        commitPendingGesture()
+        refreshSavedPageStyles()
+        guard pageStylesLoadError == nil else { return }
+        pageStyleSheet = .remove(saved)
+    }
+
+    func saveCurrentPageStyle(named rawName: String, replace: Bool) throws -> SavedCollectionPageStyle {
+        commitPendingGesture()
+        let style = effectivePageStyleForSaving()
+        let saved = try CollectionPageStyleStore.shared.save(style, named: rawName, replace: replace)
+        refreshSavedPageStyles()
+        luttyAnnounce("Saved page style \(saved.name)")
+        return saved
+    }
+
+    func renamePageStyle(_ currentName: String, to newName: String) throws -> SavedCollectionPageStyle {
+        let renamed = try CollectionPageStyleStore.shared.rename(currentName, to: newName)
+        refreshSavedPageStyles()
+        luttyAnnounce("Renamed page style to \(renamed.name)")
+        return renamed
+    }
+
+    func removePageStyle(named name: String) throws {
+        let removed = try CollectionPageStyleStore.shared.remove(named: name)
+        refreshSavedPageStyles()
+        luttyAnnounce("Removed page style \(removed.name)")
+    }
+
+    func requestApplyPageStyle(_ saved: SavedCollectionPageStyle) {
+        commitPendingGesture()
+        let missing = saved.style.missingFontRoles(in: FrameCredit.fontFamilies)
+        if missing.creditFont != nil || missing.subtitleFont != nil {
+            pageStyleSheet = .replaceMissingFonts(
+                saved: saved,
+                missingCreditFont: missing.creditFont,
+                missingSubtitleFont: missing.subtitleFont
+            )
+            return
+        }
+        applyPageStyle(saved)
+    }
+
+    func applyPageStyle(
+        _ saved: SavedCollectionPageStyle,
+        creditFontOverride: String? = nil,
+        subtitleFontOverride: String? = nil
+    ) {
+        guard let collection = activeCollection else { return }
+        do {
+            try mutate {
+                try $0.edit(collection.id, "Apply Page Style") {
+                    try $0.applyPageStyle(
+                        saved.style,
+                        creditFontOverride: creditFontOverride,
+                        subtitleFontOverride: subtitleFontOverride
+                    )
+                }
+            }
+            handleProofOptionsChanged()
+            luttyAnnounce("Applied page style \(saved.name)")
+        } catch {
+            workspace?.reportWorkflowStatus(FailureText.plainReason(for: error))
+        }
+    }
 }

@@ -7774,6 +7774,41 @@
       "inCLIdoc": true
     },
     {
+      "id": "collection page",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "collection style list",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "collection style save",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "collection style show",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "collection style apply",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "collection style rename",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "collection style remove",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
       "id": "frames extract",
       "inCapabilities": true,
       "inCLIdoc": true

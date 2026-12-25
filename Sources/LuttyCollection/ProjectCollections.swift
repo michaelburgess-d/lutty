@@ -51,7 +51,7 @@ public struct ProjectCollections: Codable, Equatable, Sendable {
     @discardableResult
     public mutating func duplicate(_ id: UUID, as name: String) throws -> UUID {
         let original = try require(id)
-        let copy = MediaCollection(name: try available(name), look: original.look,
+        let copy = MediaCollection(name: try available(name), look: original.look, pageStyle: original.pageStyle,
                                    sources: original.sources, placements: original.placements)
         commit("Duplicate Collection", id: copy.id, to: copy)
         return copy.id
