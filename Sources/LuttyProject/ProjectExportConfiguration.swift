@@ -341,6 +341,7 @@ public struct ProjectExportConfiguration: Codable, Equatable, Sendable {
     public var mediaEdit: MediaEditExportSettings
     public var reel: ReelExportSettings
     public var composite: CompositeExportSettings
+    public var lastExport: QuickExportConfiguration?
     public var unknownFields: [String: LibraryJSONValue]
 
     public init(
@@ -349,6 +350,7 @@ public struct ProjectExportConfiguration: Codable, Equatable, Sendable {
         mediaEdit: MediaEditExportSettings = .init(),
         reel: ReelExportSettings = .init(),
         composite: CompositeExportSettings = .init(),
+        lastExport: QuickExportConfiguration? = nil,
         unknownFields: [String: LibraryJSONValue] = [:]
     ) {
         self.schemaVersion = schemaVersion
@@ -356,6 +358,7 @@ public struct ProjectExportConfiguration: Codable, Equatable, Sendable {
         self.mediaEdit = mediaEdit
         self.reel = reel
         self.composite = composite
+        self.lastExport = lastExport
         self.unknownFields = unknownFields
     }
 
@@ -390,6 +393,7 @@ public struct ProjectExportConfiguration: Codable, Equatable, Sendable {
         case mediaEdit
         case reel
         case composite
+        case lastExport
     }
 
     private static let knownKeys = Set(CodingKeys.allCases.map(\.rawValue))
@@ -402,6 +406,7 @@ public struct ProjectExportConfiguration: Codable, Equatable, Sendable {
             ?? .savedProjectDefaults
         reel = try container.decodeIfPresent(ReelExportSettings.self, forKey: .reel) ?? .init()
         composite = try container.decodeIfPresent(CompositeExportSettings.self, forKey: .composite) ?? .init()
+        lastExport = try container.decodeIfPresent(QuickExportConfiguration.self, forKey: .lastExport)
         unknownFields = try projectDecodeUnknownFields(from: decoder, knownKeys: Self.knownKeys)
     }
 
@@ -412,6 +417,7 @@ public struct ProjectExportConfiguration: Codable, Equatable, Sendable {
         try container.encode(mediaEdit, forKey: .mediaEdit)
         try container.encode(reel, forKey: .reel)
         try container.encode(composite, forKey: .composite)
+        try container.encodeIfPresent(lastExport, forKey: .lastExport)
         try projectEncodeUnknownFields(unknownFields, to: encoder, knownKeys: Self.knownKeys)
     }
 }

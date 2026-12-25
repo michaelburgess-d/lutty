@@ -21,6 +21,11 @@ public enum TranscriptFile: String, Sendable {
         var audioRange: CMTimeRange?
         if let id = document.audioTrackID, let track = try await asset.loadTrack(withTrackID: id) {
             audioRange = try await track.load(.timeRange)
+            // Muting either side silences a mono track.
+            if audio.leftMuted || audio.rightMuted,
+               try await track.load(.formatDescriptions).first?.audioStreamBasicDescription?.mChannelsPerFrame == 1 {
+                throw Self.noSound
+            }
         }
         return try text(title: source.itemStem, document: document, segments: map.segments,
                         transitions: map.transitions, audioRange: audioRange)
@@ -57,9 +62,11 @@ public enum TranscriptFile: String, Sendable {
     }
 
     package static func requireSound(_ audio: AudioEdits) throws {
-        guard !audio.silencesTrack else {
-            throw LuttyError.message("This video’s sound is muted or removed, so none of its words can be heard.")
-        }
+        guard !audio.silencesTrack else { throw noSound }
+    }
+
+    private static var noSound: LuttyError {
+        .message("This video’s sound is muted or removed, so none of its words can be heard.")
     }
 
     /// Writes the whole file or nothing. Without `replacing`, anything already there is an `EEXIST` error. With it, only
@@ -337,10 +344,15 @@ public enum TranscriptFile: String, Sendable {
                             lines: [group.lowerBound..<split, split..<group.upperBound].filter { !$0.isEmpty }
                                 .map { joined(words[$0]) }))
         }
+        // Near the end of the video a caption shows early to be readable, but not over words still being spoken, unless
+        // that would leave it no time at all.
         var limit = videoEnd
         for index in cues.indices.reversed() {
             cues[index].end = min(cues[index].end, limit)
-            cues[index].start = min(cues[index].start, cues[index].end - least)
+            let spoken = index > 0 ? words[groups[index - 1]].map(\.end).max() ?? 0 : 0
+            let earliest = cues[index].end - least
+            cues[index].start = min(cues[index].start,
+                                    spoken <= cues[index].end - least / 4 ? max(earliest, spoken) : earliest)
             limit = cues[index].start
         }
         return cues

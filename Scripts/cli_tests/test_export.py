@@ -360,6 +360,107 @@ def export_quick(cli, root):
     assert paused_res["outputs"] == [] and paused_res["jobs"][0]["status"] == "waiting", paused_res
     assert json.loads(cli.workspace.read_text())["state"]["lastExport"]["preset"] == "instagram-feed"
 
+    # Clear the simulated full-volume pause before testing --file exports.
+    wait_for_export_worker()
+    unpaused_state = json.loads(cli.workspace.read_text())
+    unpaused_state["state"].pop("pausedExportVolumes", None)
+    unpaused_state["state"]["jobs"] = [
+        job for job in unpaused_state["state"]["jobs"] if job["status"] != "waiting"
+    ]
+    cli.workspace.write_text(json.dumps(unpaused_state))
+
+    # --file exports the named item on export run and export quick without changing which file is current,
+    # and still saves lastExport when the job finishes.
+    cli.call("media", "select", first)
+    file_run_dir = root / "file-flag-run"
+    file_run = cli.call(
+        "export", "run", file_run_dir,
+        "--file", second,
+        "--preset", "custom",
+        "--settings", '{"format":"png","longEdge":40}',
+    )
+    assert file_run["failures"] == 0 and len(file_run["jobs"]) == 1, file_run
+    assert Path(file_run["jobs"][0]["file"]).resolve() == second.resolve(), file_run
+    file_run_out = Path(file_run["jobs"][0]["output"])
+    file_run_size = image_size(file_run_out)
+    assert file_run_size["width"] == 40 and file_run_size["height"] == 20, file_run_size
+    assert Path(cli.call("workspace", "status")["current"]).resolve() == first.resolve()
+    saved_after_file_run = json.loads(cli.workspace.read_text())["state"]["lastExport"]
+    assert saved_after_file_run["preset"] == "custom", saved_after_file_run
+    assert Path(saved_after_file_run["destination"]).resolve() == file_run_dir.resolve(), saved_after_file_run
+
+    # export quick --file reuses lastExport for the named file while still leaving current unchanged.
+    file_quick = cli.call("export", "quick", "--file", second)
+    assert file_quick["failures"] == 0 and len(file_quick["jobs"]) == 1, file_quick
+    assert Path(file_quick["jobs"][0]["file"]).resolve() == second.resolve(), file_quick
+    file_quick_size = image_size(Path(file_quick["jobs"][0]["output"]))
+    assert file_quick_size["width"] == 40 and file_quick_size["height"] == 20, file_quick_size
+    assert Path(cli.call("workspace", "status")["current"]).resolve() == first.resolve()
+
+    # Without --file, export quick exports the current item (first) and names its source file in the job.
+    current_quick = cli.call("export", "quick")
+    assert current_quick["failures"] == 0 and len(current_quick["jobs"]) == 1, current_quick
+    assert Path(current_quick["jobs"][0]["file"]).resolve() == first.resolve(), current_quick
+    current_quick_size = image_size(Path(current_quick["jobs"][0]["output"]))
+    assert current_quick_size["width"] == 40 and current_quick_size["height"] == 27, current_quick_size
+
+    # A path not in the workspace, or combining --file with --scope, is a usage error that writes nothing.
+    outside = root / "outside.png"
+    write_solid_png(outside, 32, 32, (20, 20, 20))
+    outside_dir = root / "outside-out"
+    cli.call("export", "run", outside_dir, "--file", outside, "--preset", "custom", expected=("E_USAGE", 2))
+    assert not outside_dir.exists()
+    before_quick_files = sorted(file_run_dir.iterdir())
+    cli.call("export", "quick", "--file", outside, expected=("E_USAGE", 2))
+    assert sorted(file_run_dir.iterdir()) == before_quick_files
+    cli.call("export", "run", outside_dir, "--file", second, "--scope", "current", expected=("E_USAGE", 2))
+    cli.call("export", "quick", "--file", second, "--scope", "current", expected=("E_USAGE", 2))
+    assert not outside_dir.exists()
+    assert Path(cli.call("workspace", "status")["current"]).resolve() == first.resolve()
+
+    # Under --project, --file accepts a virtual copy path, rejects outside paths, and preserves current.
+    vc_project = root / "vc-export.luttyproj"
+    cli.call("project", "init", vc_project, "--kind", "edit", without_workspace=True)
+    cli.call("--project", vc_project, "media", "add", first, second, without_workspace=True)
+    cli.call("--project", vc_project, "media", "select", first, without_workspace=True)
+    vc_created = cli.call("--project", vc_project, "media", "copy", "create", "--file", second, "--name", "Mono",
+                          without_workspace=True)
+    copy_path = vc_created["copies"][0]["file"]
+    # Validate --file and --scope before checking for a saved previous export.
+    cli.call("--project", vc_project, "export", "quick", "--file", outside, expected=("E_USAGE", 2),
+             without_workspace=True)
+    cli.call("--project", vc_project, "export", "quick", "--file", copy_path, "--scope", "current",
+             expected=("E_USAGE", 2), without_workspace=True)
+    vc_out_dir = root / "vc-out"
+    vc_run = cli.call(
+        "--project", vc_project, "export", "run", vc_out_dir,
+        "--file", copy_path,
+        "--preset", "custom",
+        "--settings", '{"format":"png","longEdge":40}',
+        without_workspace=True,
+    )
+    assert vc_run["failures"] == 0 and len(vc_run["jobs"]) == 1, vc_run
+    assert vc_run["jobs"][0]["file"] == copy_path, vc_run
+    vc_out_file = Path(vc_run["jobs"][0]["output"])
+    assert vc_out_file.is_file() and "second - Mono" in vc_out_file.name, vc_out_file
+    assert image_size(vc_out_file) == {"width": 40, "height": 20}
+    assert Path(cli.call("--project", vc_project, "workspace", "status", without_workspace=True)["current"]).resolve() == first.resolve()
+
+    vc_quick = cli.call("--project", vc_project, "export", "quick", "--file", copy_path, without_workspace=True)
+    assert vc_quick["failures"] == 0 and len(vc_quick["jobs"]) == 1, vc_quick
+    assert vc_quick["jobs"][0]["file"] == copy_path, vc_quick
+    assert Path(vc_quick["jobs"][0]["output"]).is_file(), vc_quick
+    assert Path(cli.call("--project", vc_project, "workspace", "status", without_workspace=True)["current"]).resolve() == first.resolve()
+
+    vc_outside_dir = root / "vc-outside-out"
+    cli.call("--project", vc_project, "export", "run", vc_outside_dir, "--file", outside, "--preset", "custom",
+             expected=("E_USAGE", 2), without_workspace=True)
+    assert not vc_outside_dir.exists()
+    vc_before_quick = sorted(vc_out_dir.iterdir())
+    cli.call("--project", vc_project, "export", "quick", "--file", outside, expected=("E_USAGE", 2),
+             without_workspace=True)
+    assert sorted(vc_out_dir.iterdir()) == vc_before_quick
+
 
 @scenario(name="export_sets", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("export",))
 def export_sets(cli, root):

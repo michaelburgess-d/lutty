@@ -434,6 +434,7 @@ enum ProjectWorkspaceBridge {
         }
 
         state.compositeProject = opened.compositeProject
+        state.lastExport = opened.exportConfiguration.lastExport
 
         if let lastPage = opened.manifest.viewState.lastPage {
             state.view.page = WorkspaceState.ViewState.page(named: lastPage)
@@ -1125,7 +1126,8 @@ enum ProjectWorkspaceBridge {
                 }
                 let didPersist = try await persistWorkspaceState(
                     update, previous: before.state, previousSnapshot: before.snapshot, into: &opened)
-                if command["dry-run"] == nil, didPersist || !moves.isEmpty {
+                // An undo can find its change already made, and still has to move to redo.
+                if command["dry-run"] == nil, didPersist || !moves.isEmpty || id == "history undo" || id == "history redo" {
                     await persistProjectHistory(
                         updated: update,
                         previous: state,
@@ -1256,6 +1258,7 @@ enum ProjectWorkspaceBridge {
         into opened: inout OpenedProjectPackage
     ) throws {
         var nextExport = opened.exportConfiguration
+        nextExport.lastExport = lastExport
         nextExport.mediaEdit.activePresetID = lastExport.preset
         if let def = ExportPresetCatalog.definition(for: lastExport.preset) {
             if def.supportedKinds.contains(.photo) {

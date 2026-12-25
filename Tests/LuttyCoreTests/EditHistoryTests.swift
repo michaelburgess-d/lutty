@@ -18,6 +18,7 @@ struct EditHistoryTests {
         var moments: [URL: ClipMoments] = [:]
         var marks: [URL: MediaMark] = [:]
         var notes: [URL: PostNotes] = [:]
+        var names: [URL: String] = [:]
 
         @discardableResult
         mutating func record(_ change: EditHistoryChange, label: String, scope: EditScope, coalescingKey: String? = nil,
@@ -33,16 +34,17 @@ struct EditHistoryTests {
 
         mutating func replay(_ direction: EditDirection, scope: EditScope? = nil, through: UUID? = nil,
                              sourceLocation: SourceLocation = #_sourceLocation) throws -> EditHistoryApplication {
-            let (grades, moments, marks, notes) = (grades, moments, marks, notes)
+            let (grades, moments, marks, notes, names) = (grades, moments, marks, notes, names)
             let result = history.perform(
                 direction, scope: scope, through: through, current: { grades[$0] ?? Grade() },
                 currentMoments: { moments[$0] ?? ClipMoments() }, currentMark: { marks[$0] ?? .unmarked },
-                currentNotes: { notes[$0] ?? PostNotes() })
+                currentNotes: { notes[$0] ?? PostNotes() }, currentName: { names[$0] })
             let step = try #require(result, sourceLocation: sourceLocation)
             self.grades.merge(step.grades) { $1 }
             self.moments.merge(step.moments) { $1 }
             self.marks.merge(step.marks) { $1 }
             self.notes.merge(step.notes) { $1 }
+            self.names.merge(step.renames) { $1 }
             for relink in step.relinks { moveValues(from: relink.from, to: relink.to) }
             // The step the menus name must be the one the list offers first.
             for next in [EditDirection.undo, .redo] {
@@ -61,6 +63,12 @@ struct EditHistoryTests {
             moments[new] = moments.removeValue(forKey: old)
             marks[new] = marks.removeValue(forKey: old)
             notes[new] = notes.removeValue(forKey: old)
+            let movedNames = names.keys.compactMap { url in
+                VirtualCopyKey.relinkedURL(for: url, from: old, to: new).map { (url, $0) }
+            }
+            for (source, target) in movedNames {
+                names[target] = names.removeValue(forKey: source)
+            }
         }
     }
 
@@ -683,6 +691,167 @@ struct EditHistoryTests {
         afterRelink.relink(from: asset, to: moved)
         let restored = try afterRelink.replay(.undo)
         #expect(restored.membership == [EditHistoryMembershipChange(media: movedCopy, isAdded: true, position: 1)])
+
+        // Renaming a virtual copy is one undo step, follows a relink, and undoes cleanly even after deletion.
+        var renamed = Session()
+        renamed.names[assetCopy] = "Mono"
+        let renameRecorded = renamed.history.record(
+            [EditHistoryRenameChange(media: assetCopy, before: "Warm", after: "Mono")],
+            label: "Rename Virtual Copy"
+        )
+        #expect(renameRecorded)
+        let renameEntry = try #require(renamed.history.entries.last)
+        #expect(renamed.history.valueDetail(for: renameEntry.id) == "Warm → Mono")
+        let renameUndone = try renamed.replay(.undo)
+        #expect(renameUndone.renames == [assetCopy: "Warm"] && renamed.names[assetCopy] == "Warm")
+        let renameRedone = try renamed.replay(.redo)
+        #expect(renameRedone.renames == [assetCopy: "Mono"] && renamed.names[assetCopy] == "Mono")
+
+        // Deleting a renamed copy and jumping Undo through the rename restores both the copy and its original name.
+        let deleteRecorded = renamed.history.record(
+            [EditHistoryMembershipChange(media: assetCopy, isAdded: false, position: 1)],
+            label: "Delete Virtual Copy"
+        )
+        #expect(deleteRecorded)
+        let jumpBack = try renamed.replay(.undo, through: renameEntry.id)
+        #expect(jumpBack.membership == [EditHistoryMembershipChange(media: assetCopy, isAdded: true, position: 1)])
+        #expect(jumpBack.renames == [assetCopy: "Warm"] && renamed.names[assetCopy] == "Warm")
+        let deleteEntry = try #require(renamed.history.entries.last)
+        let jumpForward = try renamed.replay(.redo, through: deleteEntry.id)
+        #expect(jumpForward.renames == [assetCopy: "Mono"] && renamed.names[assetCopy] == "Mono")
+        #expect(jumpForward.membership == [EditHistoryMembershipChange(media: assetCopy, isAdded: false, position: 1)])
+
+        // Undoing a rename after a relink renames the copy at its relinked path, and undoing both moves it back.
+        var relinkedRename = Session()
+        relinkedRename.names[assetCopy] = "Mono"
+        let relinkedRenameRecorded = relinkedRename.history.record(
+            [EditHistoryRenameChange(media: assetCopy, before: "Warm", after: "Mono")],
+            label: "Rename Virtual Copy"
+        )
+        #expect(relinkedRenameRecorded)
+        let relinkedRenameEntry = try #require(relinkedRename.history.entries.last)
+        relinkedRename.relink(from: asset, to: moved)
+        let relinkStepRecorded = relinkedRename.history.record(
+            [EditHistoryRelinkChange(from: asset, to: moved)],
+            label: "Relink File"
+        )
+        #expect(relinkStepRecorded)
+        #expect(relinkedRename.history.entries.map(\.media) == [[movedCopy], [moved]])
+        let undoRenameAfterRelink = try relinkedRename.replay(.undo, scope: .media, through: relinkedRenameEntry.id)
+        #expect(undoRenameAfterRelink.renames == [movedCopy: "Warm"] && relinkedRename.names[movedCopy] == "Warm")
+        let redoRenameAfterRelink = try relinkedRename.replay(.redo, scope: .media, through: relinkedRenameEntry.id)
+        #expect(redoRenameAfterRelink.renames == [movedCopy: "Mono"] && relinkedRename.names[movedCopy] == "Mono")
+        let undoBothRelinkAndRename = try relinkedRename.replay(.undo, through: relinkedRenameEntry.id)
+        #expect(undoBothRelinkAndRename.renames == [movedCopy: "Warm"])
+        #expect(undoBothRelinkAndRename.relinks == [EditHistoryRelinkChange(from: moved, to: asset)])
+        #expect(relinkedRename.names[assetCopy] == "Warm")
+        #expect(relinkedRename.history.entries.map(\.media) == [[assetCopy], [asset]])
+
+        // A later copy added on the same file blocks selective undo of an earlier rename so names can't collide.
+        var peerConflict = Session()
+        let otherCopy = URL(fileURLWithPath: VirtualCopyKey.path(copying: asset.path, id: UUID()))
+        peerConflict.names[assetCopy] = "Mono"
+        let firstRenameRecorded = peerConflict.history.record(
+            [EditHistoryRenameChange(media: assetCopy, before: "Warm", after: "Mono")],
+            label: "Rename Virtual Copy"
+        )
+        #expect(firstRenameRecorded)
+        let firstRenameID = try #require(peerConflict.history.entries.last?.id)
+        let secondCopyRecorded = peerConflict.history.record(
+            [EditHistoryMembershipChange(media: otherCopy, isAdded: true, position: 2)],
+            label: "Create Virtual Copy"
+        )
+        #expect(secondCopyRecorded)
+        #expect(!peerConflict.history.availability(.undo, scope: .media, target: firstRenameID).canApply)
+
+        // An earlier delete followed by another copy's rename blocks selective undo of the delete, while a global jump undoes both.
+        var deleteThenRename = Session()
+        deleteThenRename.names[otherCopy] = "Warm"
+        let earlierDeleteRecorded = deleteThenRename.history.record(
+            [EditHistoryMembershipChange(media: assetCopy, isAdded: false, position: 1)],
+            label: "Delete Virtual Copy"
+        )
+        #expect(earlierDeleteRecorded)
+        let earlierDeleteID = try #require(deleteThenRename.history.entries.last?.id)
+        let peerRenameRecorded = deleteThenRename.history.record(
+            [EditHistoryRenameChange(media: otherCopy, before: "Cool", after: "Warm")],
+            label: "Rename Virtual Copy"
+        )
+        #expect(peerRenameRecorded)
+        let peerRenameID = try #require(deleteThenRename.history.entries.last?.id)
+        #expect(!deleteThenRename.history.availability(.undo, scope: .media, target: earlierDeleteID).canApply)
+        let deleteAndRenameUndone = try deleteThenRename.replay(.undo, through: earlierDeleteID)
+        #expect(deleteAndRenameUndone.renames == [otherCopy: "Cool"] && deleteThenRename.names[otherCopy] == "Cool")
+        #expect(deleteAndRenameUndone.membership == [EditHistoryMembershipChange(media: assetCopy, isAdded: true, position: 1)])
+        let deleteAndRenameRedone = try deleteThenRename.replay(.redo, through: peerRenameID)
+        #expect(deleteAndRenameRedone.renames == [otherCopy: "Warm"] && deleteThenRename.names[otherCopy] == "Warm")
+        #expect(deleteAndRenameRedone.membership == [EditHistoryMembershipChange(media: assetCopy, isAdded: false, position: 1)])
+
+        // Create, rename and delete undone in one jump leaves the copy deleted with its original name ready for Redo.
+        var lifecycle = Session()
+        lifecycle.names[assetCopy] = "Mono"
+        let createRecorded = lifecycle.history.record(
+            [EditHistoryMembershipChange(media: assetCopy, isAdded: true, position: 1)],
+            label: "Create Virtual Copy"
+        )
+        #expect(createRecorded)
+        let createID = try #require(lifecycle.history.entries.last?.id)
+        let lifecycleRenameRecorded = lifecycle.history.record(
+            [EditHistoryRenameChange(media: assetCopy, before: "Warm", after: "Mono")],
+            label: "Rename Virtual Copy"
+        )
+        #expect(lifecycleRenameRecorded)
+        let lifecycleDeleteRecorded = lifecycle.history.record(
+            [EditHistoryMembershipChange(media: assetCopy, isAdded: false, position: 1)],
+            label: "Delete Virtual Copy"
+        )
+        #expect(lifecycleDeleteRecorded)
+        let allUndone = try lifecycle.replay(.undo, through: createID)
+        #expect(allUndone.membership == [EditHistoryMembershipChange(media: assetCopy, isAdded: false, position: 1)])
+        #expect(allUndone.renames == [assetCopy: "Warm"] && lifecycle.names[assetCopy] == "Warm")
+        let recreateStep = try lifecycle.replay(.redo)
+        #expect(recreateStep.membership == [EditHistoryMembershipChange(media: assetCopy, isAdded: true, position: 1)])
+        #expect(recreateStep.renames.isEmpty)
+        let reRenameStep = try lifecycle.replay(.redo)
+        #expect(reRenameStep.renames == [assetCopy: "Mono"] && lifecycle.names[assetCopy] == "Mono")
+        let reDeleteStep = try lifecycle.replay(.redo)
+        #expect(reDeleteStep.membership == [EditHistoryMembershipChange(media: assetCopy, isAdded: false, position: 1)])
+
+        // Create, rename and remove original undone in one jump deletes the copy; jump Redo keeps it saved with its original.
+        var removedWithOriginal = Session()
+        removedWithOriginal.names[assetCopy] = "Mono"
+        let createdBeforeRemove = removedWithOriginal.history.record(
+            [EditHistoryMembershipChange(media: assetCopy, isAdded: true, position: 1)],
+            label: "Create Virtual Copy"
+        )
+        #expect(createdBeforeRemove)
+        let createdBeforeRemoveID = try #require(removedWithOriginal.history.entries.last?.id)
+        let renamedBeforeRemove = removedWithOriginal.history.record(
+            [EditHistoryRenameChange(media: assetCopy, before: "Warm", after: "Mono")],
+            label: "Rename Virtual Copy"
+        )
+        #expect(renamedBeforeRemove)
+        let removedOriginal = removedWithOriginal.history.record(
+            [
+                EditHistoryMembershipChange(media: asset, isAdded: false, position: 0),
+                EditHistoryMembershipChange(media: assetCopy, isAdded: false, position: 1),
+            ],
+            label: "Remove from Project"
+        )
+        #expect(removedOriginal)
+        let removedOriginalID = try #require(removedWithOriginal.history.entries.last?.id)
+        let jumpPastCreate = try removedWithOriginal.replay(.undo, through: createdBeforeRemoveID)
+        #expect(jumpPastCreate.renames == [assetCopy: "Warm"] && removedWithOriginal.names[assetCopy] == "Warm")
+        #expect(jumpPastCreate.membership == [
+            EditHistoryMembershipChange(media: asset, isAdded: true, position: 0),
+            EditHistoryMembershipChange(media: assetCopy, isAdded: false, position: 1, keepsSavedCopy: false),
+        ])
+        let jumpRedoToRemoved = try removedWithOriginal.replay(.redo, through: removedOriginalID)
+        #expect(jumpRedoToRemoved.renames == [assetCopy: "Mono"] && removedWithOriginal.names[assetCopy] == "Mono")
+        #expect(jumpRedoToRemoved.membership == [
+            EditHistoryMembershipChange(media: asset, isAdded: false, position: 0),
+            EditHistoryMembershipChange(media: assetCopy, isAdded: false, position: 1, keepsSavedCopy: true),
+        ])
     }
 
     @Test func marksUndoAndRedoWithTheirTable() throws {

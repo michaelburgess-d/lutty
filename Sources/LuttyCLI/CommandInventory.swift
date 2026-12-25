@@ -24,6 +24,7 @@ enum CommandInventory {
         "E_CANCELLED",
         "E_CARD",
         "E_COLLECTION",
+        "E_COLOUR",
         "E_COMPOSITE",
         "E_DEVICE",
         "E_DISCONNECTED",

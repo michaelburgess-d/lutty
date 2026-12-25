@@ -260,6 +260,7 @@ extension BackgroundJobs {
 
     /// Requests Activity to open straight to the delivery report for `jobID`, optionally starting a full scan.
     package func requestShowDeliveryReport(for jobID: UUID, startFullScan: Bool = false) {
+        pendingDeliveryReportRequest = (jobID, startFullScan)
         var userInfo: [AnyHashable: Any] = [
             Self.reportJobIDUserInfoKey: jobID,
             Self.reportStartScanUserInfoKey: startFullScan,

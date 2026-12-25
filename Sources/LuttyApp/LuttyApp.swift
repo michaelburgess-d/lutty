@@ -719,6 +719,14 @@ private struct FileSaveMenuCommands: View {
                 .disabled(quickExportAvailability.isDisabled)
                 .help(quickExportAvailability.tooltip(whenEnabled: quickExportEnabledDetail))
 
+            let lastExportReportAvailability = ActionAvailability.firstBlocker([
+                loaded,
+                .from(disabledReason: workspace.lastExportReportUnavailableReason),
+            ])
+            Button("Show Last Export Report", action: workspace.showLastExportReport)
+                .disabled(lastExportReportAvailability.isDisabled)
+                .help(lastExportReportAvailability.tooltip(whenEnabled: "Open the check report for the latest export in Activity."))
+
             if hasActiveProject && projectKind == .composite {
                 let compositeBusy = workspace.loadedRecord?.composite.isExporting == true
                 let compositeFileAvailability = ActionAvailability.firstBlocker([
@@ -1445,6 +1453,14 @@ struct UnifiedHistoryMenuCommands: View {
         }
             .disabled(copyProblem != nil)
             .help(copyProblem ?? Workspace.createVirtualCopyDetail)
+        if workspace.activeProject?.kind == .mediaEdit {
+            let renameProblem = workspace.renameVirtualCopyProblem(workspace.selection)
+            Button(Workspace.renameVirtualCopyLabel) {
+                if let file = workspace.selection { workspace.askToRenameVirtualCopy(file) }
+            }
+                .disabled(renameProblem != nil)
+                .help(renameProblem ?? Workspace.renameVirtualCopyDetail)
+        }
     }
 
     @ViewBuilder private var pair: some View {

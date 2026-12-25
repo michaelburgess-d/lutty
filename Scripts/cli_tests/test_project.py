@@ -271,6 +271,22 @@ def project_lifecycle(cli, root):
         restored = _pcall(cli, edit_proj, "grade", "show", "--file", linked_photo)
         assert restored["look"] == "warm" and abs(restored["strength"] - 0.75) < 1e-6, restored
 
+    # The app has since joined one of them to another group, so undoing the link is refused
+    other_link = "AAAAAAAA-0000-4000-8000-000000000001"
+    conn = sqlite3.connect(edit_proj / "edits.sqlite")
+    try:
+        moved = conn.execute(
+            "UPDATE media_edits SET edit_json = replace(edit_json, ?, ?) WHERE file_path LIKE ? AND instr(edit_json, ?)",
+            (linked["id"], other_link, f"%/{photo_c.name}", linked["id"])).rowcount
+        conn.commit()
+        assert moved == 1, (moved, linked)
+        refusal = _pcall(cli, edit_proj, "history", "undo", expected=("E_HISTORY", 1))
+        assert "changed after this edit" in refusal.lower(), refusal
+        [(saved,)] = conn.execute("SELECT count(*) FROM media_edits WHERE instr(edit_json, ?)", (other_link,))
+        assert saved == 1, "Undo replaced a link made since"
+    finally:
+        conn.close()
+
     # 5. project save-as (leaves CLI history behind) & project spawn --kind reel
     assert (edit_proj / "cli-history.json").is_file()
     cloned_proj = root / "Editorial Cloned.luttyproj"
@@ -707,9 +723,78 @@ def virtual_copies(cli, root):
     call("media", "copy", "delete", "--name", "Third", "--file", photo)
     call("look", "unlink", photo, found["file"])
 
-    call("media", "copy", "delete", "--name", "Dark", "--file", photo)
+    # Renaming a copy keeps its path, edit and mark, enforces name rules, updates exports, and refuses another copy's name.
+    renamed_list = call("media", "copy", "rename", "--name", "Dark", "--to", "Moody", "--file", photo)["copies"]
+    assert len(renamed_list) == 1 and renamed_list[0]["name"] == "Moody" and renamed_list[0]["file"] == found["file"]
+    assert (exposure(photo), exposure(found["file"])) == (0.5, -1)
+    assert [item["name"] for item in call("media", "list")["items"]] == ["copied.png", "copied.png · Moody"]
+    renamed_marks = {item["name"]: item["mark"] for item in call("media", "list")["items"]}
+    assert renamed_marks["copied.png · Moody"] == "reject" and renamed_marks["copied.png"] == "unmarked"
+    assert "lutty-vc" not in (project / "project.json").read_text()
+    renamed_out = root / "renamed_out"
+    call("project", "export", "--destination", renamed_out)
+    renamed_files = sorted(p.name for p in renamed_out.iterdir() if p.is_file())
+    assert len(renamed_files) == 2 and any(name.startswith("copied - Moody") for name in renamed_files), renamed_files
+    assert not any("Dark" in name for name in renamed_files), renamed_files
+    call("media", "copy", "create", "--name", "Warm", "--file", photo)
+    call("media", "copy", "rename", "--name", "Moody", "--to", "warm", "--file", photo, expected=("E_INVALID", 1))
+    call("media", "copy", "rename", "--name", "Moody", "--to", "a" * 61, "--file", photo, expected=("E_INVALID", 1))
+    call("media", "copy", "rename", "--name", "Moody", "--to", "Bad/Name", "--file", photo, expected=("E_INVALID", 1))
+    call("media", "copy", "rename", "--name", "Moody", "--to", "Bad\x07Name", "--file", photo, expected=("E_INVALID", 1))
+    call("media", "copy", "rename", "--name", "Ghost", "--to", "Other", "--file", photo, expected=("E_INVALID", 1))
+    case_only = call("media", "copy", "rename", "--name", "Moody", "--to", "moody", "--file", photo)["copies"]
+    assert any(c["file"] == found["file"] and c["name"] == "moody" for c in case_only)
+    fresh_copies = {c["file"]: c["name"] for c in copies()}
+    assert fresh_copies[found["file"]] == "moody", fresh_copies
+    assert "copied.png · moody" in [item["name"] for item in call("media", "list")["items"]]
+    call("media", "copy", "delete", "--name", "Warm", "--file", photo)
+
+    call("media", "copy", "delete", "--name", "moody", "--file", photo)
     assert copies() == [] and photo.exists() and exposure(photo) == 0.5
     assert [item["name"] for item in call("media", "list")["items"]] == ["copied.png"]
+
+    # Creating a copy from a snapshot starts with the snapshot's edit (including crop and look),
+    # does not inherit the original's snapshots, starts unlinked, and leaves the original untouched.
+    warmth = lambda file: call("picture", "show", "--file", file)["picture"]["warmth"]
+    grade = lambda file: call("grade", "show", "--file", file)
+    call("media", "select", photo)
+    call("picture", "set", '{"warmth":0.4}', "--file", photo)
+    call("picture", "crop", "--aspect", "4:5")
+    call("look", "select", "warm")
+    call("edit", "snapshot", "create", "--name", "Warm Look", "--file", photo)
+    call("picture", "set", '{"warmth":-0.25,"exposure":1}', "--file", photo)
+    call("picture", "crop", "--aspect", "1:1")
+    call("look", "select", "mono")
+    call("media", "copy", "create", "--from-snapshot", "Missing", "--file", photo, expected=("E_INVALID", 1))
+    from_snap = call("media", "copy", "create", "--from-snapshot", "Warm Look", "--file", photo)["copies"]
+    assert len(from_snap) == 1 and from_snap[0]["name"] == "Warm Look"
+    snap_copy = from_snap[0]["file"]
+    assert (exposure(snap_copy), warmth(snap_copy)) == (0.5, 0.4)
+    assert (grade(snap_copy)["crop"], grade(snap_copy)["look"]) == ("4:5", "warm")
+    assert (exposure(photo), warmth(photo)) == (1, -0.25)
+    assert (grade(photo)["crop"], grade(photo)["look"]) == ("1:1", "mono")
+    assert call("edit", "snapshot", "list", "--file", snap_copy)["snapshots"] == []
+    # A second copy from the same snapshot with no --name gets a free name, and starts unlinked even when looks match.
+    call("media", "select", photo)
+    call("look", "select", "warm")
+    call("look", "link", photo, snap_copy)
+    second_snap = call("media", "copy", "create", "--from-snapshot", "Warm Look", "--file", photo)["copies"]
+    second_copy = [c for c in second_snap if c["file"] != snap_copy][0]
+    assert second_copy["name"] == "Copy 1", second_snap
+    assert (exposure(second_copy["file"]), warmth(second_copy["file"])) == (0.5, 0.4)
+    assert (grade(second_copy["file"])["crop"], grade(second_copy["file"])["look"]) == ("4:5", "warm")
+    assert call("edit", "snapshot", "list", "--file", second_copy["file"])["snapshots"] == []
+    [snap_group] = call("look", "links")
+    assert sorted(snap_group["files"]) == sorted([str(photo), snap_copy]), snap_group
+    call("look", "unlink", photo, snap_copy)
+    named_snap = call("media", "copy", "create", "--name", "Warm Alt", "--from-snapshot", "Warm Look", "--file", photo)["copies"]
+    alt_copy = [c["file"] for c in named_snap if c["name"] == "Warm Alt"][0]
+    assert (exposure(alt_copy), warmth(alt_copy)) == (0.5, 0.4)
+    assert (grade(alt_copy)["crop"], grade(alt_copy)["look"]) == ("4:5", "warm")
+    assert "lutty-vc" not in (project / "project.json").read_text()
+    for copy_name in ("Warm Look", "Copy 1", "Warm Alt"):
+        call("media", "copy", "delete", "--name", copy_name, "--file", photo)
+    assert copies() == [] and (exposure(photo), warmth(photo)) == (1, -0.25)
 
     # CLI history undo of a relink rewrites virtual copy paths in history, so undoing the copy's edit still works.
     alt_moved = root / "alt-moved.png"

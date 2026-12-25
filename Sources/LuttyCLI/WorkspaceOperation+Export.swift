@@ -392,6 +392,34 @@ extension WorkspaceOperation {
             throw CLIError.usage("Use either --set or --preset, not both.")
         }
 
+        let rawScope = command["scope"] ?? (batch ? "selection" : "current")
+        let effectiveScope: String
+        if automationRun {
+            switch rawScope {
+            case "selected": effectiveScope = "selection"
+            case "shown": effectiveScope = "filtered"
+            default: effectiveScope = rawScope
+            }
+        } else {
+            effectiveScope = rawScope
+        }
+        let explicitFile: String?
+        if let requestedFile = command["file"] {
+            guard command["scope"] == nil else {
+                throw CLIError.usage("Choose either --file or --scope.")
+            }
+            guard let matched = CanonicalPath.match(requestedFile, in: state.files) else {
+                let container = state.isProject ? "project" : "workspace"
+                throw CLIError.usage("\(requestedFile) is not in this \(container).")
+            }
+            explicitFile = matched
+        } else {
+            guard ["current", "selection", "filtered", "picked", "all"].contains(effectiveScope) else {
+                throw CLIError.usage("Scope must be current, selection, filtered, picked, or all.")
+            }
+            explicitFile = nil
+        }
+
         struct ResolvedMember {
             let preset: Preset
             let aspect: String
@@ -726,18 +754,7 @@ extension WorkspaceOperation {
             groupName = nil
         }
 
-        let rawScope = command["scope"] ?? (batch ? "selection" : "current")
-        let effectiveScope: String
-        if automationRun {
-            switch rawScope {
-            case "selected": effectiveScope = "selection"
-            case "shown": effectiveScope = "filtered"
-            default: effectiveScope = rawScope
-            }
-        } else {
-            effectiveScope = rawScope
-        }
-        let files = try manifestFiles ?? state.scope(effectiveScope)
+        let files = try explicitFile.map { [$0] } ?? manifestFiles ?? state.scope(effectiveScope)
         if let manifestFiles {
             // `run` refreshed the workspace's own tags. A manifest can name clips outside the workspace: read their
             // camera log tags before any decision is built, so a never-opened Apple Log clip gets the same default

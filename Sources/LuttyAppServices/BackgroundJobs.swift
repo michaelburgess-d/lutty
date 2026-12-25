@@ -438,6 +438,8 @@ package final class BackgroundJobs: ObservableObject {
     @Published package var activeDeliveryScans: [UUID: ActiveDeliveryScan] = [:]
     /// Export job ID whose delivery report is currently open in the Activity popover, if any.
     package var visibleDeliveryReportJobID: UUID? = nil
+    /// Pending report request queued while the Activity tray is unmounted (for example during Full Screen Preview).
+    package var pendingDeliveryReportRequest: (jobID: UUID, startFullScan: Bool)? = nil
     package let dockProgress = DockProgressReporter()
     package let longJobNotifier = LongJobNotifier()
     var deliveryScanTasks: [UUID: Task<Void, Never>] = [:]

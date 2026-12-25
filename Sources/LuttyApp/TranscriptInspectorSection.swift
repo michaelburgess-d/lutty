@@ -245,7 +245,8 @@ struct TranscriptInspectorSection: View {
                 reviewPanel(review)
             }
 
-            fileButtons(noWords: visible.isEmpty)
+            // Sound that runs past a cut can be heard over a picture that isn't its own.
+            fileButtons(noWords: visible.isEmpty && !workspace.grade.timeline.hasTransitions)
         }
     }
 
