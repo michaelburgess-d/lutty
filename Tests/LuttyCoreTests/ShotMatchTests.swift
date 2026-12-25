@@ -352,6 +352,38 @@ struct ShotMatchTests {
             let light = try #require(left[.light]), graded = try #require(left[.graded])
             #expect(light < 0.035 && light < graded * 0.5, "\(light), \(graded)")
 
+            // It takes the light, not the subject: a grey sea stays grey beside green grass, and is left out.
+            let grass = picture { x, y in
+                (x / 8 + y / 6) % 5 == 0 ? SIMD3(0.31, 0.35, 0.28) : SIMD3(0.07, 0.20, 0.05) * (0.7 + 0.6 * Float(x) / 63)
+            }
+            let sea = picture { x, y in SIMD3(repeating: 0.12 + 0.4 * Float(y) / 35 + 0.05 * Float(x % 4)) }
+            func cast(_ layer: ShotMatchLayer) -> Float {
+                pixels(engine.render(sea, with: matched(layer))).map { $0.max() - $0.min() }.max() ?? 1
+            }
+            for isChecked in [true, false] {
+                let (layer, reason) = try await ShotMatcher(engine: engine, cache: nil).matchWithOutcome(
+                    targetImage: sea, targetGrade: matched(nil), referenceImage: grass, referenceGrade: matched(nil),
+                    reference: ShotMatchReference(referenceMode: .light), options: plain, allowVision: false,
+                    checkSceneMismatch: isChecked)
+                #expect((reason != nil) == isChecked)
+                #expect(cast(layer) < 0.05, "\(cast(layer))")
+                #expect(abs(layer.parameters.exposureEV) <= ShotMatchLightLimits.maxExposureEV)
+            }
+            #expect(cast(try await match(sea, matched(nil), to: grass)) > 0.1)
+
+            // The limits hold on their own, and Strength can't push past them.
+            let neutral = [ShotMatchSample(rgb: SIMD3(repeating: 0.2), skinWeight: 0)]
+            let limited = ShotMatcher.finalizeLightMatch(
+                rawExposureEV: -2, rawWarmth: 1, rawTint: 0.4, targetPostEVSamples: neutral, referenceSamples: neutral,
+                checkSceneMismatch: false).parameters
+            #expect(limited.exposureEV == -1.5 && limited.warmth == 0.6 && limited.tint == 0.15)
+            var strong = ShotMatchLayer(reference: ShotMatchReference(referenceMode: .light), parameters: limited, options: plain)
+            let atFull = strong.sceneReferredGains
+            strong.options.strength = 1.5
+            #expect(strong.sceneReferredGains == atFull)
+            strong.reference.referenceMode = .graded
+            #expect(strong.sceneReferredGains.x < atFull.x)
+
             // Styles loaded again after a relaunch are the same styles.
             var relaunched = grade
             relaunched.look = Cube(stock: .warm)

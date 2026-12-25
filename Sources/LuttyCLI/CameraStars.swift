@@ -101,7 +101,7 @@ extension Decision {
             values.count == 4 ? CGRect(x: values[0], y: values[1], width: values[2], height: values[3]) : nil
         }
         return .init(
-            input: input, look: look, technical: inputLut, strength: strength, crop: crop, rectangle: rectangle.flatMap(rect),
+            input: input, look: look, lookLink: lookLink, technical: inputLut, strength: strength, crop: crop, rectangle: rectangle.flatMap(rect),
             customCropRatio: customCropRatio, cropVariants: cropVariants?.compactMapValues(rect), geometry: geometry, auto: auto,
             autoBias: autoBias, shotMatch: shotMatch, picture: picture, retouch: retouch, retouchOperations: retouchOperations,
             styleLayers: styleLayers, textOverlays: textOverlays, timeline: timeline, shotGrades: shotGrades, audio: audio,

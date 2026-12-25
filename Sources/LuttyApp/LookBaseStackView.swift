@@ -10,34 +10,63 @@ struct LookBaseStackView: View {
 
     var body: some View {
         let baseLooks = workspace.baseLookLayers
-        if baseLooks.isEmpty {
-            Text(workspace.selection == nil ? "Open a photo or video to add a style" : "No style on this picture")
-                .font(LuttyTheme.secondaryFont)
-                .foregroundStyle(LuttyTheme.secondary)
-                .frame(maxWidth: .infinity, minHeight: LookBaseStackRow.singleRowHeight, alignment: .leading)
-        } else {
-            VStack(alignment: .leading, spacing: 6) {
-                if baseLooks.count >= 2 {
-                    LuttyGroupLabel("Active Looks", detail: "\(baseLooks.count) stacked")
-                }
-                // Displayed top-first (topmost look applies last), matching Lutty's layer stack convention.
-                let topFirst = Array(baseLooks.reversed())
+        let linkedOthers = workspace.selection.map { workspace.linkedLookOtherCount(for: $0) } ?? 0
+        VStack(alignment: .leading, spacing: 6) {
+            if baseLooks.isEmpty {
+                Text(workspace.selection == nil ? "Open a photo or video to add a style" : "No style on this picture")
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .frame(maxWidth: .infinity, minHeight: LookBaseStackRow.singleRowHeight, alignment: .leading)
+            } else {
                 VStack(alignment: .leading, spacing: 6) {
-                    ForEach(Array(topFirst.enumerated()), id: \.element.id) { index, layer in
-                        LookBaseStackRow(
-                            workspace: workspace,
-                            layer: layer,
-                            canMoveUp: index > 0,
-                            canMoveDown: index < topFirst.count - 1,
-                            isOnly: baseLooks.count == 1
-                        )
+                    if baseLooks.count >= 2 {
+                        LuttyGroupLabel("Active Looks", detail: "\(baseLooks.count) stacked")
                     }
+                    // Displayed top-first (topmost look applies last), matching Lutty's layer stack convention.
+                    let topFirst = Array(baseLooks.reversed())
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(Array(topFirst.enumerated()), id: \.element.id) { index, layer in
+                            LookBaseStackRow(
+                                workspace: workspace,
+                                layer: layer,
+                                canMoveUp: index > 0,
+                                canMoveDown: index < topFirst.count - 1,
+                                isOnly: baseLooks.count == 1
+                            )
+                        }
+                    }
+                    .accessibilityElement(children: .contain)
+                    .accessibilityLabel(baseLooks.count == 1 ? "Active look" : "Active looks stack, top first")
+                    .accessibilityIdentifier("lutty.styles.baseLookStack")
+                }
+                .tutorialTarget(.lookStrength)
+            }
+            if linkedOthers > 0, let current = workspace.selection {
+                HStack(spacing: 6) {
+                    Image(systemName: "link")
+                        .font(LuttyTheme.captionFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .accessibilityHidden(true)
+                    Text(linkedOthers == 1 ? "Linked with 1 other" : "Linked with \(linkedOthers) others")
+                        .font(LuttyTheme.captionFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Button("Unlink") {
+                        workspace.unlinkLooks([current])
+                    }
+                    .buttonStyle(LuttyLinkButtonStyle())
+                    .accessibilityLabel("Unlink look")
+                    .accessibilityIdentifier("lutty.styles.linkedLook.unlink")
+                    .optionTooltip(
+                        "Unlink Look",
+                        detail: "Takes this file out of the linked group. Its current look stays as it is."
+                    )
                 }
                 .accessibilityElement(children: .contain)
-                .accessibilityLabel(baseLooks.count == 1 ? "Active look" : "Active looks stack, top first")
-                .accessibilityIdentifier("lutty.styles.baseLookStack")
+                .accessibilityIdentifier("lutty.styles.linkedLook")
             }
-            .tutorialTarget(.lookStrength)
         }
     }
 }

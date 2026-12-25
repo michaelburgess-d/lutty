@@ -1,6 +1,6 @@
 # Checks with the drone and goggles
 
-The owner has an Avata 2 and Goggles 3, and will record the clips later. Checks 1 to 3 need no new code. Check 4 needs the small test program from [187](../187-goggles-live-view-NEXT.md). Record results in `hardware-log.md` beside this file.
+**Check 1 is mostly done:** see the [hardware log](hardware-log.md). Checks 2 and 3 are only needed if [185](../185-dlog-m-colour-NEXT.md) or [186](../186-flight-stabilisation-NEXT.md) is taken up again, and need no new code. Check 4 needs the small test program from [187](../187-goggles-live-view-NEXT.md). Record results in the hardware log.
 
 Keep real clips out of the repository: they can contain the home location and serial numbers.
 

@@ -1,6 +1,6 @@
 # Core scenarios
 
-**Status:** Requested by the owner on 25 December 2026. Targets are proposals. Only the figures marked *measured* have been measured.
+**Status:** Requested by the owner on 25 December 2026. Targets are proposals. Only the figures marked *measured* have been measured. All ten were investigated the same day and **none passes in full yet**: see [what to fix first](investigation.md).
 
 These are the jobs Lutty has to do extremely well for its owner. They refine its core capabilities. **They don't exclude anything:** other features stay, and can still be added. Use them to plan, audit and review the core work. [UX-CRITERIA.md](../../Docs/UX-CRITERIA.md) covers how any screen must behave. This file covers which whole jobs matter, and how fast they must be.
 
@@ -69,13 +69,13 @@ An agent uses the same edits as the app. The owner can open its draft, see what 
 | **c. Either, at the Mac** | ≤ 3 steps once the photo is there, ≤ 5 s |
 
 **Must be true**
-- The last look, Auto and a sensible crop are already on. Changing the look is one swipe or click.
+- The last look and Auto are already on. The photo keeps its original shape, with a crop one step away. Changing the look is one swipe or click.
 - The newest photo is offered first, or the five-star ones if there are any.
 - The phone stays on its own network, and the camera's Wi-Fi is never joined.
 
 **Agents:** none in the way. In the background, they file the original for S3 and S4.
 
-**Today:** c works for the Sony: `⌘C` on the Camera page, or `lutty-cli camera latest --target whatsapp`. On a hotspot the camera reached a Mac in about 2 seconds (*measured*). iPhone photos come through the system Photos picker or as files. a and b have nothing, because Lutty Snap is only planned.
+**Today:** c works for the Sony: `⌘C` on the Camera page, or `lutty-cli camera latest --target whatsapp` with a folder. On a hotspot the camera reached a Mac in about 2 seconds (*measured*). iPhone photos come through the system Photos picker or as files, in 7 to 9 steps. a and b have nothing, because Lutty Snap is only planned.
 
 **Biggest gap:** the phone. [Lutty Snap](../sony-a7c2/iphone-app.md) will handle iPhone photos and clips as well as the Sony's (owner, 25 December 2026). The iPhone part comes first, because it does not depend on the untested step: whether the camera can send to the phone.
 
@@ -83,9 +83,9 @@ An agent uses the same edits as the app. The owner can open its draft, see what 
 
 > This clip is good for about eight seconds in the middle. Cut it, make it look nice, send it.
 
-**Starts** with one clip on the Mac. **Ends** with the file on the clipboard or in the share sheet, sized for WhatsApp.
+**Starts** with one clip on the Mac. **Ends** with the file on the clipboard, sized for WhatsApp. WhatsApp isn't in the Mac's Share menu.
 
-**Target:** ≤ 5 steps and ≤ 20 s of work: open, start, end, share, choose. A 15-second 4K clip is ready ≤ 5 s after the last edit.
+**Target:** ≤ 5 steps and ≤ 20 s of work: open, start, end, copy, paste. A 15-second 4K clip is ready ≤ 5 s after the last edit.
 
 **Must be true**
 - The clip plays at once, including 4K HDR from the iPhone and S-Log3 from the Sony.
@@ -95,9 +95,9 @@ An agent uses the same edits as the app. The owner can open its draft, see what 
 
 **Agents, on request:** "send me the bit where she blows out the candles" returns a trimmed clip to approve.
 
-**Today:** the parts exist: trim, looks, WhatsApp presets, Quick Export and Share. The whole path has not been timed. A 60-second 1080p export takes about 9.6 s, limited by the media engine (*measured*).
+**Today:** 7 steps for the first clip, 9 with a look, and 5 for the next one. 15 seconds of 4K HDR exports in 5.4 s (*measured*). A 60-second 1080p export takes about 9.6 s, limited by the media engine (*measured*).
 
-**Biggest gap:** nobody has counted the steps or the wait from start to finish. On the phone there is no route until [Lutty Snap](../sony-a7c2/iphone-app.md), which will handle clips too.
+**Biggest gap:** getting the clip into WhatsApp, then its quality. On the phone there is no route until [Lutty Snap](../sony-a7c2/iphone-app.md), which will handle clips too.
 
 ## S3 · Now the Instagram version
 
@@ -117,7 +117,7 @@ An agent uses the same edits as the app. The owner can open its draft, see what 
 
 **Today:** Instagram presets, safe zones, covers, Post Notes, caption copying and Save to Photos exist. Virtual copies are being built on `stream/protect`.
 
-**Biggest gap:** no "recently shared" list leads back to the edit. Something shared from the phone leaves no edit on the Mac at all.
+**Biggest gap:** no "recently shared" list leads back to the edit. Shares from the Camera page and from the phone leave no edit at all.
 
 ## S4 · A day out becomes a post
 
@@ -135,9 +135,9 @@ An agent uses the same edits as the app. The owner can open its draft, see what 
 
 **Agents, prepare:** choose 8 to 12, match them, crop them, order them and write a caption. **On request:** "fewer of the food, more of the kids".
 
-**Today:** strong. Cull and Style & Send do most of this. 42 starred photos went from card to Style & Send in 2.5 s, and exported at 2048 px in 20 s (*measured* with a pretend card).
+**Today:** strong. Cull and Style & Send do most of this. 42 starred photos went from card to Style & Send in 2.5 s once chosen, and exported at 2048 px in 20 s (*measured* with a pretend card). Choosing takes about 145 decisions for 204 files.
 
-**Biggest gap:** the iPhone half. Lutty does not recognise a connected iPhone, and Apple Photos can be reached only by hand through the picker, so an agent cannot fetch from it. Matching between iPhone and Sony has not been checked on real files.
+**Biggest gap:** order and choosing. Two cameras come out in file-name order, and nothing suggests the best ten. Then the iPhone half. Lutty does not recognise a connected iPhone, and Apple Photos can be reached only by hand through the picker, so an agent cannot fetch from it. Matching between iPhone and Sony has not been checked on real files.
 
 ## S5 · Key moments become one video
 
@@ -157,7 +157,7 @@ An agent uses the same edits as the app. The owner can open its draft, see what 
 
 **Today:** Moments, highlights, beat sync and Reel styles exist. "Edit for Me" ([146](../146-intelligent-reels-NEXT.md)) is being written on `stream/shoot`.
 
-**Biggest gap:** picking good moments has not been judged on the owner's footage. On `main`, clips with speed changes cannot join a Reel; a fix is in progress.
+**Biggest gap:** the Reel ignores Moments. In testing, Moments found the right part and the Reel used another. Neither has been judged on the owner's footage. On `main`, clips with speed changes cannot join a Reel; a fix is in progress.
 
 ## S6 · Teach live
 
@@ -165,7 +165,7 @@ An agent uses the same edits as the app. The owner can open its draft, see what 
 
 **Starts** when the owner sits down. **Ends** when the call ends, with a recording saved if one was wanted.
 
-**Target:** ≤ 2 actions and ≤ 15 s from opening Lutty to on air with the last setup. No interruptions in a 3-hour session. 14-point code readable in a 720p view of the call.
+**Target:** ≤ 2 actions and ≤ 15 s from opening Lutty to on air with the last setup. No interruptions in a 3-hour session. 14-point code readable in a 720p view of the call, in the Screen layout. Beside a camera it needs about 18-point (*measured*).
 
 **Must be true**
 - The setup is remembered: camera, microphone, screen, layout, meeting app.
@@ -179,7 +179,7 @@ An agent uses the same edits as the app. The owner can open its draft, see what 
 
 **Today:** Record and Stream are built, with layouts, global keys, marks and "Record too". Nobody has checked Stream in Zoom or Teams from a second machine. Larger cursor and clicks ([119](../119-live-legibility-and-show-keys-NEXT.md)) are being written on `stream/recording`.
 
-**Biggest gap:** trust. The 30-minute clock check, sleep and lid behaviour, interrupted recordings and the real meeting apps are all [untested](../../Docs/OPEN_ISSUES.md). Until they pass, this scenario should not be relied on.
+**Biggest gap:** trust. The 30-minute clock check, sleep and lid behaviour, interrupted recordings and the real meeting apps are all [untested](../../Docs/OPEN_ISSUES.md). Until they pass, this scenario should not be relied on. Lutty also doesn't notice when the picture learners see has stopped.
 
 ## S7 · After class
 
@@ -201,9 +201,9 @@ The owner records classes and reuses them.
 
 **Agents, prepare:** cut list, chapters, captions, summary and suggested clips, each with a time and a reason. **On request:** "make the part about joins a 90-second clip".
 
-**Today:** a meeting recording can be split into regions, tidied, and have other people blurred. Transcript editing, dialogue levelling and lesson-to-clips are on unmerged branches.
+**Today:** a meeting recording can be split into regions, tidied, and have other people blurred, but **the blurring is unreliable, so don't share the result yet**. Transcript editing, dialogue levelling and lesson-to-clips are on unmerged branches.
 
-**Biggest gap:** words. `main` cannot transcribe, so it has no captions, topics or reliable cuts. The transcript branch adds editing by text, but I found no caption file export there.
+**Biggest gap:** privacy, then cuts, then words. Learners can be shown with Hide Others on. Cutting out a break can leave the picture black. `main` cannot transcribe, so it has no captions or topics.
 
 ## S8 · A clip for the course
 
@@ -225,9 +225,9 @@ The owner records classes and reuses them.
 
 **Not Lutty's job:** ts-builder already generates scripted animations, terminal and browser recordings, and synthetic narration. Lutty handles a person demonstrating something real.
 
-**Today:** recording, layouts, cutting, speed changes and frame export exist. Nothing in Lutty knows about ts-builder.
+**Today:** recording, layouts, speed changes and frame export exist. A cut works on one file, not on a whole take. Nothing in Lutty knows about ts-builder.
 
-**Biggest gap:** captions, transcript and a "course clip" export. The rest is mostly there. Replacing a passage ([167](../167-replace-a-passage-NEXT.md)) is being written.
+**Biggest gap:** cutting a whole take in step, then captions, transcript and a "course clip" export. ts-builder only warns about a missing transcript. Replacing a passage ([167](../167-replace-a-passage-NEXT.md)) is being written.
 
 ## S9 · A flight becomes a clip
 
@@ -238,15 +238,15 @@ The owner records classes and reuses them.
 **Target:** ≤ 6 steps. It must work after months without flying, with nothing to look up.
 
 **Must be true**
-- Lutty recognises the drone and shows its flights. D-Log M clips open in natural colour.
-- Wide, fast footage can be steadied, and long flights are reduced to a few candidates.
-- Shared files leave out the flight path, home position and serial number.
+- Lutty recognises the drone and shows its flights.
+- A clip the drone already steadied isn't steadied again, and long flights are reduced to a few candidates.
+- Shared files leave out the flight path, home position and serial number. Lutty never shows the serial number.
 
 **Agents, prepare:** copy, check and draft three candidate clips.
 
-**Today:** DJI clips open as ordinary files. Lutty recognises only Sony cards.
+**Today:** 10 or 11 steps, and one and a half to two minutes for a flight of over four minutes (*measured* on the owner's clips). Colour is right, because they are in Standard. Exports hold no location or serial number. Lutty recognises only Sony cards.
 
-**Biggest gap:** recognition and colour ([184](../184-drone-footage-NEXT.md), [185](../185-dlog-m-colour-NEXT.md)), which wait for the owner's test clips. Keep this small until the owner flies more.
+**Biggest gap:** recognition ([184](../184-drone-footage-NEXT.md)), then Copy for WhatsApp. Colour and stabilising from flight data are deferred: the owner's clips need neither. Keep this small until the owner flies more.
 
 ## S10 · The draft is waiting
 
@@ -266,11 +266,12 @@ The owner records classes and reuses them.
 
 **Today:** the command line covers most edits, with JSON results, dry runs and saved workflows. Folder watching adds and analyses new files, but only in the folder that is open in the app.
 
-**Biggest gaps**
-1. Commands that change or export a project are refused while it is open in Lutty.
-2. No list of drafts to approve.
-3. Agents cannot reach Apple Photos through Lutty.
-4. Nothing starts work when material arrives.
+**Biggest gaps,** in order
+1. Drafts have nowhere to wait.
+2. Some wrong results look right, such as a failed export reported as a success.
+3. Nothing starts work when material arrives.
+4. Agents cannot reach Apple Photos through Lutty.
+5. Commands that change or export a project are refused while it is open. An agent can work on a copy.
 
 ---
 
@@ -331,6 +332,6 @@ These four gaps hold back the most scenarios:
 | S4, S5 | One real day out from both cameras, about 200 photos and 12 clips, with the owner's own final choice |
 | S6, S7 | One real or rehearsed class of 60 minutes or more, as a Lutty take and as Zoom and Teams recordings. Learners must agree, or be stand-ins |
 | S8 | One ts-builder lesson that needs a 2-minute demo, and a later change to the software it shows |
-| S9 | The clips listed in the [drone checks](../dji-avata-2/camera-checks.md) |
+| S9 | A few of the owner's own flights. See the [hardware log](../dji-avata-2/hardware-log.md) |
 
-"Today" and "Biggest gap" come from reading the code, docs and stream branches on 25 December 2026, not from running each scenario. The first audit should correct them.
+"Today" and "Biggest gap" were corrected after the [investigation](investigation.md) of 25 December 2026. It used test files, not the owner's own, and tried nothing in WhatsApp, a real call or a real camera.

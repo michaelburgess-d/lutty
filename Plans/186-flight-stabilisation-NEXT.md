@@ -1,6 +1,8 @@
 # 186 · Stabilise with flight data
 
-**NEXT · L.** Turn an unstabilised Avata 2 clip into a smooth one from the camera orientation the drone recorded. This should hold up where picture analysis struggles: fast turns, water, sky and spinning scenery. [Research](dji-avata-2/README.md).
+**Deferred, 25 December 2026.** The owner flies with RockSteady on, and none of those clips holds motion data ([measured](dji-avata-2/hardware-log.md)). The warning against stabilising twice moved to [184](184-drone-footage-NEXT.md).
+
+**L.** Turn an unstabilised Avata 2 clip into a smooth one from the camera orientation the drone recorded. This should hold up where picture analysis struggles: fast turns, water, sky and spinning scenery. [Research](dji-avata-2/README.md).
 
 **Condition:** the drone records this data only with stabilisation **off** and the field of view set to **Wide**. Lutty can do nothing extra for other clips.
 
