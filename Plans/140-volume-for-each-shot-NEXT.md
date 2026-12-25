@@ -8,7 +8,7 @@ Line numbers are from `experiment/ux-overhaul` at `7f12954` and will drift, so t
 
 ## Why
 
-A shot has only a speed-audio mode (`Sources/LuttyApp/AudioContextControls.swift`, `shotAudioControls`). If one shot is quiet, the person must change the whole video. This is step 2 of finding C20 in [audit C](ux-overhaul/audits/C-preview-video.md). Step 1, the "Clearer Speech" button, is separate work.
+A shot has only a speed-audio mode (`Sources/LuttyApp/AudioContextControls.swift`, `shotAudioControls`). If one shot is quiet, the person must change the whole video. This is step 2 of finding C20 from the UX overhaul audit. Step 1, the "Clearer Speech" button, is separate work.
 
 ## Experience
 

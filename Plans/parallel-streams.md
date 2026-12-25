@@ -40,12 +40,12 @@ Don't merge 146 until a Reel can hold several shots from one recording, because 
 ## What the plans get wrong · checked 25 December 2026
 
 - **140:** stage 0 is done. Transitions survive trims, and preview loudness includes them. The wait for the UX overhaul is over. Many audio and timeline files moved out of `LuttyCore`.
-- **149:** [188](188-pick-look-send-NEXT.md) is its first version and has shipped: `LuttyApp/Finish`, `LuttyCore/Finish`, Cull piles, camera stars, RAW and JPEG pairs, crops around faces. Extend Style & Send. Don't build a second screen. What is left is matching by light and camera, carousel and Reel from the picks, and more than one destination.
+- **149:** Plan 188 (shipped, archived) is its first version: `LuttyApp/Finish`, `LuttyCore/Finish`, Cull piles, camera stars, RAW and JPEG pairs, crops around faces. Extend Style & Send. Don't build a second screen. What is left is matching by light and camera, carousel and Reel from the picks, and more than one destination.
 - **99:** relinking already updates Reels and Composites (`LuttyProject/LibraryRelink.swift`), and copying media waits for files to load. Left: undoing a relink, relinking from Composite, interrupted and cancelled saves, and output inspection. Ignore its rules about older versions and format backups.
 - **142:** shot grading, clearing the selection and clearing remembered Auto already work from the CLI. Some notes in `cli-parity.json` still say otherwise. Left: recording Composite scene and title edits, and reading an open project.
 - **144:** an export already warns when a mask finds nothing at all (`MaskTrackStore.findsAnything`). Part 1 is only about masks missing for part of a clip.
 - **123:** use `Sources/LuttyProject/` for storage, and `Sources/LuttyAppServices/MediaStackTile.swift`.
-- **Find Frames:** `frame-finder/README.md` is the old specification. Use `lutty-cli help frames` and the code. Only "Planned hand-off to Collections" is still to build.
+- **Find Frames:** the old `frame-finder/README.md` specification was archived. Use `lutty-cli help frames` and the code. Only "Planned hand-off to Collections" is still to build.
 
 `Docs/DESIGN.md` lines 1–609 describe an early draft of the app. Don't rely on them, and search `Docs/CLI.md` rather than reading all of it.
 
