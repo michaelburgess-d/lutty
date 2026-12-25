@@ -146,6 +146,12 @@ enum PaletteCommand: Sendable {
     case findFrames
     /// Opens the transport Go to Time… popover for the current video clip.
     case goToTime
+    /// Opens the transport Shot Volume popover for the target shot.
+    case setShotVolume
+    /// Copies the target shot's volume to every shot with sound.
+    case applyShotVolumeToAll
+    /// Resets every shot's volume to 0 dB, including Silent shots.
+    case resetAllShotVolumes
 }
 
 struct PaletteMediaSource: Equatable, Sendable {
@@ -590,12 +596,13 @@ extension Workspace {
             return [.openFolder, .importMedia, .importStyles, .fullScreenPreview, .openSegmentSpeed, .pasteEditsSpecial, .showHistory, .focusSearch,
                     .focusGenerationPrompt, .reviewGeneration, .commandPalette, .retouch, .openModels, .openCamera, .styleAndSend].contains(action)
         case .recentFolder, .control, .inspectorSection, .setting, .tutorial, .resumeTutorial, .helpTopic, .whatsNew,
-             .findFrames, .goToTime:
+             .findFrames, .goToTime, .setShotVolume:
             // A jump needs the palette gone to show the control, setting or help view it opens.
             return true
         case .tab, .exportPreset, .userExportPreset, .textPreset, .unifyStyle, .media:
             return cropDraftNeedsConfirmation
-        case .style, .recipe, .shellLayout, .externalViewerDisplay, .recordSteps, .selectPicks:
+        case .style, .recipe, .shellLayout, .externalViewerDisplay, .recordSteps, .selectPicks,
+             .applyShotVolumeToAll, .resetAllShotVolumes:
             return false
         }
     }
@@ -782,6 +789,12 @@ extension Workspace {
             openFrameFinder()
         case .goToTime:
             openGoToTime()
+        case .setShotVolume:
+            openShotVolumePopover()
+        case .applyShotVolumeToAll:
+            applyShotVolumeToAll()
+        case .resetAllShotVolumes:
+            resetAllShotVolumes()
         }
         return nil
     }
@@ -1135,6 +1148,12 @@ extension Workspace {
             if !hasActiveProject { return "Open or start a project first" }
             guard selection != nil, isVideo, duration > 0 else { return "Needs a selected video clip" }
             return nil
+        case .setShotVolume:
+            return shotVolumeDisabledReason()
+        case .applyShotVolumeToAll:
+            return applyShotVolumeToAllDisabledReason()
+        case .resetAllShotVolumes:
+            return resetAllShotVolumesDisabledReason
         }
     }
 
@@ -1373,6 +1392,36 @@ extension Workspace {
             disabledReason: paletteUnavailableReason(.goToTime)
         )
         entries.append((goToTimeEntry, .goToTime))
+
+        let setShotVolumeEntry = PaletteEntry(
+            id: "action.setShotVolume",
+            kind: .action,
+            title: "Set Shot Volume…",
+            keywords: ["shot volume", "volume", "loudness", "gain", "db", "decibels", "audio", "level", "clip volume"],
+            suggestedAction: "Open",
+            disabledReason: paletteUnavailableReason(.setShotVolume)
+        )
+        entries.append((setShotVolumeEntry, .setShotVolume))
+
+        let applyShotVolumeToAllEntry = PaletteEntry(
+            id: "action.applyShotVolumeToAll",
+            kind: .action,
+            title: "Apply Shot Volume to All Shots",
+            keywords: ["apply shot volume", "all shots", "volume", "audio", "db", "decibels", "match volume"],
+            suggestedAction: "Run",
+            disabledReason: paletteUnavailableReason(.applyShotVolumeToAll)
+        )
+        entries.append((applyShotVolumeToAllEntry, .applyShotVolumeToAll))
+
+        let resetAllShotVolumesEntry = PaletteEntry(
+            id: "action.resetAllShotVolumes",
+            kind: .action,
+            title: "Reset All Shot Volumes",
+            keywords: ["reset shot volume", "reset all shot volumes", "clear volume", "zero db", "volume", "audio"],
+            suggestedAction: "Run",
+            disabledReason: paletteUnavailableReason(.resetAllShotVolumes)
+        )
+        entries.append((resetAllShotVolumesEntry, .resetAllShotVolumes))
 
         externalViewer.refreshDisplays()
         let secondaryDisplays = externalViewer.availableSecondaryDisplays

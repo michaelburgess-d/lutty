@@ -1934,6 +1934,7 @@ extension Workspace {
             closeFrameFinder()
         }
         goToTimePresented = false
+        shotVolumePopoverPresented = false
         ProjectSidecarWriter.shared.waitForPendingWrites()
         projectSession.lockHandle?.release()
         projectSession.lockHandle = nil

@@ -464,7 +464,9 @@ extension Workspace {
         next.keepTimedItemsInStep(from: previousTimeline, sourceDuration: sourceDurationTime)
         edit("Reset All Cuts", scope: .timeline, grade: next, resetCuts: true)
         selectedTimelineSegment = nil
-        reloadTimeline(url, at: originalTime)
+        if previousTimeline.withoutShotVolumes.hasEdits {
+            reloadTimeline(url, at: originalTime)
+        }
     }
 
     func reloadTimeline(_ url: URL, at time: Double) {

@@ -1403,7 +1403,7 @@ extension Workspace {
             do {
                 let prepared = try await MediaFormats.prepareVideoWithWarnings(url)
                 try Task.checkCancellation()
-                let readsFrameTimes = timeline.hasEdits && !timeline.hasRetimeEdits
+                let readsFrameTimes = timeline.withoutShotVolumes.hasEdits && !timeline.hasRetimeEdits
                 // The exact cuts need a second read of the file, so start it beside the first.
                 if readsFrameTimes, selection == url, knownExactSegments(for: url, timeline: timeline) == nil {
                     startFrameTimeline(for: url)
@@ -1435,7 +1435,7 @@ extension Workspace {
                 let snappedSegments: [TimelineSegment]
                 if let carrier {
                     snappedSegments = carrier.snappedSegments
-                } else if timeline.hasEdits {
+                } else if timeline.withoutShotVolumes.hasEdits {
                     try Task.checkCancellation()
                     guard selection == url else { return }
                     snappedSegments = try await exactSegments(for: url, timeline: timeline)
@@ -1607,7 +1607,7 @@ extension Workspace {
             cancelSnappedShotSegmentsLoad()
             return
         }
-        if !timeline.hasEdits {
+        if !timeline.withoutShotVolumes.hasEdits {
             cancelSnappedShotSegmentsLoad()
             if Self.isShotTimelineTime(sourceDurationTime), sourceDurationTime > .zero {
                 cacheSnappedShotSegments(timeline.segments(sourceDuration: sourceDurationTime),

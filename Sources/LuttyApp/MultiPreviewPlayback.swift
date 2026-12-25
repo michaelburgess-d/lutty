@@ -162,6 +162,7 @@ final class MultiPreviewCellModel: ObservableObject {
         audioTask?.cancel()
         audioTask = nil
         audioEdits = nil
+        audioLevels = .none
         audioSession = nil
         loudness = nil
         if let endObservation { NotificationCenter.default.removeObserver(endObservation) }
@@ -458,7 +459,7 @@ final class MultiPreviewModel: ObservableObject {
                 // the throttled refresh.
                 guard let current = self.workspace.selection, let cell = self.cells[current],
                       cell.requestedFingerprint == cell.fingerprint,
-                      !cell.isVideo || cell.timeline == self.workspace.grade.timeline else { return }
+                      !cell.isVideo || cell.timeline == self.workspace.grade.timeline.withoutShotVolumes else { return }
                 // The throttled refresh checks the style files on disk.
                 self.refreshGrades(of: [current], checkStyleFiles: false)
             }
@@ -562,7 +563,7 @@ final class MultiPreviewModel: ObservableObject {
         cell.grade = grade
         cell.fingerprint = fingerprint
         if cell.isVideo {
-            if cell.player == nil && cell.loadTask == nil || cell.timeline != grade.timeline {
+            if cell.player == nil && cell.loadTask == nil || cell.timeline != grade.timeline.withoutShotVolumes {
                 loadVideo(cell)
             } else {
                 if workspace.layout.multiStyle == .profileGrid, cell.appliedReelCover != grade.reelCover {
@@ -627,7 +628,9 @@ final class MultiPreviewModel: ObservableObject {
         cell.resetVideo()
         let url = cell.url
         let timeline = grade.timeline
-        cell.timeline = timeline
+        // Shot volumes update the audio tap in place, so the cell tracks only structural timeline changes.
+        let loadedTimeline = timeline.withoutShotVolumes
+        cell.timeline = loadedTimeline
         cell.loadTask = Task { [weak self, weak cell] in
             do {
                 let prepared = try await MediaFormats.prepareVideoWithWarnings(url)
@@ -655,7 +658,7 @@ final class MultiPreviewModel: ObservableObject {
                     resolvedDuration = builtCarrier.duration.seconds
                 } else {
                     carrier = nil
-                    if !timeline.hasEdits {
+                    if !loadedTimeline.hasEdits {
                         snappedSegments = timeline.segments(sourceDuration: sourceLengthTime)
                     } else if let known = self?.workspace.knownExactSegments(for: url, timeline: timeline) {
                         snappedSegments = known
@@ -674,7 +677,7 @@ final class MultiPreviewModel: ObservableObject {
                     item = editedItem
                     resolvedDuration = snappedSegments.last?.end ?? timeline.duration(sourceDuration: sourceDuration)
                 }
-                guard let self, let cell, self.cells[url] === cell, cell.timeline == timeline else { return }
+                guard let self, let cell, self.cells[url] === cell, cell.timeline == loadedTimeline else { return }
                 let output = AVPlayerItemVideoOutput(pixelBufferAttributes: GradeEngine.videoPixelSettings(for: descriptions))
                 item.add(output)
                 let player = AVPlayer(playerItem: item)
@@ -715,7 +718,7 @@ final class MultiPreviewModel: ObservableObject {
                     self.applyAudio()
                     if wasPlaying || self.transportPlaying { self.applyTransport(to: cell, startingAt: start) }
                 }
-                self.loadWaveform(cell, timeline: timeline)
+                self.loadWaveform(cell, timeline: loadedTimeline)
             } catch {
                 guard !Task.isCancelled, !(error is CancellationError), let cell else { return }
                 cell.loadTask = nil
@@ -1406,6 +1409,7 @@ final class MultiPreviewModel: ObservableObject {
         cell.audioTask?.cancel()
         cell.audioTask = nil
         cell.audioEdits = nil
+        cell.audioLevels = .none
         cell.audioSession = nil
         cell.player?.currentItem?.audioMix = nil
     }

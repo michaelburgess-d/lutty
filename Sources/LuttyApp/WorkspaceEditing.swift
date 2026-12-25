@@ -52,7 +52,7 @@ extension Workspace {
     func resetCurrentEdits() {
         guard let source = selection else { return }
         let originalTime = grade.timeline.sourceTime(at: playhead, sourceDuration: sourceDuration) ?? playhead
-        let wasEditedTimeline = grade.timeline.hasEdits
+        let wasEditedTimeline = grade.timeline.withoutShotVolumes.hasEdits
         let wasCropping = cropEditing
         cancelCrop()
         var reset = EditState.resettingSource(Grade(), to: sourceDefault(for: source))
@@ -486,7 +486,7 @@ extension Workspace {
             .union(application.notes.keys)
             .union(application.membership.map(\.media))
         if let currentSelection, application.grades[currentSelection] != nil,
-           isVideo, grade.timeline != originalTimeline {
+           isVideo, grade.timeline.withoutShotVolumes != originalTimeline.withoutShotVolumes {
             let time = originalTime.flatMap { grade.timeline.editedTime(forSourceTime: $0, sourceDuration: sourceDuration) }
             reloadTimeline(currentSelection, at: time ?? playhead)
         } else if let target = pictureToShow(afterChanging: affected),
@@ -1004,7 +1004,7 @@ extension Workspace {
                             self.applyGradeChanges(changes, grades: changedGrades, label: "Apply " + workflow.name,
                                                    scope: .batch, moments: changedMoments)
                             if let selected = self.selection, changedGrades[selected] != nil,
-                               self.isVideo, oldTimeline != self.grade.timeline {
+                               self.isVideo, oldTimeline.withoutShotVolumes != self.grade.timeline.withoutShotVolumes {
                                 let time = oldTime.flatMap {
                                     self.grade.timeline.editedTime(forSourceTime: $0, sourceDuration: self.sourceDuration)
                                 }
