@@ -712,7 +712,8 @@ private struct StylesWholeImageAdjustmentsSectionView: View {
                     onResetRGB: { workspace.resetTonalRGB(range: $0, channel: $1, forLayer: nil) },
                     onResetGroup: { workspace.resetPictureAdjustmentGroup($0, mode: .clip) },
                     isVideo: workspace.isVideo,
-                    marksTutorialGroups: true // PICTURE tutorials (round 2)
+                    marksTutorialGroups: true, // PICTURE tutorials (round 2)
+                    colourTarget: (workspace, nil)
                 )
                 .disabled(workspace.selection == nil)
 
@@ -998,7 +999,8 @@ private struct StylesMaskAdjustmentsSectionView: View {
                 onResetRGB: { workspace.resetTonalRGB(range: $0, channel: $1, forLayer: layer.id) },
                 onResetGroup: { workspace.resetPictureAdjustmentGroup($0, mode: .adjustmentLayer, layerID: layer.id) },
                 rendersScene: workspace.grade.rendersScene,
-                isVideo: workspace.isVideo
+                isVideo: workspace.isVideo,
+                colourTarget: (workspace, layer.id)
             )
             .disabled(workspace.selection == nil)
 

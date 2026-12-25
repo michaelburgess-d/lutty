@@ -474,6 +474,7 @@ extension Workspace {
         objectWillChange.send()
         smartMaskSession.clickMaskEditing = target
         if target {
+            endPickingColour()
             if styleBrush.enabled {
                 endBrushing()
             }
@@ -635,6 +636,9 @@ extension Workspace {
 
     /// Preview-only mask overlay target: active only on Styles, never during Export or Compare preview.
     var viewerMaskOverlay: StyleMaskOverlay? {
+        if let highlight = viewerColourHighlight {
+            return StyleMaskOverlay(layerID: highlight.change.id, colourHighlight: highlight)
+        }
         guard page == .looks,
               exportPreviewPlan == nil,
               compareMode == nil,

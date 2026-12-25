@@ -25,7 +25,7 @@ private let colourGrid: [SIMD3<Float>] = {
 
 // MARK: - CPU reference parity
 
-@Test(.fastTest, .timeLimit(.minutes(1))) func pictureKernelMatchesItsCPUReferenceOnColours() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func pictureKernelMatchesItsCPUReferenceOnColours() async throws {
     let engine = GradeEngine()
     let source = pixelRow(colourGrid)
     let settings: [(contrast: Double, brilliance: Double, saturation: Double, blackPoint: Double,
@@ -89,6 +89,55 @@ private let colourGrid: [SIMD3<Float>] = {
     for output in [magenta, green, warm] {
         #expect(abs(ColourReference.luma(ColourReference.linear(output)) / light - 1) < 0.03)
     }
+
+    // One colour changed by itself, and the brightness curve.
+    func changed(_ hue: Double, by shift: Double = 0, saturation: Double = 0, brightness: Double = 0) -> ColourChange {
+        ColourChange(sample: ColourSample(hue: hue, saturation: 0.8, brightness: 0.7), hue: shift, saturation: saturation, brightness: brightness)
+    }
+    func adjusted(_ pixels: [SIMD3<Float>], _ colours: [ColourChange] = [], curve: [(Double, Double)] = []) -> [SIMD3<Float>] {
+        var adjustments = PictureAdjustments()
+        adjustments.colours = colours
+        if !curve.isEmpty { adjustments.curve = BrightnessCurve(points: curve.map { .init(x: $0.0, y: $0.1) }) }
+        let output = engine.readRow(engine.adjustPicture(pixelRow(pixels), with: adjustments))
+        let cpu = pixels.map { ColourReference.picture($0, adjustments) }
+        #expect(largestDifference(output, cpu) < 0.004, "\(adjustments): GPU \(output) CPU \(cpu)")
+        return output
+    }
+    let blue = SIMD3<Float>(0.2, 0.3, 0.75), skin = SIMD3<Float>(0.78, 0.57, 0.46), above = SIMD3<Float>(1.4, 1.2, 0.9)
+    let greyRamp = (0...32).map { SIMD3(repeating: Float($0) / 32) }
+    _ = adjusted(colourGrid, [changed(230, by: 0.4, saturation: 0.5, brightness: -0.6), changed(15, saturation: -1)], curve: [(0, 0.05), (0.4, 0.55), (1, 0.9)])
+    // A darker sky leaves skin and greys alone.
+    let sky = adjusted([blue, skin] + greyRamp, [changed(230, brightness: -0.8)])
+    #expect(ColourReference.luma(sky[0]) < ColourReference.luma(blue) * 0.8)
+    #expect(largestDifference(Array(sky.dropFirst()), [skin] + greyRamp) < 0.001)
+    // Reds on both sides of 0°.
+    for red in adjusted([SIMD3(0.8, 0.1, 0.2), SIMD3(0.8, 0.2, 0.1)], [changed(358, saturation: -1)]) { #expect(red.max() - red.min() < 0.05) }
+    // Blue that was turned red isn't taken for the red that was picked, and a change of nothing changes nothing.
+    let turned = changed(230, by: 0.7)
+    #expect(largestDifference(adjusted([blue], [turned, changed(0, saturation: -1)]), adjusted([blue], [turned])) < 0.001)
+    #expect(largestDifference(adjusted([blue, above], [changed(230)]), [blue, above]) < 0.001)
+    // The curve never swaps two tones, and light above white survives it.
+    let tones = adjusted(greyRamp, curve: [(0, 0), (0.3, 0.02), (0.35, 0.9), (0.8, 0.92), (1, 1)]).map(\.x)
+    #expect(zip(tones, tones.dropFirst()).allSatisfy { $1 >= $0 - 0.0003 } && tones[16] > 0.85)
+    #expect(adjusted([above], curve: [(0, 0), (0.5, 0.6), (1, 1)])[0].x > 1.2)
+
+    // A colour is picked where it is in the source, before it is changed and whatever the framing.
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let photo = folder.appending(path: "patches.png")
+    try writePicture(makePicture(width: 64, height: 36) { x, y in x >= 32 ? (128, 128, 128) : y < 18 ? (51, 77, 191) : (191, 77, 51) }, to: photo)
+    var grade = Grade()
+    grade.autoMode = .off
+    grade.crop = .custom
+    grade.cropRectangle = CGRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5)
+    grade.geometry.flipHorizontal = true
+    grade.picture.colours = [changed(230, by: 0.5)]
+    let click = try await engine.sampleColour(source: photo, grade: grade, in: CGRect(x: 0.1, y: 0.1, width: 0, height: 0)).get()
+    let patch = try await engine.sampleColour(source: photo, grade: grade, in: CGRect(x: 0.1, y: 0.6, width: 0.3, height: 0.3)).get()
+    #expect(abs(click.hue - 229) < 3 && abs(patch.hue - 11) < 3, "\(click) \(patch)")
+    let greyPatch = try await engine.sampleColour(source: photo, grade: grade, in: CGRect(x: 0.6, y: 0.1, width: 0.3, height: 0.3))
+    #expect(greyPatch == .failure(.nearlyGrey))
 }
 
 @Test(.fastTest, .timeLimit(.minutes(1))) func sceneKernelMatchesItsCPUReferenceIncludingAutoAndPictureShape() throws {

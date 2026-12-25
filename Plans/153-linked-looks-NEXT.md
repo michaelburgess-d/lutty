@@ -1,14 +1,20 @@
 # 153 · Change a look across a set
 
-**NEXT.** Offer **Link look** on a selection or named group. Keep ordinary Apply and Copy as independent copies. Show the number affected and a proof of the group with an exceptions row. Make it easy to detach one picture at its current appearance.
+**NEXT.** Some of the files in a shoot share one look. Changing it on one changes it on all of them, and what was done to each file by itself stays.
 
-## Rules
+## 1. Linked looks
 
-- Keep input correction, Auto and shot matching per item. Resolve the group's creative treatment once, then retain item-specific refinements. For a collection use the existing film treatment followed by the optional book treatment, then credits. An individual override can bypass or replace either look without changing its neighbours.
-- A link names an editable group inside the project. Pin the resolved recipe, LUT contents and revision for each proof, export, snapshot and hand-off. Changing an asset in the library never edits a project silently. Refresh linked groups by explicit action and show affected pictures, clips and pages.
-- Start with one group per treatment stage. No graph, inheritance chains or cross-project live dependencies. Detach freezes the resolved appearance. Removing a group offers to freeze the look or remove its effect. Undo restores membership, overrides and appearance together.
-- Expose list, preview, link, revise and detach with stable IDs in CLI and Automation. Refuse stale revisions. On a partial selection clearly show whether the operation affects the selection or the entire group.
+- **Link Look** on a selection gives the files the look of the first one, or of the file on screen when it is selected, and keeps it in step from then on. **Unlink Look** takes files out as they look now. Apply and Copy Edits still make independent copies, and pasting neither brings nor removes a link.
+- Linked files share the look, its strength and the style layers that cover the whole picture. Masked, painted, tracked and timed layers, Auto, Shot Match, crop and the picture adjustments belong to each file.
+- A change on one file changes the others at once, as one step that can be undone. When several linked files are changed together and differ, the first one decides.
+- The Look tab says **Linked with N others**. Style & Send says when a change reached files outside the selection.
+- The links are saved with each file's edits. On the command line: `look link PATH...`, `look unlink PATH...` and `look links`.
 
-## Acceptance
+## 2. Later
 
-Use daylight and indoor groups, a clip with a local correction, a pinned snapshot and one exception. Change the overall look and confirm that local work survives. Detach, undo, reopen and replay. Verify a queued output keeps its approved revision and [book](179-make-collection-NEXT.md) credits remain untreated.
+- [Books](179-make-collection-NEXT.md) use the same links for a film treatment, and put the book's own treatment after it.
+- A link that follows a saved style in the library, and says what it would change before it does.
+
+## Prove it
+
+Link a daylight and an indoor set, with a local correction on one file. Change the overall look, and the correction stays. Take one file out, change the look again, undo, close and reopen the project.

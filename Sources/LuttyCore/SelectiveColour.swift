@@ -531,6 +531,21 @@ extension GradeEngine {
         return entry
     }
 
+    /// The same grade on the whole source, without crop, geometry, stabilisation or movement.
+    private static func unframed(_ grade: Grade) -> Grade {
+        var whole = grade
+        whole.crop = .original
+        whole.cropRectangle = nil
+        whole.customCropRatio = nil
+        whole.geometry = PictureGeometry()
+        // This one is part of opening a RAW photo, so it decides where things are in the source.
+        whole.geometry.rawLensCorrection = grade.geometry.rawLensCorrection
+        whole.stabilisation.enabled = false
+        whole.stabilisationSolution = nil
+        whole.clipMotion = ClipMotion()
+        return whole
+    }
+
     /// Preview-only helper called from `GradeEngine.renderPicture` when `StyleMaskOverlay.colourHighlight` is set.
     func applyColourHighlightOverlay(
         _ highlight: ColourHighlightOverlay,
@@ -546,16 +561,8 @@ extension GradeEngine {
         guideSource: CIImage
     ) -> CIImage {
         guard highlight.mode != .off, highlight.change.isValid else { return result }
-        let entryGrade = Self.gradeEnteringSelectiveColour(from: grade, forLayer: highlight.layerID)
         // Evaluate in uncropped source coordinates so it aligns with `result` before `renderPicture` warps/crops.
-        var uncropped = entryGrade
-        uncropped.crop = .original
-        uncropped.cropRectangle = nil
-        uncropped.customCropRatio = nil
-        uncropped.geometry = PictureGeometry()
-        uncropped.stabilisation.enabled = false
-        uncropped.stabilisationSolution = nil
-        uncropped.clipMotion = ClipMotion()
+        let uncropped = Self.unframed(Self.gradeEnteringSelectiveColour(from: grade, forLayer: highlight.layerID))
         let entry = render(
             sourceImage,
             with: uncropped,
@@ -594,6 +601,16 @@ extension GradeEngine {
     }
 
     // MARK: - Sampling
+
+    /// The colour in `area` as it is before it is changed. `area` is a part of the uncropped source from 0 to 1 with
+    /// its origin at the top left, and an empty one is a click.
+    public func sampleColour(source: URL, grade: Grade, forLayer layerID: UUID? = nil, editedTime: Double? = nil,
+                             in area: CGRect) async throws -> Result<ColourSample, ColourSampleError> {
+        let entry = Self.unframed(Self.gradeEnteringSelectiveColour(from: grade, forLayer: layerID))
+        let image = try await gradedImage(source: source, grade: entry, editedTime: editedTime, stills: HeldStills())
+        try Task.checkCancellation()
+        return area.isEmpty ? sampleColour(in: image, at: area.origin) : sampleColour(in: image, in: area)
+    }
 
     /// Samples a small neighbourhood (about 1% of the long edge) around `normalizedPoint` (top-left origin `0...1`)
     /// from `image` (which should be the image entering the selective-colour stage, before text and guides).

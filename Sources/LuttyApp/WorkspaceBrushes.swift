@@ -1042,6 +1042,20 @@ extension Workspace {
         if old.temporalNoiseReduction != next.temporalNoiseReduction {
             return nil
         }
+        if old.curve != next.curve { changed.append("curve") }
+        if old.colours != next.colours {
+            // Adding, removing and picking again are steps of their own.
+            guard old.colours.map(\.id) == next.colours.map(\.id) else { return nil }
+            let fields: [(String, KeyPath<ColourChange, Double>)] = [
+                ("hue", \.hue), ("saturation", \.saturation), ("brightness", \.brightness), ("range", \.range), ("feather", \.feather),
+            ]
+            for (before, after) in zip(old.colours, next.colours) where before != after {
+                guard before.sample == after.sample else { return nil }
+                for (name, path) in fields where before[keyPath: path] != after[keyPath: path] {
+                    changed.append("colour.\(after.id.uuidString).\(name)")
+                }
+            }
+        }
         return changed.count == 1 ? "\(prefix).\(changed[0])" : nil
     }
 
@@ -1095,6 +1109,8 @@ enum AdjustmentSummaryFormatter {
             let pct = adjustments.vignette.formatted(.percent.precision(.fractionLength(0)))
             items.append("Vignette \(pct)")
         }
+        if adjustments.hasBrightnessCurve { items.append("Brightness Curve") }
+        for change in adjustments.colours where !change.isIdentity { items.append("\(change.sample.colourName) changed") }
         for range in TonalRGBRange.allCases where adjustments.rgb.hasAdjustments(in: range) {
             let channels = TonalRGBChannel.allCases.compactMap { channel -> String? in
                 let value = adjustments.rgb[range, channel]
@@ -1126,6 +1142,8 @@ enum AdjustmentSummaryFormatter {
         case .rgb:
             let ranges = TonalRGBRange.allCases.filter { picture.rgb.hasAdjustments(in: $0) }.map(\.title)
             return ranges.joined(separator: ", ")
+        case .selectiveColour: return picture.colours.filter { !$0.isIdentity }.map(\.sample.colourName).joined(separator: ", ")
+        case .brightnessCurve: return picture.hasBrightnessCurve ? "Changed" : ""
         case .definition: return amountPercent(picture.definition)
         case .noiseReduction: return amountPercent(picture.noiseReduction)
         case .sharpness: return amountPercent(picture.sharpness)

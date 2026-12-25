@@ -481,6 +481,16 @@ final class Workspace: ObservableObject {
     /// Local masked style layer currently drilled into on `Styles › Look` (Plan 106 / Plan 107).
     /// Cleared automatically when `selection` changes, when `page` leaves `.looks`, or when the layer is removed.
     @Published var stylesDrilledMaskID: UUID? = nil
+    /// Picking a colour in the picture (`ColourPicking.swift`).
+    @Published var colourPick: ColourPick?
+    /// The colour whose controls are shown.
+    @Published var selectedColour: UUID?
+    /// The colour whose part of the picture is marked: until it is switched off, and while its Range or Feather is held.
+    @Published var colourArea: ColourPick?
+    @Published var heldColourArea: ColourPick?
+    var colourPickTask: Task<Void, Never>? {
+        didSet { teardownBag.track("colourPickTask", task: colourPickTask) }
+    }
     /// One-shot flag consumed by `StylesPanel` to jump straight to `+ Add Mask › Brush` presets (Plan 106 / Plan 108).
     @Published var pendingOpenBrushPresets: Bool = false
 

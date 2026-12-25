@@ -174,7 +174,7 @@ final class CanvasView: MTKView {
 
     private func isCanvasModalToolActive(_ workspace: Workspace) -> Bool {
         workspace.cropEditing || workspace.retouchEditing || workspace.brushEditing
-            || workspace.depthFocusOverlayActive || workspace.depthMaskPickOverlayActive
+            || workspace.depthFocusOverlayActive || workspace.depthMaskPickOverlayActive || workspace.colourPickOverlayActive
             || workspace.cinematicFocusOverlayActive
             || (workspace.clickMaskOverlayActive && workspace.clickMaskEditing)
             || workspace.hasInteractiveObjectBoxes
@@ -1062,7 +1062,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         let interactiveOverlays = hoverOverlayID.map { id in overlays.filter { $0.id != id } } ?? overlays
         if let canvasView, !cleanExternalOutput {
             let allowsTextInteraction = !workspace.cropEditing && !workspace.retouchEditing && !workspace.brushEditing
-                && !workspace.depthFocusOverlayActive && !workspace.depthMaskPickOverlayActive
+                && !workspace.depthFocusOverlayActive && !workspace.depthMaskPickOverlayActive && !workspace.colourPickOverlayActive
                 && !workspace.cinematicFocusOverlayActive && !(workspace.clickMaskOverlayActive && workspace.clickMaskEditing)
                 && !workspace.hasInteractiveObjectBoxes
                 && workspace.compareMode == nil && sectionCompare != .textLayers && activeReferenceCompare == nil

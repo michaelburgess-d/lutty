@@ -950,6 +950,7 @@ extension Workspace {
         if styleBrush.enabled { styleBrush.enabled = false }
         selectedStyleLayer = layerID
         _ = depthSession.endPickingFocus()
+        endPickingColour()
         depthSession.depthMaskPickLayerID = layerID
         viewerRedraw.send()
         if grade.depthMap == nil {

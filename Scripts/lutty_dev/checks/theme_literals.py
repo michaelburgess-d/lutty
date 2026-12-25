@@ -59,6 +59,12 @@ ALLOWLIST: tuple[AllowlistEntry, ...] = (
         reason="Semantic audio waveform and dB loudness meter plot palette (panel/peak/body/safe/warm/hot).",
     ),
     AllowlistEntry(
+        path_suffix="Sources/LuttyApp/ColourChangeControls.swift",
+        categories=frozenset({"raw-color-literal"}),
+        bucket="semantic_plot",
+        reason="The swatch is the colour picked in the picture.",
+    ),
+    AllowlistEntry(
         path_suffix="Sources/LuttyDesignSystem/TonalRGBControls.swift",
         categories=frozenset({"raw-color-literal"}),
         bucket="semantic_plot",
