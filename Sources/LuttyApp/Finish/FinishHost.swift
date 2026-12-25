@@ -58,7 +58,7 @@ struct FinishReturnButton: View {
             HStack(spacing: 0) {
                 PreviewTopStripButton("Back to Style & Send", systemImage: "arrow.left", isSelected: true, action: finish.comeBack)
                     .fixedSize()
-                    .optionTooltip("Back to Style & Send", detail: "The set as you left it, with this photo's new edits.")
+                    .optionTooltip("Back to Style & Send", detail: "The set as you left it, with your new edits.")
                     .accessibilityIdentifier("lutty.finish.back")
                 LuttyCloseButton(label: "Stay Here", detail: "Hides this button. Go › Style & Send opens the set again.",
                                  accessibilityIdentifier: "lutty.finish.back.dismiss", action: finish.leave)

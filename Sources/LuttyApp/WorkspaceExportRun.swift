@@ -276,7 +276,7 @@ extension Workspace {
 
         writeCarouselCaption(for: job, in: jobs)
         // A carousel is one post, so it has one caption: its first slide's.
-        let captions = job.groupKind == .carousel
+        let captions = jobs.allSatisfy { $0.groupKind == .carousel }
             ? jobs.prefix(1).map(\.notes.caption)
             : jobs.map(\.notes.caption)
         _ = didCompleteExportHandoff(
@@ -343,15 +343,17 @@ extension Workspace {
         exportJobs[index].captionSidecarOutput = try? PostNotes.writeSidecar(notes, beside: job.destination)
     }
 
-    private func writeCarouselCaption(for job: AppExportJob, in slides: [AppExportJob]) {
-        guard job.isCombinedGroup, job.groupKind == .carousel,
+    private func writeCarouselCaption(for job: AppExportJob, in jobs: [AppExportJob]) {
+        // Style & Send can make separate files in the same press.
+        let slides = jobs.filter { $0.groupKind == .carousel }
+        guard job.isCombinedGroup,
               slides.contains(where: { $0.writeCaptionSidecar }), slides.contains(where: { $0.status == .done }),
               !slides.contains(where: { $0.captionSidecarOutput != nil }), let first = slides.first else { return }
         // Every slide keeps its number, so a slide exported again later still matches the file.
         let altTexts = slides.enumerated().map { (index: $0.offset + 1, altText: $0.element.notes.altText) }
         guard let text = PostNotes.carouselSidecarText(caption: first.notes.caption,
                                                        slideAltTexts: altTexts) else { return }
-        let folder = job.groupDirectory ?? job.destination.deletingLastPathComponent()
+        let folder = first.destination.deletingLastPathComponent()
         guard let written = try? PostNotes.writeSidecar(text: text, beside: folder.appending(path: "caption.txt")),
               let index = exportJobs.firstIndex(where: { $0.id == first.id }) else { return }
         exportJobs[index].captionSidecarOutput = written

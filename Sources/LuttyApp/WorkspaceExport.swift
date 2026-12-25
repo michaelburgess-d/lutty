@@ -652,7 +652,7 @@ extension Workspace {
         status = "Exporting composite to \(destination.lastPathComponent)…"
     }
 
-    private static func sanitisedExportStem(_ customStem: String?, fallback: String) -> String {
+    static func sanitisedExportStem(_ customStem: String?, fallback: String) -> String {
         let candidate = customStem?.trimmingCharacters(in: .whitespacesAndNewlines)
         let raw = (candidate?.isEmpty == false) ? candidate! : fallback.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleaned = raw.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
@@ -963,7 +963,10 @@ extension Workspace {
             }
             return urls
         }
-        return activeJobOutputs + Array(activeCoverExportDestinations)
+        // Two reels can be made at once, and their names are chosen before either file is there.
+        let reels = [unifyLoaded ? unify : nil, FinishScreen.loaded?.reelIfLoaded].compactMap { $0 }
+            .flatMap(\.exports).filter(\.state.isActive).map(\.destination)
+        return activeJobOutputs + Array(activeCoverExportDestinations) + reels
     }
 
     @discardableResult
@@ -1508,6 +1511,7 @@ extension Workspace {
     var hasPendingExports: Bool {
         !exportTasks.isEmpty || exportJobs.contains { $0.status == .waiting }
             || (unifyLoaded && unify.hasActiveWork)
+            || FinishScreen.loaded?.hasPendingReel == true
             || (loadedRecord?.composite.isExporting == true)
     }
 
@@ -1517,6 +1521,7 @@ extension Workspace {
         let pending = exportJobs.filter { [.waiting, .rendering].contains($0.status) }.map(\.id)
         for id in pending { cancelExport(id) }
         if unifyLoaded { await unify.cancelAllWork() }
+        await FinishScreen.loaded?.cancelReel()
         loadedRecord?.composite.cancelExport()
         for task in active { await task.value }
     }

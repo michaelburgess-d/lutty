@@ -59,6 +59,16 @@ private func activity(duration: Double, loud: ClosedRange<Double>) -> UnifyActiv
     #expect(near(short.segments[1].transitionSeconds, 0.4))
     #expect(near(short.segments[1].start, 0.6))
     #expect(short.segments[0].fadeIn <= 0.4 + 1e-9)
+
+    // A reel of picks keeps its own pace while it is short, also in a style that aims for 30 seconds, and is held to
+    // 30 when there are many.
+    for style in [UnifyStyle.slideshow, .highlights] {
+        let reel = UnifyOptions.shortReel(style, canvas: .portrait1080)
+        let few = try Unify.plan(items: photos(3), options: reel.keptShort(for: photos(3)))
+        #expect(few.segments.allSatisfy { near($0.duration, style.recipe.photoSeconds, 0.05) }, "\(style)")
+        let many = try Unify.plan(items: photos(30), options: reel.keptShort(for: photos(30)))
+        #expect(near(many.duration, 30, 0.6) && many.segments.count == 30, "\(style)")
+    }
 }
 
 @Test(.fastTest, .timeLimit(.minutes(1))) func unifyOrdersByDateAndShufflesDeterministically() throws {

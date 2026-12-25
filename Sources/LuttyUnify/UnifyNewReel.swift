@@ -66,3 +66,36 @@ public struct UnifyIdlePreview: Equatable, Sendable {
             && (thermalState == .nominal || thermalState == .fair)
     }
 }
+
+extension UnifyOptions {
+    /// How long a reel made from a set of picks may run before its shots are shortened.
+    public static let shortReelSeconds = 30.0
+
+    /// A reel in `style` that shows every shot as the person finished it. The style sets the pace and nothing else.
+    public static func shortReel(_ style: UnifyStyle, canvas: UnifyCanvas) -> UnifyOptions {
+        var options = UnifyOptions(style: style)
+        options.canvas = canvas
+        options.styling = .keepEdits
+        return options
+    }
+
+    /// These options held to `shortReelSeconds`. A reel that is short already keeps its own pace, because a target
+    /// length would stretch it.
+    public func keptShort(for items: [UnifyItem]) throws -> UnifyOptions {
+        // The same pace in a style without a target length of its own.
+        var paced = self
+        let own = style.recipe
+        paced.style = .slideshow
+        paced.targetSeconds = nil
+        paced.photoSeconds = photoSeconds ?? own.photoSeconds
+        paced.maxClipSeconds = maxClipSeconds ?? own.maxClipSeconds
+        paced.transition = recipe.transition
+        paced.transitionSeconds = recipe.transitionSeconds
+        paced.beatSync = false
+        let length = try Unify.plan(items: items, options: paced).duration
+        var options = self
+        options.targetSeconds = length > Self.shortReelSeconds ? Self.shortReelSeconds
+            : own.targetSeconds == nil ? nil : max(Self.targetSecondsRange.lowerBound, length)
+        return options
+    }
+}

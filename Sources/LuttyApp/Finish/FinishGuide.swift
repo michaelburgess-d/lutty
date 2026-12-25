@@ -45,12 +45,12 @@ extension FinishScreen {
         case .main: solidTitle ?? entry.title
         case .move(.up, _) where large != nil: "Previous Photo"
         case .move(.down, _) where large != nil: "Next Photo"
-        case .large where large != nil: "Back to All Photos"
+        case .large where large != nil: "Back to All"
         case .back:
             switch backStep {
             case .large: "Close the Large View"
             case .selection: "Clear Selection"
-            case .checking: "Show All Photos"
+            case .checking: "Show All"
             case .screen: entry.title
             }
         default: entry.title
@@ -69,7 +69,7 @@ extension FinishScreen {
         case .next: "Next Photo"
         case .done: "Done"
         case .showInFinder: "Show in Finder"
-        case .export: FinishWords.export(sendable.count)
+        case .export: exportTitle
         case nil: nil
         }
     }

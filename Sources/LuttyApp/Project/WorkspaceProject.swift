@@ -1645,6 +1645,7 @@ extension Workspace {
         let draft = loadedUnify?.hasActiveDraftWork == true
         let exporting = exportJobs.contains { [.waiting, .rendering].contains($0.status) }
             || loadedUnify?.hasActiveExportWork == true
+            || FinishScreen.loaded?.hasPendingReel == true
             || RecordWorkspace.loaded?.composite.isExporting == true
         if draft && !exporting {
             alert.messageText = "Stop rendering the reel preview and \(quitting ? "quit" : "close this project")?"

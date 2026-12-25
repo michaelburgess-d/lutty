@@ -1,16 +1,17 @@
 import AppKit
 import LuttyCore
 import LuttyDesignSystem
+import LuttyUnify
 import SwiftUI
 
-/// Every five-star photo as it will be sent, the few choices for them below, and one button.
+/// Every five-star photo and video as it will be sent, the few choices for them below, and one button.
 struct FinishView: View {
     @ObservedObject var finish: FinishScreen
     @ObservedObject var workspace: Workspace
 
     var body: some View {
         VStack(spacing: 0) {
-            FinishTopBar(finish: finish, isSent: finish.isSending || finish.result != nil)
+            FinishTopBar(finish: finish, isSent: finish.isSending || finish.outcome != nil)
             if finish.photos.isEmpty {
                 empty.frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -36,16 +37,12 @@ struct FinishView: View {
 
     @ViewBuilder private var empty: some View {
         if finish.isReading {
-            DeskPanel(symbol: "star", title: "Reading your stars…", isWaiting: true, lines: ["Your five-star photos appear here."])
+            DeskPanel(symbol: "star", title: "Reading your stars…", isWaiting: true, lines: ["Your five-star photos and videos appear here."])
         } else {
-            DeskPanel(symbol: "star", title: "No five-star photos yet",
-                      lines: ["Press P on the photos you like in Cull, or give them five stars on the camera."] + videoNote,
+            DeskPanel(symbol: "star", title: "No five-star photos or videos yet",
+                      lines: ["Press P on the ones you like in Cull, or give them five stars on the camera."],
                       actionTitle: "Open Cull", action: finish.goToPick, actionKey: ControlKey.finish(.main))
         }
-    }
-
-    private var videoNote: [String] {
-        finish.videoCount > 0 ? ["Five-star videos are sent from the Export tab."] : []
     }
 
     private var hints: String {
@@ -54,7 +51,7 @@ struct FinishView: View {
         }
         // Return does nothing while photos are being exported, or when all are left out.
         let main = finish.solidButton == nil
-            ? "" : "↩ \(finish.isDone ? "Show in Finder" : FinishWords.export(finish.sendable.count))   "
+            ? "" : "↩ \(finish.isDone ? "Show in Finder" : finish.exportTitle)   "
         return "Click or arrows select   ⌘A all   Space large   E edit   X leave out   A Auto   \(main)Esc back"
     }
 }
@@ -71,7 +68,7 @@ private struct FinishTopBar: View {
             HStack(spacing: 8) {
                 Button("Pick", action: finish.goToPick)
                     .buttonStyle(LuttyLinkButtonStyle())
-                    .optionTooltip("Pick", detail: "Go back and choose other photos. What you did here stays.")
+                    .optionTooltip("Pick", detail: "Go back and choose others. What you did here stays.")
                     .accessibilityIdentifier("lutty.finish.pick")
                 separator
                 step("Look", isNow: !isSent)
@@ -82,10 +79,6 @@ private struct FinishTopBar: View {
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Steps")
             Spacer(minLength: 8)
-            if finish.videoCount > 0, !finish.photos.isEmpty {
-                Text(finish.videoCount == 1 ? "1 video is sent from Export" : "\(finish.videoCount) videos are sent from Export")
-                    .font(LuttyTheme.captionFont).foregroundStyle(LuttyTheme.muted).lineLimit(1)
-            }
             check
             LuttyCloseButton(label: "Leave Style & Send", detail: "Go to the editor. Everything you chose is in the project.",
                              accessibilityIdentifier: "lutty.finish.leave", key: ControlKey.finish(.leave), action: finish.leave)
@@ -109,16 +102,16 @@ private struct FinishTopBar: View {
     @ViewBuilder private var check: some View {
         let count = finish.problems.count
         if finish.checking != nil {
-            LuttyChip("Show All \(finish.photos.count)", icon: "square.grid.2x2", detail: "Back to every photo.", isSelected: true,
+            LuttyChip("Show All \(finish.photos.count)", icon: "square.grid.2x2", detail: "Back to all of them.", isSelected: true,
                       key: finish.backStep == .checking ? ControlKey.finish(.back) : nil, action: finish.toggleChecking)
                 .fixedSize()
                 .accessibilityIdentifier("lutty.finish.showAll")
         } else if count > 0 {
             LuttyChip("Check \(count)", icon: "exclamationmark.triangle",
-                      detail: "Shows only the photos worth a second look: a cut face, lost highlights, a very dark photo or a missing file.",
+                      detail: "Shows only the ones worth a second look: a cut face, lost highlights, a very dark picture or a missing file.",
                       action: finish.toggleChecking)
                 .fixedSize()
-                .accessibilityLabel(count == 1 ? "Check 1 photo" : "Check \(count) photos")
+                .accessibilityLabel("Check \(finish.noun.counted(count))")
                 .accessibilityIdentifier("lutty.finish.check")
         }
     }
@@ -131,14 +124,17 @@ private struct FinishPhotos: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let count = FinishGrid.columns(width: geometry.size.width - 28)
+            let count = FinishGrid.columns(width: geometry.size.width - 28), places = finish.places
+            let slides = finish.made.contains(.carousel) ? CarouselBatchPlan.maximumSlideCount : 0, hasReel = finish.made.contains(.reel)
             ScrollViewReader { scroll in
                 ScrollView {
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: FinishGrid.spacing), count: count),
                               spacing: FinishGrid.spacing) {
                         ForEach(finish.shown, id: \.self) { photo in
                             FinishTileView(photo: photo, isSelected: finish.selection.selected.contains(photo),
-                                           tile: finish.tile(photo), finish: finish)
+                                           tile: finish.tile(photo), place: places[photo].map { place in
+                                               .init(number: place, isCover: place == 1 && slides > 0, isLeftOut: place > slides && !hasReel)
+                                           }, finish: finish)
                                 .id(photo)
                         }
                     }
@@ -159,7 +155,7 @@ private struct FinishPhotos: View {
             }
         }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Photos")
+        .accessibilityLabel("Photos and videos")
         .accessibilityIdentifier("lutty.finish.photos")
     }
 }
@@ -168,8 +164,20 @@ private struct FinishTileView: View {
     let photo: URL
     let isSelected: Bool
     @ObservedObject var tile: FinishTile
+    let place: Place?
     /// Not observed: a tile redraws for its own photo only.
     let finish: FinishScreen
+
+    /// Where it comes in the carousel and the Reel.
+    struct Place {
+        var number: Int
+        var isCover: Bool
+        /// After the last slide a carousel can have.
+        var isLeftOut: Bool
+
+        var title: String { isCover ? "\(number) · Cover" : "\(number)" }
+        var spoken: String { isCover ? "first, the cover" : isLeftOut ? "number \(number), not in the carousel" : "number \(number)" }
+    }
 
     @StateObject private var hover = LuttyHoverBox()
 
@@ -222,6 +230,18 @@ private struct FinishTileView: View {
                 .modifier(DeskOverPicture())
             }
         }
+        .overlay(alignment: .topLeading) {
+            if let place { Text(place.title).opacity(place.isLeftOut ? 0.5 : 1).modifier(DeskOverPicture()) }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if let duration = tile.duration {
+                HStack(spacing: 5) {
+                    Image(systemName: "video.fill")
+                    Text(Self.length(duration))
+                }
+                .modifier(DeskOverPicture())
+            }
+        }
         .overlay { if isSelected { shape.strokeBorder(LuttyTheme.accent, lineWidth: 2.5) } }
         .contentShape(Rectangle())
     }
@@ -231,7 +251,7 @@ private struct FinishTileView: View {
         LuttyNativeMenu.addItem(to: menu, title: "Show Large", symbol: "arrow.up.left.and.arrow.down.right") { finish.toggleLarge(photo) }
         LuttyNativeMenu.addItem(to: menu, title: "Open in Editor", symbol: "slider.horizontal.3") { finish.openInEditor(photo) }
         LuttyNativeMenu.addSeparator(to: menu)
-        LuttyNativeMenu.addItem(to: menu, title: "Leave Out", symbol: "star.slash", toolTip: "Clears the stars. The photo stays in the project.") {
+        LuttyNativeMenu.addItem(to: menu, title: "Leave Out", symbol: "star.slash", toolTip: "Clears the stars. The file stays in the project.") {
             finish.remove(photo)
         }
         LuttyNativeMenu.addItem(to: menu, title: "Show in Finder", symbol: "folder") {
@@ -241,7 +261,13 @@ private struct FinishTileView: View {
     }
 
     private var spokenName: String {
-        [photo.lastPathComponent, tile.problem?.title].compactMap { $0 }.joined(separator: ", ")
+        [photo.lastPathComponent, tile.duration.map { "video, \(Self.length($0))" }, place?.spoken, tile.problem?.title]
+            .compactMap { $0 }.joined(separator: ", ")
+    }
+
+    private static func length(_ seconds: Double) -> String {
+        let whole = max(1, seconds.rounded())
+        return Duration.seconds(whole).formatted(.time(pattern: whole >= 3600 ? .hourMinuteSecond : .minuteSecond))
     }
 }
 
@@ -277,13 +303,13 @@ private struct FinishLarge: View {
         }
         .overlay(alignment: .topTrailing) {
             HStack(spacing: 8) {
-                LuttyIconButton(title: "Open in Editor", systemImage: "slider.horizontal.3", detail: "Every control for this photo.",
+                LuttyIconButton(title: "Open in Editor", systemImage: "slider.horizontal.3", detail: "Every control for it.",
                                 key: ControlKey.finish(.openInEditor), showsTitle: true) { finish.openInEditor() }
                     .accessibilityIdentifier("lutty.finish.edit")
                 LuttyIconButton(title: "Leave Out", systemImage: "star.slash", detail: "Clears the stars.",
                                 key: ControlKey.finish(.remove), showsTitle: true) { finish.remove() }
                     .accessibilityIdentifier("lutty.finish.remove")
-                LuttyIconButton(title: "All Photos", systemImage: "square.grid.2x2", detail: "Back to the grid.",
+                LuttyIconButton(title: "Show All", systemImage: "square.grid.2x2", detail: "Back to the grid.",
                                 key: ControlKey.finish(.large), showsTitle: true) {
                     finish.toggleLarge()
                 }
@@ -351,25 +377,35 @@ private struct FinishBar: View {
     @ObservedObject var workspace: Workspace
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 14) {
-                choices
-                Spacer(minLength: 16)
-                sending
-            }
-            VStack(spacing: 4) {
-                HStack(spacing: 14) {
-                    choices
-                    Spacer(minLength: 0)
-                }
-                HStack(spacing: 14) {
-                    Spacer(minLength: 0)
-                    sending
+        Group {
+            // More than files needs its own row. It is always there then, so nothing moves with the width.
+            if finish.isOrdered { rows } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 14) {
+                        choices
+                        Spacer(minLength: 16)
+                        sending
+                    }
+                    rows
                 }
             }
         }
         .padding(.horizontal, 14)
         .frame(minHeight: 50)
+    }
+
+    private var rows: some View {
+        VStack(spacing: 6) {
+            HStack(spacing: 14) {
+                choices
+                Spacer(minLength: 0)
+            }
+            HStack(spacing: 14) {
+                Spacer(minLength: 0)
+                sending
+            }
+        }
+        .padding(.vertical, 6)
     }
 
     @ViewBuilder private var choices: some View {
@@ -394,7 +430,7 @@ private struct FinishBar: View {
         }
         .toggleStyle(LuttyToggleStyle())
         .fixedSize()
-        .optionTooltip("Auto", detail: "Lutty measures each photo and corrects its light and colour.", key: ControlKey.finish(.auto))
+        .optionTooltip("Auto", detail: "Lutty measures each one and corrects its light and colour.", key: ControlKey.finish(.auto))
         .accessibilityLabel("Auto")
         .accessibilityValue(finish.choices.auto.map { $0 ? "On" : "Off" } ?? "On for some")
         .accessibilityIdentifier("lutty.finish.auto")
@@ -406,7 +442,8 @@ private struct FinishBar: View {
     }
 
     private var scope: String {
-        FinishWords.scope(selected: finish.selection.selected.count, shown: finish.shown.count, isChecking: finish.checking != nil)
+        FinishWords.scope(selected: finish.selection.selected.count, shown: finish.shown.count, isChecking: finish.checking != nil,
+                          noun: finish.noun)
     }
 
     // MARK: Sending
@@ -415,32 +452,34 @@ private struct FinishBar: View {
         if finish.large != nil {
             words
             let isLast = finish.large?.photo == finish.shown.last
-            solid(isLast ? "Done" : "Next", detail: isLast ? "Back to all photos." : "The next photo.", action: finish.mainAction)
+            solid(isLast ? "Done" : "Next", detail: isLast ? "Back to all of them." : "The next one.", action: finish.mainAction)
                 .accessibilityIdentifier("lutty.finish.next")
-        } else if let running = finish.isSending ? workspace.exportRunning : nil {
-            progress(running)
+        } else if finish.isSending {
+            progress
         } else {
             words
             button
         }
     }
 
-    private func progress(_ running: PrimaryActionHeader.Running) -> some View {
-        HStack(spacing: 10) {
+    private var progress: some View {
+        // Files alone say what every other export says. Several things say how far each of them is.
+        let running = workspace.exportRunning
+        let own = finish.sent?.makes == [.files] ? nil : finish.progress
+        let title = own?.title ?? running?.title ?? "Exporting"
+        return HStack(spacing: 10) {
             VStack(alignment: .trailing, spacing: 3) {
-                Text(running.title).font(LuttyTheme.secondaryFont.weight(.medium)).lineLimit(1)
-                if let detail = running.detail {
+                Text(title).font(LuttyTheme.secondaryFont.weight(.medium)).lineLimit(1)
+                if own == nil, let detail = running?.detail {
                     Text(detail).font(LuttyTheme.captionFont).foregroundStyle(LuttyTheme.secondary).lineLimit(1)
                 }
             }
             .monospacedDigit()
-            ProgressView(value: running.clampedFraction).frame(width: 140).accessibilityLabel(running.title)
-            if let cancel = running.cancel {
-                Button("Stop", action: cancel).buttonStyle(LuttyButtonStyle())
-                    .optionTooltip("Stop", detail: running.cancelDetail)
-                    .accessibilityLabel(running.cancelTitle)
-                    .accessibilityIdentifier("lutty.finish.stop")
-            }
+            ProgressView(value: min(1, max(0, own?.fraction ?? running?.clampedFraction ?? 0))).frame(width: 140).accessibilityLabel(title)
+            Button("Stop", action: finish.stopSending).buttonStyle(LuttyButtonStyle())
+                .optionTooltip("Stop", detail: "Stops what isn’t finished yet. Finished files stay.")
+                .accessibilityLabel("Stop exporting")
+                .accessibilityIdentifier("lutty.finish.stop")
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("lutty.finish.progress")
@@ -456,73 +495,166 @@ private struct FinishBar: View {
             .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary).lineLimit(1)
         } else if let note = finish.note {
             Text(note).font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary).lineLimit(2).frame(maxWidth: 380, alignment: .trailing)
-        } else if finish.large == nil, let result = finish.result {
+        } else if finish.large == nil, let result = finish.outcome {
             outcome(result)
         }
     }
 
-    private func outcome(_ result: ExportRunResult) -> some View {
+    private func outcome(_ result: FinishScreen.SentOutcome) -> some View {
         HStack(spacing: 8) {
-            Image(systemName: ExportRunStyle.icon(result.report.outcome)).foregroundStyle(ExportRunStyle.tint(result.report.outcome))
+            Image(systemName: ExportRunStyle.icon(result.kind)).foregroundStyle(ExportRunStyle.tint(result.kind))
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
-                Text(result.report.title).font(LuttyTheme.secondaryFont.weight(.medium)).lineLimit(1)
-                if result.report.outcome != .done, !result.report.detail.isEmpty {
-                    Text(result.report.detail).font(LuttyTheme.captionFont).foregroundStyle(LuttyTheme.secondary).lineLimit(2)
+                Text(result.title).font(LuttyTheme.secondaryFont.weight(.medium)).lineLimit(1)
+                if result.kind != .done, !result.detail.isEmpty {
+                    Text(result.detail).font(LuttyTheme.captionFont).foregroundStyle(LuttyTheme.secondary).lineLimit(2)
                         .textSelection(.enabled).frame(width: 340, alignment: .leading)
-                        .optionTooltip(result.report.title, detail: result.report.detail)
+                        .optionTooltip(result.title, detail: result.detail)
                 }
             }
             if result.canRetry {
-                Button("Retry") { workspace.retryExportRun(result) }.buttonStyle(LuttyButtonStyle())
+                Button("Retry", action: finish.retry).buttonStyle(LuttyButtonStyle())
                     .accessibilityIdentifier("lutty.finish.retry")
             }
             // The solid button shows them once everything is sent.
-            if !result.outputs.isEmpty, !finish.isDone {
-                LuttyIconButton(title: "Show in Finder", systemImage: "folder", detail: "Selects the exported photos.", showsTitle: true) {
+            if !result.shown.isEmpty, !finish.isDone {
+                LuttyIconButton(title: "Show in Finder", systemImage: "folder", detail: "Selects what was exported.", showsTitle: true) {
                     finish.showInFinder()
                 }
                 .accessibilityIdentifier("lutty.finish.result.showInFinder")
             }
-            if !result.outputs.isEmpty { ShareButton(urls: result.outputs) }
+            share(result)
         }
         .fixedSize(horizontal: true, vertical: false)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("lutty.finish.result")
     }
 
-    private var button: some View {
-        let count = finish.sendable.count
-        return HStack(spacing: 10) {
-            Menu { destinations } label: {
-                HStack(spacing: 6) {
-                    VStack(alignment: .trailing, spacing: 1) {
-                        Text(finish.destination.title).font(LuttyTheme.secondaryFont.weight(.medium))
-                        Text("to \(folder.map { $0.pathComponents.suffix(2).joined(separator: "/") } ?? "Exports")").font(LuttyTheme.captionFont).foregroundStyle(LuttyTheme.secondary)
-                    }
-                    Image(systemName: "chevron.down").font(LuttyTheme.captionFont).foregroundStyle(LuttyTheme.secondary)
-                }
-                .lineLimit(1)
-                .contentShape(Rectangle())
+    /// A carousel, a Reel and the files go to different places, so each is shared by itself.
+    @ViewBuilder private func share(_ result: FinishScreen.SentOutcome) -> some View {
+        let parts = [("Files", result.files), ("Carousel", result.slides), ("Reel", result.reel.map { [$0] } ?? [])].filter { !$0.1.isEmpty }
+        if parts.count > 1 {
+            Menu("Share") {
+                ForEach(parts, id: \.0) { part in Button("\(part.0)…") { ShareButton.present(urls: part.1) } }
             }
             .menuStyle(.button)
-            .buttonStyle(.plain)
-            .menuIndicator(.hidden)
+            .buttonStyle(LuttyButtonStyle())
             .fixedSize()
-            .optionTooltip("Where to", detail: finish.destination.detail + (folder.map { " Saved in \($0.path)." } ?? ""))
-            .accessibilityLabel("Where to")
-            .accessibilityValue("\(finish.destination.title), \(folder?.lastPathComponent ?? "Exports")")
-            .accessibilityIdentifier("lutty.finish.destination")
+            .optionTooltip("Share", detail: "Send the files, the carousel or the Reel with AirDrop, Messages, Mail or another service.")
+            .accessibilityIdentifier("lutty.finish.share")
+        } else if let part = parts.first {
+            ShareButton(urls: part.1)
+        }
+    }
+
+    // MARK: What to make
+
+    private var button: some View {
+        let count = finish.sendable.count, title = finish.exportTitle, made = finish.made
+        return HStack(spacing: 10) {
+            if finish.showsMakes {
+                HStack(spacing: 6) { ForEach(FinishMake.allCases) { toggle($0, isOn: made.contains($0), count: count) } }
+                    .accessibilityElement(children: .contain)
+                    .accessibilityLabel("What to make")
+            }
+            if made.contains(.files) {
+                options(finish.destination.title, "to \(folder.map { $0.pathComponents.suffix(2).joined(separator: "/") } ?? "Exports")",
+                        name: "Where to", detail: finish.destination.detail + (folder.map { " Saved in \($0.path)." } ?? ""),
+                        id: "lutty.finish.destination") {
+                    ForEach(FinishDestination.allCases) { destination in
+                        choice(destination.title, finish.destination == destination) { finish.choose(destination) }
+                    }
+                }
+            }
+            if made.contains(.carousel) {
+                let limit = CarouselBatchPlan.maximumSlideCount
+                options("Carousel \(finish.slideFrame.rawValue)", count > limit ? "First \(limit) of \(count)" : "\(count) slides",
+                        name: "Carousel options", detail: "The shape of every slide. Your own crops stay as they are.",
+                        id: "lutty.finish.carousel.options") {
+                    ForEach(FinishScreen.slideFrames) { frame in choice(frame.rawValue, finish.slideFrame == frame) { finish.choose(frame) } }
+                }
+            }
+            if made.contains(.reel) {
+                options("\(finish.reelStyle.title) \(finish.reelShape.ratioTitle)",
+                        finish.reelSeconds.map { "about \(Int($0.rounded())) s" }
+                            ?? (finish.isReelUnreadable ? "Shots can’t be read" : "Measuring the shots…"),
+                        name: "Reel options", detail: "How the Reel moves, and its shape.", id: "lutty.finish.reel.options") {
+                    ForEach(UnifyStyle.starterTemplates) { reelStyle($0) }
+                    Menu("More Styles") {
+                        ForEach(UnifyStyle.gridTemplates.filter { !UnifyStyle.starterTemplates.contains($0) }) { reelStyle($0) }
+                    }
+                    Divider()
+                    ForEach(FinishScreen.reelShapes) { shape in choice(shape.ratioTitle, finish.reelShape == shape) { finish.choose(shape) } }
+                    Divider()
+                    Button("Open Reel in Compose", action: finish.openReelInCompose)
+                }
+            }
 
             if finish.isDone {
-                solid("Show in Finder", detail: "Selects the exported photos.", action: finish.showInFinder)
+                if made.contains(.reel) {
+                    LuttyIconButton(title: "Open Reel in Compose", systemImage: "film.stack", detail: "Change its shots, titles and sound.",
+                                    key: ControlKey.finish(.openReel), showsTitle: true, action: finish.openReelInCompose)
+                        .accessibilityIdentifier("lutty.finish.openReel")
+                }
+                solid("Show in Finder", detail: "Selects what was exported.", action: finish.showInFinder)
                     .accessibilityIdentifier("lutty.finish.showInFinder")
             } else {
-                solid(FinishWords.export(count), detail: finish.destination.detail + " Nothing is ever overwritten.") { finish.export() }
-                    .luttyDisabled(reason: count == 0 ? "None of these files can be read." : nil, title: FinishWords.export(count))
+                solid(title, detail: (made == [.files] ? finish.destination.detail + " " : "") + "Nothing is ever overwritten.") { finish.export() }
+                    .luttyDisabled(reason: count == 0 ? "None of these files can be read." : nil, title: title)
+                    .accessibilityLabel("Export \(FinishWords.things(made, count: count, noun: FinishScreen.noun(of: finish.sendable)))")
                     .accessibilityIdentifier("lutty.finish.export")
             }
         }
+    }
+
+    private func toggle(_ make: FinishMake, isOn: Bool, count: Int) -> some View {
+        let spoken = switch make {
+        case .files: "Make files"
+        case .carousel: "Make a carousel"
+        case .reel: "Make a Reel"
+        }
+        return LuttyChip(make.title, icon: isOn ? "checkmark.circle.fill" : "circle", detail: make.detail, isSelected: isOn,
+                         key: ControlKey.finish(.make(make))) { finish.toggle(make) }
+            .luttyDisabled(reason: count < make.minimum ? finish.needs(make) : nil, title: make.title)
+            .fixedSize()
+            .accessibilityLabel(spoken)
+            .accessibilityValue(isOn ? "On" : "Off")
+            .accessibilityIdentifier("lutty.finish.make.\(make.rawValue)")
+    }
+
+    private func choice(_ title: String, _ isOn: Bool, choose: @escaping () -> Void) -> some View {
+        Toggle(title, isOn: Binding(get: { isOn }, set: { _ in choose() }))
+    }
+
+    private func reelStyle(_ style: UnifyStyle) -> some View {
+        choice(style.title, finish.reelStyle == style) { finish.choose(style) }
+    }
+
+    /// The settings of one thing that is made: what is chosen, and what that comes to.
+    private func options(_ title: String, _ detail: String, name: String, detail help: String, id: String,
+                         @ViewBuilder items: () -> some View) -> some View {
+        Menu {
+            items()
+            common
+        } label: {
+            HStack(spacing: 6) {
+                VStack(alignment: .trailing, spacing: 1) {
+                    Text(title).font(LuttyTheme.secondaryFont.weight(.medium))
+                    Text(detail).font(LuttyTheme.captionFont).foregroundStyle(LuttyTheme.secondary).monospacedDigit()
+                }
+                Image(systemName: "chevron.down").font(LuttyTheme.captionFont).foregroundStyle(LuttyTheme.secondary)
+            }
+            .lineLimit(1)
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .optionTooltip(name, detail: help)
+        .accessibilityLabel(name)
+        .accessibilityValue("\(title), \(detail)")
+        .accessibilityIdentifier(id)
     }
 
     /// The one solid button, which Return presses.
@@ -537,12 +669,9 @@ private struct FinishBar: View {
 
     private var folder: URL? { finish.photos.first.map(workspace.finishFolder) }
 
-    @ViewBuilder private var destinations: some View {
-        ForEach(FinishDestination.allCases) { destination in
-            Toggle(destination.title, isOn: Binding(get: { finish.destination == destination }, set: { _ in finish.choose(destination) }))
-        }
+    @ViewBuilder private var common: some View {
         Divider()
-        let selected = finish.selection.selected.count
+        let selected = finish.sendableSelection.count
         if finish.isDone { Button("Export All Again") { finish.export() } }
         if selected > 0 {
             Button("Export Only the \(selected) Selected") { finish.export(selectedOnly: true) }
@@ -552,6 +681,17 @@ private struct FinishBar: View {
         Button("Choose Folder…", action: workspace.chooseExportFolder)
         if workspace.exportDirectory != nil {
             Button("Use the Project’s Exports Folder") { workspace.setProjectExportDestination(.projectExportsFolder) }
+        }
+    }
+}
+
+private extension UnifyCanvas {
+    var ratioTitle: String {
+        switch self {
+        case .portrait1080: "9:16"
+        case .portrait4x5: "4:5"
+        case .square1080: "1:1"
+        case .landscape1080, .landscape4K: "16:9"
         }
     }
 }

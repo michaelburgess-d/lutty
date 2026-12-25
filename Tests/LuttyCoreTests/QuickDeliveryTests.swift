@@ -1,4 +1,5 @@
 import CoreImage
+import CoreMedia
 import Foundation
 import ImageIO
 @testable import LuttyCore
@@ -113,7 +114,8 @@ struct QuickDeliveryTests {
                 #expect(try difference(shown, ordinary) < 2)
             }
             // The camera's picture comes first, with the same edits, so that nothing jumps when the exact one replaces it.
-            let quick = try pictures.quick(large, geometry: styled.geometry)
+            let quick = try await pictures.quick(large, grade: styled)
+            #expect(quick.duration == nil)
             let first = try #require(try FinishPictures(engine: engine).draw(quick, with: styled)), tile = try await pictures.draw(large, with: styled)
             #expect(first.width == tile.width && first.height == tile.height)
             #expect(try difference(first, tile) < 2)
@@ -123,6 +125,69 @@ struct QuickDeliveryTests {
             styled.picture.exposure = 4
             #expect(try await pictures.light(large, with: styled).problem == .blownHighlights)
             #expect(FinishLight.Change(before: .init(white: 0.6, bright: 1), after: .init(white: 0.62, bright: 1)).problem == nil)
+
+            // Style & Send shows the middle playable frame of a trimmed clip, matching an ordinary render and clip Auto.
+            let clip = folder.appending(path: "clip.mp4")
+            try await writeTestVideo(to: clip, width: 64, height: 36, frameRate: .rate30, frameCount: 30, colorForPixel: { frame, x, y in
+                let ramp = UInt8(x * 2)
+                return frame < 18 ? (210, 40 + ramp / 4, 40 + UInt8(y * 2)) : (40 + ramp / 4, 170, 210 - UInt8(y))
+            })
+            var clipGrade = look
+            clipGrade.crop = .square
+            clipGrade.autoMode = .auto
+            let untrimmed = try await pictures.draw(clip, with: clipGrade)
+            let clipInfo = try await GradeEngine.videoInfo(clip)
+            var trimmed = clipGrade
+            let cut = trimmed.timeline.split(at: 0.4, sourceDuration: clipInfo.duration)
+            #expect(cut != nil)
+            let firstSection = try #require(trimmed.timeline.segments(sourceDuration: clipInfo.duration).first?.id)
+            let deleted = trimmed.timeline.delete(segmentID: firstSection, sourceDuration: clipInfo.duration)
+            #expect(deleted)
+            let editedDuration = trimmed.timeline.duration(sourceDuration: clipInfo.duration)
+            let editedMid = editedDuration * 0.5
+            let clipQuick = try await pictures.quick(clip, grade: trimmed)
+            #expect(abs((try #require(clipQuick.duration)) - editedDuration) < 0.02)
+            #expect(!pictures.canDraw(clipQuick, with: trimmed))
+            #expect(pictures.autoAdjustment(for: clip, with: trimmed) == nil)
+            let videoTile = try await pictures.draw(clip, with: trimmed)
+            try await pictures.prepareLarge(clip, with: trimmed)
+            let videoLarge = try await pictures.drawLarge(clip, with: trimmed)
+            #expect(try difference(untrimmed, videoTile) > 20)
+            let expectedSourceTime = try #require(trimmed.timeline.sourceTime(at: editedMid, sourceDuration: clipInfo.duration))
+            let decoded = try await engine.videoFrame(from: clip, at: expectedSourceTime, input: trimmed.input.supported(for: clip))
+            let preparedClip = try await engine.preparedGrade(for: clip, with: trimmed)
+            let expectedOwner = ShotFrameOwner.sectionID(at: editedMid,
+                                                         in: trimmed.timeline.segments(sourceDuration: clipInfo.duration),
+                                                         mode: .point)
+            let ordinaryCI = engine.render(decoded.image, with: preparedClip, at: editedMid, pictureOwner: expectedOwner,
+                                           sourceTime: TimelineEdits.roundedTime(decoded.time), clipDuration: editedDuration)
+            let ordinaryClip = try #require(engine.context.createCGImage(ordinaryCI, from: ordinaryCI.extent.integral,
+                                                                         format: .RGBA8, colorSpace: GradeEngine.sRGB))
+            for shown in [videoTile, videoLarge] {
+                #expect(shown.width == ordinaryClip.width && shown.height == ordinaryClip.height)
+                #expect(try difference(shown, ordinaryClip) < 2)
+            }
+            #expect(try #require(pictures.autoAdjustment(for: clip, with: trimmed)) == (try #require(preparedClip.autoAdjustment)))
+            let clipSample = try await pictures.sample(clip, with: trimmed)
+            #expect(clipSample.extent.width > 0 && clipSample.extent.height > 0)
+            for destination in FinishDestination.allCases {
+                for crop: FinishCrop? in FinishCrop.allCases.map(Optional.some) + [nil] {
+                    let videoPreset = destination.preset(for: crop, isVideo: true)
+                    let videoExts = try ProductionExport.outputExtensions(source: clip, preset: videoPreset.id, settings: videoPreset.settings)
+                    #expect(videoExts == ["mp4"], "\(destination) \(String(describing: crop)) -> \(videoPreset)")
+                    let stillPreset = destination.preset(for: crop, isVideo: false)
+                    let stillExts = try ProductionExport.outputExtensions(source: large, preset: stillPreset.id, settings: stillPreset.settings)
+                    #expect(stillExts == ["jpg"], "\(destination) \(String(describing: crop)) -> \(stillPreset)")
+                }
+            }
+            #expect(FinishNoun.of(photos: 3, videos: 0) == .photos)
+            #expect(FinishNoun.of(photos: 0, videos: 2) == .videos)
+            #expect(FinishNoun.of(photos: 2, videos: 1) == .files)
+            #expect(FinishWords.scope(selected: 0, shown: 1, isChecking: false, noun: .videos) == "1 video")
+            #expect(FinishWords.scope(selected: 0, shown: 4, isChecking: false, noun: .files) == "All 4 files")
+            #expect(FinishWords.scope(selected: 0, shown: 4, isChecking: true, noun: .videos) == "These 4 videos")
+            #expect(FinishWords.label("Film", 1, noun: .videos) == "Film on 1 Video")
+            #expect(FinishWords.label("Film", 3, noun: .files) == "Film on 3 Files")
 
             let expected: [(QuickDelivery.Target, [Int], [Int])] = [
                 (.whatsApp, [1600, 1067], [300, 200]), (.whatsAppHD, [2100, 1400], [300, 200]),

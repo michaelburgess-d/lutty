@@ -73,6 +73,7 @@ extension Workspace {
 
     func cameraTagsChanged(_ changed: [URL]) {
         if unifyLoaded, page == .unify { unify.gradesChanged() }
+        FinishScreen.loaded?.cameraTagsChanged()
         if momentsLoaded { moments.cameraLogTagsChanged(for: changed) }
     }
 }
