@@ -893,6 +893,14 @@ def shot_match(cli, root):
     near_black_dry = cli.call("grade", "match", "apply", "--reference", near_black, "--dry-run")
     assert any("nearly black" in w for w in near_black_dry.get("warnings", [])), near_black_dry
 
+    # Matching only the light leaves out a file of another scene, and says so.
+    grass = root / "grass.png"
+    make_png(grass, "0x1E6010")
+    before = digest(cli.workspace)
+    other_scene = cli.call("grade", "match", "apply", "--reference", grass, "--reference-mode", "light")
+    assert [row["reason"] for row in other_scene["skipped"]] == ["its scene is too different"], other_scene
+    assert other_scene["results"][0]["skipped"] is True and digest(cli.workspace) == before
+
     cli.call("media", "select", hero)
     cli.call("look", "select", "warm")
     cli.call("media", "select", second)

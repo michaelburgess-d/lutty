@@ -34,6 +34,9 @@ extension Workspace {
         if isComparingMatchReference { endMatchReferenceComparison() }
         if styleBrush.enabled { styleBrush.enabled = false }
         if smartMaskSession.clickMaskEditing { setClickMaskEditing(false) }
+        if isEditingTextOnCanvas { isEditingTextOnCanvas = false }
+        TextInlineEditFocusBus.shared.clear()
+        if let editor = previewWindow?.firstResponder as? TextCanvasEditor { editor.finish() }
         endPickingDepthMask()
         colourArea = nil
         colourPick = ColourPick(asset: asset, layerID: layerID, changeID: changeID)
@@ -47,17 +50,23 @@ extension Workspace {
         colourPick = nil
     }
 
-    /// Takes the colour in `area`, a part of the source from 0 to 1 with its origin at the top left. A click is an empty one.
-    func pickColour(in area: CGRect) {
+    /// Takes the colour in `area`, a part of the source from 0 to 1 with its origin at the top left.
+    func pickColour(in area: ColourSampleArea) {
         guard let pick = colourPick, colourPickOverlayActive else { return }
+        if isVideo && showingTimelineGap {
+            let message = ColourSampleError.outsidePicture.message
+            reportWorkflowStatus(message)
+            luttyAnnounce(message)
+            return
+        }
         colourPickTask?.cancel()
         let engine = previewEngine, grade = grade, time: Double? = isVideo ? playhead : nil
         colourPickTask = Task { [weak self] in
             let work = Task.detached(priority: .userInitiated) {
-                try await engine.sampleColour(source: pick.asset, grade: grade, forLayer: pick.layerID, editedTime: time, in: area)
+                try await engine.sampleColour(source: pick.asset, grade: grade, forLayer: pick.layerID, editedTime: time, area: area)
             }
             let result = await withTaskCancellationHandler { await work.result } onCancel: { work.cancel() }
-            guard let self, !Task.isCancelled, colourPick == pick else { return }
+            guard let self, !Task.isCancelled, colourPick == pick, colourPickOverlayActive else { return }
             switch result {
             case .success(.success(let sample)):
                 succeeded(doing: "pick the colour")
@@ -142,8 +151,7 @@ struct ColourPickOverlay: View {
                 .accessibilityHint("Click the colour to change, or drag across it.")
                 .accessibilityIdentifier("lutty.styles.colourPicker")
             }
-            // Another file, tab or tool took over.
-            .onDisappear { workspace.endPickingColour() }
+            .onDisappear { NSCursor.arrow.set() }
         }
     }
 
@@ -154,17 +162,48 @@ struct ColourPickOverlay: View {
 
     private static func isClick(_ patch: CGRect) -> Bool { hypot(patch.width, patch.height) < 6 }
 
-    /// The same patch on the source. Turned pictures give the box around it.
-    private static func area(_ patch: CGRect, mapping: Workspace.SmartMaskViewportMapping) -> CGRect? {
+    /// The same patch on the source, cut to the picture frame. Turned or moved pictures give the box around the overlap.
+    private static func area(_ patch: CGRect, mapping: Workspace.SmartMaskViewportMapping) -> ColourSampleArea? {
         if isClick(patch) {
             return DepthFocusOverlay.viewportToSourcePoint(CGPoint(x: patch.midX, y: patch.midY), mapping: mapping)
-                .map { CGRect(origin: $0, size: .zero) }
+                .map(ColourSampleArea.point)
         }
-        let corners = [CGPoint(x: patch.minX, y: patch.minY), CGPoint(x: patch.maxX, y: patch.minY),
-                       CGPoint(x: patch.minX, y: patch.maxY), CGPoint(x: patch.maxX, y: patch.maxY)]
-            .compactMap { DepthFocusOverlay.viewportToSourcePoint($0, mapping: mapping) }
-        guard let left = corners.map(\.x).min(), let right = corners.map(\.x).max(),
-              let top = corners.map(\.y).min(), let bottom = corners.map(\.y).max() else { return nil }
-        return CGRect(x: left, y: top, width: right - left, height: bottom - top)
+        guard let fit = mapping.stack.viewportFit, fit.frame.width > 0, fit.frame.height > 0 else { return nil }
+        let pictureFrame = CGRect(
+            x: fit.frame.minX / mapping.scaleX,
+            y: (fit.viewSize.height - fit.frame.maxY) / mapping.scaleY,
+            width: fit.frame.width / mapping.scaleX,
+            height: fit.frame.height / mapping.scaleY
+        )
+        let minX = max(pictureFrame.minX, patch.minX)
+        let maxX = min(pictureFrame.maxX, patch.maxX)
+        let minY = max(pictureFrame.minY, patch.minY)
+        let maxY = min(pictureFrame.maxY, patch.maxY)
+        guard minX <= maxX, minY <= maxY else { return nil }
+        let visible = CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+
+        let rawCorners = [
+            CGPoint(x: visible.minX, y: visible.minY),
+            CGPoint(x: visible.maxX, y: visible.minY),
+            CGPoint(x: visible.minX, y: visible.maxY),
+            CGPoint(x: visible.maxX, y: visible.maxY),
+        ]
+        var mapped = rawCorners.compactMap { DepthFocusOverlay.viewportToSourcePoint($0, mapping: mapping) }
+        if mapped.count < 4 {
+            let stepsX = visible.width > 0 ? 8 : 0
+            let stepsY = visible.height > 0 ? 8 : 0
+            for iy in 0...stepsY {
+                let y = stepsY == 0 ? visible.minY : visible.minY + (CGFloat(iy) / CGFloat(stepsY)) * visible.height
+                for ix in 0...stepsX {
+                    let x = stepsX == 0 ? visible.minX : visible.minX + (CGFloat(ix) / CGFloat(stepsX)) * visible.width
+                    if let point = DepthFocusOverlay.viewportToSourcePoint(CGPoint(x: x, y: y), mapping: mapping) {
+                        mapped.append(point)
+                    }
+                }
+            }
+        }
+        guard let left = mapped.map(\.x).min(), let right = mapped.map(\.x).max(),
+              let top = mapped.map(\.y).min(), let bottom = mapped.map(\.y).max() else { return nil }
+        return .patch(CGRect(x: left, y: top, width: right - left, height: bottom - top))
     }
 }

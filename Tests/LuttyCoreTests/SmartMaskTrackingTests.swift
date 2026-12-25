@@ -692,6 +692,28 @@ struct SmartMaskTrackingMediaTests {
         let away = "Layer 1 Subject mask finds no subject from 0:00.0 to 0:00.3; the layer is not applied there."
         #expect(published.warnings == [away])
         #expect(try await planned() == [away])
+        func warnings(_ change: (inout Grade) throws -> Void) async throws -> [String] {
+            var changed = grade
+            try change(&changed)
+            let planned = changed
+            return try await SmartMaskResolver.$override.withValue(resolver) {
+                try await ProductionExport.plan(source: clipURL, grade: planned, destination: exportURL,
+                                                preset: "custom", aspect: "keep", settings: ["format": "mp4"]).warnings
+            }
+        }
+        // Erasing adds nothing to an empty mask, but painting does. A layer that starts later has no gap.
+        let point = StyleMaskPoint(x: 0.5, y: 0.5)
+        #expect(try await warnings { $0.styleLayers[0].strokes = [StyleBrushStroke(points: [point], radius: 0.2, erases: true)] } == [away])
+        #expect(try await warnings { $0.styleLayers[0].strokes = [StyleBrushStroke(points: [point], radius: 0.2)] } == [])
+        #expect(try await warnings { $0.styleLayers[0].startTime = 0.25 } == [])
+        // A crossfade shows frames beyond both sides of its cut, so those need tracking too.
+        var crossfade = TimelineEdits()
+        let secondShot = crossfade.split(at: 0.5, sourceDuration: 1)
+        let second = try #require(secondShot)
+        crossfade.setTransition(TimelineTransition(incomingSectionID: second, duration: 0.2))
+        let shown = crossfade.timeMap(sourceDuration: CMTime(value: 1, timescale: 1)).shownSourceRanges(excluding: [])
+        #expect(shown.map(\.end).first.map { abs($0 - 0.6) < 0.01 } == true, "\(shown)")
+        #expect(shown.map(\.start).last.map { abs($0 - 0.4) < 0.01 } == true, "\(shown)")
 
         // Cut down to the three dark frames, the same track finds nothing that the export shows, as in a photo without
         // a subject.
@@ -699,6 +721,7 @@ struct SmartMaskTrackingMediaTests {
         let bright = dark.timeline.split(at: 0.25, sourceDuration: 1)
         try #require(dark.timeline.delete(segmentID: try #require(bright), sourceDuration: 1) == true)
         let darkGrade = dark
+        #expect(try await warnings { $0 = darkGrade } == ["Layer 1 Subject mask found no subject; the layer is not applied."])
         let empty = try await SmartMaskResolver.$override.withValue(resolver) {
             try await ProductionExport.runVerified(
                 source: clipURL, grade: darkGrade, destination: dir.appending(path: "out-dark.mp4"),

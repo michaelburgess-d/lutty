@@ -913,6 +913,7 @@ extension Workspace {
         if isComparingMatchReference { endMatchReferenceComparison() }
         if styleBrush.enabled { styleBrush.enabled = false }
         _ = depthSession.endPickingDepthMask()
+        endPickingColour()
         depthSession.showDownloadPrompt = false
         depthSession.isPickingFocus = true
         viewerRedraw.send()

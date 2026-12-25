@@ -10,8 +10,16 @@ import LuttyUnify
 /// One recorded Composite project change stored in a version 12 `AutomationWorkflow`.
 ///
 /// Each step holds one committed Composite setting or scene action (`layout`, `output`, `audio`, `titleCard`,
-/// `layoutStudio`, `partStyle`, `applyRegions`, or `cleanupPreset`) so the App and CLI replay identical deterministic project states.
+/// `layoutStudio`, `partStyle`, `applyRegions`, `cleanupPreset`, `scenes`, or `titleCardLength`) so the App and CLI replay identical deterministic project states.
 public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendable {
+    /// Whether this step needs a version 20 workflow.
+    var changesScenes: Bool {
+        switch change {
+        case .scenes, .titleCardLength: true
+        default: false
+        }
+    }
+
     public enum Change: Codable, Equatable, Sendable {
         case layout(layoutID: String, atSeconds: Double?)
         case output(CompositeOutputSettings)
@@ -31,6 +39,10 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             silenceTrimEnd: Double? = nil,
             hideIgnoredRegionsOverride: Bool? = nil
         )
+        /// Every scene as an edit left it, with the project's own layouts they use.
+        case scenes([CompositeScene], layouts: [CompositeLayout])
+        /// How long the title card that starts at `atSeconds` shows. What follows it moves too.
+        case titleCardLength(seconds: Double, atSeconds: Double)
 
         private enum CodingKeys: String, CodingKey {
             case kind
@@ -53,6 +65,8 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             case silenceTrimStart
             case silenceTrimEnd
             case hideIgnoredRegionsOverride
+            case scenes
+            case layouts
         }
 
         private enum Kind: String, Codable {
@@ -64,6 +78,8 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             case partStyle
             case applyRegions
             case cleanupPreset
+            case scenes
+            case titleCardLength
         }
 
         public init(from decoder: Decoder) throws {
@@ -122,6 +138,16 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
                     silenceTrimEnd: silenceTrimEnd,
                     hideIgnoredRegionsOverride: hideOverride
                 )
+            case .scenes:
+                self = .scenes(
+                    try container.decode([CompositeScene].self, forKey: .scenes),
+                    layouts: try container.decodeIfPresent([CompositeLayout].self, forKey: .layouts) ?? []
+                )
+            case .titleCardLength:
+                self = .titleCardLength(
+                    seconds: try container.decode(Double.self, forKey: .durationSeconds),
+                    atSeconds: try container.decode(Double.self, forKey: .atSeconds)
+                )
             }
         }
 
@@ -165,6 +191,14 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
                 try container.encodeIfPresent(silenceTrimStart, forKey: .silenceTrimStart)
                 try container.encodeIfPresent(silenceTrimEnd, forKey: .silenceTrimEnd)
                 try container.encodeIfPresent(hideIgnoredRegionsOverride, forKey: .hideIgnoredRegionsOverride)
+            case let .scenes(scenes, layouts):
+                try container.encode(Kind.scenes, forKey: .kind)
+                try container.encode(scenes, forKey: .scenes)
+                if !layouts.isEmpty { try container.encode(layouts, forKey: .layouts) }
+            case let .titleCardLength(seconds, atSeconds):
+                try container.encode(Kind.titleCardLength, forKey: .kind)
+                try container.encode(seconds, forKey: .durationSeconds)
+                try container.encode(atSeconds, forKey: .atSeconds)
             }
         }
     }
@@ -299,6 +333,16 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
                 guard s < e else {
                     throw LuttyError.message("Composite cleanupPreset silenceTrimStart (\(s)) must be less than silenceTrimEnd (\(e)).")
                 }
+            }
+        case let .scenes(scenes, layouts):
+            guard !scenes.isEmpty, Set(scenes.map(\.id)).count == scenes.count,
+                  scenes.allSatisfy({ $0.startSeconds.isFinite && $0.startSeconds >= 0 }) else {
+                throw LuttyError.message("A Composite scenes step needs scenes with different ids and valid start times.")
+            }
+            for layout in layouts { try layout.validate() }
+        case let .titleCardLength(seconds, atSeconds):
+            guard seconds.isFinite, seconds > 0, atSeconds.isFinite, atSeconds >= 0 else {
+                throw LuttyError.message("A Composite title card length step needs a positive length and a valid start time.")
             }
         }
     }
@@ -463,6 +507,37 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
                 updated.hideIgnoredRegions = hideOverride
             }
             return updated
+
+        case let .scenes(scenes, layouts):
+            var updated = project
+            for layout in layouts {
+                if let index = updated.customLayouts.firstIndex(where: { $0.id == layout.id }) {
+                    updated.customLayouts[index] = layout
+                } else {
+                    updated.customLayouts.append(layout)
+                }
+            }
+            // Another project may not have these sources. Its own defaults take their place.
+            func known(_ id: String?) -> String? { id.flatMap { project.source(forID: $0) == nil ? nil : $0 } }
+            updated.scenes = scenes.map { scene in
+                var scene = scene
+                scene.focusSourceID = known(scene.focusSourceID)
+                scene.secondarySourceID = known(scene.secondarySourceID)
+                scene.cameraSourceID = known(scene.cameraSourceID)
+                if case let .blurredSource(sourceID) = scene.titleCard?.background, known(sourceID) == nil {
+                    scene.titleCard?.background = .solid(hex: "#111318")
+                }
+                if scene.customLayout == nil, updated.layout(forID: scene.layoutID) == nil {
+                    scene.layoutID = scene.titleCard == nil ? "presenter" : "title-card"
+                }
+                return scene
+            }
+            return updated
+
+        case let .titleCardLength(seconds, atSeconds):
+            guard let scene = project.scenes.first(where: { $0.titleCard != nil && abs($0.startSeconds - atSeconds) <= 0.01 })
+            else { return project }
+            return project.settingTitleCardSeconds(seconds, sceneID: scene.id)
         }
     }
 }

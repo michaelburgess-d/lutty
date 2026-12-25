@@ -70,7 +70,11 @@ struct LuttyCLI {
                 let invocation = try Invocation(spec, tokens: operands)
                 if spec.status == "planned" { throw CLIError.pending(spec.id.replacingOccurrences(of: " ", with: ".")) }
                 let result = try await run(invocation, workspace: workspace, project: project)
-                try emit(["ok": true, "result": result])
+                var response: [String: Any] = ["ok": true, "result": result]
+                if await ProjectWorkspaceBridge.readLastSaved {
+                    response["note"] = "This project is open in Lutty. This is what was last saved."
+                }
+                try emit(response)
                 return
             }
             if let spec = legacy.first(where: { $0.usage.split(separator: " ").first.map(String.init) == args.first }) {
@@ -473,6 +477,7 @@ struct LuttyCLI {
         "fx list",
         "history list",
         "notes get",
+        "edit snapshot list",
         "audio profile",
         "grade match show",
         "export preflight",

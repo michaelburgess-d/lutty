@@ -290,7 +290,8 @@ enum ColourReference {
                 rgb = SIMD3(repeating: anchor) + (matched - SIMD3(repeating: anchor)) * t
             }
             if satAmt != 0 {
-                rgb = scaleChroma(rgb, max(0, 1 + satAmt * w))
+                let scaled = scaleChroma(rgb, max(0, 1 + satAmt))
+                rgb = rgb + (scaled - rgb) * w
             }
             if brightAmt != 0 {
                 let gain = exp2(brightAmt * w * 1.5)

@@ -61,7 +61,7 @@ extension WorkspaceState {
 
     /// Whether `file` has work of its own, as the app sees it. Marks don't count: they belong to the picture.
     private func hasEdits(_ file: String) -> Bool {
-        !MissingMediaResolver.isUnmodifiedSampleEdit(
+        !snapshots(for: file).isEmpty || !MissingMediaResolver.isUnmodifiedSampleEdit(
             path: file, edit: decisions[file]?.savedEditState, moments: momentsByFile?[file],
             enhance: enhanceByFile?[file], postNotes: postNotes?[file])
     }
@@ -130,6 +130,7 @@ extension ProjectWorkspaceBridge {
         var state = WorkspaceState()
         state.files = files.map { LibraryPathKey.normalizedFilePath($0.path) }
         state.decisions = byFile(snapshot.edits).mapValues(decision(from:))
+        state.editSnapshots = byFile(snapshot.edits).compactMapValues(\.snapshots)
         state.momentsByFile = byFile(snapshot.momentsByFile).mapValues(\.moments)
         state.enhanceByFile = byFile(snapshot.enhanceByFile)
         state.postNotes = byFile(snapshot.postNotes)

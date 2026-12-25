@@ -209,7 +209,7 @@ final class CanvasView: MTKView {
             return
         }
         if event.clickCount == 2 {
-            if workspace.viewerMaskOverlay != nil {
+            if let overlay = workspace.viewerMaskOverlay, overlay.colourHighlight == nil {
                 workspace.openInspectorSection("styles.mask")
                 return
             }
@@ -308,9 +308,10 @@ final class CanvasView: MTKView {
 
     /// Types the title that a command asked for, such as Add Title, once the update that draws it has finished.
     func startRequestedTyping() {
-        guard let request = TextInlineEditFocusBus.shared.takeCanvasRequest() else { return }
+        guard let workspace = renderer?.workspace, !workspace.colourPickOverlayActive,
+              let request = TextInlineEditFocusBus.shared.takeCanvasRequest() else { return }
         DispatchQueue.main.async { [weak self] in
-            guard let self, let workspace = self.renderer?.workspace else { return }
+            guard let self, let workspace = self.renderer?.workspace, !workspace.colourPickOverlayActive else { return }
             self.closeTextAdjustments()
             self.textInteraction.type(request.overlayID, selectsAll: request.selectAll, workspace: workspace)
         }
@@ -1098,9 +1099,14 @@ final class Renderer: NSObject, MTKViewDelegate {
                 canvasView.hoverDecoration.hoverOutline = nil
             }
         }
-        let maskOverlay = !cleanExternalOutput && exportPlan == nil && workspace.compareMode == nil
-            && sectionCompare != .localMasks && activeReferenceCompare == nil
-            ? workspace.viewerMaskOverlay : nil
+        let maskOverlay: StyleMaskOverlay? = if !cleanExternalOutput && exportPlan == nil && workspace.compareMode == nil
+            && sectionCompare != .localMasks && activeReferenceCompare == nil,
+            let candidate = workspace.viewerMaskOverlay,
+            !(sectionCompare == .adjustments && candidate.colourHighlight != nil) {
+            candidate
+        } else {
+            nil
+        }
         if retouchCompare {
             let savedAuto = grade.autoAdjustment
             grade.retouch = []

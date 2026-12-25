@@ -723,7 +723,7 @@ extension Workspace {
             clipMotion: edit.clipMotion,
             videoFX: edit.videoFX,
             reelCover: edit.reelCover,
-            hasUnknownFields: !edit.unknownFields.isEmpty
+            hasUnknownFields: !edit.unknownFields.isEmpty || edit.snapshots?.isEmpty == false
         )
     }
 
@@ -782,7 +782,10 @@ extension Workspace {
 
     private func savedGrade(for file: URL) -> Grade? {
         let key = LibraryPathKey.normalizedFilePath(file.path)
-        guard let edit = librarySlice.edits[key] else { return nil }
+        return librarySlice.edits[key].map { savedGrade($0, for: file) }
+    }
+
+    func savedGrade(_ edit: LibrarySnapshot.Edit, for file: URL) -> Grade {
         var restored = Grade()
         // Log profiles return for video and RAW scene development for a Sony RAW still.
         restored.input = (InputProfile(rawValue: edit.input) ?? .display).supported(for: file)
@@ -843,7 +846,8 @@ extension Workspace {
         let key = LibraryPathKey.normalizedFilePath(file.path)
         let previous = librarySlice.edits[key]
         let bookmark = previous?.bookmark ?? librarySlice.momentsByFile[key]?.bookmark
-        let edit = libraryEdit(decision, bookmark: bookmark, unknownFields: previous?.unknownFields ?? [:])
+        var edit = libraryEdit(decision, bookmark: bookmark, unknownFields: previous?.unknownFields ?? [:])
+        edit.snapshots = previous?.snapshots
         librarySlice.edits[key] = edit
         pendingLibraryMutations.setEdit(edit, forFilePath: key)
         if bookmark == nil {
@@ -1012,7 +1016,7 @@ extension Workspace {
         return data
     }
 
-    private func libraryEdit(
+    func libraryEdit(
         _ decision: Grade,
         bookmark: Data?,
         unknownFields: [String: LibraryJSONValue] = [:],

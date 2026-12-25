@@ -98,6 +98,7 @@ public enum LibraryCapability: Sendable {
     public static let depthEffectsV1 = "depthEffects.v1"
     public static let retouchOperationsV1 = "retouchOperations.v1"
     public static let videoFXAndMotionV1 = "videoFXAndMotion.v1"
+    public static let editSnapshotsV1 = "editSnapshots.v1"
 
     public static let supported: Set<String> = [
         smartMasksV1,
@@ -107,6 +108,7 @@ public enum LibraryCapability: Sendable {
         depthEffectsV1,
         retouchOperationsV1,
         videoFXAndMotionV1,
+        editSnapshotsV1,
     ]
 
     /// Lists a library no longer keeps. One that still names them opens, and forgets them at its next save.
@@ -136,6 +138,10 @@ public enum LibraryCapability: Sendable {
         }
         if (edit.clipMotion?.isNeutral == false) || (edit.videoFX?.isEmpty == false) {
             result.insert(videoFXAndMotionV1)
+        }
+        if let snapshots = edit.snapshots, !snapshots.isEmpty {
+            result.insert(editSnapshotsV1)
+            for snapshot in snapshots { result.formUnion(required(for: snapshot.edit)) }
         }
         return result
     }
@@ -281,6 +287,8 @@ public struct LibrarySnapshot: Sendable, Equatable {
         public var clipMotion: ClipMotion?
         public var videoFX: [VideoFXSpan]?
         public var reelCover: ReelCover?
+        /// Named copies of earlier edits. Anything that saves a new edit for a file has to keep these.
+        public var snapshots: [EditSnapshot]?
         /// Unknown additive fields preserved losslessly across decode/encode round-trips.
         public var unknownFields: [String: LibraryJSONValue]
 
@@ -372,6 +380,7 @@ public struct LibrarySnapshot: Sendable, Equatable {
             case clipMotion
             case videoFX
             case reelCover
+            case snapshots
         }
 
         private static let knownKeys = Set(CodingKeys.allCases.map(\.rawValue))
@@ -405,6 +414,7 @@ public struct LibrarySnapshot: Sendable, Equatable {
             clipMotion = try container.decodeIfPresent(ClipMotion.self, forKey: .clipMotion)
             videoFX = try container.decodeIfPresent([VideoFXSpan].self, forKey: .videoFX)
             reelCover = try container.decodeIfPresent(ReelCover.self, forKey: .reelCover)
+            snapshots = try container.decodeIfPresent([EditSnapshot].self, forKey: .snapshots)
 
             let dynamic = try decoder.container(keyedBy: AnyCodingKey.self)
             var extra: [String: LibraryJSONValue] = [:]
@@ -447,6 +457,7 @@ public struct LibrarySnapshot: Sendable, Equatable {
                 try container.encode(videoFX, forKey: .videoFX)
             }
             try container.encodeIfPresent(reelCover, forKey: .reelCover)
+            try container.encodeIfPresent(snapshots, forKey: .snapshots)
 
             if !unknownFields.isEmpty {
                 var dynamic = encoder.container(keyedBy: AnyCodingKey.self)

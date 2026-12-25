@@ -500,6 +500,7 @@ extension Workspace {
               !retouchEditing,
               !brushEditing,
               depthSession.depthMaskPickLayerID == nil,
+              !colourPickOverlayActive,
               activeClickMaskLayer != nil else {
             return false
         }
@@ -518,6 +519,7 @@ extension Workspace {
               !retouchEditing,
               !brushEditing,
               depthSession.depthMaskPickLayerID == nil,
+              !colourPickOverlayActive,
               activeObjectMaskLayer != nil else {
             return false
         }
@@ -624,12 +626,25 @@ extension Workspace {
             pan: pixelPan,
             anchor: pictureAnchor
         ) else { return nil }
+        let evalTime = (overlayTime?.isFinite == true) ? (overlayTime ?? 0) : 0
+        let clipDuration: Double? = videoDuration > 0 ? videoDuration : nil
+        let sectionCompare = compareMode == nil ? activeSectionCompare : nil
+        let bypassMotion = compareMode == "normalized" || sectionCompare == .clipMotion
+        let bypassFX = compareMode == "normalized" || sectionCompare == .videoFX
+        let baseMotion = (bypassMotion || grade.clipMotion.isNeutral)
+            ? ClipMotionSample.identity
+            : grade.clipMotion.sample(at: evalTime)
+        let fxMotion = (bypassFX || grade.videoFX.isEmpty)
+            ? ClipMotionSample.identity
+            : VideoFXSpan.combinedTransformOffset(spans: grade.videoFX, at: evalTime, clipDuration: clipDuration)
+        let combinedMotion = baseMotion.combining(fxMotion)
         let stack = FrameTransformStack(
             sourceExtent: sourceExtent,
             stabilisation: currentStabilisationWarp(for: sourceExtent, bypassForCropOrCompare: true),
             pictureTransform: currentFraming,
             cropBounds: cropBounds,
-            viewportFit: fit
+            viewportFit: fit,
+            clipMotion: combinedMotion.isIdentity ? nil : combinedMotion
         )
         return SmartMaskViewportMapping(stack: stack, scaleX: scaleX, scaleY: scaleY)
     }
@@ -771,13 +786,14 @@ extension Workspace {
             guard segDuration > 1e-6 else { continue }
             if seg.isGap { continue }
             clipEditedSeconds += segDuration
+            let isExcluded = config.excludedSegments.contains(seg.id) || config.excludedSegments.contains(seg.sectionID)
 
             if seg.isFreeze {
                 let covered = track.covers(sourceSeconds: seg.sourceStart)
                 if covered { trackedEditedSeconds += segDuration }
                 spans.append(.init(id: nextID, start: seg.start, end: seg.end, tracked: covered))
                 nextID += 1
-                if !covered && rawLostRanges.contains(where: { $0.contains(seg.sourceStart, tolerance: tolerance) }) {
+                if !covered && !isExcluded && rawLostRanges.contains(where: { $0.contains(seg.sourceStart, tolerance: tolerance) }) {
                     lostSpans.append(.init(id: nextLostID, start: seg.start, end: seg.end))
                     nextLostID += 1
                 }
@@ -801,7 +817,7 @@ extension Workspace {
                 nextID += 1
             }
 
-            if !rawLostRanges.isEmpty {
+            if !rawLostRanges.isEmpty, !isExcluded {
                 for (lStart, lEnd) in projectedIntervals(from: rawLostRanges, in: seg) {
                     lostSpans.append(.init(id: nextLostID, start: lStart, end: lEnd))
                     nextLostID += 1
@@ -847,7 +863,7 @@ extension Workspace {
             summary += ", \(dedupCuts.count) cut" + (dedupCuts.count == 1 ? "" : "s") + " detected"
         }
         if !lostSpans.isEmpty {
-            summary += ", \(lostSpans.count) lost span" + (lostSpans.count == 1 ? "" : "s")
+            summary += ", \(lostSpans.count) gap" + (lostSpans.count == 1 ? "" : "s")
         }
         if !dedupCorrections.isEmpty {
             summary += ", \(dedupCorrections.count) correction" + (dedupCorrections.count == 1 ? "" : "s")
@@ -1750,6 +1766,7 @@ extension Workspace {
         if styleBrush.enabled { endBrushing() }
         if smartMaskSession.clickMaskEditing { setClickMaskEditing(false) }
         if depthSession.depthMaskPickLayerID != nil { endPickingDepthMask() }
+        endPickingColour()
         if cropEditing { finishCrop() }
         if retouchEditing { endRetouch() }
         StyleTileHoverController.shared.cancel(in: self)
@@ -2824,6 +2841,7 @@ extension Workspace {
         if depthSession.depthMaskPickLayerID != nil {
             endPickingDepthMask()
         }
+        endPickingColour()
         selectedStyleLayer = layerID
         smartMaskSession.objectCorrectionLayerID = layerID
         smartMaskSession.hoveredObjectIndex = nil
@@ -3594,6 +3612,7 @@ extension Workspace {
             if depthSession.depthMaskPickLayerID != nil {
                 endPickingDepthMask()
             }
+            endPickingColour()
             selectedStyleLayer = id
             if styleBrush.enabled {
                 styleBrush.enabled = false
@@ -4242,6 +4261,7 @@ extension Workspace {
         if depthSession.depthMaskPickLayerID != nil {
             endPickingDepthMask()
         }
+        endPickingColour()
         smartMaskSession.clickDownloadPromptLayerID = nil
         if smartMaskSession.objectPickLayerID == id {
             smartMaskSession.objectPickLayerID = nil

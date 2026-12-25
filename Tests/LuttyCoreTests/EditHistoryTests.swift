@@ -221,7 +221,8 @@ struct EditHistoryTests {
         }
         #expect(maskSpread.isEmpty)
         #expect(maskBatch.count == 1 && maskBatch[0].after.lookLink == nil)
-        #expect(linked.history.record(maskBatch, label: "Mask", scope: .styles))
+        let maskRecorded = linked.history.record(maskBatch, label: "Mask", scope: .styles)
+        #expect(maskRecorded)
         linked.grades[other] = maskBatch[0].after
         #expect(linked.grades[other]?.lookLink == nil)
         #expect(linked.grades[asset]?.styleLayers.map(\.name) == ["Warm"])
@@ -252,7 +253,8 @@ struct EditHistoryTests {
         #expect(mixedBatch[1].after.styleLayers.first?.strength == 0.5)
         #expect(mixedBatch[1].afterMoments == moment)
         #expect(mixedExtra.map(\.media) == [third])
-        #expect(linked.history.record(mixedBatch, label: "Mixed", scope: .batch))
+        let mixedRecorded = linked.history.record(mixedBatch, label: "Mixed", scope: .batch)
+        #expect(mixedRecorded)
         for change in mixedBatch {
             linked.grades[change.media] = change.after
             if change.beforeMoments != change.afterMoments { linked.moments[change.media] = change.afterMoments }

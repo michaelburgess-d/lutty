@@ -16,7 +16,8 @@ struct WorkspaceOperation {
     func run() async throws -> (Any, WorkspaceState?) {
         if id.hasPrefix("history ") { return try await WorkspaceHistory.run(command, state: state) }
         if id == "picture show" || id == "picture colour list"
-            || (["picture set", "picture reset", "picture colour add", "picture curve"].contains(id) && command["dry-run"] != nil) {
+            || (["picture set", "picture reset", "picture curve"].contains(id) && command["dry-run"] != nil)
+            || (id == "picture colour add" && command["dry-run"] != nil && command["at"] == nil) {
             return try await PictureCommands.run(command, state: state)
         }
         if id == "picture stabilize", command["status"] != nil {
@@ -77,6 +78,10 @@ struct WorkspaceOperation {
         if id == "grade match show" || (id.hasPrefix("grade match ") && command["dry-run"] != nil) {
             return try await shotMatch()
         }
+        if id == "edit snapshot list" {
+            var operation = self
+            return try operation.editSnapshots()
+        }
         if id == "notes get" {
             var operation = self
             return try operation.editNotes()
@@ -97,7 +102,7 @@ struct WorkspaceOperation {
         let tagsChanged = await operation.state.refreshCameraLogTags(dryRun: dryRun)
         let refreshed = operation.state
         let (output, update) = try await operation.execute()
-        guard var update else { return (output, tagsChanged && id != "edit copy-from" ? refreshed : nil) }
+        guard var update else { return (output, !dryRun && tagsChanged && id != "edit copy-from" ? refreshed : nil) }
         // Apply already validated the source revisions immediately before returning its changes.
         // It neither adds media nor needs another camera tag read before the workspace save. Commands that add
         // media have read its tags already.
@@ -300,6 +305,8 @@ struct WorkspaceOperation {
             return (try json(decisionChanged ? reset : original), decisionChanged || transportChanged ? state : nil)
         case "edit reel-cover":
             return try await editReelCover()
+        case "edit snapshot create", "edit snapshot restore", "edit snapshot delete":
+            return try editSnapshots()
         case "notes get", "notes set", "notes clear":
             return try editNotes()
         case "recipe save":
