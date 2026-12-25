@@ -126,8 +126,8 @@ final class ExportSuccessCenter: ObservableObject {
             outcome: result.report.outcome,
             retry: retry,
             findingsCount: result.findingsCount,
-            checkState: result.checkState,
             warnings: result.report.warnings,
+            checkState: result.checkState,
             seeReport: seeReport
         ))
     }
