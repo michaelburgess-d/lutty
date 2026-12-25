@@ -8120,6 +8120,26 @@
       "inCLIdoc": true
     },
     {
+      "id": "edit snapshot list",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "edit snapshot create",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "edit snapshot restore",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "edit snapshot delete",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
       "id": "edit reel-cover",
       "inCapabilities": true,
       "inCLIdoc": true

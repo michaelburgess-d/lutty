@@ -2026,6 +2026,7 @@ final class Workspace: ObservableObject {
     @Published var exportWriteCaptionSidecar = false
     @Published var profileGridOrderRevision = 0
     @Published var postNotesRevision = 0
+    @Published var snapshotsRevision = 0
     @Published var lastCompletedExportOutputs: [URL] = [] {
         didSet {
             if !lastCompletedExportOutputs.isEmpty, lastCompletedExportOutputs != oldValue, !isCaptureSession {

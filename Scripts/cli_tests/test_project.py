@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 
 from .fixtures import tiny_png
 from .harness import cli_path, scenario
@@ -422,11 +423,22 @@ def project_relink_folder(cli, root):
         fcntl.flock(lock, fcntl.LOCK_SH)
         planned = _pcall(cli, project, "media", "missing", "relink-folder", moved, "--dry-run")
         _pcall(cli, project, "media", "missing", "relink-folder", moved, expected=("E_PROJECT_LOCKED", 1))
-    # Open in Lutty, a project can still be read as it was last saved, and nothing else can change it.
+    # Open in Lutty, a project can still be read as it was last saved, and nothing else can change it. The newest edits
+    # are in the database's log, which only Lutty may tidy away.
+    edits, log = project / "edits.sqlite", project / "edits.sqlite-wal"
+    writer = sqlite3.connect(edits)
+    writer.execute("UPDATE library_meta SET updated_at = updated_at + 1")
+    writer.commit()
+    unsaved = edits.read_bytes(), log.read_bytes()
+    writer.close()
+    edits.write_bytes(unsaved[0])
+    log.write_bytes(unsaved[1])
     with (project / ".project.lock").open("a+b") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         assert _pcall(cli, project, "media", "missing", "list")["count"] == 2
         assert _pcall(cli, project, "project", "info")["name"] == "Trip"
+        assert (edits.read_bytes(), log.read_bytes()) == unsaved and unsaved[1]
+        _pcall(cli, project, "composite", "sources", "add-selection", expected=("E_PROJECT_LOCKED", 1))
         _pcall(cli, project, "media", "missing", "relink-folder", moved, expected=("E_PROJECT_LOCKED", 1))
     assert planned["dryRun"] is True and planned["relinked"] == expected_match, planned
     assert planned["unclear"] == expected_unclear and planned["skipped"] == planned["notFound"] == [], planned
@@ -471,3 +483,50 @@ def project_relink_folder(cli, root):
     # Each file keeps its place in the project, however it was relinked.
     status = _pcall(cli, reel, "project", "media", "status")
     assert [item["id"] for item in status["items"]] == ids and status["missingCount"] == 0, status
+
+
+@scenario(name="edit_snapshots", tier="full", needs_samples=False, needs_ffmpeg=False, tags=("project", "edit"))
+def edit_snapshots(cli, root):
+    """Named copies of an edit outlast later edits, a reset and a relink, and come back as one step."""
+    folder = root / "shoot"
+    folder.mkdir()
+    photo = folder / "IMG_0001.png"
+    tiny_png(photo, rgb=(180, 90, 60))
+    project = root / "Shoot.luttyproj"
+    cli.call("project", "init", project, "--kind", "edit", "--folder", folder, without_workspace=True)
+    warmth = lambda file: _pcall(cli, project, "picture", "show", "--file", file)["picture"]["warmth"]
+    names = lambda file: [s["name"] for s in _pcall(cli, project, "edit", "snapshot", "list", "--file", file)["snapshots"]]
+    call = lambda *args, **kw: _pcall(cli, project, *args, "--file", photo, **kw)
+
+    call("picture", "set", '{"warmth":0.32}')
+    call("edit", "snapshot", "create", "--name", "Warm")
+    call("edit", "snapshot", "create", "--name", " warm ", expected=("E_INVALID", 1))
+    call("picture", "set", '{"warmth":-0.2}')
+    call("edit", "snapshot", "create", "--name", "Cool")
+    call("edit", "reset")
+    assert names(photo) == ["Cool", "Warm"] and warmth(photo) == 0
+
+    # A copy, because a project follows a file that is only renamed.
+    moved = folder / "copied.png"
+    shutil.copyfile(photo, moved)
+    photo.unlink()
+    _pcall(cli, project, "media", "missing", "relink", photo, moved)
+    photo = moved
+    call("edit", "snapshot", "restore", "--name", "warm")
+    assert names(photo) == ["Cool", "Warm"] and warmth(photo) == 0.32
+    call("edit", "snapshot", "delete", "--name", "Warm")
+    assert names(photo) == ["Cool"] and warmth(photo) == 0.32
+
+    # Undo takes a restore back whole, and brings back a deleted snapshot.
+    cli.call("workspace", "init")
+    cli.call("media", "add", photo)
+    cli.call("picture", "set", '{"warmth":0.4}')
+    cli.call("edit", "snapshot", "create", "--name", "First")
+    cli.call("picture", "set", '{"warmth":0.1,"contrast":0.2}')
+    cli.call("edit", "snapshot", "restore", "--name", "First")
+    assert cli.call("picture", "show")["picture"]["contrast"] == 0
+    cli.call("history", "undo")
+    assert cli.call("picture", "show")["picture"]["contrast"] == 0.2
+    cli.call("edit", "snapshot", "delete", "--name", "First")
+    cli.call("history", "undo")
+    assert [s["name"] for s in cli.call("edit", "snapshot", "list")["snapshots"]] == ["First"]

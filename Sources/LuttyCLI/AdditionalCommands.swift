@@ -47,6 +47,7 @@ enum AdditionalCommands {
         if let moments = state.momentsByFile { referenced.formUnion(moments.keys) }
         if let marks = state.marks { referenced.formUnion(marks.keys) }
         if let enhance = state.enhanceByFile { referenced.formUnion(enhance.keys) }
+        if let snapshots = state.editSnapshots { referenced.formUnion(snapshots.keys) }
         return referenced.filter { !FileManager.default.fileExists(atPath: $0) }.sorted()
     }
 
@@ -61,6 +62,7 @@ enum AdditionalCommands {
         if let enhance = state.enhanceByFile { referenced.formUnion(enhance.keys) }
         if let inherited = state.inheritedDefaults { referenced.formUnion(inherited.keys) }
         if let postNotes = state.postNotes { referenced.formUnion(postNotes.keys) }
+        if let snapshots = state.editSnapshots { referenced.formUnion(snapshots.keys) }
         if let orders = state.profileGridOrder {
             for list in orders.values { referenced.formUnion(list) }
         }
@@ -191,6 +193,7 @@ enum AdditionalCommands {
             state.enhanceByFile?.removeValue(forKey: target)
             state.marks?.removeValue(forKey: target)
             state.postNotes?.removeValue(forKey: target)
+            state.setSnapshots([], for: target)
             state.cameraFacts?.removeValue(forKey: target)
             if var orders = state.profileGridOrder {
                 for (folderKey, list) in orders {
@@ -298,6 +301,7 @@ enum AdditionalCommands {
         guard !state.files.contains(new), state.decisions[new] == nil, state.inheritedDefaults?[new] == nil,
               state.momentsByFile?[new] == nil, state.enhanceByFile?[new] == nil,
               state.marks?[new] == nil, state.postNotes?[new] == nil,
+              state.editSnapshots?[new] == nil,
               state.history?.references(new) != true else {
             throw CLIError.failed("E_MEDIA", "The replacement already has a workspace reference.")
         }
@@ -321,6 +325,7 @@ enum AdditionalCommands {
         if let record = state.enhanceByFile?.removeValue(forKey: old) { state.enhanceByFile?[new] = record }
         if let mark = state.marks?.removeValue(forKey: old) { state.marks?[new] = mark }
         if let notes = state.postNotes?.removeValue(forKey: old) { state.postNotes?[new] = notes }
+        if let snapshots = state.editSnapshots?.removeValue(forKey: old) { state.editSnapshots?[new] = snapshots }
         // With its stars known, the file is not new, so a mark that was cleared stays cleared.
         if let facts = state.cameraFacts?.removeValue(forKey: old) { state.cameraFacts?[new] = facts }
         if var orders = state.profileGridOrder {

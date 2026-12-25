@@ -2,6 +2,7 @@ import CoreGraphics
 import Foundation
 import LuttyCore
 import LuttyComposite
+import LuttyFoundation
 import LuttyProject
 
 /// What a new export does about location when the command doesn't say: the person's setting, except in a project
@@ -181,27 +182,30 @@ enum ProjectWorkspaceBridge {
     /// Set once a command has read a project that is open in Lutty, whose latest edits may not be saved yet.
     @MainActor static var readLastSaved = false
 
-    /// Opens a project that something else has the lock of. Its edits are read in one transaction; its other files are
-    /// read again if they were saved meanwhile, so they all belong together.
+    /// Opens a project that something else has the lock of. All of it is read again if any of it was saved meanwhile, so
+    /// that the edits and the other files belong together.
     private static func openLastSaved(at url: URL) async throws -> OpenedProjectPackage {
-        await MainActor.run { readLastSaved = true }
         for _ in 0..<5 {
             let before = try savedFiles(in: url)
-            let opened = try await ProjectPackageStore.open(at: url, readOnly: true)
-            if try savedFiles(in: url) == before { return opened }
+            let opened = try await ProjectPackageStore.open(at: url, readOnly: true, isInUse: true)
+            if before[ProjectPackageLayout.editsDatabaseFileName] != nil { _ = try await opened.libraryStore.loadSnapshot() }
+            if try savedFiles(in: url) == before {
+                await MainActor.run { readLastSaved = true }
+                return opened
+            }
             await opened.libraryStore.close()
             try await Task.sleep(for: .milliseconds(200))
         }
         throw ProjectError.projectLocked(url.lastPathComponent)
     }
 
-    /// When each of the project's JSON files was last saved.
-    private static func savedFiles(in url: URL) throws -> [String: Date] {
+    /// Which files hold the project, and their state when last written.
+    private static func savedFiles(in url: URL) throws -> [String: FileStatIdentity] {
+        let edits = ProjectPackageLayout.editsDatabaseFileName
         let files = try FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: nil)
-            .filter { $0.pathExtension == "json" }
-        return try Dictionary(uniqueKeysWithValues: files.map { file in
-            (file.lastPathComponent,
-             try FileManager.default.attributesOfItem(atPath: file.path)[.modificationDate] as? Date ?? .distantPast)
+            .filter { $0.pathExtension == "json" || [edits, edits + "-wal"].contains($0.lastPathComponent) }
+        return Dictionary(uniqueKeysWithValues: files.compactMap { file in
+            FileStatIdentity.stat(at: file).flatMap { $0.size == 0 ? nil : (file.lastPathComponent, $0) }
         })
     }
 
@@ -314,6 +318,9 @@ enum ProjectWorkspaceBridge {
             }
         }
 
+        for (rawPath, edit) in snapshot.edits {
+            if let saved = edit.snapshots { state.setSnapshots(saved, for: LibraryPathKey.normalizedFilePath(rawPath)) }
+        }
         if let postNotes = snapshot.postNotes, !postNotes.isEmpty {
             var hydratedNotes: [String: PostNotes] = [:]
             for (rawPath, notes) in postNotes where !(notes.caption.isEmpty && notes.altText.isEmpty) {
@@ -421,10 +428,19 @@ enum ProjectWorkspaceBridge {
             normalizedPreviousEdits[LibraryPathKey.normalizedFilePath(rawPath)] = edit
         }
         let previousEdits = normalizedPreviousEdits
+        // Snapshots are saved with the file's edit, so a file that has some keeps one even with its edits reset.
+        var snapshots: [String: [EditSnapshot]] = [:]
+        var decisions = updated.decisions
+        for (file, saved) in updated.editSnapshots ?? [:] {
+            snapshots[LibraryPathKey.normalizedFilePath(file)] = saved
+            if decisions[file] == nil { decisions[file] = updated.decision(file) }
+        }
+        let savedSnapshots = snapshots
         // Compare converted edits rather than decisions, so that a row in an older form is still rewritten.
-        let converted = concurrentMap(Array(updated.decisions), width: 4, minimumCount: 256) { entry in
+        let converted = concurrentMap(Array(decisions), width: 4, minimumCount: 256) { entry in
             let key = LibraryPathKey.normalizedFilePath(entry.key)
-            let edit = libraryEdit(from: entry.value, preserving: previousEdits[key])
+            var edit = libraryEdit(from: entry.value, preserving: previousEdits[key])
+            edit.snapshots = savedSnapshots[key]
             return (key: key, edit: edit, isChanged: previousEdits[key] != edit)
         }
         var nextEdits: [String: (edit: LibrarySnapshot.Edit, isChanged: Bool)] = [:]
@@ -759,7 +775,9 @@ enum ProjectWorkspaceBridge {
             if id == "composite layouts" || id == "composite layout style list" {
                 return try await CompositeCommands.run(command, workspace: nil)
             }
-            return try await runWithTempWorkspace(projectPath: projectPath, commandID: id, mutating: false) { tempPath in
+            let onlyReads = ["composite plan", "composite frame", "composite run", "composite layout inspect",
+                             "composite regions detect", "composite regions list"].contains(id)
+            return try await runWithTempWorkspace(projectPath: projectPath, commandID: id, mutating: !onlyReads) { tempPath in
                 try await CompositeCommands.run(command, workspace: tempPath)
             }
         }
@@ -795,7 +813,7 @@ enum ProjectWorkspaceBridge {
             }
         }
         if id == "ui action" {
-            return try await withLockedProject(at: projectPath, exclusive: false) { opened in
+            return try await withLockedProject(at: projectPath, exclusive: false, lastSavedIfOpen: true) { opened in
                 let (state, _) = try await hydrateWorkspaceState(from: opened)
                 return try await AdditionalCommands.uiAction(command, state: state)
             }

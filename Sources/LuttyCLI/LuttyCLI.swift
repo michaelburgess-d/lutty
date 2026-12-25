@@ -473,6 +473,7 @@ struct LuttyCLI {
         "fx list",
         "history list",
         "notes get",
+        "edit snapshot list",
         "audio profile",
         "grade match show",
         "export preflight",

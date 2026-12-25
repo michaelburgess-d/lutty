@@ -138,6 +138,8 @@ struct LibraryStoreTests {
         depth.depth = edit.picture?.depth
         var neutralDepth = PictureAdjustments()
         neutralDepth.depth = DepthAdjustments()
+        var named = LibrarySnapshot.Edit()
+        named.snapshots = edit.snapshots
         let features: [(LibrarySnapshot.Edit, String?)] = [
             (.init(styleLayers: edit.styleLayers), LibraryCapability.smartMasksV1),
             (.init(shotMatch: edit.shotMatch), LibraryCapability.shotMatchV1),
@@ -148,6 +150,7 @@ struct LibraryStoreTests {
             (.init(retouchOperations: edit.retouchOperations), LibraryCapability.retouchOperationsV1),
             (.init(clipMotion: edit.clipMotion), LibraryCapability.videoFXAndMotionV1),
             (.init(videoFX: edit.videoFX), LibraryCapability.videoFXAndMotionV1),
+            (named, LibraryCapability.editSnapshotsV1),
             (.init(picture: neutralDepth), nil),
             (.init(retouchOperations: []), nil),
             (.init(stabilisation: StabilisationSettings()), nil),
@@ -604,7 +607,7 @@ struct LibraryStoreTests {
         #expect(timeline.split(at: 1, sourceDuration: 4) != nil)
         var audio = AudioEdits()
         audio.muted = true
-        let edit = LibrarySnapshot.Edit(
+        var edit = LibrarySnapshot.Edit(
             bookmark: Data([0xDE, 0xAD]),
             input: InputProfile.slog3Cine.rawValue,
             look: StockLook.warm.rawValue,
@@ -636,6 +639,7 @@ struct LibraryStoreTests {
                 "futureBool": .bool(true), "futureInt": .int(42), "futureDouble": .double(3.25),
                 "futureNested": .object(["flag": .bool(false), "items": .array([.int(1), .string("two"), .null])]),
             ])
+        edit.snapshots = [EditSnapshot(name: "Before", edit: .init(look: StockLook.warm.rawValue))]
         return LibrarySnapshot(
             edits: ["/Shoot/A.mp4": edit],
             momentsByFile: ["/Shoot/B.mp4": .init(moments: try .sample(), bookmark: Data([0xCA, 0xFE]))],
