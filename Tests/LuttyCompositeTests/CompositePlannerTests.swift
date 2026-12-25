@@ -195,6 +195,18 @@ struct CompositePlannerTests {
         let clearMap = try #require(clear.clock.source(for: "cam")?.timeMap)
         #expect(clearMap.editedDuration == TimelineEdits.roundedTime(21))
         #expect(clearMap.segments.filter { $0.kind != .clip }.map(\.startTime.seconds) == [4, 15])
+        // Replaced screens and text keep the time they have in Video: before, in and after the freeze, and when held.
+        func gradeTime(at seconds: Double, in plan: CompositePlan, _ edit: CompositeSourceEditOverrides) throws -> Double {
+            let sample = try #require(plan.clock.sampleTime(for: "cam", at: TimelineEdits.roundedTime(seconds)))
+            return try #require(edit.gradeTime(for: sample, cutMap: plan.cutMap(forSourceID: "cam")))
+        }
+        let edit = try #require(pausedEdits["cam"])
+        for (time, wanted) in [(1.0, 1.0), (3, 4), (4, 5), (5.5, 6.5), (6, 7), (6.5, 7.5), (21.5, 22)] {
+            #expect(abs(try gradeTime(at: time, in: clear, edit) - wanted) < 0.002, "\(time)")
+        }
+        // Held at the end, the time stays inside the clip, whether or not Video changed it.
+        #expect(try gradeTime(at: 21.5, in: clear, edit) < 22)
+        #expect(try gradeTime(at: 21, in: CompositePlanner.plan(still), CompositeSourceEditOverrides()) < 20)
     }
 
     /// A recording of a class: gallery, then code, then a learner, then code again. Cuts move the code earlier.

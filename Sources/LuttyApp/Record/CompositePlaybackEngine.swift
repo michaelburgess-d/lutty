@@ -1262,6 +1262,17 @@ final class CompositePlaybackEngine: ObservableObject {
 
         guard var image = rawImage else { return nil }
 
+        let overrides = sourceEdits[sourceID]
+        var visualGrade = overrides?.effectiveVisualGrade()
+        visualGrade?.pictureReplacementSession = pictureReplacements
+        let gradeTime = overrides?.gradeTime(
+            for: sample, cutMap: plan.cutMap(forSourceID: sourceID))
+        var isReplaced = false
+        if var grade = visualGrade {
+            isReplaced = CompositeSourceEditOverrides.drawReplacedScreen(on: &image, grade: &grade, at: gradeTime, engine: engine)
+            visualGrade = grade
+        }
+
         // Preprocess virtual source region crop + Hide Others identically to `CompositeRender.renderFrame` / `export`.
         if let source = plan.project.source(forID: sourceID) {
             let timeSeconds = sourceTime.isNumeric ? sourceTime.seconds : 0
@@ -1275,13 +1286,10 @@ final class CompositePlaybackEngine: ObservableObject {
             )
         }
 
-        if let overrides = sourceEdits[sourceID], var grade = overrides.effectiveVisualGrade() {
-            grade.pictureReplacementSession = pictureReplacements
-            let gradeTime = overrides.gradeTime(
-                for: sample, isCut: plan.project.source(forID: sourceID)?.removedRanges.isEmpty == false)
+        if let grade = visualGrade {
             let isStill = stillKeyBySourceID[sourceID].flatMap { stillImages[$0] } != nil
             let channel = channelKeyBySourceID[sourceID].flatMap { channels[$0] }
-            let sourceIsHDR = !isStill && (channel.map {
+            let sourceIsHDR = !isReplaced && !isStill && (channel.map {
                 $0.lastFrameHadHDRTransform && ViewerSurface.isHighDynamicRange(
                     sourceIsTaggedHDR: $0.trackTransfer.isHDR,
                     input: grade.input

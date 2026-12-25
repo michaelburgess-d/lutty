@@ -82,21 +82,44 @@ public struct CompositeSourceEditOverrides: Sendable {
     }
 
     /// The time that the clip's timed edits (replaced screens, text) use: seconds in the clip as edited in Video.
-    /// `isCut` says that the project leaves out more of it.
-    public func gradeTime(for sample: SourceSampleTime, isCut: Bool) -> Double? {
+    /// `cutMap` is the clip's timing in the project, when the project leaves out more of it.
+    public func gradeTime(for sample: SourceSampleTime, cutMap: TimelineTimeMap?) -> Double? {
         guard sample.sourceTime.isNumeric else { return nil }
-        guard let timeMap else { return sample.sourceTime.seconds }
-        var time = sample.localEditedTime
-        if isCut {
-            // Cuts only move later parts up, so the time before them is never earlier than the time after.
-            let step = CMTime(value: 1, timescale: 1000)
-            var candidates = timeMap.editedTimes(forSourceTime: sample.sourceTime)
-            // The end of a cut part belongs to no segment.
-            if candidates.isEmpty { candidates = timeMap.editedTimes(forSourceTime: sample.sourceTime - step) }
-            time = candidates.first { $0 >= time - step } ?? candidates.last ?? time
-        }
         // The held last frame is still part of the clip, although its time is the end.
-        return sample.isHeld ? max(0, time.seconds - 0.001) : time.seconds
+        let step = CMTime(value: 1, timescale: 1000)
+        let sourceTime = sample.isHeld && !sample.isFrozen ? max(.zero, sample.sourceTime - step) : sample.sourceTime
+        guard let timeMap else { return sourceTime.seconds }
+        let time = sample.isHeld ? max(.zero, sample.localEditedTime - step) : sample.localEditedTime
+        guard let cutMap else { return time.seconds }
+        if sample.isFrozen, let shown = cutMap.segments.first(where: { $0.id == sample.segmentID }),
+           let whole = timeMap.segments.first(where: { $0.isFreeze && $0.sourceStartTime == shown.sourceStartTime }) {
+            return min(whole.startTime + (time - shown.startTime), whole.endTime - step).seconds
+        }
+        // Cuts only move later parts up, so the time before them is never earlier than the time after. A freeze of this
+        // frame is another moment.
+        let freezes = timeMap.segments.filter(\.isFreeze).map(\.startTime)
+        func played(_ source: CMTime) -> [CMTime] {
+            timeMap.editedTimes(forSourceTime: source).filter { !freezes.contains($0) }
+        }
+        var candidates = played(sourceTime)
+        // The end of a cut part belongs to no segment.
+        if candidates.isEmpty { candidates = played(sourceTime - step) }
+        return (candidates.first { $0 >= time - step } ?? candidates.last ?? time).seconds
+    }
+
+    /// Draws a replaced screen over the whole frame and takes it out of `grade`. Call it before a part of the frame is
+    /// cropped out or covered: after that, the whole replacement would be squeezed into every part.
+    package static func drawReplacedScreen(on image: inout CIImage, grade: inout Grade, at time: Double?, engine: GradeEngine) -> Bool {
+        guard let time, let replacement = grade.activePictureReplacement(at: time) else { return false }
+        image = PictureReplacementRenderer.frame(for: replacement, at: time, targetExtent: image.extent, engine: engine,
+                                                 session: grade.pictureReplacementSession)
+        // As `GradeEngine` does: ordinary SDR video that stabilisation never moves.
+        grade.pictureReplacements = []
+        grade.input = .display
+        grade.technicalLook = nil
+        grade.stabilisation.enabled = false
+        grade.stabilisationSolution = nil
+        return true
     }
 
     /// Merges explicit `grade`, `cropRectangle`, and `geometry` overrides into a single `Grade` to run through
@@ -352,6 +375,12 @@ public struct CompositePlan: Equatable, Sendable {
     public let sourceDurations: [String: CMTime]
     /// The project's callouts in time order, placed with each recording's cuts and speed changes.
     public let annotations: [CompositePlacedAnnotation]
+
+    /// The timing of a recording that this project cuts, for `CompositeSourceEditOverrides.gradeTime`. Nil without cuts.
+    public func cutMap(forSourceID id: String) -> TimelineTimeMap? {
+        guard project.source(forID: id)?.removedRanges.isEmpty == false else { return nil }
+        return clock.source(for: SourceSlotID(id))?.timeMap
+    }
 
     public init(
         project: CompositeProject,

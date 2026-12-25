@@ -1788,6 +1788,21 @@ def picture_replace_screen(cli, root):
         [extracted_frame] = [path for path in extracted.rglob("*") if path.suffix in (".jpg", ".png")]
         expect(sample_rgb(extracted_frame, None, 32, 18), f"extracted frame at {at}")
 
+    # A recording split into parts shows each part's own piece of the replacement, not all of it squeezed in.
+    halves = root / "screen-halves.mov"
+    subprocess.run(
+        ["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "color=c=blue:size=32x36:rate=30:duration=1,pad=64:36:0:0:red",
+         "-c:v", "libx264", "-pix_fmt", "yuv420p", str(halves)], check=True)
+    cli.call("picture", "replace", "set", "--file", clip, "--start", "0.5", "--end", "1.5", "--source", halves)
+    parts = json.loads(composite.read_text())
+    parts["sources"][0]["region"] = {"rect": {"x": 0, "y": 0, "width": 0.5, "height": 1}}
+    split_composite, split_frame = root / "parts.composite.json", root / "parts.png"
+    split_composite.write_text(json.dumps(parts))
+    cli.call("composite", "frame", split_frame, split_composite, "--time", "1.2")
+    for x in (24, 40):
+        expect_blue(sample_rgb(split_frame, None, x, 18), f"part of a replaced screen at {x}")
+    cli.call("history", "undo")
+
     # Picking the best frame looks at the replacement too. The clip is flat, so a detailed one wins, inside its range.
     detailed = root / "screen-detailed.mov"
     subprocess.run(

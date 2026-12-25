@@ -118,12 +118,13 @@ public enum SharedOriginalCopies: Sendable {
     ) -> Bool {
         let resolvedPath = LibraryPathKey.normalizedFilePath(source.mediaFile.resolvingSymlinksInPath().standardizedFileURL.path)
         let cachesPath = LibraryPathKey.normalizedFolderPath(URL.cachesDirectory.resolvingSymlinksInPath().standardizedFileURL.path)
-        if resolvedPath.hasPrefix(cachesPath + "/") { return true }
+        // Most disks take either letter case for the same folder.
+        if resolvedPath.lowercased().hasPrefix(cachesPath.lowercased() + "/") { return true }
         if let customCache = environment["LUTTY_CACHE_DIR"], !customCache.isEmpty {
             let customPath = LibraryPathKey.normalizedFolderPath(
                 URL(fileURLWithPath: customCache).resolvingSymlinksInPath().standardizedFileURL.path
             )
-            if resolvedPath.hasPrefix(customPath + "/") {
+            if resolvedPath.lowercased().hasPrefix(customPath.lowercased() + "/") {
                 return true
             }
         }

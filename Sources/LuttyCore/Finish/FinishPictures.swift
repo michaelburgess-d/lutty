@@ -192,6 +192,13 @@ public final class FinishPictures: Sendable {
         plain.rendering = grade.rendering
         plain.technicalLook = grade.technicalLook
         plain.autoMode = .off
+        if !grade.pictureReplacements.isEmpty {
+            // The looks are never shown on a screen that was replaced to hide it.
+            let session = PictureReplacementSession(mode: .preview)
+            await session.preloadAvailable(grade.pictureReplacements)
+            plain.pictureReplacements = grade.pictureReplacements
+            plain.pictureReplacementSession = session
+        }
         let scaled = PreviewMedia.scaled(developed.image, longEdge: 320)
         let share = max(scaled.extent.width, scaled.extent.height) / max(1, max(developed.image.extent.width, developed.image.extent.height))
         let image = engine.render(scaled, with: plain, at: developed.video?.time, includeText: false,

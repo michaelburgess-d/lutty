@@ -186,6 +186,17 @@ extension Workspace {
         if isVideo, let pixels = lastPixels {
             let image = videoGeometry.map { $0.present(pixels, using: previewEngine, input: grade.input) }
                 ?? previewEngine.videoFrame(pixels, orientation: orientation, input: grade.input)
+            if let replacement = grade.activePictureReplacement(at: playhead) {
+                // A replaced screen is ordinary video, and the tiles never show what it hides.
+                return StyleThumbnailRenderer.Photo(
+                    revision: frameRevision,
+                    image: PictureReplacementRenderer.frame(for: replacement, at: playhead, targetExtent: image.extent,
+                                                            engine: previewEngine, session: previewPictureReplacements),
+                    input: .display,
+                    rendering: grade.rendering,
+                    technicalLook: nil
+                )
+            }
             return StyleThumbnailRenderer.Photo(
                 revision: frameRevision,
                 image: image,

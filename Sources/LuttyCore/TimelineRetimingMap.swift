@@ -171,21 +171,21 @@ public struct TimelineRetimingMap: Sendable {
     /// footage has gone. One that loses footage from its middle, or gets a freeze there, becomes two, so the words after
     /// the join stay on their frames. Replacements whose footage has all gone are dropped.
     public func remap(_ replacements: [VoiceReplacement]) -> [VoiceReplacement] {
-        remapPassages(replacements, minimumDuration: VoiceReplacement.minimumDurationSeconds, coversNewFreezes: false,
+        remapPassages(replacements, minimumDuration: VoiceReplacement.minimumDurationSeconds, staysCovered: false,
                       id: \.id, start: \.start, end: \.end, sourceStart: \.sourceStart)
     }
 
-    /// Moves picture replacements as `remap(_:)` moves voice replacements. A new freeze inside one stays covered, so the
-    /// frame it holds never shows the picture that was replaced.
+    /// Moves picture replacements as `remap(_:)` moves voice replacements. Every frame that was covered stays covered: a
+    /// new freeze, and a part too short to be a replacement of its own, which its neighbour takes in.
     public func remap(_ replacements: [PictureReplacement]) -> [PictureReplacement] {
-        remapPassages(replacements, minimumDuration: PictureReplacement.minimumDurationSeconds, coversNewFreezes: true,
+        remapPassages(replacements, minimumDuration: PictureReplacement.minimumDurationSeconds, staysCovered: true,
                       id: \.id, start: \.start, end: \.end, sourceStart: \.sourceStart)
     }
 
     private func remapPassages<Item>(
         _ replacements: [Item],
         minimumDuration: Double,
-        coversNewFreezes: Bool,
+        staysCovered: Bool,
         id: WritableKeyPath<Item, UUID>,
         start: WritableKeyPath<Item, Double>,
         end: WritableKeyPath<Item, Double>,
@@ -206,37 +206,60 @@ public struct TimelineRetimingMap: Sendable {
                 return [updated]
             }
 
-            // Pieces that still follow each other as they did play the take straight through.
-            var runs: [(oldStart: Double, oldEnd: Double, newStart: Double, newEnd: Double)] = []
+            // Pieces that still follow each other as they did play the take straight through. `take` is how far into it.
+            var runs: [(oldStart: Double, oldEnd: Double, newStart: Double, newEnd: Double, take: Double)] = []
             for piece in pieces where piece.oldEnd > from + Self.epsilon && piece.oldStart < to - Self.epsilon {
                 let oldStart = max(from, piece.oldStart), oldEnd = min(to, piece.oldEnd)
                 let newStart = piece.newTime(oldStart), newEnd = piece.newTime(oldEnd)
-                guard let last = runs.last else {
-                    runs.append((oldStart, oldEnd, holdStart(newStart), newEnd))
-                    continue
-                }
-                if abs(oldStart - last.oldEnd) <= Self.shortestSpan, abs(newStart - last.newEnd) <= Self.shortestSpan {
+                if let last = runs.last, abs(oldStart - last.oldEnd) <= Self.shortestSpan,
+                   abs(newStart - last.newEnd) <= Self.shortestSpan,
+                   abs((last.newEnd - last.newStart) - (last.oldEnd - last.oldStart)) <= Self.shortestSpan {
                     runs[runs.count - 1].oldEnd = oldEnd
                     runs[runs.count - 1].newEnd = newEnd
                     continue
                 }
-                if coversNewFreezes, holdStart(newStart) < newStart { runs[runs.count - 1].newEnd = newStart }
-                runs.append((oldStart, oldEnd, newStart, newEnd))
+                if staysCovered, let hold = insertedHolds.first(where: { abs($0.end - newStart) <= Self.shortestSpan }) {
+                    if runs.isEmpty {
+                        runs.append((oldStart, oldStart, hold.start, newStart, 0))
+                    } else {
+                        runs[runs.count - 1].newEnd = newStart
+                    }
+                }
+                runs.append((oldStart, oldEnd, newStart, newEnd, oldStart - from))
+            }
+            if staysCovered {
+                var index = 0
+                while index < runs.count {
+                    let run = runs[index]
+                    guard run.newEnd - run.newStart < minimumDuration else { index += 1; continue }
+                    if index > 0, abs(runs[index - 1].newEnd - run.newStart) <= Self.shortestSpan {
+                        runs[index - 1].newEnd = run.newEnd
+                        runs.remove(at: index)
+                    } else if index + 1 < runs.count, abs(runs[index + 1].newStart - run.newEnd) <= Self.shortestSpan {
+                        runs[index + 1].take = max(-item[keyPath: sourceStart], runs[index + 1].take - (run.newEnd - run.newStart))
+                        runs[index + 1].newStart = run.newStart
+                        runs.remove(at: index)
+                    } else {
+                        if run.newEnd - run.newStart > Self.shortestSpan {
+                            runs[index].newStart = max(0, min(run.newStart, newDuration - minimumDuration))
+                            runs[index].newEnd = runs[index].newStart + minimumDuration
+                        }
+                        index += 1
+                    }
+                }
             }
 
             var isFirst = true
             return runs.compactMap { run in
                 let newStart = moved(run.oldStart, to: run.newStart)
                 let newEnd = moved(abs(to - run.oldEnd) <= Self.epsilon ? to : run.oldEnd, to: run.newEnd)
-                guard newEnd - newStart >= minimumDuration else { return nil }
+                guard newEnd - newStart >= minimumDuration - Self.epsilon else { return nil }
                 var updated = item
                 if !isFirst { updated[keyPath: id] = UUID() }
                 isFirst = false
                 updated[keyPath: start] = newStart
                 updated[keyPath: end] = newEnd
-                if run.oldStart - from > Self.epsilon {
-                    updated[keyPath: sourceStart] = item[keyPath: sourceStart] + run.oldStart - from
-                }
+                if abs(run.take) > Self.epsilon { updated[keyPath: sourceStart] = item[keyPath: sourceStart] + run.take }
                 return updated
             }
         }
