@@ -2,6 +2,10 @@
 
 **NEXT · L.** Return a still or a playable range inside a clip. From one result jump to the original timestamp, inspect nearby frames, mark a Moment or add a reviewed selection to a Reel. Reuse Media search, Find Frames and the selected project's media list.
 
+**Built.** `collection search` finds words in the subtitles of every film in a collection, and pictures when a search model is installed, and says what it covered. A video is sampled every 2 seconds, up to 600 times, instead of 24.
+
+**Left:** search in the Collections page, samples for each shot, OCR, transcripts, and qualifying the picture search on real footage.
+
 ## Replace sparse video coverage
 
 `SemanticIndexer.sampleTimes` currently caps a video at 24 samples. In a half-hour talk that gives a 72-second interval. Keep a cheap initial pass but show its coverage. Index representative frames per shot, adding samples on meaningful action, composition, slide or text changes and periodic samples across long static shots. Refine candidate ranges on demand. Retain actual presentation times. Benchmark log and HDR thumbnails with and without the normal input transform before choosing a model input.

@@ -107,6 +107,35 @@ lutty-cli frames treat original.jpg treated.jpg --still-colour video --lut Film.
 
 **Agent result.** Read `result.matches` from find. For extraction read `result.picks`, `count`, `targets`, `warnings` and output paths. Each pick has the requested time, render time, source seconds, rational render timestamp (`value`, `timescale`), zero-based target indices in `groups`, a filename and optional ranking evidence. Multiple groups can share one image. A sheet or plan file you name that already exists returns `E_EXISTS`. Use new paths or refresh a stale plan.
 
+## Collections
+
+A collection is a named, ordered choice of photos and exact film frames, saved in a Photo & Video or Reel project. Each command needs `--project`, and each file must already be in the project. Changing a collection never changes the files, their edits or another collection.
+
+```sh
+lutty-cli --project Book.luttyproj collection create "Autumn Book"
+lutty-cli --project Book.luttyproj collection add "Autumn Book" cover.jpg garden.jpg
+
+# Exact frames, by time or from a Find Frames selection with its look and credit
+lutty-cli --project Book.luttyproj collection add "Autumn Book" Film.mov --at 62.125,00:02:03.500
+lutty-cli --project Book.luttyproj collection add "Autumn Book" Film.mkv --plan picks.json --picks 1,3
+
+lutty-cli --project Book.luttyproj collection move "Autumn Book" 5 --to 1
+lutty-cli --project Book.luttyproj collection look "Autumn Book" --source Film.mov --style print --strength 0.6
+lutty-cli --project Book.luttyproj collection undo
+lutty-cli --project Book.luttyproj collection export "Autumn Book" ./book --contact-sheet
+```
+
+- `collection list` and `collection show NAME` report the collections, their pictures in order, and whether each file is `ready`, `missing` or `changed`.
+- `collection create NAME`, `collection rename NAME NEW`, `collection duplicate NAME [NEW]` and `collection delete NAME` manage them. Names ignore case and are unique in a project.
+- `collection add` puts pictures at the end, or at `--position N`. Pictures already there are left out and counted in `alreadyThere`; `--repeat` adds them again. Photos show the project's edits and film frames show the original, unless `--edits on|off` says otherwise. A saved selection keeps its own choice.
+- PICTURE is a position from 1, or an ID from `collection show`. `collection move NAME PICTURE... --to N` reorders, `collection remove NAME PICTURE...` takes pictures out, and `collection set NAME PICTURE...` changes `--rating`, `--note`, `--pin` or the frame, with `--step N` or `--at TIME`. A pinned picture keeps its number while others move. Notes are never exported.
+- `collection look NAME` sets the look over the whole collection. `--source FILE` sets one film's or photo's own look, which goes underneath. `--picture N,...` changes only those pictures, on `--layer film` or `collection`. `--strength` alone adjusts the current look and `--clear` returns to the shared one, or to none.
+- `collection source NAME FILE` switches all of a file's pictures between edited and original with `--edits`, sets a film's credit with `--title`, and takes a replaced file with `--accept`. A film is accepted only when every chosen frame is still at exactly the same time.
+- `collection search NAME TEXT` looks through the collection's own films and photos, or only `--source FILE`. It finds words in subtitle files beside a film and in its own subtitle streams, and pictures when a search model is installed. Each match gives the `seconds` to use with `collection add --at`, and `coverage` says which tracks were read, how far apart the pictures looked at were, and what could not be searched.
+- `collection undo` and `collection redo` work on every collection change in the project, and are saved with it.
+- `collection export NAME DIR` writes numbered full-size stills. `--contact-sheet` adds a labelled sheet and `--credits` adds each film's title and subtitles. A missing or changed file stops the export; `--skip-missing` leaves its pictures out and lists them under `omitted`. Nothing is overwritten.
+- `collection proof NAME FILE.pdf` writes a PDF for review with one whole picture on each page. `--page a4|a5|letter|square`, `--orientation landscape|portrait` and `--margin MM` set the page (A4 landscape and 15 mm if left out), and `--captions` adds each page's number, file name and time. `lowResolution` lists pictures printed at fewer than 150 pixels per inch. It is a proof, not a print-ready file.
+
 ## Design coverage
 
 | Area | Commands and behavior |

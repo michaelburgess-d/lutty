@@ -74,7 +74,8 @@ struct LuttyPaneMasthead: View {
 
     private var currentTabPage: TabPage {
         switch page {
-        case .media: workspace.cull.isCullMode ? .cull : .media
+        case .media:
+            workspace.collectionsActive ? .collections : (workspace.cull.isCullMode ? .cull : .media)
         case .touchUp: .touchUp
         case .picture: .frame
         case .video: .edit
@@ -180,6 +181,9 @@ extension TabPage {
                       "photo.on.rectangle.angled", "media", nil)
         case .cull: ("Cull, sort pictures and bursts", "Give the good ones five stars and reject the weak ones.",
                      "checkmark.circle", "cull", .toggleCullMode)
+        case .collections: ("Collections, ordered picture sets",
+                            "Build named sets of photos and film frames with shared Film and Collection looks.",
+                            "square.stack", "collections", nil)
         case .capture: ("Capture", RecordSection.capture.detail, "record.circle", "capture", .recordCaptureTab)
         case .stream: ("Stream", RecordSection.stream.detail, "antenna.radiowaves.left.and.right", "stream", .recordStreamTab)
         case .reel: ("Reel, build a storyboard reel",
@@ -444,6 +448,7 @@ struct LuttySectionsChevron: View {
             for: page,
             isComposite: workspace.isCompositeActive,
             isRecordStream: page == .record && workspace.loadedRecord?.section == .stream,
+            isCollections: workspace.collectionsActive,
             projectKind: workspace.activeProject?.kind
         )
         let action = tracker.action(in: scope)

@@ -242,35 +242,37 @@ extension FrameCommands {
                            subtitleFont: try fontFamily(c, "subtitle-font"))
     }
 
-    private static func treatment(_ c: Invocation, defaultColour: String) throws -> FrameOptions {
-        func layer(_ prefix: String) throws -> FrameLook? {
-            let style = prefix + "style"
-            let lut = prefix + "lut"
-            let strength = prefix + "strength"
-            guard c[style] == nil || c[lut] == nil else {
-                throw CLIError.usage("Choose either --\(style) or --\(lut).")
-            }
-            let amount = try c.number(c[strength] ?? "1", in: 0...1, label: strength)
-            if let path = c[lut] {
-                let file = url(path)
-                guard file.pathExtension.lowercased() == "cube" else {
-                    throw CLIError.usage("Supply a .cube file for --\(lut).")
-                }
-                return FrameLook(style: "lut", strength: amount, lut: file)
-            }
-            guard let name = c[style] else {
-                guard c[strength] == nil else {
-                    throw CLIError.usage("--\(strength) needs --\(style) or --\(lut).")
-                }
-                return nil
-            }
-            let selected = try c.choice(name, from: styles, label: style)
-            return selected == "original" ? nil : FrameLook(style: selected, strength: amount)
+    /// The look chosen with `--style` or `--lut`, and `--strength`.
+    static func layer(_ c: Invocation, _ prefix: String) throws -> FrameLook? {
+        let style = prefix + "style"
+        let lut = prefix + "lut"
+        let strength = prefix + "strength"
+        guard c[style] == nil || c[lut] == nil else {
+            throw CLIError.usage("Choose either --\(style) or --\(lut).")
         }
+        let amount = try c.number(c[strength] ?? "1", in: 0...1, label: strength)
+        if let path = c[lut] {
+            let file = url(path)
+            guard file.pathExtension.lowercased() == "cube" else {
+                throw CLIError.usage("Supply a .cube file for --\(lut).")
+            }
+            return FrameLook(style: "lut", strength: amount, lut: file)
+        }
+        guard let name = c[style] else {
+            guard c[strength] == nil else {
+                throw CLIError.usage("--\(strength) needs --\(style) or --\(lut).")
+            }
+            return nil
+        }
+        let selected = try c.choice(name, from: styles, label: style)
+        return selected == "original" ? nil : FrameLook(style: selected, strength: amount)
+    }
+
+    private static func treatment(_ c: Invocation, defaultColour: String) throws -> FrameOptions {
         var options = FrameOptions()
         options.stillColour = try c.choice(c["still-colour"] ?? defaultColour, from: stillColours, label: "still-colour")
-        options.filmLook = try layer("")
-        options.bookLook = try layer("book-")
+        options.filmLook = try layer(c, "")
+        options.bookLook = try layer(c, "book-")
         return options
     }
 

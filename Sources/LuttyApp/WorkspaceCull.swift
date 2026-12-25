@@ -13,6 +13,7 @@ extension Workspace {
         guard cull.isCullMode != on else { return }
         cull.isCullMode = on
         guard on else { return }
+        if collectionsLoaded { collections.close() }
         page = .media
         // Entering Cull opens its section, as a choice the person made; Reset UI collapses it again.
         LuttySectionRegistry.open("media.cull")
