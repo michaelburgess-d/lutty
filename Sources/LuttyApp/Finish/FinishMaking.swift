@@ -52,6 +52,10 @@ extension FinishScreen {
         var list: [URL]
         /// Nil when only some were sent, or the screen was opened again since.
         var set: SentSet?
+        /// Kept here, because their row in Activity can be dismissed before the Reel is made.
+        var finished: [AppExportJob] = []
+        /// Something was started that the person has not been told the end of.
+        var needsNotice = true
 
         var jobs: Set<UUID> { files.union(slides) }
     }
@@ -185,7 +189,8 @@ extension FinishScreen {
         }
         reel.clipMoments = { [weak self] url in self?.workspace.clipMoments(for: url) ?? ClipMoments() }
         reel.cameraClocks = { [weak self] in self?.workspace.cameraClocks ?? CameraClocks() }
-        reel.showsExportResult = { [weak self] in self?.isOpen == true }
+        // The notice for the whole export says why it failed, and Activity keeps it.
+        reel.showsExportResult = { true }
         reel.onFailure = { [weak workspace] in workspace?.report($0, isRecorded: true) }
         reel.onSuccess = { [weak workspace] in workspace?.succeeded(doing: $0) }
         // Published values arrive before they are set, so it is looked at afterwards.
@@ -225,6 +230,7 @@ extension FinishScreen {
         if isReelWaiting { sent?.reel = nil }
         restReel()
         await reelIfLoaded?.cancelAllWork()
+        showNotice()
     }
 
     /// The plan, when it is for `files` and the style and shape chosen now.
@@ -235,6 +241,7 @@ extension FinishScreen {
     }
 
     private func reelChanged() {
+        defer { showNotice() }
         objectWillChange.send()
         largeReelChanged()
         if let reelExport, reelExport.state == .completed {
@@ -252,8 +259,9 @@ extension FinishScreen {
 
     private func failReel(_ reason: String) {
         sent?.reel = .failed(reason)
-        // The screen shows it. Without the screen nothing else would.
-        if !isOpen { workspace.report(FailureText(doing: "export the Reel", unaffected: "Your edits are unchanged.", reason: reason)) }
+        // It has no row in Activity yet, which has to keep it once the notice has gone.
+        workspace.jobs.recordProblem(FailureText(doing: "export the Reel", unaffected: "Your edits are unchanged.", reason: reason,
+                                                 details: reason))
     }
 
     private func startReel(_ files: [URL], with reel: UnifyWorkspace) {
@@ -323,13 +331,12 @@ extension FinishScreen {
 
     private var sentJobs: [AppExportJob] {
         guard let ids = sent?.jobs, !ids.isEmpty else { return [] }
-        return workspace.exportJobs.filter { ids.contains($0.id) }
+        let live = workspace.exportJobs.filter { ids.contains($0.id) }, here = Set(live.map(\.id))
+        return live + (sent?.finished.filter { !here.contains($0.id) } ?? [])
     }
 
     /// Exports of this screen are on their way.
-    var isSending: Bool {
-        isReelWaiting || reelExport?.state.isActive == true || sentJobs.contains { [.waiting, .rendering].contains($0.status) }
-    }
+    var isSending: Bool { report?.isRunning == true }
 
     func stopSending() {
         // Waiting files first, so none of them starts when a running one stops.
@@ -342,65 +349,113 @@ extension FinishScreen {
             restReel()
             followReel()
         }
+        showNotice()
     }
 
     /// Makes only what is missing, as it was asked for.
     func retry() {
         guard let sent, !isSending else { return }
+        // It tells about the try before.
+        ExportSuccessCenter.shared.dismiss()
         if let job = sentJobs.first(where: { [.failed, .cancelled].contains($0.status) }) {
             if let group = job.groupID { workspace.retryFailedInExportGroup(group) } else { workspace.retryExport(job.id) }
         }
         if sent.makes.contains(.reel), reelFile == nil {
             self.sent?.reel = .waiting
+            self.sent?.needsNotice = true
             followReel()
             // Last, because it also reads files again that failed before.
             reelIfLoaded?.retry()
         }
     }
 
+    /// Whether the Reel is being made, was made, or why not. Nil when none was asked for.
+    private var reelState: FinishReport.Reel? {
+        guard let sent, sent.makes.contains(.reel) else { return nil }
+        switch sent.reel {
+        case .waiting: return .running
+        case .made: return .made
+        case .failed(let reason): return .failed(reason)
+        case nil: return .stopped
+        case .started:
+            switch reelExport?.state {
+            case .preparing, .rendering: return .running
+            case .completed: return .made
+            case .failed(let reason): return .failed(reason)
+            case .cancelled, nil: return .stopped
+            }
+        }
+    }
+
+    private var report: FinishReport? {
+        guard let sent else { return nil }
+        let jobs = sentJobs
+        func count(_ ids: Set<UUID>) -> FinishReport.Count {
+            let own = jobs.filter { ids.contains($0.id) }
+            return .init(asked: ids.count, done: own.count { $0.status == .done }, running: own.count { [.waiting, .rendering].contains($0.status) })
+        }
+        return FinishReport(files: count(sent.files), slides: count(sent.slides),
+                            failures: jobs.filter { $0.status == .failed }.map { .init(file: $0.destination.lastPathComponent, reason: $0.error ?? "") },
+                            reel: reelState)
+    }
+
     /// Nil while it runs, and when all of it was stopped.
     var outcome: SentOutcome? {
-        guard let sent, !isSending else { return nil }
-        let jobs = sentJobs
-        let done = jobs.filter { $0.status == .done }, failed = jobs.filter { $0.status == .failed }
-        let reelFailure: String? = switch sent.reel {
-        case .failed(let reason): reason
-        case .started: if case .failed(let reason)? = reelExport?.state { reason } else { nil }
-        default: nil
-        }
-        guard !done.isEmpty || !failed.isEmpty || reelFailure != nil || reelFile != nil else { return nil }
-
-        var outcome = SentOutcome(kind: .done, title: "")
+        guard let sent, let report, let kind = report.outcome, kind != .cancelled else { return nil }
+        let jobs = sentJobs, done = jobs.filter { $0.status == .done }
+        var outcome = SentOutcome(kind: kind, title: "")
         outcome.files = done.filter { sent.files.contains($0.id) }.map(\.destination)
         outcome.slides = done.filter { sent.slides.contains($0.id) }.map(\.destination)
         outcome.carousel = outcome.slides.isEmpty ? nil : sent.carouselFolder
         outcome.reel = reelFile
         outcome.canRetry = done.count < jobs.count || sent.makes.contains(.reel) && reelFile == nil
         if sent.makes == [.files] {
-            let report = ExportRunReport(outputs: outcome.files, done: done.count,
-                                         failures: failed.map { .init(file: $0.destination.lastPathComponent, reason: $0.error ?? "It failed.") },
-                                         cancelled: sent.files.count - done.count - failed.count,
-                                         warnings: done.flatMap(\.warnings))
-            outcome.kind = report.outcome
-            outcome.title = report.title
-            outcome.detail = ([report.detail] + report.warnings).filter { !$0.isEmpty }.joined(separator: " ")
-            return outcome
+            let run = ExportRunReport(outputs: outcome.files, done: done.count, failures: report.failures,
+                                      cancelled: sent.files.count - done.count - report.failures.count,
+                                      warnings: done.flatMap(\.warnings))
+            outcome.title = run.title
+            outcome.detail = ([run.detail] + run.warnings).filter { !$0.isEmpty }.joined(separator: " ")
+        } else {
+            outcome.title = report.title(Self.noun(of: sent.list))
+            outcome.detail = report.detail
         }
-        var missing: [String] = []
-        let files = sent.files.count - outcome.files.count, slides = sent.slides.count - outcome.slides.count
-        if files > 0 { missing.append("\(files) of \(sent.files.count) files") }
-        if slides > 0 { missing.append("\(slides) of \(sent.slides.count) slides") }
-        if sent.makes.contains(.reel), reelFile == nil { missing.append("the Reel") }
-        guard !missing.isEmpty else {
-            outcome.title = "Exported \(FinishWords.things(sent.makes, count: outcome.files.count, noun: Self.noun(of: sent.list)))"
-            return outcome
-        }
-        outcome.kind = outcome.shown.isEmpty ? .failed : .partly
-        outcome.title = "Not finished: " + missing.joined(separator: ", ")
-        var reasons = failed.prefix(3).map { "\($0.destination.lastPathComponent): \($0.error ?? "It failed.")" }
-        if let reelFailure { reasons.append("Reel: \(reelFailure)") }
-        outcome.detail = reasons.joined(separator: "\n")
         return outcome
+    }
+
+    // MARK: The notice
+
+    /// True when `jobs` were sent together with a Reel. Then one notice tells about all of it, and none about the files alone.
+    /// Called each time they have all ended, also after a Retry in Activity.
+    func takesNotice(for jobs: [UUID]) -> Bool {
+        guard let sent, sent.makes.contains(.reel), !sent.jobs.isDisjoint(with: jobs) else { return false }
+        let finished = sentJobs.filter { $0.status == .done }
+        self.sent?.finished = finished
+        self.sent?.needsNotice = true
+        showNotice()
+        return true
+    }
+
+    /// Tells once, when the files, the slides and the Reel have all ended. Nothing is said when all of it was stopped.
+    private func showNotice() {
+        guard let sent, sent.needsNotice, sent.makes.contains(.reel), !isSending else { return }
+        self.sent?.needsNotice = false
+        guard let outcome else { return }
+        let done = sentJobs.filter { $0.status == .done }
+        let findings = done.flatMap(\.deliveries).reduce(0) { $0 + $1.findingAlertCount }
+        let row = done.first.flatMap { $0.isCombinedGroup ? $0.groupID : $0.id }
+        let detail = [outcome.detail, findings > 0 ? "\(DeliveredFile.thingsToCheckPhrase(findings))." : ""]
+            .filter { !$0.isEmpty }.joined(separator: " ")
+        let seeReport: (() -> Void)? = findings > 0 ? { [weak self] in
+            if let row { self?.workspace.jobs.requestShowDeliveryReport(for: row) }
+        } : nil
+        workspace.lastCommandNotice = detail.isEmpty ? outcome.title : "\(outcome.title). \(detail)"
+        ExportSuccessCenter.shared.present(ExportSuccessNotice(
+            title: outcome.title, detail: detail, outputs: outcome.copyable, outcome: outcome.kind,
+            retry: outcome.canRetry ? { [weak self] in self?.retry() } : nil,
+            findingsCount: findings, warnings: Array(Set(done.flatMap(\.warnings))).sorted(),
+            seeReport: seeReport
+        ))
+        if outcome.kind == .done, findings == 0 { workspace.revealAfterExport(outcome.copyable) }
     }
 
     func showInFinder() {
