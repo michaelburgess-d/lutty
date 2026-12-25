@@ -71,7 +71,6 @@ enum SharedCommands {
                 let restored = try SharedOriginalCopies.restoreFromKeptCopy(item: item, copyURL: copyURL)
                 originalURL = restored.url
                 restoredFromCopy = true
-                _ = try? await SharedHistoryStore.shared.updateOriginal(id: item.id, url: restored.url)
             } catch {
                 throw CLIError.failed("E_MEDIA", error.localizedDescription)
             }
@@ -125,6 +124,11 @@ enum SharedCommands {
             await opened.libraryStore.checkpointAndClose()
         } catch {
             throw ProjectWorkspaceBridge.mapProjectError(error)
+        }
+        // The project it was shared from needs the old place to relink the file. Until then, the next try finds the
+        // file that was just put back.
+        if restoredFromCopy, !resolved.projectMayListOldPlace {
+            _ = try? await SharedHistoryStore.shared.updateOriginal(id: item.id, url: originalURL)
         }
 
         return [
@@ -268,7 +272,7 @@ enum SharedCommands {
     static func runCopyWorker() async {
         _ = Darwin.signal(SIGHUP, SIG_IGN)
         _ = Darwin.setpriority(PRIO_PROCESS, 0, 10)
-        await Task.detached(priority: .background) {
+        _ = await Task.detached(priority: .background) {
             await SharedOriginalCopies.drainPending(in: .shared)
         }.value
     }

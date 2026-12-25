@@ -711,7 +711,7 @@ def export_quick(cli, root):
             "originalFileSize": worker_stat.st_size,
             "originalModifiedSeconds": int(worker_stat.st_mtime_ns // 1_000_000_000),
             "originalModifiedNanoseconds": int(worker_stat.st_mtime_ns % 1_000_000_000),
-            "originalInode": worker_stat.st_ino,
+            "projectPath": str(reopened_proj.resolve()),
             "pendingCopy": True,
             "edit": {},
         }],
@@ -734,6 +734,20 @@ def export_quick(cli, root):
     worker_item = worker_listed["items"][0]
     assert worker_item["id"] == worker_entry_id and worker_item["hasKeptCopy"] is True, worker_item
     assert Path(worker_item["keptCopyPath"]).read_bytes() == shared_photo_bytes
+
+    # While the project it was shared from still exists, opening the copy in another one keeps the old place in the
+    # list. Only that place lets the first project relink the file.
+    worker_photo.unlink()
+    worker_opened = cli.call(
+        "shared", "open", worker_entry_id, "--project", root / "worker-reopened.luttyproj",
+        without_workspace=True, env_overrides={"LUTTY_STATE_DIR": str(worker_state)},
+    )
+    assert worker_opened["restoredFromCopy"] is True, worker_opened
+    worker_after = cli.call(
+        "shared", "list", without_workspace=True,
+        env_overrides={"LUTTY_STATE_DIR": str(worker_state)},
+    )
+    assert worker_after["items"][0]["originalPath"] == worker_item["originalPath"], worker_after
 
     # Trimmed clip + `export run --enqueue`: Reel creation (`unify run`) adds nothing to Shared,
     # exporting a trimmed clip via `--enqueue` records one entry, `shared open` preserves the trim,

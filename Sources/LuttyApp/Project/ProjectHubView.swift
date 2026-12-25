@@ -758,7 +758,7 @@ private struct ProjectHubSharedSection: View {
                     .optionTooltip(
                         "Clear List",
                         detail: totalCopyBytes > 0
-                            ? "Empties this list and deletes kept copies after asking. Your originals and exported files stay where they are."
+                            ? "Empties this list and deletes kept copies after asking. Projects and exported files stay where they are."
                             : "Empties this list after asking. Your originals and exported files stay where they are."
                     )
                 }
@@ -855,6 +855,8 @@ private struct SharedItemTile: View {
             destination.map {
                 "Shared for \($0) \(relativeDate). Click to reopen with the edit it was shared with."
             } ?? "Shared \(relativeDate). Click to reopen with the edit it was shared with."
+        } else if resolved.isOriginalUnmountedVolume {
+            "The original’s drive or card isn’t connected. Click to reopen from its kept copy."
         } else {
             "The original is gone. Click to reopen from its kept copy."
         }
