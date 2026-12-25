@@ -2494,6 +2494,7 @@ final class Workspace: ObservableObject {
                 oldValue.look?.id != grade.look?.id || oldValue.unresolvedCreativeStyle != grade.unresolvedCreativeStyle ||
                 oldValue.technicalLook?.id != grade.technicalLook?.id ||
                 oldValue.unresolvedTechnicalStyle != grade.unresolvedTechnicalStyle || oldValue.strength != grade.strength ||
+                oldValue.lookLink != grade.lookLink ||
                 oldValue.crop != grade.crop || oldValue.cropRectangle != grade.cropRectangle ||
                 oldValue.customCropRatio != grade.customCropRatio || oldValue.cropVariants != grade.cropVariants ||
                 oldValue.geometry != grade.geometry || oldValue.stabilisation != grade.stabilisation ||
@@ -2513,9 +2514,16 @@ final class Workspace: ObservableObject {
                         continuousEditKey(from: oldValue, to: grade)
                     }
                     let gesture = merge == nil ? nil : sliderGesture
-                    if editHistory.record([EditHistoryChange(media: selection, before: oldValue, after: grade)],
+                    var recordedChanges = [EditHistoryChange(media: selection, before: oldValue, after: grade)]
+                    let linkedChanges = LinkedLooks.propagating(&recordedChanges) { id in
+                        linkedLookMembers(for: id)
+                    }
+                    if editHistory.record(recordedChanges,
                                           label: intent.label, scope: intent.scope, coalescingKey: merge,
                                           gesture: gesture) {
+                        if !linkedChanges.isEmpty {
+                            applyLinkedLookChanges(linkedChanges)
+                        }
                         automation.capture(asset: selection, before: oldValue, after: grade,
                                            title: intent.label,
                                            mergeKey: merge.map { key in gesture.map { "\(key)#\($0)" } ?? key },

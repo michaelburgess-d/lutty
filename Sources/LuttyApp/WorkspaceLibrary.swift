@@ -695,6 +695,7 @@ extension Workspace {
         MissingMediaResolver.SavedEditState(
             input: edit.input,
             look: edit.look,
+            lookLink: edit.lookLink,
             technical: edit.technical,
             strength: edit.strength,
             crop: edit.crop,
@@ -773,6 +774,7 @@ extension Workspace {
         restored.rendering = edit.rendering.flatMap(LogRendering.init(rawValue:)) ?? .standard
         restored.look = libraryStyle(edit.look)
         if restored.look == nil { restored.unresolvedCreativeStyle = edit.look }
+        restored.lookLink = edit.lookLink
         restored.strength = edit.strength
         restored.crop = FrameCrop(rawValue: edit.crop) ?? .original
         restored.cropRectangle = edit.rectangle
@@ -965,7 +967,7 @@ extension Workspace {
         }
         return files.map { file in
             let grade = resolvedGrade(for: file)
-            var fingerprint = (try? encoder.encode(libraryEdit(grade, bookmark: nil))) ?? Data()
+            var fingerprint = (try? encoder.encode(libraryEdit(grade, bookmark: nil, includeLookLink: false))) ?? Data()
             fingerprint += Data(grade.styleLayers.compactMap(\.styleKey).compactMap { layerStyles[$0]?.id.uuidString }
                 .joined(separator: "|").utf8)
             var linked: [Cube?] = [grade.look, grade.technicalLook]
@@ -981,7 +983,7 @@ extension Workspace {
         stripped.reelCover = nil
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
-        var data = (try? encoder.encode(libraryEdit(stripped, bookmark: nil))) ?? Data()
+        var data = (try? encoder.encode(libraryEdit(stripped, bookmark: nil, includeLookLink: false))) ?? Data()
         if let auto = grade.autoAdjustment, let autoData = try? encoder.encode(auto) {
             data += autoData
         }
@@ -994,12 +996,14 @@ extension Workspace {
     private func libraryEdit(
         _ decision: Grade,
         bookmark: Data?,
-        unknownFields: [String: LibraryJSONValue] = [:]
+        unknownFields: [String: LibraryJSONValue] = [:],
+        includeLookLink: Bool = true
     ) -> LibrarySnapshot.Edit {
         .init(
             bookmark: bookmark,
             input: decision.input.rawValue,
             look: styleToken(decision.look) ?? decision.unresolvedCreativeStyle,
+            lookLink: includeLookLink ? decision.lookLink : nil,
             technical: styleToken(decision.technicalLook) ?? decision.unresolvedTechnicalStyle,
             strength: decision.strength,
             crop: decision.crop.rawValue,

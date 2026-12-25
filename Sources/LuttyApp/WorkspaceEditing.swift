@@ -562,7 +562,18 @@ extension Workspace {
     func applyGradeChanges(_ changes: [EditHistoryChange], grades: [URL: Grade], label: String, scope: EditScope,
                            moments: [URL: ClipMoments] = [:], enhance: EnhanceRecording? = nil,
                            recordAutomation: Bool = true) {
-        guard editHistory.record(changes, label: label, scope: scope) else { return }
+        var recordedChanges = changes
+        var recordedGrades = grades
+        let linked = LinkedLooks.propagating(&recordedChanges) { id in
+            linkedLookMembers(for: id)
+        }
+        for change in recordedChanges where recordedGrades[change.media] != nil {
+            recordedGrades[change.media] = change.after
+        }
+        for change in linked {
+            recordedGrades[change.media] = change.after
+        }
+        guard editHistory.record(recordedChanges, label: label, scope: scope) else { return }
         if recordAutomation, let target = automation.recordingAsset,
            let change = changes.first(where: { $0.media == target }) {
             let momentsChange = change.beforeMoments != change.afterMoments ? (change.beforeMoments, change.afterMoments) : nil
@@ -572,7 +583,7 @@ extension Workspace {
         applyingEditHistory = true
         defer { applyingEditHistory = false }
         let styles = currentStyles
-        for (url, prepared) in grades {
+        for (url, prepared) in recordedGrades {
             let decision = prepared.refreshingStyles(styles)
             decisions[url] = decision
             if url == selection {
@@ -592,6 +603,136 @@ extension Workspace {
         }
         scheduleLibraryWrite()
         refreshActiveShotMatchStale()
+    }
+
+    // MARK: - Linked Looks
+
+    /// False while a file's persisted SQLite edits have not loaded yet, so linked-look updates never overwrite them.
+    func isLibraryFileLoaded(_ file: URL) -> Bool {
+        !saveEnabled || loadedLibraryFiles.contains(LibraryPathKey.normalizedFilePath(file.path))
+    }
+
+    /// Reads `lookLink` without building a full `Grade`, keeping slider drags and UI checks fast on large libraries.
+    func lookLinkID(for file: URL) -> UUID? {
+        if file == selection { return grade.lookLink }
+        if let decision = decisions[file] { return decision.lookLink }
+        guard isLibraryFileLoaded(file) else { return nil }
+        return librarySlice.edits[LibraryPathKey.normalizedFilePath(file.path)]?.lookLink
+    }
+
+    /// Loaded files in the open project belonging to linked look group `id`.
+    func linkedLookMembers(for id: UUID) -> [URL: Grade] {
+        var members: [URL: Grade] = [:]
+        for file in media where isLibraryFileLoaded(file) && lookLinkID(for: file) == id {
+            members[file] = resolvedGrade(for: file)
+        }
+        return members
+    }
+
+    /// Writes extra linked-look changes produced during a single-file `grade` edit.
+    func applyLinkedLookChanges(_ changes: [EditHistoryChange]) {
+        let styles = currentStyles
+        for change in changes {
+            let decision = change.after.refreshingStyles(styles)
+            decisions[change.media] = decision
+            saveDecision(decision, for: change.media)
+        }
+    }
+
+    /// Count of other loaded files in the open project sharing `file`'s linked look. Zero for a singleton group.
+    func linkedLookOtherCount(for file: URL) -> Int {
+        guard let id = lookLinkID(for: file) else { return 0 }
+        var count = 0
+        for other in media where other != file && lookLinkID(for: other) == id {
+            count += 1
+        }
+        return count
+    }
+
+    /// True when `file` shares a linked look with at least one other file.
+    func isLookLinked(_ file: URL) -> Bool {
+        linkedLookOtherCount(for: file) > 0
+    }
+
+    /// Links the looks of `targets` (two or more files) using the look of `lead`, defaulting to the file on screen
+    /// when selected or the first selected file in display order.
+    func linkLooks(_ targets: Set<URL>, lead: URL? = nil, completion: (@MainActor (Int) -> Void)? = nil) {
+        let ordered = orderedLinkTargets(targets, lead: lead)
+        guard ordered.count >= 2 else { return }
+        if saveEnabled {
+            let unloaded = ordered.filter { !isLibraryFileLoaded($0) }
+            if !unloaded.isEmpty {
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    await self.loadLibrarySlice(forFiles: unloaded)
+                    self.commitLinkLooks(ordered.filter { self.isLibraryFileLoaded($0) }, completion: completion)
+                }
+                return
+            }
+        }
+        commitLinkLooks(ordered, completion: completion)
+    }
+
+    private func orderedLinkTargets(_ targets: Set<URL>, lead: URL?) -> [URL] {
+        var ordered = LibrarySelection.ordered(targets, shown: visibleMedia, library: media)
+        let chosenLead = lead.flatMap { targets.contains($0) ? $0 : nil }
+            ?? selection.flatMap { targets.contains($0) ? $0 : nil }
+        if let chosenLead, let index = ordered.firstIndex(of: chosenLead), index > 0 {
+            ordered.remove(at: index)
+            ordered.insert(chosenLead, at: 0)
+        }
+        return ordered
+    }
+
+    private func commitLinkLooks(_ ordered: [URL], completion: (@MainActor (Int) -> Void)?) {
+        guard ordered.count >= 2 else { return }
+        let changes = LinkedLooks.linking(ordered) { resolvedGrade(for: $0) }
+        guard !changes.isEmpty else {
+            completion?(0)
+            return
+        }
+        let grades = Dictionary(uniqueKeysWithValues: changes.map { ($0.media, $0.after) })
+        applyGradeChanges(changes, grades: grades, label: "Link Look", scope: .styles, recordAutomation: false)
+        reportWorkflowStatus("Linked look across \(ordered.count) files.")
+        completion?(ordered.count)
+    }
+
+    /// Takes `targets` out of their linked look groups while keeping each file's current look unchanged.
+    func unlinkLooks(_ targets: Set<URL>, completion: (@MainActor (Int) -> Void)? = nil) {
+        let ordered = LibrarySelection.ordered(targets, shown: visibleMedia, library: media)
+        guard !ordered.isEmpty else { return }
+        if saveEnabled {
+            let unloaded = ordered.filter { !isLibraryFileLoaded($0) }
+            if !unloaded.isEmpty {
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    await self.loadLibrarySlice(forFiles: unloaded)
+                    self.commitUnlinkLooks(ordered.filter { self.isLibraryFileLoaded($0) }, completion: completion)
+                }
+                return
+            }
+        }
+        commitUnlinkLooks(ordered, completion: completion)
+    }
+
+    private func commitUnlinkLooks(_ ordered: [URL], completion: (@MainActor (Int) -> Void)?) {
+        let linkedTargets = ordered.filter { isLookLinked($0) }
+        guard !linkedTargets.isEmpty else {
+            completion?(0)
+            return
+        }
+        let changes = LinkedLooks.unlinking(linkedTargets) { resolvedGrade(for: $0) }
+        guard !changes.isEmpty else {
+            completion?(0)
+            return
+        }
+        let grades = Dictionary(uniqueKeysWithValues: changes.map { ($0.media, $0.after) })
+        applyGradeChanges(changes, grades: grades, label: "Unlink Look", scope: .styles, recordAutomation: false)
+        let message = linkedTargets.count == 1
+            ? "Unlinked look on \(mediaTitle(linkedTargets[0]))."
+            : "Unlinked look on \(linkedTargets.count) files."
+        reportWorkflowStatus(message)
+        completion?(linkedTargets.count)
     }
 
     func commitMoments(_ moments: ClipMoments, for file: URL, label: String) {
