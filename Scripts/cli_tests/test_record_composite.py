@@ -1781,7 +1781,7 @@ def composite_cli(cli, root):
         "composite", "annotation", "edit", proj_path, "step-late",
         "--start", "0.1",
         "--text", "Now first",
-        "--color", "#38C7FF",
+        "--color", "#52EB8C",
         "--emit-workflow", ann_wf,
         without_workspace=True,
     )

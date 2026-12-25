@@ -132,7 +132,7 @@ struct CompositeRenderTests {
             frameDurationSeconds: 1.0 / 30.0
         )
 
-        // Full frame: source (0.75, 0.35 top-left) -> canvas (0.75, 0.65 bottom-left) is yellow.
+        // Full frame: the middle of the callout is yellow.
         let fullAnnotated = CompositeRenderer.compose(
             layout: unborderedLayout,
             sources: [.focus: splitSource],
@@ -140,7 +140,7 @@ struct CompositeRenderTests {
             annotationContext: activeContext
         )
         let fullAnnotatedPx = RenderedPixels(fullAnnotated, canvas: canvas, engine: engine)
-        let fullSpot = fullAnnotatedPx[0.75, 0.65]
+        let fullSpot = fullAnnotatedPx[0.75, 0.35]
         #expect(fullSpot.r > 180 && fullSpot.g > 180 && fullSpot.b < 80)
 
         // Cropped via focusRegion (right half x: 0.5...1.0): source u=0.75 maps to canvas x=0.50!
@@ -152,14 +152,14 @@ struct CompositeRenderTests {
             annotationContext: activeContext
         )
         let croppedAnnotatedPx = RenderedPixels(croppedAnnotated, canvas: canvas, engine: engine)
-        let reprojectedSpot = croppedAnnotatedPx[0.50, 0.65]
-        let oldSpotAfterCrop = croppedAnnotatedPx[0.85, 0.65]
+        let reprojectedSpot = croppedAnnotatedPx[0.50, 0.35]
+        let oldSpotAfterCrop = croppedAnnotatedPx[0.85, 0.35]
         #expect(reprojectedSpot.r > 180 && reprojectedSpot.g > 180 && reprojectedSpot.b < 80)
         #expect(oldSpotAfterCrop.g > 180 && oldSpotAfterCrop.r < 80)
 
         // Layout change: slot moves to right half (x: 0.5, w: 0.5, h: 1.0, fit: .fit).
         // Source (0.75, 0.35 top-left) inside an 80x80 source fitted into 40x80 (centered vertically at y: 20...60)
-        // lands at canvas x = 40 + 0.75*40 = 70 (0.875), top-left y = 20 + 0.35*40 = 34 -> bottom-left y = 46 (0.575).
+        // lands at canvas x = 40 + 0.75*40 = 70 (0.875), y = 20 + 0.35*40 = 34 (0.425).
         let shiftedLayout = CompositeLayout(
             id: "test-right-half",
             name: "Right Half",
@@ -182,7 +182,7 @@ struct CompositeRenderTests {
             annotationContext: activeContext
         )
         let shiftedPx = RenderedPixels(shiftedAnnotated, canvas: canvas, engine: engine)
-        let shiftedSpot = shiftedPx[0.875, 0.575]
+        let shiftedSpot = shiftedPx[0.875, 0.425]
         let emptyLeft = shiftedPx[0.25, 0.50]
         #expect(shiftedSpot.r > 180 && shiftedSpot.g > 180 && shiftedSpot.b < 80)
         #expect(emptyLeft.r < 20 && emptyLeft.g < 20 && emptyLeft.b < 20)

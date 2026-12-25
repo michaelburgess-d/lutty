@@ -72,17 +72,10 @@ struct CompositeAnnotationsOverlay: View {
     private func boxAnnotationView(item: CompositeAnnotationCanvasItem, isSelected: Bool) -> some View {
         let annotation = item.annotation
         let rawRect = item.displayRect
-        let hitRect: CGRect = if annotation.kind == .step {
-            let side = max(24, min(rawRect.width, rawRect.height))
-            CGRect(x: rawRect.midX - side * 0.5, y: rawRect.midY - side * 0.5, width: side, height: side)
-        } else {
-            CGRect(
-                x: rawRect.minX,
-                y: rawRect.minY,
-                width: max(20, rawRect.width),
-                height: max(20, rawRect.height)
-            )
-        }
+        let side = max(24, min(rawRect.width, rawRect.height))
+        let hitRect = annotation.kind == .step
+            ? CGRect(x: rawRect.midX - side * 0.5, y: rawRect.midY - side * 0.5, width: side, height: side)
+            : CGRect(x: rawRect.minX, y: rawRect.minY, width: max(20, rawRect.width), height: max(20, rawRect.height))
 
         ZStack(alignment: .topLeading) {
             // Move target + selection ring
