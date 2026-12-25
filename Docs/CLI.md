@@ -512,7 +512,7 @@ Choose the mode on the camera under Setup › USB › USB Connection Mode. **Rem
 ```sh
 # Is a camera connected, and in which mode?
 lutty-cli --json camera detect
-# The newest five-star photo with a look, sized for WhatsApp
+# The newest photo with a look, sized for WhatsApp
 lutty-cli camera latest ~/Desktop --look warm
 # Copy today's five-star photos and check every byte
 lutty-cli camera card pull ~/Pictures/Selects --date 2026-12-22 --min-rating 5
@@ -532,13 +532,13 @@ Lutty puts every setting it changed back when a command ends. The exceptions say
 | Clips | `camera record [DIR] --seconds S [--log on\|off]` |
 | Focus | `camera focus [X Y] [--frame FILE.jpg]`, with X and Y from 0 to 1 and the origin at the top left |
 | Card | `camera card days`, `camera card list`, `camera card mark pick\|5\|reject\|unmarked\|camera NAME...` and `camera card pull DIR [NAME...]`, filtered with `--date`, `--from`, `--to`, `--kind`, `--min-rating`, `--protected`, `--marked` and `--limit`. `camera card thumbnail NAME FILE.jpg [--large]` saves one small picture. |
-| Newest photo | `camera latest DIR [--card VOLUME \| --from photos\|iphone] [--look … \| --recipe-file …] [--target whatsapp\|whatsapp-hd\|instagram-feed\|instagram-story\|full-size] [--count N] [--new] [--newest] [--raw]` |
+| Newest photo | `camera latest DIR [--card VOLUME \| --from photos\|iphone] [--look … \| --recipe-file …] [--target whatsapp\|whatsapp-hd\|instagram-feed\|instagram-story\|full-size] [--count N] [--new] [--starred] [--raw]` |
 | Looks in the camera | `camera looks list`, `camera looks send FILE.cube`, `camera looks bake DIR`, `camera looks monitor SLOT` and `camera looks remove SLOT` |
 | Wireless | `camera receive setup`, `camera receive DIR --seconds S`, `camera receive status` and `camera receive off` |
 
 Marks from the Camera page, or from `camera card mark`, are kept on this Mac and win over the camera's stars. Nothing is written to the card, and `camera` forgets the choice. For `--min-rating`, five stars given in Lutty count as 5, and a reject or cleared stars as 0. `camera card list` shows such a choice as `mark`. `camera latest` counts those stars, leaves rejects out, and gives each photo's `mark`.
 
-`camera latest` takes the newest five-star photos first and the newest photo of any kind when there is none. `chosen` in the result says which. `--new` skips photos it has already delivered, and `--newest` ignores stars. The finished files hold no location, serial number or owner name.
+`camera latest` takes the newest photos that are not rejected. `--starred` takes the newest five-star photos instead, and gives `E_NO_PHOTO` when there are none. `chosen` in the result says which. `--new` skips photos it has already delivered. The finished files hold no location, serial number or owner name.
 
 `camera looks bake` turns a look or recipe into a table the camera can show. Effects a table cannot hold, such as a vignette, are listed in `leftOut`. The look then changes the camera's screen and live view. A recorded S-Log3 clip stays S-Log3.
 

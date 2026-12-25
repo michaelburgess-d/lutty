@@ -8,8 +8,8 @@ extension CameraCommands {
     private static let lookValues = ["look", "strength", "recipe-file", "saved"]
 
     static let latestCommand = Command(
-        "camera latest DIR [--card VOLUME | --from photos|iphone] \(lookOptions) [--auto default|auto|color|tone|off] [--target whatsapp|whatsapp-hd|instagram-feed|instagram-story|full-size] [--count N] [--new] [--newest] [--raw]",
-        1...1, values: common + lookValues + ["card", "from", "auto", "target", "count"], flags: ["new", "newest", "raw"])
+        "camera latest DIR [--card VOLUME | --from photos|iphone] \(lookOptions) [--auto default|auto|color|tone|off] [--target whatsapp|whatsapp-hd|instagram-feed|instagram-story|full-size] [--count N] [--new] [--starred] [--raw]",
+        1...1, values: common + lookValues + ["card", "from", "auto", "target", "count"], flags: ["new", "starred", "newest", "raw"])
 
     static let bakeCommand = Command(
         "camera looks bake DIR \(lookOptions) [--name NAME] [--points 17|33] [--input cine|sgamut3] [--send [--slot 1-16] [--replace]] [--dry-run]",
@@ -68,7 +68,7 @@ extension CameraCommands {
     private struct Choice: Sendable {
         var count: Int
         var onlyNew: Bool
-        var ignoresStars: Bool
+        var onlyStarred: Bool
         var which: RollFile
 
         /// Stops listing as soon as the answer cannot change: lists arrive newest first.
@@ -76,23 +76,25 @@ extension CameraCommands {
                    hasCameraStars: Bool = true)
             async throws -> (photos: [Fetched], reason: String, listing: Double) {
             let start = ContinuousClock.now
-            var photos: [RollItem] = [], starred: [RollItem] = []
+            var photos: [RollItem] = []
             // Stars given and pictures rejected in Lutty count as they do on the Camera page.
             let marks = await RollMarkStore.standard.all()
             func mark(_ item: RollItem) -> MediaMark { MediaMark(chosen: marks[item.id], cameraStars: item.rating) }
-            // Photos and iPhones carry no camera-side stars, so without Lutty picks the newest photos decide at once.
-            let mayHaveStars = !ignoresStars && (hasCameraStars || marks.values.contains(.pick))
             for try await items in roll.items() {
-                photos = items.filter { $0.kind == .photo && mark($0) != .reject }
+                // Photos and iPhones carry no stars of their own.
+                if onlyStarred, !hasCameraStars, !marks.values.contains(.pick) { break }
+                photos = items.filter { $0.kind == .photo && (onlyStarred ? mark($0) == .pick : mark($0) != .reject) }
                 if onlyNew {
                     let new = await RollHistoryStore.standard.isNew(photos)
                     photos.removeAll { !new.contains($0.id) }
                 }
-                starred = mayHaveStars ? photos.filter { mark($0) == .pick } : []
-                if starred.count >= count || (!mayHaveStars && photos.count >= count) { break }
+                if photos.count >= count { break }
             }
-            let chosen = (starred.isEmpty ? photos : starred).prefix(count)
+            let chosen = photos.prefix(count)
             guard !chosen.isEmpty else {
+                if onlyStarred {
+                    throw CLIError.failed("E_NO_PHOTO", "No \(onlyNew ? "new " : "")photo \(words.place) has five stars. Leave out --starred to take the newest.")
+                }
                 throw CLIError.failed("E_NO_PHOTO", onlyNew ? "Every photo \(words.place) was already delivered or rejected."
                     : "\(words.subject) has no photos, or all of them were rejected.")
             }
@@ -112,16 +114,18 @@ extension CameraCommands {
                 }
                 fetched.append(Fetched(item: item, mark: mark(item), file: file, seconds: CameraCommands.seconds(.now - start)))
             }
-            return (fetched, starred.isEmpty ? "newest" : "five-stars", listing)
+            return (fetched, onlyStarred ? "five-stars" : "newest", listing)
         }
     }
 
     static func latest(_ c: Invocation, workspace: String?) async throws -> Any {
+        // --newest is what it does by itself now, and stays for older scripts.
+        guard c["starred"] == nil || c["newest"] == nil else { throw CLIError.usage("Use --starred or --newest, not both.") }
         let names = QuickDelivery.Target.allCases.map(\.rawValue)
         let target = QuickDelivery.Target(rawValue: try c.choice(c["target"] ?? "whatsapp", from: names, label: "target")) ?? .whatsApp
         let auto = try c["auto"].map { try c.choice($0, from: AutoMode.allCases.map(\.rawValue), label: "auto") }
         let choice = Choice(count: try c.integer(c["count"] ?? "1", in: 1...100, label: "count"), onlyNew: c["new"] != nil,
-                            ignoresStars: c["newest"] != nil, which: c["raw"] != nil ? .best : .quick)
+                            onlyStarred: c["starred"] != nil, which: c["raw"] != nil ? .best : .quick)
         // A mistake in the look must show before the camera is opened.
         let look = try LookChoice(c, workspace: workspace)
         let folder = url(c.arguments[0])

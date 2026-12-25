@@ -126,7 +126,8 @@ final class DeskHandover: ObservableObject {
                 if Task.isCancelled { return }
                 if opensNow { break }
                 let phoneAway = (error as? PhotosError)?.isWaitingForPhone == true
-                if phoneAway || await wentAway(item.id) {
+                let isAway = if phoneAway { true } else { await wentAway(item.id) }
+                if isAway {
                     if phoneAway || isPhone {
                         stuck.formUnion(left.map(\.id))
                     } else {

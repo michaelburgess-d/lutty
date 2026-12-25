@@ -860,11 +860,9 @@ final class CameraDesk: ObservableObject {
         roll.replace(items + sources.received(without: items), new: new)
         sort()
         if !hasActed {
-            // The newest photo in Photos or on the iPhone is what the person came for.
-            let first = receiver.isOn || source != .camera ? .all : roll.firstPile
-            // Five-star pictures may only turn up among the older days, while the rest is on screen.
-            if first != pile, wasEmpty || rows.pictures.isEmpty || (listing == .reading && first == .picks) {
-                show(first)
+            // The newest picture is what the person came for. Five-star ones are one key away.
+            if pile != .all {
+                show(.all)
                 return workAhead()
             }
         }
@@ -923,9 +921,10 @@ final class CameraDesk: ObservableObject {
 
     /// Said once, before anything else happens.
     var readyText: String? {
-        guard !hasActed, pile == .picks, roll.newFiveStarCount > 0 else { return nil }
+        guard !hasActed, pile != .picks, roll.newFiveStarCount > 0 else { return nil }
         let count = roll.newFiveStarCount
-        return count == 1 ? "1 five-star \(noun(starred)) is ready" : "\(count) five-star \(noun(starred)) are ready"
+        return count == 1 ? "1 five-star \(noun(starred)) is ready. Press 1 to see it."
+            : "\(count) five-star \(noun(starred)) are ready. Press 1 to see them."
     }
 
     private func noun(_ items: [RollItem]) -> String {

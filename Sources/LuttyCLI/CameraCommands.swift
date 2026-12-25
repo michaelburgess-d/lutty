@@ -795,9 +795,9 @@ enum CameraCommands {
           lutty-cli camera latest ./share --target instagram-feed --count 3 --new
           lutty-cli camera latest ./share --card /Volumes/Untitled --saved "My look" --raw
           lutty-cli camera latest ./share --from photos --look warm
-          It takes the newest five-star photo, or the newest photo if none has five stars,
-          applies the look and writes a finished sRGB JPEG. --newest ignores the stars.
-          Five stars given on the Camera page of the app count too, and rejects are left out.
+          It takes the newest photo that is not rejected, applies the look and writes a
+          finished sRGB JPEG. --starred takes the newest five-star photo instead. Five stars
+          given on the Camera page of the app count too.
           It works with the camera in Remote Shoot mode, in Mass Storage mode, and with a
           card in a reader. --card names a volume or folder when there are several.
           --from photos takes the photo from Apple Photos, and --from iphone from an
