@@ -153,6 +153,37 @@ struct CompositePlannerTests {
             #expect(try JSONDecoder().decode(CompositeProject.self, from: JSONEncoder().encode(twice)) == twice)
             #expect(throws: (any Error).self) { try CompositePlanner.removing([0..<60], from: take, sourceEdits: edits) }
         }
+
+        // After a cut back to a redo marker, footage before the start doesn't count as something left to show.
+        let recut = CompositeProject(
+            id: "redo", name: "Redo", sources: [CompositeSource(id: "cam", path: "/cam.mov", role: .camera, offsetSeconds: -5, durationSeconds: 15)],
+            scenes: [CompositeScene(id: "a", startSeconds: 0, layoutID: "camera", cameraSourceID: "cam")])
+        #expect(throws: (any Error).self) { try CompositePlanner.removing([0..<10], from: recut) }
+        #expect(try CompositePlanner.plan(CompositePlanner.removing([0..<9], from: recut)).duration == TimelineEdits.roundedTime(1))
+
+        // A gap and a frozen frame from Video stay where they are, and a cut through either is refused.
+        var paused = TimelineEdits()
+        let camLength = TimelineEdits.roundedTime(20)
+        let isSplit = paused.split(at: TimelineEdits.roundedTime(14), sourceDuration: camLength)
+            && paused.split(at: TimelineEdits.roundedTime(16), sourceDuration: camLength)
+        try #require(isSplit)
+        let gapID = try #require(paused.segments(sourceDuration: camLength).first { $0.sourceStartTime == TimelineEdits.roundedTime(14) }?.id)
+        let hasGap = paused.delete(segmentID: gapID, sourceDuration: camLength, rippleDelete: false)
+        try #require(hasGap)
+        let freezeID = paused.insertFreezeFrame(at: TimelineEdits.roundedTime(5), duration: TimelineEdits.roundedTime(2), sourceDuration: camLength)
+        try #require(freezeID != nil)
+        let pausedEdits = ["cam": CompositeSourceEditOverrides(timeMap: paused.timeMap(sourceDuration: camLength), timeline: paused)]
+        let still = CompositeProject(
+            id: "still", name: "Still",
+            sources: [CompositeSource(id: "cam", path: "/cam.mov", role: .camera, durationSeconds: 20),
+                      CompositeSource(id: "scr", path: "/scr.mov", role: .screen, durationSeconds: 22)],
+            scenes: [CompositeScene(id: "a", startSeconds: 0, layoutID: "presenter", focusSourceID: "scr", cameraSourceID: "cam")])
+        #expect(throws: (any Error).self) { try CompositePlanner.removing([4..<7], from: still, sourceEdits: pausedEdits) }
+        #expect(throws: (any Error).self) { try CompositePlanner.removing([15..<17], from: still, sourceEdits: pausedEdits) }
+        let clear = try CompositePlanner.plan(CompositePlanner.removing([2..<3], from: still, sourceEdits: pausedEdits), sourceEdits: pausedEdits)
+        let clearMap = try #require(clear.clock.source(for: "cam")?.timeMap)
+        #expect(clearMap.editedDuration == TimelineEdits.roundedTime(21))
+        #expect(clearMap.segments.filter { $0.kind != .clip }.map(\.startTime.seconds) == [4, 15])
     }
 
     /// A recording of a class: gallery, then code, then a learner, then code again. Cuts move the code earlier.
@@ -185,6 +216,17 @@ struct CompositePlannerTests {
         }
         #expect(try shown(cutting: []) == ["s1", "s1", "s2", "s2", "s3", "s3", "s4", "s4"])
         #expect(try shown(cutting: [0..<5, 15..<30]) == ["s1", "s2", "s4", "s4"])
+        // A scene made to start late hides the learner until then, before and after a cut.
+        let onTime = project
+        project.scenes[2].startSeconds = 25
+        #expect(try shown(cutting: []) == ["s1", "s1", "s2", "s2", nil, "s3", "s4", "s4"])
+        #expect(try shown(cutting: [0..<5]) == ["s1", "s2", "s2", nil, "s3", "s4", "s4"])
+        // Trimming silence after a passage was removed moves scenes only by what was still playing.
+        let tidied = CompositeRegions.applyCleanupPreset(
+            .screenOnly, to: try CompositePlanner.removing([1..<4], from: onTime), silenceTrim: (start: 5, end: 35))
+        #expect(tidied.scenes.map(\.startSeconds) == [0, 5, 15, 25])
+        #expect(tidied.scenes.map(\.focusSourceID) == ["s1", "s2", "s3", "s4"])
+        project = onTime
         // A stretch whose scene was deleted stays hidden, wherever cuts move it.
         project.scenes.removeAll { $0.id == "scene-s3" }
         #expect(try shown(cutting: [0..<5]) == ["s1", "s2", "s2", nil, nil, "s4", "s4"])

@@ -550,7 +550,8 @@ struct CompositeTimeline: View {
                 let isTitleCard = planned.titleCard != nil || planned.layout.id == "title-card"
 
                 Button {
-                    composite.selectScene(planned.sceneID, seekToStart: true)
+                    composite.selectScene(planned.sceneID)
+                    composite.seek(to: planned.startTime.seconds)
                 } label: {
                     HStack(spacing: 3) {
                         if case .crossfade = planned.transitionIn {
@@ -617,7 +618,7 @@ struct CompositeTimeline: View {
 
             // Stretch transition markers for multi-stretch single-recording regions (Plan 81)
             if composite.hasSingleRecordingRegions {
-                ForEach(stretchTransitionMarkers(in: plannedScenes), id: \.sceneID) { marker in
+                ForEach(Array(stretchTransitionMarkers(in: plannedScenes).enumerated()), id: \.offset) { _, marker in
                     let x = CGFloat(NLETimelineGeometry.x(forTime: marker.timeSeconds, pixelsPerSecond: pixelsPerSecond))
                     ZStack(alignment: .top) {
                         Rectangle()

@@ -1801,7 +1801,7 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
         guard !marks.isEmpty else { return clipMoments }
 
         let inferredMaxMarkLocal = marks
-            .map { $0.timeSeconds - camera.offsetSeconds }
+            .map { Self.nativeTime(for: camera, atMasterSeconds: $0.timeSeconds) }
             .filter { $0.isFinite && $0 >= 0 }
             .max()
         let resolvedDurationSeconds: Double
@@ -1824,7 +1824,7 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
         let trail = CMTime(value: 3, timescale: 1)
 
         for mark in marks {
-            let localSeconds = mark.timeSeconds - camera.offsetSeconds
+            let localSeconds = Self.nativeTime(for: camera, atMasterSeconds: mark.timeSeconds)
             guard localSeconds.isFinite, localSeconds >= 0 else { continue }
             let point = TimelineEdits.roundedTime(localSeconds)
             guard TimelineTimeMath.isTimelineTime(point), point >= .zero, point < sourceDuration else {

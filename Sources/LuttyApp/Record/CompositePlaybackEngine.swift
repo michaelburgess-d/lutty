@@ -103,6 +103,7 @@ final class CompositePlaybackEngine: ObservableObject {
         let offsetMillis: Int64
         let trimStartMillis: Int64?
         let trimEndMillis: Int64?
+        let removedRanges: [CompositeRemovedRange]
         let hasCustomTimeMap: Bool
     }
 
@@ -396,6 +397,7 @@ final class CompositePlaybackEngine: ObservableObject {
             let offsetMillis: Int64
             let trimStartMillis: Int64?
             let trimEndMillis: Int64?
+            let removedRanges: [CompositeRemovedRange]
             let hasCustomTimeMap: Bool
         }
         var groupNeedsVideo: [BaseChannelGroup: Bool] = [:]
@@ -416,6 +418,7 @@ final class CompositePlaybackEngine: ObservableObject {
                 offsetMillis: offsetMillis,
                 trimStartMillis: trimStartMillis,
                 trimEndMillis: trimEndMillis,
+                removedRanges: source.removedRanges,
                 hasCustomTimeMap: hasCustomTimeMap
             )
             if !isStill && source.role.isVisual {
@@ -449,6 +452,7 @@ final class CompositePlaybackEngine: ObservableObject {
                     offsetMillis: item.baseGroup.offsetMillis,
                     trimStartMillis: item.baseGroup.trimStartMillis,
                     trimEndMillis: item.baseGroup.trimEndMillis,
+                    removedRanges: item.baseGroup.removedRanges,
                     hasCustomTimeMap: item.baseGroup.hasCustomTimeMap
                 )
                 newChannelKeyBySourceID[item.source.id] = channelKey

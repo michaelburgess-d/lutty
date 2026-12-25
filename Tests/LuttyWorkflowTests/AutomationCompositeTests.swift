@@ -132,6 +132,25 @@ struct AutomationCompositeTests {
             $0.removedRanges == [CompositeRemovedRange(startSeconds: 2.0, endSeconds: 5.0)]
         })
 
+        // Changing regions after a passage was removed keeps the cut, and the scenes in step with it.
+        let recording = CompositeProject(
+            name: "Class", sources: [CompositeSource(id: "class", path: "/class.mp4", role: .screen, durationSeconds: 20)],
+            scenes: [CompositeScene(id: "scene-1", startSeconds: 0, layoutID: "screen", focusSourceID: "class")])
+        let stretches = [("s1", 0.0, 10.0), ("s2", 10, 20)].map { id, start, end in
+            CompositeRegionStretch(id: id, startSeconds: start, endSeconds: end, regions: [
+                CompositeDetectedRegion(id: "r1", role: .screen, rect: .full, confidence: 0.95),
+            ])
+        }
+        let regions = AutomationCompositeStep(title: "Use Regions", change: .applyRegions(
+            recordingPath: "/class.mp4", stretches: stretches, hideIgnoredRegions: true, ignoreStyle: nil))
+        for order in [[removeStep, regions], [regions, removeStep]] {
+            let replayed = try Self.saved(order).applyingComposite(to: recording)
+            #expect(replayed.scenes.map(\.startSeconds) == [0, 7])
+            #expect(replayed.sources.count == 2 && replayed.sources.allSatisfy {
+                $0.removedRanges == [CompositeRemovedRange(startSeconds: 2.0, endSeconds: 5.0)]
+            })
+        }
+
         // A replay that can't be applied fails with the thrown message rather than skipping.
         let wholeTake = try Self.saved([
             AutomationCompositeStep(title: "Remove All", change: .removePassage(startSeconds: 0.0, endSeconds: 15.0)),

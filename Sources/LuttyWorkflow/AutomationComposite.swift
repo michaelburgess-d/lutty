@@ -520,6 +520,26 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             rebuilt.marks = project.marks
             rebuilt.redoMarkers = project.redoMarkers
             rebuilt.sourceSessionDirectory = project.sourceSessionDirectory
+            // The recording keeps its trims and removed passages, and its scenes their place, as in the app.
+            if let existing = project.sources.first(where: { $0.path == recordingPath }) {
+                for index in rebuilt.sources.indices where rebuilt.sources[index].path == recordingPath {
+                    rebuilt.sources[index].offsetSeconds = existing.offsetSeconds
+                    rebuilt.sources[index].trimStartSeconds = existing.trimStartSeconds
+                    rebuilt.sources[index].trimEndSeconds = existing.trimEndSeconds
+                    rebuilt.sources[index].removedRanges = existing.removedRanges
+                }
+                let start = max(0, existing.offsetSeconds)
+                for index in rebuilt.scenes.indices {
+                    let native = rebuilt.scenes[index].startSeconds
+                    rebuilt.scenes[index].startSeconds = native <= 1e-6
+                        ? start : max(start, CompositeProject.masterTime(for: existing, atNativeSeconds: native))
+                }
+                // Scenes that a trim or cut left no time for.
+                let starts = rebuilt.scenes.map(\.startSeconds)
+                rebuilt.scenes = rebuilt.scenes.indices.filter { index in
+                    index + 1 >= starts.count || starts[index + 1] > starts[index] + 1e-6
+                }.map { rebuilt.scenes[$0] }
+            }
             return rebuilt
 
         case let .cleanupPreset(preset, silenceTrimStart, silenceTrimEnd, hideIgnoredRegionsOverride):
@@ -582,7 +602,14 @@ public extension CompositeProject {
         sourceEdits: [String: CompositeSourceEditOverrides] = [:]
     ) throws -> CompositeProject {
         try steps.reduce(self) { current, step in
-            try step.applying(to: current, sourceDurations: sourceDurations, sourceEdits: sourceEdits)
+            // A step may give a recording's sources new IDs. What is known about the file still holds.
+            func known<Value>(_ values: [String: Value]) -> [String: Value] {
+                current.sources.reduce(into: values) { result, source in
+                    guard result[source.id] == nil else { return }
+                    result[source.id] = sources.first { $0.path == source.path && values[$0.id] != nil }.flatMap { values[$0.id] }
+                }
+            }
+            return try step.applying(to: current, sourceDurations: known(sourceDurations), sourceEdits: known(sourceEdits))
         }
     }
 }

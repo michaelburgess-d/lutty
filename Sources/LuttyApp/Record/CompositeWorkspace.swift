@@ -186,7 +186,8 @@ final class CompositeWorkspace: ObservableObject {
     @Published var lastExportDelivery: DeliveredFile?
     @Published var lastCompletedExportJobID: UUID?
     @Published var exportError: String?
-    @Published private(set) var notice: String?
+    @Published private(set) var notice: String? { didSet { noticeSeverity = .info } }
+    /// Set after `notice`, which starts each one as information.
     @Published private(set) var noticeSeverity: LuttyNoticeSeverity = .info
     @Published private(set) var passageMarkStart: Double?
     @Published private(set) var videoTimingMismatchWarning: String?
@@ -508,7 +509,6 @@ final class CompositeWorkspace: ObservableObject {
         readFoundFiles(since: sources)
         passageMarkStart = nil
         notice = nil
-        noticeSeverity = .info
     }
 
     func redo() {
@@ -542,7 +542,6 @@ final class CompositeWorkspace: ObservableObject {
         readFoundFiles(since: sources)
         passageMarkStart = nil
         notice = nil
-        noticeSeverity = .info
     }
 
     /// Undoing or redoing Find File… gives a source another file.
@@ -639,7 +638,6 @@ final class CompositeWorkspace: ObservableObject {
         exportError = nil
         retryLastExport = nil
         notice = nil
-        noticeSeverity = .info
         passageMarkStart = nil
         videoTimingMismatchWarning = nil
         exportProgress = 0
@@ -675,7 +673,6 @@ final class CompositeWorkspace: ObservableObject {
 
     func dismissNotice() {
         notice = nil
-        noticeSeverity = .info
     }
 
     /// The export under way, for the header on both Compose and Export.
@@ -1438,7 +1435,6 @@ final class CompositeWorkspace: ObservableObject {
         }
         passageMarkStart = nil
         seek(to: 0)
-        noticeSeverity = .info
         notice = "Cut composition back to the redo marker."
     }
 
@@ -1448,11 +1444,14 @@ final class CompositeWorkspace: ObservableObject {
 
     func markPassageStartDisabledReason() -> String? {
         guard hasCuttableRecordings, duration > 0 else { return "Add a recording first." }
+        if isEditingRegions { return "Finish the regions first." }
+        if isEditingFocusRegion { return "Finish the focus region first." }
+        if isExporting { return "Wait until the export is finished." }
         return nil
     }
 
     func removePassageDisabledReason(at time: Double? = nil) -> String? {
-        guard hasCuttableRecordings, duration > 0 else { return "Add a recording first." }
+        if let reason = markPassageStartDisabledReason() { return reason }
         guard let mark = passageMarkStart else { return "Mark the start of the passage first." }
         let playhead = time ?? currentTime
         guard abs(playhead - mark) >= 0.01 else { return "Move the playhead to the end of the passage." }
@@ -1477,9 +1476,10 @@ final class CompositeWorkspace: ObservableObject {
     }
 
     func removeMarkedPassage() {
-        guard let mark = passageMarkStart else { return }
+        guard removePassageDisabledReason() == nil, let mark = passageMarkStart else { return }
+        pause()
         let start = min(mark, currentTime)
-        let end = max(mark, currentTime)
+        let end = min(duration, max(mark, currentTime))
         guard end - start >= 0.01 else { return }
         let edits = sourceEditsProvider?(project.sources) ?? [:]
         do {
@@ -1499,14 +1499,13 @@ final class CompositeWorkspace: ObservableObject {
             seek(to: start)
             let removed = Self.removedDurationText(end - start)
             let message = "Removed \(removed) from every recording. ⌘Z brings it back."
-            noticeSeverity = .info
             notice = message
             onStatusNotice?(message)
             luttyAnnounce(message, group: "composite.passage")
         } catch {
             let reason = FailureText.plainReason(for: error)
-            noticeSeverity = .warning
             notice = reason
+            noticeSeverity = .warning
             onStatusNotice?(reason)
             luttyAnnounce(reason, urgent: true, group: "composite.passage")
         }
@@ -2892,6 +2891,8 @@ final class CompositeWorkspace: ObservableObject {
                 sourceEdits: edits,
                 speechRanges: primaryVoiceSpeechRanges
             )
+            // A mark placed before the video changed length may not be where the person put it.
+            if passageMarkStart != nil, compiled.duration != plan?.duration { passageMarkStart = nil }
             plan = compiled
             planError = nil
             playback.update(

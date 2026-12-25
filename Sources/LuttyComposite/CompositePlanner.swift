@@ -743,7 +743,9 @@ public enum CompositePlanner {
             ))
         }
 
-        plannedScenes = scenesFollowingRegions(plannedScenes, in: project, clock: clock, totalDuration: totalDuration)
+        plannedScenes = scenesFollowingRegions(
+            plannedScenes, in: project, clock: clock, totalDuration: totalDuration,
+            sourceDurations: sourceDurations, sourceEdits: sourceEdits)
 
         // 5. Plan audio voices with primary voice, duplicate suppression, non-primary default off, and music ducking.
         let plannedAudioVoices = planAudioVoices(
@@ -769,14 +771,16 @@ public enum CompositePlanner {
 
     // MARK: - Regions After Cuts
 
-    /// A region covers one stretch of its recording. Cutting the recording moves that stretch, so scenes can end up
-    /// over footage their regions don't cover, which draws nothing. There, use the scene made for that footage.
-    /// Where no scene was made for it, the picture stays empty: that footage may be something the person took out.
+    /// A region covers one stretch of its recording. Cutting the recording in Video moves that stretch, so scenes can
+    /// end up over footage their regions don't cover, which draws nothing. There, use the scene that the footage had
+    /// before those cuts. Where that scene left it empty it stays empty: the person may have hidden it on purpose.
     private static func scenesFollowingRegions(
         _ scenes: [CompositePlannedScene],
         in project: CompositeProject,
         clock: MultiSourceTimelineClock,
-        totalDuration: CMTime
+        totalDuration: CMTime,
+        sourceDurations: [String: CMTime],
+        sourceEdits: [String: CompositeSourceEditOverrides]
     ) -> [CompositePlannedScene] {
         let sources = Dictionary(project.sources.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
 
@@ -789,13 +793,35 @@ public enum CompositePlanner {
         }
         let bounded = scenes.map(boundedSources)
         let regionSources = Dictionary(bounded.joined().map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }).values
-        guard !regionSources.isEmpty else { return scenes }
+        guard regionSources.contains(where: { sourceEdits[$0.id]?.timeMap != nil }) else { return scenes }
+        let uncutMaps = Dictionary(uniqueKeysWithValues: regionSources.map {
+            ($0.id, effectiveTimeMap(for: $0, duration: sourceDurations[$0.id], sourceEdits: [:]))
+        })
 
         func covers(_ candidates: [CompositeSource], at time: CMTime) -> Bool {
             candidates.allSatisfy { source in
                 guard let sample = clock.sampleTime(for: SourceSlotID(source.id), at: time) else { return true }
                 return sample.isHeld || source.region?.covers(timeSeconds: sample.sourceTime.seconds) == true
             }
+        }
+
+        /// The scene that showed this footage before it was cut in Video, if its regions cover the footage.
+        func sceneMadeForFootage(under candidates: [CompositeSource], at time: CMTime) -> Int? {
+            for source in candidates where sourceEdits[source.id]?.timeMap != nil {
+                guard let sample = clock.sampleTime(for: SourceSlotID(source.id), at: time), !sample.isHeld else { continue }
+                let played = uncutMaps[source.id].flatMap { $0 }.map { $0.editedTimes(forSourceTime: sample.sourceTime).first }
+                    ?? sample.sourceTime
+                guard let played else { continue }
+                let master = TimelineTimeMath.add(TimelineEdits.roundedTime(source.offsetSeconds), played)
+                // Scenes are planned on the shorter, cut video, so the last ones may end early or not play at all.
+                guard let index = scenes.lastIndex(where: { $0.startTime <= master }),
+                      master < scenes[index].endTime || scenes[index].endTime >= totalDuration,
+                      !bounded[index].isEmpty,
+                      bounded[index].allSatisfy({ $0.path == source.path }),
+                      covers(bounded[index], at: time) else { continue }
+                return index
+            }
+            return nil
         }
 
         // Every moment where the footage under a scene can change stretch: region edges and cuts.
@@ -821,7 +847,7 @@ public enum CompositePlanner {
             for (start, end) in zip(edges, edges.dropFirst()) where end > start {
                 let middle = CMTimeMultiplyByRatio(start + end, multiplier: 1, divisor: 2)
                 let shown = covers(bounded[index], at: middle) ? index
-                    : scenes.indices.first { !bounded[$0].isEmpty && covers(bounded[$0], at: middle) } ?? index
+                    : sceneMadeForFootage(under: bounded[index], at: middle) ?? index
                 if let last = result.last, last.sceneID == scenes[shown].sceneID, last.endTime == start {
                     result[result.count - 1] = last.timed(from: last.startTime, to: end, transitionIn: last.transitionIn)
                 } else {
@@ -1027,6 +1053,8 @@ public enum CompositePlanner {
             dur = duration
         } else if let stored = source.durationSeconds, stored.isFinite, stored > 0 {
             dur = TimelineEdits.roundedTime(stored)
+        } else if let customMap, TimelineTimeMath.isTimelineTime(customMap.sourceDuration), customMap.sourceDuration > .zero {
+            dur = customMap.sourceDuration
         } else {
             return customMap
         }
@@ -1074,7 +1102,7 @@ public enum CompositePlanner {
         var cut = timeline
         // The same cuts must give an equal plan each time, or the preview would reload its sound.
         var count = 0
-        cut.keepOnly(sourceRanges: kept, sourceDuration: duration) {
+        cut.keepOnly(sourceRanges: kept, sourceDuration: duration, keepsGaps: true) {
             count += 1
             return deterministicSegmentUUID(forSourceID: "\(source.id)#cut\(count)")
         }

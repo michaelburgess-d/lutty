@@ -1452,7 +1452,10 @@ public enum CompositeRegions {
                     }
 
                     if let validStart {
-                        let delta = validStart - previousTrimStart
+                        // Footage already removed doesn't move anything when the trim passes over it.
+                        let removed = referenceSources.first?.removedSeconds(
+                            from: min(previousTrimStart, validStart), to: max(previousTrimStart, validStart)) ?? 0
+                        let delta = validStart - previousTrimStart - (validStart >= previousTrimStart ? removed : -removed)
                         if abs(delta) > 1e-9 {
                             let eps = 1e-6
                             for idx in updated.scenes.indices {

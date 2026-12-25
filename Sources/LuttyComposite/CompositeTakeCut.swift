@@ -27,10 +27,15 @@ extension CompositePlanner {
 
         var next = project
         var expected: [String: CMTime] = [:]
+        var leavesSomething = false
+        // A freeze or gap can't be cut in two. Refuse the cut rather than let one recording slip.
+        func slips(_ source: CompositeSource) -> LuttyError {
+            let name = source.label ?? URL(fileURLWithPath: source.path).lastPathComponent
+            return .message("\(name) has a gap or a frozen frame at the cut, so it would slip out of step. Nothing was cut.")
+        }
         for index in project.sources.indices {
             let source = project.sources[index]
-            guard !source.isStillImage, source.role != .music, source.role != .background,
-                  let timeline = before.clock.source(for: SourceSlotID(source.id)) else { continue }
+            guard source.isTakeRecording, let timeline = before.clock.source(for: SourceSlotID(source.id)) else { continue }
             var length = timeline.timeMap.editedDuration
             var removed = source.removedRanges
             for hole in holes {
@@ -38,6 +43,8 @@ extension CompositePlanner {
                 let end = TimelineEdits.roundedTime(hole.endSeconds) - timeline.masterOffset
                 let from = max(.zero, start), to = min(timeline.timeMap.editedDuration, end)
                 if to > from {
+                    guard !timeline.timeMap.segments.contains(where: { $0.kind != .clip && $0.startTime < to && $0.endTime > from })
+                    else { throw slips(source) }
                     length = length - (to - from)
                     removed += nativeRanges(playedFrom: from, to: to, in: timeline.timeMap)
                 }
@@ -46,11 +53,13 @@ extension CompositePlanner {
             }
             next.sources[index].removedRanges = merged(removed)
             expected[source.id] = length
+            // What is left may all be before the start, after a cut back to a redo marker.
+            if (TimelineEdits.roundedTime(next.sources[index].offsetSeconds) + length) > .zero, length > .zero { leavesSomething = true }
         }
         guard next.sources.map(\.removedRanges) != project.sources.map(\.removedRanges) else {
             throw LuttyError.message("No recording plays there, so nothing was cut.")
         }
-        guard expected.values.contains(where: { $0 > .zero }) else {
+        guard leavesSomething else {
             throw LuttyError.message("That would remove the whole take, so nothing was cut.")
         }
         for hole in holes.reversed() { next.closeHole(from: hole.startSeconds, to: hole.endSeconds) }
@@ -59,12 +68,7 @@ extension CompositePlanner {
         for source in project.sources {
             guard let length = expected[source.id],
                   let actual = after.clock.source(for: SourceSlotID(source.id))?.timeMap.editedDuration else { continue }
-            // A freeze or gap can't be cut in two. Refuse the cut rather than let one recording slip.
-            guard abs((actual - length).seconds) < 0.001 else {
-                let name = source.label ?? URL(fileURLWithPath: source.path).lastPathComponent
-                throw LuttyError.message(
-                    "\(name) has a gap or a frozen frame at the cut, so it would slip out of step. Nothing was cut.")
-            }
+            guard abs((actual - length).seconds) < 0.001 else { throw slips(source) }
         }
         return next
     }
@@ -86,7 +90,7 @@ extension CompositePlanner {
         var recordings: [CompositeSource] = []
         var seenPaths: Set<String> = []
         for source in project.sources {
-            guard !source.isStillImage, source.role != .music, source.role != .background else { continue }
+            guard source.isTakeRecording else { continue }
             let key = source.resolvedURL(relativeTo: baseDirectory).path
             guard seenPaths.insert(key).inserted else { continue }
             recordings.append(source)
@@ -263,8 +267,13 @@ extension CompositePlanner {
 public extension CompositeProject {
     /// True when at least one recording in the take can be cut by Remove Passage.
     var hasCuttableRecordings: Bool {
-        sources.contains { !$0.isStillImage && $0.role != .music && $0.role != .background }
+        sources.contains(where: \.isTakeRecording)
     }
+}
+
+private extension CompositeSource {
+    /// Whether this is one of the take's recordings, which are always cut together.
+    var isTakeRecording: Bool { !isStillImage && role != .music && role != .background }
 }
 
 private extension CompositeProject {

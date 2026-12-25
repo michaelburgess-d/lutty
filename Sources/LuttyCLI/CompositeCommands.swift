@@ -2394,23 +2394,7 @@ enum CompositeCommands {
                 throw CLIError.usage("--end must be greater than --start.")
             }
             let baseDirectory = effectiveBaseDirectory(for: project, projectURL: projectURL)
-            let existingSources = project.sources.filter {
-                FileManager.default.fileExists(atPath: $0.resolvedURL(relativeTo: baseDirectory).path)
-            }
-            var sourceDurations: [String: CMTime] = [:]
-            if !existingSources.isEmpty {
-                let probeProject = CompositeProject(
-                    name: project.name,
-                    sources: existingSources,
-                    sourceSessionDirectory: project.sourceSessionDirectory
-                )
-                let probes = try await probeMetadata(for: probeProject, baseDirectory: baseDirectory)
-                for source in existingSources {
-                    if let duration = probes[source.id]?.duration, duration.isNumeric, duration > .zero {
-                        sourceDurations[source.id] = duration
-                    }
-                }
-            }
+            let sourceDurations = try await probedDurations(for: project, baseDirectory: baseDirectory)
             let sourceEdits: [String: CompositeSourceEditOverrides]
             if let workspace {
                 let lock = try await WorkspaceLock.acquire(WorkspaceState.path(workspace))
@@ -2445,6 +2429,13 @@ enum CompositeCommands {
 
         default:
             throw CLIError.usage("Unsupported scene action '\(action)'.")
+        }
+
+        // Written first, so a workflow that can't be written leaves the project alone.
+        let workflowPath: String? = if let emitPath = command["emit-workflow"], let emittedStep {
+            try emitCompositeWorkflowStep(emittedStep, to: emitPath)
+        } else {
+            nil
         }
 
         var historyRecorded = false
@@ -2483,12 +2474,6 @@ enum CompositeCommands {
             historyRecorded = true
         } else {
             try saveProject(project, to: projectURL)
-        }
-
-        let workflowPath: String? = if let emitPath = command["emit-workflow"], let emittedStep {
-            try emitCompositeWorkflowStep(emittedStep, to: emitPath)
-        } else {
-            nil
         }
 
         var response: [String: Any] = [
@@ -2890,6 +2875,19 @@ enum CompositeCommands {
         let workflow: AutomationWorkflow?
     }
 
+    /// How long each source file that exists plays, by source ID.
+    private static func probedDurations(for project: CompositeProject, baseDirectory: URL) async throws -> [String: CMTime] {
+        let existing = project.sources.filter {
+            FileManager.default.fileExists(atPath: $0.resolvedURL(relativeTo: baseDirectory).path)
+        }
+        guard !existing.isEmpty else { return [:] }
+        let probeProject = CompositeProject(
+            name: project.name, sources: existing, sourceSessionDirectory: project.sourceSessionDirectory)
+        return try await probeMetadata(for: probeProject, baseDirectory: baseDirectory).compactMapValues { probe in
+            probe.duration.flatMap { $0.isNumeric && $0 > .zero ? $0 : nil }
+        }
+    }
+
     private static func prepareExecution(
         projectArgument: String,
         command: Invocation,
@@ -2901,23 +2899,7 @@ enum CompositeCommands {
 
         let workflow = try resolveOptionalWorkflow(command)
         if let workflow {
-            var preDurations: [String: CMTime] = [:]
-            let preExisting = project.sources.filter {
-                FileManager.default.fileExists(atPath: $0.resolvedURL(relativeTo: baseDirectory).path)
-            }
-            if !preExisting.isEmpty {
-                let probeProject = CompositeProject(
-                    name: project.name,
-                    sources: preExisting,
-                    sourceSessionDirectory: project.sourceSessionDirectory
-                )
-                let probes = try await probeMetadata(for: probeProject, baseDirectory: baseDirectory)
-                for source in preExisting {
-                    if let duration = probes[source.id]?.duration, duration.isNumeric, duration > .zero {
-                        preDurations[source.id] = duration
-                    }
-                }
-            }
+            let preDurations = try await probedDurations(for: project, baseDirectory: baseDirectory)
             let preEdits: [String: CompositeSourceEditOverrides]
             if let workspace {
                 let state = try await WorkspaceLock.acquire(WorkspaceState.path(workspace)).load()
