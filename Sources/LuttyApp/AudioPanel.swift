@@ -147,6 +147,10 @@ struct AudioPanel: View {
             // section-inventory: header
             clearerSpeech
         }
+        if workspace.showsLevelDialogue {
+            // section-inventory: header
+            LevelDialogueButton(workspace: workspace, fullWidth: true)
+        }
         Group {
             if !workspace.isVideo || workspace.selection == nil {
                 // section-inventory: header

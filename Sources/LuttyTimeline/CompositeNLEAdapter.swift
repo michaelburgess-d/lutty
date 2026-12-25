@@ -175,10 +175,7 @@ public enum CompositeNLEAdapter {
     }
 
     private static func editedDuration(for source: CompositeSource, rawDuration: Double) -> Double {
-        guard !source.isStillImage, rawDuration > 0 else { return max(0, rawDuration) }
-        let trimStart = min(rawDuration, max(0, source.trimStartSeconds ?? 0))
-        let trimEnd = min(rawDuration, source.trimEndSeconds ?? rawDuration)
-        return trimEnd > trimStart ? (trimEnd - trimStart) : rawDuration
+        source.playedSeconds(ofDuration: rawDuration)
     }
 
     // MARK: - Scenes & Transitions

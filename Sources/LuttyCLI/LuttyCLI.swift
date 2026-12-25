@@ -66,6 +66,16 @@ struct LuttyCLI {
                 else { print(FrameCommands.help) }
                 return
             }
+            if args == ["help", "examples"] {
+                if forceJSON { try emit(["ok": true, "result": ScenarioHelp.overviewGuide]) }
+                else { print(ScenarioHelp.overviewHelp) }
+                return
+            }
+            if args.count == 2, args.first == "help", let example = ScenarioHelp.matching(args[args.index(after: args.startIndex)]) {
+                if forceJSON { try emit(["ok": true, "result": ScenarioHelp.guide(for: example)]) }
+                else { print(example.text) }
+                return
+            }
             if args.first == "help" {
                 let query = args.dropFirst()
                 if query == ["--all"] {
@@ -145,6 +155,7 @@ struct LuttyCLI {
         return """
         Usage: lutty-cli [--json] [--project PATH.luttyproj | --workspace FILE] COMMAND
         Find Frames — run lutty-cli help frames for subtitle search, smart picks, still extraction, styles and LUTs.
+        Worked examples — run lutty-cli help examples, or lutty-cli help \(ScenarioHelp.topicList).
         Use capabilities for the versioned command and preset inventory.
         Use help COMMAND or help --all for machine-readable command details.
         State commands require --project PATH.luttyproj or an explicit --workspace FILE.
