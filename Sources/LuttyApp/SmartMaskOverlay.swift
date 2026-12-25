@@ -156,7 +156,8 @@ struct SmartMaskOverlay: View {
         let tokens = config.promptTokenCount
         let atPointLimit = tokens + 1 > SmartMaskPrompt.maximumTokens
         let atBoxLimit = tokens + 2 > SmartMaskPrompt.maximumTokens
-        let showDimmedPassive = !isEditing && !config.prompts.isEmpty && workspace.viewerMaskOverlay != nil
+        let showDimmedPassive = !isEditing && !config.prompts.isEmpty
+            && (workspace.viewerMaskOverlay.map { $0.colourHighlight == nil } ?? false)
 
         if isEditing || showDimmedPassive {
             GeometryReader { proxy in

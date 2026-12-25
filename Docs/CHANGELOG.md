@@ -4,9 +4,32 @@ Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet u
 
 ## Unreleased
 
+- **A stopped screen comes back** — Stream restarts a dropped screen feed once while on air. If it can't, Lutty removes the frozen picture, marks Screen not ready, and offers Restart Screen and Choose Screen.
+- **Your class setup is remembered** — New Live Stream projects start on the layout you last taught with, and Choose Screen… opens your saved screens.
+- **Live Stream and Composite changes are kept** — Closing a project with changed slides, layout or stream settings asks you to save.
+- **Steadier live classes** — A lost camera's picture is removed, you're told once, and it comes back when the camera does. Lutty keeps the Mac awake on air, finishes a recording before the Mac sleeps, and pauses analysis while you're on air or recording.
+- **Improved drafts keep your edits** — The draft remembers only what it changed, so you can turn parts off or compare with the original. It trims silence only when every voice is silent, and never crops the camera.
+- **Callouts** — Add text, boxes and arrows to a Composite.
+- **Copy for WhatsApp** — Press Shift-Command-E to export and copy in one step, then paste. Lutty warns you when a clip is over 16 MB. Instagram photos now fill the frame around the people in them.
+- **Photos and iPhone on the Camera page** — Choose Photos or iPhone at the top to pick, style and send your newest photos and clips. Originals are never changed.
+- **The newest picture comes first** — Camera opens on the newest picture, and 1 shows the five-star ones. `camera latest` takes the newest photo, and `--starred` the newest five-star one.
+- **Photos and iPhone from the command line** — `photos list` and `photos fetch` copy the newest items, and `camera latest --from photos` or `--from iphone` finishes one with a look.
+- **Transcript editing (first version)** — Transcribe a video on this Mac in Text › Transcript, then click words to cut them from picture and sound together. Suggested filler words and long pauses can be listened to before you cut. Each change is one Undo step. `lutty-cli transcript analyze|show|review|apply` does the same. A take recorded as separate camera and screen files can't be cut this way yet, and Lutty says why.
+- **Virtual copies** — A second version of a photo or video with its own edit, without copying the file, in Photo & Video projects. Copies export under their own names, and Undo brings back a deleted one. `lutty-cli media copy list|create|delete`.
+- **Files that moved are followed** — When a file is moved or renamed while its project is open, Lutty finds it with its edits, or offers Find File…. Edits are no longer moved to a file the project doesn't show.
+- **Reel covers, GIF and WebP are checked** — After export, for size and frame count. `export inspect` checks GIF and WebP too.
+- **Relinking updates everything** — Record attachments, snapshots and Shot Match references follow in the same Undo step. The command line matches `/private` paths, and names that differ only in capitals where the disk ignores case.
+- **Safer project replacement and masks** — A failed Save As puts the old project back in one step. Video whose picture starts late no longer gets false mask warnings. Replaying Composite scenes with an opening title card shifts the recording and no longer covers it.
+- **Undo says why** — When a step can't be taken back.
+- **Command list for scripts** — `help --all --json` describes every command.
+- **Exports from the command line say when they fail** — `lutty-cli export` returns an error if any file wasn't written, and still lists the ones that were. `export quick` repeats only an export that worked.
+- **Undo works between commands in a project** — `lutty-cli --project X history undo` takes back an earlier command's edit, and refuses if you have changed the same thing in Lutty since.
 - **Files, a carousel and a Reel in one press** — Style & Send now takes your five-star videos too, and makes separate files, numbered slides and a short Reel together.
 - **Put files in order** — Drag files in Style & Send, or press ⌥← and ⌥→, to set the order of the carousel and Reel, and see each file as its slide or Reel shot.
-- **Match Light** — Press M in Style & Send to give the other files the light of one, and each keeps its own look.
+- **Match Light** — Press M in Style & Send to give the other files the light of one. Each keeps its own look, and files from a different scene are left alone, with the reason.
+- **Linked looks** — Link several files, and changing the look of one changes them all, until you unlink them.
+- **Pick a colour and change it** — Click a colour in the picture to change its hue, saturation or brightness, see the area it covers, and draw a brightness curve in Light.
+- **Auto remembers your tweaks** — Lutty can add your usual changes for each camera to Auto, and shows when it has. It suggests a tweak after five files from the same camera, and you can turn it off at any time.
 - **Send to several places** — One export can go to more than one place, each in its own folder, with short names such as `photo-1__web.jpg`.
 - **Volume for each shot** — Drag the line on the audio lane, or use the Shot Volume slider in Audio and Video › Edit. It sounds the same in the preview, the export, Reel and Composite.
 - **Level Dialogue** — One press evens out speech across the shots of a video, and one Undo takes it back.
@@ -24,6 +47,7 @@ Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet u
 - **Snapshots** — Keep a named copy of a photo or video's edit in History, and go back to it whenever you like.
 - **Read an open project** — `lutty-cli` can now read a project while it is open in Lutty, as it was last saved.
 - **Workflows record Composite** — Scene and title card edits are now recorded, and Undo takes a recorded step back.
+- **Lutty Snap for iPhone** — Written and building, but not yet tried on a phone.
 
 ## v2.2.0 — 2026-12-23
 

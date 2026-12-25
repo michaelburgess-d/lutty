@@ -450,7 +450,7 @@ extension Workspace {
         storeEnhanceReceipt(receipt)
         enhanceRunsFinished += 1
 
-        guard !applied.isEmpty else {
+        guard !applied.isEmpty || next.autoBias != current.autoBias else {
             if skippedNewerInputs {
                 reportEnhance("Kept your newer settings. \(ShortcutAction.enhance.pressed("enhance again"))", asset: asset)
             } else if !receipt.chips.contains(where: { steps.contains($0.step) }) {
@@ -465,20 +465,27 @@ extension Workspace {
         let recorded = outcomes.filter { outcome in
             (outcome.state == .applied || outcome.state == .ok) && (outcome.step != .level || !keepDraft)
         }.map(\.step)
-        let recording: EnhanceRecording = if single, let step = applied.first?.step {
+        let recording: EnhanceRecording = if single, let step = applied.first?.step ?? steps.first {
             .toggle(step, enabled: true)
         } else {
             .run(recorded, target)
         }
         commitEnhanceEdit(label, scope: scope, grade: next, touchesFrame: !keepDraft && !levelFields.isEmpty,
                           recording: recording)
+        recordEnhancePersonalAutoBaseline(
+            result: result,
+            acceptedOutcomes: outcomes,
+            nextGrade: next,
+            asset: asset,
+            countsForSuggestions: true
+        )
         EnhanceFrontDoorStore.markSeen(video: GradeEngine.isVideo(asset))
         if asset == tutorials.run?.source { tutorials.perform(single ? .enhanceResult : .enhance) }
         if let postRun = EnhancePresentation.formatPostRunNotice(chips: applied) {
             lastCommandNotice = postRun
             ComparePulseNotifier.shared.pulse()
         }
-        let names = applied.map { $0.step.barTitle }.joined(separator: ", ")
+        let names = applied.isEmpty ? "remembered tweaks" : applied.map { $0.step.barTitle }.joined(separator: ", ")
         let detail = skippedNewerInputs ? " Kept newer settings in the other steps." : ""
         reportEnhance("Applied \(names). Undo restores the previous settings." + detail, notice: skippedNewerInputs)
     }
@@ -529,8 +536,19 @@ extension Workspace {
             guard let receipt, let before = receipt.before[step] else { return }
             var next = grade
             for field in fields(of: step, in: receipt) { field.copy(&next, before) }
+            let controls = Enhance.styleControls(for: [step])
+            next.picture.autoTweaks.copy(controls, from: before.picture.autoTweaks)
+            // Tweaks this step added to the file's offset go with it. Ones the file already had stay.
+            let had = before.autoBias?.offsets ?? [:]
+            let got = receipt.after[step]?.autoBias?.offsets ?? [:]
+            let added = controls.filter { control in
+                let key = AutoBias.control(for: control)
+                return had[key] == nil && got[key] != nil
+            }
+            next.autoBias = next.autoBias?.removing(added)
             commitEnhanceEdit("Enhance \(step.barTitle) Off", scope: step.editScope, grade: next,
                               touchesFrame: step == .level, recording: .toggle(step, enabled: false))
+            personalAutoEnhanceStepSwitched(step, asset: asset, picture: grade.picture)
             // Saved after the edit, so the commit hook cannot read the restored values as a hand edit.
             saveEnhanceDeclined([step], to: true, for: asset)
             reportEnhance("\(step.barTitle) switched off.", notice: false)
@@ -540,8 +558,14 @@ extension Workspace {
             if let stored = receipt, let after = stored.after[step], !fields(of: step, in: stored).isEmpty {
                 var next = grade
                 for field in fields(of: step, in: stored) { field.copy(&next, after) }
+                let controls = Enhance.styleControls(for: [step])
+                next.picture.autoTweaks.copy(controls, from: after.picture.autoTweaks)
+                if personalAutoIsOn, let restored = after.autoBias?.filtered(to: controls) {
+                    next.autoBias = next.autoBias?.addingMissing(from: restored) ?? restored
+                }
                 commitEnhanceEdit("Enhance \(step.barTitle) On", scope: step.editScope, grade: next,
                                   touchesFrame: step == .level, recording: .toggle(step, enabled: true))
+                personalAutoEnhanceStepSwitched(step, asset: asset, picture: grade.picture)
                 reportEnhance("\(step.barTitle) switched on.", notice: false)
                 if asset == tutorials.run?.source { tutorials.perform(.enhanceResult) }
             } else {
@@ -605,7 +629,7 @@ extension Workspace {
         enhanceTask = nil
         enhancingAsset = nil
         if enhanceSpinner { enhanceSpinner = false }
-        if status.hasPrefix("Enhancing ") { status = selection?.lastPathComponent ?? "" }
+        if status.hasPrefix("Enhancing ") { status = selection?.itemName ?? "" }
     }
 
     /// Called when the selected file changes: a run for the old file is dropped, and the new file's receipt is

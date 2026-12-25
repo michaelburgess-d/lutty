@@ -36,8 +36,9 @@ extension WorkspaceOperation {
         if restored.auto == current.auto {
             restored.autoBiasBaseline = current.autoBiasBaseline
         } else if restored.auto != AutoMode.off.rawValue {
-            restored.autoBiasBaseline = restored.picture ?? PictureAdjustments()
+            restored.autoBiasBaseline = (restored.picture ?? PictureAdjustments()).withoutAutoTweaks
         }
+        restored.lookLink = LinkedLooks.linkAfterRestoring(restored.lookGrade(), over: current.lookGrade())
         guard !WorkspaceHistory.decisionsEqual(current, restored) else {
             return (try json(restored), nil)
         }
@@ -45,6 +46,9 @@ extension WorkspaceOperation {
         let cut = current.timeline ?? TimelineEdits()
         var restoredCut = restored.timeline ?? TimelineEdits()
         restoredCut.rippleDelete = cut.rippleDelete
+        if restored.timeline != nil || !cut.rippleDelete {
+            restored.timeline = restoredCut
+        }
         if file == state.current, cut != restoredCut {
             state.transport.time = 0
             state.transport.playing = false

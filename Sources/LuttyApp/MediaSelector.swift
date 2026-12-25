@@ -1273,7 +1273,7 @@ private struct MediaSelectorStripTileContent: View, Equatable {
                 guard role == .choose else { return }
                 MediaSelectorHelpers.openTileForEditing(url, isExample: state.isExample, workspace: workspace)
             })
-            .onDrag { NSItemProvider(object: url as NSURL) }
+            .onDrag { NSItemProvider(object: url.mediaFile as NSURL) }
             .popover(isPresented: Binding(
                 get: { role == .compositeSources && interaction.compositeRolePopoverURL == url },
                 set: { if !$0, interaction.compositeRolePopoverURL == url { interaction.compositeRolePopoverURL = nil } }
@@ -1434,7 +1434,7 @@ private struct MediaSelectorGridTileContent: View, Equatable {
                 guard role == .choose else { return }
                 MediaSelectorHelpers.openTileForEditing(url, isExample: state.isExample, workspace: workspace)
             })
-            .onDrag { NSItemProvider(object: url as NSURL) }
+            .onDrag { NSItemProvider(object: url.mediaFile as NSURL) }
             .popover(isPresented: Binding(
                 get: { role == .compositeSources && interaction.compositeRolePopoverURL == url },
                 set: { if !$0, interaction.compositeRolePopoverURL == url { interaction.compositeRolePopoverURL = nil } }

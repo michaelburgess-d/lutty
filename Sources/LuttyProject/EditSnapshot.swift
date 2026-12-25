@@ -11,6 +11,7 @@ public struct EditSnapshot: Codable, Equatable, Identifiable, Sendable {
     public init(name: String, edit: LibrarySnapshot.Edit, createdAt: Date = .now) {
         var edit = edit.withoutBookmark()
         edit.snapshots = nil
+        edit.virtualCopy = nil
         id = UUID()
         self.name = name
         self.createdAt = Date(timeIntervalSinceReferenceDate: createdAt.timeIntervalSinceReferenceDate.rounded())

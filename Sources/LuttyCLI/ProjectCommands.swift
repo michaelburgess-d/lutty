@@ -2,6 +2,7 @@ import CoreMedia
 import Darwin
 import Foundation
 import LuttyCore
+import LuttyFoundation
 import LuttyUnify
 import LuttyComposite
 import LuttyProject
@@ -122,7 +123,7 @@ enum ProjectCommands {
             ? CompositeProject(name: name)
             : nil
         let recordState: ProjectRecordState? = (kind == .composite || kind == .stream)
-            ? ProjectRecordState()
+            ? ProjectRecordState(layoutID: kind == .stream ? "screen" : "default")
             : nil
         let batchState: ProjectBatchState? = kind == .mediaEdit
             ? ProjectBatchState()
@@ -265,6 +266,7 @@ enum ProjectCommands {
                     // Reopen briefly so any package-relative managed media paths remap in edits.sqlite.
                     let reopened = try await ProjectPackageStore.open(at: targetURL, readOnly: false)
                     await reopened.libraryStore.checkpointAndClose()
+                    ProjectWorkspaceBridge.removeProjectHistoryIfPresent(in: targetURL)
                 }
             }
         } catch {
@@ -309,6 +311,9 @@ enum ProjectCommands {
             }
 
             try ProjectPackageStore.saveManifest(opened.manifest, in: opened.packageURL)
+            if newKind != oldKind {
+                ProjectWorkspaceBridge.removeProjectHistoryIfPresent(in: opened.packageURL)
+            }
             let policy = opened.manifest.tabPolicy
             let exportPlan = try await computeExportPlan(for: opened, configOverride: nil)
             return [
@@ -569,6 +574,7 @@ enum ProjectCommands {
                         opened.unifyState = unify
                     }
                 }
+                ProjectWorkspaceBridge.removeProjectHistoryIfPresent(in: opened.packageURL)
             }
 
             return [
@@ -582,7 +588,10 @@ enum ProjectCommands {
     private static func mediaRelink(_ command: Invocation, projectPath: String) async throws -> [String: Any] {
         let rawOld = command.arguments[0]
         let oldNormalized = LibraryPathKey.normalizedFilePath(WorkspaceState.path(rawOld))
-        let newNormalized = LibraryPathKey.normalizedFilePath(WorkspaceState.path(command.arguments[1]))
+        if VirtualCopyKey.isCopy(oldNormalized) {
+            throw CLIError.failed("E_MEDIA", "A virtual copy can’t be relinked on its own. Relink its file instead.")
+        }
+        let newNormalized = LibraryPathKey.normalizedFilePath(WorkspaceState.mediaPath(command.arguments[1]))
         let newURL = URL(fileURLWithPath: newNormalized)
 
         var info = Darwin.stat()
@@ -595,32 +604,41 @@ enum ProjectCommands {
 
         return try await ProjectWorkspaceBridge.withLockedProject(at: projectPath, exclusive: true) { opened in
             let oldUUID = UUID(uuidString: rawOld)
-            guard let index = opened.manifest.mediaItems.indices.first(where: { idx in
-                let ref = opened.manifest.mediaItems[idx]
-                if let oldUUID, ref.id == oldUUID { return true }
-                if ref.absolutePath == rawOld || LibraryPathKey.normalizedFilePath(ref.absolutePath) == oldNormalized {
-                    return true
+            let index: Int?
+            if let oldUUID {
+                index = opened.manifest.mediaItems.indices.first { opened.manifest.mediaItems[$0].id == oldUUID }
+            } else {
+                let candidatePaths = opened.manifest.mediaItems.enumerated().flatMap { idx, ref -> [String] in
+                    var paths = [ref.absolutePath]
+                    if idx < opened.resolvedMedia.count, let resolvedURL = opened.resolvedMedia[idx].resolvedURL {
+                        paths.append(resolvedURL.path)
+                    }
+                    return paths
                 }
-                if idx < opened.resolvedMedia.count,
-                   let resolvedURL = opened.resolvedMedia[idx].resolvedURL,
-                   LibraryPathKey.normalizedFilePath(resolvedURL.path) == oldNormalized {
-                    return true
+                if let matched = CanonicalPath.match(rawOld, in: candidatePaths) {
+                    index = opened.manifest.mediaItems.indices.first { idx in
+                        opened.manifest.mediaItems[idx].absolutePath == matched
+                            || (idx < opened.resolvedMedia.count && opened.resolvedMedia[idx].resolvedURL?.path == matched)
+                    }
+                } else {
+                    index = nil
                 }
-                return false
-            }) else {
+            }
+            guard let index else {
                 throw CLIError.failed("E_MEDIA", "Media item '\(rawOld)' was not found in this project.")
             }
 
             let oldRef = opened.manifest.mediaItems[index]
             let oldAbs = LibraryPathKey.normalizedFilePath(oldRef.absolutePath)
             var remappedEditCount = 0
-            if oldAbs != newNormalized {
+            if !CanonicalPath.matches(oldAbs, newNormalized) {
                 do {
                     remappedEditCount = try await ProjectRelink.perform(
                         [.init(missing: URL(fileURLWithPath: oldAbs), replacement: newURL)], in: &opened)
                 } catch let refusal as ProjectRelinkRefusal {
                     throw CLIError.failed("E_MEDIA", refusal.reason)
                 }
+                ProjectWorkspaceBridge.removeProjectHistoryIfPresent(in: opened.packageURL)
             }
 
             return [
@@ -709,6 +727,9 @@ enum ProjectCommands {
                 includeStyles: includeStyles,
                 dryRun: dryRun
             )
+            if !dryRun, result.copiedMediaCount > 0 || result.copiedStyleCount > 0 {
+                ProjectWorkspaceBridge.removeProjectHistoryIfPresent(in: opened.packageURL)
+            }
             return [
                 "dryRun": result.dryRun,
                 "copiedMediaCount": result.copiedMediaCount,
@@ -1081,8 +1102,8 @@ enum ProjectCommands {
 
         for (index, spec) in specs.enumerated() {
             let sourceURL = URL(fileURLWithPath: spec.sourcePath)
-            guard FileManager.default.isReadableFile(atPath: sourceURL.path) else {
-                throw CLIError.failed("E_MEDIA", "Media file is missing or unreadable: \(sourceURL.path).")
+            guard FileManager.default.isReadableFile(atPath: sourceURL.mediaFile.path) else {
+                throw CLIError.failed("E_MEDIA", "Media file is missing or unreadable: \(sourceURL.mediaFile.path).")
             }
             let formats = try ProductionExport.outputExtensions(
                 source: sourceURL,
@@ -1090,7 +1111,7 @@ enum ProjectCommands {
                 settings: spec.presetSettings
             )
             guard !formats.isEmpty else {
-                throw CLIError.failed("E_EXPORT", "Preset '\(spec.presetID)' does not support \(sourceURL.lastPathComponent).")
+                throw CLIError.failed("E_EXPORT", "Preset '\(spec.presetID)' does not support \(sourceURL.itemName).")
             }
             if explicitOutputFileURL != nil, formats.count > 1 {
                 throw CLIError.usage("Preset '\(spec.presetID)' writes multiple files; use --destination DIR instead of a single OUTPUT file.")
@@ -1114,7 +1135,7 @@ enum ProjectCommands {
                     }
                     targetURL = explicitOutputFileURL
                 } else {
-                    let baseStem = sourceURL.deletingPathExtension().lastPathComponent
+                    let baseStem = sourceURL.itemStem
                         + "__" + ProductionExport.presetFilenameSlug(spec.presetID)
                     let rawDest: URL
                     if settings.mode == .carousel {
@@ -1123,7 +1144,7 @@ enum ProjectCommands {
                     } else {
                         rawDest = destinationDirURL.appending(path: "\(baseStem).\(ext)")
                     }
-                    targetURL = overwrite ? rawDest : names.allocate(rawDest)
+                    targetURL = names.allocate(rawDest, overwritingExisting: overwrite)
                 }
 
                 let published = try await runProductionExportWithOverwrite(
@@ -1451,9 +1472,9 @@ enum ProjectCommands {
             let scopedPaths = resolveMediaEditScopedPaths(config: config, state: state)
             let scopedFiles = scopedPaths.map { path in
                 let url = URL(fileURLWithPath: path)
-                return ProjectExportScopedFile(name: url.lastPathComponent, isVideo: GradeEngine.isVideo(url))
+                return ProjectExportScopedFile(name: url.itemName, isVideo: GradeEngine.isVideo(url))
             }
-            let currentName = state.current.map { URL(fileURLWithPath: $0).lastPathComponent }
+            let currentName = state.current.map { URL(fileURLWithPath: $0).itemName }
             let selectedSet = config.mediaEdit.selectedExportSetID.flatMap { ExportSetStore.shared.set(id: $0) }
             return ProjectExportPlan.resolveMediaEdit(
                 projectName: opened.manifest.name,

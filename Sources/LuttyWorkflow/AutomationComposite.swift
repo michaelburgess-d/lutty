@@ -10,12 +10,12 @@ import LuttyUnify
 /// One recorded Composite project change stored in a version 12 `AutomationWorkflow`.
 ///
 /// Each step holds one committed Composite setting or scene action (`layout`, `output`, `audio`, `titleCard`,
-/// `layoutStudio`, `partStyle`, `applyRegions`, `cleanupPreset`, `scenes`, or `titleCardLength`) so the App and CLI replay identical deterministic project states.
+/// `layoutStudio`, `partStyle`, `applyRegions`, `cleanupPreset`, `scenes`, `titleCardLength`, `annotations`, `improveDraft`, or `turnOffDraft`) so the App and CLI replay identical deterministic project states.
 public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendable {
     /// Whether this step needs a version 20 workflow.
     var changesScenes: Bool {
         switch change {
-        case .scenes, .titleCardLength: true
+        case .scenes, .titleCardLength, .annotations, .improveDraft, .turnOffDraft: true
         default: false
         }
     }
@@ -39,9 +39,17 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             hideIgnoredRegionsOverride: Bool? = nil
         )
         /// Every scene as an edit left it, with the project's own layouts they use.
-        case scenes([CompositeScene], layouts: [CompositeLayout])
+        /// When the recorded project began with an opening title card ahead of its recordings, `openingShiftSeconds`
+        /// records how far those recordings sat after 0 so replay moves the target's recordings instead of covering them.
+        case scenes([CompositeScene], layouts: [CompositeLayout], openingShiftSeconds: Double? = nil)
         /// How long the title card that starts at `atSeconds` shows. What follows it moves too.
         case titleCardLength(seconds: Double, atSeconds: Double)
+        /// Every timed teaching annotation as an edit left it.
+        case annotations([CompositeAnnotation])
+        /// The improved draft of a recording, with what was measured in it. Another recording keeps its own length.
+        case improveDraft(CompositeDraftProposal)
+        /// The draft's own changes to take back.
+        case turnOffDraft([CompositeDraftChange.Kind])
 
         private enum CodingKeys: String, CodingKey {
             case kind
@@ -65,6 +73,10 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             case hideIgnoredRegionsOverride
             case scenes
             case layouts
+            case openingShiftSeconds
+            case annotations
+            case draft
+            case draftChanges
         }
 
         private enum Kind: String, Codable {
@@ -78,6 +90,9 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             case cleanupPreset
             case scenes
             case titleCardLength
+            case annotations
+            case improveDraft
+            case turnOffDraft
         }
 
         public init(from decoder: Decoder) throws {
@@ -137,13 +152,20 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             case .scenes:
                 self = .scenes(
                     try container.decode([CompositeScene].self, forKey: .scenes),
-                    layouts: try container.decodeIfPresent([CompositeLayout].self, forKey: .layouts) ?? []
+                    layouts: try container.decodeIfPresent([CompositeLayout].self, forKey: .layouts) ?? [],
+                    openingShiftSeconds: try container.decodeIfPresent(Double.self, forKey: .openingShiftSeconds)
                 )
             case .titleCardLength:
                 self = .titleCardLength(
                     seconds: try container.decode(Double.self, forKey: .durationSeconds),
                     atSeconds: try container.decode(Double.self, forKey: .atSeconds)
                 )
+            case .annotations:
+                self = .annotations(try container.decode([CompositeAnnotation].self, forKey: .annotations))
+            case .improveDraft:
+                self = .improveDraft(try container.decode(CompositeDraftProposal.self, forKey: .draft))
+            case .turnOffDraft:
+                self = .turnOffDraft(try container.decode([CompositeDraftChange.Kind].self, forKey: .draftChanges))
             }
         }
 
@@ -186,14 +208,24 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
                 try container.encodeIfPresent(silenceTrimStart, forKey: .silenceTrimStart)
                 try container.encodeIfPresent(silenceTrimEnd, forKey: .silenceTrimEnd)
                 try container.encodeIfPresent(hideIgnoredRegionsOverride, forKey: .hideIgnoredRegionsOverride)
-            case let .scenes(scenes, layouts):
+            case let .scenes(scenes, layouts, openingShiftSeconds):
                 try container.encode(Kind.scenes, forKey: .kind)
                 try container.encode(scenes, forKey: .scenes)
                 if !layouts.isEmpty { try container.encode(layouts, forKey: .layouts) }
+                try container.encodeIfPresent(openingShiftSeconds, forKey: .openingShiftSeconds)
             case let .titleCardLength(seconds, atSeconds):
                 try container.encode(Kind.titleCardLength, forKey: .kind)
                 try container.encode(seconds, forKey: .durationSeconds)
                 try container.encode(atSeconds, forKey: .atSeconds)
+            case let .annotations(annotations):
+                try container.encode(Kind.annotations, forKey: .kind)
+                try container.encode(annotations, forKey: .annotations)
+            case let .improveDraft(proposal):
+                try container.encode(Kind.improveDraft, forKey: .kind)
+                try container.encode(proposal, forKey: .draft)
+            case let .turnOffDraft(kinds):
+                try container.encode(Kind.turnOffDraft, forKey: .kind)
+                try container.encode(kinds, forKey: .draftChanges)
             }
         }
     }
@@ -329,21 +361,36 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
                     throw LuttyError.message("Composite cleanupPreset silenceTrimStart (\(s)) must be less than silenceTrimEnd (\(e)).")
                 }
             }
-        case let .scenes(scenes, layouts):
+        case let .scenes(scenes, layouts, openingShiftSeconds):
             guard !scenes.isEmpty, Set(scenes.map(\.id)).count == scenes.count,
                   scenes.allSatisfy({ $0.startSeconds.isFinite && $0.startSeconds >= 0 }) else {
                 throw LuttyError.message("A Composite scenes step needs scenes with different ids and valid start times.")
+            }
+            if let openingShiftSeconds {
+                guard openingShiftSeconds.isFinite, openingShiftSeconds >= 0 else {
+                    throw LuttyError.message("A Composite scenes step opening shift must be finite and non-negative.")
+                }
             }
             for layout in layouts { try layout.validate() }
         case let .titleCardLength(seconds, atSeconds):
             guard seconds.isFinite, seconds > 0, atSeconds.isFinite, atSeconds >= 0 else {
                 throw LuttyError.message("A Composite title card length step needs a positive length and a valid start time.")
             }
+        case let .annotations(annotations):
+            try CompositeProject.validateAnnotations(annotations)
+        case let .improveDraft(proposal):
+            if let region = proposal.framing?.region, !CompositeProject.isValidNormalizedRect(region) {
+                throw LuttyError.message("The draft's framing must stay inside the picture.")
+            }
+        case .turnOffDraft:
+            break
         }
     }
 
     /// Replays this single step deterministically onto `project`.
-    public func applying(to project: CompositeProject) -> CompositeProject {
+    /// `sourceEdits` are the recordings' own edits from Video, which the improved draft works around.
+    public func applying(to project: CompositeProject,
+                         sourceEdits: [String: CompositeSourceEditOverrides] = [:]) -> CompositeProject {
         switch change {
         case let .layout(layoutID, atSeconds):
             guard project.layout(forID: layoutID) != nil else { return project }
@@ -536,7 +583,7 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             } else {
                 rebuilt.checkedRanges = project.checkedRanges
             }
-            return rebuilt
+            return rebuilt.takingAnnotations(project.annotations)
 
         case let .cleanupPreset(preset, silenceTrimStart, silenceTrimEnd, hideIgnoredRegionsOverride):
             let silenceTrim: (start: Double?, end: Double?)? = (silenceTrimStart != nil || silenceTrimEnd != nil)
@@ -548,13 +595,29 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             }
             return updated
 
-        case let .scenes(scenes, layouts):
+        case let .scenes(scenes, layouts, openingShiftSeconds):
             var updated = project
             for layout in layouts {
                 if let index = updated.customLayouts.firstIndex(where: { $0.id == layout.id }) {
                     updated.customLayouts[index] = layout
                 } else {
                     updated.customLayouts.append(layout)
+                }
+            }
+            if let targetShift = openingShiftSeconds, targetShift > 0 {
+                let existingShift = Self.openingTitleCardOffset(in: updated)
+                let delta = targetShift - existingShift
+                if abs(delta) > 1e-6 {
+                    let epsilon = 1e-6
+                    for idx in updated.sources.indices {
+                        updated.sources[idx].offsetSeconds += delta
+                    }
+                    for idx in updated.marks.indices where updated.marks[idx].timeSeconds >= existingShift - epsilon {
+                        updated.marks[idx].timeSeconds = max(0, updated.marks[idx].timeSeconds + delta)
+                    }
+                    for idx in updated.redoMarkers.indices where updated.redoMarkers[idx].timeSeconds >= existingShift - epsilon {
+                        updated.redoMarkers[idx].timeSeconds = max(0, updated.redoMarkers[idx].timeSeconds + delta)
+                    }
                 }
             }
             // Another project may not have these sources. Its own defaults take their place.
@@ -578,15 +641,48 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             guard let scene = project.scenes.first(where: { $0.titleCard != nil && abs($0.startSeconds - atSeconds) <= 0.01 })
             else { return project }
             return project.settingTitleCardSeconds(seconds, sceneID: scene.id)
+        case let .annotations(annotations):
+            // Another project may not have these sources. Its main picture takes their place.
+            let main = project.defaultFocusSourceID(at: 0) ?? project.sources.first(where: \.role.isVisual)?.id
+            return project.takingAnnotations(annotations) { _ in main }
+
+        case let .improveDraft(proposal):
+            return CompositeDraft.apply(proposal, to: project, sourceEdits: sourceEdits)
+        case let .turnOffDraft(kinds):
+            return CompositeDraft.turningOff(kinds, in: project)
         }
+    }
+
+    /// How far leading opening title card(s) starting at 0 push the recordings in `project`, or 0 when there is
+    /// no opening title card ahead of the recordings.
+    public static func openingTitleCardOffset(in project: CompositeProject) -> Double {
+        let ordered = project.scenes.sorted { $0.startSeconds < $1.startSeconds }
+        guard let first = ordered.first, first.titleCard != nil, first.startSeconds <= 1e-6 else { return 0 }
+        var end = 0.0
+        for (index, scene) in ordered.enumerated() {
+            guard scene.titleCard != nil, abs(scene.startSeconds - end) <= 0.01 else { break }
+            if let own = scene.durationSeconds {
+                end = scene.startSeconds + own
+            } else if ordered.indices.contains(index + 1) {
+                end = ordered[index + 1].startSeconds
+            } else {
+                end = scene.startSeconds + 3.0
+            }
+        }
+        guard end > 0 else { return 0 }
+        // Same rule as `settingTitleCardSeconds`: sound sync can nudge a source slightly earlier than the card's end.
+        let middle = end / 2
+        guard !project.sources.contains(where: { $0.offsetSeconds < middle }) else { return 0 }
+        return end
     }
 }
 
 public extension CompositeProject {
     /// Replays `steps` sequentially onto this Composite project, returning the resulting project.
-    func applying(_ steps: [AutomationCompositeStep]) -> CompositeProject {
+    func applying(_ steps: [AutomationCompositeStep],
+                  sourceEdits: [String: CompositeSourceEditOverrides] = [:]) -> CompositeProject {
         steps.reduce(self) { current, step in
-            step.applying(to: current)
+            step.applying(to: current, sourceEdits: sourceEdits)
         }
     }
 }
@@ -595,10 +691,11 @@ public extension AutomationWorkflow {
     var hasCompositeSteps: Bool { !composite.isEmpty }
 
     /// Validates this workflow and replays its Composite steps sequentially onto `project`.
-    func applyingComposite(to project: CompositeProject) throws -> CompositeProject {
+    func applyingComposite(to project: CompositeProject,
+                           sourceEdits: [String: CompositeSourceEditOverrides] = [:]) throws -> CompositeProject {
         try validate()
         try project.validate()
-        let result = project.applying(composite)
+        let result = project.applying(composite, sourceEdits: sourceEdits)
         try result.validate()
         return result
     }

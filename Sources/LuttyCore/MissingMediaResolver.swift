@@ -85,6 +85,7 @@ public enum MissingMediaResolver {
     public struct SavedEditState: Sendable, Equatable {
         public var input: String
         public var look: String?
+        public var lookLink: UUID?
         public var technical: String?
         public var strength: Double
         public var crop: String
@@ -113,6 +114,7 @@ public enum MissingMediaResolver {
         public init(
             input: String = InputProfile.display.rawValue,
             look: String? = nil,
+            lookLink: UUID? = nil,
             technical: String? = nil,
             strength: Double = 1,
             crop: String = FrameCrop.original.rawValue,
@@ -140,6 +142,7 @@ public enum MissingMediaResolver {
         ) {
             self.input = input
             self.look = look
+            self.lookLink = lookLink
             self.technical = technical
             self.strength = strength
             self.crop = crop
@@ -258,7 +261,7 @@ public enum MissingMediaResolver {
         guard let parsedInput = InputProfile(rawValue: edit.input),
               allowedInputs.contains(parsedInput) else { return false }
 
-        if edit.look != nil || edit.technical != nil { return false }
+        if edit.look != nil || edit.lookLink != nil || edit.technical != nil { return false }
         if abs(edit.strength - 1) > 1e-6 { return false }
         if let rendering = edit.rendering, rendering != LogRendering.standard.rawValue { return false }
         if edit.crop != FrameCrop.original.rawValue && edit.crop.lowercased() != "original" { return false }

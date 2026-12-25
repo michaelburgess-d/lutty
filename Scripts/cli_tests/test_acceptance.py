@@ -407,6 +407,23 @@ def edit_picture(cli, root):
     before = root / "before.png"
     cli.call("view", "render", before, "--width", 160, "--height", 96)
 
+    # One picked colour and the brightness curve, each undone again.
+    plain = cli.call("picture", "show")["picture"]
+    cli.call("picture", "colour", "add", "--at", "0.5,0.5", "--saturation", -1)
+    [colour] = cli.call("picture", "colour", "list")["colours"]
+    changed = root / "colour.png"
+    cli.call("view", "render", changed, "--width", 160, "--height", 96)
+    [grey] = sampled_colors(changed, (0.5, 0.5))
+    assert max(grey) - min(grey) <= 4, grey
+    cli.call("picture", "colour", "add", "--colour", "#808080", expected=("E_COLOUR", 1))
+    cli.call("picture", "colour", "remove", colour["id"])
+    cli.call("picture", "curve", "0,0 0.4,0.7 1,1")
+    changed = root / "curve.png"
+    cli.call("view", "render", changed, "--width", 160, "--height", 96)
+    assert sum(sampled_colors(changed, (0.5, 0.5))[0]) > sum(sampled_colors(before, (0.5, 0.5))[0]) + 60
+    cli.call("picture", "curve", "reset")
+    assert cli.call("picture", "show")["picture"] == plain
+
     initial = {"exposure": 1, "contrast": 0.05, "brilliance": 0.1, "noiseReduction": 0.15}
     [edit] = cli.call("edit", "recipe", dumps({"picture": initial}))["edits"]
     assert all(edit["picture"][key] == value for key, value in initial.items())
@@ -907,7 +924,11 @@ def queue_lifecycle(cli, root):
     [job2] = cli.call("export", "run", root / "cancel-exports", "--enqueue")["jobs"]
     changed = cli.call("export", "cancel", job2["id"])
     assert changed["status"] in {"cancelling", "cancelled"}
-    assert cli.call("export", "wait", job2["id"], "--seconds", 20)["status"] == "cancelled"
+    cancelled_wait = cli.call(
+        "export", "wait", job2["id"], "--seconds", 20,
+        expected=("E_CANCELLED", 1), return_envelope=True,
+    )["result"]
+    assert cancelled_wait["status"] == "cancelled", cancelled_wait
     retry = cli.call("export", "retry", job2["id"])
     assert cli.call("export", "wait", retry["id"], "--seconds", 20)["status"] == "done"
 
@@ -920,8 +941,13 @@ def custom_pixel_budget(cli, root):
     settings = '{"format":"tiff","longEdge":50000,"aspect":"1:1"}'
     planned = cli.call("export", "plan", output, "--preset", "custom", "--settings", settings)
     assert "pixel budget" in planned["details"][0]["error"]
-    [job] = cli.call("export", "run", output, "--preset", "custom", "--settings", settings)["jobs"]
+    failed_res = cli.call(
+        "export", "run", output, "--preset", "custom", "--settings", settings,
+        expected=("E_EXPORT", 1), return_envelope=True,
+    )["result"]
+    [job] = failed_res["jobs"]
     assert job["status"] == "failed" and not Path(job["output"]).exists()
+    assert failed_res["outputs"] == [], failed_res
 
 
 @scenario(name="cache-commands", tier="full", needs_samples=True, needs_ffmpeg=False, tags=("cache",), legacy_suite="extension")

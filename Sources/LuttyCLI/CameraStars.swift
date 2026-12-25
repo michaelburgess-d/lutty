@@ -1,5 +1,6 @@
 import Foundation
 import LuttyCore
+import LuttyFoundation
 import LuttyProject
 
 /// Camera stars, and the RAW and JPEG files that are one picture (plan 188). The app's rules are in `PicturePairs` and
@@ -33,7 +34,8 @@ extension WorkspaceState {
     /// Reads the photos that are new here. Those with five stars and no mark become picks, once: a photo with stored
     /// facts is not read again, so a mark that was cleared stays cleared. This is not an edit and has no undo step.
     mutating func readNewCameraFacts() async {
-        let new = files.filter { cameraFacts?[$0] == nil }.map(Self.url).filter(MediaFormats.isStill)
+        let new = files.filter { !VirtualCopyKey.isCopy($0) && cameraFacts?[$0] == nil }
+            .map(Self.url).filter(MediaFormats.isStill)
         if !new.isEmpty {
             let found = await Task.detached(priority: .userInitiated) { CameraFactsReader.read(new) }.value
             if !found.isEmpty {
@@ -61,7 +63,7 @@ extension WorkspaceState {
 
     /// Whether `file` has work of its own, as the app sees it. Marks don't count: they belong to the picture.
     private func hasEdits(_ file: String) -> Bool {
-        !snapshots(for: file).isEmpty || !MissingMediaResolver.isUnmodifiedSampleEdit(
+        !virtualCopyPaths(of: file).isEmpty || !snapshots(for: file).isEmpty || !MissingMediaResolver.isUnmodifiedSampleEdit(
             path: file, edit: decisions[file]?.savedEditState, moments: momentsByFile?[file],
             enhance: enhanceByFile?[file], postNotes: postNotes?[file])
     }
@@ -99,7 +101,7 @@ extension Decision {
             values.count == 4 ? CGRect(x: values[0], y: values[1], width: values[2], height: values[3]) : nil
         }
         return .init(
-            input: input, look: look, technical: inputLut, strength: strength, crop: crop, rectangle: rectangle.flatMap(rect),
+            input: input, look: look, lookLink: lookLink, technical: inputLut, strength: strength, crop: crop, rectangle: rectangle.flatMap(rect),
             customCropRatio: customCropRatio, cropVariants: cropVariants?.compactMapValues(rect), geometry: geometry, auto: auto,
             autoBias: autoBias, shotMatch: shotMatch, picture: picture, retouch: retouch, retouchOperations: retouchOperations,
             styleLayers: styleLayers, textOverlays: textOverlays, timeline: timeline, shotGrades: shotGrades, audio: audio,

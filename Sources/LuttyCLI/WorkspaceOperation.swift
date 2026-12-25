@@ -15,8 +15,10 @@ struct WorkspaceOperation {
 
     func run() async throws -> (Any, WorkspaceState?) {
         if id.hasPrefix("history ") { return try await WorkspaceHistory.run(command, state: state) }
-        if id == "picture show" || (["picture set", "picture reset"].contains(id) && command["dry-run"] != nil) {
-            return try PictureCommands.run(command, state: state)
+        if id == "picture show" || id == "picture colour list"
+            || (["picture set", "picture reset", "picture curve"].contains(id) && command["dry-run"] != nil)
+            || (id == "picture colour add" && command["dry-run"] != nil && command["at"] == nil) {
+            return try await PictureCommands.run(command, state: state)
         }
         if id == "picture stabilize", command["status"] != nil {
             return try await StabilisationCommands.run(command, state: state)
@@ -26,6 +28,9 @@ struct WorkspaceOperation {
         }
         if id == "text list" {
             return try await TextCommands.run(command, state: state)
+        }
+        if id == "look links" {
+            return (listLookLinks(), nil)
         }
         if id == "style layers list" || id == "style custom list" {
             return try StyleLayerCommands.run(command, state: state)
@@ -61,7 +66,7 @@ struct WorkspaceOperation {
             state.seedCameraLogTags()
             return try await enhance()
         }
-        if id == "auto bias save-from" {
+        if id == "auto bias save-from", command["apply-here"] == nil {
             return (try await AutoBiasCommands.saveFromWithMetadata(command, state: state), nil)
         }
         if id == "edit copy-from", command["dry-run"] != nil {
@@ -77,12 +82,19 @@ struct WorkspaceOperation {
             var operation = self
             return try operation.editSnapshots()
         }
+        if id == "media copy list" {
+            var operation = self
+            return try operation.virtualCopies()
+        }
         if id == "notes get" {
             var operation = self
             return try operation.editNotes()
         }
         if id == "timeline inspect" {
             return try await inspectTimeline()
+        }
+        if id == "transcript analyze" || id == "transcript show" || id == "transcript review" {
+            return try await TranscriptCommands.run(command, state: state)
         }
         if id == "timeline level-dialogue", command["dry-run"] != nil {
             var operation = self
@@ -101,7 +113,7 @@ struct WorkspaceOperation {
         let tagsChanged = await operation.state.refreshCameraLogTags(dryRun: dryRun)
         let refreshed = operation.state
         let (output, update) = try await operation.execute()
-        guard var update else { return (output, tagsChanged && id != "edit copy-from" ? refreshed : nil) }
+        guard var update else { return (output, !dryRun && tagsChanged && id != "edit copy-from" ? refreshed : nil) }
         // Apply already validated the source revisions immediately before returning its changes.
         // It neither adds media nor needs another camera tag read before the workspace save. Commands that add
         // media have read its tags already.
@@ -114,14 +126,18 @@ struct WorkspaceOperation {
 
     private mutating func execute() async throws -> (Any, WorkspaceState?) {
         switch id {
-        case "picture set", "picture reset":
-            return try PictureCommands.run(command, state: state)
+        case "picture set", "picture reset",
+             "picture colour add", "picture colour set", "picture colour remove",
+             "picture curve":
+            return try await PictureCommands.run(command, state: state)
         case "picture stabilize":
             return try await StabilisationCommands.run(command, state: state)
         case "shots grade set", "shots grade reset":
             return try await ShotGradingCommands.run(command, state: state)
         case "text add", "text set", "text remove":
             return try await TextCommands.run(command, state: state)
+        case "transcript apply":
+            return try await TranscriptCommands.run(command, state: state)
         case "style layers add", "style layers add-adjustment", "style layers move-adjustments",
              "style layers set", "style layers move", "style layers remove",
              "style custom save", "style custom apply", "style custom rename", "style custom delete":
@@ -217,8 +233,8 @@ struct WorkspaceOperation {
                                       role: "creative")), nil)
             }
             return (try json(state.look(args[0])), nil)
-        case "look import", "look remove", "look select", "look apply", "grade show",
-             "grade input", "grade auto":
+        case "look import", "look remove", "look select", "look apply", "look link", "look unlink",
+             "grade show", "grade input", "grade auto":
             return try await changeGrade()
         case "grade match apply", "grade match set", "grade match remove":
             return try await shotMatch()
@@ -242,8 +258,10 @@ struct WorkspaceOperation {
             }
             let files = try state.scope(command["scope"] ?? "current")
             let subjects = recipe.subjects(in: files, state: state)
+            let beforeRecipe = state
             var edits: [Decision] = []
             var warnings: [String] = []
+            var changedFiles: [String] = []
             var changed = false
             for file in files {
                 let original = state.decision(file)
@@ -261,10 +279,15 @@ struct WorkspaceOperation {
                 if !WorkspaceHistory.decisionsEqual(original, edit) {
                     state.decisions[file] = edit
                     changed = true
+                    changedFiles.append(file)
                     edits.append(edit)
                 } else {
                     edits.append(original)
                 }
+            }
+            if !changedFiles.isEmpty {
+                state.spreadLinkedLooks(from: beforeRecipe, changedFiles: changedFiles)
+                edits = files.map { state.decision($0) }
             }
             var response: [String: Any] = ["files": files, "edits": try json(edits)]
             if !warnings.isEmpty { response["warnings"] = warnings }
@@ -297,6 +320,8 @@ struct WorkspaceOperation {
             return try await editReelCover()
         case "edit snapshot create", "edit snapshot restore", "edit snapshot delete":
             return try editSnapshots()
+        case "media copy create", "media copy delete":
+            return try virtualCopies()
         case "notes get", "notes set", "notes clear":
             return try editNotes()
         case "recipe save":
@@ -391,6 +416,8 @@ struct WorkspaceOperation {
             return try await editGeometry()
         case "style auto":
             return try await autoStyleControls()
+        case "auto bias save-from":
+            return try await AutoBiasCommands.saveFromApplyingWithMetadata(command, state: state)
         case "auto bias clear":
             return try AutoBiasCommands.clear(command, state: state)
         case "auto bias update":

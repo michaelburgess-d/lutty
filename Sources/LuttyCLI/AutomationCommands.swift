@@ -309,9 +309,9 @@ enum AutomationCommands {
     }
 
     private static func isReadableRegularFile(_ path: String) -> Bool {
-        let url = URL(fileURLWithPath: path)
+        let url = URL(fileURLWithPath: path).mediaFile
         return (try? url.resolvingSymlinksInPath().resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
-            && FileManager.default.isReadableFile(atPath: path)
+            && FileManager.default.isReadableFile(atPath: url.path)
     }
 
     private static func resolveScopeFiles(
@@ -510,8 +510,8 @@ enum AutomationCommands {
         ) async throws -> Result {
             try Task.checkCancellation()
             let source = URL(fileURLWithPath: file)
-            guard try source.resolvingSymlinksInPath().resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true,
-                  FileManager.default.isReadableFile(atPath: file) else {
+            guard try source.mediaFile.resolvingSymlinksInPath().resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true,
+                  FileManager.default.isReadableFile(atPath: source.mediaFile.path) else {
                 throw LuttyError.message("The source is unavailable.")
             }
             let video = GradeEngine.isVideo(source)
@@ -580,8 +580,8 @@ enum AutomationCommands {
                 throw LuttyError.message("Branched workflow graphs must be evaluated with applyGraph.")
             }
             let source = URL(fileURLWithPath: file)
-            guard try source.resolvingSymlinksInPath().resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true,
-                  FileManager.default.isReadableFile(atPath: file) else {
+            guard try source.mediaFile.resolvingSymlinksInPath().resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true,
+                  FileManager.default.isReadableFile(atPath: source.mediaFile.path) else {
                 throw LuttyError.message("The source is unavailable.")
             }
             let video = GradeEngine.isVideo(source)
@@ -646,6 +646,7 @@ enum AutomationCommands {
         var compatibleTargets: [(rowIndex: Int, file: String, url: URL, decision: Decision, ranAudioMatch: Bool)] = []
         var next = state
         var changed = false
+        var changedGradeFiles: [String] = []
         var sourceRevisions: [String: UnifyFileFingerprint] = [:]
         let checkRevisions = workflow.hasMomentSteps || workflow.hasRetouchSteps || workflow.allSteps.contains { $0.enhance != nil }
         for file in files {
@@ -718,6 +719,7 @@ enum AutomationCommands {
                 if !preview {
                     if result.gradeChanged {
                         next.decisions[file] = result.decision
+                        changedGradeFiles.append(file)
                         changed = true
                     }
                     if result.moments != originalMoments {
@@ -779,6 +781,14 @@ enum AutomationCommands {
                 audioMatchError = error.localizedDescription
                 for item in audioMatchTargets {
                     rows[item.rowIndex] = ["file": item.file, "compatible": false, "error": error.localizedDescription]
+                }
+            }
+        }
+        if !preview, !changedGradeFiles.isEmpty {
+            next.spreadLinkedLooks(from: state, changedFiles: changedGradeFiles)
+            for index in rows.indices {
+                if let file = rows[index]["file"] as? String, rows[index]["decision"] != nil {
+                    rows[index]["decision"] = try json(next.decision(file))
                 }
             }
         }

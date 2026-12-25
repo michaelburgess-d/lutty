@@ -23,17 +23,10 @@ struct CLIParityTests {
             let reason: String
         }
 
-        struct CommandEntry: Decodable {
-            let id: String
-            let inCapabilities: Bool
-            let inCLIdoc: Bool
-        }
-
         let version: Int
         let generated: String
         let source: String
         let entries: [Entry]
-        let commands: [CommandEntry]
     }
 
     private static func automationStepKinds() throws -> Set<String> {
@@ -76,7 +69,7 @@ struct CLIParityTests {
     }
 
     /// A new menu action or Automation step needs an entry that names its command, or an exemption that says why it
-    /// has none. `Scripts/dev test parity` checks that the commands listed here are the ones lutty-cli has.
+    /// has none. `Scripts/dev test parity` checks that every command named in `entries` exists in `lutty-cli`.
     @Test func parityInventoryAudit() throws {
         let inventory = try JSONDecoder().decode(Inventory.self, from: Data(contentsOf: Self.inventoryURL))
         #expect(inventory.version == 1)
@@ -90,7 +83,6 @@ struct CLIParityTests {
             #expect(stale.isEmpty, "\(kind) in cli-parity.json that no longer exists: \(stale)")
         }
 
-        let commands = Set(inventory.commands.map(\.id))
         for entry in inventory.entries {
             let name = "\(entry.kind) \(entry.id)"
             if entry.decision == "exempt" {
@@ -98,8 +90,6 @@ struct CLIParityTests {
             } else {
                 #expect(!entry.cli.isEmpty, "\(name) has no command and no exemption")
             }
-            let unknown = entry.cli.filter { !commands.contains($0) }
-            #expect(unknown.isEmpty, "\(name) names commands that don't exist: \(unknown)")
         }
     }
 }

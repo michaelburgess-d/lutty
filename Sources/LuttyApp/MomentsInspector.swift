@@ -51,7 +51,7 @@ struct MomentsInspectorSection: View {
                         HStack(spacing: 6) {
                             ProgressView().controlSize(.small)
                             Text(moments.paused
-                                 ? "Paused while playing or exporting"
+                                 ? (moments.pauseDetail ?? "Paused while playing or exporting")
                                  : "Analysing \(moments.completedCount) of \(moments.totalCount)…")
                                 .font(LuttyTheme.secondaryFont)
                                 .foregroundStyle(LuttyTheme.secondary)

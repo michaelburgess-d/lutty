@@ -189,8 +189,14 @@ struct ProjectExportPlanTests {
             let edit = Self.mediaEdit(.mediaEdit, settings, presets)
             #expect(!edit.stripGPS)
             #expect(edit.photoPresetID == "web-2048" && edit.videoPresetID == "youtube-4k")
-            #expect(edit.activePresetID == "web-2048")
+            #expect(edit.activePresetID == "web-2048" && edit.aspect == "Original")
             #expect(Self.mediaEdit(.reel, settings, presets).activePresetID == "youtube-4k")
+
+            // A new project whose first photo preset is a fixed-frame Instagram preset opens with Fill Frame.
+            _ = try settings.set(.string("instagram-feed"), for: FirstExportPreset.photoSettingKey)
+            let instagramEdit = Self.mediaEdit(.mediaEdit, settings, presets)
+            #expect(instagramEdit.activePresetID == "instagram-feed" && instagramEdit.aspect == "set")
+            #expect(Self.mediaEdit(.reel, settings, presets).aspect == "Original")
 
             // Last Used is remembered for photos and videos apart. Nothing is exported yet.
             for key in [FirstExportPreset.photoSettingKey, FirstExportPreset.videoSettingKey] {

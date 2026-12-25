@@ -1,6 +1,6 @@
 # Find Frames implementation
 
-Owner request · 16 December 2026. See [the interaction and CLI specification](README.md).
+Owner request · 16 December 2026. For the shipped interface and CLI, see `lutty-cli help frames` and the code (the old pre-ship specification was archived).
 
 1. **Source and timing** — in LuttyCore parse SRT and WebVTT, enumerate embedded streams from the original file, support a query, cue IDs, adjacent-line matching and sync, resolve time points, ranges and Moments. Use one prepared video timeline, nearest actual timestamps, bounded clipped windows, deterministic quantiles and seeded sampling. Map source versus edited clocks explicitly.
 2. **Smart picks** — in LuttySemantic analyse bounded candidate sets with local Apple Vision, sharpness, exposure, face quality and shot changes. Support best, diverse, per-shot, portrait, cinematic, reaction, storyboard, visual match, reference and personal favourites. Offer optional text embeddings from a configured local encoder. Cache analysis for whole-film search. Keep reasons and scores. No checkpoint redistribution or automatic downloads.

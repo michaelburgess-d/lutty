@@ -89,6 +89,16 @@ struct LiveStateTests {
             == "Recording mic muted. Your voice will not be recorded.")
         #expect(LiveState(recordsMicrophone: false, recordingMicrophoneMuted: true).mutedRecordingNotice == nil)
         #expect(LiveState().mutedRecordingNotice == nil)
+
+        // Background analysis pauses with a plain reason while on air or recording, and resumes once idle.
+        #expect(LiveActivityPause.current(isOnAir: true, recording: .idle) == .onAir)
+        #expect(LiveActivityPause.current(isOnAir: true, recording: .recording) == .onAir)
+        #expect(LiveActivityPause.current(isOnAir: false, recording: .recording) == .recording)
+        #expect(LiveActivityPause.current(isOnAir: false, recording: .countdown(2)) == .recording)
+        #expect(LiveActivityPause.current(isOnAir: false, recording: .saving) == .recording)
+        #expect(LiveActivityPause.current(isOnAir: false, recording: .idle) == nil)
+        #expect(LiveActivityPause.onAir.statusLine == "Paused while you’re on air")
+        #expect(LiveActivityPause.recording.statusLine == "Paused while recording")
     }
 
     @Test("Stopping a recording never drops a meeting unless Settings says so, and no shortcut starts one", arguments: [
@@ -113,6 +123,10 @@ struct LiveStateTests {
         }
         // Option-click on the menu bar icon ends a broadcast but only offers to begin one.
         #expect(OptionClickOnAirOutcome.resolve(isOnAir: isOnAir) == (isOnAir ? .goOffAir : .showGoOnAir))
+
+        // The sleep guard stays held while recording, while on air, or while both are active, and ends only when neither is.
+        let isActivelyRecording = recording == .recording
+        #expect((SleepGuardPolicy.reason(isRecording: isActivelyRecording, isOnAir: isOnAir) != nil) == (isActivelyRecording || isOnAir))
     }
 }
 
@@ -173,6 +187,14 @@ struct StreamReadinessTests {
         } else {
             #expect(readiness.message?.contains(row.message) == true)
         }
+        if row.level == .ready {
+            // Whole-display advice appears only for a display until dismissed for the session, never altering readiness.
+            #expect(WholeDisplayAdvice.shouldShow(screenTargetKind: .display, dismissedForSession: false))
+            #expect(!WholeDisplayAdvice.shouldShow(screenTargetKind: .display, dismissedForSession: true))
+            #expect(!WholeDisplayAdvice.shouldShow(screenTargetKind: .window, dismissedForSession: false))
+            #expect(!WholeDisplayAdvice.shouldShow(screenTargetKind: .application, dismissedForSession: false))
+            #expect(!WholeDisplayAdvice.shouldShow(screenTargetKind: nil, dismissedForSession: false))
+        }
     }
 }
 
@@ -186,27 +208,74 @@ struct CaptureNoticesTests {
 
         let missing = CaptureDeviceResolver.resolve(.microphone, wantedID: "shure", wantsNone: false,
                                                     connected: [builtIn], knownNames: ["shure": "Shure MV7"])
-        #expect(missing.deviceID == "builtin")
-        #expect(missing.substitution?.wantedID == "shure")
-        #expect(missing.substitution?.message == "Shure MV7 isn’t connected. Using MacBook Air Microphone.")
+        #expect(missing.deviceID == nil)
+        #expect(missing.missing?.message == "Shure MV7 isn’t connected.")
 
-        let back = CaptureDeviceResolver.resolve(.microphone, wantedID: missing.substitution?.wantedID,
+        let back = CaptureDeviceResolver.resolve(.microphone, wantedID: missing.missing?.id,
                                                  wantsNone: false, connected: [builtIn, shure])
         #expect(back.deviceID == "shure")
-        #expect(back.substitution == nil)
+        #expect(back.missing == nil)
 
         // Choosing nothing yet, or None, needs no explaining.
         let first = CaptureDeviceResolver.resolve(.microphone, wantedID: nil, wantsNone: false,
                                                   connected: [shure, builtIn])
         #expect(first.deviceID == "builtin")
-        #expect(first.substitution == nil)
+        #expect(first.missing == nil)
         let none = CaptureDeviceResolver.resolve(.microphone, wantedID: "shure", wantsNone: true, connected: [builtIn])
         #expect(none.deviceID == nil)
-        #expect(none.substitution == nil)
+        #expect(none.missing == nil)
 
-        let noCamera = CaptureDeviceResolver.resolve(.camera, wantedID: "cam", wantsNone: false, connected: [])
-        #expect(noCamera.deviceID == nil)
-        #expect(noCamera.substitution?.message
-            == "The camera you chose isn’t connected, and there is no other camera. Recording without one.")
+        // Using the macOS screen picker without permission keeps any previously saved screen,
+        // while deliberately choosing None clears it.
+        #expect(SavedScreenChoice.valueToSave(
+            selectionSaved: "none", isEphemeralPicker: true, missingScreen: nil, previousSaved: "display:1"
+        ) == "display:1")
+        #expect(SavedScreenChoice.valueToSave(
+            selectionSaved: "none", isEphemeralPicker: true, missingScreen: nil, previousSaved: nil
+        ) == nil)
+        #expect(SavedScreenChoice.valueToSave(
+            selectionSaved: "none", isEphemeralPicker: false, missingScreen: nil, previousSaved: "display:1"
+        ) == "none")
+        #expect(SavedScreenChoice.valueToSave(
+            selectionSaved: "display:2", isEphemeralPicker: false, missingScreen: nil, previousSaved: "display:1"
+        ) == "display:2")
+        #expect(SavedScreenChoice.valueToSave(
+            selectionSaved: "none", isEphemeralPicker: false, missingScreen: "display:1", previousSaved: "display:1"
+        ) == "display:1")
+
+        // While on air, losing the live camera never switches to another camera unasked, even when no camera was saved.
+        let builtInCam = RecordCaptureDeviceDescriptor(id: "cam-builtin", name: "FaceTime HD", kind: .camera, isDefault: true)
+        let deskCam = RecordCaptureDeviceDescriptor(id: "cam-desk", name: "Sony ZV-E10", kind: .camera)
+        let names = ["cam-desk": "Sony ZV-E10", "cam-builtin": "FaceTime HD"]
+        let onAirLost = CaptureDeviceResolver.resolveRefresh(
+            .camera, currentID: "cam-desk", missingID: nil, neverChosen: true, isOnAir: true,
+            connected: [builtInCam], knownNames: names
+        )
+        #expect(onAirLost.deviceID == nil)
+        #expect(onAirLost.missing == MissingDevice(stream: .camera, id: "cam-desk", name: "Sony ZV-E10"))
+        // If the same camera comes back while on air, it is used again and no longer missing.
+        let onAirBack = CaptureDeviceResolver.resolveRefresh(
+            .camera, currentID: nil, missingID: onAirLost.missing?.id, neverChosen: true, isOnAir: true,
+            connected: [builtInCam, deskCam], knownNames: names
+        )
+        #expect(onAirBack.deviceID == "cam-desk")
+        #expect(onAirBack.missing == nil)
+        // Plugging in a camera while on air with no camera live never puts it on air unasked.
+        let onAirNoCamera = CaptureDeviceResolver.resolveRefresh(
+            .camera, currentID: nil, missingID: nil, neverChosen: true, isOnAir: true,
+            connected: [builtInCam], knownNames: names
+        )
+        #expect(onAirNoCamera.deviceID == nil)
+        #expect(onAirNoCamera.missing == nil)
+        // Off air with no explicit choice keeps the existing fallback behaviour.
+        let offAirFallback = CaptureDeviceResolver.resolveRefresh(
+            .camera, currentID: "cam-desk", missingID: nil, neverChosen: true, isOnAir: false,
+            connected: [builtInCam], knownNames: names
+        )
+        #expect(offAirFallback.deviceID == "cam-builtin")
+        #expect(offAirFallback.missing == nil)
+        // The camera feed notice names the disconnected camera in plain words.
+        #expect(CameraFeedNotice(sourceName: "Sony ZV-E10").message
+            == "Sony ZV-E10 isn’t connected. People can’t see it now.")
     }
 }

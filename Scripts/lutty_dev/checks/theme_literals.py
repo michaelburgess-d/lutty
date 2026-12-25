@@ -59,6 +59,12 @@ ALLOWLIST: tuple[AllowlistEntry, ...] = (
         reason="Semantic audio waveform and dB loudness meter plot palette (panel/peak/body/safe/warm/hot).",
     ),
     AllowlistEntry(
+        path_suffix="Sources/LuttyApp/ColourChangeControls.swift",
+        categories=frozenset({"raw-color-literal"}),
+        bucket="semantic_plot",
+        reason="The swatch is the colour picked in the picture.",
+    ),
+    AllowlistEntry(
         path_suffix="Sources/LuttyDesignSystem/TonalRGBControls.swift",
         categories=frozenset({"raw-color-literal"}),
         bucket="semantic_plot",
@@ -215,7 +221,7 @@ _RADIUS_PATTERNS = (
 )
 _COLOR_ARG_LABELS = frozenset({"red", "white", "hue"})
 
-# Readable text and Reduce Motion (F14, F15, F16 in Plans/ux-overhaul/audits/F-foundations.md)
+# Readable text and Reduce Motion
 _SMALL_FONT_RE = re.compile(r"\.font\s*\(\s*LuttyTheme\.(eyebrowFont|miniGlyphFont)\b")
 _FOREGROUND_RE = re.compile(r"\.foreground(?:Style|Color)\s*\(")
 _DIMMED_TEXT_COLOR_RE = re.compile(r"\.(?:secondary|muted)\s*\.opacity\s*\(")

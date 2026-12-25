@@ -37,6 +37,7 @@ public enum CompositeRenderer {
         preloadedPartImages: [String: CIImage] = [:],
         baseDirectory: URL? = nil,
         drawShadows: Bool = true,
+        annotationContext: CompositeAnnotationRenderContext? = nil,
         engine: GradeEngine? = nil
     ) -> CIImage {
         guard canvas.width > 0, canvas.height > 0 else { return .empty() }
@@ -135,11 +136,23 @@ public enum CompositeRenderer {
                 guard rawSource != nil || hasBackdrop else { continue }
 
                 let placedContent: CIImage?
+                var slotPlacement: CompositeSlotPlacement?
                 if let rawSource {
                     let croppedSource = applyFocusRegion(focusRegions[slot.role], to: rawSource)
                     let orientedSource = slot.isMirrored ? mirrorHorizontally(croppedSource) : croppedSource
                     let srcExtent = orientedSource.extent
                     if !srcExtent.isEmpty, srcExtent.width > 0, srcExtent.height > 0 {
+                        if annotationContext != nil {
+                            slotPlacement = CompositeSlotPlacement.resolve(
+                                rawSourceExtent: rawSource.extent,
+                                slotRect: slotRect,
+                                fit: slot.fit,
+                                anchor: slot.anchor,
+                                focusRegion: focusRegions[slot.role],
+                                isMirrored: slot.isMirrored,
+                                shape: slot.shape
+                            )
+                        }
                         let (placed, resolvedTarget) = place(
                             orientedSource,
                             srcExtent: srcExtent,
@@ -188,6 +201,19 @@ public enum CompositeRenderer {
                     engine: engine
                 )
 
+                if let annotationContext, let slotPlacement {
+                    composite = compositeSourceAnnotations(
+                        for: slot.role,
+                        slotRect: slotRect,
+                        shape: slot.shape,
+                        opacity: slotOpacity,
+                        placement: slotPlacement,
+                        context: annotationContext,
+                        over: composite,
+                        canvas: canvas
+                    )
+                }
+
             case let .part(part, rawPartRect):
                 guard rawPartRect.width > 0, rawPartRect.height > 0 else { continue }
                 let partOpacity = part.opacity.isFinite ? min(1.0, max(0.0, part.opacity)) : 1.0
@@ -230,6 +256,14 @@ public enum CompositeRenderer {
                     engine: engine
                 )
             }
+        }
+
+        if let annotationContext {
+            composite = compositeCanvasAnnotations(
+                context: annotationContext,
+                over: composite,
+                canvas: canvas
+            )
         }
 
         return composite.cropped(to: canvas)
@@ -866,52 +900,17 @@ public enum CompositeRenderer {
         fit: CompositeSlotFit,
         anchor: CompositeSlotAnchor?
     ) -> (CIImage, CGRect) {
-        let sx = slotRect.width / srcExtent.width
-        let sy = slotRect.height / srcExtent.height
-        switch fit {
-        case .fill:
-            let snapped = slotRect.integral
-            let targetRect = snapped.isEmpty ? slotRect : snapped
-            guard !targetRect.isEmpty else { return (.empty(), .zero) }
-            let fillSX = targetRect.width / srcExtent.width
-            let fillSY = targetRect.height / srcExtent.height
-            let scale = max(fillSX, fillSY)
-            let scaledW = srcExtent.width * scale
-            let scaledH = srcExtent.height * scale
-            let ciAnchorX = CGFloat(anchor.map { min(1.0, max(0.0, $0.x)) } ?? 0.5)
-            // Anchor y is top-left normalized (0 = top, 1 = bottom); flip to Core Image bottom-left (1 = top, 0 = bottom).
-            let ciAnchorY = CGFloat(anchor.map { 1.0 - min(1.0, max(0.0, $0.y)) } ?? 0.5)
-            let tx = targetRect.minX + (targetRect.width - scaledW) * ciAnchorX - srcExtent.minX * scale
-            let ty = targetRect.minY + (targetRect.height - scaledH) * ciAnchorY - srcExtent.minY * scale
-            let transform = CGAffineTransform(a: scale, b: 0, c: 0, d: scale, tx: tx, ty: ty)
-            let placed = source
-                .clampedToExtent()
-                .transformed(by: transform)
-                .cropped(to: targetRect)
-            return (placed, targetRect)
-
-        case .fit:
-            let scale = min(sx, sy)
-            let scaledW = srcExtent.width * scale
-            let scaledH = srcExtent.height * scale
-            let ciAnchorX = CGFloat(anchor.map { min(1.0, max(0.0, $0.x)) } ?? 0.5)
-            let ciAnchorY = CGFloat(anchor.map { 1.0 - min(1.0, max(0.0, $0.y)) } ?? 0.5)
-            let fitted = CGRect(
-                x: slotRect.minX + (slotRect.width - scaledW) * ciAnchorX,
-                y: slotRect.minY + (slotRect.height - scaledH) * ciAnchorY,
-                width: scaledW,
-                height: scaledH
-            ).integral.intersection(slotRect)
-            guard !fitted.isEmpty else { return (.empty(), .zero) }
-            let tx = fitted.minX - srcExtent.minX * scale
-            let ty = fitted.minY - srcExtent.minY * scale
-            let transform = CGAffineTransform(a: scale, b: 0, c: 0, d: scale, tx: tx, ty: ty)
-            let placed = source
-                .clampedToExtent()
-                .transformed(by: transform)
-                .cropped(to: fitted)
-            return (placed, fitted)
-        }
+        guard let placement = CompositeSlotPlacement.resolve(
+            rawSourceExtent: srcExtent, slotRect: slotRect, fit: fit, anchor: anchor
+        ) else { return (.empty(), .zero) }
+        let transform = CGAffineTransform(
+            a: placement.scale, b: 0, c: 0, d: placement.scale, tx: placement.tx, ty: placement.ty
+        )
+        let placed = source
+            .clampedToExtent()
+            .transformed(by: transform)
+            .cropped(to: placement.targetRect)
+        return (placed, placement.targetRect)
     }
 
     private static func compositeLayer(
@@ -1035,7 +1034,7 @@ public enum CompositeRenderer {
         return composite
     }
 
-    private static func applyOpacity(_ image: CIImage, opacity: Double) -> CIImage {
+    static func applyOpacity(_ image: CIImage, opacity: Double) -> CIImage {
         let clamped = opacity.isFinite ? min(1.0, max(0.0, opacity)) : 1.0
         guard clamped < 0.9999 else { return image }
         guard let filter = CIFilter(
@@ -1168,7 +1167,7 @@ public enum CompositeRenderer {
         }
     }
 
-    private static func shapeCornerRadius(for shape: CompositeSlotShape, in rect: CGRect) -> Float {
+    static func shapeCornerRadius(for shape: CompositeSlotShape, in rect: CGRect) -> Float {
         switch shape {
         case .rectangle:
             return 0
@@ -1273,7 +1272,7 @@ public enum CompositeRenderer {
         return image.cropped(to: targetRect)
     }
 
-    private static func applyMask(
+    static func applyMask(
         to image: CIImage,
         targetRect: CGRect,
         shape: CompositeSlotShape,

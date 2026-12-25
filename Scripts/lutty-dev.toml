@@ -38,3 +38,6 @@ default_tier = "fast"
 cli_default_tier = "smoke"
 cli_jobs = 4
 timeout_seconds = 300
+# The everyday tier's own time, without its build. Over it, `Scripts/dev test` warns.
+# 720 tests took 47 s on 25 December 2026.
+fast_limit_seconds = 90

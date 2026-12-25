@@ -40,7 +40,7 @@ public extension StyleStackEditing {
               before.shotMatch == after.shotMatch, before.shotGrades == after.shotGrades,
               before.technicalLook?.id == after.technicalLook?.id, before.input == after.input,
               before.rendering == after.rendering, before.autoMode == after.autoMode,
-              before.autoBias == after.autoBias, before.retouch == after.retouch,
+              before.autoBias == after.autoBias, before.lookLink == after.lookLink, before.retouch == after.retouch,
               before.reelCover == after.reelCover else { return nil }
         return "strength.slot." + look.id.uuidString
     }

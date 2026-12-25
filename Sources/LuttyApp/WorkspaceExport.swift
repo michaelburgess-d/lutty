@@ -4,6 +4,7 @@ import Combine
 import Darwin
 import ImageIO
 import LuttyCore
+import LuttyFoundation
 import SwiftUI
 import UniformTypeIdentifiers
 import LuttyUnify
@@ -265,7 +266,7 @@ extension Workspace {
         let packageURL = activeProject?.packageURL
         let isScratch = activeProject?.isScratch ?? true
         let scoped = exportScopedURLs(for: scope)
-        let scopedFiles = scoped.map { ProjectExportScopedFile(name: $0.lastPathComponent, isVideo: GradeEngine.isVideo($0)) }
+        let scopedFiles = scoped.map { ProjectExportScopedFile(name: $0.itemName, isVideo: GradeEngine.isVideo($0)) }
         let set = selectedExportSet
         let setOutputs = set.map { exportSetCompatibleOutputCount($0, in: scoped) } ?? 0
         let targetURL = scope == .current ? (selection ?? media.first) : (scoped.first ?? selection ?? media.first)
@@ -275,7 +276,7 @@ extension Workspace {
             isScratch: isScratch,
             config: config,
             scopedFiles: scopedFiles,
-            currentFileName: scope == .current ? selection?.lastPathComponent : scoped.first?.lastPathComponent,
+            currentFileName: scope == .current ? selection?.itemName : scoped.first?.itemName,
             exportSetName: set?.name,
             exportSetOutputCount: setOutputs,
             photoPresetTitle: exportPresetTitle(for: effectiveBatchPhotoPresetID),
@@ -297,7 +298,7 @@ extension Workspace {
             plan.blockedReason = nil
             plan.blockedFixSectionID = nil
             let locationNote = plan.includesLocation ? "\(ProjectExportPlan.includesLocationNote) · " : ""
-            if let fileName = selection?.lastPathComponent, carouselSplitUnavailableReason == nil {
+            if let fileName = selection?.itemName, carouselSplitUnavailableReason == nil {
                 plan.consequenceLine = "\(fileName) · \(frameTitle) · \(slideCount) slides · \(locationNote)→ \(plan.destinationLabel)"
             } else if let reason = carouselSplitUnavailableReason {
                 plan.consequenceLine = "\(reason) · → \(plan.destinationLabel)"
@@ -519,15 +520,15 @@ extension Workspace {
                 let target = userPreset.flatMap { ExportTarget(rawValue: $0.basePreset) }
                     ?? ExportTarget(rawValue: presetID)
                     ?? (isVideo ? .customVideo : .customPhoto)
-                let aspect = userPreset.flatMap { ExportAspect(rawValue: $0.aspect) } ?? exportAspect
+                let aspect = resolvedExportAspect(for: presetID, isVideo: isVideo, userPreset: userPreset)
                 let directory = exportDirectory ?? defaultExportDirectory(for: source, batch: false)
 
-                var settings = exportSettings(for: source, includeCarouselSplit: false)
+                var settings = exportSettings(for: source, includeCarouselSplit: false, aspectOverride: aspect)
                 settings.removeValue(forKey: "carouselSlides")
                 settings.removeValue(forKey: "carouselAlign")
                 let formats = try ProductionExport.outputExtensions(source: source, preset: presetID, settings: settings)
                 guard !formats.isEmpty else {
-                    skipped.append("\(source.lastPathComponent) is incompatible with \(exportPresetTitle(for: presetID)).")
+                    skipped.append("\(source.itemName) is incompatible with \(exportPresetTitle(for: presetID)).")
                     continue
                 }
                 if !preparedFolders.contains(directory) {
@@ -543,7 +544,7 @@ extension Workspace {
                 let includeCover = target == .instagramReel && isVideo && exportReelCover
                 let conformRate = isVideo ? batchConformHighFPS.frameRate : nil
                 for ext in formats {
-                    let stem = source.deletingPathExtension().lastPathComponent + "__" + slug
+                    let stem = source.itemStem + "__" + slug
                     let destination = names.allocate(directory.appending(path: "\(stem).\(ext)"))
                     pending.append(AppExportJob(
                         source: source,
@@ -561,7 +562,7 @@ extension Workspace {
                     ))
                 }
             } catch {
-                skipped.append("\(source.lastPathComponent) · \(FailureText.plainReason(for: error))")
+                skipped.append("\(source.itemName) · \(FailureText.plainReason(for: error))")
             }
         }
 
@@ -1012,7 +1013,7 @@ extension Workspace {
                 settings.removeValue(forKey: "carouselAlign")
                 let formats = try ProductionExport.outputExtensions(source: source, preset: effectivePresetID, settings: settings)
                 guard !formats.isEmpty else {
-                    skipped.append("\(source.lastPathComponent) is incompatible with \(effectivePresetTitle).")
+                    skipped.append("\(source.itemName) is incompatible with \(effectivePresetTitle).")
                     continue
                 }
                 if !preparedFolders.contains(directory) {
@@ -1027,7 +1028,7 @@ extension Workspace {
                 let includeCover = !batch && preset == .instagramReel && GradeEngine.isVideo(source) && exportReelCover
                 let applyHighFPSConform = GradeEngine.isVideo(source) && (batch || sources.count > 1)
                 for ext in formats {
-                    let stem = source.deletingPathExtension().lastPathComponent + "__" + filenameSlug
+                    let stem = source.itemStem + "__" + filenameSlug
                     let destination = names.allocate(directory.appending(path: "\(stem).\(ext)"))
                     let batchConform = applyHighFPSConform ? batchConformHighFPS.frameRate : nil
                     pending.append(AppExportJob(source: source, destination: destination, grade: decision, preset: preset,
@@ -1037,7 +1038,7 @@ extension Workspace {
                                                 userPresetID: userPreset?.id, userPresetTitle: userPreset?.name))
                 }
             } catch {
-                skipped.append("\(source.lastPathComponent) · \(FailureText.plainReason(for: error))")
+                skipped.append("\(source.itemName) · \(FailureText.plainReason(for: error))")
             }
         }
         guard let firstJob = pending.first else {
@@ -1066,9 +1067,13 @@ extension Workspace {
         return true
     }
 
-    func exportSettings(for source: URL, includeCarouselSplit: Bool = true) -> [String: String] {
+    func exportSettings(
+        for source: URL,
+        includeCarouselSplit: Bool = true,
+        aspectOverride: ExportAspect? = nil
+    ) -> [String: String] {
         let isVideo = GradeEngine.isVideo(source)
-        var settings = exportSettings(video: isVideo, includeCarouselSplit: includeCarouselSplit)
+        var settings = exportSettings(video: isVideo, includeCarouselSplit: includeCarouselSplit, aspectOverride: aspectOverride)
         if activeExportBaseTarget == .posterFrame && isVideo && source == selection {
             let time: Double
             if posterFrameSource == .reelCover, grade.reelCover != nil,
@@ -1082,18 +1087,23 @@ extension Workspace {
         return settings
     }
 
-    func exportSettings(video: Bool, includeCarouselSplit: Bool = true) -> [String: String] {
+    func exportSettings(
+        video: Bool,
+        includeCarouselSplit: Bool = true,
+        aspectOverride: ExportAspect? = nil
+    ) -> [String: String] {
         let target = activeExportBaseTarget
         let isUserPreset = selectedUserExportPreset != nil
+        let effectiveAspect = aspectOverride ?? exportAspect
         let appliesVideoTargetSize = video && target != .posterFrame
         var settings = appliesVideoTargetSize ? deliveryBudget.settings(forVideo: true) : [:]
-        if exportAspect == .keep && exportFill != .color {
+        if effectiveAspect == .keep && exportFill != .color {
             settings["fill"] = exportFill.rawValue
             if exportFill == .matte {
                 settings["matteWidth"] = String(format: "%.3f", locale: Locale(identifier: "en_US_POSIX"), exportMatteWidth)
                 settings["matteColor"] = exportMatteColor
             }
-        } else if exportAspect == .keep && exportFillColor != "000000" {
+        } else if effectiveAspect == .keep && exportFillColor != "000000" {
             settings["fillColor"] = exportFillColor
         }
         let outputsStill = !video || target == .posterFrame
@@ -1311,7 +1321,7 @@ extension Workspace {
                            GradeEngine.isVideo(job.source),
                            !exportGrade.timeline.hasRetimeEdits {
                             let prepared = try? await MediaFormats.prepareVideoWithWarnings(job.source)
-                            let asset = prepared?.makeAsset(preciseTiming: true) ?? AVURLAsset(url: job.source)
+                            let asset = prepared?.makeAsset(preciseTiming: true) ?? AVURLAsset(url: job.source.mediaFile)
                             if let track = try? await asset.loadTracks(withMediaType: .video).first {
                                 let fps = Double((try? await track.load(.nominalFrameRate)) ?? 0)
                                 let minFrame = try? await track.load(.minFrameDuration)
@@ -1487,7 +1497,7 @@ extension Workspace {
             }
             let total = exportJobs[index].carouselSplitOutputs.count
             let slug = ProductionExport.presetFilenameSlug(exportJobs[index].effectivePresetID)
-            let stem = exportJobs[index].source.deletingPathExtension().lastPathComponent + "__" + slug
+            let stem = exportJobs[index].source.itemStem + "__" + slug
             let outputs = (1...total).map { slideIndex in
                 names.allocateNumbered(in: folder, index: slideIndex, total: total, stem: stem, ext: "jpg")
             }
@@ -1507,6 +1517,9 @@ extension Workspace {
         exportJobs[index].error = nil
         exportJobs[index].remaining = nil
         exportJobs[index].deliveries = []
+        if exportJobs[index].copyToClipboardAtChangeCount != nil {
+            exportJobs[index].copyToClipboardAtChangeCount = ExportSuccessCenter.shared.pasteboard.changeCount
+        }
         if exportJobs[index].isCombinedGroup, let groupID = exportJobs[index].groupID {
             ensureExportGroupBackgroundJob(groupID)
             syncExportGroupBackgroundJob(groupID, allowFractionDecrease: true)
@@ -1960,7 +1973,7 @@ extension Workspace {
         let presetID = activeExportPresetID
         let slug = ProductionExport.presetFilenameSlug(presetID)
         if isCarouselSplitActive, exportScope == .current, let source = selection {
-            let stem = source.deletingPathExtension().lastPathComponent
+            let stem = source.itemStem
             let firstSlide = ExportNames.numberedPrefix(index: 1, total: carouselSplitSlides) + "\(stem)__\(slug).jpg"
             return "\(carouselSplitSlides) files, e.g. \(firstSlide)"
         }
@@ -1972,7 +1985,7 @@ extension Workspace {
                   !formats.isEmpty else { continue }
             compatibleCount += formats.count
             if firstExample == nil, let ext = formats.first {
-                let stem = source.deletingPathExtension().lastPathComponent
+                let stem = source.itemStem
                 firstExample = "\(stem)__\(slug).\(ext)"
             }
         }
@@ -2016,7 +2029,7 @@ extension Workspace {
                       !formats.isEmpty else { continue }
                 totalOutputs += formats.count
                 if firstExample == nil, let ext = formats.first {
-                    let stem = source.deletingPathExtension().lastPathComponent
+                    let stem = source.itemStem
                     let slug = ProductionExport.presetFilenameSlug(presetID)
                     firstExample = "\(stem)__\(slug).\(ext)"
                 }
@@ -2036,7 +2049,7 @@ extension Workspace {
                       let ext = formats.first else { continue }
                 total += formats.count
                 if example == nil {
-                    let stem = source.deletingPathExtension().lastPathComponent
+                    let stem = source.itemStem
                     example = "\(stem)__\(ProductionExport.presetFilenameSlug(member.preset)).\(ext)"
                 }
             }
@@ -2276,6 +2289,15 @@ extension Workspace {
 
     private func exportPreviewFramingWord(for plan: ProductionExport.Plan, aspect: ExportAspect) -> String {
         if aspect == .set {
+            if plan.croppedAroundPeople { return "cropped around people" }
+            if sourceSize.width > 0, sourceSize.height > 0, plan.width > 0, plan.height > 0 {
+                let picture = grade.cropBounds(in: CGRect(origin: .zero, size: sourceSize)).size
+                if picture.width > 0, picture.height > 0 {
+                    let pictureRatio = Double(picture.width / picture.height)
+                    let outputRatio = Double(plan.width) / Double(plan.height)
+                    if abs(pictureRatio - outputRatio) / outputRatio <= 0.015 { return "fit" }
+                }
+            }
             return "cropped"
         }
         if let contentRect = exportPreviewContentRect,

@@ -3125,6 +3125,15 @@ public enum CompositeRegions {
                                 }
                             }
 
+                            // Notes fixed to the output move with the scenes. Ones in the trimmed part go.
+                            updated.annotations = updated.annotations.compactMap { annotation in
+                                guard annotation.anchor.isCanvas, annotation.startSeconds >= baseOffset - eps else { return annotation }
+                                var moved = annotation
+                                moved.startSeconds = max(baseOffset, 0, annotation.startSeconds - delta)
+                                moved.endSeconds = annotation.endSeconds - delta
+                                return moved.endSeconds > moved.startSeconds + eps ? moved : nil
+                            }
+
                             updated.scenes = droppingCollapsedLeadingScenes(updated.scenes)
                         }
                     }
@@ -3485,6 +3494,7 @@ public enum CompositeRegions {
         }
 
         let existingTitleCards = project.scenes.filter { $0.layoutID == "title-card" || $0.titleCard != nil }
+        let existingNonCards = project.scenes.filter { $0.layoutID != "title-card" && $0.titleCard == nil }
         let referenceSource = newRecordingSources.first
         let mappedScenes: [CompositeScene] = rebuilt.scenes.map { raw in
             var scene = raw
@@ -3496,6 +3506,21 @@ public enum CompositeRegions {
                     ? preservedOffset
                     : max(preservedOffset, CompositeProject.masterTime(for: ref, atNativeSeconds: scene.startSeconds))
                 scene.startSeconds = max(0, mappedStart)
+            }
+            // A scene that starts where one did before keeps the person's own settings that still fit.
+            guard let before = existingNonCards.first(where: { abs($0.startSeconds - scene.startSeconds) <= 0.05 }) else { return scene }
+            scene.transitionIn = before.transitionIn
+            scene.name = scene.name ?? before.name
+            // The draft framed the recording as it was, not these regions.
+            if before.focusRegion != project.appliedDraft?.focusRegion { scene.focusRegion = before.focusRegion }
+            let fits = switch before.layoutID {
+            case "screen-only", "screen": scene.focusSourceID != nil
+            case "camera": scene.cameraSourceID != nil
+            default: project.layout(forID: before.layoutID) != nil || before.customLayout != nil
+            }
+            if fits {
+                scene.layoutID = before.layoutID
+                scene.customLayout = before.customLayout
             }
             return scene
         }
@@ -3529,7 +3554,9 @@ public enum CompositeRegions {
             }
             updated.checkedRanges = existingChecked.isEmpty ? nil : existingChecked
         }
-        return updated
+        // The draft's changes were made to the regions being replaced.
+        updated.appliedDraft = nil
+        return updated.takingAnnotations(project.annotations)
     }
 
     private static func droppingCollapsedLeadingScenes(_ scenes: [CompositeScene]) -> [CompositeScene] {

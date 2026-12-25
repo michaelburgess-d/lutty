@@ -12,6 +12,7 @@ from typing import Any, Sequence
 from . import find_repo_root
 from .bundle import package_app
 from .config import DevConfig, load_config
+from .lock import run_bounded
 from .models import fetch_models, select_bundle_models, stage_models
 from .probes import discover_benchmarks, discover_probes, run_script
 from .profiles import ALL_PROFILE_NAMES, BUILD_PROFILE_NAMES, resolve_profile
@@ -467,6 +468,26 @@ def _cmd_clean(args: argparse.Namespace, repo_root: Path, config: DevConfig) -> 
     return 0
 
 
+def _cmd_docs(args: argparse.Namespace, repo_root: Path, config: DevConfig) -> int:
+    effective_cli = args.cli
+    if effective_cli is None:
+        effective_cli = build_cli_binary(repo_root, config, configuration="debug", dry_run=args.dry_run)
+    output_path = repo_root / "Docs" / "commands.md"
+    cmd = [str(effective_cli), "docs", "generate", "commands", str(output_path)]
+    if args.dry_run:
+        print(" ".join(cmd))
+        return 0
+    res = run_bounded(cmd, cwd=repo_root, capture_output=True, check=False)
+    if res.returncode != 0:
+        if res.stderr:
+            print(res.stderr, end="", file=sys.stderr)
+        if res.stdout:
+            print(res.stdout, end="", file=sys.stderr)
+        return res.returncode
+    print(f"Wrote {output_path.relative_to(repo_root)}")
+    return 0
+
+
 def _cmd_doctor(args: argparse.Namespace, repo_root: Path, config: DevConfig) -> int:
     report = doctor_report(repo_root, config)
     if args.json:
@@ -509,7 +530,7 @@ def _cmd_probe_or_bench(args: argparse.Namespace, repo_root: Path, kind: str) ->
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="Scripts/dev",
-        description="Unified Lutty developer CLI (build, check, test, release, models, clean, doctor, bench, probe).",
+        description="Unified Lutty developer CLI (build, check, test, docs, release, models, clean, doctor, bench, probe).",
     )
     parser.add_argument("--repo-root", type=Path, help="Override detected repository root.")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -600,7 +621,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_test.add_argument("--with-ui", action="store_true", help="Include GUI tests in full CLI suite.")
     p_test.add_argument("--timeout", type=int, help="Timeout in seconds (default: 300).")
     p_test.add_argument("--dry-run", action="store_true", help="Print commands without running tests.")
-    p_test.add_argument("extra", nargs=argparse.REMAINDER, help="Extra pass-through test arguments.")
+    # No REMAINDER here: it would swallow every flag after the mode, such as `test fast --changed`.
+    p_test.epilog = "Unknown flags, and everything after `--`, go to the test runner."
 
     # --- release ---
     p_rel = sub.add_parser("release", help="Verified local, ~/Shared/lutty, and GitHub release pipeline.")
@@ -673,6 +695,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_clean.add_argument("--swift", action="store_true", help="Remove .build.")
     p_clean.add_argument("--dry-run", action="store_true", help="Show what would be removed.")
 
+    # --- docs ---
+    p_docs = sub.add_parser("docs", help="Build debug lutty-cli and regenerate Docs/commands.md.")
+    p_docs.add_argument("--cli", type=Path, help="Prebuilt lutty-cli binary path.")
+    p_docs.add_argument("--dry-run", action="store_true", help="Print command without building or writing.")
+
     # --- doctor ---
     p_doc = sub.add_parser("doctor", help="Check toolchain, required tools, gh auth, Samples, and .build state.")
     p_doc.add_argument("--json", action="store_true", help="Emit JSON report.")
@@ -694,9 +721,15 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     raw_argv = list(sys.argv[1:] if argv is None else argv)
+    passthrough: list[str] = []
+    if "test" in raw_argv and "--" in raw_argv:
+        split = raw_argv.index("--")
+        raw_argv, passthrough = raw_argv[:split], raw_argv[split + 1 :]
     args, unknown = parser.parse_known_args(raw_argv)
-    if unknown:
-        if args.command in {"test", "probe", "bench"}:
+    if args.command == "test":
+        args.extra = [*unknown, *passthrough]
+    elif unknown:
+        if args.command in {"probe", "bench"}:
             args.extra = [*unknown, *(args.extra or [])]
         else:
             parser.error(f"unrecognized arguments: {' '.join(unknown)}")
@@ -716,6 +749,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _cmd_models(args, repo_root, config)
         if args.command == "clean":
             return _cmd_clean(args, repo_root, config)
+        if args.command == "docs":
+            return _cmd_docs(args, repo_root, config)
         if args.command == "doctor":
             return _cmd_doctor(args, repo_root, config)
         if args.command in {"probe", "bench"}:

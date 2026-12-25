@@ -170,6 +170,8 @@ public enum AdjustmentBrushTransfer {
         case warmth
         case tint
         case rgb
+        case selectiveColour
+        case brightnessCurve
         case definition
         case noiseReduction
         case sharpness
@@ -190,6 +192,8 @@ public enum AdjustmentBrushTransfer {
             case .warmth: "Warmth"
             case .tint: "Tint"
             case .rgb: "Colour Balance"
+            case .selectiveColour: "Selective Colour"
+            case .brightnessCurve: "Brightness Curve"
             case .definition: "Definition"
             case .noiseReduction: "Noise Reduction"
             case .sharpness: "Sharpness"
@@ -202,6 +206,8 @@ public enum AdjustmentBrushTransfer {
             case .exposure, .brilliance, .contrast, .highlights, .shadows, .blackPoint: "Light"
             case .saturation, .vibrance, .warmth, .tint: "Colour"
             case .rgb: "Colour Balance"
+            case .selectiveColour: "Colour"
+            case .brightnessCurve: "Light"
             case .definition, .noiseReduction, .sharpness, .vignette: "Detail"
             }
         }
@@ -218,9 +224,11 @@ public enum AdjustmentBrushTransfer {
             case .saturation: 6
             case .vibrance: 7
             case .rgb: 8
-            case .definition: 9
-            case .sharpness: 10
-            case .vignette: 11
+            case .selectiveColour: 9
+            case .brightnessCurve: 10
+            case .definition: 11
+            case .sharpness: 12
+            case .vignette: 13
             }
         }
 
@@ -245,6 +253,8 @@ public enum AdjustmentBrushTransfer {
             case .warmth: picture.warmth != 0
             case .tint: picture.tint != 0
             case .rgb: !picture.rgb.isIdentity
+            case .selectiveColour: !picture.colours.isEmpty
+            case .brightnessCurve: picture.hasBrightnessCurve
             case .definition: picture.definition != 0
             case .noiseReduction: picture.noiseReduction != 0
             case .sharpness: picture.sharpness != 0
@@ -265,6 +275,8 @@ public enum AdjustmentBrushTransfer {
             case .warmth: destination.warmth = source.warmth; source.warmth = 0
             case .tint: destination.tint = source.tint; source.tint = 0
             case .rgb: destination.rgb = source.rgb; source.rgb = TonalRGBAdjustments()
+            case .selectiveColour: destination.colours = source.colours; source.colours = []
+            case .brightnessCurve: destination.curve = source.curve; source.curve = nil
             case .definition: destination.definition = source.definition; source.definition = 0
             case .noiseReduction: destination.noiseReduction = source.noiseReduction; source.noiseReduction = 0
             case .sharpness: destination.sharpness = source.sharpness; source.sharpness = 0

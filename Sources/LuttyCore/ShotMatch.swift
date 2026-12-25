@@ -611,12 +611,25 @@ public struct ShotMatchLayer: Codable, Equatable, Hashable, Sendable {
         self.options = options
     }
 
+    /// This layer with its reference where `newPath` says it is now.
+    func movingReference(_ newPath: (String) -> String?) -> ShotMatchLayer {
+        guard let path = reference.path.flatMap(newPath) else { return self }
+        var next = self
+        next.reference.path = path
+        return next
+    }
+
     /// True when applying this layer has no visual effect and can be skipped cleanly.
     public var isIdentity: Bool {
         guard options.enabled, options.strength > 0 else { return true }
         let hasTone = options.toneStrength > 0 && parameters.hasToneEffect()
         let hasColor = options.colorStrength > 0 && parameters.hasColorEffect()
         return !hasTone && !hasColor
+    }
+
+    /// The strength the render uses. Match Light stays inside its limits, so it never goes past 100%.
+    var renderStrength: Double {
+        reference.referenceMode == .light ? min(options.strength, 1) : options.strength
     }
 
     /// Convenience inverse of `isIdentity`.
@@ -637,14 +650,14 @@ public struct ShotMatchLayer: Codable, Equatable, Hashable, Sendable {
         let eps = 1e-6
         let evGain: Float
         if options.toneStrength > 0 && abs(parameters.effectiveExposureEV) >= eps {
-            evGain = Float(exp2(parameters.effectiveExposureEV * options.toneStrength * options.strength))
+            evGain = Float(exp2(parameters.effectiveExposureEV * options.toneStrength * renderStrength))
         } else {
             evGain = 1
         }
         let wbGains: SIMD3<Float>
         if options.colorStrength > 0 && (abs(parameters.effectiveWarmth) >= eps || abs(parameters.effectiveTint) >= eps) {
             let fullWB = parameters.effectiveWhiteBalanceGains
-            let weight = Float(options.colorStrength * options.strength)
+            let weight = Float(options.colorStrength * renderStrength)
             wbGains = SIMD3(
                 pow(max(fullWB.x, 0.05), weight),
                 pow(max(fullWB.y, 0.05), weight),
@@ -691,6 +704,30 @@ public struct ShotMatchInput: Sendable {
     }
 }
 
+/// Limits and scene-similarity thresholds for Match Light (`.light` reference mode).
+public enum ShotMatchLightLimits {
+    /// Clouds or shade against sun are within ~1.5 stops; larger jumps mean different light, not drift.
+    public static let maxExposureEV: Double = 1.5
+    /// Covers camera auto white balance drift and sun-to-shade shifts without repainting the scene.
+    public static let maxWarmth: Double = 0.6
+    /// A grey object near grass picks up green bounce light, so tint is capped tightly.
+    public static let maxTint: Double = 0.15
+
+    /// Past 2.5 stops of raw exposure difference, the two pictures were not taken in the same light.
+    public static let sceneMismatchExposureEV: Double = 2.5
+    /// Past 1.2 warmth (tungsten against daylight), the illuminants belong to different scenes.
+    public static let sceneMismatchWarmth: Double = 1.2
+    /// Past 0.5 raw tint difference, neutral areas disagree too sharply to share the same light.
+    public static let sceneMismatchTint: Double = 0.5
+    /// At least a quarter of the two pictures' colour distributions must overlap after exposure and white balance.
+    public static let minColourOverlap: Double = 0.25
+
+    /// Shared reason reported by the app and CLI when Match Light leaves a file untouched.
+    public static let differentSceneReason = "its scene is too different"
+    /// Reported when there is nothing to compare, such as an all-black or blown-out picture.
+    public static let nothingToCompareReason = "it has nothing to compare"
+}
+
 /// Full solver output including diagnostics (cache hit status, face counts, timing).
 public struct ShotMatchResult: Sendable {
     public let layer: ShotMatchLayer
@@ -699,6 +736,8 @@ public struct ShotMatchResult: Sendable {
     public let targetCacheHit: Bool
     public let referenceCacheHit: Bool
     public let elapsedMilliseconds: Double
+    /// Non-nil when Match Light left this file untouched because its scene is too different.
+    public let skippedReason: String?
 
     public init(
         layer: ShotMatchLayer,
@@ -706,7 +745,8 @@ public struct ShotMatchResult: Sendable {
         referenceFacesDetected: Int,
         targetCacheHit: Bool,
         referenceCacheHit: Bool,
-        elapsedMilliseconds: Double
+        elapsedMilliseconds: Double,
+        skippedReason: String? = nil
     ) {
         self.layer = layer
         self.targetFacesDetected = targetFacesDetected
@@ -714,6 +754,7 @@ public struct ShotMatchResult: Sendable {
         self.targetCacheHit = targetCacheHit
         self.referenceCacheHit = referenceCacheHit
         self.elapsedMilliseconds = elapsedMilliseconds
+        self.skippedReason = skippedReason
     }
 }
 

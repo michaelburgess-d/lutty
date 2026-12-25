@@ -1,8 +1,8 @@
 # Checks with the camera
 
-**Done on 22 December 2026**, on the merged code, by USB and without anyone at the camera: part 1 except the photos from the camera's own button, and the rows of part 4 marked Done. Results are in [`hardware-log.md`](research/hardware-log.md).
+**Done on 22 December 2026**, on the merged code, by USB and without anyone at the camera: part 1 except the photos from the camera's own button, and the rows of part 4 marked Done. Hardware findings are summarised in [README.md](README.md) (full logs archived in git history).
 
-Everything that still needs the real camera, to do once this work is on `main`. Allow about an hour, plus ten minutes of waiting. The parts are independent, so any one can be done alone. Record results in [`hardware-log.md`](research/hardware-log.md) and remove what passed from `Docs/OPEN_ISSUES.md`.
+Everything that still needs the real camera, to do once this work is on `main`. Allow about an hour, plus ten minutes of waiting. The parts are independent, so any one can be done alone. Record new hardware facts in [README.md](README.md) and remove what passed from `Docs/OPEN_ISSUES.md`.
 
 Before starting:
 

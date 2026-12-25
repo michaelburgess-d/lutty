@@ -774,6 +774,10 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
     public var checkedRanges: [CompositeRecordingCheckedRanges]?
     /// Saved per-stretch privacy states for single-recording sources.
     public var regionStretches: [CompositeRegionStretchState]
+    /// Timed teaching annotations (Highlight, Arrow, Step) anchored to a source or the canvas (Plan 154).
+    public var annotations: [CompositeAnnotation]
+    /// What the improved draft changed, so each change can be turned off later.
+    public var appliedDraft: AppliedDraft?
 
     public init(
         version: Int = CompositeProject.currentVersion,
@@ -790,7 +794,9 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
         ignoreRegions: [CompositeIgnoreRegion] = [],
         hideIgnoredRegions: Bool = false,
         checkedRanges: [CompositeRecordingCheckedRanges]? = nil,
-        regionStretches: [CompositeRegionStretchState] = []
+        regionStretches: [CompositeRegionStretchState] = [],
+        annotations: [CompositeAnnotation] = [],
+        appliedDraft: AppliedDraft? = nil
     ) {
         self.version = version
         self.id = id
@@ -807,6 +813,8 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
         self.hideIgnoredRegions = hideIgnoredRegions
         self.checkedRanges = checkedRanges
         self.regionStretches = regionStretches
+        self.annotations = annotations
+        self.appliedDraft = appliedDraft
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -825,6 +833,8 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
         case hideIgnoredRegions
         case checkedRanges
         case regionStretches
+        case annotations
+        case appliedDraft
     }
 
     public init(from decoder: Decoder) throws {
@@ -844,6 +854,8 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
         self.hideIgnoredRegions = try container.decodeIfPresent(Bool.self, forKey: .hideIgnoredRegions) ?? false
         self.checkedRanges = try container.decodeIfPresent([CompositeRecordingCheckedRanges].self, forKey: .checkedRanges)
         self.regionStretches = try container.decodeIfPresent([CompositeRegionStretchState].self, forKey: .regionStretches) ?? []
+        self.annotations = try container.decodeIfPresent([CompositeAnnotation].self, forKey: .annotations) ?? []
+        self.appliedDraft = try container.decodeIfPresent(AppliedDraft.self, forKey: .appliedDraft)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -869,6 +881,10 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
         if !regionStretches.isEmpty {
             try container.encode(regionStretches, forKey: .regionStretches)
         }
+        if !annotations.isEmpty {
+            try container.encode(annotations, forKey: .annotations)
+        }
+        try container.encodeIfPresent(appliedDraft, forKey: .appliedDraft)
     }
 
     // MARK: - Lookup Helpers
@@ -1279,6 +1295,8 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
                 )
             }
         }
+        // Timed teaching annotations
+        try Self.validateAnnotations(annotations, validSourceIDs: sourceIDs)
     }
 
     package static func isValidNormalizedRect(_ rect: CompositeRect) -> Bool {
@@ -1413,6 +1431,7 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
                 baseDirectory: baseDirectory
             )
         }
+        copy.annotations.removeAll { $0.anchor.sourceID == id }
         return copy
     }
 
@@ -1652,6 +1671,11 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
             for idx in copy.redoMarkers.indices where copy.redoMarkers[idx].timeSeconds >= t - epsilon {
                 copy.redoMarkers[idx].timeSeconds += duration
             }
+            for idx in copy.annotations.indices
+                where copy.annotations[idx].anchor.isCanvas && copy.annotations[idx].startSeconds >= t - epsilon {
+                copy.annotations[idx].startSeconds += duration
+                copy.annotations[idx].endSeconds += duration
+            }
             // If a scene started strictly before `t` and spanned across `t`, split it around the card.
             if let spanningIdx = copy.scenes.lastIndex(where: { $0.startSeconds < t - epsilon }) {
                 let spanning = copy.scenes[spanningIdx]
@@ -1806,6 +1830,17 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
             return moved
         }
 
+        if !copy.annotations.isEmpty {
+            copy.annotations = copy.annotations.compactMap { annotation in
+                guard annotation.anchor.isCanvas else { return annotation }
+                guard annotation.endSeconds > cutTime + epsilon else { return nil }
+                var moved = annotation
+                moved.startSeconds = max(0, annotation.startSeconds - cutTime)
+                moved.endSeconds = max(moved.startSeconds + CompositeAnnotation.minimumDurationSeconds, annotation.endSeconds - cutTime)
+                return moved
+            }
+        }
+
         return copy
     }
 
@@ -1820,7 +1855,7 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
         guard !marks.isEmpty else { return clipMoments }
 
         let inferredMaxMarkLocal = marks
-            .map { $0.timeSeconds - camera.offsetSeconds }
+            .map { Self.nativeTime(for: camera, atMasterSeconds: $0.timeSeconds) }
             .filter { $0.isFinite && $0 >= 0 }
             .max()
         let resolvedDurationSeconds: Double
@@ -1843,7 +1878,7 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
         let trail = CMTime(value: 3, timescale: 1)
 
         for mark in marks {
-            let localSeconds = mark.timeSeconds - camera.offsetSeconds
+            let localSeconds = Self.nativeTime(for: camera, atMasterSeconds: mark.timeSeconds)
             guard localSeconds.isFinite, localSeconds >= 0 else { continue }
             let point = TimelineEdits.roundedTime(localSeconds)
             guard TimelineTimeMath.isTimelineTime(point), point >= .zero, point < sourceDuration else {

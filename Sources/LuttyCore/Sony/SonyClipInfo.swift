@@ -1,5 +1,6 @@
 import CoreMedia
 import Foundation
+import LuttyFoundation
 
 /// A mark made with the camera's Shot Mark button while recording.
 public struct SonyShotMark: Codable, Equatable, Sendable {
@@ -170,7 +171,7 @@ struct SonySidecar {
     let revision: UnifyFileFingerprint
 
     static func find(for clip: URL) -> SonySidecar? {
-        let stem = clip.deletingPathExtension()
+        let stem = clip.mediaFile.deletingPathExtension()
         for suffix in ["M01.XML", "M01.xml"] {
             let url = stem.deletingLastPathComponent().appending(path: stem.lastPathComponent + suffix)
             if let revision = UnifyFileFingerprint.resolved(url) { return SonySidecar(url: url, revision: revision) }

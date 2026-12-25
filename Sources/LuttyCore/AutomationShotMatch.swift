@@ -1,4 +1,5 @@
 import Foundation
+import LuttyFoundation
 
 /// Recorded Shot Match change stored in a version 11 `AutomationWorkflow` step.
 ///
@@ -186,13 +187,14 @@ public struct ShotMatchAutomation: Codable, Equatable, Sendable {
             return (recorded, nil)
         }
         let refURL = URL(fileURLWithPath: refPath).standardizedFileURL
-        let name = refURL.lastPathComponent
+        let name = refURL.itemName
         func keepingRecorded(_ reason: String) -> (layer: ShotMatchLayer?, warning: String?) {
             (recorded, "Shot Match used the recorded match: \(reason)")
         }
-        let isReadable = (try? refURL.resolvingSymlinksInPath()
+        let sourceFile = refURL.mediaFile
+        let isReadable = (try? sourceFile.resolvingSymlinksInPath()
             .resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
-            && FileManager.default.isReadableFile(atPath: refURL.path)
+            && FileManager.default.isReadableFile(atPath: sourceFile.path)
         guard isReadable, MediaFiles.isMedia(refURL) else {
             return keepingRecorded("the reference “\(name)” is missing or can’t be read.")
         }
@@ -215,7 +217,7 @@ public struct ShotMatchAutomation: Codable, Equatable, Sendable {
         }
         let matcher = ShotMatcher(engine: engine(), cache: cache)
         do {
-            var resolved = try await matcher.match(
+            let solved = try await matcher.matchWithResult(
                 target: ShotMatchInput(url: targetURL, grade: targetGrade, shotSectionID: shotSectionID),
                 reference: ShotMatchInput(
                     url: refURL,
@@ -227,6 +229,10 @@ public struct ShotMatchAutomation: Codable, Equatable, Sendable {
                 options: recorded.options,
                 skinAwareMode: recorded.options.skinAware ? .on : .off
             )
+            if let skippedReason = solved.skippedReason {
+                return (nil, "Match Light left this file as before: \(skippedReason).")
+            }
+            var resolved = solved.layer
             // Preserve any user fine-tune deltas recorded on top of the solved baseline.
             resolved.parameters.exposureEVDelta = recorded.parameters.exposureEVDelta
             resolved.parameters.warmthDelta = recorded.parameters.warmthDelta

@@ -168,12 +168,15 @@ extension Workspace {
     /// any media is added.
     func startNewProjectExportPresets(_ configuration: ProjectExportConfiguration, kind: ProjectKind) {
         let settings = configuration.mediaEdit
+        exportFramingIsAutomatic = true
         exportMediaMode = kind == .reel ? .video : .photo
         exportMediaModeManuallyPinned = false
         lastAutoFollowedMediaKind = nil
         if let saved = UserExportPresetStore.shared.preset(id: settings.activePresetID) {
             loadUserExportPresets()
             selectUserExportPreset(saved)
+        } else {
+            updateDefaultFramingForPresetChange()
         }
         newProjectExportPresetIDs = [.photo: settings.photoPresetID, .video: settings.videoPresetID]
     }
@@ -239,6 +242,44 @@ extension Workspace {
         }
     }
 
+    /// Default framing for the currently selected preset and media mode.
+    var defaultExportAspectForCurrentPreset: ExportAspect {
+        let raw = ExportFramingState.automaticAspect(
+            for: exportTarget.rawValue,
+            isVideo: exportMediaMode == .video,
+            isUserPreset: selectedUserExportPresetID != nil
+        )
+        return ExportAspect(rawValue: raw) ?? .keep
+    }
+
+    /// Framing (`aspect`) for one file in a single, mixed, or batch export, following a saved preset's aspect,
+    /// automatic Instagram photo Fill Frame while `exportFramingIsAutomatic` is on, or the user's chosen framing.
+    func resolvedExportAspect(for presetID: String, isVideo: Bool, userPreset: UserExportPreset? = nil) -> ExportAspect {
+        if let saved = userPreset.flatMap({ ExportAspect(rawValue: $0.aspect) }) {
+            return saved
+        }
+        if exportFramingIsAutomatic {
+            let raw = ExportFramingState.automaticAspect(for: presetID, isVideo: isVideo, isUserPreset: false)
+            return ExportAspect(rawValue: raw) ?? .keep
+        }
+        return exportAspect
+    }
+
+    /// Applies Fill Frame by default for built-in Instagram photo presets while automatic framing is on.
+    func updateDefaultFramingForPresetChange() {
+        guard !isApplyingSavedExportPreset else { return }
+        var state = ExportFramingState(aspect: exportAspect.rawValue, isAutomatic: exportFramingIsAutomatic)
+        state.updateForPreset(
+            exportTarget.rawValue,
+            isVideo: exportMediaMode == .video,
+            isUserPreset: selectedUserExportPresetID != nil
+        )
+        let resolved = ExportAspect(rawValue: state.aspect) ?? .keep
+        if exportAspect != resolved {
+            exportAspect = resolved
+        }
+    }
+
     func selectBuiltInExportTarget(_ target: ExportTarget) {
         newProjectExportPresetIDs = [:]
         let wasUserPreset = selectedUserExportPresetID != nil
@@ -255,6 +296,9 @@ extension Workspace {
         }
         let changed = exportTarget != target
         exportTarget = target
+        if wasUserPreset && !changed {
+            updateDefaultFramingForPresetChange()
+        }
         if target.isPrintPreset, let printSize = ExportPrintSize(presetID: target.rawValue) {
             ExportRecentPresetsStore.shared.lastPrintSize = printSize
         }
@@ -272,6 +316,7 @@ extension Workspace {
         newProjectExportPresetIDs = [:]
         isApplyingSavedExportPreset = true
         defer { isApplyingSavedExportPreset = false }
+        exportFramingIsAutomatic = false
         selectedUserExportPresetID = preset.id
         exportMediaMode = preset.mediaKind
         if let selection {
@@ -564,13 +609,10 @@ extension Workspace {
                     notices: []
                 )
             }
-            let effectiveBaseID: String
-            if presetID.hasPrefix(UserExportPreset.idPrefix),
-               let saved = userExportPresets.first(where: { $0.id == presetID }) {
-                effectiveBaseID = saved.basePreset
-            } else {
-                effectiveBaseID = presetID
-            }
+            let savedUserPreset = presetID.hasPrefix(UserExportPreset.idPrefix)
+                ? userExportPresets.first(where: { $0.id == presetID })
+                : nil
+            let effectiveBaseID = savedUserPreset?.basePreset ?? presetID
             guard InstagramPreflight.isInstagramPreset(effectiveBaseID) else {
                 return InstagramPreflight.BatchInput(
                     url: url,
@@ -596,14 +638,24 @@ extension Workspace {
                 metadataBytes: metadataBytes
             )
             let targetBytes: Int64? = (!isVideo && autoFit8MB) ? InstagramPreflight.stillAutoFitTargetBytes : nil
+            let batchAspect = batchExportMode == .carousel
+                ? batchCarouselOptions.aspect
+                : resolvedExportAspect(for: effectiveBaseID, isVideo: isVideo, userPreset: savedUserPreset).rawValue
+            let batchFill: ProductionExport.FillMode? = if batchExportMode == .carousel {
+                batchCarouselOptions.fill
+            } else if batchAspect == ExportAspect.keep.rawValue {
+                exportFill
+            } else {
+                nil
+            }
             let notices = InstagramPreflight.evaluate(
                 preset: effectiveBaseID,
                 isVideo: isVideo,
                 width: width,
                 height: height,
                 crop: CGRect(x: 0, y: 0, width: width, height: height),
-                aspect: batchExportMode == .carousel ? batchCarouselOptions.aspect : ExportAspect.keep.rawValue,
-                fill: batchExportMode == .carousel ? batchCarouselOptions.fill : nil,
+                aspect: batchAspect,
+                fill: batchFill,
                 duration: duration,
                 dynamicRange: .sdr,
                 sourceIsHDR: false,
@@ -692,7 +744,7 @@ extension Workspace {
                 let target = userPreset.flatMap { ExportTarget(rawValue: $0.basePreset) }
                     ?? ExportTarget(rawValue: presetID)
                     ?? (isVideo ? .customVideo : .customPhoto)
-                let aspect = userPreset.flatMap { ExportAspect(rawValue: $0.aspect) } ?? .keep
+                let aspect = resolvedExportAspect(for: presetID, isVideo: isVideo, userPreset: userPreset)
                 let directory = defaultExportDirectory(for: source, batch: true)
 
                 var settings: [String: String]
@@ -739,10 +791,21 @@ extension Workspace {
                         settings["stripGPS"] = "false"
                     }
                 }
+                if userPreset == nil, aspect == .keep {
+                    if exportFill != .color {
+                        settings["fill"] = exportFill.rawValue
+                        if exportFill == .matte {
+                            settings["matteWidth"] = String(format: "%.3f", locale: Locale(identifier: "en_US_POSIX"), exportMatteWidth)
+                            settings["matteColor"] = exportMatteColor
+                        }
+                    } else if exportFillColor != "000000" {
+                        settings["fillColor"] = exportFillColor
+                    }
+                }
 
                 let formats = try ProductionExport.outputExtensions(source: source, preset: presetID, settings: settings)
                 guard !formats.isEmpty else {
-                    skipped.append("\(source.lastPathComponent) is incompatible with \(exportPresetTitle(for: presetID)).")
+                    skipped.append("\(source.itemName) is incompatible with \(exportPresetTitle(for: presetID)).")
                     continue
                 }
                 if !preparedFolders.contains(directory) {
@@ -756,7 +819,7 @@ extension Workspace {
                 }
                 let slug = ProductionExport.presetFilenameSlug(presetID)
                 for ext in formats {
-                    let stem = source.deletingPathExtension().lastPathComponent + "__" + slug
+                    let stem = source.itemStem + "__" + slug
                     let destination = names.allocate(directory.appending(path: "\(stem).\(ext)"))
                     let batchConform = isVideo ? batchConformHighFPS.frameRate : nil
                     pending.append(AppExportJob(
@@ -773,7 +836,7 @@ extension Workspace {
                     ))
                 }
             } catch {
-                skipped.append("\(source.lastPathComponent) · \(FailureText.plainReason(for: error))")
+                skipped.append("\(source.itemName) · \(FailureText.plainReason(for: error))")
             }
         }
 

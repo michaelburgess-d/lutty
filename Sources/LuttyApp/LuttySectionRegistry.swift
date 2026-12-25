@@ -199,6 +199,7 @@ enum LuttySectionRegistry {
         .group("styles.layer.maskRefine", .page(.looks)),
         .group("styles.controls.light", .page(.looks)),
         .group("styles.controls.color", .page(.looks)),
+        .group("styles.controls.colour.more", .page(.looks)),
         .group("styles.controls.rgb", .page(.looks)),
         .group("styles.controls.detail", .page(.looks)),
         .group("styles.autoNotes", .page(.looks)),
@@ -261,6 +262,7 @@ enum LuttySectionRegistry {
         .section("text.presets", .page(.text)),
         .section("text.layers", .page(.text)),
         .group("text.canvasScale", .page(.text)),
+        .section("text.transcript", .page(.text)),
     ]
 
     private static let export: [LuttySectionEntry] = [
@@ -361,6 +363,7 @@ enum LuttySectionRegistry {
         .group("record.composite.regions.warnings", .page(.record)),
         .group("record.composite.regions.hideOthers", .page(.record)),
         .section("record.composite.titles", .page(.record)),
+        .section("record.composite.annotations", .page(.record)),
         .section("record.composite.audio", .page(.record)),
         .section("record.composite.output", .page(.record)),
         .section("record.composite.layoutParts", .page(.record)),

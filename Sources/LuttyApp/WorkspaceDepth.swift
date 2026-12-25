@@ -54,7 +54,7 @@ struct CinematicFocusDecision: Equatable, Identifiable, Sendable {
 }
 
 /// Cinematic Focus is hidden: its subject and aperture controls change neither the preview nor the export, so the
-/// owner decided not to show them until they do (`DECISIONS.md` §5). Nothing outside this file offers it. While this
+/// owner decided not to show them until they do (`DECISIONS.md` §6). Nothing outside this file offers it. While this
 /// is false, no clip is recognised as Cinematic, so the picking mode can't start.
 enum CinematicFocusFeature {
     static let isAvailable = false
@@ -359,7 +359,7 @@ extension Workspace {
         let detected: (isCinematic: Bool, fNumber: Double)? = await Task.detached(priority: .utility) {
             #if canImport(Cinematic)
             if #available(macOS 14.0, *) {
-                let avAsset = AVURLAsset(url: asset)
+                let avAsset = AVURLAsset(url: asset.mediaFile)
                 guard let info = try? await CNAssetInfo(asset: avAsset) else { return nil }
                 _ = info
                 return (true, 4.5)
@@ -913,6 +913,7 @@ extension Workspace {
         if isComparingMatchReference { endMatchReferenceComparison() }
         if styleBrush.enabled { styleBrush.enabled = false }
         _ = depthSession.endPickingDepthMask()
+        endPickingColour()
         depthSession.showDownloadPrompt = false
         depthSession.isPickingFocus = true
         viewerRedraw.send()
@@ -950,6 +951,7 @@ extension Workspace {
         if styleBrush.enabled { styleBrush.enabled = false }
         selectedStyleLayer = layerID
         _ = depthSession.endPickingFocus()
+        endPickingColour()
         depthSession.depthMaskPickLayerID = layerID
         viewerRedraw.send()
         if grade.depthMap == nil {

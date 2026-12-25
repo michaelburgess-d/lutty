@@ -560,6 +560,16 @@ final class MenuBarCompanion: NSObject, ObservableObject, NSMenuDelegate, NSPopo
         reportLiveProblem(title: UnexpectedOffAir.title, message: reason.message)
     }
 
+    func streamScreenFeedStopped(_ notice: ScreenFeedNotice) {
+        refreshFromRecord()
+        reportLiveProblem(title: ScreenFeedNotice.title, message: notice.message)
+    }
+
+    func streamCameraFeedStopped(_ notice: CameraFeedNotice) {
+        refreshFromRecord()
+        reportLiveProblem(title: CameraFeedNotice.title, message: notice.message)
+    }
+
     /// An open popover and the Record tab already show the problem. Otherwise it goes where the person is: the popover
     /// while they are in Lutty, a notification while they aren't. When notifications are off, the popover opens instead.
     private func reportLiveProblem(title: String, message: String, inPopover: Bool = false) {
@@ -1038,11 +1048,12 @@ final class MenuBarCompanion: NSObject, ObservableObject, NSMenuDelegate, NSPopo
                 self.openLuttyWindow()
             }
         case .composite:
+            // Making a project clears the review, so the take is found first and opened last.
+            let take = workspace.record.review?.takeDirectory
             Task { @MainActor [weak self, weak workspace] in
                 guard let self, let workspace else { return }
-                if !workspace.hasActiveProject {
-                    await workspace.createProject(kind: .composite)
-                }
+                guard await self.openCompositeProject(in: workspace) else { return }
+                if let take { workspace.record.openInComposite(take) }
                 workspace.openCompositeTab()
                 self.openLuttyWindow()
             }

@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import LuttyFoundation
 @preconcurrency import QuickLookThumbnailing
 
 /// Abstracts Quick Look thumbnail generation so tests can verify timeouts, cancellation, and fallbacks deterministically.
@@ -15,7 +16,7 @@ public struct SystemQuickLookThumbnailProvider: QuickLookThumbnailProvider {
         guard !Task.isCancelled else { return nil }
         let size = CGSize(width: longEdge, height: longEdge)
         let request = QLThumbnailGenerator.Request(
-            fileAt: url,
+            fileAt: url.mediaFile,
             size: size,
             scale: max(1, scale),
             representationTypes: .thumbnail
