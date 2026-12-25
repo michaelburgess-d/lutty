@@ -110,6 +110,8 @@ private let colourGrid: [SIMD3<Float>] = {
     let sky = adjusted([blue, skin] + greyRamp, [changed(230, brightness: -0.8)])
     #expect(ColourReference.luma(sky[0]) < ColourReference.luma(blue) * 0.8)
     #expect(largestDifference(Array(sky.dropFirst()), [skin] + greyRamp) < 0.001)
+    let almostGrey = [SIMD3<Float>(0.5, 0.49, 0.49), SIMD3(0.8, 0.785, 0.785)]
+    #expect(largestDifference(adjusted(almostGrey, [changed(0, brightness: -0.8)]), almostGrey) < 0.001)
     // Reds on both sides of 0°.
     for red in adjusted([SIMD3(0.8, 0.1, 0.2), SIMD3(0.8, 0.2, 0.1)], [changed(358, saturation: -1)]) { #expect(red.max() - red.min() < 0.05) }
     // Blue that was turned red isn't taken for the red that was picked, and a change of nothing changes nothing.
