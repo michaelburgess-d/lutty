@@ -15,6 +15,7 @@ enum CommandInventory {
         "E_AMBIGUOUS_AUDIO_TRACK",
         "E_ANALYSIS_CACHE",
         "E_ANALYSIS_EMPTY",
+        "E_AUDIO",
         "E_AUDIO_MATCH",
         "E_AUTOMATION",
         "E_CAMERA",

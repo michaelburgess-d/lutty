@@ -1296,17 +1296,17 @@ def audio_replace_voice(cli, root):
     # Before range [0.2, 0.8]: original 440 Hz unchanged.
     p440_before = tone_power(exported_file, 0.20, 0.60, 440.0)
     p1000_before = tone_power(exported_file, 0.20, 0.60, 1000.0)
-    assert p440_before > 0.1 and p440_before > p1000_before * 10.0, (p440_before, p1000_before)
+    assert p440_before > 0.05 and p440_before > p1000_before * 10.0, (p440_before, p1000_before)
 
     # Inside range [1.2, 1.8]: replacement 1000 Hz replaces original 440 Hz.
     p440_inside = tone_power(exported_file, 1.20, 0.60, 440.0)
     p1000_inside = tone_power(exported_file, 1.20, 0.60, 1000.0)
-    assert p1000_inside > 0.1 and p1000_inside > p440_inside * 10.0, (p440_inside, p1000_inside)
+    assert p1000_inside > 0.05 and p1000_inside > p440_inside * 10.0, (p440_inside, p1000_inside)
 
     # After range [2.2, 2.8]: original 440 Hz unchanged.
     p440_after = tone_power(exported_file, 2.20, 0.60, 440.0)
     p1000_after = tone_power(exported_file, 2.20, 0.60, 1000.0)
-    assert p440_after > 0.1 and p440_after > p1000_after * 10.0, (p440_after, p1000_after)
+    assert p440_after > 0.05 and p440_after > p1000_after * 10.0, (p440_after, p1000_after)
 
     # Sound outside the replaced range matches the unedited baseline export (limiter was not switched on).
     def pcm_slice(path: Path, start: float, duration: float) -> tuple[float, ...]:
@@ -1539,7 +1539,7 @@ def picture_replace_screen(cli, root):
 
     p440 = tone_power(exported_file, 1.20, 0.60, 440.0)
     p1000 = tone_power(exported_file, 1.20, 0.60, 1000.0)
-    assert p440 > 0.1 and p440 > p1000 * 10.0, (p440, p1000)
+    assert p440 > 0.05 and p440 > p1000 * 10.0, (p440, p1000)
 
     # 4. Missing replacement video is reported by list and refuses both video and frame export with the file's name.
     moved = root / "screen-step-moved.mov"

@@ -153,11 +153,13 @@ struct TimelineRetimingTests {
         // Deleting the leading part of a replacement advances sourceStart so the remaining passage stays aligned.
         var trimmed = Grade()
         trimmed.timeline.rippleDelete = true
-        _ = try #require(trimmed.timeline.split(at: 2.0, sourceDuration: 6.0))
+        let trimSplit = trimmed.timeline.split(at: 2.0, sourceDuration: 6.0)
+        _ = try #require(trimSplit)
         trimmed.audio.voiceReplacements = [VoiceReplacement(start: 1.0, end: 5.0, sourcePath: "/takes/long.wav", sourceStart: 0.2)]
         trimmed.pictureReplacements = [PictureReplacement(start: 1.0, end: 5.0, sourcePath: "/takes/long.mov", sourceStart: 0.2)]
         let leadingShot = try shot(0, in: trimmed)
-        #expect(trimmed.deleteTimelineSegment(id: leadingShot, sourceDuration: 6))
+        let deletedLeading = trimmed.deleteTimelineSegment(id: leadingShot, sourceDuration: 6)
+        #expect(deletedLeading)
         try #require(trimmed.audio.voiceReplacements.count == 1)
         expectTimes(trimmed.audio.voiceReplacements[0].start, trimmed.audio.voiceReplacements[0].end, (0.0, 3.0), "trimmed voice")
         #expect(near(trimmed.audio.voiceReplacements[0].sourceStart, 1.2))
@@ -195,7 +197,8 @@ struct TimelineRetimingTests {
         var overlaysOff = before
         overlaysOff.timeline.rippleDelete = true
         let oldTimeline = overlaysOff.timeline
-        #expect(overlaysOff.timeline.delete(segmentID: middle, sourceDuration: 6))
+        let deletedMiddle = overlaysOff.timeline.delete(segmentID: middle, sourceDuration: 6)
+        #expect(deletedMiddle)
         overlaysOff.keepTimedItemsInStep(from: oldTimeline, sourceDuration: source, includeOverlays: false)
         #expect(overlaysOff.textOverlays == before.textOverlays)
         try #require(overlaysOff.pictureReplacements.count == 2)
