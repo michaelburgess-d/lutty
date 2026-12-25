@@ -68,7 +68,7 @@ extension Workspace {
         let historySequenceBefore = editHistory.entries.last?.sequence
         edit("Revert Edits", scope: .media, grade: reset, resetCuts: true)
         if editHistory.entries.last?.sequence != historySequenceBefore {
-            lastCommandNotice = "Reverted edits on \(source.lastPathComponent) — Undo restores"
+            lastCommandNotice = "Reverted edits on \(source.itemName) — Undo restores"
         }
         exportReelCover = false
         syncMatchReferenceSession()
@@ -265,7 +265,7 @@ extension Workspace {
         switch activeProject?.kind {
         case .reel, .composite:
             if entry.media.count == 1 {
-                return "Clip (\(entry.media[0].lastPathComponent)) · \(entry.label)"
+                return "Clip (\(entry.media[0].itemName)) · \(entry.label)"
             } else if entry.media.count > 1 {
                 return "Clips (\(entry.media.count) files) · \(entry.label)"
             } else {
@@ -298,7 +298,7 @@ extension Workspace {
     private func formattedPendingAutoFrameUndoTitle() -> String {
         switch activeProject?.kind {
         case .reel, .composite:
-            if let filename = selection?.lastPathComponent {
+            if let filename = selection?.itemName {
                 return "Undo Clip (\(filename)) · Auto Frame"
             }
             return "Undo Clip · Auto Frame"
@@ -523,7 +523,7 @@ extension Workspace {
         status = direction == .undo ? "Edit undone." : "Edit redone."
         if let first = lost.first {
             status = lost.count == 1
-                ? "\(first.lastPathComponent) isn’t where it was, so it couldn’t be put back."
+                ? "\(first.itemName) isn’t where it was, so it couldn’t be put back."
                 : "\(lost.count) files aren’t where they were, so they couldn’t be put back."
         }
     }

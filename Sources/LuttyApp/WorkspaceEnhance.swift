@@ -605,7 +605,7 @@ extension Workspace {
         enhanceTask = nil
         enhancingAsset = nil
         if enhanceSpinner { enhanceSpinner = false }
-        if status.hasPrefix("Enhancing ") { status = selection?.lastPathComponent ?? "" }
+        if status.hasPrefix("Enhancing ") { status = selection?.itemName ?? "" }
     }
 
     /// Called when the selected file changes: a run for the old file is dropped, and the new file's receipt is

@@ -333,7 +333,7 @@ struct StagePreviewTopStrip: View {
         let canRevertEdits = workspace.selection.map { workspace.isEdited($0) } ?? false
         let resetDetail: String = if let lockReason {
             lockReason
-        } else if canRevertEdits, let name = workspace.selection?.lastPathComponent, !name.isEmpty {
+        } else if canRevertEdits, let name = workspace.selection?.itemName, !name.isEmpty {
             "Puts \(name) back to its original look. ⌘Z brings the edits back."
         } else {
             "No edits to revert."

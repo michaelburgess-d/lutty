@@ -358,10 +358,10 @@ final class MomentsController: ObservableObject {
         }
 
         let jobTitle = specs.count == 1
-            ? "Find Moments · \(specs[0].url.lastPathComponent)"
+            ? "Find Moments · \(specs[0].url.itemName)"
             : "Find Moments (\(specs.count) clips)"
         let jobScope = specs.count == 1
-            ? specs[0].url.lastPathComponent
+            ? specs[0].url.itemName
             : "\(specs.count) clips"
         let dedupKey = specs.count == 1
             ? "moments:\(specs[0].url.standardizedFileURL.path)"
@@ -490,14 +490,14 @@ final class MomentsController: ObservableObject {
                 summary = "Cancelled"
                 job?.finish(state: .cancelled)
             } else if failedCount == specs.count {
-                summary = "Could not analyse moments for \(specs.count == 1 ? specs[0].url.lastPathComponent : "these clips")."
+                summary = "Could not analyse moments for \(specs.count == 1 ? specs[0].url.itemName : "these clips")."
                 job?.finish(state: .failed, detail: summary)
                 self.workspace?.status = summary
             } else {
                 if specs.count == 1 {
                     let count = self.activeSuggestions(for: specs[0].url).count
                     summary = count == 0
-                        ? "No automatic moments found in \(specs[0].url.lastPathComponent)."
+                        ? "No automatic moments found in \(specs[0].url.itemName)."
                         : (count == 1 ? "Found 1 moment." : "Found \(count) moments.")
                 } else {
                     summary = "Analysed \(specs.count - failedCount) of \(specs.count) clips (\(totalFound) suggested moments)."

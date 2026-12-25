@@ -1391,8 +1391,8 @@ extension Workspace {
         let trace = profile?.begin("media.decode.start", page: page.automationName, outcome: "video")
         let preparingMatroska = MediaFormats.isMatroska(url)
         matroskaOpenFailed = false
-        if preparingMatroska { status = "Preparing \(url.lastPathComponent)…" }
-        let background = preparingMatroska ? jobs.start(url.lastPathComponent, kind: .media, detail: "Preparing MKV") : nil
+        if preparingMatroska { status = "Preparing \(url.itemName)…" }
+        let background = preparingMatroska ? jobs.start(url.itemName, kind: .media, detail: "Preparing MKV") : nil
         let task = Task { [self] in
             var outcome = "cancelled"
             defer {

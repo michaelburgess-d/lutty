@@ -227,7 +227,7 @@ extension Workspace {
         for item in items {
             guard case let .analysed(target, fingerprint, result) = item else {
                 if case let .unavailable(url, reason) = item {
-                    unavailable.append("\(url.lastPathComponent) (\(reason))")
+                    unavailable.append("\(url.itemName) (\(reason))")
                 }
                 continue
             }
@@ -247,7 +247,7 @@ extension Workspace {
                 if outcomes.count < result.outcomes.count {
                     keptNewer += 1
                 } else if let first = outcomes.first, outcomes.allSatisfy({ $0.state == .unavailable }) {
-                    unavailable.append("\(url.lastPathComponent) (\(first.summary))")
+                    unavailable.append("\(url.itemName) (\(first.summary))")
                 } else {
                     unchanged += 1
                 }
@@ -300,9 +300,9 @@ extension Workspace {
             switch item {
             case .analysed(let target, let fingerprint, _):
                 let unchanged = folder.contains(target.url) && UnifyFileFingerprint.resolved(target.url) == fingerprint
-                return unchanged ? nil : target.url.lastPathComponent
+                return unchanged ? nil : target.url.itemName
             case .changed(let url):
-                return url.lastPathComponent
+                return url.itemName
             case .unavailable:
                 return nil
             }
@@ -787,7 +787,7 @@ private enum BatchEnhanceAnalysis {
         try Task.checkCancellation()
         guard let fingerprint = target.fingerprint else { return .unavailable(target.url, "missing or unreadable") }
         guard UnifyFileFingerprint.resolved(target.url) == fingerprint else { return .changed(target.url) }
-        guard FileManager.default.isReadableFile(atPath: target.url.path) else {
+        guard FileManager.default.isReadableFile(atPath: target.url.mediaFile.path) else {
             return .unavailable(target.url, "unreadable")
         }
         var declined = target.declined

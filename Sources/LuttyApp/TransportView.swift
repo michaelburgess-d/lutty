@@ -29,7 +29,7 @@ struct TransportView: View {
         let durationLabel = timecode(workspace.duration)
         let timeTooltip: String = {
             var parts: [String] = []
-            if workspace.multiPreviewEffective, let currentName = workspace.selection?.lastPathComponent {
+            if workspace.multiPreviewEffective, let currentName = workspace.selection?.itemName {
                 parts.append("Times are for \(currentName); Play plays the page.")
             }
             if isEditedDuration {

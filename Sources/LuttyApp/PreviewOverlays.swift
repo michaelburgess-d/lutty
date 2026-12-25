@@ -421,9 +421,9 @@ extension Workspace {
     var fullscreenIdentityPillText: String? {
         guard let file = selection else { return nil }
         if let style = previewIdentityStyleText {
-            return "\(file.lastPathComponent) · \(style)"
+            return "\(file.itemName) · \(style)"
         }
-        return file.lastPathComponent
+        return file.itemName
     }
 }
 
@@ -1393,7 +1393,7 @@ struct PreviewInfoOverlay: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             if let file = workspace.selection {
-                Text(file.lastPathComponent)
+                Text(file.itemName)
                     .font(LuttyTheme.secondaryFont.weight(.semibold))
                     .lineLimit(1)
                     .truncationMode(.middle)

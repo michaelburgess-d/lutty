@@ -9,6 +9,19 @@ import LuttyProject
 extension Workspace {
     static let removeFromProjectLabel = "Remove from Project"
 
+    static func removeFromProjectLabel(_ file: URL?) -> String {
+        file.map { VirtualCopyKey.isCopy($0.path) } == true ? "Delete Virtual Copy" : removeFromProjectLabel
+    }
+
+    /// What removing `files` keeps and deletes, for the command's help.
+    static func removeFromProjectDetail(_ files: Set<URL>) -> String {
+        let copies = files.count { VirtualCopyKey.isCopy($0.path) }
+        if copies == 0 { return "Originals and edits are kept, so adding a file again brings its edits back." }
+        return copies == files.count
+            ? "Deletes the edits made to \(copies == 1 ? "this copy" : "these copies"). The original file is kept."
+            : "Originals and their edits are kept. The virtual copies and their edits are deleted."
+    }
+
     /// Why `files` can't be removed now, or nil.
     func removeFromProjectProblem(_ files: Set<URL>) -> String? {
         guard let project = activeProject else { return "Open or create a project first." }
@@ -40,7 +53,7 @@ extension Workspace {
             EditHistoryMembershipChange(media: $0.element, isAdded: false, position: $0.offset)
         }
         takeOutOfProject(Set(changes.map(\.media)))
-        editHistory.record(changes, label: Self.removeFromProjectLabel)
+        editHistory.record(changes, label: Self.removeFromProjectLabel(shown.count == 1 ? shown[0] : nil))
         scheduleProjectSidecarSave()
         if shown.count == 1, VirtualCopyKey.isCopy(shown[0].path) {
             status = "Deleted the copy “\(shown[0].itemName)”. Its original is still here, and Undo brings the copy back."

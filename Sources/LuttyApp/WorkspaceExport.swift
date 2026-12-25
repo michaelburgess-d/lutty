@@ -275,7 +275,7 @@ extension Workspace {
             isScratch: isScratch,
             config: config,
             scopedFiles: scopedFiles,
-            currentFileName: scope == .current ? selection?.lastPathComponent : scoped.first?.lastPathComponent,
+            currentFileName: scope == .current ? selection?.itemName : scoped.first?.itemName,
             exportSetName: set?.name,
             exportSetOutputCount: setOutputs,
             photoPresetTitle: exportPresetTitle(for: effectiveBatchPhotoPresetID),
@@ -297,7 +297,7 @@ extension Workspace {
             plan.blockedReason = nil
             plan.blockedFixSectionID = nil
             let locationNote = plan.includesLocation ? "\(ProjectExportPlan.includesLocationNote) · " : ""
-            if let fileName = selection?.lastPathComponent, carouselSplitUnavailableReason == nil {
+            if let fileName = selection?.itemName, carouselSplitUnavailableReason == nil {
                 plan.consequenceLine = "\(fileName) · \(frameTitle) · \(slideCount) slides · \(locationNote)→ \(plan.destinationLabel)"
             } else if let reason = carouselSplitUnavailableReason {
                 plan.consequenceLine = "\(reason) · → \(plan.destinationLabel)"
@@ -526,7 +526,7 @@ extension Workspace {
                 settings.removeValue(forKey: "carouselAlign")
                 let formats = try ProductionExport.outputExtensions(source: source, preset: presetID, settings: settings)
                 guard !formats.isEmpty else {
-                    skipped.append("\(source.lastPathComponent) is incompatible with \(exportPresetTitle(for: presetID)).")
+                    skipped.append("\(source.itemName) is incompatible with \(exportPresetTitle(for: presetID)).")
                     continue
                 }
                 if !preparedFolders.contains(directory) {
@@ -560,7 +560,7 @@ extension Workspace {
                     ))
                 }
             } catch {
-                skipped.append("\(source.lastPathComponent) · \(FailureText.plainReason(for: error))")
+                skipped.append("\(source.itemName) · \(FailureText.plainReason(for: error))")
             }
         }
 
@@ -1004,7 +1004,7 @@ extension Workspace {
                 settings.removeValue(forKey: "carouselAlign")
                 let formats = try ProductionExport.outputExtensions(source: source, preset: effectivePresetID, settings: settings)
                 guard !formats.isEmpty else {
-                    skipped.append("\(source.lastPathComponent) is incompatible with \(effectivePresetTitle).")
+                    skipped.append("\(source.itemName) is incompatible with \(effectivePresetTitle).")
                     continue
                 }
                 if !preparedFolders.contains(directory) {
@@ -1029,7 +1029,7 @@ extension Workspace {
                                                 userPresetID: userPreset?.id, userPresetTitle: userPreset?.name))
                 }
             } catch {
-                skipped.append("\(source.lastPathComponent) · \(FailureText.plainReason(for: error))")
+                skipped.append("\(source.itemName) · \(FailureText.plainReason(for: error))")
             }
         }
         guard let firstJob = pending.first else {

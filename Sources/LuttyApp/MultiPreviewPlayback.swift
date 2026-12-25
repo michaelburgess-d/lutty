@@ -143,7 +143,7 @@ final class MultiPreviewCellModel: ObservableObject {
         isVideo = GradeEngine.isVideo(url)
     }
 
-    var name: String { url.lastPathComponent }
+    var name: String { url.itemName }
 
     fileprivate var isMoving: Bool { (player?.rate ?? 0) != 0 }
 

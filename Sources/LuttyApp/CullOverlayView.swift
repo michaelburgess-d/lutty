@@ -558,7 +558,7 @@ private struct CompareBestView: View {
     }
 
     private func pane(_ url: URL, title: String, isBest: Bool) -> some View {
-        let accessibilityLabel = [title, CullBrowsing.problem(cull.analyses[url]), url.lastPathComponent].compactMap { $0 }.joined(separator: ", ")
+        let accessibilityLabel = [title, CullBrowsing.problem(cull.analyses[url]), url.itemName].compactMap { $0 }.joined(separator: ", ")
         let offset = isBest ? viewState.bestOffset : viewState.primaryOffset
 
         return GeometryReader { proxy in

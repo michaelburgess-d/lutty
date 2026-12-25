@@ -94,7 +94,7 @@ extension Workspace {
                 : nil
             if scoped.count == 1, let source = scoped.first {
                 let names = exportOutputNames(for: source)
-                content.title = names.count > 1 ? "\(names.count) files" : names.first ?? source.lastPathComponent
+                content.title = names.count > 1 ? "\(names.count) files" : names.first ?? source.itemName
                 content.lines = names.count > 1 ? names : []
                 if let preview { content.facts = exportFacts(preview) } else { content.facts = [activeExportPresetTitle] }
                 if let framing = preview.flatMap({ framingChange(of: $0) }) {
@@ -127,7 +127,7 @@ extension Workspace {
                 if let split = currentCarouselSplitPlan {
                     content.facts = ["\(split.slideWidth) × \(split.slideHeight) each", "JPEG"]
                 }
-                if let selection { content.lines = ["From \(selection.lastPathComponent)"] }
+                if let selection { content.lines = ["From \(selection.itemName)"] }
             } else {
                 content.title = "\(plan.targetCount) \(plan.targetCount == 1 ? "slide" : "slides")"
                 content.facts = ["\(batchCarouselOptions.frame.width) × \(batchCarouselOptions.frame.height)",

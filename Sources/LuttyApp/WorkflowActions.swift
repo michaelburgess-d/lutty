@@ -518,6 +518,16 @@ enum CanonicalMediaThumbnailMenu {
         ) {
             workspace.pasteEditsSpecial(to: pasteTargets)
         }
+        let copyProblem = workspace.virtualCopyProblem(url)
+        LuttyNativeMenu.addItem(
+            to: menu,
+            title: Workspace.createVirtualCopyLabel,
+            symbol: "plus.square.on.square",
+            enabled: copyProblem == nil,
+            toolTip: copyProblem ?? Workspace.createVirtualCopyDetail
+        ) {
+            workspace.askForVirtualCopy(of: url)
+        }
         let previous = workspace.previousEditedMedia(excluding: url)
         let canApplyPrevious = previous != nil && !EditClipboard.shared.applying
             && pasteTargets.contains(where: { $0 != previous })
@@ -629,18 +639,17 @@ enum CanonicalMediaThumbnailMenu {
             toolTip: menuTargets.count > 1
                 ? "Show the \(menuTargets.count) original files in Finder." : "Show the original file in Finder."
         ) {
-            NSWorkspace.shared.activateFileViewerSelecting(Array(menuTargets))
+            NSWorkspace.shared.activateFileViewerSelecting(Array(Set(menuTargets.map(\.mediaFile))))
         }
         LuttyNativeMenu.addSeparator(to: menu)
         let removeProblem = workspace.removeFromProjectProblem(menuTargets)
         LuttyNativeMenu.addItem(
             to: menu,
             title: menuTargets.count > 1
-                ? "Remove \(menuTargets.count) Files from Project" : Workspace.removeFromProjectLabel,
+                ? "Remove \(menuTargets.count) Files from Project" : Workspace.removeFromProjectLabel(url),
             symbol: "minus.circle",
             enabled: removeProblem == nil,
-            toolTip: removeProblem ?? "Take \(menuTargets.count > 1 ? "them" : "it") out of this project. "
-                + "Originals and edits are kept, so adding a file again brings its edits back."
+            toolTip: removeProblem ?? Workspace.removeFromProjectDetail(menuTargets)
         ) {
             workspace.removeFromProject(menuTargets)
         }

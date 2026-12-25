@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import LuttyCore
 import LuttyFoundation
 import LuttyProject
@@ -7,6 +7,40 @@ import LuttyProject
 /// as an edit under its own path. The project's list of files never names it.
 @MainActor
 extension Workspace {
+    static let createVirtualCopyLabel = "Create Virtual Copy…"
+    static let createVirtualCopyDetail = "Add a second version of this file with its own edit. The file itself isn’t copied."
+
+    /// Asks for a name, then makes the copy.
+    func askForVirtualCopy(of file: URL) {
+        guard virtualCopyProblem(file) == nil else { return }
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+        field.stringValue = freeVirtualCopyName(for: file)
+        field.setAccessibilityLabel("Copy name")
+        var problem: String?
+        repeat {
+            let alert = NSAlert()
+            alert.messageText = "Create a virtual copy of “\(file.mediaFile.lastPathComponent)”"
+            alert.informativeText = problem
+                ?? "The copy starts with this edit, and you can then edit each one on its own. The file itself isn’t copied."
+            alert.addButton(withTitle: "Create Copy")
+            alert.addButton(withTitle: "Cancel")
+            alert.accessoryView = field
+            alert.window.initialFirstResponder = field
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+            problem = createVirtualCopy(of: file, named: field.stringValue)
+        } while problem != nil
+    }
+
+    private func virtualCopyNames(of file: URL) -> [String] {
+        virtualCopies(of: file.mediaFile).compactMap {
+            librarySlice.edits[LibraryPathKey.normalizedFilePath($0.path)]?.virtualCopy?.name
+        }
+    }
+
+    private func freeVirtualCopyName(for file: URL) -> String {
+        VirtualCopy.freeName(taken: virtualCopyNames(of: file))
+    }
+
     /// The copies of `file` that are saved, oldest first.
     func virtualCopies(of file: URL) -> [URL] {
         virtualCopies()[LibraryPathKey.normalizedFilePath(file.path)] ?? []
@@ -42,8 +76,10 @@ extension Workspace {
 
     /// Why a copy of `file` can't be made now, or nil.
     func virtualCopyProblem(_ file: URL?) -> String? {
+        guard let project = activeProject else { return "Open or start a project first." }
+        guard project.kind == .mediaEdit else { return "Copies can only be made in a photo and video project." }
         guard let file, media.contains(file) else { return "Select a file in the project first." }
-        guard saveEnabled, activeProject?.isReadOnly == false else {
+        guard saveEnabled, !project.isReadOnly else {
             return "Copies can’t be made because this project isn’t being saved."
         }
         return nil
@@ -57,9 +93,7 @@ extension Workspace {
         finishPendingRetouchCommits()
         if cropEditing { finishCrop() }
         let source = file.mediaFile
-        let taken = virtualCopies(of: source).compactMap {
-            librarySlice.edits[LibraryPathKey.normalizedFilePath($0.path)]?.virtualCopy?.name
-        }
+        let taken = virtualCopyNames(of: file)
         let copy: VirtualCopy
         do {
             copy = try VirtualCopy(name: name ?? VirtualCopy.freeName(taken: taken), taken: taken)

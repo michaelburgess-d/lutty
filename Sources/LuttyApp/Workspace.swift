@@ -1096,7 +1096,7 @@ final class Workspace: ObservableObject {
     /// Existing filename / saved-place search predicate shared by standard and hybrid text filtering.
     func filenameOrPlaceMatches(_ url: URL, search: String) -> Bool {
         guard !search.isEmpty else { return true }
-        if url.lastPathComponent.localizedCaseInsensitiveContains(search) { return true }
+        if url.itemName.localizedCaseInsensitiveContains(search) { return true }
         // Only saved place names match, never coordinates.
         guard !placeNames.savedNames.isEmpty,
               let place = placeNames.savedName(for: mediaCatalog.metadata(for: url)) else {
@@ -1149,7 +1149,7 @@ final class Workspace: ObservableObject {
                 let url = match.url
                 guard available.contains(url),
                       seen.insert(url).inserted,
-                      kindFilter.matches(name: url.lastPathComponent, isVideo: GradeEngine.isVideo(url), mark: .unmarked) else {
+                      kindFilter.matches(name: url.itemName, isVideo: GradeEngine.isVideo(url), mark: .unmarked) else {
                     continue
                 }
                 ordered.append(url)
@@ -1178,7 +1178,7 @@ final class Workspace: ObservableObject {
             for match in merged {
                 guard let url = urlByStandardized[match.url.standardizedFileURL],
                       seen.insert(url).inserted,
-                      kindFilter.matches(name: url.lastPathComponent, isVideo: GradeEngine.isVideo(url), mark: .unmarked) else {
+                      kindFilter.matches(name: url.itemName, isVideo: GradeEngine.isVideo(url), mark: .unmarked) else {
                     continue
                 }
                 ordered.append(url)
@@ -1189,7 +1189,7 @@ final class Workspace: ObservableObject {
         let filter = LibraryFilter(search: "", kind: mediaKind.filterKind)
         let search = mediaSearch
         func matches(_ url: URL) -> Bool {
-            guard filter.matches(name: url.lastPathComponent, isVideo: GradeEngine.isVideo(url), mark: .unmarked) else {
+            guard filter.matches(name: url.itemName, isVideo: GradeEngine.isVideo(url), mark: .unmarked) else {
                 return false
             }
             return filenameOrPlaceMatches(url, search: search)
@@ -1213,7 +1213,7 @@ final class Workspace: ObservableObject {
     }
 
     func mediaTitle(_ url: URL) -> String {
-        let name = url.deletingPathExtension().lastPathComponent
+        let name = url.itemStem
         guard exampleFiles.contains(url) else { return name }
         return switch name {
         case "Lavender-Rec709": "Lavender · Rec.709"
