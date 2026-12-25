@@ -184,6 +184,7 @@ public struct ShortcutGuide: Equatable, Sendable {
     private static func modeTitle(_ scope: ShortcutScope, _ context: ShortcutContext) -> String? {
         switch scope {
         case .cull: "Cull"
+        case .collection: "Collections"
         case .crop: "Crop"
         case .retouch: "Retouch"
         case .brush: context.retouchEditing ? "Retouch" : "Brush"
@@ -216,6 +217,7 @@ public struct ShortcutGuide: Equatable, Sendable {
     private static let fixedPairs: [FixedKey: (other: FixedKey, title: String)] = [
         .hubPreviousKind: (.hubNextKind, "Previous or Next Project Type"),
         .layoutNextPart: (.layoutPreviousPart, "Select Next or Previous Part"),
+        .collectionPreviousFrame: (.collectionNextFrame, "Previous or Next Frame"),
     ]
 
     /// Commands that read best as one row. A family that is only partly here is named by the commands that are.

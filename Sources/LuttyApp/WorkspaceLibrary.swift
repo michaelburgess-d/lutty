@@ -114,7 +114,7 @@ extension Workspace {
         for url in examples {
             extraPathsSet.insert(LibraryPathKey.normalizedFilePath(url.path))
         }
-        for url in activeCompositeSourceURLs() + (unifyLoaded ? unify.selection : []) {
+        for url in activeCompositeSourceURLs() + (unifyLoaded ? unify.selection : []) + (collectionsLoaded ? collections.usedFiles : []) {
             extraPathsSet.insert(LibraryPathKey.normalizedFilePath(url.path))
         }
         for url in sampleMissingFiles + projectSession.unresolvedMedia.missingURLs + looseFiles {
@@ -1040,6 +1040,7 @@ extension Workspace {
         // Every committed grade change, including undo and redo applied to an editor that is not on screen, comes
         // through here. A visible Unify tab plans again; unchanged fingerprints leave its storyboard alone.
         if unifyLoaded, page == .unify { unify.gradesChanged() }
+        if collectionsLoaded { collections.fileEditsChanged() }
         if hasActiveProject && !isCaptureSession {
             if byPerson { projectSession.markUserMutation() }
             scheduleProjectSidecarSave()

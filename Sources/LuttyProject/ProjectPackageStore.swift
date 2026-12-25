@@ -2,6 +2,7 @@ import Darwin
 import Foundation
 import LuttyFoundation
 import os
+import LuttyCollection
 import LuttyCore
 import LuttySettings
 import LuttyMLRuntime
@@ -20,6 +21,7 @@ public enum ProjectPackageLayout: Sendable {
     public static let compositeProjectFileName = "composite.json"
     public static let recordStateFileName = "record.json"
     public static let batchStateFileName = "batch.json"
+    public static let collectionsFileName = "collections.json"
     public static let thumbnailFileName = "thumbnail.jpg"
     public static let lockFileName = ".project.lock"
     public static let mediaDirectoryName = "media"
@@ -105,6 +107,7 @@ public struct OpenedProjectPackage: Sendable {
     public var compositeProject: CompositeProject?
     public var recordState: ProjectRecordState?
     public var batchState: ProjectBatchState?
+    public var collections: ProjectCollections?
     public var resolvedMedia: [ResolvedMediaRef]
     public var resolvedLinkedFolder: URL?
     public var libraryStore: LibraryStore
@@ -124,6 +127,7 @@ public struct OpenedProjectPackage: Sendable {
         compositeProject: CompositeProject? = nil,
         recordState: ProjectRecordState? = nil,
         batchState: ProjectBatchState? = nil,
+        collections: ProjectCollections? = nil,
         resolvedMedia: [ResolvedMediaRef] = [],
         resolvedLinkedFolder: URL? = nil,
         libraryStore: LibraryStore,
@@ -138,6 +142,7 @@ public struct OpenedProjectPackage: Sendable {
         self.compositeProject = compositeProject
         self.recordState = recordState
         self.batchState = batchState
+        self.collections = collections
         self.resolvedMedia = resolvedMedia
         self.resolvedLinkedFolder = resolvedLinkedFolder
         self.libraryStore = libraryStore
@@ -372,6 +377,18 @@ public enum ProjectPackageStore: Sendable {
             )
         }
 
+        let collections: ProjectCollections? = try readOptionalJSON(
+            ProjectCollections.self,
+            from: standardizedPackage.appending(path: ProjectPackageLayout.collectionsFileName),
+            fileName: ProjectPackageLayout.collectionsFileName
+        )
+        if let collections {
+            try validateSidecarSchemaVersion(
+                collections.schemaVersion,
+                maxSupported: ProjectCollections.currentSchemaVersion
+            )
+        }
+
         let packageMove = manifest.packagePath.flatMap {
             ProjectPathRemap.PackageMove(from: $0, to: standardizedPackage.path)
         }
@@ -427,6 +444,7 @@ public enum ProjectPackageStore: Sendable {
             compositeProject: compositeProject,
             recordState: recordState,
             batchState: batchState,
+            collections: collections,
             resolvedMedia: resolvedMedia,
             resolvedLinkedFolder: resolvedLinkedFolder,
             libraryStore: libraryStore,
@@ -464,6 +482,9 @@ public enum ProjectPackageStore: Sendable {
                 }
                 if let state = opened.batchState, state != batchState {
                     try saveBatchState(state, in: standardizedPackage)
+                }
+                if let state = opened.collections, state != collections {
+                    try saveCollections(state, in: standardizedPackage)
                 }
             }
 
@@ -577,6 +598,17 @@ public enum ProjectPackageStore: Sendable {
             to: standardizedPackage.appending(path: ProjectPackageLayout.batchStateFileName),
             in: standardizedPackage,
             fileName: ProjectPackageLayout.batchStateFileName
+        )
+    }
+
+    public static func saveCollections(_ collections: ProjectCollections, in packageURL: URL) throws {
+        let standardizedPackage = packageURL.standardizedFileURL
+        try validatePackageDirectory(at: standardizedPackage, mustExist: true)
+        try writeJSON(
+            collections,
+            to: standardizedPackage.appending(path: ProjectPackageLayout.collectionsFileName),
+            in: standardizedPackage,
+            fileName: ProjectPackageLayout.collectionsFileName
         )
     }
 
@@ -1328,6 +1360,21 @@ public enum ProjectPackageStore: Sendable {
         }
 
         do {
+            if let collections: ProjectCollections = try readOptionalJSON(
+                ProjectCollections.self,
+                from: standardized.appending(path: ProjectPackageLayout.collectionsFileName),
+                fileName: ProjectPackageLayout.collectionsFileName
+            ) {
+                try validateSidecarSchemaVersion(
+                    collections.schemaVersion,
+                    maxSupported: ProjectCollections.currentSchemaVersion
+                )
+            }
+        } catch {
+            issues.append(error.localizedDescription)
+        }
+
+        do {
             if let unify: ProjectUnifyState = try readOptionalJSON(
                 ProjectUnifyState.self,
                 from: standardized.appending(path: ProjectPackageLayout.unifyStateFileName),
@@ -1972,6 +2019,13 @@ public enum ProjectPackageStore: Sendable {
         ), let updated = try remap.updated(state) {
             try saveRecordState(updated, in: packageURL)
         }
+        if let collections: ProjectCollections = try readOptionalJSON(
+            ProjectCollections.self,
+            from: packageURL.appending(path: ProjectPackageLayout.collectionsFileName),
+            fileName: ProjectPackageLayout.collectionsFileName
+        ), let updated = try remap.updated(collections) {
+            try saveCollections(updated, in: packageURL)
+        }
     }
 
     /// The folder a Composite's sources are named from when they aren't full paths: the take they came from.
@@ -1980,7 +2034,7 @@ public enum ProjectPackageStore: Sendable {
         return URL(fileURLWithPath: folder, isDirectory: true)
     }
 
-    /// Files outside the package that its Reel, Composite and Record setup use, other than styles, in a steady order.
+    /// Files outside the package that its Reel, Composite, Record setup and collections use, other than styles, in a steady order.
     private static func filesNamedBySidecars(in packageURL: URL) throws -> [URL] {
         var named: Set<String> = []
         func collect(_ value: LibraryJSONValue) {
@@ -2000,7 +2054,7 @@ public enum ProjectPackageStore: Sendable {
             }
         }
         for name in [ProjectPackageLayout.unifyStateFileName, ProjectPackageLayout.compositeProjectFileName,
-                     ProjectPackageLayout.recordStateFileName] {
+                     ProjectPackageLayout.recordStateFileName, ProjectPackageLayout.collectionsFileName] {
             if let json: LibraryJSONValue = try readOptionalJSON(
                 LibraryJSONValue.self, from: packageURL.appending(path: name), fileName: name) { collect(json) }
         }

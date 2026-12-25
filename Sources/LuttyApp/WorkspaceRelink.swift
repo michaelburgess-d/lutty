@@ -23,7 +23,7 @@ struct RelinkedFile {
     var isSample = false
 }
 
-/// Giving a missing file's place, edits and use in the Reel and Composite to another file, and taking it back.
+/// Giving a missing file's place, edits and use in the Reel, Composite and collections to another file, and taking it back.
 @MainActor
 extension Workspace {
     struct RelinkResult {
@@ -209,7 +209,8 @@ extension Workspace {
         }
         return ProjectRelink.useProblem(
             replacement, reel: unifyLoaded ? unify.commit : nil, composite: loadedRecord?.composite.project,
-            compositeFolder: loadedRecord?.composite.baseDirectory)
+            compositeFolder: loadedRecord?.composite.baseDirectory,
+            collections: collectionsLoaded ? collections.store : nil)
     }
 
     /// Whether anything has been done to `file` in this session.
@@ -273,11 +274,12 @@ extension Workspace {
         relinkCompositions(relink.pathRemap)
     }
 
-    /// Points the project's Reel and Composite at the new files, along with the steps to undo in them.
+    /// Points the project's Reel, Composite and collections at the new files, along with the steps to undo in them.
     private func relinkCompositions(_ moves: ProjectPathRemap) {
         projectSession.relinks = projectSession.relinks.followed(by: moves)
         if unifyLoaded { unify.relink(moves) }
         loadedRecord?.composite.relink(moves)
+        if collectionsLoaded { collections.relink(moves) }
     }
 
     // MARK: Undo and Redo

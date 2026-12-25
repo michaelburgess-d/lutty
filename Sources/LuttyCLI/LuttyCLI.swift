@@ -183,6 +183,9 @@ struct LuttyCLI {
         if command.command.id.hasPrefix("frames ") {
             return try await FrameCommands.run(command, workspace: workspace, project: project)
         }
+        if command.command.id.hasPrefix("collection ") {
+            return try await CollectionCommands.run(command, project: project)
+        }
         if command.command.id.hasPrefix("project ") {
             if ProjectCommands.directCommandIDs.contains(command.command.id) {
                 guard project == nil, workspace == nil else {

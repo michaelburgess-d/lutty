@@ -120,11 +120,73 @@ struct FrameTreatmentControls: View {
 
     @ViewBuilder
     private func layer(_ title: String, look: Binding<FrameLook?>) -> some View {
+        FrameLookLayerControl(
+            title: title,
+            look: look.wrappedValue,
+            detail: title == "Film"
+                ? "Gives every frame the colour of a film stock, or of a LUT you choose."
+                : "Goes on after the film look, for the feel of a printed page.",
+            identifier: "lutty.frameFinder.\(title.lowercased())Look",
+            onChange: { updated, _ in look.wrappedValue = updated },
+            onCommit: {}
+        )
+    }
+}
+
+/// Reusable single-layer look control (style picker, optional `.cube` LUT name, and strength slider),
+/// shared by Find Frames and Collections.
+@MainActor
+struct FrameLookLayerControl: View {
+    let title: String
+    let look: FrameLook?
+    /// Non-nil for a per-picture override (e.g. `"Same as Film"` or `"Same as Collection"`),
+    /// where `nil` means inherited and `FrameLook(style: "original")` means explicit Off.
+    var inheritedTitle: String? = nil
+    var isMixed: Bool = false
+    let detail: String
+    let identifier: String
+    let onChange: (_ look: FrameLook?, _ live: Bool) -> Void
+    let onCommit: () -> Void
+
+    private var currentTag: String {
+        if isMixed { return "mixed" }
+        if inheritedTitle != nil {
+            guard let look else { return "inherit" }
+            return look.style
+        }
+        return look?.style ?? "off"
+    }
+
+    private var choices: [LuttyChoice<String>] {
+        var list: [LuttyChoice<String>] = []
+        if isMixed {
+            list.append(LuttyChoice("mixed", "Mixed"))
+        }
+        if let inheritedTitle {
+            list.append(LuttyChoice("inherit", inheritedTitle))
+            list.append(LuttyChoice("original", "Off"))
+        } else {
+            list.append(LuttyChoice("off", "Off"))
+        }
+        list.append(contentsOf: [
+            LuttyChoice("restored", "Restored"),
+            LuttyChoice("print", "Print"),
+            LuttyChoice("rich", "Rich"),
+            LuttyChoice("editorial", "Editorial"),
+            LuttyChoice("lut", "Choose LUT…"),
+        ])
+        return list
+    }
+
+    var body: some View {
         let selection = Binding<String>(
-            get: { look.wrappedValue?.style ?? "off" },
+            get: { currentTag },
             set: { style in
-                if style == "off" {
-                    look.wrappedValue = nil
+                guard style != "mixed" else { return }
+                if style == "inherit" || style == "off" {
+                    onChange(nil, false)
+                } else if style == "original" {
+                    onChange(FrameLook(style: "original", strength: 1), false)
                 } else if style == "lut" {
                     let panel = NSOpenPanel()
                     panel.message = "Choose a LUT (a .cube file) for the \(title.lowercased()) look."
@@ -132,26 +194,18 @@ struct FrameTreatmentControls: View {
                     panel.canChooseDirectories = false
                     panel.allowsMultipleSelection = false
                     guard panel.runModal() == .OK, let file = panel.url else { return }
-                    look.wrappedValue = FrameLook(style: style, strength: look.wrappedValue?.strength ?? 1, lut: file)
+                    onChange(FrameLook(style: style, strength: look?.strength ?? 1, lut: file), false)
                 } else {
-                    look.wrappedValue = FrameLook(style: style, strength: look.wrappedValue?.strength ?? 1)
+                    onChange(FrameLook(style: style, strength: look?.strength ?? 1), false)
                 }
             }
         )
-        LuttyPicker(
-            title + " look",
-            selection: selection,
-            choices: [
-                LuttyChoice("off", "Off"), LuttyChoice("restored", "Restored"),
-                LuttyChoice("print", "Print"), LuttyChoice("rich", "Rich"),
-                LuttyChoice("editorial", "Editorial"), LuttyChoice("lut", "Choose LUT…")
-            ]
-        )
-        .accessibilityIdentifier("lutty.frameFinder.\(title.lowercased())Look")
-        .optionTooltip(title + " Look", detail: title == "Film"
-            ? "Gives every frame the colour of a film stock, or of a LUT you choose."
-            : "Goes on after the film look, for the feel of a printed page.")
-        if let layer = look.wrappedValue {
+
+        LuttyPicker(title + " look", selection: selection, choices: choices)
+            .accessibilityIdentifier(identifier)
+            .optionTooltip(title + " Look", detail: detail)
+
+        if !isMixed, let layer = look, layer.style != "original" {
             if let file = layer.lut {
                 Text(file.lastPathComponent)
                     .font(LuttyTheme.captionFont)
@@ -162,12 +216,23 @@ struct FrameTreatmentControls: View {
             }
             LuttySlider(
                 title: title + " strength",
-                value: Binding(get: { look.wrappedValue?.strength ?? 1 }, set: { look.wrappedValue?.strength = $0 }),
+                value: Binding(
+                    get: { layer.strength },
+                    set: { value in
+                        var updated = layer
+                        updated.strength = value
+                        onChange(updated, true)
+                    }
+                ),
                 range: 0...1,
                 step: 0.01,
                 readout: String(format: "%.0f%%", layer.strength * 100),
-                resetTo: 1
+                resetTo: 1,
+                onEditingChanged: { editing in
+                    if !editing { onCommit() }
+                }
             )
+            .accessibilityIdentifier(identifier + ".strength")
         }
     }
 }

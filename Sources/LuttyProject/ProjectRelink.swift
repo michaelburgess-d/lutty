@@ -1,4 +1,5 @@
 import Foundation
+import LuttyCollection
 import LuttyComposite
 import LuttyCore
 import LuttyUnify
@@ -12,7 +13,7 @@ public struct ProjectRelinkRefusal: LocalizedError, Equatable, Sendable {
 
 /// Points a project at the files that take the place of missing ones, all of them or none.
 ///
-/// A project names a file in its manifest, its edits database, its Reel and its Composite, which can't be written at
+/// A project names a file in its manifest, its edits database, its Reel, its Composite and its collections, which can't be written at
 /// once. The manifest goes first, with the moves still to make in the rest (`ProjectManifest.pendingMoves`). A project
 /// that closes halfway finishes them the next time it is opened, so edits never end up under a file it doesn't list.
 public enum ProjectRelink {
@@ -48,20 +49,23 @@ public enum ProjectRelink {
         return nil
     }
 
-    /// Why `replacement` can't be used because the project's Reel or Composite plays it already. Undo could not tell
-    /// the two files apart afterwards.
+    /// Why `replacement` can't be used because the project's Reel, Composite or a collection uses it already. Undo
+    /// could not tell the two files apart afterwards.
     public static func useProblem(
-        _ replacement: URL, reel: UnifyCommit?, composite: CompositeProject?, compositeFolder: URL?
+        _ replacement: URL, reel: UnifyCommit?, composite: CompositeProject?, compositeFolder: URL?,
+        collections: ProjectCollections?
     ) -> String? {
         let probe = ProjectPathRemap(files: [LibraryPathKey.normalizedFilePath(replacement.path): "/"])
         let place: String? = if let reel, (try? probe.updated(reel)) != nil {
-            "Reel"
+            "the Reel"
         } else if let composite, (try? probe.updated(composite, relativeTo: compositeFolder)) != nil {
-            "Composite"
+            "the Composite"
+        } else if let collections, (try? probe.updated(collections)) != nil {
+            "a collection"
         } else {
             nil
         }
-        return place.map { "\(replacement.lastPathComponent) is in the \($0) already, so it can’t replace a missing file." }
+        return place.map { "\(replacement.lastPathComponent) is in \($0) already, so it can’t replace a missing file." }
     }
 
     public static func ownWorkProblem(_ replacement: URL) -> String {
@@ -83,7 +87,8 @@ public enum ProjectRelink {
                 throw ProjectRelinkRefusal(ownWorkProblem(move.replacement))
             }
             if let problem = useProblem(move.replacement, reel: opened.unifyState?.commit,
-                                        composite: opened.compositeProject, compositeFolder: opened.compositeFolder) {
+                                        composite: opened.compositeProject, compositeFolder: opened.compositeFolder,
+                                        collections: opened.collections) {
                 throw ProjectRelinkRefusal(problem)
             }
         }
@@ -171,6 +176,7 @@ extension ProjectSidecars {
         if let composite { try ProjectPackageStore.saveCompositeProject(composite, in: packageURL) }
         if let record { try ProjectPackageStore.saveRecordState(record, in: packageURL) }
         if let batch { try ProjectPackageStore.saveBatchState(batch, in: packageURL) }
+        if let collections { try ProjectPackageStore.saveCollections(collections, in: packageURL) }
         try ProjectPackageStore.saveExportConfiguration(exportConfiguration, in: packageURL)
         var manifest = manifest
         manifest.pendingMoves = nil
