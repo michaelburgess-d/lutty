@@ -91,6 +91,8 @@ package final class FFmpegCall: @unchecked Sendable {
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = standardOutput
         process.standardError = standardError
+        Self.register(self)
+        defer { Self.unregister(self) }
         do {
             try lock.withLock {
                 if stopReason == nil {
@@ -103,8 +105,6 @@ package final class FFmpegCall: @unchecked Sendable {
         }
 
         if !started, let reason = lock.withLock({ stopReason }) { throw reason.error }
-        Self.register(self)
-        defer { Self.unregister(self) }
         let stopped: @Sendable () -> Bool = { self.lock.withLock { self.stopReason != nil } }
         let output = PipeReader(standardOutput.fileHandleForReading, limit: 2 * 1024 * 1024, stopped: stopped)
         let diagnostics = PipeReader(standardError.fileHandleForReading, limit: 16 * 1024,
@@ -137,6 +137,7 @@ package final class FFmpegCall: @unchecked Sendable {
             stopReason = reason
             guard started, !exited, process.isRunning else { return pid_t(0) }
             let child = process.processIdentifier
+            guard child > 0 else { return pid_t(0) }
             _ = kill(child, SIGTERM)
             return child
         }
@@ -148,9 +149,10 @@ package final class FFmpegCall: @unchecked Sendable {
 
     private func forceKill() {
         lock.withLock {
-            if started && !exited && process.isRunning {
-                _ = kill(process.processIdentifier, SIGKILL)
-            }
+            guard started, !exited, process.isRunning else { return }
+            let child = process.processIdentifier
+            guard child > 0 else { return }
+            _ = kill(child, SIGKILL)
         }
     }
 }

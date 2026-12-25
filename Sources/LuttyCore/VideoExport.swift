@@ -306,21 +306,27 @@ struct ExportVideoSource {
                                                        recordProgress: { onActivity?("loudness measurement") })
                 } else {
                     retimedInput = nil
-                    boundaries = if trackPlan.processedDelivery != nil {
-                        try await audioCalibration.boundaries(for: audioTrack, transitions: resolvedTransitions,
-                                                              levels: shotLevels,
-                                                              recordProgress: { onActivity?("preparing audio") })
-                    } else { .empty }
+                    if trackPlan.processedDelivery != nil {
+                        onActivity?("preparing audio")
+                        boundaries = try await audioCalibration.boundaries(for: audioTrack, transitions: resolvedTransitions,
+                                                                           levels: shotLevels,
+                                                                           recordProgress: { onActivity?("preparing audio") })
+                    } else {
+                        boundaries = .empty
+                    }
                     // Each audio track has its own reader across composition edit boundaries.
                     let audioReader = try AVAssetReader(asset: asset)
                     if let range { audioReader.timeRange = range }
                     route = try AudioPipe.setup(track: audioTrack, plan: trackPlan, boundaries: boundaries,
                                                 reader: audioReader, writer: writer)
-                    gain = if let delivery = route.plan.processedDelivery {
-                        try await AudioEditing.gain(for: audioTrack, asset: asset, edits: grade.audio,
-                                                    analysis: loudness, delivery: delivery, boundaries: boundaries,
-                                                    tapes: tapes, recordProgress: { onActivity?("loudness measurement") })
-                    } else { 1 }
+                    if let delivery = route.plan.processedDelivery {
+                        onActivity?("loudness measurement")
+                        gain = try await AudioEditing.gain(for: audioTrack, asset: asset, edits: grade.audio,
+                                                           analysis: loudness, delivery: delivery, boundaries: boundaries,
+                                                           tapes: tapes, recordProgress: { onActivity?("loudness measurement") })
+                    } else {
+                        gain = 1
+                    }
                 }
                 if route.plan.verifiesAAC {
                     onActivity?("audio calibration")

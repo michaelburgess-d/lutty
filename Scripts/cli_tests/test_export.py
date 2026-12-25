@@ -426,6 +426,11 @@ def export_quick(cli, root):
     vc_created = cli.call("--project", vc_project, "media", "copy", "create", "--file", second, "--name", "Mono",
                           without_workspace=True)
     copy_path = vc_created["copies"][0]["file"]
+    # Validate --file and --scope before checking for a saved previous export.
+    cli.call("--project", vc_project, "export", "quick", "--file", outside, expected=("E_USAGE", 2),
+             without_workspace=True)
+    cli.call("--project", vc_project, "export", "quick", "--file", copy_path, "--scope", "current",
+             expected=("E_USAGE", 2), without_workspace=True)
     vc_out_dir = root / "vc-out"
     vc_run = cli.call(
         "--project", vc_project, "export", "run", vc_out_dir,

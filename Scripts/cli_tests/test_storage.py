@@ -262,7 +262,7 @@ def queue_worker_killed(cli, root):
         "export", "run", slow_exports, "--preset", "custom",
         "--settings", '{"format":"png","longEdge":64}',
         env_overrides={
-            "LUTTY_TEST_EXPORT_STALL_SECONDS": "0.3",
+            "LUTTY_TEST_EXPORT_STALL_SECONDS": "1",
             "LUTTY_TEST_EXPORT_STALL_MODE": "slow-progress",
         },
     )
@@ -280,13 +280,48 @@ def queue_worker_killed(cli, root):
         "export", "run", grow_exports, "--preset", "custom",
         "--settings", '{"format":"png","longEdge":64}',
         env_overrides={
-            "LUTTY_TEST_EXPORT_STALL_SECONDS": "0.3",
+            "LUTTY_TEST_EXPORT_STALL_SECONDS": "1",
             "LUTTY_TEST_EXPORT_STALL_MODE": "growing-file",
         },
     )
     assert grow_res["failures"] == 0 and grow_res["jobs"][0]["status"] == "done", grow_res
     assert len(grow_res["outputs"]) == 1 and Path(grow_res["outputs"][0]).stat().st_size > 0, grow_res
     assert not list(grow_exports.glob(".lutty-*")), list(grow_exports.glob(".lutty-*"))
+
+    # Cancelling a hung export abandons the stuck call cleanly and removes its .lutty-job-* scratch folder.
+    cancel_dir = root / "stall-cancel"
+    cancel_exports = cancel_dir / "exports"
+    cancel_exports.mkdir(parents=True)
+    cancel_queue = type(cli)(cli.binary, cancel_dir / "workspace.json")
+    cancel_queue.call("workspace", "init")
+    cancel_queue.call("media", "add", stall_source)
+    with hold_lock(cancel_queue.workspace, ".export-worker.lock"):
+        cancel_job_id = cancel_queue.call(
+            "export", "run", cancel_exports, "--preset", "custom",
+            "--settings", '{"format":"png","longEdge":64}', "--enqueue",
+        )["jobs"][0]["id"]
+    cancel_worker = subprocess.Popen(
+        [cli.binary, "--export-worker", cancel_queue.workspace],
+        env=cancel_queue.env({"LUTTY_TEST_EXPORT_STALL_MODE": "loudness-hang"}),
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    try:
+        deadline = monotonic() + 10
+        while monotonic() < deadline and cancel_worker.poll() is None:
+            if list(cancel_exports.glob(".lutty-job-*/partial.tmp")):
+                break
+            sleep(0.01)
+        assert list(cancel_exports.glob(".lutty-job-*/partial.tmp")), "Worker did not enter loudness-hang."
+        cancel_queue.call("export", "cancel", cancel_job_id)
+        assert cancel_worker.wait(timeout=10) == 0, cancel_worker.returncode
+    finally:
+        if cancel_worker.poll() is None:
+            cancel_worker.kill()
+            cancel_worker.wait(timeout=5)
+    cancelled_job = state(cancel_queue)["state"]["jobs"][0]
+    assert cancelled_job["status"] == "cancelled", cancelled_job
+    assert not Path(cancelled_job["output"]).exists(), cancelled_job
+    assert not list(cancel_exports.glob(".lutty-job-*")), list(cancel_exports.glob(".lutty-job-*"))
 
 
 @scenario(name="queue-staging-space", tier="full", needs_samples=False, needs_ffmpeg=False, tags=("storage", "queue"), legacy_suite="extension")

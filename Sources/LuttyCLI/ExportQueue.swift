@@ -6,11 +6,32 @@ import os
 enum ExportQueue {
     private static let terminal: Set<String> = ["done", "failed", "cancelled"]
     private static let active: Set<String> = ["rendering", "cancelling", "publishing"]
-    private static let defaultStallSeconds: Double = 60
+    private static let defaultActiveStallSeconds: Double = 60
+    private static let defaultSilentStallSeconds: Double = 600
     private static let maxStallAttempts = 2
+    /// Stages that emit incremental progress callbacks or grow a staged file continuously.
+    /// Every other stage (preparation, MKV input preparation, model downloads/compiles,
+    /// depth/mask/motion analysis, thermal cooldown waits, still image encoding) uses the
+    /// longer silent-stage limit.
+    private static let activeProgressStages: Set<String> = [
+        "loudness measurement",
+        "preparing audio",
+        "audio calibration",
+        "video encoding",
+        "finalising",
+        "audio verification",
+        "MKV remuxing",
+        "file verification",
+    ]
+
+    private struct StallLimits: Sendable {
+        let active: Double
+        let silent: Double
+    }
 
     private struct ExportStallError: Error, Sendable {
         let stage: String
+        let limitSeconds: Double
     }
 
     private struct AttemptOutcome<T: Sendable>: Sendable {
@@ -55,20 +76,15 @@ enum ExportQueue {
             }
         }
 
-        func status() -> (elapsed: Duration, stage: String, generation: UInt64) {
+        func status() -> (lastActivity: SuspendingClock.Instant, stage: String, generation: UInt64) {
             state.withLock { data in
-                (SuspendingClock.now - data.lastActivity, data.stage, data.generation)
+                (data.lastActivity, data.stage, data.generation)
             }
         }
     }
 
-    private static func watchedDirectories(for job: WorkspaceState.Job, staging: ExportStaging) -> [WatchedDirectory] {
-        var dirs = [WatchedDirectory(url: staging.url, maxDepth: 2)]
-        let source = URL(fileURLWithPath: job.file).mediaFile
-        if MediaFormats.isMatroska(source), let mkvDir = MatroskaMedia.defaultPreparationDirectory {
-            dirs.append(WatchedDirectory(url: mkvDir, maxDepth: 0))
-        }
-        return dirs
+    private static func watchedDirectories(for staging: ExportStaging) -> [WatchedDirectory] {
+        [WatchedDirectory(url: staging.url, maxDepth: 2)]
     }
 
     /// Snapshots regular files in `directories` without following symlinks, so file growth or mtime
@@ -184,18 +200,25 @@ enum ExportQueue {
         }
     }
 
-    private static var stallLimitSeconds: Double {
+    private static var stallLimits: StallLimits {
         if let raw = ProcessInfo.processInfo.environment["LUTTY_TEST_EXPORT_STALL_SECONDS"],
            let value = Double(raw), value.isFinite, value > 0 {
-            return value
+            return StallLimits(active: value, silent: value * 10)
         }
-        return defaultStallSeconds
+        return StallLimits(active: defaultActiveStallSeconds, silent: defaultSilentStallSeconds)
     }
 
-    private static func formattedSeconds(_ seconds: Double) -> String {
+    private static func stallSeconds(for stage: String, limits: StallLimits) -> Double {
+        activeProgressStages.contains(stage) ? limits.active : limits.silent
+    }
+
+    private static func formattedDuration(_ seconds: Double) -> String {
         let rounded = seconds.rounded()
         if abs(seconds - rounded) < 1e-6 {
             let whole = Int(rounded)
+            if whole > 60, whole.isMultiple(of: 60) {
+                return "\(whole / 60) minutes"
+            }
             return whole == 1 ? "1 second" : "\(whole) seconds"
         }
         let text = String(format: "%.2g", locale: Locale(identifier: "en_US_POSIX"), seconds)
@@ -204,7 +227,7 @@ enum ExportQueue {
 
     private static func stallFailureError(for job: WorkspaceState.Job, stage: String, seconds: Double) -> Error {
         let fileName = URL(fileURLWithPath: job.file).itemName
-        let duration = formattedSeconds(seconds)
+        let duration = formattedDuration(seconds)
         return LuttyError.message(
             "\(fileName) stopped making progress during \(stage) (no progress for \(duration), tried twice)."
         )
@@ -263,8 +286,7 @@ enum ExportQueue {
                                                  store: store, hadAbandonedWork: &hadAbandonedWork)
         }
         let destination = URL(fileURLWithPath: job.output)
-        let seconds = stallLimitSeconds
-        let limit = Duration.seconds(seconds)
+        let limits = stallLimits
         for attempt in 1...maxStallAttempts {
             let staging: ExportStaging
             do {
@@ -275,17 +297,21 @@ enum ExportQueue {
                                             store: store).next
             }
             let staged = staging.url.appending(path: destination.lastPathComponent)
-            let outcome = await encode(job, at: staged, in: staging, store: store, stallLimit: limit, attempt: attempt)
+            let outcome = await encode(job, at: staged, in: staging, store: store, stallLimits: limits, attempt: attempt)
             if outcome.abandonedWork { hadAbandonedWork = true }
-            if case let .failure(stall as ExportStallError) = outcome.result {
+            if case let .failure(error) = outcome.result, outcome.abandonedWork || error is ExportStallError {
                 await FFmpegCall.terminateActiveCalls()
                 staging.discardAbandoned()
-                if isCancelledInWorkspace(jobID: job.id, workspace: store.workspace) {
-                    return try beginPublication(job, result: .failure(CancellationError()), to: destination,
+                if let stall = error as? ExportStallError {
+                    if isCancelledInWorkspace(jobID: job.id, workspace: store.workspace) {
+                        return try beginPublication(job, result: .failure(CancellationError()), to: destination,
+                                                    writing: staged, store: store).next
+                    }
+                    if attempt < maxStallAttempts { continue }
+                    let failure = stallFailureError(for: job, stage: stall.stage, seconds: stall.limitSeconds)
+                    return try beginPublication(job, result: .failure(failure), to: destination,
                                                 writing: staged, store: store).next
                 }
-                if attempt < maxStallAttempts { continue }
-                let error = stallFailureError(for: job, stage: stall.stage, seconds: seconds)
                 return try beginPublication(job, result: .failure(error), to: destination,
                                             writing: staged, store: store).next
             }
@@ -358,7 +384,7 @@ enum ExportQueue {
     private static func runObservedAttempt<T: Sendable>(
         jobID: String,
         store: ExportQueueStore,
-        stallLimit: Duration,
+        stallLimits: StallLimits,
         watchedDirectories: [WatchedDirectory],
         work: @escaping @Sendable (@escaping @Sendable (String) -> Void) async -> Result<T, Error>
     ) async -> AttemptOutcome<T> {
@@ -367,7 +393,8 @@ enum ExportQueue {
         let claimed = store.revision
         let tracker = ExportProgressTracker()
         let coordinator = AttemptCoordinator<T>()
-        let pollInterval = min(Duration.milliseconds(200), max(Duration.milliseconds(10), stallLimit / 4))
+        let pollInterval = min(Duration.milliseconds(200),
+                               max(Duration.milliseconds(10), Duration.seconds(stallLimits.active) / 4))
 
         let workTask = Task.detached(priority: .userInitiated) {
             let result = await work { stage in tracker.record(stage: stage) }
@@ -392,23 +419,28 @@ enum ExportQueue {
         }
         let monitorTask = Task.detached(priority: .utility) {
             var baseline: [String: FileStamp]?
+            var baselineTakenAt: SuspendingClock.Instant?
             var baselineGeneration: UInt64 = .max
             while !Task.isCancelled {
                 let status = tracker.status()
+                let now = SuspendingClock.now
+                let stageSeconds = Self.stallSeconds(for: status.stage, limits: stallLimits)
+                let stageLimit = Duration.seconds(stageSeconds)
                 if status.generation != baselineGeneration {
-                    baseline = nil
-                    baselineGeneration = status.generation
-                }
-                if status.elapsed >= stallLimit / 2, baseline == nil {
                     baseline = Self.snapshotFiles(in: watchedDirectories)
-                }
-                if status.elapsed >= stallLimit {
+                    baselineTakenAt = SuspendingClock.now
+                    baselineGeneration = status.generation
+                } else if now - status.lastActivity >= stageLimit,
+                          let previous = baseline,
+                          let takenAt = baselineTakenAt,
+                          now - takenAt >= stageLimit / 2 {
                     let current = Self.snapshotFiles(in: watchedDirectories)
-                    if let previous = baseline, Self.hasFileProgress(from: previous, to: current) {
+                    if Self.hasFileProgress(from: previous, to: current) {
                         baseline = current
+                        baselineTakenAt = SuspendingClock.now
                         tracker.recordFileProgress()
                     } else {
-                        coordinator.abort(ExportStallError(stage: status.stage))
+                        coordinator.abort(ExportStallError(stage: status.stage, limitSeconds: stageSeconds))
                         return
                     }
                 }
@@ -443,13 +475,14 @@ enum ExportQueue {
     }
 
     private static func encode(_ job: WorkspaceState.Job, at staged: URL, in staging: ExportStaging,
-                               store: ExportQueueStore, stallLimit: Duration,
+                               store: ExportQueueStore, stallLimits: StallLimits,
                                attempt: Int) async -> AttemptOutcome<ExportRunner.Output> {
-        let watched = watchedDirectories(for: job, staging: staging)
-        return await runObservedAttempt(jobID: job.id, store: store, stallLimit: stallLimit,
+        let watched = watchedDirectories(for: staging)
+        let activeLimit = Duration.seconds(stallLimits.active)
+        return await runObservedAttempt(jobID: job.id, store: store, stallLimits: stallLimits,
                                         watchedDirectories: watched) { onActivity in
             await ExportRunner.result(for: job, at: staged, in: staging, attempt: attempt,
-                                      stallLimit: stallLimit, onActivity: onActivity)
+                                      stallLimit: activeLimit, onActivity: onActivity)
         }
     }
 
@@ -457,8 +490,8 @@ enum ExportQueue {
                                             store: ExportQueueStore,
                                             hadAbandonedWork: inout Bool) async throws -> WorkspaceState.Job? {
         let primary = outputs[0]
-        let seconds = stallLimitSeconds
-        let limit = Duration.seconds(seconds)
+        let limits = stallLimits
+        let activeLimit = Duration.seconds(limits.active)
         for attempt in 1...maxStallAttempts {
             let staging: ExportStaging
             do {
@@ -468,23 +501,27 @@ enum ExportQueue {
                                             writing: ExportFailure.Storage(destination: primary).scratchParent,
                                             store: store).next
             }
-            let watched = watchedDirectories(for: job, staging: staging)
-            let outcome = await runObservedAttempt(jobID: job.id, store: store, stallLimit: limit,
+            let watched = watchedDirectories(for: staging)
+            let outcome = await runObservedAttempt(jobID: job.id, store: store, stallLimits: limits,
                                                    watchedDirectories: watched) { onActivity in
                 await ExportRunner.stageCarouselSplit(for: job, outputs: outputs, in: staging, attempt: attempt,
-                                                      stallLimit: limit, onActivity: onActivity)
+                                                      stallLimit: activeLimit, onActivity: onActivity)
             }
             if outcome.abandonedWork { hadAbandonedWork = true }
             let stagedResult = outcome.result
-            if case let .failure(stall as ExportStallError) = stagedResult {
+            if case let .failure(error) = stagedResult, outcome.abandonedWork || error is ExportStallError {
                 await FFmpegCall.terminateActiveCalls()
                 staging.discardAbandoned()
-                if isCancelledInWorkspace(jobID: job.id, workspace: store.workspace) {
-                    return try beginPublication(job, result: .failure(CancellationError()), to: primary,
+                if let stall = error as? ExportStallError {
+                    if isCancelledInWorkspace(jobID: job.id, workspace: store.workspace) {
+                        return try beginPublication(job, result: .failure(CancellationError()), to: primary,
+                                                    writing: staging.url, store: store).next
+                    }
+                    if attempt < maxStallAttempts { continue }
+                    let failure = stallFailureError(for: job, stage: stall.stage, seconds: stall.limitSeconds)
+                    return try beginPublication(job, result: .failure(failure), to: primary,
                                                 writing: staging.url, store: store).next
                 }
-                if attempt < maxStallAttempts { continue }
-                let error = stallFailureError(for: job, stage: stall.stage, seconds: seconds)
                 return try beginPublication(job, result: .failure(error), to: primary,
                                             writing: staging.url, store: store).next
             }
