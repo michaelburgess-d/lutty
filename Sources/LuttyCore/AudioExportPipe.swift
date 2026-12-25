@@ -366,7 +366,8 @@ struct AudioCalibrationCache {
     mutating func boundaries(
         for track: AVAssetTrack,
         transitions: [ResolvedTransitionSpan],
-        levels: ShotLevels
+        levels: ShotLevels,
+        recordProgress: @escaping @Sendable () -> Void = {}
     ) async throws -> AudioEditing.BoundaryPlan {
         // Transitions shape the fades and levels scale them, so a plan made without either can't stand in for one
         // made with it.
@@ -374,7 +375,8 @@ struct AudioCalibrationCache {
            boundaryTransitions[track.trackID] == transitions {
             return existing
         }
-        let plan = try await AudioEditing.boundaryPlan(for: track, transitions: transitions, levels: levels)
+        let plan = try await AudioEditing.boundaryPlan(for: track, transitions: transitions, levels: levels,
+                                                       recordProgress: recordProgress)
         boundaryPlans[track.trackID] = plan
         boundaryTransitions[track.trackID] = transitions
         return plan
@@ -444,37 +446,41 @@ enum AudioCodecCeiling {
     static func calibrate(_ plan: AudioTrackPlan, track: AVAssetTrack, asset: AVAsset, edits: AudioEdits,
                           gain: Double, timeRange: CMTimeRange?, boundaries: AudioEditing.BoundaryPlan,
                           in staging: ExportStaging, stallTimeout: Duration,
-                          tapes: AudioStageTapes? = nil) async throws
+                          tapes: AudioStageTapes? = nil,
+                          onProgress: (@Sendable () -> Void)? = nil) async throws
         -> (plan: AudioTrackPlan, gain: Double, loudnessShortfallLU: Double?) {
         try await calibrate(plan, source: .track(asset: asset, track: track, timeRange: timeRange, boundaries: boundaries),
                             edits: edits, gain: gain, in: staging, stallTimeout: stallTimeout,
-                            tapes: tapes ?? AudioStageTapes())
+                            tapes: tapes ?? AudioStageTapes(), onProgress: onProgress)
     }
 
     static func calibrate(_ plan: AudioTrackPlan, retimed: RetimedAudioExportInput, edits: AudioEdits,
                           gain: Double, timeRange: CMTimeRange? = nil, in staging: ExportStaging,
-                          stallTimeout: Duration, tapes: AudioStageTapes? = nil) async throws
+                          stallTimeout: Duration, tapes: AudioStageTapes? = nil,
+                          onProgress: (@Sendable () -> Void)? = nil) async throws
         -> (plan: AudioTrackPlan, gain: Double, loudnessShortfallLU: Double?) {
         try retimed.requireFullRange(timeRange)
         guard plan.processedDelivery != nil else {
             throw LuttyError.message("Retimed audio export requires a processed delivery.")
         }
         return try await calibrate(plan, source: .retimed(retimed), edits: edits, gain: gain, in: staging,
-                                   stallTimeout: stallTimeout, tapes: tapes ?? AudioStageTapes())
+                                   stallTimeout: stallTimeout, tapes: tapes ?? AudioStageTapes(),
+                                   onProgress: onProgress)
     }
 
     private static func calibrate(_ plan: AudioTrackPlan, source: Source, edits: AudioEdits, gain: Double,
-                                  in staging: ExportStaging, stallTimeout: Duration, tapes: AudioStageTapes) async throws
+                                  in staging: ExportStaging, stallTimeout: Duration, tapes: AudioStageTapes,
+                                  onProgress: (@Sendable () -> Void)? = nil) async throws
         -> (plan: AudioTrackPlan, gain: Double, loudnessShortfallLU: Double?) {
         guard plan.verifiesAAC else { return (plan, gain, nil) }
         let reference = try await loudnessReference(plan, source: source, edits: edits, gain: gain,
-                                                    stallTimeout: stallTimeout, tapes: tapes)
+                                                    stallTimeout: stallTimeout, tapes: tapes, onProgress: onProgress)
         var shortfall: Double?
         let chosen = try await selectCandidate(delivery: plan.delivery, gain: gain, referenceLUFS: reference,
                                                loudnessShortfall: { shortfall = $0 }) { candidate, _ in
             try await measureCandidate(candidate.applied(to: plan).plan, source: source,
                                        edits: edits, gain: candidate.gain, in: staging, stallTimeout: stallTimeout,
-                                       tapes: tapes)
+                                       tapes: tapes, onProgress: onProgress)
         }
         guard let chosen else {
             throw LuttyError.message("The AAC encoder kept this audio above its \(plan.delivery.ceilingDB.formatted()) dBTP ceiling.")
@@ -517,7 +523,8 @@ enum AudioCodecCeiling {
     /// whose normalization also used the full length, compares against the target plus the trim.
     private static func loudnessReference(_ plan: AudioTrackPlan, source: Source, edits: AudioEdits,
                                           gain: Double, stallTimeout: Duration,
-                                          tapes: AudioStageTapes) async throws -> Double? {
+                                          tapes: AudioStageTapes,
+                                          onProgress: (@Sendable () -> Void)? = nil) async throws -> Double? {
         guard edits.normalizeLoudness, !edits.silencesTrack else { return nil }
         let target = edits.resolvedLoudnessTarget.lufs
         guard edits.gainDB != 0 else { return target }
@@ -525,7 +532,8 @@ enum AudioCodecCeiling {
         var delivery = plan.delivery
         delivery.limiterCeilingDB = delivery.ceilingDB
         let pcm = delivery
-        return try await AudioReadback.run(timeout: stallTimeout, phase: "measuring the AAC loudness reference") { state in
+        return try await AudioReadback.run(timeout: stallTimeout, phase: "measuring the AAC loudness reference",
+                                           onProgress: onProgress) { state in
             switch source {
             case let .track(asset, track, _, boundaries):
                 return try await AudioEditing.deliveredLoudnessLUFS(
@@ -638,7 +646,8 @@ enum AudioCodecCeiling {
     /// Encodes one candidate, measures it, and discards it before another candidate can start.
     private static func measureCandidate(_ plan: AudioTrackPlan, source: Source, edits: AudioEdits, gain: Double,
                                          in staging: ExportStaging, stallTimeout: Duration,
-                                         tapes: AudioStageTapes) async throws -> (truePeakDB: Double, integratedLUFS: Double?) {
+                                         tapes: AudioStageTapes,
+                                         onProgress: (@Sendable () -> Void)? = nil) async throws -> (truePeakDB: Double, integratedLUFS: Double?) {
         let scratch = try AudioCalibrationScratch(in: staging)
         // AVFoundation objects and the immutable plan cross to this worker as a unit.
         let setup = UncheckedBox {
@@ -689,10 +698,10 @@ enum AudioCodecCeiling {
                 }
             )
         }
-        try await OfflineAudioEncode.run(timeout: stallTimeout, setup: { try setup.value() })
+        try await OfflineAudioEncode.run(timeout: stallTimeout, onProgress: onProgress, setup: { try setup.value() })
         let expected = AudioWrittenTrack(id: 1, format: plan.writtenFormat, ceilingDB: plan.delivery.ceilingDB)
         let levels = try await readback(of: scratch.file, expected: [expected], meterLoudness: true,
-                                        timeout: stallTimeout, keeping: scratch)
+                                        timeout: stallTimeout, keeping: scratch, onProgress: onProgress)
         guard let measured = levels.first?.levels else {
             throw LuttyError.message("The encoded AAC candidate could not be measured.")
         }
@@ -701,9 +710,10 @@ enum AudioCodecCeiling {
     }
 
     static func verify(of file: URL, expected: [AudioWrittenTrack], timeout: Duration,
-                       keeping lease: ExportStaging.ReadLease) async throws {
+                       keeping lease: ExportStaging.ReadLease,
+                       onProgress: (@Sendable () -> Void)? = nil) async throws {
         let measurements = try await readback(of: file, expected: expected, meterLoudness: false,
-                                              timeout: timeout, keeping: lease)
+                                              timeout: timeout, keeping: lease, onProgress: onProgress)
         for measurement in measurements {
             let peak = measurement.levels.truePeakDB
             let ceiling = measurement.ceilingDB
@@ -714,9 +724,10 @@ enum AudioCodecCeiling {
     }
 
     private static func readback(of file: URL, expected: [AudioWrittenTrack], meterLoudness: Bool,
-                                 timeout: Duration, keeping owner: any Sendable) async throws
+                                 timeout: Duration, keeping owner: any Sendable,
+                                 onProgress: (@Sendable () -> Void)? = nil) async throws
         -> [(levels: (truePeakDB: Double, integratedLUFS: Double?), ceilingDB: Double)] {
-        try await AudioReadback.run(timeout: timeout) { state in
+        try await AudioReadback.run(timeout: timeout, onProgress: onProgress) { state in
             defer { withExtendedLifetime(owner) {} }
             let asset = AVURLAsset(url: file)
             let tracks = try await asset.loadTracks(withMediaType: .audio)
@@ -886,9 +897,10 @@ private final class AudioCalibrationScratch: Sendable {
 /// it has returned from any synchronous read and cancelled its reader on the same executor.
 enum AudioReadback {
     static func run<Value: Sendable>(timeout: Duration, phase: String = "verifying encoded audio",
+                                     onProgress: (@Sendable () -> Void)? = nil,
                                      operation: @escaping @Sendable (ExportPumpState) async throws -> Value) async throws -> Value {
         try Task.checkCancellation()
-        let state = ExportPumpState(trackCount: 1, onAbort: {})
+        let state = ExportPumpState(trackCount: 1, onProgress: onProgress, onAbort: {})
         let result = OSAllocatedUnfairLock<Value?>(initialState: nil)
         let worker = Task.detached {
             do {
@@ -922,16 +934,21 @@ final class OfflineAudioEncode: @unchecked Sendable {
         let abort: () -> Void
     }
 
-    private let state = ExportPumpState(trackCount: 1, onAbort: {})
+    private let state: ExportPumpState
     private let queue = DispatchQueue(label: "lutty.export.audio.ceiling", qos: .userInitiated)
     // Accessed only on queue.
     private var io: IO?
     private var wroteAudio = false
     private var finalizing = false
 
-    static func run(timeout: Duration, setup: @escaping @Sendable () throws -> IO) async throws {
+    private init(onProgress: (@Sendable () -> Void)? = nil) {
+        state = ExportPumpState(trackCount: 1, onProgress: onProgress, onAbort: {})
+    }
+
+    static func run(timeout: Duration, onProgress: (@Sendable () -> Void)? = nil,
+                    setup: @escaping @Sendable () throws -> IO) async throws {
         try Task.checkCancellation()
-        let job = OfflineAudioEncode()
+        let job = OfflineAudioEncode(onProgress: onProgress)
         job.queue.async { [job] in
             guard !job.state.isAborted else { return }
             do {

@@ -12,8 +12,11 @@ public struct DeliveryRecord: Codable, Equatable, Sendable {
 
     /// Checks a file that is finished but not delivered yet. A file with a fault throws, so it never takes the place of
     /// an earlier one.
-    package static func beforeDelivery(of file: URL, expecting expectation: DeliveryExpectation) async throws -> DeliveryRecord {
-        let report = try await DeliveryInspector.quick(file, expecting: expectation)
+    package static func beforeDelivery(of file: URL, expecting expectation: DeliveryExpectation,
+                                       onProgress: (@Sendable () -> Void)? = nil) async throws -> DeliveryRecord {
+        let report = try await DeliveryInspector.quick(file, expecting: expectation,
+                                                       timeout: DeliveryInspector.defaultQuickTimeout,
+                                                       onProgress: onProgress)
         try Task.checkCancellation()
         if report.outcome == .failed {
             let fault = report.findings.first { $0.severity == .failure }

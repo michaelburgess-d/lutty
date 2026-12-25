@@ -199,6 +199,95 @@ def queue_worker_killed(cli, root):
         assert len({job["output"] for job in results}) == len(results), results
     assert interrupted, "No kill landed on a running job."
 
+    # A stalled export worker is ended after the stall limit, retried once, and fails with a plain reason
+    # when both attempts stall, cleaning up partial scratch files without touching originals or existing files.
+    stall_source = sources[0]
+    source_before = (stall_source.stat().st_ino, stall_source.read_bytes())
+
+    stall_dir = root / "stall-fail"
+    stall_exports = stall_dir / "exports"
+    stall_exports.mkdir(parents=True)
+    untouched = stall_exports / "already-there.png"
+    untouched.write_bytes(b"keep-existing")
+    stall_queue = type(cli)(cli.binary, stall_dir / "workspace.json")
+    stall_queue.call("workspace", "init")
+    stall_queue.call("media", "add", stall_source)
+    stall_env = stall_queue.call(
+        "export", "run", stall_exports, "--preset", "custom",
+        "--settings", '{"format":"png","longEdge":64}',
+        expected=("E_EXPORT", 1),
+        return_envelope=True,
+        env_overrides={
+            "LUTTY_TEST_EXPORT_STALL_SECONDS": "0.3",
+            "LUTTY_TEST_EXPORT_STALL_MODE": "loudness-hang",
+        },
+    )
+    stall_job = stall_env["result"]["jobs"][0]
+    assert stall_job["status"] == "failed", stall_env
+    assert stall_env["result"]["outputs"] == [], stall_env
+    error_text = stall_job["error"]
+    assert stall_source.name in error_text, error_text
+    assert "loudness measurement" in error_text, error_text
+    assert "no progress for" in error_text and "tried twice" in error_text, error_text
+    assert not Path(stall_job["output"]).exists(), stall_job
+    assert not list(stall_exports.glob(".lutty-*")), list(stall_exports.glob(".lutty-*"))
+    assert untouched.read_bytes() == b"keep-existing"
+    assert (stall_source.stat().st_ino, stall_source.read_bytes()) == source_before
+
+    # When only the first attempt stalls, the automatic retry clears partial scratch and finishes the export.
+    retry_dir = root / "stall-retry"
+    retry_exports = retry_dir / "exports"
+    retry_queue = type(cli)(cli.binary, retry_dir / "workspace.json")
+    retry_queue.call("workspace", "init")
+    retry_queue.call("media", "add", stall_source)
+    retry_res = retry_queue.call(
+        "export", "run", retry_exports, "--preset", "custom",
+        "--settings", '{"format":"png","longEdge":64}',
+        env_overrides={
+            "LUTTY_TEST_EXPORT_STALL_SECONDS": "0.3",
+            "LUTTY_TEST_EXPORT_STALL_MODE": "loudness-hang-once",
+        },
+    )
+    assert retry_res["failures"] == 0 and retry_res["jobs"][0]["status"] == "done", retry_res
+    assert len(retry_res["outputs"]) == 1 and Path(retry_res["outputs"][0]).stat().st_size > 0, retry_res
+    assert not list(retry_exports.glob(".lutty-*")), list(retry_exports.glob(".lutty-*"))
+
+    # A slow export that keeps reporting progress past the stall limit is left alone and succeeds.
+    slow_dir = root / "stall-slow-progress"
+    slow_exports = slow_dir / "exports"
+    slow_queue = type(cli)(cli.binary, slow_dir / "workspace.json")
+    slow_queue.call("workspace", "init")
+    slow_queue.call("media", "add", stall_source)
+    slow_res = slow_queue.call(
+        "export", "run", slow_exports, "--preset", "custom",
+        "--settings", '{"format":"png","longEdge":64}',
+        env_overrides={
+            "LUTTY_TEST_EXPORT_STALL_SECONDS": "0.3",
+            "LUTTY_TEST_EXPORT_STALL_MODE": "slow-progress",
+        },
+    )
+    assert slow_res["failures"] == 0 and slow_res["jobs"][0]["status"] == "done", slow_res
+    assert len(slow_res["outputs"]) == 1 and Path(slow_res["outputs"][0]).stat().st_size > 0, slow_res
+    assert not list(slow_exports.glob(".lutty-*")), list(slow_exports.glob(".lutty-*"))
+
+    # A stage that emits no progress callbacks while growing a staged file past the stall limit succeeds.
+    grow_dir = root / "stall-growing-file"
+    grow_exports = grow_dir / "exports"
+    grow_queue = type(cli)(cli.binary, grow_dir / "workspace.json")
+    grow_queue.call("workspace", "init")
+    grow_queue.call("media", "add", stall_source)
+    grow_res = grow_queue.call(
+        "export", "run", grow_exports, "--preset", "custom",
+        "--settings", '{"format":"png","longEdge":64}',
+        env_overrides={
+            "LUTTY_TEST_EXPORT_STALL_SECONDS": "0.3",
+            "LUTTY_TEST_EXPORT_STALL_MODE": "growing-file",
+        },
+    )
+    assert grow_res["failures"] == 0 and grow_res["jobs"][0]["status"] == "done", grow_res
+    assert len(grow_res["outputs"]) == 1 and Path(grow_res["outputs"][0]).stat().st_size > 0, grow_res
+    assert not list(grow_exports.glob(".lutty-*")), list(grow_exports.glob(".lutty-*"))
+
 
 @scenario(name="queue-staging-space", tier="full", needs_samples=False, needs_ffmpeg=False, tags=("storage", "queue"), legacy_suite="extension")
 def queue_staging_space(cli, root):

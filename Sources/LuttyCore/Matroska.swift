@@ -58,8 +58,16 @@ struct FFmpegTools: Sendable {
     }
 }
 
-enum MatroskaMedia {
+package enum MatroskaMedia {
     private static let cache = MatroskaPreparationCache()
+    private static let cacheSubpath = "com.michaelburgess-d.lutty/matroska"
+
+    /// Default folder where MKV input preparation writes its temporary `.mov` files.
+    package static var defaultPreparationDirectory: URL? {
+        try? FileManager.default.url(for: .cachesDirectory, in: .userDomainMask,
+                                     appropriateFor: nil, create: false)
+            .appending(path: cacheSubpath)
+    }
     private static let acceptedPictureCodecs: Set<String> = ["h264", "hevc"]
     private static let copiedAudioCodecs: Set<String> = ["aac", "alac"]
     private static let transcodableAudioCodecs: Set<String> = [
@@ -204,7 +212,7 @@ enum MatroskaMedia {
         } else {
             let directory = try FileManager.default.url(for: .cachesDirectory, in: .userDomainMask,
                                                         appropriateFor: nil, create: true)
-                .appending(path: "com.michaelburgess-d.lutty/matroska")
+                .appending(path: cacheSubpath)
             diskCache = MatroskaDiskCache(directory: directory, byteLimit: MatroskaDiskCache.configuredByteLimit)
         }
         let directory = diskCache.directory
