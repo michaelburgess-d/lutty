@@ -496,6 +496,7 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             rebuilt.marks = project.marks
             rebuilt.redoMarkers = project.redoMarkers
             rebuilt.sourceSessionDirectory = project.sourceSessionDirectory
+            rebuilt.checkedRanges = project.checkedRanges
             return rebuilt
 
         case let .cleanupPreset(preset, silenceTrimStart, silenceTrimEnd, hideIgnoredRegionsOverride):

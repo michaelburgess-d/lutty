@@ -158,6 +158,10 @@ struct CompositeRegionsCanvasOverlay: View {
                 PreviewTopStripDivider()
                 stretchSwitcher
             }
+            if composite.activeDraftStretch?.isUnsure == true {
+                LuttyStatusPill("Covered until set", tint: LuttyTheme.warning)
+                    .optionTooltip("Covered Section", detail: "Lutty is unsure here. It stays covered until you set its regions or pick This Is Me.")
+            }
         } trailing: {
             if composite.isDetectingRegions {
                 HStack(spacing: 6) {
@@ -432,7 +436,7 @@ struct CompositeRegionsCanvasOverlay: View {
                 Button {
                     composite.setPresenterRegion(id: region.id)
                 } label: {
-                    Label("Set as Presenter", systemImage: region.isPresenter ? "star.fill" : "star")
+                    Label("This Is Me", systemImage: region.isPresenter ? "star.fill" : "star")
                 }
             }
             Divider()
@@ -520,6 +524,8 @@ struct CompositeRegionsCanvasOverlay: View {
                     composite.addDraftRegion(rect: CompositeRect(x: 0.74, y: 0.44, width: 0.22, height: 0.28), role: .ignore)
                 }
             }
+
+            CompositeAddSectionButton(composite: composite)
 
             if let selectedID = composite.selectedRegionID {
                 LuttyIconButton(
@@ -649,6 +655,10 @@ struct CompositeRegionsSectionContent: View {
                             dismissal: .dismiss { composite.dismissRegionDetectionError() })
             }
 
+            if !composite.privacyIssues.isEmpty {
+                privacyCheckSection
+            }
+
             if hasRegions {
                 if composite.isEditingRegions {
                     stretchAndApplyToControls
@@ -745,6 +755,8 @@ struct CompositeRegionsSectionContent: View {
                         composite.redetectRegions()
                     }
                     .disabled(composite.isDetectingRegions)
+
+                    CompositeAddSectionButton(composite: composite)
                 }
             }
         }
@@ -948,13 +960,16 @@ struct CompositeRegionsSectionContent: View {
                                 HStack(spacing: 3) {
                                     Image(systemName: isPresenter ? "star.fill" : "star")
                                         .font(LuttyTheme.captionFont)
-                                    Text("Presenter")
+                                    Text(isPresenter ? "Me" : "This Is Me")
                                         .font(LuttyTheme.captionFont.weight(.medium))
                                 }
                                 .foregroundStyle(isPresenter ? LuttyTheme.warning : LuttyTheme.secondary)
                             }
                             .buttonStyle(.plain)
-                            .optionTooltip("Presenter", detail: "Mark this camera region as the main Presenter.")
+                            .optionTooltip(
+                                "This Is Me",
+                                detail: "Confirm this camera is you. Lutty carries this to other stretches only when the same name is shown."
+                            )
                         }
 
                         Button(role: .destructive, action: onDelete) {
@@ -1002,15 +1017,15 @@ struct CompositeRegionsSectionContent: View {
 
     private var committedRegionList: some View {
         let regionalSources = composite.project.sources.filter { $0.region != nil }
-        let ignores = composite.project.ignoreRegions
+        let visibleIgnores = composite.project.ignoreRegions.filter { $0.kind != .unconfirmedSource && $0.linkedSourceID == nil }
 
         return VStack(alignment: .leading, spacing: 6) {
-            LuttyGroupLabel("Active Regions", detail: "\(regionalSources.count + ignores.count)")
+            LuttyGroupLabel("Active Regions", detail: "\(regionalSources.count + visibleIgnores.count)")
 
             ForEach(regionalSources) { source in
                 committedSourceRow(source)
             }
-            ForEach(ignores) { ignore in
+            ForEach(visibleIgnores) { ignore in
                 committedIgnoreRow(ignore)
             }
         }
@@ -1081,29 +1096,42 @@ struct CompositeRegionsSectionContent: View {
         }
     }
 
-    // MARK: - Hide Others (Privacy)
+    // MARK: - Privacy Check & Hide Others
+
+    private var privacyCheckSection: some View {
+        let issues = composite.privacyIssues
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                LuttyGroupLabel("Privacy Check", detail: "\(issues.count)")
+                Spacer(minLength: 0)
+                if !composite.project.hideIgnoredRegions,
+                   issues.contains(where: { $0.kind == .visibleRegion }) {
+                    Button("Turn On Hide Others") {
+                        composite.setHideIgnoredRegions(true)
+                    }
+                    .buttonStyle(LuttyButtonStyle())
+                    .optionTooltip("Turn On Hide Others", detail: "Cover or blur ignored regions and unconfirmed people.")
+                }
+            }
+
+            ForEach(issues) { issue in
+                CompositePrivacyIssueRow(issue: issue) {
+                    composite.goToPrivacyIssue(issue)
+                }
+            }
+        }
+        .accessibilityIdentifier("lutty.composite.regions.privacyCheck")
+    }
 
     private var hideOthersSection: some View {
         VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
-            if composite.privacySuggestionActive {
-                LuttyBanner(
-                    severity: .warning,
-                    title: "Other participants or labels remain visible",
-                    message: "Ignored regions overlap an active source in this layout. Turn on Hide Others to blur or cover them.",
-                    systemImage: "eye.slash.circle.fill",
-                    actionTitle: "Turn On Hide Others",
-                    action: { composite.setHideIgnoredRegions(true) },
-                    dismissal: .whileTrue("Clears when Hide Others is on or nothing overlaps.")
-                )
-            }
-
             Toggle("Hide Others", isOn: Binding(
                 get: { composite.project.hideIgnoredRegions },
                 set: { composite.setHideIgnoredRegions($0) }
             ))
             .optionTooltip(
                 "Hide Others",
-                detail: "Blur or cover regions marked Ignore whenever they remain visible in a layout."
+                detail: "Shows only the shared screen and the camera you confirm as yourself. Unsure parts stay covered."
             )
 
             LuttyPicker(
@@ -1117,7 +1145,7 @@ struct CompositeRegionsSectionContent: View {
                     LuttyChoice(CompositeIgnoreRegion.Style.cover, "Cover"),
                 ]
             )
-            .optionTooltip("Mode", detail: "Blur softens these parts. Cover hides them completely.")
+            .optionTooltip("Mode", detail: "Blur softens ignored parts. Cover hides them completely. Unsure sections always use Cover.")
             .disabled(!composite.project.hideIgnoredRegions && composite.project.ignoreRegions.isEmpty)
         }
     }
@@ -1138,5 +1166,187 @@ struct CompositeRegionsSectionContent: View {
         let s = max(0, start ?? 0)
         let e = max(s, end ?? fallbackDuration)
         return "\(LuttyTimeFormat.clock(s, rounding: .toNearestOrAwayFromZero))–\(LuttyTimeFormat.clock(e, rounding: .toNearestOrAwayFromZero))"
+    }
+}
+
+// MARK: - Shared Privacy Issue Row & Add Section Action
+
+/// Compact row showing one `CompositePrivacyIssue` with its time range, plain message, and a Go To button.
+struct CompositePrivacyIssueRow: View {
+    let issue: CompositePrivacyIssue
+    let onGoTo: () -> Void
+
+    private var rangeText: String {
+        let start = LuttyTimeFormat.clock(max(0, issue.startSeconds), rounding: .toNearestOrAwayFromZero)
+        if let end = issue.endSeconds, end > issue.startSeconds + 0.5 {
+            return "\(start)–\(LuttyTimeFormat.clock(end, rounding: .toNearestOrAwayFromZero))"
+        }
+        return start
+    }
+
+    var body: some View {
+        LuttyListRow(isSelected: false, horizontalPadding: 8, verticalPadding: 6) {
+            HStack(alignment: .center, spacing: 6) {
+                Image(systemName: issue.kind == .visibleRegion ? "eye.slash" : "exclamationmark.triangle")
+                    .font(LuttyTheme.captionFont)
+                    .foregroundStyle(LuttyTheme.warning)
+                    .accessibilityHidden(true)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(rangeText)
+                        .font(LuttyTheme.captionFont.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(LuttyTheme.primary)
+                    Text(issue.message)
+                        .font(LuttyTheme.captionFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Spacer(minLength: 4)
+
+                Button("Go to", action: onGoTo)
+                    .buttonStyle(LuttyButtonStyle())
+                    .optionTooltip("Go to \(rangeText)", detail: "Moves the playhead to this place so you can check it.")
+            }
+        }
+    }
+}
+
+/// Button + popover that adds a missed section at the playhead with a start and an end.
+/// Starts fully covered until its regions are set.
+struct CompositeAddSectionButton: View {
+    @ObservedObject var composite: CompositeWorkspace
+    @StateObject private var isPresented = ValueBox(false)
+    @StateObject private var startText = ValueBox("0:00")
+    @StateObject private var endText = ValueBox("0:10")
+    @StateObject private var errorText = ValueBox<String?>(nil)
+
+    private var recordingDuration: Double {
+        if composite.isEditingRegions && composite.regionDraftDuration > 0 {
+            return composite.regionDraftDuration
+        }
+        return max(composite.duration, composite.regionDraftDuration)
+    }
+
+    var body: some View {
+        Button {
+            seedFromPlayhead()
+            isPresented.value = true
+        } label: {
+            Label("Add Section", systemImage: "plus")
+                .font(LuttyTheme.secondaryFont.weight(.medium))
+        }
+        .buttonStyle(LuttyButtonStyle())
+        .disabled(composite.isDetectingRegions)
+        .optionTooltip(
+            "Add Section",
+            detail: "Adds a missed section at the playhead. It starts covered until you set its regions."
+        )
+        .accessibilityIdentifier("lutty.composite.regions.addSection")
+        .popover(isPresented: $isPresented.value, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Add Missed Section")
+                    .font(LuttyTheme.secondaryFont.weight(.semibold))
+                    .foregroundStyle(LuttyTheme.primary)
+
+                Text("Starts covered until you set its regions.")
+                    .font(LuttyTheme.captionFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                HStack(spacing: 8) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Start")
+                            .font(LuttyTheme.captionFont)
+                            .foregroundStyle(LuttyTheme.secondary)
+                        TextField("0:00", text: $startText.value)
+                            .font(LuttyTheme.secondaryFont.monospacedDigit())
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 84)
+                            .accessibilityLabel("Section start time")
+                            .optionTooltip("Start Time", detail: "Where the new covered section starts, such as 4:45 or 285.")
+                    }
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("End")
+                            .font(LuttyTheme.captionFont)
+                            .foregroundStyle(LuttyTheme.secondary)
+                        TextField("0:10", text: $endText.value)
+                            .font(LuttyTheme.secondaryFont.monospacedDigit())
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 84)
+                            .accessibilityLabel("Section end time")
+                            .optionTooltip("End Time", detail: "Where the new covered section ends, such as 5:45 or 345.")
+                    }
+                }
+
+                if let err = errorText.value {
+                    Text(err)
+                        .font(LuttyTheme.captionFont)
+                        .foregroundStyle(LuttyTheme.warning)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                HStack {
+                    Spacer(minLength: 0)
+                    Button("Cancel") {
+                        isPresented.value = false
+                    }
+                    .buttonStyle(LuttyButtonStyle())
+                    .optionTooltip("Cancel", detail: "Close without adding a section.")
+
+                    Button("Add") {
+                        submit()
+                    }
+                    .buttonStyle(LuttyButtonStyle(prominent: true))
+                    .optionTooltip("Add Section", detail: "Create this covered section.")
+                }
+            }
+            .padding(12)
+            .frame(width: 224)
+            .background(LuttyTheme.panel)
+        }
+    }
+
+    private func seedFromPlayhead() {
+        let total = max(1.0, recordingDuration)
+        let start = min(max(0, composite.currentTime), max(0, total - 0.5))
+        let end = min(total, max(start + 1.0, start + 10.0))
+        startText.value = Self.formatTime(start)
+        endText.value = Self.formatTime(end)
+        errorText.value = nil
+    }
+
+    private func submit() {
+        guard let s = Self.parseTime(startText.value), s >= 0 else {
+            errorText.value = "Enter a valid start time."
+            return
+        }
+        guard let e = Self.parseTime(endText.value), e > s + 0.05 else {
+            errorText.value = "End must be after start."
+            return
+        }
+        errorText.value = nil
+        isPresented.value = false
+        composite.addMissedRegionSection(startSeconds: s, endSeconds: e)
+    }
+
+    private static func formatTime(_ seconds: Double) -> String {
+        LuttyTimeFormat.clock(max(0, seconds), rounding: .toNearestOrAwayFromZero)
+    }
+
+    private static func parseTime(_ raw: String) -> Double? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if let direct = Double(trimmed), direct.isFinite {
+            return direct
+        }
+        let parts = trimmed.split(separator: ":").map(String.init)
+        guard parts.count == 2 || parts.count == 3 else { return nil }
+        let nums = parts.compactMap(Double.init)
+        guard nums.count == parts.count, nums.allSatisfy(\.isFinite) else { return nil }
+        if nums.count == 2 {
+            return nums[0] * 60.0 + nums[1]
+        }
+        return nums[0] * 3600.0 + nums[1] * 60.0 + nums[2]
     }
 }
