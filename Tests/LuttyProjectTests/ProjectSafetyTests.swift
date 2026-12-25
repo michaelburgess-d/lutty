@@ -351,12 +351,13 @@ struct ProjectSafetyTests {
             let resolvedForOpenAfterMove = await sharedStore.resolveForOpen(updatedWithinMinute)
             #expect(resolvedForOpenAfterMove.resolvedOriginalURL?.standardizedFileURL == movedOriginal.standardizedFileURL)
 
-            // A different file (different size) placed at the old path is rejected and falls through to the bookmark.
+            // A different file (different size) placed at the old path is never opened. macOS then follows the bookmark to
+            // that file too, so the moved original counts as missing and can be relinked.
             try Data("different-file-placed-at-old-path".utf8).write(to: originalFile, options: .atomic)
             let resolvedWithImpostor = sharedStore.resolve(updatedWithinMinute)
-            #expect(resolvedWithImpostor.resolvedOriginalURL?.standardizedFileURL == movedOriginal.standardizedFileURL)
+            #expect(resolvedWithImpostor.resolvedOriginalURL == nil)
             let resolvedForOpenWithImpostor = await sharedStore.resolveForOpen(updatedWithinMinute)
-            #expect(resolvedForOpenWithImpostor.resolvedOriginalURL?.standardizedFileURL == movedOriginal.standardizedFileURL)
+            #expect(resolvedForOpenWithImpostor.resolvedOriginalURL == nil)
 
             // Once the moved original is gone too, neither the impostor nor any finished copy is opened.
             try FileManager.default.removeItem(at: movedOriginal)

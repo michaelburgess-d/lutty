@@ -888,7 +888,7 @@ def cull(cli, root):
     assert {c["file"] for c in applied_suggest["changes"]} == dry_suggest_files, (applied_suggest, dry_suggest)
     assert applied_suggest["changedCount"] == dry_suggest["changedCount"], (applied_suggest, dry_suggest)
     suggested_picks = cli.call("media", "list", "--mark", "pick")
-    assert {item["file"] for item in suggested_picks["items"]} == dry_suggest_files, suggested_picks
+    assert {item["path"] for item in suggested_picks["items"]} == dry_suggest_files, suggested_picks
     cli.call("media", "cull", "suggest", "--count", "0", expected=("E_USAGE", 2))
     cli.call("media", "cull", "suggest", "--count", "51", expected=("E_USAGE", 2))
 

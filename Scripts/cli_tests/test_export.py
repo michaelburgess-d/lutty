@@ -520,6 +520,10 @@ def export_quick(cli, root):
     cli.call("media", "add", shared_photo)
     cli.call("media", "select", shared_photo)
     cli.call("grade", "auto", "off")
+    cube = root / "Cool.cube"
+    cube.write_text("LUT_3D_SIZE 2\n" + "".join(
+        f"{r * 0.8} {g} {b}\n" for b in (0, 1) for g in (0, 1) for r in (0, 1)))
+    cli.call("look", "import", cube)
     cli.call("look", "select", "Cool", "--strength", "0.65")
     cli.call("picture", "crop", "--aspect", "4:5", "--rect", "0.1,0.1,0.6,0.8")
     expected_grade = cli.call("grade", "show")
@@ -612,8 +616,9 @@ def export_quick(cli, root):
         "export", "run", root / "shared-fail-out",
         "--preset", "whatsapp",
         env_overrides=shared_env,
+        expected=("E_EXPORT", 1), return_envelope=True,
     )
-    assert failed_export["failures"] == 1, failed_export
+    assert failed_export["result"]["failures"] == 1, failed_export
     listed_after_fail = cli.call("shared", "list", without_workspace=True, env_overrides=shared_env)
     assert listed_after_fail["count"] == 2, listed_after_fail
 
