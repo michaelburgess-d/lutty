@@ -3,616 +3,458 @@ import CoreGraphics
 import CoreImage
 import CoreMedia
 import CoreVideo
-import Darwin
 import Foundation
 import LuttyFoundation
 import os
 
-/// Replaces the picture of one passage on a clip's edited timeline with a chosen video file.
-///
-/// The range keeps its length and the clip keeps its original sound. A shorter replacement holds its last
-/// frame until `end`; a longer replacement is trimmed at `end`. Proportions that differ from the clip are
-/// letterboxed or pillarboxed with black bars, never stretched or cropped.
+/// Replaces the picture of one passage on a clip's edited timeline with another SDR video file.
+/// Keeps the clip's sound and length; holds the last frame when shorter, trims when longer, fits with black bars.
 public struct PictureReplacement: Codable, Equatable, Hashable, Identifiable, Sendable {
-    /// Shortest passage allowed, in seconds.
     public static let minimumDurationSeconds = 0.05
-    /// Length differences smaller than this are treated as matching the range.
     public static let fitToleranceSeconds = 0.05
-    /// Relative aspect-ratio differences above this add black bars and show a notice.
     public static let aspectTolerance = 0.01
+    /// Under 1 ms so preview, playback, frame export and video export switch on the same frame at 23.976/29.97/60 fps.
+    public static let edgeToleranceSeconds = 0.0005
 
     public var id: UUID
-    /// Start of the replaced passage on the clip's edited timeline, in seconds.
     public var start: Double
-    /// End of the replaced passage on the clip's edited timeline, in seconds.
     public var end: Double
-    /// Normalised absolute path to the replacement video file.
     public var sourcePath: String
-    /// Start offset inside the replacement video file, in seconds.
     public var sourceStart: Double
 
-    public init(
-        id: UUID = UUID(),
-        start: Double,
-        end: Double,
-        sourcePath: String,
-        sourceStart: Double = 0
-    ) {
-        self.id = id
-        self.start = start
-        self.end = end
-        self.sourcePath = sourcePath
-        self.sourceStart = sourceStart
+    public init(id: UUID = UUID(), start: Double, end: Double, sourcePath: String, sourceStart: Double = 0) {
+        self.id = id; self.start = start; self.end = end; self.sourcePath = sourcePath; self.sourceStart = sourceStart
     }
 
     public var duration: Double { max(0, end - start) }
-
     public var sourceURL: URL { URL(fileURLWithPath: sourcePath) }
-
     public var sourceFileName: String { sourceURL.lastPathComponent }
-
     public var isValid: Bool {
         start.isFinite && end.isFinite && start >= 0 && end - start >= Self.minimumDurationSeconds
-            && !sourcePath.isEmpty
-            && sourceStart.isFinite && sourceStart >= 0
+            && !sourcePath.isEmpty && sourceStart.isFinite && sourceStart >= 0
     }
-
     public func contains(editedTime: Double) -> Bool {
-        editedTime.isFinite && editedTime >= start && editedTime < end
+        editedTime.isFinite && editedTime >= start - Self.edgeToleranceSeconds && editedTime < end - Self.edgeToleranceSeconds
     }
+    public func sourceTime(forEditedTime editedTime: Double) -> Double { max(0, sourceStart + max(0, editedTime - start)) }
 
-    public func sourceTime(forEditedTime editedTime: Double) -> Double {
-        max(0, sourceStart + max(0, editedTime - start))
-    }
-
-    /// Probed video facts for a replacement clip or target clip, oriented by its track transform.
     public struct SourceInfo: Equatable, Sendable {
         public let durationSeconds: Double
         public let size: CGSize
         public let fps: Double
-
         public init(durationSeconds: Double, size: CGSize, fps: Double) {
-            self.durationSeconds = durationSeconds
-            self.size = size
-            self.fps = fps
+            self.durationSeconds = durationSeconds; self.size = size; self.fps = fps
         }
     }
 
-    /// How the replacement's available length compares with the passage it replaces.
-    public enum LengthFit: Equatable, Sendable {
-        case exact
-        case shorter(heldSeconds: Double)
-        case longer(trimmedSeconds: Double)
-
-        /// Signed difference (`available - range`): negative when shorter, positive when longer.
-        public var differenceSeconds: Double {
-            switch self {
-            case .exact: 0
-            case .shorter(let held): -held
-            case .longer(let trimmed): trimmed
-            }
-        }
-
-        public var notice: String? {
-            switch self {
-            case .exact:
-                return nil
-            case .shorter(let held):
-                let text = Self.formatSeconds(held)
-                return "This video is \(text) shorter than the selected range. Its last frame will be held."
-            case .longer(let trimmed):
-                let text = Self.formatSeconds(trimmed)
-                return "This video is \(text) longer than the selected range. The extra end will be trimmed."
-            }
-        }
-
-        public static func evaluate(sourceDuration: Double, sourceStart: Double = 0, rangeDuration: Double) -> LengthFit {
-            let available = max(0, sourceDuration - max(0, sourceStart))
-            let target = max(0, rangeDuration)
-            let diff = available - target
-            if diff < -PictureReplacement.fitToleranceSeconds {
-                return .shorter(heldSeconds: -diff)
-            }
-            if diff > PictureReplacement.fitToleranceSeconds {
-                return .longer(trimmedSeconds: diff)
-            }
-            return .exact
-        }
+    /// Length, proportion and stabilisation notice shown before Keep and in CLI `--dry-run`.
+    public struct Fit: Equatable, Sendable {
+        public let differenceSeconds: Double
+        public let addsBlackBars: Bool
+        public let notice: String?
 
         public static func formatSeconds(_ seconds: Double) -> String {
             max(0, seconds).formatted(.number.precision(.fractionLength(1))) + " s"
         }
-    }
-
-    /// How the replacement's oriented proportions compare with the clip's frame.
-    public enum ShapeFit: Equatable, Sendable {
-        case matches
-        case barsAdded(sourceSize: CGSize, clipSize: CGSize)
-
-        public var addsBlackBars: Bool {
-            if case .barsAdded = self { return true }
-            return false
-        }
-
-        public var notice: String? {
-            switch self {
-            case .matches:
-                return nil
-            case .barsAdded(let src, let clip):
-                let srcText = "\(Int(src.width.rounded()))×\(Int(src.height.rounded()))"
-                let clipText = "\(Int(clip.width.rounded()))×\(Int(clip.height.rounded()))"
-                return "This video’s proportions (\(srcText)) differ from the clip’s (\(clipText)). Black bars will be added so it fits without stretching or cropping."
-            }
-        }
-
-        public static func evaluate(sourceSize: CGSize, clipSize: CGSize) -> ShapeFit {
-            guard sourceSize.width > 0, sourceSize.height > 0,
-                  clipSize.width > 0, clipSize.height > 0 else { return .matches }
-            let srcAspect = sourceSize.width / sourceSize.height
-            let clipAspect = clipSize.width / clipSize.height
-            let relDiff = abs(srcAspect - clipAspect) / max(srcAspect, clipAspect)
-            return relDiff > PictureReplacement.aspectTolerance
-                ? .barsAdded(sourceSize: sourceSize, clipSize: clipSize)
-                : .matches
-        }
-    }
-
-    /// Combined length and shape comparison shown before Keep and in CLI `--dry-run`.
-    public struct Fit: Equatable, Sendable {
-        public let length: LengthFit
-        public let shape: ShapeFit
-
-        public var differenceSeconds: Double { length.differenceSeconds }
-        public var addsBlackBars: Bool { shape.addsBlackBars }
-        public var notices: [String] { [length.notice, shape.notice].compactMap { $0 } }
-        public var notice: String? { notices.isEmpty ? nil : notices.joined(separator: " ") }
 
         public static func evaluate(
-            sourceDuration: Double,
-            sourceStart: Double = 0,
-            rangeDuration: Double,
-            sourceSize: CGSize,
-            clipSize: CGSize
+            sourceDuration: Double, sourceStart: Double = 0, rangeDuration: Double,
+            sourceSize: CGSize, clipSize: CGSize, isStabilised: Bool = false
         ) -> Fit {
-            Fit(
-                length: .evaluate(sourceDuration: sourceDuration, sourceStart: sourceStart, rangeDuration: rangeDuration),
-                shape: .evaluate(sourceSize: sourceSize, clipSize: clipSize)
-            )
+            let raw = max(0, sourceDuration - max(0, sourceStart)) - max(0, rangeDuration)
+            let diff = abs(raw) > PictureReplacement.fitToleranceSeconds ? raw : 0
+            var notes: [String] = []
+            if diff < 0 { notes.append("This video is \(formatSeconds(-diff)) shorter than the selected range. Its last frame will be held.") }
+            else if diff > 0 { notes.append("This video is \(formatSeconds(diff)) longer than the selected range. The extra end will be trimmed.") }
+            var bars = false
+            if sourceSize.width > 0, sourceSize.height > 0, clipSize.width > 0, clipSize.height > 0 {
+                let sA = sourceSize.width / sourceSize.height, cA = clipSize.width / clipSize.height
+                if abs(sA - cA) / max(sA, cA) > PictureReplacement.aspectTolerance {
+                    bars = true
+                    let fmt = { (s: CGSize) in "\(Int(s.width.rounded()))×\(Int(s.height.rounded()))" }
+                    notes.append("This video’s proportions (\(fmt(sourceSize))) differ from the clip’s (\(fmt(clipSize))). Black bars will be added so it fits without stretching or cropping.")
+                }
+            }
+            if isStabilised { notes.append("Stabilisation is not applied to the replaced passage.") }
+            return Fit(differenceSeconds: diff, addsBlackBars: bars, notice: notes.isEmpty ? nil : notes.joined(separator: " "))
         }
     }
 }
 
-/// Errors raised when a replacement video file is missing, unreadable, or invalid.
 public enum PictureReplacementError: LocalizedError, Equatable, Sendable {
     case missingSource(path: String, fileName: String)
     case unreadableSource(path: String, fileName: String, detail: String)
+    case unsupportedHDR(fileName: String)
+    case overlapsTransition(fileName: String)
     case invalidReplacement(String)
 
     public var errorDescription: String? {
         switch self {
-        case .missingSource(_, let fileName):
-            "The replacement video “\(fileName)” is missing. Relink or remove it before exporting."
-        case .unreadableSource(_, let fileName, let detail):
-            "Could not read the replacement video “\(fileName)”: \(detail)"
-        case .invalidReplacement(let reason):
-            reason
+        case .missingSource(_, let name): "The replacement video “\(name)” is missing. Relink or remove it before exporting."
+        case .unreadableSource(_, let name, let detail): "Could not decode the replacement video “\(name)”: \(detail)"
+        case .unsupportedHDR(let name): "Replace Screen works only with standard (SDR) video: “\(name)” is HDR."
+        case .overlapsTransition(let name): "The replacement video “\(name)” overlaps a transition between shots. Shorten the range or remove the transition."
+        case .invalidReplacement(let reason): reason
         }
     }
 }
 
 public extension Array where Element == PictureReplacement {
-    /// Active replacement covering `editedTime`, preferring the latest entry if ranges overlap.
-    func active(at editedTime: Double) -> PictureReplacement? {
-        last { $0.contains(editedTime: editedTime) }
-    }
-
+    func active(at editedTime: Double) -> PictureReplacement? { last { $0.contains(editedTime: editedTime) } }
     func movingReferences(_ newPath: (String) -> String?) -> [PictureReplacement] {
-        map { item in
-            guard let moved = newPath(item.sourcePath) else { return item }
-            var copy = item
-            copy.sourcePath = moved
-            return copy
-        }
-    }
-
-    /// Compact stable key for thumbnail and filmstrip caches.
-    var cacheKeyFragment: String {
-        guard !isEmpty else { return "" }
-        return map {
-            "\($0.id.uuidString):\(Int(($0.start * 1000).rounded()))-\(Int(($0.end * 1000).rounded())):\($0.sourcePath):\(Int(($0.sourceStart * 1000).rounded()))"
-        }.joined(separator: ";")
+        map { guard let moved = newPath($0.sourcePath) else { return $0 }; var c = $0; c.sourcePath = moved; return c }
     }
 }
 
 public extension Grade {
     var hasPictureReplacements: Bool { !pictureReplacements.isEmpty }
-
-    /// Inserts or updates `replacement`, clearing any existing replacement with the same ID or overlapping range.
     mutating func setPictureReplacement(_ replacement: PictureReplacement) {
-        pictureReplacements.removeAll { existing in
-            existing.id == replacement.id || (existing.start < replacement.end && replacement.start < existing.end)
-        }
+        pictureReplacements.removeAll { $0.id == replacement.id || ($0.start < replacement.end && replacement.start < $0.end) }
         pictureReplacements.append(replacement)
         pictureReplacements.sort { ($0.start, $0.end, $0.id.uuidString) < ($1.start, $1.end, $1.id.uuidString) }
     }
+    @discardableResult mutating func removePictureReplacement(id: UUID) -> Bool {
+        let before = pictureReplacements.count; pictureReplacements.removeAll { $0.id == id }; return pictureReplacements.count != before
+    }
+    @discardableResult mutating func removePictureReplacements(overlapping start: Double, end: Double) -> Int {
+        let before = pictureReplacements.count; pictureReplacements.removeAll { $0.start < end && start < $0.end }; return before - pictureReplacements.count
+    }
+    mutating func clearPictureReplacements() { pictureReplacements.removeAll() }
+    func activePictureReplacement(at editedTime: Double) -> PictureReplacement? { pictureReplacements.active(at: editedTime) }
+}
 
-    @discardableResult
-    mutating func removePictureReplacement(id: UUID) -> Bool {
-        let before = pictureReplacements.count
-        pictureReplacements.removeAll { $0.id == id }
-        return pictureReplacements.count != before
+/// Owns the screen-replacement decoders for one export or for live preview.
+public final class PictureReplacementSession: @unchecked Sendable {
+    public enum Mode: Sendable { case export, preview }
+    private struct State { var decoders: [UnifyFileFingerprint: VideoTrackDecoder] = [:]; var failure: PictureReplacementError? }
+
+    private let mode: Mode
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    public init(mode: Mode) { self.mode = mode }
+    deinit { close() }
+
+    public func close() {
+        let old = state.withLockUnchecked { s -> [VideoTrackDecoder] in
+            defer { s.decoders.removeAll(); s.failure = nil }
+            return Array(s.decoders.values)
+        }
+        old.forEach { $0.cancel() }
     }
 
-    @discardableResult
-    mutating func removePictureReplacements(overlapping start: Double, end: Double) -> Int {
-        let before = pictureReplacements.count
-        pictureReplacements.removeAll { $0.start < end && start < $0.end }
-        return before - pictureReplacements.count
+    public func checkFailure() throws {
+        if let failure = state.withLockUnchecked({ $0.failure }) { throw failure }
     }
 
-    mutating func clearPictureReplacements() {
-        pictureReplacements.removeAll()
+    public func preloadAvailable(_ replacements: [PictureReplacement]) async {
+        let wanted = Set(replacements.compactMap { PictureReplacementRenderer.readableFingerprint(of: $0.sourceURL) })
+        let evicted = state.withLockUnchecked { s in
+            s.decoders.keys.filter { !wanted.contains($0) }.compactMap { s.decoders.removeValue(forKey: $0) }
+        }
+        evicted.forEach { $0.cancel() }
+        for r in replacements where !Task.isCancelled {
+            let url = r.sourceURL.mediaFile
+            guard let key = PictureReplacementRenderer.readableFingerprint(of: url), decoder(for: key) == nil else { continue }
+            if let loaded = try? await VideoTrackDecoder.load(url: url, fileName: r.sourceFileName) { store(loaded, for: key) }
+        }
     }
 
-    func activePictureReplacement(at editedTime: Double) -> PictureReplacement? {
-        pictureReplacements.active(at: editedTime)
+    fileprivate func decoder(for key: UnifyFileFingerprint) -> VideoTrackDecoder? { state.withLockUnchecked { $0.decoders[key] } }
+    fileprivate func store(_ decoder: VideoTrackDecoder, for key: UnifyFileFingerprint) {
+        state.withLockUnchecked { $0.decoders.updateValue(decoder, forKey: key) }?.cancel()
+    }
+    private func recordFailure(_ error: PictureReplacementError) {
+        if mode == .export { state.withLockUnchecked { if $0.failure == nil { $0.failure = error } } }
+    }
+
+    package func frame(for r: PictureReplacement, at editedTime: Double, targetExtent: CGRect, engine: GradeEngine) -> CIImage {
+        let black = CIImage(color: .black).cropped(to: targetExtent)
+        guard let key = PictureReplacementRenderer.readableFingerprint(of: r.sourceURL) else {
+            recordFailure(.missingSource(path: r.sourcePath, fileName: r.sourceFileName)); return black
+        }
+        guard let decoder = decoder(for: key) else {
+            recordFailure(.unreadableSource(path: r.sourcePath, fileName: r.sourceFileName, detail: "The decoder was not prepared for export."))
+            return black
+        }
+        do {
+            let pixels = try decoder.pixelBuffer(at: r.sourceTime(forEditedTime: editedTime))
+            return PictureReplacementRenderer.fit(decoder.geometry.present(pixels, using: engine, input: .display), into: targetExtent)
+        } catch let error as PictureReplacementError { recordFailure(error); return black }
+        catch { recordFailure(.unreadableSource(path: r.sourcePath, fileName: r.sourceFileName, detail: error.localizedDescription)); return black }
     }
 }
 
-/// Shared video-frame substitution used by preview, frame export, and video export (`GradeEngine.renderPicture`).
+/// Shared validation, frame snapping, and aspect fitting for Replace Screen.
 public enum PictureReplacementRenderer {
-    private struct FileIdentity: Hashable, Sendable {
-        let path: String
-        let device: Int64
-        let inode: UInt64
-        let size: Int64
-        let mtimeSec: Int
-        let mtimeNsec: Int
+    public struct Validated: Sendable {
+        public let session: PictureReplacementSession
+        public let clipInfo: PictureReplacement.SourceInfo?
+        public let sources: [UUID: PictureReplacement.SourceInfo]
     }
 
-    private struct CacheState {
-        var decoders: [FileIdentity: VideoTrackDecoder] = [:]
-        var order: [FileIdentity] = []
+    static func readableFingerprint(of url: URL) -> UnifyFileFingerprint? {
+        let media = url.mediaFile
+        return FileManager.default.isReadableFile(atPath: media.path) ? UnifyFileFingerprint.resolved(media) : nil
     }
 
-    private static let maxCachedDecoders = 6
-    private static let cache = OSAllocatedUnfairLock<CacheState>(initialState: CacheState())
-
-    /// Returns any replacements whose source video file is missing or unreadable on disk.
     public static func missingFiles(in replacements: [PictureReplacement]) -> [PictureReplacement] {
-        replacements.filter { fileIdentity(at: $0.sourceURL.mediaFile.path) == nil }
+        replacements.filter { readableFingerprint(of: $0.sourceURL) == nil }
     }
 
-    /// Validates timing and source file presence for every replacement.
-    public static func validate(_ replacements: [PictureReplacement]) throws {
-        for replacement in replacements {
-            guard replacement.isValid else {
-                throw PictureReplacementError.invalidReplacement("A screen replacement has an invalid range.")
+    /// Validates `grade.pictureReplacements` for export and returns a session the caller must close.
+    public static func openForExport(of grade: Grade, clipURL: URL, clipHasHDRTransfer: Bool? = nil) async throws -> PictureReplacementSession? {
+        guard !grade.pictureReplacements.isEmpty else { return nil }
+        return try await validate(grade.pictureReplacements, forClip: clipURL, timeline: grade.timeline,
+                                  input: grade.input, clipHasHDRTransfer: clipHasHDRTransfer).session
+    }
+
+    /// Snaps `start` and `end` to the clip's own frame times on the edited timeline.
+    public static func snapRange(start: Double, end: Double, forClip clipURL: URL, timeline: TimelineEdits) async throws
+        -> (start: Double, end: Double, clipDuration: Double, clipSize: CGSize) {
+        let frames = try await VideoFrameTimeline.load(from: clipURL)
+        let segs = timeline.hasRetimeEdits ? try await frames.retimedSegments(for: timeline) : try await frames.snappedSegments(for: timeline)
+        let dur = segs.last?.end ?? frames.duration
+        guard dur.isFinite, dur > 0 else {
+            throw PictureReplacementError.unreadableSource(path: clipURL.path, fileName: clipURL.lastPathComponent, detail: "Could not read this clip’s duration.")
+        }
+        let s = try await frames.snapEditedTime(start, for: timeline, allowEnd: false)
+        var e = try await frames.snapEditedTime(min(end, dur), for: timeline, allowEnd: true)
+        if e - s < PictureReplacement.minimumDurationSeconds {
+            let minTarget = min(dur, s + PictureReplacement.minimumDurationSeconds)
+            e = max(try await frames.snapEditedTime(minTarget, for: timeline, allowEnd: true), minTarget)
+        }
+        return (s, min(e, dur), dur, frames.frameSize)
+    }
+
+    /// The single shared check used when setting a replacement (app and CLI) and before every export.
+    @discardableResult
+    public static func validate(
+        _ replacements: [PictureReplacement], forClip clipURL: URL, timeline: TimelineEdits,
+        input: InputProfile = .display, clipHasHDRTransfer: Bool? = nil,
+        clipDuration: CMTime? = nil, segments: [TimelineSegment]? = nil
+    ) async throws -> Validated {
+        let session = PictureReplacementSession(mode: .export)
+        guard !replacements.isEmpty else { return Validated(session: session, clipInfo: nil, sources: [:]) }
+        var ok = false
+        defer { if !ok { session.close() } }
+
+        let clipFrames: VideoFrameTimeline?
+        let resolvedHDR: Bool
+        if let clipHasHDRTransfer, !(timeline.hasTransitions && (clipDuration == nil || segments == nil)) {
+            clipFrames = nil; resolvedHDR = clipHasHDRTransfer
+        } else {
+            do { clipFrames = try await VideoFrameTimeline.load(from: clipURL) }
+            catch { throw PictureReplacementError.unreadableSource(path: clipURL.path, fileName: clipURL.lastPathComponent, detail: error.localizedDescription) }
+            resolvedHDR = clipHasHDRTransfer ?? clipFrames!.hasHDRTransfer
+        }
+        if ViewerSurface.isHighDynamicRange(sourceIsTaggedHDR: resolvedHDR, input: input) {
+            throw PictureReplacementError.unsupportedHDR(fileName: clipURL.lastPathComponent)
+        }
+        if timeline.hasTransitions {
+            let dur = clipDuration ?? clipFrames?.durationTime ?? .zero
+            let segs: [TimelineSegment] = if let segments { segments }
+                else if let cf = clipFrames { timeline.hasRetimeEdits ? try await cf.retimedSegments(for: timeline) : try await cf.snappedSegments(for: timeline) }
+                else { [] }
+            let spans = timeline.resolvedTransitions(segments: segs, sourceDuration: dur)
+            let tol = PictureReplacement.edgeToleranceSeconds
+            for r in replacements where spans.contains(where: { r.start < $0.windowEndEditedTime - tol && $0.windowStartEditedTime < r.end - tol }) {
+                throw PictureReplacementError.overlapsTransition(fileName: r.sourceFileName)
             }
-            guard fileIdentity(at: replacement.sourceURL.mediaFile.path) != nil else {
-                throw PictureReplacementError.missingSource(path: replacement.sourcePath, fileName: replacement.sourceFileName)
-            }
         }
-    }
-
-    /// Probes oriented size, duration, and frame rate of a video file.
-    public static func probeVideo(of url: URL) async throws -> PictureReplacement.SourceInfo {
-        let mediaURL = url.mediaFile
-        let path = mediaURL.path
-        let fileName = url.lastPathComponent
-        guard fileIdentity(at: path) != nil else {
-            throw PictureReplacementError.missingSource(path: path, fileName: fileName)
-        }
-        let asset = try await MediaFormats.prepareVideoAsset(mediaURL, preciseTiming: true)
-        guard let track = try await asset.loadTracks(withMediaType: .video).first else {
-            throw PictureReplacementError.unreadableSource(path: path, fileName: fileName, detail: "This file has no video track.")
-        }
-        let (naturalSize, preferredTransform, nominalRate, timeRange) = try await track.load(
-            .naturalSize, .preferredTransform, .nominalFrameRate, .timeRange
-        )
-        let assetDuration = (try? await asset.load(.duration).seconds) ?? 0
-        let trackDuration = timeRange.duration.seconds
-        let duration = (trackDuration.isFinite && trackDuration > 0) ? trackDuration : assetDuration
-        guard duration.isFinite, duration > 0 else {
-            throw PictureReplacementError.unreadableSource(path: path, fileName: fileName, detail: "The video track is empty.")
-        }
-        let geometry = VideoFrameGeometry(naturalSize: naturalSize, orientation: preferredTransform)
-        guard geometry.bounds.width > 0, geometry.bounds.height > 0 else {
-            throw PictureReplacementError.unreadableSource(path: path, fileName: fileName, detail: "Video dimensions are unavailable.")
-        }
-        let fps = nominalRate.isFinite && nominalRate > 0 ? Double(nominalRate) : 30
-        return PictureReplacement.SourceInfo(durationSeconds: duration, size: geometry.bounds.size, fps: fps)
-    }
-
-    /// Validates and asynchronously preloads decoders for export so missing or broken files fail upfront.
-    public static func preload(_ replacements: [PictureReplacement]) async throws {
-        guard !replacements.isEmpty else { return }
-        try validate(replacements)
-        for replacement in replacements {
+        var sources: [UUID: PictureReplacement.SourceInfo] = [:]
+        for r in replacements {
             try Task.checkCancellation()
-            let mediaURL = replacement.sourceURL.mediaFile
-            guard let identity = fileIdentity(at: mediaURL.path) else {
-                throw PictureReplacementError.missingSource(path: replacement.sourcePath, fileName: replacement.sourceFileName)
+            guard r.isValid else { throw PictureReplacementError.invalidReplacement("The replacement video “\(r.sourceFileName)” has an invalid range.") }
+            let mediaURL = r.sourceURL.mediaFile
+            guard let key = readableFingerprint(of: mediaURL) else { throw PictureReplacementError.missingSource(path: r.sourcePath, fileName: r.sourceFileName) }
+            let decoder: VideoTrackDecoder
+            if let existing = session.decoder(for: key) { decoder = existing }
+            else { decoder = try await VideoTrackDecoder.load(url: mediaURL, fileName: r.sourceFileName); session.store(decoder, for: key) }
+            guard r.sourceStart < decoder.info.durationSeconds else {
+                throw PictureReplacementError.invalidReplacement("The start offset for “\(r.sourceFileName)” is past the end of the video (\(PictureReplacement.Fit.formatSeconds(decoder.info.durationSeconds))).")
             }
-            if cachedDecoder(for: identity) != nil { continue }
-            let decoder = try await VideoTrackDecoder.load(url: mediaURL, fileName: replacement.sourceFileName)
-            store(decoder, for: identity)
+            _ = try decoder.pixelBuffer(at: r.sourceStart)
+            sources[r.id] = decoder.info
         }
+        let clipInfo = clipFrames.map { PictureReplacement.SourceInfo(durationSeconds: $0.duration, size: $0.frameSize, fps: $0.fps) }
+        ok = true
+        return Validated(session: session, clipInfo: clipInfo, sources: sources)
     }
 
-    /// Best-effort async preload for live preview; missing files are ignored so preview can show a notice instead.
-    public static func preloadAvailable(_ replacements: [PictureReplacement]) async {
-        for replacement in replacements {
-            guard !Task.isCancelled else { return }
-            let mediaURL = replacement.sourceURL.mediaFile
-            guard let identity = fileIdentity(at: mediaURL.path), cachedDecoder(for: identity) == nil else { continue }
-            if let decoder = try? await VideoTrackDecoder.load(url: mediaURL, fileName: replacement.sourceFileName) {
-                store(decoder, for: identity)
-            }
-        }
+    package static func frame(for replacement: PictureReplacement, at editedTime: Double, targetExtent: CGRect,
+                              engine: GradeEngine, session: PictureReplacementSession?) -> CIImage {
+        session?.frame(for: replacement, at: editedTime, targetExtent: targetExtent, engine: engine) ?? CIImage(color: .black).cropped(to: targetExtent)
     }
 
-    /// Returns the replacement frame fitted into `targetExtent` with black bars if proportions differ.
-    /// If the replacement file is missing or unreadable, returns black rather than silently showing the old frame.
-    package static func frame(
-        for replacement: PictureReplacement,
-        at editedTime: Double,
-        targetExtent: CGRect,
-        engine: GradeEngine
-    ) -> CIImage {
-        let mediaURL = replacement.sourceURL.mediaFile
-        guard let identity = fileIdentity(at: mediaURL.path) else {
-            return CIImage(color: .black).cropped(to: targetExtent)
-        }
-        let decoder: VideoTrackDecoder
-        if let cached = cachedDecoder(for: identity) {
-            decoder = cached
-        } else if let opened = VideoTrackDecoder.openSynchronously(url: mediaURL) {
-            store(opened, for: identity)
-            decoder = opened
-        } else {
-            return CIImage(color: .black).cropped(to: targetExtent)
-        }
-        let targetSeconds = replacement.sourceTime(forEditedTime: editedTime)
-        guard let pixels = decoder.pixelBuffer(at: targetSeconds) else {
-            return CIImage(color: .black).cropped(to: targetExtent)
-        }
-        let presented = decoder.geometry.present(pixels, using: engine, input: .display)
-        return fit(presented, into: targetExtent)
-    }
-
-    /// Scales `image` uniformly to fit inside `target` and adds black bars when proportions differ.
     public static func fit(_ image: CIImage, into target: CGRect) -> CIImage {
-        let extent = image.extent
-        guard !extent.isInfinite, !extent.isEmpty,
-              extent.width > 0, extent.height > 0,
-              target.width > 0, target.height > 0 else {
-            return CIImage(color: .black).cropped(to: target)
-        }
-        let scale = min(target.width / extent.width, target.height / extent.height)
-        let scaledW = extent.width * scale
-        let scaledH = extent.height * scale
-        let originX = target.minX + (target.width - scaledW) * 0.5
-        let originY = target.minY + (target.height - scaledH) * 0.5
-        let clamped = image.transformed(by: CGAffineTransform(translationX: -extent.minX, y: -extent.minY))
-            .clampedToExtent()
-        let scaled: CIImage = if scale < 1 {
-            clamped.applyingFilter("CILanczosScaleTransform", parameters: [
-                "inputScale": Double(scale),
-                "inputAspectRatio": 1.0,
-            ])
-        } else if abs(scale - 1) > 1e-6 {
-            clamped.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-        } else {
-            clamped
-        }
-        let placed = scaled
-            .transformed(by: CGAffineTransform(translationX: originX, y: originY))
-            .cropped(to: CGRect(x: originX, y: originY, width: scaledW, height: scaledH))
         let backdrop = CIImage(color: .black).cropped(to: target)
+        guard target.width >= 1, target.height >= 1, let placed = ProductionExport.fitted(image, in: target) else { return backdrop }
         return placed.composited(over: backdrop).cropped(to: target)
     }
+}
 
-    private static func fileIdentity(at path: String) -> FileIdentity? {
-        var info = stat()
-        guard stat(path, &info) == 0,
-              (info.st_mode & S_IFMT) == S_IFREG,
-              FileManager.default.isReadableFile(atPath: path) else {
-            return nil
-        }
-        return FileIdentity(
-            path: path,
-            device: Int64(info.st_dev),
-            inode: UInt64(info.st_ino),
-            size: Int64(info.st_size),
-            mtimeSec: Int(info.st_mtimespec.tv_sec),
-            mtimeNsec: Int(info.st_mtimespec.tv_nsec)
-        )
+private final class VideoTrackDecoder: @unchecked Sendable {
+    private typealias Sample = (time: Double, buffer: CVPixelBuffer)
+    private struct State {
+        var reader: AVAssetReader?, output: AVAssetReaderTrackOutput?
+        var previous: Sample?, next: Sample?, lastFrame: Sample?
+        var reachedEOF = false
     }
 
-    private static func cachedDecoder(for key: FileIdentity) -> VideoTrackDecoder? {
-        cache.withLock { state in
-            guard let decoder = state.decoders[key] else { return nil }
-            if let idx = state.order.firstIndex(of: key) {
-                state.order.remove(at: idx)
-                state.order.append(key)
-            }
-            return decoder
-        }
-    }
+    let info: PictureReplacement.SourceInfo
+    let geometry: VideoFrameGeometry
+    private let path: String, fileName: String, asset: AVURLAsset, track: AVAssetTrack
+    private let trackStartTime: CMTime, trackStartSeconds: Double, trackEndSeconds: Double
+    private let edits: [CMTimeMapping], canProvideSampleCursors: Bool, decodeSettings: [String: Any]
+    private let state = OSAllocatedUnfairLock(initialState: State())
 
-    private static func store(_ decoder: VideoTrackDecoder, for key: FileIdentity) {
-        cache.withLock { state in
-            state.decoders[key] = decoder
-            state.order.removeAll { $0 == key }
-            state.order.append(key)
-            while state.order.count > maxCachedDecoders {
-                let evicted = state.order.removeFirst()
-                state.decoders.removeValue(forKey: evicted)
-            }
+    private init(path: String, fileName: String, asset: AVURLAsset, track: AVAssetTrack, info: PictureReplacement.SourceInfo,
+                 geometry: VideoFrameGeometry, trackStartTime: CMTime, trackEndSeconds: Double,
+                 edits: [CMTimeMapping], canProvideSampleCursors: Bool, decodeSettings: [String: Any]) {
+        self.path = path; self.fileName = fileName; self.asset = asset; self.track = track
+        self.info = info; self.geometry = geometry; self.trackStartTime = trackStartTime
+        self.trackStartSeconds = trackStartTime.seconds; self.trackEndSeconds = trackEndSeconds
+        self.edits = edits; self.canProvideSampleCursors = canProvideSampleCursors; self.decodeSettings = decodeSettings
+    }
+    deinit { cancel() }
+
+    private func fail(_ detail: String) -> PictureReplacementError { .unreadableSource(path: path, fileName: fileName, detail: detail) }
+
+    func cancel() {
+        state.withLockUnchecked { s in
+            s.reader?.cancelReading(); s.reader = nil; s.output = nil
+            s.previous = nil; s.next = nil; s.lastFrame = nil; s.reachedEOF = false
         }
     }
 
-    private final class VideoTrackDecoder: @unchecked Sendable {
-        private typealias Sample = (time: Double, buffer: CVPixelBuffer)
-
-        private let asset: AVURLAsset
-        private let track: AVAssetTrack
-        let geometry: VideoFrameGeometry
-        private let durationSeconds: Double
-        private let decodeSettings: [String: Any]
-        private let lock = OSAllocatedUnfairLock()
-
-        private var reader: AVAssetReader?
-        private var output: AVAssetReaderTrackOutput?
-        private var previous: Sample?
-        private var next: Sample?
-        private var reachedEOF = false
-        private var lastFrame: Sample?
-
-        init(asset: AVURLAsset, track: AVAssetTrack, geometry: VideoFrameGeometry,
-             durationSeconds: Double, decodeSettings: [String: Any]) {
-            self.asset = asset
-            self.track = track
-            self.geometry = geometry
-            self.durationSeconds = durationSeconds
-            self.decodeSettings = decodeSettings
-        }
-
-        deinit { reader?.cancelReading() }
-
-        static func load(url: URL, fileName: String) async throws -> VideoTrackDecoder {
+    static func load(url: URL, fileName: String) async throws -> VideoTrackDecoder {
+        let err = { (d: String) in PictureReplacementError.unreadableSource(path: url.path, fileName: fileName, detail: d) }
+        do {
             let asset = try await MediaFormats.prepareVideoAsset(url, preciseTiming: true)
-            guard let track = try await asset.loadTracks(withMediaType: .video).first else {
-                throw PictureReplacementError.unreadableSource(path: url.path, fileName: fileName, detail: "This file has no video track.")
-            }
-            let (naturalSize, orientation, timeRange, descriptions) = try await track.load(
-                .naturalSize, .preferredTransform, .timeRange, .formatDescriptions
+            guard let track = try await asset.loadTracks(withMediaType: .video).first else { throw err("This file has no video track.") }
+            let (naturalSize, orientation, nominalRate, timeRange, descriptions, segments, hasCursors) = try await track.load(
+                .naturalSize, .preferredTransform, .nominalFrameRate, .timeRange, .formatDescriptions, .segments, .canProvideSampleCursors
             )
+            if VideoTransfer.of(descriptions).isHDR { throw PictureReplacementError.unsupportedHDR(fileName: fileName) }
+            let nonEmpty = segments.filter { !$0.isEmpty && $0.timeMapping.target.start.isNumeric && $0.timeMapping.target.end.isNumeric }
+            let startTime = nonEmpty.first?.timeMapping.target.start ?? (timeRange.start.isNumeric ? timeRange.start : .zero)
             let assetDuration = (try? await asset.load(.duration).seconds) ?? 0
-            let trackDuration = timeRange.duration.seconds
-            let duration = (trackDuration.isFinite && trackDuration > 0) ? trackDuration : max(0, assetDuration)
+            let spanEnd = nonEmpty.last.map(\.timeMapping.target.end.seconds).flatMap { $0.isFinite && $0 > startTime.seconds ? $0 : nil }
+                ?? (timeRange.end.isNumeric && timeRange.end.seconds > startTime.seconds ? timeRange.end.seconds : startTime.seconds + max(0, assetDuration))
+            let duration = max(0, spanEnd - startTime.seconds)
+            guard duration.isFinite, duration > 0 else { throw err("The video track is empty.") }
             let geometry = VideoFrameGeometry(naturalSize: naturalSize, orientation: orientation)
-            let settings = GradeEngine.videoPixelSettings(for: descriptions)
-            return VideoTrackDecoder(asset: asset, track: track, geometry: geometry,
-                                     durationSeconds: duration, decodeSettings: settings)
-        }
+            guard geometry.bounds.width > 0, geometry.bounds.height > 0 else { throw err("Video dimensions are unavailable.") }
+            let info = PictureReplacement.SourceInfo(durationSeconds: duration, size: geometry.bounds.size,
+                                                     fps: nominalRate.isFinite && nominalRate > 0 ? Double(nominalRate) : 30)
+            return VideoTrackDecoder(path: url.path, fileName: fileName, asset: asset, track: track, info: info,
+                                     geometry: geometry, trackStartTime: startTime, trackEndSeconds: spanEnd,
+                                     edits: nonEmpty.map(\.timeMapping), canProvideSampleCursors: hasCursors,
+                                     decodeSettings: GradeEngine.videoPixelSettings(for: descriptions))
+        } catch let error as PictureReplacementError { throw error }
+        catch is CancellationError { throw CancellationError() }
+        catch { throw err(error.localizedDescription) }
+    }
 
-        static func openSynchronously(url: URL) -> VideoTrackDecoder? {
-            let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
-            guard let track = asset.tracks(withMediaType: .video).first else { return nil }
-            let trackDuration = track.timeRange.duration.seconds
-            let assetDuration = asset.duration.seconds
-            let duration = (trackDuration.isFinite && trackDuration > 0) ? trackDuration : max(0, assetDuration)
-            let geometry = VideoFrameGeometry(naturalSize: track.naturalSize, orientation: track.preferredTransform)
-            let descriptions: [CMFormatDescription] = track.formatDescriptions.compactMap { item in
-                let ref = item as AnyObject
-                guard CFGetTypeID(ref) == CMFormatDescriptionGetTypeID() else { return nil }
-                return (ref as! CMFormatDescription)
-            }
-            let settings = GradeEngine.videoPixelSettings(for: descriptions)
-            return VideoTrackDecoder(asset: asset, track: track, geometry: geometry,
-                                     durationSeconds: duration, decodeSettings: settings)
-        }
-
-        func pixelBuffer(at targetSeconds: Double) -> CVPixelBuffer? {
-            lock.withLock {
-                let target = max(0, targetSeconds)
-                if let last = lastFrame, target >= last.time {
-                    return last.buffer
-                }
-                if let prev = previous, target >= prev.time {
-                    if reachedEOF {
-                        lastFrame = prev
-                        return prev.buffer
-                    }
-                    if let nxt = next, target < nxt.time - 1e-4 {
-                        return prev.buffer
-                    }
-                    if let nxt = next, target - nxt.time <= 1.5 {
-                        advance(to: target)
-                        return (previous ?? next)?.buffer
-                    }
-                }
-                if durationSeconds > 0, target >= durationSeconds {
-                    return decodeLastFrame()
-                }
-                seekAndAdvance(to: target)
-                return (previous ?? next)?.buffer ?? decodeLastFrame()
-            }
-        }
-
-        private func seekAndAdvance(to target: Double) {
-            let leadStart = max(0, target - 0.15)
-            openReader(from: leadStart)
-            advance(to: target)
-            if previous == nil && next == nil && leadStart > 0 {
-                openReader(from: 0)
-                advance(to: target)
-            }
-        }
-
-        private func decodeLastFrame() -> CVPixelBuffer? {
-            if let last = lastFrame { return last.buffer }
-            let start = max(0, durationSeconds - 1.0)
-            openReader(from: start)
-            while let candidate = next {
-                previous = candidate
-                next = readSample()
-            }
-            if previous == nil && start > 0 {
-                openReader(from: 0)
-                while let candidate = next {
-                    previous = candidate
-                    next = readSample()
+    func pixelBuffer(at offsetSeconds: Double) throws -> CVPixelBuffer {
+        try state.withLockUnchecked { s -> CVPixelBuffer in
+            let target = trackStartSeconds + max(0, offsetSeconds)
+            if let last = s.lastFrame, target >= last.time - 1e-4 { return last.buffer }
+            if let prev = s.previous, target >= prev.time - 1e-4 {
+                if s.reachedEOF { s.lastFrame = prev; return prev.buffer }
+                if let nxt = s.next, target < nxt.time - 1e-4 { return prev.buffer }
+                if let nxt = s.next, target - nxt.time <= 1.5 {
+                    try advance(&s, to: target)
+                    if let buffer = (s.previous ?? s.next)?.buffer { return buffer }
                 }
             }
-            reachedEOF = true
-            lastFrame = previous
-            return previous?.buffer
+            if target >= trackEndSeconds - 1e-4 { return try decodeLastFrame(&s) }
+            if let exactPTS = sampleTimeAtOrBefore(target) {
+                try openReader(&s, from: max(trackStartSeconds, exactPTS - 0.05)); try advance(&s, to: target)
+            }
+            if s.previous == nil {
+                for backoff in [0.25, 1.0, 4.0, 16.0] {
+                    let lead = max(trackStartSeconds, target - backoff)
+                    try openReader(&s, from: lead); try advance(&s, to: target)
+                    if s.previous != nil || lead <= trackStartSeconds { break }
+                }
+            }
+            if let buffer = (s.previous ?? s.next)?.buffer { return buffer }
+            return try decodeLastFrame(&s)
         }
+    }
 
-        private func advance(to target: Double) {
-            while let candidate = next, candidate.time <= target + 1e-4 {
-                previous = candidate
-                next = readSample()
-            }
-            if next == nil && reader?.status == .completed {
-                reachedEOF = true
-                if let prev = previous { lastFrame = prev }
-            }
+    private func decodeLastFrame(_ s: inout State) throws -> CVPixelBuffer {
+        if let last = s.lastFrame { return last.buffer }
+        let starts = (lastSampleTime().map { [max(trackStartSeconds, $0 - 0.05)] } ?? [])
+            + [1.0, 4.0, 16.0].map { max(trackStartSeconds, trackEndSeconds - $0) }
+        for start in starts {
+            try openReader(&s, from: start)
+            while let candidate = s.next { s.previous = candidate; s.next = try readSample(&s) }
+            if let prev = s.previous { s.reachedEOF = true; s.lastFrame = prev; return prev.buffer }
+            if start <= trackStartSeconds { break }
         }
+        throw fail("Could not decode a video frame.")
+    }
 
-        private func openReader(from startSeconds: Double) {
-            reader?.cancelReading()
-            reader = nil
-            output = nil
-            previous = nil
-            next = nil
-            reachedEOF = false
-            guard let newReader = try? AVAssetReader(asset: asset) else { return }
-            if startSeconds > 0 {
-                let start = CMTime(seconds: startSeconds, preferredTimescale: TimelineEdits.timeScale)
-                newReader.timeRange = CMTimeRange(start: start, duration: .positiveInfinity)
-            }
-            let newOutput = AVAssetReaderTrackOutput(track: track, outputSettings: decodeSettings)
-            newOutput.alwaysCopiesSampleData = false
-            guard newReader.canAdd(newOutput) else { return }
-            newReader.add(newOutput)
-            guard newReader.startReading() else { return }
-            reader = newReader
-            output = newOutput
-            next = readSample()
+    private func sampleTimeAtOrBefore(_ targetSeconds: Double) -> Double? {
+        guard canProvideSampleCursors else { return nil }
+        let target = CMTime(seconds: targetSeconds, preferredTimescale: TimelineEdits.timeScale)
+        if let edit = edits.last(where: { $0.target.start <= target }) ?? edits.first {
+            let media = CMTimeMapTimeFromRangeToRange(min(max(target, edit.target.start), edit.target.end), fromRange: edit.target, toRange: edit.source)
+            guard let cursor = track.makeSampleCursor(presentationTimeStamp: media) else { return nil }
+            if cursor.presentationTimeStamp > media { _ = cursor.stepInPresentationOrder(byCount: -1) }
+            let mapped = CMTimeMapTimeFromRangeToRange(cursor.presentationTimeStamp, fromRange: edit.source, toRange: edit.target)
+            return mapped.isNumeric ? mapped.seconds : nil
         }
+        guard let cursor = track.makeSampleCursor(presentationTimeStamp: target) else { return nil }
+        if cursor.presentationTimeStamp > target { _ = cursor.stepInPresentationOrder(byCount: -1) }
+        return cursor.presentationTimeStamp.isNumeric ? cursor.presentationTimeStamp.seconds : nil
+    }
 
-        private func readSample() -> Sample? {
-            guard let output else { return nil }
-            while let sample = output.copyNextSampleBuffer() {
-                guard let buffer = CMSampleBufferGetImageBuffer(sample) else { continue }
-                let pts = CMSampleBufferGetOutputPresentationTimeStamp(sample)
-                if pts.isNumeric { return (pts.seconds, buffer) }
-            }
-            return nil
+    private func lastSampleTime() -> Double? {
+        guard canProvideSampleCursors else { return nil }
+        if let edit = edits.last, let cursor = track.makeSampleCursor(presentationTimeStamp: edit.source.end) {
+            if cursor.presentationTimeStamp >= edit.source.end { _ = cursor.stepInPresentationOrder(byCount: -1) }
+            let mapped = CMTimeMapTimeFromRangeToRange(cursor.presentationTimeStamp, fromRange: edit.source, toRange: edit.target)
+            if mapped.isNumeric { return mapped.seconds }
         }
+        guard let cursor = track.makeSampleCursorAtLastSampleInDecodeOrder() else { return nil }
+        while cursor.stepInPresentationOrder(byCount: 1) != 0 {}
+        return cursor.presentationTimeStamp.isNumeric ? cursor.presentationTimeStamp.seconds : nil
+    }
+
+    private func advance(_ s: inout State, to target: Double) throws {
+        while let candidate = s.next, candidate.time <= target + 1e-4 { s.previous = candidate; s.next = try readSample(&s) }
+        if s.next == nil && s.reader?.status == .completed { s.reachedEOF = true; if let prev = s.previous { s.lastFrame = prev } }
+    }
+
+    private func openReader(_ s: inout State, from startSeconds: Double) throws {
+        s.reader?.cancelReading(); s.reader = nil; s.output = nil; s.previous = nil; s.next = nil; s.reachedEOF = false
+        let newReader: AVAssetReader
+        do { newReader = try AVAssetReader(asset: asset) } catch { throw fail(error.localizedDescription) }
+        let clamped = max(trackStartSeconds, startSeconds)
+        if clamped > trackStartSeconds + 1e-6 {
+            newReader.timeRange = CMTimeRange(start: CMTime(seconds: clamped, preferredTimescale: TimelineEdits.timeScale), duration: .positiveInfinity)
+        } else if trackStartTime > .zero {
+            newReader.timeRange = CMTimeRange(start: trackStartTime, duration: .positiveInfinity)
+        }
+        let newOutput = AVAssetReaderTrackOutput(track: track, outputSettings: decodeSettings)
+        newOutput.alwaysCopiesSampleData = false
+        guard newReader.canAdd(newOutput) else { throw fail("Could not configure video decoding.") }
+        newReader.add(newOutput)
+        guard newReader.startReading() else { throw fail(newReader.error?.localizedDescription ?? "Could not start decoding video frames.") }
+        s.reader = newReader; s.output = newOutput; s.next = try readSample(&s)
+    }
+
+    private func readSample(_ s: inout State) throws -> Sample? {
+        guard let output = s.output else { return nil }
+        while let sample = output.copyNextSampleBuffer() {
+            guard let buffer = CMSampleBufferGetImageBuffer(sample) else { continue }
+            let pts = CMSampleBufferGetOutputPresentationTimeStamp(sample)
+            if pts.isNumeric { return (pts.seconds, buffer) }
+        }
+        if s.reader?.status == .failed { throw fail(s.reader?.error?.localizedDescription ?? "Video decoding failed.") }
+        return nil
     }
 }

@@ -80,6 +80,7 @@ final class UnifyCompositor {
     let options: UnifyOptions
     let sources: [UnifySource]
     let engine: GradeEngine
+    let pictureReplacementSessions: [Int: PictureReplacementSession]
     let canvas: CGRect
     private let recipe: UnifyRecipe
     private var boundary = UnifyTimelineBoundary()
@@ -144,17 +145,29 @@ final class UnifyCompositor {
         }
     }
 
-    convenience init(sources: [UnifySource], plan: UnifyPlan, options: UnifyOptions, engine: GradeEngine) throws {
-        try self.init(configuration: Configuration(sources: sources, plan: plan, options: options, engine: engine))
+    convenience init(sources: [UnifySource], plan: UnifyPlan, options: UnifyOptions, engine: GradeEngine,
+                     pictureReplacementSessions: [Int: PictureReplacementSession] = [:]) throws {
+        try self.init(configuration: Configuration(sources: sources, plan: plan, options: options, engine: engine),
+                      pictureReplacementSessions: pictureReplacementSessions)
     }
 
-    init(configuration: Configuration) {
+    init(configuration: Configuration, pictureReplacementSessions: [Int: PictureReplacementSession] = [:]) {
         plan = configuration.plan
         options = configuration.options
         sources = configuration.sources
         engine = configuration.engine
+        self.pictureReplacementSessions = pictureReplacementSessions
         canvas = CGRect(x: 0, y: 0, width: plan.width, height: plan.height)
         recipe = options.recipe
+    }
+
+    static func openPictureReplacementSessions(for sources: [UnifySource]) async throws -> [Int: PictureReplacementSession] {
+        var sessions: [Int: PictureReplacementSession] = [:], ok = false
+        defer { if !ok { sessions.values.forEach { $0.close() } } }
+        for (i, s) in sources.enumerated() where GradeEngine.isVideo(s.url) {
+            if let session = try await PictureReplacementRenderer.openForExport(of: s.grade, clipURL: s.url) { sessions[i] = session }
+        }
+        ok = true; return sessions
     }
 
     /// Compose a single seek using a fresh compositor, with the same clamping as the preview still.
@@ -307,7 +320,8 @@ final class UnifyCompositor {
         async throws -> (after: Grade, before: Grade?) {
         guard let index = segment.item else { return (Grade(), nil) }
         let source = sources[index]
-        let after = try await engine.preparedGrade(for: source.url, with: source.grade.unify(segment))
+        var after = try await engine.preparedGrade(for: source.url, with: source.grade.unify(segment))
+        after.pictureReplacementSession = pictureReplacementSessions[index]
         let before = segment.comparison == nil ? nil
             : try await engine.preparedGrade(for: source.url, with: source.grade.unifyBefore)
         return (after, before)
@@ -684,6 +698,7 @@ private final class ClipLayer: UnifyLayer {
         let engine = compositor.engine
         let source = clip.image(pixels, input: after.input, engine: engine)
         let graded = engine.render(source, with: after, at: time)
+        try after.pictureReplacementSession?.checkFailure()
         var result = compositor.framed(graded, backdrop: nil)
         if let before {
             let original = compositor.framed(engine.render(source, with: before, at: time, includeText: false), backdrop: nil)
@@ -713,6 +728,7 @@ private final class CardLayer: UnifyLayer {
                 let time = segment.kind == .title ? start : start + (itemSegment.sourceDuration ?? 0) - 0.1
                 picture = try clip.frame(at: max(0, time), input: grade.input, engine: engine, on: queue)
                     .map { engine.render($0, with: grade, at: time) }
+                try grade.pictureReplacementSession?.checkFailure()
             } else {
                 picture = engine.render(try compositor.openStill(source, preview: true), with: grade)
             }

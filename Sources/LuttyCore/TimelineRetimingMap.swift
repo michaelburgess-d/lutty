@@ -407,20 +407,26 @@ public extension Grade {
     }
 
     /// Moves everything timed with the footage under it, after `timeline` has changed from `oldTimeline`.
-    /// Every edit in the app that moves footage in time calls this. In `lutty-cli`, `timeline delete` and `timeline reset`
-    /// always do, and the other edits do with `--retime-overlays`.
-    mutating func keepTimedItemsInStep(from oldTimeline: TimelineEdits, sourceDuration: CMTime) {
-        guard timeline != oldTimeline, hasTimedItems,
-              sourceDuration.isNumeric, sourceDuration > .zero else { return }
+    /// Picture and voice replacements always move with their content, whatever `includeOverlays` says.
+    mutating func keepTimedItemsInStep(
+        from oldTimeline: TimelineEdits,
+        sourceDuration: CMTime,
+        includeOverlays: Bool = true
+    ) {
+        guard timeline != oldTimeline, sourceDuration.isNumeric, sourceDuration > .zero else { return }
+        let hasReplacements = !audio.voiceReplacements.isEmpty || !pictureReplacements.isEmpty
+        guard (includeOverlays && hasTimedItems) || hasReplacements else { return }
         let map = TimelineRetimingMap(from: oldTimeline, to: timeline, sourceDuration: sourceDuration)
-        textOverlays = map.remap(textOverlays)
-        videoFX = map.remap(videoFX)
-        clipMotion = map.remap(clipMotion)
-        styleLayers = map.remap(styleLayers)
-        retouch = map.remap(retouch)
-        retouchOperations = map.remap(retouchOperations)
+        if includeOverlays {
+            textOverlays = map.remap(textOverlays)
+            videoFX = map.remap(videoFX)
+            clipMotion = map.remap(clipMotion)
+            styleLayers = map.remap(styleLayers)
+            retouch = map.remap(retouch)
+            retouchOperations = map.remap(retouchOperations)
+            reelCover = reelCover.map { map.remap($0) }
+        }
         audio.voiceReplacements = map.remap(audio.voiceReplacements)
         pictureReplacements = map.remap(pictureReplacements)
-        reelCover = reelCover.map { map.remap($0) }
     }
 }

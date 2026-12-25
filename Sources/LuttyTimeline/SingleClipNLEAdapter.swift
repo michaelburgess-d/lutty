@@ -137,9 +137,6 @@ public enum SingleClipNLEAdapter {
                 let editedRange = NLETimeRange(start: segment.start, end: segment.end)
                 let sourceRange = NLETimeRange(start: segment.sourceStart, end: segment.sourceEnd)
                 let urlKey = input.sourceURL?.path ?? "memory"
-                let replacementTag = grade.pictureReplacements.cacheKeyFragment.isEmpty
-                    ? ""
-                    : "|rep:\(grade.pictureReplacements.cacheKeyFragment)"
 
                 switch segment.kind {
                 case .gap:
@@ -168,8 +165,7 @@ public enum SingleClipNLEAdapter {
                         isStill: false,
                         isFreeze: true,
                         freezeSourceTime: segment.sourceStart,
-                        cacheKey: "\(urlKey)|freeze|\(Int((segment.sourceStart * 1000).rounded()))\(replacementTag)",
-                        pictureReplacements: grade.pictureReplacements
+                        cacheKey: "\(urlKey)|freeze|\(Int((segment.sourceStart * 1000).rounded()))"
                     )
                     hasPerShotOverride = grade.shotGrades[segment.sectionID] != nil
                     badges = Self.videoEffectBadges(
@@ -193,8 +189,7 @@ public enum SingleClipNLEAdapter {
                         isStill: false,
                         isFreeze: false,
                         freezeSourceTime: nil,
-                        cacheKey: "\(urlKey)|clip|\(Int((segment.sourceStart * 1000).rounded()))-\(Int((segment.sourceEnd * 1000).rounded()))\(replacementTag)",
-                        pictureReplacements: grade.pictureReplacements
+                        cacheKey: "\(urlKey)|clip|\(Int((segment.sourceStart * 1000).rounded()))-\(Int((segment.sourceEnd * 1000).rounded()))"
                     )
                     hasPerShotOverride = grade.shotGrades[segment.sectionID] != nil
                     badges = Self.videoEffectBadges(

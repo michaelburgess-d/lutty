@@ -165,7 +165,7 @@ struct TimelineRetimingTests {
         expectTimes(trimmed.pictureReplacements[0].start, trimmed.pictureReplacements[0].end, (0.0, 3.0), "trimmed screen")
         #expect(near(trimmed.pictureReplacements[0].sourceStart, 1.2))
 
-        // Overlapping picture replacements let the newer one win; fit reports length and black-bar notices.
+        // Overlapping picture replacements let the newer one win; fit reports length, black-bar, and stabilisation notices.
         var overlap = Grade()
         overlap.setPictureReplacement(PictureReplacement(start: 1.0, end: 2.0, sourcePath: "/takes/old.mov"))
         overlap.setPictureReplacement(PictureReplacement(start: 1.5, end: 2.5, sourcePath: "/takes/new.mov"))
@@ -176,6 +176,32 @@ struct TimelineRetimingTests {
         )
         #expect(shortBoxed.addsBlackBars && shortBoxed.differenceSeconds < -0.4)
         #expect(shortBoxed.notice?.contains("held") == true && shortBoxed.notice?.contains("Black bars") == true)
+        #expect(shortBoxed.notice?.contains("Stabilisation") != true)
+        let stabilisedFit = PictureReplacement.Fit.evaluate(
+            sourceDuration: 1.0, rangeDuration: 1.0,
+            sourceSize: CGSize(width: 64, height: 36), clipSize: CGSize(width: 64, height: 36),
+            isStabilised: true
+        )
+        #expect(stabilisedFit.notice?.contains("Stabilisation") == true)
+
+        // Sub-millisecond edge tolerance keeps 29.97 fps frame boundaries consistent across preview and export.
+        let ntsc = PictureReplacement(start: 30.0 * 1001.0 / 30_000.0, end: 60.0 * 1001.0 / 30_000.0, sourcePath: "/takes/a.mov")
+        #expect(!ntsc.contains(editedTime: 29.0 * 1001.0 / 30_000.0))
+        #expect(ntsc.contains(editedTime: ntsc.start - 0.0002))
+        #expect(ntsc.contains(editedTime: 59.0 * 1001.0 / 30_000.0))
+        #expect(!ntsc.contains(editedTime: ntsc.end - 0.0002))
+
+        // Leaving titles behind (includeOverlays: false) must still move picture and voice replacements with their footage.
+        var overlaysOff = before
+        overlaysOff.timeline.rippleDelete = true
+        let oldTimeline = overlaysOff.timeline
+        #expect(overlaysOff.timeline.delete(segmentID: middle, sourceDuration: 6))
+        overlaysOff.keepTimedItemsInStep(from: oldTimeline, sourceDuration: source, includeOverlays: false)
+        #expect(overlaysOff.textOverlays == before.textOverlays)
+        try #require(overlaysOff.pictureReplacements.count == 2)
+        expectTimes(overlaysOff.pictureReplacements[1].start, overlaysOff.pictureReplacements[1].end, (2.5, 3.5), "picture without overlays")
+        try #require(overlaysOff.audio.voiceReplacements.count == 2)
+        expectTimes(overlaysOff.audio.voiceReplacements[1].start, overlaysOff.audio.voiceReplacements[1].end, (2.5, 3.5), "voice without overlays")
 
         // Copy Edits must never carry a replacement to a different file, nor wipe the target's own replacements.
         let copied = try PortableEditRecipe(copyingEditsFrom: before, groups: [.audio])

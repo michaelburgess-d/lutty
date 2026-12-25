@@ -65,6 +65,7 @@ public struct CompositeSourceEditOverrides: Sendable {
             || !grade.retouchOperations.isEmpty
             || !grade.textOverlays.isEmpty
             || !grade.shotGrades.isEmpty
+            || !grade.pictureReplacements.isEmpty
         return CompositeSourceEditOverrides(
             timeMap: timeMap,
             audioEdits: audioEdits,

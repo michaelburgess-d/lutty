@@ -25,7 +25,12 @@ public extension GradeEngine {
         from source: URL,
         with grade: Grade
     ) async throws -> VideoPreviewFrame {
-        let decision: Grade
+        let replacementSession = try await PictureReplacementRenderer.openForExport(
+            of: grade, clipURL: source, clipHasHDRTransfer: frame.hasHDRTransfer
+        )
+        defer { replacementSession?.close() }
+
+        var decision: Grade
         if frame.isGap {
             var gap = Grade()
             gap.crop = grade.crop
@@ -44,26 +49,23 @@ public extension GradeEngine {
             }
             decision = gap
         } else {
-            if !grade.pictureReplacements.isEmpty {
-                try await PictureReplacementRenderer.preload(grade.pictureReplacements)
-            }
             decision = try await preparedGrade(for: source, with: grade)
+            decision.pictureReplacementSession = replacementSession
         }
         let sourceIsHDR = !frame.isGap && ViewerSurface.isHighDynamicRange(
             sourceIsTaggedHDR: frame.hasHDRTransfer,
             input: decision.input
         )
-        return VideoPreviewFrame(
-            image: render(
-                frame.image,
-                with: decision,
-                at: frame.time,
-                pictureOwner: frame.pictureOwner,
-                sourceTime: frame.isGap ? .invalid : frame.sourceTime,
-                sourceIsHDR: sourceIsHDR
-            ),
-            time: frame.time
+        let rendered = render(
+            frame.image,
+            with: decision,
+            at: frame.time,
+            pictureOwner: frame.pictureOwner,
+            sourceTime: frame.isGap ? .invalid : frame.sourceTime,
+            sourceIsHDR: sourceIsHDR
         )
+        try replacementSession?.checkFailure()
+        return VideoPreviewFrame(image: rendered, time: frame.time)
     }
 
     /// Full-resolution source pixels and edited time, before grading or overlay compositing.
@@ -112,7 +114,7 @@ public extension GradeEngine {
             let cursor = min(max(0, seconds), timeline.duration)
             let frame = try await timeline.frameWithTimestamp(at: cursor, input: grade.input)
             let owner = ShotFrameOwner.sectionID(at: frame.time, in: segments, mode: .point)
-            return (frame.image, cursor, frame.time, false, owner, timeline.hasHDRTransfer)
+            return (frame.image, frame.time.seconds, frame.time, false, owner, timeline.hasHDRTransfer)
         }
         guard let end = segments.last?.endTime else { throw LuttyError.message("The video has no playable frame.") }
         let cursorSeconds = min(max(0, seconds), end.seconds)
@@ -179,7 +181,7 @@ public extension GradeEngine {
             let cursor = min(max(.zero, time), timeline.durationTime)
             let frame = try await timeline.frameWithTimestamp(at: cursor, input: grade.input)
             let owner = ShotFrameOwner.sectionID(at: frame.time, in: segments, mode: .point)
-            return (frame.image, cursor.seconds, frame.time, false, owner, timeline.hasHDRTransfer)
+            return (frame.image, frame.time.seconds, frame.time, false, owner, timeline.hasHDRTransfer)
         }
         guard let end = segments.last?.endTime else { throw LuttyError.message("The video has no playable frame.") }
         let cursor = min(max(.zero, time), end)
@@ -225,13 +227,16 @@ public extension GradeEngine {
             }
             let frame = try await timeline.frameWithTimestamp(at: sourceTime, input: input)
             let owner: UUID
+            let ownerSegment: TimelineSegment
             if frame.time < segment.sourceStartTime, index > 0, !segments[index - 1].isGap,
                segments[index - 1].sourceEndTime == segment.sourceStartTime {
-                owner = segments[index - 1].sectionID
+                ownerSegment = segments[index - 1]
+                owner = ownerSegment.sectionID
             } else {
+                ownerSegment = segment
                 owner = segment.sectionID
             }
-            return (frame.image, reportedTime, frame.time, false, owner)
+            return (frame.image, ownerSegment.editedTime(forSourceTime: frame.time).seconds, frame.time, false, owner)
         }
 
         let first = try await timeline.frame(at: 0, input: input)

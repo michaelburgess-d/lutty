@@ -889,7 +889,17 @@ final class Renderer: NSObject, MTKViewDelegate {
             }
         }
         let capture = !cleanExternalOutput && workspace.awaitingCapture
-        let time = workspace.overlayTime
+        let effectivePictureReplacements: [PictureReplacement] = {
+            guard let preview = workspace.pictureReplacementPreview else { return workspace.grade.pictureReplacements }
+            var probe = workspace.grade
+            probe.setPictureReplacement(preview)
+            return probe.pictureReplacements
+        }()
+        let time: Double? = if workspace.isVideo, !workspace.scrubbing, !effectivePictureReplacements.isEmpty {
+            workspace.lastFrameTime ?? workspace.overlayTime
+        } else {
+            workspace.overlayTime
+        }
         let pictureOwner = resolvedPictureOwner(for: workspace.grade)
         let shotPictureDelta = (workspace.compareMode == "normalized" || sectionCompare == .adjustments)
             ? nil : workspace.grade.shotGrades.pictureDelta(for: pictureOwner)
@@ -923,12 +933,6 @@ final class Renderer: NSObject, MTKViewDelegate {
         let activeRetouchRevision = workspace.retouchSession.liveStrokeRevision
         let hasTimedRetouch = workspace.grade.retouchOperations.contains(where: \.isTimed)
         let isAnimated = workspace.grade.hasAnimatedGrade || workspace.pictureReplacementPreview != nil
-        let effectivePictureReplacements: [PictureReplacement] = {
-            guard let preview = workspace.pictureReplacementPreview else { return workspace.grade.pictureReplacements }
-            var probe = workspace.grade
-            probe.setPictureReplacement(preview)
-            return probe.pictureReplacements
-        }()
         let activeTransition: TransitionFramePayload? = if workspace.isVideo,
             !workspace.showingTimelineGap,
             workspace.compareMode == nil,
@@ -970,6 +974,9 @@ final class Renderer: NSObject, MTKViewDelegate {
         var grade = workspace.grade
         if let preview = workspace.pictureReplacementPreview {
             grade.setPictureReplacement(preview)
+        }
+        if !grade.pictureReplacements.isEmpty {
+            grade.pictureReplacementSession = workspace.previewPictureReplacements
         }
         grade.retouchOperations += waitingRetouchOperations
         if !workspace.isVideo {

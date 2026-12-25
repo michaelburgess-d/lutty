@@ -507,6 +507,18 @@ struct WorkspaceHistory: Codable {
                 try container.encodeIfPresent(after, forKey: .after)
             }
         }
+
+        func relinked(from old: String, to new: String) -> Self {
+            switch self {
+            case .pictureReplacements(let b, let a):
+                .pictureReplacements(before: WorkspaceHistory.relinkPictureReplacements(b, from: old, to: new),
+                                     after: WorkspaceHistory.relinkPictureReplacements(a, from: old, to: new))
+            case .audio(let b, let a):
+                .audio(before: WorkspaceHistory.relinkAudio(b, from: old, to: new),
+                       after: WorkspaceHistory.relinkAudio(a, from: old, to: new))
+            default: self
+            }
+        }
     }
 
     static func decisionsEqual(_ lhs: Decision, _ rhs: Decision) -> Bool {
@@ -773,6 +785,15 @@ struct WorkspaceHistory: Codable {
                 state.decisions[file] = nil
             } else {
                 state.decisions[file] = decision
+            }
+        }
+
+        func relinked(from old: String, to new: String) -> Self {
+            switch self {
+            case .pictureReplacements(let items): .pictureReplacements(WorkspaceHistory.relinkPictureReplacements(items, from: old, to: new))
+            case .audio(let audio): .audio(WorkspaceHistory.relinkAudio(audio, from: old, to: new))
+            case .snapshots(let snaps): .snapshots(WorkspaceHistory.relinkSnapshots(snaps, from: old, to: new))
+            default: self
             }
         }
     }
@@ -1105,6 +1126,8 @@ struct WorkspaceHistory: Codable {
                     if let moved = VirtualCopyKey.relinkedPath(for: patches[index].file, from: old, to: new) {
                         patches[index].file = moved
                     }
+                    patches[index].before = patches[index].before.relinked(from: old, to: new)
+                    patches[index].after = patches[index].after.relinked(from: old, to: new)
                 }
                 kind = .field(field, patches, label: label)
             case .compound(let scope, let label, var patches, let isFullReset, let removedLooks):
@@ -1112,6 +1135,7 @@ struct WorkspaceHistory: Codable {
                     if let moved = VirtualCopyKey.relinkedPath(for: patches[index].file, from: old, to: new) {
                         patches[index].file = moved
                     }
+                    patches[index].deltas = patches[index].deltas.map { $0.relinked(from: old, to: new) }
                 }
                 kind = .compound(scope: scope, label: label, patches: patches,
                                  isFullReset: isFullReset, removedLooks: removedLooks)
@@ -1233,6 +1257,32 @@ struct WorkspaceHistory: Codable {
     mutating func relink(from old: String, to new: String) {
         for index in applied.indices { applied[index].relink(from: old, to: new) }
         for index in undone.indices { undone[index].relink(from: old, to: new) }
+    }
+
+    static func relinkPictureReplacements(_ items: [PictureReplacement]?, from old: String, to new: String) -> [PictureReplacement]? {
+        guard let items, !items.isEmpty else { return items }
+        let (o, n) = (LibraryPathKey.normalizedFilePath(old), LibraryPathKey.normalizedFilePath(new))
+        return items.movingReferences { LibraryPathKey.normalizedFilePath($0) == o ? n : nil }
+    }
+
+    static func relinkAudio(_ audio: AudioEdits?, from old: String, to new: String) -> AudioEdits? {
+        guard var audio, !audio.voiceReplacements.isEmpty else { return audio }
+        let (o, n) = (LibraryPathKey.normalizedFilePath(old), LibraryPathKey.normalizedFilePath(new))
+        audio.voiceReplacements = audio.voiceReplacements.map {
+            guard LibraryPathKey.normalizedFilePath($0.sourcePath) == o else { return $0 }
+            var c = $0; c.sourcePath = n; return c
+        }
+        return audio
+    }
+
+    static func relinkSnapshots(_ snapshots: [EditSnapshot], from old: String, to new: String) -> [EditSnapshot] {
+        snapshots.map { snap in
+            var e = snap.edit
+            let (p, a) = (relinkPictureReplacements(e.pictureReplacements, from: old, to: new), relinkAudio(e.audio, from: old, to: new))
+            guard p != e.pictureReplacements || a != e.audio else { return snap }
+            e.pictureReplacements = p; e.audio = a
+            return snap.withEdit(e)
+        }
     }
 
     mutating func removeReferences(to file: String) {

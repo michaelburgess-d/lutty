@@ -214,9 +214,6 @@ struct ExportVideoSource {
            !grade.audio.removed, !grade.audio.voiceReplacements.isEmpty {
             try VoiceReplacementMixer.validate(grade.audio.voiceReplacements)
         }
-        if !grade.pictureReplacements.isEmpty {
-            try await PictureReplacementRenderer.preload(grade.pictureReplacements)
-        }
         let retimedScale = try retimedOutputTimeScale(configuration: configuration, plan: plan)
         let isProRes = plan.codec.hasPrefix("prores")
         let decodeSettings = try await GradeEngine.videoPixelSettings(for: track, pixelFormat422: isProRes)
@@ -984,6 +981,8 @@ struct ExportVideoSource {
             transitionSamplers.outgoing.stop()
             transitionSamplers.incoming.stop()
         }
+        let isReplacedFrame = grade.activePictureReplacement(at: time.seconds) != nil
+        let skipSpatialNR = temporalApplied && !isReplacedFrame
         let rendered: CIImage
         if let transitionTimeMap, let transitionSamplers, let active = activeTransition {
             let branches = transitionTimeMap.samples(atEditedTime: time)
@@ -1018,7 +1017,7 @@ struct ExportVideoSource {
                                                    pictureOwner: pictureOwner,
                                                    sourceTime: sourceTime,
                                                    sourceIsHDR: sourceIsHDR,
-                                                   skipSpatialNoiseReduction: temporalApplied,
+                                                   skipSpatialNoiseReduction: skipSpatialNR,
                                                    clipDuration: duration.seconds,
                                                    enhanceGraded: srEnhance)
             }
@@ -1028,10 +1027,11 @@ struct ExportVideoSource {
                                                pictureOwner: pixels == nil ? nil : pictureOwner,
                                                sourceTime: pixels == nil ? nil : sourceTime,
                                                sourceIsHDR: sourceIsHDR,
-                                               skipSpatialNoiseReduction: temporalApplied,
+                                               skipSpatialNoiseReduction: skipSpatialNR,
                                                clipDuration: duration.seconds,
                                                enhanceGraded: srEnhance)
         }
+        try grade.pictureReplacementSession?.checkFailure()
         let quantized: CIImage
         switch plan.dynamicRange {
         case .hlg:

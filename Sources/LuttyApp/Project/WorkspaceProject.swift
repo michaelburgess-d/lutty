@@ -421,6 +421,9 @@ extension Workspace {
     ) async {
         // On the Project Hub, changes to styles and recent folders may still be waiting for the shared library.
         if projectSession.activeProject == nil { _ = await flushLibrary() }
+        pictureReplacementPreloadTask?.cancel()
+        pictureReplacementPreloadTask = nil
+        previewPictureReplacements.close()
         projectSidecarSaveTask?.cancel()
         projectSidecarSaveTask = nil
         ProjectSidecarWriter.shared.waitForPendingWrites()
@@ -1093,6 +1096,7 @@ extension Workspace {
                 do {
                     var reopened = try await ProjectPackageStore.open(at: project.packageURL)
                     reopened.pathRemap = result.pathRemap.followed(by: reopened.pathRemap)
+                    reopened.remappedEditCount += result.pathRemap.files.count
                     try await continueEditing(in: reopened, from: project.packageURL,
                                               reason: "Loading the copied media. You can edit again in a moment.")
                 } catch {

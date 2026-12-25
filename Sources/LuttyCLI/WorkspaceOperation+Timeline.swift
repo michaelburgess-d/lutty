@@ -646,12 +646,12 @@ extension WorkspaceOperation {
             TimelineEdits.syncShotGrades(&shotGrades, from: previous, to: timeline)
             decision.shotGrades = shotGrades.isEmpty ? nil : shotGrades
         }
-        // Delete and Reset have no choice about it. The others ask with --retime-overlays.
-        if command["retime-overlays"] != nil || id == "timeline delete" || id == "timeline reset" {
-            let hadTimedTitles = (decision.textOverlays ?? []).contains { $0.start != nil || $0.end != nil }
-            decision.keepTimedItemsInStep(from: previous, sourceDuration: sourceTime)
-            if hadTimedTitles { result["retimedOverlays"] = decision.textOverlays?.count ?? 0 }
-        }
+        // Delete and Reset move overlays unconditionally; the others ask with --retime-overlays.
+        // Picture and voice replacements always move with their content.
+        let retimeOverlays = command["retime-overlays"] != nil || id == "timeline delete" || id == "timeline reset"
+        let hadTimedTitles = retimeOverlays && (decision.textOverlays ?? []).contains { $0.start != nil || $0.end != nil }
+        decision.keepTimedItemsInStep(from: previous, sourceDuration: sourceTime, includeOverlays: retimeOverlays)
+        if hadTimedTitles { result["retimedOverlays"] = decision.textOverlays?.count ?? 0 }
         state.decisions[video.path] = decision
         state.transport.time = min(state.transport.time, duration)
         return (result, state)
@@ -846,7 +846,7 @@ private struct TimelineInspectPayload: Encodable {
 
 extension Decision {
     /// Moves everything timed with its footage after `timeline` has changed, as the app does.
-    mutating func keepTimedItemsInStep(from oldTimeline: TimelineEdits, sourceDuration: CMTime) {
+    mutating func keepTimedItemsInStep(from oldTimeline: TimelineEdits, sourceDuration: CMTime, includeOverlays: Bool = true) {
         var grade = Grade()
         grade.timeline = timeline ?? TimelineEdits()
         grade.textOverlays = textOverlays ?? []
@@ -858,15 +858,17 @@ extension Decision {
         grade.audio = audio ?? AudioEdits()
         grade.pictureReplacements = pictureReplacements ?? []
         grade.reelCover = reelCover
-        grade.keepTimedItemsInStep(from: oldTimeline, sourceDuration: sourceDuration)
-        if textOverlays != nil { textOverlays = grade.textOverlays.isEmpty ? nil : grade.textOverlays }
-        if videoFX != nil { videoFX = grade.videoFX.isEmpty ? nil : grade.videoFX }
-        if clipMotion != nil { clipMotion = grade.clipMotion }
-        if styleLayers != nil { styleLayers = grade.styleLayers.isEmpty ? nil : grade.styleLayers }
-        if retouch != nil { retouch = grade.retouch.isEmpty ? nil : grade.retouch }
-        if retouchOperations != nil { retouchOperations = grade.retouchOperations.isEmpty ? nil : grade.retouchOperations }
+        grade.keepTimedItemsInStep(from: oldTimeline, sourceDuration: sourceDuration, includeOverlays: includeOverlays)
+        if includeOverlays {
+            if textOverlays != nil { textOverlays = grade.textOverlays.isEmpty ? nil : grade.textOverlays }
+            if videoFX != nil { videoFX = grade.videoFX.isEmpty ? nil : grade.videoFX }
+            if clipMotion != nil { clipMotion = grade.clipMotion }
+            if styleLayers != nil { styleLayers = grade.styleLayers.isEmpty ? nil : grade.styleLayers }
+            if retouch != nil { retouch = grade.retouch.isEmpty ? nil : grade.retouch }
+            if retouchOperations != nil { retouchOperations = grade.retouchOperations.isEmpty ? nil : grade.retouchOperations }
+            reelCover = grade.reelCover
+        }
         if audio != nil { audio = grade.audio.isNeutral ? nil : grade.audio }
         if pictureReplacements != nil { pictureReplacements = grade.pictureReplacements.isEmpty ? nil : grade.pictureReplacements }
-        reelCover = grade.reelCover
     }
 }

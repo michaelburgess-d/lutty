@@ -243,6 +243,8 @@ public struct Grade: Sendable {
     public var shotGrades = ShotGrades()
     public var audio = AudioEdits()
     public var pictureReplacements: [PictureReplacement] = []
+    /// Runtime-only per-export or per-preview screen replacement decoders; never persisted or in undo history.
+    public var pictureReplacementSession: PictureReplacementSession? = nil
     public var reelCover: ReelCover? = nil
 
     public var effectiveCropRatio: Double? {
@@ -755,30 +757,40 @@ public struct GradeEngine: Sendable {
         let activeColourHighlight = maskOverlay?.colourHighlight.flatMap {
             $0.mode != .off && $0.change.isValid ? $0 : nil
         }
+        var effectiveGrade = sourceGrade
         let effectiveSource: CIImage
+        let isReplacedFrame: Bool
         if let time, let replacement = sourceGrade.activePictureReplacement(at: time) {
             effectiveSource = PictureReplacementRenderer.frame(
                 for: replacement,
                 at: time,
                 targetExtent: sourceImage.extent,
-                engine: self
+                engine: self,
+                session: sourceGrade.pictureReplacementSession
             )
+            // Treat a replaced frame as ordinary SDR display video and never move it with stabilisation.
+            effectiveGrade.input = .display
+            effectiveGrade.technicalLook = nil
+            effectiveGrade.stabilisation.enabled = false
+            effectiveGrade.stabilisationSolution = nil
+            isReplacedFrame = true
         } else {
             effectiveSource = sourceImage
+            isReplacedFrame = false
         }
         let stage = renderPreStyleStage(
             effectiveSource,
-            with: sourceGrade,
+            with: effectiveGrade,
             at: time,
             sourceTime: sourceTime,
             sourceScale: sourceScale,
             pictureOwner: pictureOwner,
-            sourceIsHDR: sourceIsHDR,
+            sourceIsHDR: isReplacedFrame ? false : sourceIsHDR,
             includeDepthOverlay: depthOverlay != nil && depthOverlay?.mode != .off,
             interactiveDepth: interactiveDepth,
             resolveLayerStyle: resolve,
             coverageMemo: coverageMemo,
-            skipSpatialNoiseReduction: skipSpatialNoiseReduction,
+            skipSpatialNoiseReduction: isReplacedFrame ? false : skipSpatialNoiseReduction,
             captureSelectiveColourEntry: activeColourHighlight != nil && activeColourHighlight?.layerID == nil
         )
         let grade = stage.grade

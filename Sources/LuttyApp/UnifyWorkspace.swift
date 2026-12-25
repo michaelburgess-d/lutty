@@ -2150,7 +2150,11 @@ final class UnifyWorkspace: ObservableObject {
         }
         let snapshot = snapshot()
         guard !snapshot.sources.isEmpty else { return }
-        let protected = snapshot.sources.map(\.url) + [snapshot.options.audio.soundtrack].compactMap { $0 }
+        let replacementFiles = snapshot.sources.flatMap { source in
+            source.grade.pictureReplacements.map(\.sourceURL)
+                + source.grade.audio.voiceReplacements.map(\.sourceURL)
+        }
+        let protected = snapshot.sources.map(\.url) + replacementFiles + [snapshot.options.audio.soundtrack].compactMap { $0 }
         if let authorized, protected.contains(where: {
             $0.standardizedFileURL == target || UnifyFileIdentity.resolved($0) == authorized
         }) {

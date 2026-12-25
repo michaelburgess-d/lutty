@@ -848,218 +848,117 @@ struct AudioPanel: View {
         .font(LuttyTheme.secondaryFont)
     }
 
-    // MARK: - Replace Voice
+    // MARK: - Replace Voice & Replace Screen
 
-    private var replaceVoiceHeaderDetail: String? {
-        let count = workspace.grade.audio.voiceReplacements.count
-        guard count > 0 else { return nil }
-        let missingCount = workspace.missingVoiceReplacements.count
-        if missingCount > 0 {
-            return missingCount == 1 ? "1 missing" : "\(missingCount) missing"
+    private func passageReplacementSection<Rows: View>(
+        title: String, id: String, icon: String, count: Int, missingCount: Int,
+        missingOne: String, missingMany: String, missingDismiss: String,
+        buttonTitle: String, buttonIcon: String, buttonDetail: String, buttonID: String,
+        resetTitle: String, resetDetail: String, hint: String,
+        onOpen: @escaping () -> Void, onClear: @escaping () -> Void,
+        @ViewBuilder rows: () -> Rows
+    ) -> some View {
+        let detail: String? = count == 0 ? nil : (missingCount > 0 ? (missingCount == 1 ? "1 missing" : "\(missingCount) missing") : (count == 1 ? "1 passage" : "\(count) passages"))
+        return LuttyDisclosure(title, id: id, systemImage: icon, detail: detail) {
+            VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
+                if missingCount > 0 {
+                    LuttyBanner(severity: .warning, message: missingCount == 1 ? missingOne : missingMany, dismissal: .whileTrue(missingDismiss))
+                }
+                LuttyIconButton(title: buttonTitle, systemImage: buttonIcon, detail: buttonDetail, showsTitle: true, action: onOpen)
+                    .accessibilityIdentifier(buttonID)
+                if count > 0 { VStack(alignment: .leading, spacing: 6) { rows() } }
+            }
         }
-        return count == 1 ? "1 passage" : "\(count) passages"
+        .resetAction(title: resetTitle, detail: resetDetail, disabled: count == 0, action: onClear)
+        .accessibilityHint(hint)
+    }
+
+    private func passageReplacementRow(
+        fileName: String, subtitle: String, isMissing: Bool,
+        relinkLabel: String, relinkDetail: String, editLabel: String, editDetail: String, removeLabel: String, removeDetail: String,
+        onRelink: @escaping () -> Void, onEdit: @escaping () -> Void, onRemove: @escaping () -> Void
+    ) -> some View {
+        HStack(spacing: 6) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(fileName).font(LuttyTheme.secondaryFont.weight(.medium))
+                    .foregroundStyle(isMissing ? LuttyTheme.warning : LuttyTheme.primary).lineLimit(1).truncationMode(.middle)
+                Text(subtitle).font(LuttyTheme.captionFont.monospacedDigit())
+                    .foregroundStyle(isMissing ? LuttyTheme.warning : LuttyTheme.secondary)
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            if isMissing {
+                Button("Relink…", action: onRelink).buttonStyle(LuttyButtonStyle(compact: true))
+                    .accessibilityLabel(relinkLabel).optionTooltip("Relink File", detail: relinkDetail)
+            } else {
+                Button("Edit…", action: onEdit).buttonStyle(LuttyButtonStyle(compact: true))
+                    .accessibilityLabel(editLabel).optionTooltip("Edit Replacement", detail: editDetail)
+            }
+            Button("Remove", action: onRemove).buttonStyle(LuttyButtonStyle(compact: true))
+                .accessibilityLabel(removeLabel).optionTooltip("Remove Replacement", detail: removeDetail)
+        }
+        .padding(8)
+        .background(LuttyTheme.surface, in: RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius))
     }
 
     private var replaceVoiceSection: some View {
-        let replacements = workspace.grade.audio.voiceReplacements
-        let missingIDs = Set(workspace.missingVoiceReplacements.map(\.id))
-        return LuttyDisclosure(
-            "Replace Voice",
-            id: "audio.replaceVoice",
-            systemImage: "mic",
-            detail: replaceVoiceHeaderDetail
+        let items = workspace.grade.audio.voiceReplacements, missingIDs = Set(workspace.missingVoiceReplacements.map(\.id))
+        return passageReplacementSection(
+            title: "Replace Voice", id: "audio.replaceVoice", icon: "mic", count: items.count, missingCount: missingIDs.count,
+            missingOne: "A replacement voice file is missing. Relink or remove it before exporting.",
+            missingMany: "\(missingIDs.count) replacement voice files are missing. Relink or remove them before exporting.",
+            missingDismiss: "Clears once every replacement voice file is found or removed.",
+            buttonTitle: "Replace Voice…", buttonIcon: "mic.badge.plus",
+            buttonDetail: "Replace the sound of a passage by recording a new take or choosing an audio file.",
+            buttonID: "lutty.audio.replaceVoice",
+            resetTitle: "Clear Voice Replacements", resetDetail: "Remove all voice replacements on this clip. ⌘Z restores them.",
+            hint: "Replace the sound of one passage with a recorded take or chosen audio file.",
+            onOpen: { replaceVoice.open(workspace: workspace) }, onClear: { workspace.clearVoiceReplacements() }
         ) {
-            VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
-                if !missingIDs.isEmpty {
-                    LuttyBanner(
-                        severity: .warning,
-                        message: missingIDs.count == 1
-                            ? "A replacement voice file is missing. Relink or remove it before exporting."
-                            : "\(missingIDs.count) replacement voice files are missing. Relink or remove them before exporting.",
-                        dismissal: .whileTrue("Clears once every replacement voice file is found or removed.")
-                    )
-                }
-
-                LuttyIconButton(
-                    title: "Replace Voice…",
-                    systemImage: "mic.badge.plus",
-                    detail: "Replace the sound of a passage by recording a new take or choosing an audio file.",
-                    showsTitle: true
-                ) {
-                    replaceVoice.open(workspace: workspace)
-                }
-                .accessibilityIdentifier("lutty.audio.replaceVoice")
-
-                if !replacements.isEmpty {
-                    VStack(alignment: .leading, spacing: 6) {
-                        ForEach(replacements) { item in
-                            replaceVoiceRow(item, isMissing: missingIDs.contains(item.id))
-                        }
-                    }
-                }
+            ForEach(items) { item in
+                let isMissing = missingIDs.contains(item.id)
+                let range = "\(Self.formatPassageTime(item.start)) – \(Self.formatPassageTime(item.end))"
+                passageReplacementRow(
+                    fileName: item.sourceFileName, subtitle: isMissing ? "\(range) · Missing file" : "\(range) · \(Self.formatSignedDB(item.gainDB))", isMissing: isMissing,
+                    relinkLabel: "Relink missing replacement voice \(item.sourceFileName)", relinkDetail: "Locate the missing replacement voice file on disk.",
+                    editLabel: "Edit voice replacement \(item.sourceFileName)", editDetail: "Adjust this replacement’s range, start offset or gain.",
+                    removeLabel: "Remove voice replacement \(item.sourceFileName)", removeDetail: "Restore the original sound for this passage. ⌘Z undoes it.",
+                    onRelink: { workspace.relinkVoiceReplacement(id: item.id) },
+                    onEdit: { replaceVoice.open(workspace: workspace, editing: item) },
+                    onRemove: { workspace.removeVoiceReplacement(id: item.id) }
+                )
             }
         }
-        .resetAction(
-            title: "Clear Voice Replacements",
-            detail: "Remove all voice replacements on this clip. ⌘Z restores them.",
-            disabled: replacements.isEmpty
-        ) {
-            workspace.clearVoiceReplacements()
-        }
-        .accessibilityHint("Replace the sound of one passage with a recorded take or chosen audio file.")
-        .sheet(isPresented: $replaceVoice.isPresented) {
-            ReplaceVoiceSheet(workspace: workspace, controller: replaceVoice)
-        }
-    }
-
-    private func replaceVoiceRow(_ item: VoiceReplacement, isMissing: Bool) -> some View {
-        let rangeText = "\(Self.formatPassageTime(item.start)) – \(Self.formatPassageTime(item.end))"
-        return VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 6) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(item.sourceFileName)
-                        .font(LuttyTheme.secondaryFont.weight(.medium))
-                        .foregroundStyle(isMissing ? LuttyTheme.warning : LuttyTheme.primary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    Text(isMissing ? "\(rangeText) · Missing file" : "\(rangeText) · \(Self.formatSignedDB(item.gainDB))")
-                        .font(LuttyTheme.captionFont.monospacedDigit())
-                        .foregroundStyle(isMissing ? LuttyTheme.warning : LuttyTheme.secondary)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-                if isMissing {
-                    Button("Relink…") {
-                        workspace.relinkVoiceReplacement(id: item.id)
-                    }
-                    .buttonStyle(LuttyButtonStyle(compact: true))
-                    .accessibilityLabel("Relink missing replacement voice \(item.sourceFileName)")
-                    .optionTooltip("Relink File", detail: "Locate the missing replacement voice file on disk.")
-                } else {
-                    Button("Edit…") {
-                        replaceVoice.open(workspace: workspace, editing: item)
-                    }
-                    .buttonStyle(LuttyButtonStyle(compact: true))
-                    .accessibilityLabel("Edit voice replacement \(item.sourceFileName)")
-                    .optionTooltip("Edit Replacement", detail: "Adjust this replacement’s range, start offset or gain.")
-                }
-
-                Button("Remove") {
-                    workspace.removeVoiceReplacement(id: item.id)
-                }
-                .buttonStyle(LuttyButtonStyle(compact: true))
-                .accessibilityLabel("Remove voice replacement \(item.sourceFileName)")
-                .optionTooltip("Remove Replacement", detail: "Restore the original sound for this passage. ⌘Z undoes it.")
-            }
-        }
-        .padding(8)
-        .background(LuttyTheme.surface, in: RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius))
-    }
-
-    // MARK: - Replace Screen
-
-    private var replaceScreenHeaderDetail: String? {
-        let count = workspace.grade.pictureReplacements.count
-        guard count > 0 else { return nil }
-        let missingCount = workspace.missingPictureReplacements.count
-        if missingCount > 0 {
-            return missingCount == 1 ? "1 missing" : "\(missingCount) missing"
-        }
-        return count == 1 ? "1 passage" : "\(count) passages"
+        .sheet(isPresented: $replaceVoice.isPresented) { ReplaceVoiceSheet(workspace: workspace, controller: replaceVoice) }
     }
 
     private var replaceScreenSection: some View {
-        let replacements = workspace.grade.pictureReplacements
-        let missingIDs = Set(workspace.missingPictureReplacements.map(\.id))
-        return LuttyDisclosure(
-            "Replace Screen",
-            id: "audio.replaceScreen",
-            systemImage: "film",
-            detail: replaceScreenHeaderDetail
+        let items = workspace.grade.pictureReplacements, missingIDs = Set(workspace.missingPictureReplacements.map(\.id))
+        return passageReplacementSection(
+            title: "Replace Screen", id: "audio.replaceScreen", icon: "film", count: items.count, missingCount: missingIDs.count,
+            missingOne: "A replacement video is missing. Relink or remove it before exporting.",
+            missingMany: "\(missingIDs.count) replacement videos are missing. Relink or remove them before exporting.",
+            missingDismiss: "Clears once every replacement video is found or removed.",
+            buttonTitle: "Replace Screen…", buttonIcon: "video.badge.plus",
+            buttonDetail: "Replace the picture of a passage with a chosen video file while keeping the original sound.",
+            buttonID: "lutty.audio.replaceScreen",
+            resetTitle: "Clear Screen Replacements", resetDetail: "Remove all screen replacements on this clip. ⌘Z restores them.",
+            hint: "Replace the picture of one passage with another video file while keeping the clip’s sound.",
+            onOpen: { replaceScreen.open(workspace: workspace) }, onClear: { workspace.clearPictureReplacements() }
         ) {
-            VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
-                if !missingIDs.isEmpty {
-                    LuttyBanner(
-                        severity: .warning,
-                        message: missingIDs.count == 1
-                            ? "A replacement video is missing. Relink or remove it before exporting."
-                            : "\(missingIDs.count) replacement videos are missing. Relink or remove them before exporting.",
-                        dismissal: .whileTrue("Clears once every replacement video is found or removed.")
-                    )
-                }
-
-                LuttyIconButton(
-                    title: "Replace Screen…",
-                    systemImage: "video.badge.plus",
-                    detail: "Replace the picture of a passage with a chosen video file while keeping the original sound.",
-                    showsTitle: true
-                ) {
-                    replaceScreen.open(workspace: workspace)
-                }
-                .accessibilityIdentifier("lutty.audio.replaceScreen")
-
-                if !replacements.isEmpty {
-                    VStack(alignment: .leading, spacing: 6) {
-                        ForEach(replacements) { item in
-                            replaceScreenRow(item, isMissing: missingIDs.contains(item.id))
-                        }
-                    }
-                }
+            ForEach(items) { item in
+                let isMissing = missingIDs.contains(item.id)
+                let range = "\(Self.formatPassageTime(item.start)) – \(Self.formatPassageTime(item.end))"
+                passageReplacementRow(
+                    fileName: item.sourceFileName, subtitle: isMissing ? "\(range) · Missing file" : range, isMissing: isMissing,
+                    relinkLabel: "Relink missing replacement video \(item.sourceFileName)", relinkDetail: "Locate the missing replacement video file on disk.",
+                    editLabel: "Edit screen replacement \(item.sourceFileName)", editDetail: "Adjust this replacement’s range or start offset.",
+                    removeLabel: "Remove screen replacement \(item.sourceFileName)", removeDetail: "Restore the original picture for this passage. ⌘Z undoes it.",
+                    onRelink: { workspace.relinkPictureReplacement(id: item.id) },
+                    onEdit: { replaceScreen.open(workspace: workspace, editing: item) },
+                    onRemove: { workspace.removePictureReplacement(id: item.id) }
+                )
             }
         }
-        .resetAction(
-            title: "Clear Screen Replacements",
-            detail: "Remove all screen replacements on this clip. ⌘Z restores them.",
-            disabled: replacements.isEmpty
-        ) {
-            workspace.clearPictureReplacements()
-        }
-        .accessibilityHint("Replace the picture of one passage with another video file while keeping the clip’s sound.")
-        .sheet(isPresented: $replaceScreen.isPresented) {
-            ReplaceScreenSheet(workspace: workspace, controller: replaceScreen)
-        }
-    }
-
-    private func replaceScreenRow(_ item: PictureReplacement, isMissing: Bool) -> some View {
-        let rangeText = "\(Self.formatPassageTime(item.start)) – \(Self.formatPassageTime(item.end))"
-        return HStack(spacing: 6) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(item.sourceFileName)
-                    .font(LuttyTheme.secondaryFont.weight(.medium))
-                    .foregroundStyle(isMissing ? LuttyTheme.warning : LuttyTheme.primary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                Text(isMissing ? "\(rangeText) · Missing file" : rangeText)
-                    .font(LuttyTheme.captionFont.monospacedDigit())
-                    .foregroundStyle(isMissing ? LuttyTheme.warning : LuttyTheme.secondary)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            if isMissing {
-                Button("Relink…") {
-                    workspace.relinkPictureReplacement(id: item.id)
-                }
-                .buttonStyle(LuttyButtonStyle(compact: true))
-                .accessibilityLabel("Relink missing replacement video \(item.sourceFileName)")
-                .optionTooltip("Relink File", detail: "Locate the missing replacement video file on disk.")
-            } else {
-                Button("Edit…") {
-                    replaceScreen.open(workspace: workspace, editing: item)
-                }
-                .buttonStyle(LuttyButtonStyle(compact: true))
-                .accessibilityLabel("Edit screen replacement \(item.sourceFileName)")
-                .optionTooltip("Edit Replacement", detail: "Adjust this replacement’s range or start offset.")
-            }
-
-            Button("Remove") {
-                workspace.removePictureReplacement(id: item.id)
-            }
-            .buttonStyle(LuttyButtonStyle(compact: true))
-            .accessibilityLabel("Remove screen replacement \(item.sourceFileName)")
-            .optionTooltip("Remove Replacement", detail: "Restore the original picture for this passage. ⌘Z undoes it.")
-        }
-        .padding(8)
-        .background(LuttyTheme.surface, in: RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius))
+        .sheet(isPresented: $replaceScreen.isPresented) { ReplaceScreenSheet(workspace: workspace, controller: replaceScreen) }
     }
 
     private static func formatPassageTime(_ seconds: Double) -> String {

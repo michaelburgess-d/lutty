@@ -61,7 +61,7 @@ final class ReplaceVoiceController: ObservableObject {
     private let recorder = VoiceTakeRecorder()
     private let discovery = SystemRecordCaptureDeviceDiscovery()
     private let authorizer = SystemRecordCapturePermissionAuthorizer()
-    private var auditionTask: Task<Void, Never>?
+    private let previewPlayer = PassagePreviewPlayer()
     private var probeTask: Task<Void, Never>?
 
     var rangeDuration: Double { max(0, rangeEnd - rangeStart) }
@@ -92,7 +92,7 @@ final class ReplaceVoiceController: ObservableObject {
 
     func open(workspace: Workspace, editing existing: VoiceReplacement? = nil) {
         if workspace.playing { workspace.stopTransport() }
-        auditionTask?.cancel()
+        previewPlayer.stop(workspace: workspace, isActive: isAuditioning)
         probeTask?.cancel()
         isAuditioning = false
         isRecording = false
@@ -138,48 +138,8 @@ final class ReplaceVoiceController: ObservableObject {
         selectedMicrophoneID = discovery.defaultDevice(for: .microphone)?.id ?? microphones.first?.id
     }
 
-    func useSelectedShot(workspace: Workspace) {
-        guard let selectedID = workspace.selectedTimelineSegment,
-              let segment = workspace.timelineSegments.first(where: { $0.id == selectedID && !$0.isGap }),
-              segment.end - segment.start >= VoiceReplacement.minimumDurationSeconds else { return }
-        rangeStart = segment.start
-        rangeEnd = min(clipDuration, segment.end)
-        syncPreview(workspace: workspace)
-    }
-
-    func setStartToPlayhead(workspace: Workspace) {
-        let clamped = min(max(0, workspace.playhead), max(0, clipDuration - VoiceReplacement.minimumDurationSeconds))
-        rangeStart = clamped
-        if rangeEnd < rangeStart + VoiceReplacement.minimumDurationSeconds {
-            rangeEnd = min(clipDuration, rangeStart + VoiceReplacement.minimumDurationSeconds)
-        }
-        syncPreview(workspace: workspace)
-    }
-
-    func setEndToPlayhead(workspace: Workspace) {
-        let clamped = min(max(VoiceReplacement.minimumDurationSeconds, workspace.playhead), clipDuration)
-        rangeEnd = clamped
-        if rangeStart > rangeEnd - VoiceReplacement.minimumDurationSeconds {
-            rangeStart = max(0, rangeEnd - VoiceReplacement.minimumDurationSeconds)
-        }
-        syncPreview(workspace: workspace)
-    }
-
-    func updateRangeStart(_ value: Double, workspace: Workspace) {
-        let maxStart = max(0, clipDuration - VoiceReplacement.minimumDurationSeconds)
-        rangeStart = min(max(0, value), maxStart)
-        if rangeEnd < rangeStart + VoiceReplacement.minimumDurationSeconds {
-            rangeEnd = min(clipDuration, rangeStart + VoiceReplacement.minimumDurationSeconds)
-        }
-        syncPreview(workspace: workspace)
-    }
-
-    func updateRangeEnd(_ value: Double, workspace: Workspace) {
-        let minEnd = min(clipDuration, VoiceReplacement.minimumDurationSeconds)
-        rangeEnd = min(max(minEnd, value), clipDuration)
-        if rangeStart > rangeEnd - VoiceReplacement.minimumDurationSeconds {
-            rangeStart = max(0, rangeEnd - VoiceReplacement.minimumDurationSeconds)
-        }
+    func setRange(_ pair: (Double, Double), workspace: Workspace) {
+        (rangeStart, rangeEnd) = pair
         syncPreview(workspace: workspace)
     }
 
@@ -196,20 +156,10 @@ final class ReplaceVoiceController: ObservableObject {
     func chooseAudioFile(workspace: Workspace) {
         guard !isRecording else { return }
         stopAudition(workspace: workspace)
-        let panel = NSOpenPanel()
-        panel.title = "Choose Replacement Sound File"
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = false
-        panel.allowedContentTypes = [.audio]
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard let chosen = PassageRangeState.chooseFile(title: "Choose Replacement Sound File", types: [.audio]) else { return }
         discardUnkeptTakes()
-        candidateURL = url.standardizedFileURL
-        candidateDuration = nil
-        candidateIsRecorded = false
-        sourceStart = 0
-        errorMessage = nil
-        probeCandidate(url: url.standardizedFileURL, workspace: workspace)
+        candidateURL = chosen; candidateDuration = nil; candidateIsRecorded = false; sourceStart = 0; errorMessage = nil
+        probeCandidate(url: chosen, workspace: workspace)
     }
 
     func toggleRecording(workspace: Workspace) {
@@ -300,40 +250,18 @@ final class ReplaceVoiceController: ObservableObject {
     }
 
     func toggleAudition(workspace: Workspace) {
-        if isAuditioning {
-            stopAudition(workspace: workspace)
-            return
-        }
+        if isAuditioning { stopAudition(workspace: workspace); return }
         guard canKeep else { return }
         syncPreview(workspace: workspace)
-        let preRoll = max(0, rangeStart - 1.0)
-        let postRoll = min(clipDuration, rangeEnd + 0.5)
-        if workspace.playing { workspace.stopTransport() }
-        workspace.scrub(to: preRoll, precise: true)
-        workspace.togglePlayback()
         isAuditioning = true
-        auditionTask?.cancel()
-        auditionTask = Task { [weak self] in
-            guard let self else { return }
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(50))
-                guard !Task.isCancelled else { return }
-                if !workspace.playing || workspace.playhead >= postRoll {
-                    if workspace.playing { workspace.stopTransport() }
-                    self.isAuditioning = false
-                    return
-                }
-            }
+        previewPlayer.start(workspace: workspace, start: rangeStart, end: rangeEnd, clipDuration: clipDuration) { [weak self] in
+            self?.isAuditioning = false
         }
     }
 
     func stopAudition(workspace: Workspace) {
-        auditionTask?.cancel()
-        auditionTask = nil
-        if isAuditioning {
-            isAuditioning = false
-            if workspace.playing { workspace.stopTransport() }
-        }
+        previewPlayer.stop(workspace: workspace, isActive: isAuditioning)
+        isAuditioning = false
     }
 
     func retry(workspace: Workspace) {
@@ -394,23 +322,9 @@ final class ReplaceVoiceController: ObservableObject {
     }
 
     private func applyDefaultRange(workspace: Workspace) {
-        if let selectedID = workspace.selectedTimelineSegment,
-           let segment = workspace.timelineSegments.first(where: { $0.id == selectedID && !$0.isGap }),
-           segment.end - segment.start >= VoiceReplacement.minimumDurationSeconds {
-            rangeStart = max(0, segment.start)
-            rangeEnd = min(clipDuration, segment.end)
-            return
-        }
-        let maxStart = max(0, clipDuration - VoiceReplacement.minimumDurationSeconds)
-        let start = min(max(0, workspace.playhead), maxStart)
-        let preferredEnd = min(clipDuration, start + min(3.0, clipDuration))
-        if preferredEnd - start >= VoiceReplacement.minimumDurationSeconds {
-            rangeStart = start
-            rangeEnd = preferredEnd
-        } else {
-            rangeStart = max(0, clipDuration - min(3.0, clipDuration))
-            rangeEnd = clipDuration
-        }
+        (rangeStart, rangeEnd) = PassageRangeState.defaultRange(
+            workspace: workspace, clipDuration: clipDuration, minDuration: VoiceReplacement.minimumDurationSeconds
+        )
     }
 
     private func probeCandidate(url: URL, workspace: Workspace) {
@@ -489,16 +403,8 @@ extension Workspace {
 
     /// Prompts for a replacement audio file to relink a missing voice replacement on the open clip.
     func relinkVoiceReplacement(id: UUID) {
-        guard let index = grade.audio.voiceReplacements.firstIndex(where: { $0.id == id }) else { return }
-        let existing = grade.audio.voiceReplacements[index]
-        let panel = NSOpenPanel()
-        panel.title = "Relink \(existing.sourceFileName)"
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = false
-        panel.allowedContentTypes = [.audio]
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        let chosen = url.standardizedFileURL
+        guard let existing = grade.audio.voiceReplacements.first(where: { $0.id == id }),
+              let chosen = PassageRangeState.chooseFile(title: "Relink \(existing.sourceFileName)", types: [.audio]) else { return }
         Task { [weak self] in
             guard let self else { return }
             do {
@@ -531,29 +437,11 @@ extension Workspace {
 
     /// Blocks video export when any clip in the current export scope references a missing replacement voice file.
     var exportVoiceReplacementBlocker: (message: String, detail: String, sectionID: String)? {
-        guard !outputsStillInExportInspector else { return nil }
-        let scoped = exportScopedURLs(for: exportScope)
-        for url in scoped where GradeEngine.isVideo(url) {
-            let audio: AudioEdits
-            if url == selection {
-                audio = grade.audio
-            } else if let saved = librarySlice.edits[LibraryPathKey.normalizedFilePath(url.path)]?.audio {
-                audio = saved
-            } else {
-                continue
-            }
-            guard !audio.removed, !audio.voiceReplacements.isEmpty else { continue }
-            let missing = VoiceReplacementMixer.missingFiles(in: audio.voiceReplacements)
-            if let first = missing.first {
-                let clipName = mediaTitle(url)
-                let count = missing.count
-                let message = count == 1
-                    ? "Replacement voice file is missing"
-                    : "\(count) replacement voice files are missing"
-                let detail = "“\(first.sourceFileName)” used on \(clipName) can’t be found. Relink or remove it in Audio › Replace Voice before exporting."
-                return (message, detail, "audio.replaceVoice")
-            }
+        missingReplacementBlocker(singular: "Replacement voice file", plural: "replacement voice files",
+                                  sectionTitle: "Audio › Replace Voice", sectionID: "audio.replaceVoice", skipStills: true) { url in
+            let audio = url == selection ? grade.audio : librarySlice.edits[LibraryPathKey.normalizedFilePath(url.path)]?.audio
+            guard let audio, !audio.removed, !audio.voiceReplacements.isEmpty else { return [] }
+            return VoiceReplacementMixer.missingFiles(in: audio.voiceReplacements).map(\.sourceFileName)
         }
-        return nil
     }
 }

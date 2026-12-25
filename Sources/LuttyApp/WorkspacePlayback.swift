@@ -92,6 +92,9 @@ extension Workspace {
         audioPlaybackSession = nil
         voiceReplacementPreview = nil
         pictureReplacementPreview = nil
+        pictureReplacementPreloadTask?.cancel()
+        pictureReplacementPreloadTask = nil
+        previewPictureReplacements.close()
         audioPlaybackItem = nil
         audioPlaybackTransitions = []
         transitionMailbox.clear()

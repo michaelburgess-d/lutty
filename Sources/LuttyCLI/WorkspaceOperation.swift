@@ -459,12 +459,12 @@ struct WorkspaceOperation {
             var grade = try state.decision(source.path).grade(library: state.styleURLs)
             grade.textTokenContext = await TextCommands.tokenContext(for: source.path, in: state, overlays: grade.textOverlays)
             if command["include-frame-fx"] != nil {
-                if !grade.pictureReplacements.isEmpty {
-                    try await PictureReplacementRenderer.preload(grade.pictureReplacements)
-                }
+                let replacementSession = try await PictureReplacementRenderer.openForExport(of: grade, clipURL: source)
+                defer { replacementSession?.close() }
                 grade = try await render.prepare(grade, source: source.path)
+                grade.pictureReplacementSession = replacementSession
                 let renderer = FrameFXPreviewRenderer()
-                let cmTime = CMTime(seconds: cursor, preferredTimescale: 60_000)
+                let cmTime = CMTime(seconds: cursor, preferredTimescale: TimelineEdits.timeScale)
                 let fxFrame = try await renderer.renderPausedFrame(
                     source: source,
                     grade: grade,
@@ -481,6 +481,7 @@ struct WorkspaceOperation {
                     sourceTime: fxFrame.isGap ? nil : fxFrame.sourceTime,
                     skipSpatialNoiseReduction: fxFrame.temporalApplied
                 )
+                try replacementSession?.checkFailure()
                 try Render.withNewOutput(output) { try render.engine.writeCapturedFrame(rendered, to: output) }
                 var result = render.stillResult(rendered, file: output.path, time: fxFrame.editedTime.seconds)
                 result["includeFrameFx"] = true

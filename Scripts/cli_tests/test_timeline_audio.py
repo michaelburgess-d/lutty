@@ -1469,14 +1469,112 @@ def picture_replace_screen(cli, root):
     assert replacement.name in frame_err, frame_err
     assert not blocked_frame.exists()
 
-    # 5. Undo restores original picture, redo restores replacement, remove clears it.
+    # Reel export with a missing replacement is refused by name.
+    blocked_reel = root / "screen-missing-reel.mp4"
+    reel_err = cli.call("unify", "run", str(blocked_reel), "--scope", "current", expected=("E_UNIFY", 1))
+    assert replacement.name in reel_err, reel_err
+    assert not blocked_reel.exists()
+
+    # Damaged replacement video is refused by name when setting.
+    damaged = root / "screen-damaged.mov"
+    damaged.write_bytes(b"not a valid video container" * 64)
+    damaged_err = cli.call(
+        "picture", "replace", "set",
+        "--file", str(clip), "--start", "1.0", "--end", "2.0",
+        "--source", str(damaged),
+        expected=("E_MEDIA", 1),
+    )
+    assert damaged.name in damaged_err, damaged_err
+
+    # 5. Undo restores original picture, redo restores replacement; trimming before the range moves it even without --retime-overlays.
     moved.rename(replacement)
     cli.call("history", "undo")
     assert cli.call("picture", "replace", "list", "--file", str(clip))["replacements"] == []
     cli.call("history", "redo")
     assert len(cli.call("picture", "replace", "list", "--file", str(clip))["replacements"]) == 1
+
+    trimmed_tl = cli.call("timeline", "trim", "0", "--edge", "leading", "--delta", "0.5")
+    assert trimmed_tl["trimKind"] == "headTrim", trimmed_tl
+    after_trim = cli.call("picture", "replace", "list", "--file", str(clip))
+    assert len(after_trim["replacements"]) == 1, after_trim
+    trimmed_rep = after_trim["replacements"][0]
+    assert abs(trimmed_rep["start"] - 0.5) < 0.05 and abs(trimmed_rep["end"] - 1.5) < 0.05, trimmed_rep
+    frame_shifted = root / "frame-after-trim.png"
+    frame_past_shifted = root / "frame-past-trim.png"
+    cli.call("export", "frame", str(frame_shifted), "--time", "0.8")
+    cli.call("export", "frame", str(frame_past_shifted), "--time", "1.7")
+    expect_blue(sample_rgb(frame_shifted, None, 32, 18), "frame inside shifted replacement")
+    expect_red(sample_rgb(frame_past_shifted, None, 32, 18), "frame past shifted replacement")
+
     removed = cli.call("picture", "replace", "remove", "--file", str(clip), "--all")
     assert removed["removed"] == 1 and removed["replacements"] == [], removed
+
+    # 6. 29.97 fps clip: frame export and video export agree at both snapped edges.
+    clip_2997 = root / "screen-2997.mov"
+    rep_2997 = root / "screen-2997-rep.mov"
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+            "-f", "lavfi", "-i", "color=c=red:size=64x36:rate=30000/1001:duration=2.0",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", str(clip_2997),
+        ],
+        check=True,
+    )
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+            "-f", "lavfi", "-i", "color=c=green:size=64x36:rate=30000/1001:duration=1.0",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", str(rep_2997),
+        ],
+        check=True,
+    )
+    cli.call("media", "add", str(clip_2997))
+    cli.call("media", "select", str(clip_2997))
+    set_2997 = cli.call(
+        "picture", "replace", "set",
+        "--file", str(clip_2997), "--start", "0.5", "--end", "1.0",
+        "--source", str(rep_2997),
+    )
+    snapped_start = set_2997["replacement"]["start"]
+    snapped_end = set_2997["replacement"]["end"]
+    step_2997 = 1001.0 / 30000.0
+    out_2997 = root / "screen-2997-out"
+    exp_2997 = cli.call("export", "run", out_2997, "--preset", "custom")
+    assert exp_2997["failures"] == 0 and len(exp_2997["jobs"]) == 1, exp_2997
+    vid_2997 = Path(exp_2997["jobs"][0]["output"])
+
+    raw_frames = subprocess.run(
+        ["ffmpeg", "-v", "error", "-i", str(vid_2997), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+        capture_output=True, check=True, timeout=30,
+    ).stdout
+    frame_bytes = 64 * 36 * 3
+    frame_count = len(raw_frames) // frame_bytes
+    assert frame_count >= 45, frame_count
+
+    def video_frame_rgb(index: int) -> tuple[int, int, int]:
+        offset = index * frame_bytes + (18 * 64 + 32) * 3
+        return raw_frames[offset], raw_frames[offset + 1], raw_frames[offset + 2]
+
+    def expect_green(rgb, label):
+        r, g, b = rgb
+        assert g > 110 and r < 70 and b < 70, (label, rgb)
+
+    start_idx = round(snapped_start / step_2997)
+    end_idx = round(snapped_end / step_2997)
+    for label, idx, is_replaced in [
+        ("29.97 before start", start_idx - 1, False),
+        ("29.97 at start", start_idx, True),
+        ("29.97 before end", end_idx - 1, True),
+        ("29.97 at end", end_idx, False),
+    ]:
+        t = idx * step_2997
+        frame_path = root / f"frame-2997-{idx}.png"
+        cli.call("export", "frame", str(frame_path), "--time", f"{t:.6f}")
+        v_rgb = video_frame_rgb(idx)
+        f_rgb = sample_rgb(frame_path, None, 32, 18)
+        check = expect_green if is_replaced else expect_red
+        check(v_rgb, f"video {label}")
+        check(f_rgb, f"frame {label}")
 
 
 @scenario(name="transcript_editing", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("timeline", "transcript"))
