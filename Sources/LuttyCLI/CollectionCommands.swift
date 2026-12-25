@@ -24,7 +24,8 @@ enum CollectionCommands {
                 1...1, values: ["source", "picture", "layer", "style", "lut", "strength"], flags: ["clear"]),
         Command("collection source NAME FILE [--edits on|off] [--title TEXT] [--accept]",
                 2...2, values: ["edits", "title"], flags: ["accept"]),
-        Command("collection search NAME TEXT [--source FILE] [--limit N]", 2...2, values: ["source", "limit"]),
+        Command("collection search NAME TEXT [--source FILE] [--limit N] [--no-text]", 2...2,
+                values: ["source", "limit"], flags: ["no-text"]),
         Command("collection undo"),
         Command("collection redo"),
         Command("collection export NAME DIR [--format png|jpeg] [--contact-sheet] [--credits] [--skip-missing] [--dry-run]",
@@ -441,7 +442,8 @@ enum CollectionCommands {
         let limit = try c.integer(c["limit"] ?? "50", in: 1...10_000, label: "limit")
         let collection = try find(c.arguments[0], in: await read(project, c).collections)
         let only = try c["source"].map { Set([try source($0, in: collection).id]) }
-        let found = try await CollectionSearch.find(c.arguments[1], in: collection, sources: only)
+        let found = try await CollectionSearch.find(c.arguments[1], in: collection, sources: only,
+                                                    includeText: c["no-text"] == nil)
         var result = try json(found) as? [String: Any] ?? [:]
         result["matches"] = try found.matches.prefix(limit).map(json)
         result["count"] = found.matches.count

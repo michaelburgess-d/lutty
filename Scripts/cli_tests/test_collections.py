@@ -63,6 +63,73 @@ def collections(cli, root):
         ("Film.mov", "Film.en.srt", False), ("Other.mov", "Other.srt", True)], found
     assert len(found["coverage"]) == 3 and all(c["problems"] for c in found["coverage"])
 
+    # On-screen text is read in photos and films, merged across static stretches, and skipped with --no-text.
+    sign, slide, slides = root / "sign.png", root / "slide.png", root / "Slides.mov"
+    card_script = """
+import CoreGraphics
+import CoreText
+import Foundation
+import ImageIO
+import UniformTypeIdentifiers
+let w = 640, h = 360
+let cs = CGColorSpace(name: CGColorSpace.sRGB)!
+let font = CTFontCreateWithName("Helvetica-Bold" as CFString, 56, nil)
+let attrs: [CFString: Any] = [
+    kCTFontAttributeName: font,
+    kCTForegroundColorAttributeName: CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 1),
+]
+func writeCard(_ path: String, _ lines: [String]) {
+    let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                        space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+    ctx.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
+    ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+    for (index, text) in lines.enumerated() {
+        let attr = CFAttributedStringCreate(nil, text as CFString, attrs as CFDictionary)!
+        let line = CTLineCreateWithAttributedString(attr)
+        let bounds = CTLineGetBoundsWithOptions(line, [])
+        ctx.textPosition = CGPoint(x: (CGFloat(w) - bounds.width) / 2,
+                                   y: CGFloat(h) / 2 + CGFloat(lines.count - 1 - index * 2) * 38 - 18)
+        CTLineDraw(line, ctx)
+    }
+    let dest = CGImageDestinationCreateWithURL(
+        URL(fileURLWithPath: path) as CFURL, UTType.png.identifier as CFString, 1, nil)!
+    CGImageDestinationAddImage(dest, ctx.makeImage()!, nil)
+    guard CGImageDestinationFinalize(dest) else { exit(1) }
+}
+writeCard(CommandLine.arguments[1], ["HARBOUR STATION"])
+writeCard(CommandLine.arguments[2], ["HARBOUR", "STATION"])
+"""
+    subprocess.run(["swift", "-", str(sign), str(slide)], input=card_script, text=True, check=True, timeout=60)
+    subprocess.run([
+        "ffmpeg", "-v", "error", "-y",
+        "-loop", "1", "-t", "3.5", "-r", "24", "-i", slide,
+        "-f", "lavfi", "-i", "color=c=0x203040:s=640x360:r=24:d=2.5",
+        "-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0,format=yuv420p",
+        "-c:v", "libx264", "-threads", "1", slides,
+    ], check=True, timeout=30)
+    _pcall(cli, project, "project", "media", "add", sign, slides)
+    call("create", "Slides")
+    call("add", "Slides", sign)
+    call("add", "Slides", slides, "--at", "5.0")
+    text_found = call("search", "Slides", "harbour station")
+    assert len(text_found["matches"]) == 2, text_found
+    photo_hit, film_hit = text_found["matches"]
+    assert photo_hit["source"] == "sign.png" and photo_hit["file"] == cli_path(sign), photo_hit
+    assert photo_hit["evidence"] == "text" and "seconds" not in photo_hit and photo_hit["isPlaced"] is True, photo_hit
+    assert "harbour" in photo_hit["text"].lower() and "station" in photo_hit["text"].lower(), photo_hit
+    assert film_hit["source"] == "Slides.mov" and film_hit["file"] == cli_path(slides), film_hit
+    assert film_hit["evidence"] == "text" and film_hit["isPlaced"] is False, film_hit
+    assert film_hit["seconds"] == film_hit["start"] and 1.0 <= film_hit["start"] < film_hit["end"] <= 3.6, film_hit
+    assert "harbour" in film_hit["text"].lower() and "station" in film_hit["text"].lower(), film_hit
+    cov = {c["source"]: c for c in text_found["coverage"]}
+    assert cov["sign.png"]["textInterval"] == 0 and cov["Slides.mov"]["textInterval"] > 0, cov
+    assert call("search", "Slides", "glacier")["matches"] == []
+    no_text = call("search", "Slides", "harbour station", "--no-text")
+    assert no_text["matches"] == [] and all("textInterval" not in c for c in no_text["coverage"]), no_text
+    call("add", "Slides", slides, "--at", str(film_hit["seconds"]))
+    placed = call("search", "Slides", "harbour station")
+    assert [m["isPlaced"] for m in placed["matches"]] == [True, True], placed
+
     proof = root / "proof.pdf"
     pages = call("proof", "Autumn", proof, "--page", "a5", "--captions")
     assert pages["count"] == 4 and pages["lowResolution"] == [1, 2, 3, 4], pages
