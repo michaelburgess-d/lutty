@@ -26,6 +26,8 @@ final class ClipSequenceController: ObservableObject {
         let failed: [ClipExportResult.Failure]
         let captionsOmitted: Bool
     }
+    /// What Suggest Titles has to say. `needsWords` offers the way to make a transcript.
+    struct TitleNotice: Equatable { let message: String; let needsWords: Bool }
     struct PosterKey: Hashable, Sendable { let path: String; let tenthSecond: Int }
 
     private static let posterCacheLimit = 180, maxConcurrentPosters = 4, minimumGap = 0.05
@@ -37,7 +39,7 @@ final class ClipSequenceController: ObservableObject {
     @Published var isOpen = false
     @Published private(set) var filmURL: URL?
     @Published var returnFilmURL: URL?
-    @Published var selectedClipID: UUID?
+    @Published var selectedClipID: UUID? { didSet { if oldValue != selectedClipID { scheduleCardPreview() } } }
     @Published var sheet: Sheet?
     @Published var liveSequence: ClipSequence?
     private var liveEditLabel: String?
@@ -58,6 +60,17 @@ final class ClipSequenceController: ObservableObject {
     @Published private(set) var finding = false
     @Published var findNotice: String?
     private var findTask: Task<Void, Never>?
+
+    @Published private(set) var suggestingTitles = false
+    @Published var titleNotice: TitleNotice?
+    private var titlesTask: Task<Void, Never>?
+
+    /// The selected clip's title card, as it will export in each shape.
+    @Published private(set) var cardPreviews: [ClipCardPreview] = []
+    @Published private(set) var loadingCardPreview = false
+    @Published private(set) var cardPreviewError: String?
+    private var cardPreviewClipID: UUID?
+    private var cardPreviewTask: Task<Void, Never>?
 
     @Published var presetID: String = ExportPresetCatalog.originalID {
         didSet { if oldValue != presetID { exportError = nil; schedulePlanRefresh() } }
@@ -169,6 +182,14 @@ final class ClipSequenceController: ObservableObject {
         return nil
     }
 
+    var suggestTitlesUnavailableReason: String? {
+        if filmURL == nil { return "Open a video first." }
+        if finding { return "Wait for Find Clips to finish." }
+        if activeClips.isEmpty { return "Find or add clips first." }
+        if !activeClips.contains(where: \.hasAutomaticTitle) { return "Every clip already has a title you typed." }
+        return nil
+    }
+
     var resolvedExportDirectory: URL? {
         if let destinationDirectory { return destinationDirectory }
         guard let workspace, let filmURL else { return nil }
@@ -199,6 +220,9 @@ final class ClipSequenceController: ObservableObject {
         }
         if effectiveCaptionsEnabled {
             parts.append(".srt")
+        }
+        if activeSequence.titleCard {
+            parts.append("Title Card")
         }
         if let folder = resolvedExportDirectory {
             parts.append(folder.standardizedFileURL.pathComponents.filter { $0 != "/" }.suffix(2).joined(separator: "/"))
@@ -305,7 +329,7 @@ final class ClipSequenceController: ObservableObject {
 
     func close() {
         commitPendingGesture(); guard isOpen else { return }
-        isOpen = false; sheet = nil; cancelFind(); cancelPosters(); cancelPlan()
+        isOpen = false; sheet = nil; cancelFind(); cancelSuggestTitles(); cancelPosters(); cancelPlan()
         chapterActionTask?.cancel(); chapterActionTask = nil
         workspace?.scheduleProjectSidecarSave(marksChange: false)
     }
@@ -464,9 +488,73 @@ final class ClipSequenceController: ObservableObject {
         editSequence("Change Subtitle Track") { $0.captionTrack = trackID }
     }
 
+    func setTitleCard(_ enabled: Bool) {
+        guard activeSequence.titleCard != enabled else { return }
+        editSequence(enabled ? "Turn On Title Card" : "Turn Off Title Card") { $0.titleCard = enabled }
+    }
+
+    func setTitleStyle(_ style: TextPreset) {
+        guard activeSequence.titleStyle != style else { return }
+        editSequence("Change Title Card Style") { $0.titleStyle = style }
+    }
+
+    /// Titles every clip that has no typed title from what is said in it, as one undo step.
+    func suggestTitles() {
+        commitPendingGesture()
+        guard let filmURL, !suggestingTitles, suggestTitlesUnavailableReason == nil else { return }
+        titleNotice = nil; suggestingTitles = true
+        let sequence = activeSequence, grade = preparedGrade(for: filmURL)
+        let project = projectGeneration, filmGen = filmGeneration
+        titlesTask = Task { [weak self] in
+            do {
+                let found = try await ClipTitles.suggest(for: sequence, grade: grade)
+                guard !Task.isCancelled, let self, self.isOpen,
+                      self.projectGeneration == project, self.filmGeneration == filmGen else { return }
+                self.titlesTask = nil; self.suggestingTitles = false
+                self.workspace?.succeeded(doing: "suggest titles")
+                self.applyTitles(found)
+            } catch {
+                guard !Task.isCancelled, let self, self.isOpen,
+                      self.projectGeneration == project, self.filmGeneration == filmGen else { return }
+                self.titlesTask = nil; self.suggestingTitles = false
+                guard !FailureText.isCancellation(error) else { return }
+                self.workspace?.report(error, doing: "suggest titles", unaffected: "Your clip titles are unchanged.")
+            }
+        }
+    }
+
+    private func applyTitles(_ found: ClipTitleSuggestions) {
+        guard let source = found.source else {
+            let message = "\(ClipTitles.noWordsReason) Click Transcribe in Text to make a transcript, then come back."
+            titleNotice = TitleNotice(message: message, needsWords: true)
+            luttyAnnounce(message)
+            return
+        }
+        commitPendingGesture()
+        let before = activeClips
+        if !found.titles.isEmpty { editSequence("Suggest Titles") { $0.applySuggestedTitles(found.titles) } }
+        let changed = zip(before, activeClips).filter { $0.0.title != $0.1.title }.count
+        let silent = found.silentClips.count
+        var message = changed == 0 ? "No titles changed."
+            : "Gave \(changed) \(changed == 1 ? "clip" : "clips") a title from the \(source.rawValue)."
+        if silent > 0 { message += " Nothing is said in \(silent) \(silent == 1 ? "clip" : "clips")." }
+        if changed == 0 || silent > 0 { titleNotice = TitleNotice(message: message, needsWords: false) }
+        workspace?.reportWorkflowStatus(message)
+    }
+
+    func cancelSuggestTitles() { titlesTask?.cancel(); titlesTask = nil; suggestingTitles = false }
+
+    /// Opens the Transcript section on this film. Transcribing is left to the person.
+    func openTranscript() {
+        guard let workspace, let filmURL else { return }
+        if workspace.selection != filmURL { workspace.select(filmURL) }
+        titleNotice = nil; returnFilmURL = filmURL; close()
+        workspace.openInspectorSection("text.transcript")
+    }
+
     func findClips() {
         guard let workspace, let filmURL, let path = canonicalFilmPath, !finding else { return }
-        commitPendingGesture(); findTask?.cancel(); finding = true; findNotice = nil
+        commitPendingGesture(); cancelSuggestTitles(); findTask?.cancel(); finding = true; findNotice = nil; titleNotice = nil
         let current = activeSequence, storedMoments = workspace.clipMoments(for: filmURL)
         let moments: ClipMoments? = storedMoments.moments.isEmpty ? nil : storedMoments
         let project = projectGeneration, filmGen = filmGeneration
@@ -492,6 +580,8 @@ final class ClipSequenceController: ObservableObject {
                     shapes: latest.shapes,
                     captions: latest.captions,
                     captionTrack: latest.captionTrack,
+                    titleCard: latest.titleCard,
+                    titleStyle: latest.titleStyle,
                     clips: found
                 )
                 self.store.set(next, "Find Clips"); self.hasStoredClips = true
@@ -543,7 +633,7 @@ final class ClipSequenceController: ObservableObject {
     func typeTitle(_ title: String, for id: UUID) {
         guard let clip = activeClips.first(where: { $0.id == id }), clip.title != title else { return }
         applyLiveEdit(label: "Rename Clip", cancelsFind: true) {
-            try $0.update(id, duration: max(filmDuration, clip.end)) { $0.title = title }
+            try $0.update(id, duration: max(filmDuration, clip.end)) { $0.title = title; $0.suggestedTitle = nil }
         }
     }
 
@@ -657,6 +747,45 @@ final class ClipSequenceController: ObservableObject {
                 luttyAnnounce(status)
             } catch {
                 self.workspace?.report(error, doing: "save the chapter list",
+                                       unaffected: "Your clip sequence and film are unchanged.")
+            }
+        }
+    }
+
+    /// Saves a table of the exported clips and their file names.
+    func saveContentsFile() {
+        commitPendingGesture()
+        guard let filmURL, !includedClips.isEmpty else { return }
+        let sequence = activeSequence, grade = preparedGrade(for: filmURL), options = ClipExportOptions(preset: presetID)
+        let project = projectGeneration, filmGen = filmGeneration
+        chapterActionTask?.cancel()
+        chapterActionTask = Task { [weak self] in
+            do {
+                let rows = try await ClipContents.build(sequence, grade: grade, options: options)
+                guard !Task.isCancelled, let self, self.isOpen,
+                      self.projectGeneration == project, self.filmGeneration == filmGen else { return }
+                self.chapterActionTask = nil
+                guard !rows.isEmpty else {
+                    self.workspace?.reportWorkflowStatus("No included clips can be exported with these settings.")
+                    return
+                }
+                guard let destination = FileDialogService.chooseSaveURL(
+                    title: "Save Contents File",
+                    message: "Save a table of the clips, their times and their file names. It opens in Numbers or Excel.",
+                    prompt: "Save",
+                    defaultFileName: "\(filmURL.deletingPathExtension().lastPathComponent) Contents.csv",
+                    allowedContentTypes: [.commaSeparatedText],
+                    directoryURL: self.resolvedExportDirectory?.deletingLastPathComponent() ?? filmURL.deletingLastPathComponent()
+                ) else { return }
+                try ClipContents.write(rows, to: destination, overwrite: true)
+                self.workspace?.succeeded(doing: "save the contents file")
+                self.workspace?.reportWorkflowStatus("Saved contents file to \(destination.lastPathComponent).")
+            } catch {
+                guard !FailureText.isCancellation(error), !Task.isCancelled,
+                      let self, self.isOpen,
+                      self.projectGeneration == project, self.filmGeneration == filmGen else { return }
+                self.chapterActionTask = nil
+                self.workspace?.report(error, doing: "save the contents file",
                                        unaffected: "Your clip sequence and film are unchanged.")
             }
         }
@@ -845,8 +974,43 @@ final class ClipSequenceController: ObservableObject {
         return sequence
     }
 
+    /// Draws the selected clip's title card just as the export does.
+    private func scheduleCardPreview() {
+        cardPreviewTask?.cancel(); cardPreviewTask = nil
+        var sequence = activeSequence
+        sequence.captions = false
+        guard isOpen, sequence.titleCard, let filmURL, let clip = selectedClip, clip.hasTitle else {
+            cardPreviews = []; cardPreviewError = nil; cardPreviewClipID = nil; loadingCardPreview = false
+            return
+        }
+        if cardPreviewClipID != clip.id { cardPreviews = []; cardPreviewError = nil; cardPreviewClipID = clip.id }
+        loadingCardPreview = true
+        let grade = preparedGrade(for: filmURL), options = ClipExportOptions(preset: presetID)
+        let project = projectGeneration, filmGen = filmGeneration, clipID = clip.id
+        cardPreviewTask = Task { [weak self, sequence] in
+            try? await Task.sleep(for: .milliseconds(250)); guard !Task.isCancelled else { return }
+            let result: Result<[ClipCardPreview], Error>
+            do {
+                result = .success(try await ClipExport.cardPreviews(sequence, clip: clipID, grade: grade, options: options))
+            } catch {
+                result = .failure(error)
+            }
+            guard !Task.isCancelled, let self, self.projectGeneration == project,
+                  self.filmGeneration == filmGen else { return }
+            self.cardPreviewTask = nil; self.loadingCardPreview = false
+            switch result {
+            case .success(let previews):
+                self.cardPreviews = previews; self.cardPreviewError = nil
+            case .failure(let error):
+                self.cardPreviews = []
+                self.cardPreviewError = FailureText.isCancellation(error) ? nil : FailureText.plainReason(for: error)
+            }
+        }
+    }
+
     func schedulePlanRefresh() {
         cancelPlan()
+        scheduleCardPreview()
         let sequence = sequenceForExport()
         guard isOpen, let filmURL, let folder = resolvedExportDirectory, !sequence.clips.isEmpty else {
             plannedClips = []; chapterList = nil; planError = nil; return
@@ -1026,16 +1190,19 @@ final class ClipSequenceController: ObservableObject {
     // MARK: - Cleanup & Helpers
 
     private func resetFilmState() {
-        selectedClipID = nil; sheet = nil; findNotice = nil; exportError = nil; lastExportCompletion = nil
+        selectedClipID = nil; sheet = nil; findNotice = nil; titleNotice = nil; exportError = nil; lastExportCompletion = nil
         plannedClips = []; chapterList = nil; planError = nil; filmDuration = 0; filmFPS = 30
         subtitleSource = nil; checkingSubtitles = false; clearPosters()
     }
-    private func cancelPlan() { planTask?.cancel(); planTask = nil; planning = false }
+    private func cancelPlan() {
+        planTask?.cancel(); planTask = nil; planning = false
+        cardPreviewTask?.cancel(); cardPreviewTask = nil; loadingCardPreview = false
+    }
     private func cancelFilmScopedTasks() {
         cancelPosters(); filmInfoTask?.cancel(); filmInfoTask = nil
         subtitleTask?.cancel(); subtitleTask = nil; checkingSubtitles = false
         chapterActionTask?.cancel(); chapterActionTask = nil
-        findTask?.cancel(); findTask = nil; finding = false; cancelPlan()
+        findTask?.cancel(); findTask = nil; finding = false; cancelSuggestTitles(); cancelPlan()
     }
     func cancelAllTasks() {
         projectGeneration += 1; filmGeneration += 1; cancelFilmScopedTasks()

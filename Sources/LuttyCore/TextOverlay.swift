@@ -478,6 +478,42 @@ enum OverlayGlyphs {
         typesetting(overlay, text: drawnText(text), metrics: Metrics(overlay, bounds: bounds), visibleCharacterCount: nil)
     }
 
+    /// `text` with a line break wherever it must turn to stay within `width` canvas pixels, and the height it is
+    /// drawn at. Nil when a word is too long for one line at this size.
+    static func wrapped(_ overlay: TextOverlay, text rawText: String, width: CGFloat,
+                        bounds: CGRect) -> (text: String, height: CGFloat)? {
+        let text = drawnText(rawText)
+        let scale = rasterScale(for: bounds)
+        let font = overlay.coreTextFont(size: Metrics(overlay, bounds: bounds).fontSize)
+        let attributed = NSAttributedString(
+            string: text, attributes: [NSAttributedString.Key(kCTFontAttributeName as String): font]
+        )
+        let typesetter = CTTypesetterCreateWithAttributedString(attributed)
+        let characters = text as NSString
+        var lines: [String] = []
+        var start = 0
+        while start < characters.length {
+            let count = CTTypesetterSuggestLineBreak(typesetter, start, Double(width / scale))
+            guard count > 0, !splitsWord(characters, at: start + count) else { return nil }
+            lines.append(characters.substring(with: NSRange(location: start, length: count))
+                .trimmingCharacters(in: .whitespacesAndNewlines))
+            start += count
+        }
+        let result = lines.joined(separator: "\n")
+        guard let set = typesetting(overlay, text: result, bounds: bounds) else { return nil }
+        return (result, set.raster.height * scale)
+    }
+
+    /// True when `index` falls inside a word. Scripts written without spaces, such as Chinese and Thai, turn anywhere.
+    private static func splitsWord(_ text: NSString, at index: Int) -> Bool {
+        guard index > 0, index < text.length else { return false }
+        return [index - 1, index].allSatisfy { position in
+            guard let scalar = Unicode.Scalar(text.character(at: position)) else { return false }
+            return CharacterSet.alphanumerics.contains(scalar)
+                && (scalar.value < 0x0E00 || (0x1E00...0x1FFF).contains(scalar.value))
+        }
+    }
+
     static func image(
         _ overlay: TextOverlay,
         text rawText: String? = nil,

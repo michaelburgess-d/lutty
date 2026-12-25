@@ -40,7 +40,12 @@ public enum ClipChapters {
     /// Builds a plain-text chapter list for the full edited film, ordered by edited film time.
     public static func build(_ sequence: ClipSequence, grade: Grade) async throws -> ClipChapterList {
         try Task.checkCancellation()
-        let film = URL(fileURLWithPath: sequence.path)
+        let (segments, sourceDuration) = try await editedSegments(of: URL(fileURLWithPath: sequence.path), grade: grade)
+        return build(sequence, timeline: grade.timeline, segments: segments, sourceDuration: sourceDuration)
+    }
+
+    /// The film's timeline with its own cuts and speed changes, on real frame edges.
+    static func editedSegments(of film: URL, grade: Grade) async throws -> (segments: [TimelineSegment], sourceDuration: CMTime) {
         guard film.isFileURL, FileManager.default.fileExists(atPath: film.path) else {
             throw LuttyError.message("The original file is missing.")
         }
@@ -58,7 +63,7 @@ public enum ClipChapters {
         } else {
             segments = grade.timeline.segments(sourceDuration: sourceDuration)
         }
-        return build(sequence, timeline: grade.timeline, segments: segments, sourceDuration: sourceDuration)
+        return (segments, sourceDuration)
     }
 
     public static func build(
@@ -196,11 +201,16 @@ public enum ClipChapters {
         guard !list.chapters.isEmpty, !list.text.isEmpty else {
             throw LuttyError.message("Include at least one clip that appears in the edited film before saving a chapter list.")
         }
+        try write(list.text, to: destination, overwrite: overwrite)
+    }
+
+    /// Writes UTF-8 `text` to a new file, or over an existing one only when `overwrite` is true.
+    static func write(_ text: String, to destination: URL, overwrite: Bool) throws {
         let target = destination.standardizedFileURL
         let parent = target.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
         if overwrite {
-            try Data(list.text.utf8).write(to: target, options: .atomic)
+            try Data(text.utf8).write(to: target, options: .atomic)
             return
         }
         switch UnifyPathState.at(target) {
@@ -208,11 +218,11 @@ public enum ClipChapters {
         case .present: throw ExportPublication.error(EEXIST, at: target)
         case let .unreadable(code): throw ExportPublication.error(code, at: target)
         }
-        let staging = try ExportStaging(beside: target, prefix: ".lutty-chapters-")
+        let staging = try ExportStaging(beside: target, prefix: ".lutty-clip-list-")
         defer { staging.finish() }
-        let staged = staging.url.appending(path: "chapters.txt")
+        let staged = staging.url.appending(path: "list.\(target.pathExtension)")
         try staging.requireUnused(staged)
-        try Data(list.text.utf8).write(to: staged, options: .withoutOverwriting)
+        try Data(text.utf8).write(to: staged, options: .withoutOverwriting)
         try staging.recordWritten(staged)
         try staging.publish(staged, to: target)
     }

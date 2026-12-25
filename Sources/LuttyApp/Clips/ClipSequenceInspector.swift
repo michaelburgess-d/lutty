@@ -196,9 +196,42 @@ struct ClipSequenceInspector: View {
                 if hasList { LuttyRowNote("Finding clips replaces the current list. Undo brings the old list back.") }
             }
 
+            if !clips.activeClips.isEmpty { titlesControls }
+
             if let notice = clips.findNotice {
                 LuttyBanner(severity: .info, message: notice, dismissal: .dismiss { clips.findNotice = nil })
             }
+        }
+    }
+
+    @ViewBuilder
+    private var titlesControls: some View {
+        if clips.suggestingTitles {
+            HStack(spacing: LuttyTheme.rowSpacing) {
+                ProgressView().controlSize(.small)
+                Text("Suggesting titles…").font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
+                Spacer(minLength: 4)
+                Button("Cancel") { clips.cancelSuggestTitles() }
+                    .buttonStyle(LuttyButtonStyle(compact: true))
+                    .optionTooltip("Cancel Suggest Titles", detail: "Stops reading what is said. No titles change.")
+                    .accessibilityLabel("Cancel Suggest Titles").accessibilityIdentifier("lutty.clips.setup.cancelTitles")
+            }
+        } else {
+            LuttyIconButton(
+                title: "Suggest Titles", systemImage: "text.quote",
+                detail: "Names each clip with the first sentence said in it. Titles you typed stay as they are.",
+                prominent: false, showsTitle: true, action: { clips.suggestTitles() }
+            )
+            .luttyDisabled(reason: clips.suggestTitlesUnavailableReason, title: "Suggest Titles")
+            .accessibilityIdentifier("lutty.clips.setup.suggestTitles")
+        }
+        if let notice = clips.titleNotice {
+            LuttyBanner(
+                severity: .info, message: notice.message,
+                actionTitle: notice.needsWords ? "Open Transcript" : nil,
+                action: notice.needsWords ? { clips.openTranscript() } : nil,
+                dismissal: .dismiss { clips.titleNotice = nil }
+            )
         }
     }
 
@@ -309,6 +342,7 @@ struct ClipSequenceInspector: View {
 
             shapesControls(selected: sequence.shapes)
             captionsControls(sequence: sequence)
+            titleCardControls(sequence: sequence)
 
             VStack(alignment: .leading, spacing: 4) {
                 Text("Name Pattern").font(LuttyTheme.captionFont.weight(.medium)).foregroundStyle(LuttyTheme.secondary)
@@ -442,10 +476,69 @@ struct ClipSequenceInspector: View {
         }
     }
 
+    @ViewBuilder
+    private func titleCardControls(sequence: ClipSequence) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Toggle(
+                "Title Card",
+                isOn: Binding(get: { clips.activeSequence.titleCard }, set: { clips.setTitleCard($0) })
+            )
+            .optionTooltip("Title Card", detail: "Opens each clip with its title for about 2.5 seconds. The clip stays the same length, and your video isn’t changed.")
+            .accessibilityIdentifier("lutty.clips.export.titleCard")
+
+            if sequence.titleCard {
+                LuttyPicker(
+                    "Style",
+                    selection: Binding(get: { clips.activeSequence.titleStyle }, set: { clips.setTitleStyle($0) }),
+                    choices: ClipTitleCard.styles.map { LuttyChoice($0, $0.title) },
+                    accessibilityTitle: "Title card style"
+                )
+                .optionTooltip("Title Card Style", detail: "Opening Title and Editorial sit over the picture. The others cover it.")
+                .accessibilityIdentifier("lutty.clips.export.titleStyle")
+
+                let untitled = clips.includedClips.count { !$0.hasTitle }
+                if untitled > 0 {
+                    LuttyRowNote(untitled == 1 ? "1 clip has no title, so it gets no card."
+                        : "\(untitled) clips have no title, so they get no card.")
+                }
+                cardPreview
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var cardPreview: some View {
+        if let clip = clips.selectedClip, clip.hasTitle {
+            if !clips.cardPreviews.isEmpty {
+                LuttyFlowLayout(spacing: LuttyTheme.rowSpacing, rowSpacing: LuttyTheme.rowSpacing) {
+                    ForEach(clips.cardPreviews) { preview in
+                        let ratio = Double(preview.image.width) / Double(max(1, preview.image.height))
+                        let height = min(140, 250 / ratio)
+                        VStack(spacing: 2) {
+                            Image(decorative: preview.image, scale: 1).resizable().interpolation(.high)
+                                .frame(width: height * ratio, height: height)
+                                .clipShape(RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius))
+                            Text(preview.shape.title).font(LuttyTheme.captionFont).foregroundStyle(LuttyTheme.secondary)
+                        }
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("Title card, \(preview.shape.title), \(clip.title)")
+                    }
+                }
+                .accessibilityIdentifier("lutty.clips.export.titleCardPreview")
+            } else if let error = clips.cardPreviewError {
+                LuttyRowNote("The title card can’t be shown here. \(error)")
+            } else if clips.loadingCardPreview {
+                ProgressView().controlSize(.small).accessibilityLabel("Drawing the title card")
+            }
+        } else {
+            LuttyRowNote("Select a clip with a title to see its card.")
+        }
+    }
+
     private var chaptersControls: some View {
         let unavailableReason = clips.chapterListUnavailableReason
         return VStack(alignment: .leading, spacing: 6) {
-            Text("Chapter List").font(LuttyTheme.captionFont.weight(.medium)).foregroundStyle(LuttyTheme.secondary)
+            Text("Chapter List and Contents").font(LuttyTheme.captionFont.weight(.medium)).foregroundStyle(LuttyTheme.secondary)
             LuttyFlowLayout(spacing: LuttyTheme.rowSpacing, rowSpacing: LuttyTheme.rowSpacing) {
                 LuttyIconButton(
                     title: "Save Chapter List…",
@@ -466,6 +559,17 @@ struct ClipSequenceInspector: View {
                 ) { clips.copyChapterList() }
                 .luttyDisabled(reason: unavailableReason, title: "Copy Chapter List")
                 .accessibilityIdentifier("lutty.clips.export.copyChapters")
+
+                LuttyIconButton(
+                    title: "Save Contents File…",
+                    systemImage: "tablecells",
+                    detail: "Save a table of the clips, with their times and file names, for Numbers or Excel.",
+                    prominent: false,
+                    showsTitle: true
+                ) { clips.saveContentsFile() }
+                .luttyDisabled(reason: clips.includedClips.isEmpty ? "Tick at least one clip first." : nil,
+                               title: "Save Contents File")
+                .accessibilityIdentifier("lutty.clips.export.saveContents")
             }
             if unavailableReason == nil, let warnings = clips.chapterList?.warnings, !warnings.isEmpty {
                 LuttyBanner(
@@ -522,6 +626,11 @@ struct ClipSequenceInspector: View {
                         }
                     }
                     if item.problem == nil {
+                        if let note = item.titleCardNote {
+                            Text(note).font(LuttyTheme.captionFont).foregroundStyle(LuttyTheme.muted)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(.leading, 12)
+                        }
                         if let note = item.note {
                             Text(note).font(LuttyTheme.captionFont).foregroundStyle(LuttyTheme.muted)
                                 .fixedSize(horizontal: false, vertical: true)
