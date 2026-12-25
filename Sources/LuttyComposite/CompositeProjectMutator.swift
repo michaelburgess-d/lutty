@@ -132,74 +132,16 @@ extension CompositeProject {
         )
     }
 
-    /// Marks `sourceID` (which must be a `.camera` source) as the presenter ("This Is Me") in its stretch,
-    /// carrying the choice to other unchecked, non-unsure stretches of the same recording ONLY when the same
-    /// non-generic participant name label is read there and never appears twice simultaneously anywhere in the recording.
+    /// Marks `sourceID` (which must be a `.camera` source) as the presenter ("This Is Me") in its own part only. It never
+    /// shows the shared screen there, and never answers for another part, which nobody may have looked at.
     public func settingPresenter(sourceID: String, baseDirectory: URL? = nil) -> CompositeProject {
         guard let target = source(forID: sourceID), target.role == .camera else { return self }
-        var copy = clearingCompetingPresenters(
+        return clearingCompetingPresenters(
             except: sourceID,
             startSeconds: target.region?.startSeconds,
             endSeconds: target.region?.endSeconds,
             baseDirectory: baseDirectory
         )
-
-        let targetName = CompositeRegions.normalizedParticipantName(from: target.label ?? target.region?.label)
-        guard targetName != nil else { return copy }
-        let targetCanonical = CompositeRegions.canonicalFilePath(target.path, relativeTo: baseDirectory)
-
-        struct StretchSpan: Hashable {
-            let startMS: Int64
-            let endMS: Int64
-        }
-        let targetSpan = StretchSpan(
-            startMS: Int64(((target.region?.startSeconds ?? 0) * 1000).rounded()),
-            endMS: target.region?.endSeconds.map { Int64(($0 * 1000).rounded()) } ?? -1
-        )
-
-        var spanBounds: [StretchSpan: (start: Double?, end: Double?)] = [:]
-        var candidates: [(stretchKey: StretchSpan, cameraID: String, label: String?, isEligibleStretch: Bool)] = []
-        for src in copy.sources where src.role == .camera && src.region != nil {
-            let srcCanonical = CompositeRegions.canonicalFilePath(src.path, relativeTo: baseDirectory)
-            guard src.path == target.path || srcCanonical == targetCanonical else { continue }
-            let start = src.region?.startSeconds
-            let end = src.region?.endSeconds
-            let span = StretchSpan(
-                startMS: Int64(((start ?? 0) * 1000).rounded()),
-                endMS: end.map { Int64(($0 * 1000).rounded()) } ?? -1
-            )
-            spanBounds[span] = (start, end)
-            let probeTime = (start ?? 0) + 1e-4
-            let state = CompositeRegions.stretchState(
-                in: copy,
-                sourcePath: target.path,
-                atNativeSeconds: probeTime,
-                baseDirectory: baseDirectory
-            )
-            let isEligible = state.map { $0.review == .notChecked && !$0.isUnsure } ?? false
-            candidates.append((
-                stretchKey: span,
-                cameraID: src.id,
-                label: src.label ?? src.region?.label,
-                isEligibleStretch: isEligible
-            ))
-        }
-
-        let carryTargets = CompositeRegions.presenterCarryoverTargets(
-            targetName: targetName,
-            targetStretchKey: targetSpan,
-            candidates: candidates
-        )
-        for item in carryTargets {
-            let bounds = spanBounds[item.stretchKey]
-            copy = copy.clearingCompetingPresenters(
-                except: item.cameraID,
-                startSeconds: bounds?.start,
-                endSeconds: bounds?.end,
-                baseDirectory: baseDirectory
-            )
-        }
-        return copy
     }
 
     /// Applies one answer (`keepCovered`, `showScreen`, `keepAllCovered`, or confirming a camera as "This Is Me")
@@ -264,8 +206,8 @@ extension CompositeProject {
         }
     }
 
-    /// Confirms `sourceID` as "This Is Me" and marks any remaining unchecked empty/unsure gap stretches
-    /// inside `[rowStart, rowEnd)` as `.keptCovered` so a coalesced privacy row clears in one step.
+    /// Confirms `sourceID` as "This Is Me" in every part of the row `[rowStart, rowEnd)` that shows the same name in the
+    /// same place, and keeps the empty parts between them covered, so one answer clears the row.
     /// Shared by App and CLI.
     public func confirmingPresenter(
         sourceID: String,
@@ -280,6 +222,9 @@ extension CompositeProject {
             return copy
         }
         let targetCanon = CompositeRegions.canonicalFilePath(resolvedPath, relativeTo: baseDirectory)
+        let target = copy.source(forID: sourceID)
+        let targetName = CompositeRegions.normalizedParticipantName(from: target?.label ?? target?.region?.label)
+        let targetRect = target?.region?.rect
         for idx in copy.regionStretches.indices {
             let st = copy.regionStretches[idx]
             let stCanon = CompositeRegions.canonicalFilePath(st.sourcePath, relativeTo: baseDirectory)
@@ -288,13 +233,20 @@ extension CompositeProject {
             let overlaps = st.endSeconds > start + 1e-4 && st.startSeconds < end - 1e-4
             guard overlaps else { continue }
             let mid = (st.startSeconds + st.endSeconds) * 0.5
-            let hasVisual = copy.sources.contains { src in
+            let visuals = copy.sources.filter { src in
                 guard src.role.isVisual, let reg = src.region else { return false }
                 let sCanon = CompositeRegions.canonicalFilePath(src.path, relativeTo: baseDirectory)
                 guard src.path == resolvedPath || sCanon == targetCanon else { return false }
                 return reg.covers(timeSeconds: mid)
             }
-            if !hasVisual || st.isUnsure {
+            let same = visuals.first { src in
+                guard src.role == .camera, let targetName, let targetRect, let rect = src.region?.rect else { return false }
+                return CompositeRegions.normalizedParticipantName(from: src.label ?? src.region?.label) == targetName
+                    && CompositeRegions.iou(rect, targetRect) >= 0.55
+            }
+            if let same {
+                copy = copy.settingPresenter(sourceID: same.id, baseDirectory: baseDirectory)
+            } else if visuals.isEmpty {
                 copy.regionStretches[idx].review = .keptCovered
                 copy.regionStretches[idx].confirmedCameraID = nil
                 copy.regionStretches[idx].shownScreenID = nil
@@ -322,14 +274,6 @@ extension CompositeProject {
             ?? max(stretchStart + 1.0, 1.0)
         let stretchEnd = max(stretchStart + 0.001, inferredEnd)
 
-        let confidentScreenID = copy.sources.first(where: { src in
-            guard src.role == .screen, let region = src.region else { return false }
-            let srcCanonical = CompositeRegions.canonicalFilePath(src.path, relativeTo: baseDirectory)
-            guard src.path == targetSource.path || srcCanonical == targetCanonical else { return false }
-            guard region.startSeconds == startSeconds && region.endSeconds == endSeconds else { return false }
-            return CompositeRegions.isConfidentScreen(region)
-        })?.id
-
         var stretches = copy.regionStretches
         let midTime = (stretchStart + stretchEnd) * 0.5
         if let idx = stretches.firstIndex(where: { st in
@@ -339,9 +283,6 @@ extension CompositeProject {
         }) {
             stretches[idx].review = .shownAsFound
             stretches[idx].confirmedCameraID = targetID
-            if stretches[idx].shownScreenID == nil && !stretches[idx].isUnsure {
-                stretches[idx].shownScreenID = confidentScreenID
-            }
         } else {
             stretches.append(CompositeRegionStretchState(
                 sourcePath: targetSource.path,
@@ -349,7 +290,6 @@ extension CompositeProject {
                 endSeconds: stretchEnd,
                 review: .shownAsFound,
                 confirmedCameraID: targetID,
-                shownScreenID: confidentScreenID,
                 isUnsure: false
             ))
         }
@@ -365,15 +305,15 @@ extension CompositeProject {
             let native = updatedTarget.map { Self.nativeTime(for: $0, atMasterSeconds: t + Self.sceneProbeSeconds) } ?? t
             if targetRegion?.covers(timeSeconds: native) ?? true {
                 copy.scenes[sIdx].cameraSourceID = targetID
-                if copy.scenes[sIdx].focusSourceID == nil, let confidentScreenID {
-                    copy.scenes[sIdx].focusSourceID = confidentScreenID
-                }
-                if copy.scenes[sIdx].layoutID == "screen" {
-                    if copy.scenes[sIdx].focusSourceID != nil {
-                        copy.scenes[sIdx].layoutID = "presenter"
-                    } else {
-                        copy.scenes[sIdx].layoutID = "camera"
-                    }
+                let focus = copy.scenes[sIdx].focusSourceID.flatMap { copy.source(forID: $0) }
+                let showsFocus = focus.map {
+                    CompositeRegions.isSourceAllowedWhenHidingOthers(
+                        $0, in: copy, atMasterSeconds: t + Self.sceneProbeSeconds, baseDirectory: baseDirectory)
+                } ?? false
+                if copy.scenes[sIdx].layoutID == "screen", showsFocus {
+                    copy.scenes[sIdx].layoutID = "presenter"
+                } else if ["screen", "presenter"].contains(copy.scenes[sIdx].layoutID), !showsFocus {
+                    copy.scenes[sIdx].layoutID = "camera"
                 }
             }
         }

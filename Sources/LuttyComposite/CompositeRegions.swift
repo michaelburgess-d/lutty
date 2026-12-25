@@ -363,15 +363,33 @@ public struct CompositeRegionPanelMetrics: Codable, Equatable, Hashable, Sendabl
     }
 }
 
-/// Small 8×8 luma thumbnail for one candidate panel, used to detect when a different person replaces a tile
+/// Small 8×8 colour thumbnail (red, green, blue) for one candidate panel, used to detect when a different person replaces a tile
 /// whose name label disappeared.
 public struct CompositeRegionTileThumbnail: Codable, Equatable, Hashable, Sendable {
     public var rect: CompositeRect
-    public var luma: [UInt8]
+    public var colours: [UInt8]
 
-    public init(rect: CompositeRect, luma: [UInt8]) {
+    public init(rect: CompositeRect, colours: [UInt8]) {
         self.rect = rect
-        self.luma = luma
+        self.colours = colours
+    }
+}
+
+/// An area that changed since an earlier frame.
+public struct CompositeRegionChangedArea: Codable, Equatable, Hashable, Sendable {
+    public var rect: CompositeRect
+    /// The share of the frame that changed here.
+    public var share: Double
+    /// Whether it may be a person's tile that appeared or went away.
+    public var isTile: Bool
+    /// Whether movement goes on here, so nobody can tell whether a tile appears.
+    public var isMovement: Bool
+
+    public init(rect: CompositeRect, share: Double, isTile: Bool, isMovement: Bool = false) {
+        self.rect = rect
+        self.share = share
+        self.isTile = isTile
+        self.isMovement = isMovement
     }
 }
 
@@ -387,10 +405,10 @@ public struct CompositeRegionSampleObservation: Codable, Equatable, Hashable, Se
     public var panelMetrics: [CompositeRegionPanelMetrics]
     /// Optional pre-segmented 2D panels (e.g. from local per-strip gap scans in `CompositeAnalysis`).
     public var predetectedPanels: [CompositeRect]?
-    /// Optional tiny per-panel luma thumbnails for person-change checks when name labels disappear.
+    /// Optional tiny per-panel colour thumbnails for person-change checks when name labels disappear.
     public var tileThumbnails: [CompositeRegionTileThumbnail]
-    /// Where a tile appeared or went away in one step just before this frame, if one did.
-    public var suddenChange: CompositeRect?
+    /// Everything that changed by this frame, if a tile may have appeared or gone away.
+    public var changedAreas: [CompositeRegionChangedArea]
 
     public init(
         timeSeconds: Double,
@@ -403,7 +421,7 @@ public struct CompositeRegionSampleObservation: Codable, Equatable, Hashable, Se
         panelMetrics: [CompositeRegionPanelMetrics] = [],
         predetectedPanels: [CompositeRect]? = nil,
         tileThumbnails: [CompositeRegionTileThumbnail] = [],
-        suddenChange: CompositeRect? = nil
+        changedAreas: [CompositeRegionChangedArea] = []
     ) {
         self.timeSeconds = timeSeconds
         self.rowEdgeProfile = rowEdgeProfile
@@ -415,7 +433,7 @@ public struct CompositeRegionSampleObservation: Codable, Equatable, Hashable, Se
         self.panelMetrics = panelMetrics
         self.predetectedPanels = predetectedPanels
         self.tileThumbnails = tileThumbnails
-        self.suddenChange = suddenChange
+        self.changedAreas = changedAreas
     }
 }
 
@@ -1247,23 +1265,85 @@ public enum CompositeRegions {
         let rect: CompositeRect
         let confidence: Double
         let label: String?
-        let lumaThumbnail: [UInt8]?
+        let thumbnail: [UInt8]?
     }
 
     private struct EvaluatedSample {
         let timeSeconds: Double
         let panels: [SampleClassifiedPanel]
-        let suddenChange: CompositeRect?
+        let faces: [CompositeRect]
+        let changedAreas: [CompositeRegionChangedArea]
 
-        /// Whether the sudden change happened inside a camera picture, where someone else may have appeared.
-        var changesACamera: Bool {
-            guard let suddenChange else { return false }
-            return panels.contains { $0.role == .camera && CompositeRegions.overlapFraction(of: suddenChange, inside: $0.rect) >= 0.5 }
+        /// Whether a tile appeared or went away in a camera picture or over the shared screen.
+        var mayAddSomeone: Bool { hasTile(amongOtherChanges: false) }
+
+        /// Whether the tiles that changed are small beside the picture they are in, so nobody replaced the whole picture.
+        var changesSmallTilesOnly: Bool {
+            !changedAreas.contains { tile in
+                tile.isTile && panels.contains { panel in
+                    (panel.role == .camera || panel.role == .screen)
+                        && CompositeRegions.overlapFraction(of: panel.rect, inside: tile.rect) >= 0.35
+                }
+            }
+        }
+
+        /// Whether so much changed in a picture that may be shown that a tile could appear there unnoticed.
+        var isTooBusyToTell: Bool {
+            hasTile(amongOtherChanges: true) || changedAreas.contains { area in
+                area.isMovement && panels.contains { panel in
+                    (panel.role == .camera || panel.role == .screen)
+                        && (CompositeRegions.overlapFraction(of: area.rect, inside: panel.rect) >= 0.25
+                            || CompositeRegions.overlapFraction(of: panel.rect, inside: area.rect) >= 0.25)
+                        && !isInSmallerPanel(area.rect, than: panel)
+                }
+            }
+        }
+
+        private func hasTile(amongOtherChanges: Bool) -> Bool {
+            changedAreas.contains { tile in
+                tile.isTile && panels.contains { panel in
+                    let isInside = CompositeRegions.overlapFraction(of: tile.rect, inside: panel.rect) >= 0.25
+                    switch panel.role {
+                    case .camera:
+                        return !amongOtherChanges
+                            && (isInside || CompositeRegions.overlapFraction(of: panel.rect, inside: tile.rect) >= 0.5)
+                    case .screen:
+                        // The next slide changes most of the screen, or many places at once.
+                        guard isInside, tile.rect.width * tile.rect.height < panel.rect.width * panel.rect.height * 0.6,
+                              !isInSmallerPanel(tile.rect, than: panel) else { return false }
+                        let elsewhere = changedAreas.filter {
+                            $0 != tile && !$0.isMovement && CompositeRegions.overlapFraction(of: $0.rect, inside: panel.rect) >= 0.5
+                                && !isInSmallerPanel($0.rect, than: panel)
+                        }
+                        return (elsewhere.reduce(0) { $0 + $1.share } > tile.share) == amongOtherChanges
+                    case .content, .ignore:
+                        return false
+                    }
+                }
+            }
+        }
+
+        var hasFaceInScreen: Bool {
+            panels.contains { panel in
+                panel.role == .screen && faces.contains {
+                    CompositeRegions.overlapFraction(of: $0, inside: panel.rect) >= 0.5 && !isInSmallerPanel($0, than: panel)
+                }
+            }
+        }
+
+        private func isInSmallerPanel(_ rect: CompositeRect, than panel: SampleClassifiedPanel) -> Bool {
+            panels.contains {
+                $0.rect.width * $0.rect.height < panel.rect.width * panel.rect.height * 0.5
+                    && CompositeRegions.overlapFraction(of: rect, inside: $0.rect) >= 0.75
+            }
         }
     }
 
-    /// Note of a part whose camera picture changed suddenly. Its row is never joined to another one.
+    /// Note of a part where a tile appeared or went away in a picture that may be shown. Its row is never joined to another one.
     static let suddenChangeNote = "Someone may have appeared"
+    /// Note of a part where movement or a new slide could hide someone who appears. It is one question for the whole part.
+    static let busyNote = "Someone could appear here unnoticed"
+    static let suddenBusyNote = "Someone may have appeared, and could again unnoticed"
 
     private enum TimelineSample {
         case good(EvaluatedSample)
@@ -1382,10 +1462,11 @@ public enum CompositeRegions {
                     rect: rect,
                     confidence: result.confidence,
                     label: result.label,
-                    lumaThumbnail: matchedThumb?.luma
+                    thumbnail: matchedThumb?.colours
                 )
             }
-            return EvaluatedSample(timeSeconds: sample.timeSeconds, panels: classified, suddenChange: sample.suddenChange)
+            return EvaluatedSample(timeSeconds: sample.timeSeconds, panels: classified, faces: sample.faces.map(\.rect),
+                                   changedAreas: sample.changedAreas)
         }
 
         // 2. Merge decoded samples and decode failures into one ordered timeline.
@@ -1405,6 +1486,7 @@ public enum CompositeRegions {
         var segmentCameraNames: [String?] = []
         /// Segments with a sudden change inside a camera picture at either end.
         var suddenSegments: Set<Int> = []
+        var lastTileSeconds = -Double.infinity
         for entry in timeline {
             switch entry {
             case let .failed(t):
@@ -1415,10 +1497,22 @@ public enum CompositeRegions {
                     segments.append(.failed(firstTime: t, lastTime: t))
                 }
             case let .good(sample):
+                var mayShowSomeoneNew = sample.mayAddSomeone
+                if mayShowSomeoneNew {
+                    // Tiles that keep coming in a part already listed as too busy to tell stay in its one question.
+                    if case let .good(existing) = segments.last, sample.timeSeconds - lastTileSeconds < 10,
+                       sample.changesSmallTilesOnly, existing.contains(where: \.isTooBusyToTell) {
+                        mayShowSomeoneNew = false
+                    }
+                    lastTileSeconds = sample.timeSeconds
+                } else if case let .good(existing) = segments.last {
+                    // A first face inside the shared screen. More of them, as in a film, don't ask again.
+                    mayShowSomeoneNew = sample.hasFaceInScreen && !existing.contains { $0.hasFaceInScreen }
+                }
                 if case var .good(existing) = segments.last,
                    let anchor = existing.first,
                    let previous = existing.last,
-                   !sample.changesACamera,
+                   !mayShowSomeoneNew,
                    let updatedNames = matchLayoutContinuingSegment(
                        anchor: anchor.panels,
                        previous: previous.panels,
@@ -1429,7 +1523,7 @@ public enum CompositeRegions {
                     segments[segments.count - 1] = .good(existing)
                     segmentCameraNames = updatedNames
                 } else {
-                    if sample.changesACamera { suddenSegments.formUnion([segments.count - 1, segments.count]) }
+                    if mayShowSomeoneNew { suddenSegments.formUnion([segments.count - 1, segments.count]) }
                     segments.append(.good([sample]))
                     segmentCameraNames = significantPanels(sample.panels).map {
                         $0.role == .camera ? normalizedParticipantName(from: $0.label) : nil
@@ -1445,15 +1539,17 @@ public enum CompositeRegions {
         if segments.count == 1 {
             switch segments[0] {
             case let .good(group):
-                let stretch = buildStretch(
+                let isBusy = group.contains(where: \.isTooBusyToTell)
+                var stretch = buildStretch(
                     index: 0,
                     multiStretch: false,
                     startSeconds: 0.0,
                     endSeconds: effectiveEnd,
                     samples: group,
                     frameSize: frameSize,
-                    isUnsure: false
+                    isUnsure: isBusy
                 )
+                if isBusy { stretch.note = busyNote }
                 return CompositeRegionDetectionResult(
                     recordingPath: recordingPath,
                     frameWidth: frameW,
@@ -1538,10 +1634,10 @@ public enum CompositeRegions {
                 let end = confirmed?.end ?? (idx == segments.count - 1 ? effectiveEnd : group[group.count - 1].timeSeconds)
                 guard group.count >= 2, end - start > 0.02 else { continue }
                 cover(to: start)
-                let isSudden = suddenSegments.contains(idx)
+                let isSudden = suddenSegments.contains(idx), isBusy = group.contains(where: \.isTooBusyToTell)
                 planned.append(PlannedStretch(
-                    start: start, end: end, samples: group, isUnsure: confirmed == nil || isSudden,
-                    fallbackLabel: "Section", note: isSudden ? suddenChangeNote : nil))
+                    start: start, end: end, samples: group, isUnsure: confirmed == nil || isSudden || isBusy,
+                    fallbackLabel: "Section", note: isSudden ? (isBusy ? suddenBusyNote : suddenChangeNote) : isBusy ? busyNote : nil))
                 cursor = end
             }
         }
@@ -1887,12 +1983,12 @@ public enum CompositeRegions {
                         if knownName != nameB { continue }
                     } else if knownName != nil && nameB == nil {
                         // Name was read once and pill auto-hid: stay the same camera unless the picture cuts abruptly.
-                        if isAbruptCut(prevPanel?.lumaThumbnail, panelB.lumaThumbnail, maxMeanDiff: 28.0, maxJumpFrac: 0.45) {
+                        if isAbruptCut(prevPanel?.thumbnail, panelB.thumbnail, maxMeanDiff: 28.0, maxJumpFrac: 0.45) {
                             continue
                         }
                     } else if knownName == nil, let nameB {
                         // Previously unnamed camera now shows a name: split if picture cut or thumbnails unavailable.
-                        if let prevThumb = prevPanel?.lumaThumbnail, let currThumb = panelB.lumaThumbnail,
+                        if let prevThumb = prevPanel?.thumbnail, let currThumb = panelB.thumbnail,
                            !prevThumb.isEmpty, prevThumb.count == currThumb.count {
                             if isAbruptCut(prevThumb, currThumb, maxMeanDiff: 24.0, maxJumpFrac: 0.40) {
                                 continue
@@ -1903,10 +1999,10 @@ public enum CompositeRegions {
                         }
                     } else {
                         // Unnamed camera: tolerate ordinary presenter motion, split on an abrupt cut or huge total change.
-                        if isAbruptCut(prevPanel?.lumaThumbnail, panelB.lumaThumbnail, maxMeanDiff: 26.0, maxJumpFrac: 0.40) {
+                        if isAbruptCut(prevPanel?.thumbnail, panelB.thumbnail, maxMeanDiff: 26.0, maxJumpFrac: 0.40) {
                             continue
                         }
-                        if isAbruptCut(panelA.lumaThumbnail, panelB.lumaThumbnail, maxMeanDiff: 42.0, maxJumpFrac: 0.60) {
+                        if isAbruptCut(panelA.thumbnail, panelB.thumbnail, maxMeanDiff: 42.0, maxJumpFrac: 0.60) {
                             continue
                         }
                     }
@@ -2097,7 +2193,7 @@ public enum CompositeRegions {
             let isAllowed: Bool
             switch src.role {
             case .screen:
-                isAllowed = state.shownScreenID == src.id || (!state.isUnsure && isConfidentScreen(region))
+                isAllowed = state.shownScreenID == src.id
             case .camera:
                 isAllowed = state.confirmedCameraID == src.id
             case .content, .background, .voice, .music:
@@ -2209,37 +2305,6 @@ public enum CompositeRegions {
             baseDirectory: baseDirectory
         ) else { return false }
         return state.review == .shownAsFound && state.confirmedCameraID == source.id
-    }
-
-    /// Computes which other stretches may receive "This Is Me" carryover for `targetName`:
-    /// only when `targetName` is non-generic, never appears twice simultaneously in any stretch,
-    /// and the target stretch is eligible (unchecked and not unsure).
-    public static func presenterCarryoverTargets<StretchKey: Hashable>(
-        targetName: String?,
-        targetStretchKey: StretchKey,
-        candidates: [(stretchKey: StretchKey, cameraID: String, label: String?, isEligibleStretch: Bool)]
-    ) -> [(stretchKey: StretchKey, cameraID: String)] {
-        guard let targetName else { return [] }
-        var matchesByKey: [StretchKey: (ids: [String], eligible: Bool)] = [:]
-        var keyOrder: [StretchKey] = []
-        for item in candidates {
-            guard normalizedParticipantName(from: item.label) == targetName else { continue }
-            if matchesByKey[item.stretchKey] == nil {
-                keyOrder.append(item.stretchKey)
-                matchesByKey[item.stretchKey] = (ids: [item.cameraID], eligible: item.isEligibleStretch)
-            } else {
-                matchesByKey[item.stretchKey]!.ids.append(item.cameraID)
-                matchesByKey[item.stretchKey]!.eligible = matchesByKey[item.stretchKey]!.eligible && item.isEligibleStretch
-            }
-        }
-        // Never carry over anywhere if that name appears twice at once in ANY stretch of the recording.
-        guard !matchesByKey.values.contains(where: { $0.ids.count > 1 }) else { return [] }
-        return keyOrder.compactMap { key in
-            guard key != targetStretchKey, let bucket = matchesByKey[key], bucket.ids.count == 1, bucket.eligible else {
-                return nil
-            }
-            return (stretchKey: key, cameraID: bucket.ids[0])
-        }
     }
 
     /// Builds a duration-seconds lookup map keyed by source ID, raw path, and canonical path.
@@ -2545,7 +2610,7 @@ public enum CompositeRegions {
 
                     let canAbsorbEmptyGap = (first.isUnsure || candidate.isUnsure) && (!groupHasMedia || !candHasMedia)
                     let sameAnswer = groupHasMedia && candHasMedia && sameRowSignature(groupSources, candSources)
-                        && groupNote != suddenChangeNote && candidate.note != suddenChangeNote
+                        && [groupNote, candidate.note].allSatisfy { $0 != suddenChangeNote && $0 != suddenBusyNote }
                     guard canAbsorbEmptyGap || sameAnswer else { break }
 
                     groupEnd = max(groupEnd, candidate.endSeconds)
@@ -2553,7 +2618,7 @@ public enum CompositeRegions {
                         groupSources = candSources
                         groupIgnores = ignoresIn(candidate)
                         groupNote = candidate.note ?? groupNote
-                    } else if groupNote == nil {
+                    } else if groupNote == nil || candidate.note == busyNote && groupNote != suddenBusyNote && groupNote != suddenChangeNote {
                         groupNote = candidate.note
                     }
                     nextIdx += 1
@@ -2568,12 +2633,19 @@ public enum CompositeRegions {
                     return CompositePrivacyIssue.CameraOption(id: cam.id, label: display)
                 }
 
-                let summary = describeStretchSummary(
+                var summary = describeStretchSummary(
                     screens: screens,
                     cameras: cameras,
                     ignores: groupIgnores,
                     note: groupNote
                 )
+                if !groupSources.isEmpty {
+                    if groupNote == suddenChangeNote || groupNote == suddenBusyNote { summary += ". Someone may have appeared" }
+                    if groupNote == busyNote || groupNote == suddenBusyNote {
+                        summary += ". So much moves here that someone could appear unnoticed: watch all of it, from "
+                            + "\(LuttyTimeFormat.clock(groupStart)) to \(LuttyTimeFormat.clock(groupEnd, rounding: .up)), before you show it"
+                    }
+                }
                 let startKey = Int64((groupStart * 100).rounded())
                 let endKey = Int64((groupEnd * 100).rounded())
                 issues.append(CompositePrivacyIssue(

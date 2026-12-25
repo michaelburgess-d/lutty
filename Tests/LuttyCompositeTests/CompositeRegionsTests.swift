@@ -302,7 +302,7 @@ struct CompositeRegionsTests {
                     CompositeRegionPanelMetrics(rect: camRect, flatness: 0.20, edgeSharpness: 0.10, textureEnergy: 0.60),
                 ],
                 predetectedPanels: [screenRect, camRect],
-                tileThumbnails: thumb.map { [CompositeRegionTileThumbnail(rect: camRect, luma: $0)] } ?? []
+                tileThumbnails: thumb.map { [CompositeRegionTileThumbnail(rect: camRect, colours: $0)] } ?? []
             )
         }
         let learnerSample = CompositeRegionSampleObservation(
@@ -473,7 +473,7 @@ struct CompositeRegionsTests {
         )
         #expect(tinyScreenClass.role != .screen)
 
-        // 12. This Is Me carries across stretches only by exact name, never by position, and NEVER overwrites Keep Covered.
+        // 12. This Is Me answers for its own part only, and never overwrites Keep Covered.
         let s1Alex = CompositeRegionStretch(
             id: "stretch-1", startSeconds: 0, endSeconds: 5,
             regions: [
@@ -504,7 +504,7 @@ struct CompositeRegionsTests {
         )
         let confirmed = multiNameProject.settingPresenter(sourceID: "s1-camera-1")
         #expect(CompositeRegions.stretchState(in: confirmed, sourcePath: "/tmp/names.mp4", atNativeSeconds: 2.0)?.confirmedCameraID == "s1-camera-1")
-        #expect(CompositeRegions.stretchState(in: confirmed, sourcePath: "/tmp/names.mp4", atNativeSeconds: 7.0)?.confirmedCameraID == "s2-camera-1")
+        #expect(CompositeRegions.stretchState(in: confirmed, sourcePath: "/tmp/names.mp4", atNativeSeconds: 7.0)?.confirmedCameraID == nil)
         #expect(CompositeRegions.stretchState(in: confirmed, sourcePath: "/tmp/names.mp4", atNativeSeconds: 12.0)?.confirmedCameraID == nil)
         #expect(CompositeRegions.shownRects(in: confirmed, sourcePath: "/tmp/names.mp4", atNativeSeconds: 12.0).isEmpty)
 
@@ -848,7 +848,8 @@ struct CompositeRegionsTests {
                 CompositeRegionPanelMetrics(rect: camera, flatness: 0.20, edgeSharpness: 0.10, textureEnergy: 0.60),
             ],
             predetectedPanels: [screen, camera],
-            suddenChange: tileInCamera ? CompositeRect(x: 0.78, y: 0.30, width: 0.10, height: 0.18) : nil
+            changedAreas: tileInCamera
+                ? [CompositeRegionChangedArea(rect: CompositeRect(x: 0.78, y: 0.30, width: 0.10, height: 0.18), share: 0.018, isTile: true)] : []
         )
     }
 
@@ -911,6 +912,33 @@ struct CompositeRegionsTests {
         let camera = try #require(issue.cameraOptions.first?.id)
         project = project.answeringPrivacyIssue(issue, with: .confirmCamera(sourceID: camera))
         #expect(project.scenes.last?.cameraSourceID == camera)
+    }
+
+    /// "This Is Me" on a row of two parts with the same name shows the teacher in both, and never the screen.
+    @Test(arguments: [true, false])
+    func oneAnswerCoversTheWholeRow(withScreen: Bool) throws {
+        let screen = CompositeRect(x: 0.02, y: 0.05, width: 0.70, height: 0.90)
+        let teacher = CompositeRect(x: 0.74, y: 0.05, width: 0.24, height: 0.45)
+        func part(_ id: String, _ start: Double, _ end: Double) -> CompositeRegionStretch {
+            var regions = [CompositeDetectedRegion(id: id + "-camera", role: .camera, rect: teacher, label: "Camera · Maya Ross")]
+            if withScreen { regions.append(CompositeDetectedRegion(id: id + "-screen", role: .screen, rect: screen, confidence: 0.98)) }
+            return CompositeRegionStretch(id: id, startSeconds: start, endSeconds: end, regions: regions)
+        }
+        var project = CompositeProject.fromSingleRecording(
+            recordingPath: "/tmp/class.mp4",
+            stretches: [part("a", 0, 8),
+                        CompositeRegionStretch(id: "gap", startSeconds: 8, endSeconds: 10, regions: [], isUnsure: true),
+                        part("b", 10, 30)],
+            durationSeconds: 30, hasAudio: false, hideIgnoredRegions: true,
+            checkedRanges: [CompositeCheckedTimeRange(startSeconds: 0, endSeconds: 30)])
+        let issues = CompositeRegions.privacyIssues(in: project)
+        #expect(issues.count == 1)
+        let issue = try #require(issues.first)
+        project = project.answeringPrivacyIssue(issue, with: .confirmCamera(sourceID: try #require(issue.cameraOptions.first?.id)))
+        #expect(CompositeRegions.exportPrivacyBlocker(for: project) == nil)
+        for (time, shown) in [(4.0, [teacher]), (9, []), (20, [teacher])] {
+            #expect(CompositeRegions.shownRects(in: project, sourcePath: "/tmp/class.mp4", atNativeSeconds: time) == shown)
+        }
     }
 
     @Test func audioCarrierRebalanceAndUniqueIgnoreIDs() throws {
@@ -977,6 +1005,70 @@ struct CompositeRegionsTests {
 
 @Suite(.serialized, .tags(.media), .mediaTest, .timeLimit(.minutes(2)))
 struct CompositeRegionsTestsMedia {
+
+    enum Arrival: CaseIterable, Sendable { case fading, small, faint, besideMovement }
+
+    /// Someone who appears over a film that plays, or over anything else that keeps moving, can't be told from the
+    /// movement. The part is one question that says so, with its times, and nothing exports until it is answered.
+    @Test func constantMovementIsAskedAboutOnce() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("film-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let slide = try renderSlideRGBABytes(width: 480, height: 270, lines: [
+            "Lesson 4: Optics and Refraction", "Snell's Law connects angles of light", "Measure the index in glass and water"])
+        let url = dir.appendingPathComponent("film.mp4")
+        try await writeTestVideo(to: url, width: 480, height: 270, frameRate: FrameRate(numerator: 12), frameCount: 120, colorForPixel: { frame, x, y in
+            if (30..<320).contains(x), (150..<245).contains(y) {
+                if (72..<84).contains(frame), (150..<250).contains(x), (165..<225).contains(y) { return (235, 30, 225) }
+                return (x + y + frame * 20) / 50 % 2 == 0 ? (30, 60, 120) : (190, 210, 120)
+            }
+            let offset = (y * 480 + x) * 4
+            return (slide[offset], slide[offset + 1], slide[offset + 2])
+        })
+        let found = try await CompositeAnalysis.detectRegions(at: url)
+        let project = CompositeProject.fromSingleRecording(
+            recordingPath: url.path, stretches: found.stretches, durationSeconds: 10, hasAudio: false,
+            hideIgnoredRegions: true, checkedRanges: found.checkedRanges)
+        let issues = CompositeRegions.privacyIssues(in: project)
+        #expect(issues.count <= 3)
+        #expect(issues.contains { $0.startSeconds < 6 && ($0.endSeconds ?? 0) > 6.9 && $0.message.contains("unnoticed: watch all of it, from 0:0") })
+        #expect(CompositeRegions.shownRects(in: project, sourcePath: url.path, atNativeSeconds: 6.5).isEmpty)
+        #expect(CompositeRegions.exportPrivacyBlocker(for: project) != nil)
+    }
+
+    /// Someone's tile over the shared screen, between two regular looks, starts a part of its own however it arrives, so
+    /// nobody approves the screen without it being listed.
+    @Test(arguments: Arrival.allCases)
+    func aTileOverTheScreenStartsAPartOfItsOwn(arrival: Arrival) async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("tile-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let slide = try renderSlideRGBABytes(width: 480, height: 270, lines: [
+            "Lesson 4: Optics and Refraction", "Snell's Law connects angles of light", "Measure the index in glass and water"])
+        let url = dir.appendingPathComponent("class.mp4")
+        let isSmall = arrival == .small
+        let columns = isSmall ? 270..<318 : 200..<320, rows = isSmall ? 190..<217 : 160..<230
+        // There from 2.5 s to 3.5 s, between the looks at 2 s and 4 s.
+        try await writeTestVideo(to: url, width: 480, height: 270, frameRate: FrameRate(numerator: 12), frameCount: 84, colorForPixel: { frame, x, y in
+            let offset = (y * 480 + x) * 4
+            let under = (slide[offset], slide[offset + 1], slide[offset + 2])
+            if arrival == .besideMovement, (360..<400).contains(x), (20 + frame % 12 * 12..<80 + frame % 12 * 12).contains(y) {
+                return (200, 200, 200)
+            }
+            guard (30..<42).contains(frame), columns.contains(x), rows.contains(y) else { return under }
+            let tile: (UInt8, UInt8, UInt8) = arrival == .faint ? (57, 188, 77) : (235, 30, 225)
+            let share = arrival == .fading ? min(1, Double(frame - 29) / 8) : 1
+            func mix(_ a: UInt8, _ b: UInt8) -> UInt8 { UInt8(Double(a) * (1 - share) + Double(b) * share) }
+            return (mix(under.0, tile.0), mix(under.1, tile.1), mix(under.2, tile.2))
+        })
+        let found = try await CompositeAnalysis.detectRegions(at: url)
+        let shown = found.stretches.filter { !$0.regions.isEmpty }
+        #expect(shown.contains { $0.startSeconds < 1 && $0.regions.contains { $0.role == .screen } })
+        // No part with something to show runs from before the tile into it.
+        #expect(!shown.contains { $0.startSeconds < 2.45 && $0.endSeconds > 2.9 })
+        #expect(shown.contains { $0.note == CompositeRegions.suddenChangeNote })
+    }
+
     @Test func regionsOfOneRecordingAreExactAndHiddenOnesNeverReachTheMovie() async throws {
         let dir = try makeRegionsTempDir("LuttyCompositeRegionsMedia")
         defer { try? FileManager.default.removeItem(at: dir) }

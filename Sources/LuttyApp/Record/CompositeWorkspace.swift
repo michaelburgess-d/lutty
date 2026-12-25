@@ -3739,47 +3739,18 @@ final class CompositeWorkspace: ObservableObject {
         }
     }
 
-    /// Marks `id` as "This Is Me" in the active draft stretch and carries that choice to other unchecked,
-    /// non-unsure stretches ONLY when the same non-generic participant name label is read there and never
-    /// appears twice simultaneously anywhere in the recording.
+    /// Marks `id` as "This Is Me" in the active draft stretch only. The other parts are asked about on their own.
     func setPresenterRegion(id: String) {
         guard !regionDraftStretches.isEmpty else { return }
         let activeIdx = min(max(0, selectedStretchIndex), regionDraftStretches.count - 1)
         guard let activeRegionIdx = regionDraftStretches[activeIdx].regions.firstIndex(where: { $0.id == id && $0.role == .camera }) else {
             return
         }
-        let targetName = CompositeRegions.normalizedParticipantName(from: regionDraftStretches[activeIdx].regions[activeRegionIdx].label)
-
-        func applyPresenter(in sIdx: Int, cameraIndex rIdx: Int) {
-            let matchedID = regionDraftStretches[sIdx].regions[rIdx].id
-            for idx in regionDraftStretches[sIdx].regions.indices {
-                if regionDraftStretches[sIdx].regions[idx].role == .camera {
-                    regionDraftStretches[sIdx].regions[idx].isPresenter = (idx == rIdx)
-                }
-            }
-            regionDraftStretches[sIdx].confirmedCameraID = matchedID
-            regionDraftStretches[sIdx].review = .shownAsFound
+        for idx in regionDraftStretches[activeIdx].regions.indices where regionDraftStretches[activeIdx].regions[idx].role == .camera {
+            regionDraftStretches[activeIdx].regions[idx].isPresenter = (idx == activeRegionIdx)
         }
-
-        applyPresenter(in: activeIdx, cameraIndex: activeRegionIdx)
-
-        var candidates: [(stretchKey: Int, cameraID: String, label: String?, isEligibleStretch: Bool)] = []
-        for sIdx in regionDraftStretches.indices {
-            let st = regionDraftStretches[sIdx]
-            let eligible = !st.isUnsure && (st.review == nil || st.review == .notChecked)
-            for reg in st.regions where reg.role == .camera {
-                candidates.append((stretchKey: sIdx, cameraID: reg.id, label: reg.label, isEligibleStretch: eligible))
-            }
-        }
-        for carry in CompositeRegions.presenterCarryoverTargets(
-            targetName: targetName,
-            targetStretchKey: activeIdx,
-            candidates: candidates
-        ) {
-            if let rIdx = regionDraftStretches[carry.stretchKey].regions.firstIndex(where: { $0.id == carry.cameraID }) {
-                applyPresenter(in: carry.stretchKey, cameraIndex: rIdx)
-            }
-        }
+        regionDraftStretches[activeIdx].confirmedCameraID = id
+        regionDraftStretches[activeIdx].review = .shownAsFound
         selectedRegionID = id
     }
 

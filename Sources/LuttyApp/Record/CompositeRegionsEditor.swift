@@ -968,7 +968,7 @@ struct CompositeRegionsSectionContent: View {
                             .buttonStyle(.plain)
                             .optionTooltip(
                                 "This Is Me",
-                                detail: "Confirm this camera is you. Lutty carries this to other stretches only when the same name is shown."
+                                detail: "Confirm this camera is you in this part. Each other part is asked about on its own."
                             )
                         }
 
@@ -1290,7 +1290,7 @@ struct CompositePrivacyIssueRow: View {
                                     onConfirmCamera(cam.id, false)
                                 }
                                 .buttonStyle(LuttyButtonStyle())
-                                .optionTooltip("This Is Me", detail: "Shows only \(cam.label) here. Carries over only when the same name is read elsewhere.")
+                                .optionTooltip("This Is Me", detail: "Shows only \(cam.label) here, and keeps the screen covered.")
                             }
                         }
                         if let onLookAgain {

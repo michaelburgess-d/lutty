@@ -150,41 +150,103 @@ public enum CompositeAnalysis {
             let width = CVPixelBufferGetWidth(pixels), height = CVPixelBufferGetHeight(pixels)
             let stride = CVPixelBufferGetBytesPerRow(pixels)
             self.time = time
+            // Each point is the mean of four pixels around it, so compression noise doesn't look like a change.
+            let columns = (0..<Self.columns * 2).map { ($0 * 2 + 1) * width / (Self.columns * 4) * 4 }
             colours = [UInt8](unsafeUninitializedCapacity: Self.columns * Self.rows * 3) { buffer, count in
                 for row in 0..<Self.rows {
-                    let line = base + ((row * 2 + 1) * height / (Self.rows * 2)) * stride
+                    let upper = base + ((row * 4 + 1) * height / (Self.rows * 4)) * stride
+                    let lower = base + ((row * 4 + 3) * height / (Self.rows * 4)) * stride
                     for column in 0..<Self.columns {
-                        let pixel = line + ((column * 2 + 1) * width / (Self.columns * 2)) * 4
-                        for channel in 0..<3 { buffer[count + channel] = pixel[channel] }
+                        let left = columns[column * 2], right = columns[column * 2 + 1]
+                        for channel in 0..<3 {
+                            let sum = Int(upper[left + channel]) + Int(upper[right + channel])
+                                + Int(lower[left + channel]) + Int(lower[right + channel])
+                            buffer[count + channel] = UInt8(sum / 4)
+                        }
                         count += 3
                     }
                 }
             }
         }
 
-        /// The share of points that changed, and the box around them with how much of it changed.
-        func change(since other: FrameGlance) -> (share: Double, box: CompositeRect, fill: Double)? {
-            var changed = 0
-            var left = Self.columns, right = -1, top = Self.rows, bottom = -1
+        /// One connected area that changed.
+        struct Area {
+            let box: CompositeRect
+            /// The share of the frame that changed here.
+            let share: Double
+            /// How much of the box changed.
+            let fill: Double
+            /// Whether it is a filled box with straight edges, as a person's tile is and movement in a picture isn't.
+            let isTile: Bool
+            let isRestless: Bool
+            /// Whether movement goes on here that could hide a tile.
+            let isMovement: Bool
+        }
+
+        /// The points where a colour differs by more than `threshold`.
+        func changedPoints(since other: FrameGlance, threshold: Int) -> [Bool] {
+            var isChanged = [Bool](repeating: false, count: Self.columns * Self.rows)
             colours.withUnsafeBufferPointer { new in
                 other.colours.withUnsafeBufferPointer { old in
                     for point in 0..<(Self.columns * Self.rows) {
                         let i = point * 3
-                        guard abs(Int(new[i]) - Int(old[i])) > 40 || abs(Int(new[i + 1]) - Int(old[i + 1])) > 40
-                            || abs(Int(new[i + 2]) - Int(old[i + 2])) > 40 else { continue }
-                        changed += 1
-                        let column = point % Self.columns, row = point / Self.columns
-                        left = min(left, column); right = max(right, column)
-                        top = min(top, row); bottom = max(bottom, row)
+                        guard abs(Int(new[i]) - Int(old[i])) > threshold || abs(Int(new[i + 1]) - Int(old[i + 1])) > threshold
+                            || abs(Int(new[i + 2]) - Int(old[i + 2])) > threshold else { continue }
+                        isChanged[point] = true
                     }
                 }
             }
-            guard changed > 0 else { return nil }
-            let width = right - left + 1, height = bottom - top + 1
-            return (Double(changed) / Double(Self.columns * Self.rows),
-                    CompositeRect(x: Double(left) / Double(Self.columns), y: Double(top) / Double(Self.rows),
-                                  width: Double(width) / Double(Self.columns), height: Double(height) / Double(Self.rows)),
-                    Double(changed) / Double(width * height))
+            return isChanged
+        }
+
+        /// The changed areas, each on its own, so movement in one place doesn't hide a tile that appears in another.
+        /// An area where at least half of the points are `restless` is movement that goes on, not a tile.
+        static func areas(of changed: [Bool], restless: [Bool]) -> [Area] {
+            guard changed.contains(true) else { return [] }
+            let columns = Self.columns, rows = Self.rows
+            var isChanged = changed
+            var areas: [Area] = []
+            var pending: [Int] = []
+            for start in isChanged.indices where isChanged[start] {
+                isChanged[start] = false
+                pending = [start]
+                var next = 0
+                var left = columns, right = -1, top = rows, bottom = -1
+                while next < pending.count {
+                    let point = pending[next]
+                    next += 1
+                    let column = point % columns, row = point / columns
+                    left = min(left, column); right = max(right, column)
+                    top = min(top, row); bottom = max(bottom, row)
+                    if column > 0, isChanged[point - 1] { isChanged[point - 1] = false; pending.append(point - 1) }
+                    if column < columns - 1, isChanged[point + 1] { isChanged[point + 1] = false; pending.append(point + 1) }
+                    if row > 0, isChanged[point - columns] { isChanged[point - columns] = false; pending.append(point - columns) }
+                    if row < rows - 1, isChanged[point + columns] { isChanged[point + columns] = false; pending.append(point + columns) }
+                }
+                guard pending.count >= 6 else { continue }
+                let width = right - left + 1, height = bottom - top + 1
+                let fill = Double(pending.count) / Double(width * height)
+                var isTile = width >= 4 && height >= 3 && pending.count >= 10 && width <= height * 3 && height * 2 <= width * 5
+                    && fill >= (width * height < 40 ? 0.85 : 0.75)
+                let restlessCount = pending.count { restless[$0] }
+                let isRestless = restlessCount * 2 >= pending.count
+                if isTile {
+                    // Rounded corners may be missing.
+                    func isEdge(_ count: Int, of length: Int) -> Bool { count >= min(length - 2, (length * 7 + 9) / 10) }
+                    isTile = isEdge(pending.count { $0 / columns == top }, of: width)
+                        && isEdge(pending.count { $0 / columns == bottom }, of: width)
+                        && isEdge(pending.count { $0 % columns == left }, of: height)
+                        && isEdge(pending.count { $0 % columns == right }, of: height)
+                }
+                areas.append(Area(
+                    box: CompositeRect(x: Double(left) / Double(columns), y: Double(top) / Double(rows),
+                                       width: Double(width) / Double(columns), height: Double(height) / Double(rows)),
+                    share: Double(pending.count) / Double(columns * rows), fill: fill, isTile: isTile && !isRestless,
+                    isRestless: isRestless,
+                    isMovement: width >= 4 && height >= 3 && pending.count >= 10 && !(isTile && !isRestless)
+                        && restlessCount * 4 >= pending.count))
+            }
+            return areas
         }
     }
 
@@ -193,7 +255,7 @@ public enum CompositeAnalysis {
     /// face/text and panel analysis on every sampled frame, skipping only when a frame is practically identical
     /// to the last analysed frame under a strict local 16×9 grid check (and never skipping past
     /// `periodicFullAnalysisIntervalSeconds` or at start/end). Every frame between those looks is compared with the one
-    /// before it and one about half a second earlier, and a change big enough to be a person's tile gets its own look. Records actual decoded frame timestamps, scans
+    /// before it and the one last looked at, and a change that may be a person's tile gets its own look. Records actual decoded frame timestamps, scans
     /// audio silence bounds, and returns the analyzed `CompositeRegionDetectionResult`.
     public static func detectRegions(
         at recordingURL: URL,
@@ -348,30 +410,94 @@ public enum CompositeAnalysis {
         }
 
         var previousFrame: (buffer: CMSampleBuffer, glance: FrameGlance)?
-        var earlierGlance: FrameGlance?
+        /// The frame at the last regular look, or at the last tile that appeared. A tile that fades or slides in differs
+        /// from it, however little each frame differs from the one before.
+        var lookedGlance: FrameGlance?
+        var lastExtraSec = -Double.infinity
+        /// The points that changed in each half second, newest last.
+        var recentChanges: [[Bool]] = []
+        var recentStartSec = 0.0
 
-        /// Whether this frame needs its own look, after taking one at the last frame before a sudden change. `tile` is
-        /// where a solid tile appeared or went away in one step, which movement in a picture doesn't look like.
-        func change(at glance: FrameGlance) -> (needsLook: Bool, tile: CompositeRect?) {
-            guard let previous = previousFrame else { return (false, nil) }
-            var found: (needsLook: Bool, tile: CompositeRect?) = (false, nil)
-            if let change = glance.change(since: previous.glance), change.share >= 0.008, change.fill >= 0.35 {
-                found = (true, change.fill >= 0.6 ? change.box : nil)
-                if let last = observations.last, previous.glance.time > last.timeSeconds + 1e-4 {
+        /// Points that moved again and again between about 0.5 and 2.5 seconds ago, as someone who gestures or a film does.
+        /// One change alone may be someone who appeared and now leaves.
+        func restlessPoints(adding changed: [Bool], at time: Double) -> [Bool] {
+            if recentChanges.isEmpty || time - recentStartSec >= 0.5 {
+                recentChanges.append(changed)
+                recentStartSec = time
+                if recentChanges.count > 6 { recentChanges.removeFirst() }
+            } else {
+                for point in changed.indices where changed[point] { recentChanges[recentChanges.count - 1][point] = true }
+            }
+            var moves = [Int](repeating: 0, count: changed.count)
+            for moved in recentChanges.dropLast(2) {
+                for point in moved.indices where moved[point] { moves[point] += 1 }
+            }
+            return moves.map { $0 >= 2 }
+        }
+
+        /// Movement since the last look, in a place where a tile could appear unnoticed.
+        var movement: [CompositeRegionChangedArea] = []
+
+        func noteMovement(in areas: [FrameGlance.Area]) {
+            for area in areas where area.isMovement {
+                let rect = preferredTransform.isIdentity ? area.box : .full
+                guard !movement.contains(where: { CompositeRegions.iou($0.rect, rect) > 0.7 }) else { continue }
+                movement.append(CompositeRegionChangedArea(rect: rect, share: area.share, isTile: false, isMovement: true))
+            }
+        }
+
+        func isAlreadyChanging(_ boxes: [CompositeRect], from old: FrameGlance, to new: FrameGlance) -> Bool {
+            guard !boxes.isEmpty else { return false }
+            let changed = new.changedPoints(since: old, threshold: 8)
+            return boxes.contains { box in
+                let columns = Int(box.x * Double(FrameGlance.columns))..<Int(((box.x + box.width) * Double(FrameGlance.columns)).rounded())
+                let rows = Int(box.y * Double(FrameGlance.rows))..<Int(((box.y + box.height) * Double(FrameGlance.rows)).rounded())
+                let count = rows.reduce(0) { total, row in total + columns.count { changed[row * FrameGlance.columns + $0] } }
+                return count * 4 >= rows.count * columns.count
+            }
+        }
+
+        /// Whether this frame needs its own look, after taking one at the last frame before a change in one step.
+        /// `areas` is everything that changed, when a tile may have appeared or gone away.
+        func change(at glance: FrameGlance) -> (needsLook: Bool, areas: [CompositeRegionChangedArea]) {
+            guard let previous = previousFrame, let looked = lookedGlance else { return (false, []) }
+            func listed(_ areas: [FrameGlance.Area], isTile: (FrameGlance.Area) -> Bool) -> [CompositeRegionChangedArea] {
+                guard areas.contains(where: isTile) else { return [] }
+                return areas.map { CompositeRegionChangedArea(rect: $0.box, share: $0.share, isTile: isTile($0)) }
+            }
+            let changed = glance.changedPoints(since: previous.glance, threshold: 16)
+            let restless = restlessPoints(adding: changed, at: glance.time)
+            let quick = FrameGlance.areas(of: changed, restless: restless)
+            noteMovement(in: quick)
+            var found = listed(quick) { $0.isTile }
+            // Someone else in the same tile changes most of it at once, but not always all of it.
+            let strong = FrameGlance.areas(of: glance.changedPoints(since: previous.glance, threshold: 40), restless: restless)
+                .filter { $0.share >= 0.008 }
+            if found.isEmpty { found = listed(strong) { $0.fill >= 0.6 && $0.share >= 0.03 && !$0.isRestless } }
+            if !found.isEmpty || strong.contains(where: { $0.fill >= 0.35 && !$0.isRestless }) {
+                // A tile that fades in may already show faintly in the frame before.
+                if let last = observations.last, previous.glance.time > last.timeSeconds + 1e-4,
+                   !isAlreadyChanging(found.filter(\.isTile).map(\.rect), from: looked, to: previous.glance) {
                     _ = analyzeSampleBuffer(previous.buffer, at: previous.glance.time, forceFull: false, isExtra: true)
                 }
-            } else if let earlierGlance, glance.time - earlierGlance.time >= 0.5 {
-                if let change = glance.change(since: earlierGlance), change.share >= 0.02 { found.needsLook = true }
-            } else {
-                return found
+                lookedGlance = glance
+                return (true, found)
             }
-            earlierGlance = glance
-            return found
+            let slow = FrameGlance.areas(of: glance.changedPoints(since: looked, threshold: 24), restless: restless)
+            noteMovement(in: slow)
+            found = listed(slow) { $0.isTile }
+            if !found.isEmpty {
+                lookedGlance = glance
+                return (true, found)
+            }
+            let needsLook = slow.contains { $0.share >= 0.008 } && glance.time - max(looked.time, lastExtraSec) >= 0.5
+            if needsLook { lastExtraSec = glance.time }
+            return (needsLook, [])
         }
 
         /// `isExtra` looks fall between the regular ones and don't count towards how much was looked at.
         func analyzeSampleBuffer(_ sampleBuffer: CMSampleBuffer, at actualSec: Double, forceFull: Bool,
-                                 suddenChange: CompositeRect? = nil, isExtra: Bool = false) -> Bool {
+                                 changedAreas: [CompositeRegionChangedArea] = [], isExtra: Bool = false) -> Bool {
             guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer),
                   let cgImage = renderAnalysisCGImage(
                       from: pixelBuffer,
@@ -411,7 +537,8 @@ public enum CompositeAnalysis {
                 lastFullSec = actualSec
                 lastFullRaster = compareRaster
             }
-            observation.suddenChange = suddenChange
+            observation.changedAreas = changedAreas + movement
+            movement = []
 
             if let prev = observations.last, abs(prev.timeSeconds - actualSec) < 1e-4 {
                 observations[observations.count - 1] = observation
@@ -422,7 +549,7 @@ public enum CompositeAnalysis {
                 decodedScanTimes.append(actualSec)
                 lastSampledSec = actualSec
             }
-            observation.suddenChange = nil
+            observation.changedAreas = []
             lastSampledObservation = observation
             sawDecodeFailureSinceLastSample = false
             return true
@@ -478,15 +605,15 @@ public enum CompositeAnalysis {
                     lastDecodedEndSec = max(lastDecodedEndSec, min(durationSeconds, actualSec + frameDur))
 
                     let glance = CMSampleBufferGetImageBuffer(sampleBuffer).flatMap { FrameGlance($0, at: actualSec) }
-                    let seen: (needsLook: Bool, tile: CompositeRect?) = glance.map { change(at: $0) } ?? (false, nil)
-                    let suddenChange = seen.tile.map { preferredTransform.isIdentity ? $0 : .full }
+                    let seen: (needsLook: Bool, areas: [CompositeRegionChangedArea]) = glance.map { change(at: $0) } ?? (false, [])
+                    let changedAreas = seen.areas.isEmpty || preferredTransform.isIdentity
+                        ? seen.areas : [CompositeRegionChangedArea(rect: .full, share: 1, isTile: true)]
                     previousFrame = glance.map { (sampleBuffer, $0) }
-                    if earlierGlance == nil { earlierGlance = glance }
 
                     if lastSampledSec != nil && actualSec < nextTargetTime - 1e-4 {
                         if seen.needsLook {
                             _ = analyzeSampleBuffer(sampleBuffer, at: actualSec, forceFull: false,
-                                                    suddenChange: suddenChange, isExtra: true)
+                                                    changedAreas: changedAreas, isExtra: true)
                         }
                         // Only hold the final trailing buffer near EOF so normal scanning holds zero buffers.
                         if actualSec >= max(0.0, durationSeconds - effectiveStep) {
@@ -496,6 +623,7 @@ public enum CompositeAnalysis {
                     }
 
                     trailingBuffer = nil
+                    lookedGlance = glance
                     if !sawDecodeFailureSinceLastSample,
                        let prevSec = lastSampledSec,
                        let prevObs = lastSampledObservation,
@@ -505,7 +633,7 @@ public enum CompositeAnalysis {
                     }
 
                     let isFirst = (lastSampledSec == nil)
-                    _ = analyzeSampleBuffer(sampleBuffer, at: actualSec, forceFull: isFirst, suddenChange: suddenChange)
+                    _ = analyzeSampleBuffer(sampleBuffer, at: actualSec, forceFull: isFirst, changedAreas: changedAreas)
                     nextTargetTime = actualSec + effectiveStep
                     progress?(0.90 * min(1.0, actualSec / durationSeconds))
                 }
@@ -520,7 +648,7 @@ public enum CompositeAnalysis {
                         if pts.isNumeric, pts.seconds.isFinite {
                             let trailingSec = min(durationSeconds, max(0.0, pts.seconds))
                             if lastSampledSec == nil || trailingSec > (lastSampledSec ?? -1.0) + 0.05 {
-                                _ = analyzeSampleBuffer(trailing, at: trailingSec, forceFull: true)
+                                _ = analyzeSampleBuffer(trailing, at: trailingSec, forceFull: false)
                             }
                         }
                     }
@@ -847,7 +975,7 @@ public enum CompositeAnalysis {
         return Double(totalChangedPixels) / Double(pixelCount) < 0.005
     }
 
-    /// Extracts an 8×8 luma thumbnail for one panel so `CompositeRegions` can spot person changes even
+    /// Extracts an 8×8 colour thumbnail for one panel so `CompositeRegions` can spot person changes even
     /// when a name label disappears.
     private static func extractTileThumbnail(
         _ rect: CompositeRect,
@@ -863,28 +991,26 @@ public enum CompositeAnalysis {
         let ph = max(1, y1 - y0)
 
         var values: [UInt8] = []
-        values.reserveCapacity(64)
+        values.reserveCapacity(64 * 3)
         for gy in 0..<8 {
             let sy0 = y0 + (gy * ph) / 8
             let sy1 = max(sy0 + 1, y0 + ((gy + 1) * ph) / 8)
             for gx in 0..<8 {
                 let sx0 = x0 + (gx * pw) / 8
                 let sx1 = max(sx0 + 1, x0 + ((gx + 1) * pw) / 8)
-                var sum: Float = 0
+                var sums = [0, 0, 0]
                 var count = 0
                 for y in sy0..<min(y1, sy1) {
                     let row = y * w
                     for x in sx0..<min(x1, sx1) {
-                        sum += raster.luma[row + x]
+                        for channel in 0..<3 { sums[channel] += Int(raster.rgba[(row + x) * 4 + channel]) }
                         count += 1
                     }
                 }
-                let mean = count > 0 ? (sum / Float(count)) : 0
-                let byte = UInt8(max(0, min(255, Int((mean * 255.0).rounded()))))
-                values.append(byte)
+                for sum in sums { values.append(UInt8(count > 0 ? sum / count : 0)) }
             }
         }
-        return CompositeRegionTileThumbnail(rect: rect, luma: values)
+        return CompositeRegionTileThumbnail(rect: rect, colours: values)
     }
 
     // MARK: - Per-Frame Pixel & Vision Analysis
