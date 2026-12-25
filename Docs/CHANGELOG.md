@@ -4,6 +4,12 @@ Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet u
 
 ## Unreleased
 
+- **A stopped screen comes back** — Stream restarts a dropped screen feed once while on air. If it can't, Lutty removes the frozen picture, marks Screen not ready, and offers Restart Screen and Choose Screen.
+- **Your class setup is remembered** — New Live Stream projects start on the layout you last taught with, and Choose Screen… opens your saved screens.
+- **Live Stream and Composite changes are kept** — Closing a project with changed slides, layout or stream settings asks you to save.
+- **Steadier live classes** — A lost camera's picture is removed, you're told once, and it comes back when the camera does. Lutty keeps the Mac awake on air, finishes a recording before the Mac sleeps, and pauses analysis while you're on air or recording.
+- **Improved drafts keep your edits** — The draft remembers only what it changed, so you can turn parts off or compare with the original. It trims silence only when every voice is silent, and never crops the camera.
+- **Callouts** — Add text, boxes and arrows to a Composite.
 - **Copy for WhatsApp** — Press Shift-Command-E to export and copy in one step, then paste. Lutty warns you when a clip is over 16 MB. Instagram photos now fill the frame around the people in them.
 - **Photos and iPhone on the Camera page** — Choose Photos or iPhone at the top to pick, style and send your newest photos and clips. Originals are never changed.
 - **The newest picture comes first** — Camera opens on the newest picture, and 1 shows the five-star ones. `camera latest` takes the newest photo, and `--starred` the newest five-star one.
@@ -41,6 +47,7 @@ Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet u
 - **Snapshots** — Keep a named copy of a photo or video's edit in History, and go back to it whenever you like.
 - **Read an open project** — `lutty-cli` can now read a project while it is open in Lutty, as it was last saved.
 - **Workflows record Composite** — Scene and title card edits are now recorded, and Undo takes a recorded step back.
+- **Lutty Snap for iPhone** — Written and building, but not yet tried on a phone.
 
 ## v2.2.0 — 2026-12-23
 

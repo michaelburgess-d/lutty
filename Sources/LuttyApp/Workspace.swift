@@ -445,6 +445,8 @@ final class Workspace: ObservableObject {
     private var lastObservedRetouchBrushDefaults = LuttySettings.shared.retouchBrushDefaults
     var recordSectionObserver: AnyCancellable?
     var recordStatusObserver: AnyCancellable?
+    var recordSetupObserver: AnyCancellable?
+    var recordSetupWatch = ProjectRecordSetupWatch()
     var recordLiveTrayObserver: AnyCancellable?
     var compositeReturnContextObserver: AnyCancellable?
     private var compositeReturnURLObserver: AnyCancellable?

@@ -9,14 +9,17 @@ All are described in [what to fix first](../Plans/scenarios/investigation.md), w
 - **Don't share a tidied class recording.** With Hide Others on, learners' faces and names can still appear full size. Being fixed on `stream/recording`.
 - **Cutting a break out of a class** can leave minutes of black picture, reported as a success. Being fixed on `stream/recording`.
 - **Cutting one file of a take** puts camera and screen out of step, without a warning. Being fixed on `stream/recording`.
-- **An unsaved Live Stream project can close without asking,** and lose its slides, content and layout. Save the project before a class. Being fixed on `stream/recording`.
-- **The shared screen can freeze on air** while Lutty says all is well. Being fixed on `stream/recording`.
-- **The Zoom advice is wrong.** Leave "Optimize for video clip" off when sharing code.
-- **A failed export can report success** to the command line, and one export never ended. Being fixed on `stream/protect`.
-- **The command line can't undo** looks, Auto or light and colour changes it made in a project. Being fixed on `stream/protect`.
+- **An export that stops making progress** never ends by itself. Being fixed on `stream/protect`.
 - **Drone clips:** Lutty offers to stabilise clips the drone already steadied, which makes them worse. Silent clips are marked down when finding Moments. Originals dragged out of Media still hold the location and serial number.
-- **WhatsApp exports of 60 fps clips look soft,** because every frame is kept in a small file. Being fixed on `stream/shoot`.
 - **Style & Send orders two cameras by file name,** not by the time taken. Being fixed on `stream/shoot`.
+
+## Lutty Snap for iPhone (Plan 190) · 25 December 2026
+
+- **Not tried on a phone:** speed, heat, colour, Photos access, gestures, large text, VoiceOver, the Action button and WhatsApp. `Scripts/snap/phone.py` is untested too.
+- **Making a clip may be slow:** on a busy Mac, 15 seconds of 4K HDR took 20 seconds. The target is 5 on the phone. Snap starts early to hide some of it.
+- **The trim screen** shows single frames and can't play the clip.
+- **Looks from the Mac by AirDrop** aren't built.
+- **A photo chosen with All Photos** when Photos access is refused isn't kept in Sent.
 
 ## Photos, iPhone and Copy for WhatsApp (Plan 191) · 25 December 2026
 
@@ -54,6 +57,15 @@ All are described in [what to fix first](../Plans/scenarios/investigation.md), w
 - **No test covers** undo within half a second, interrupted drags or switching clips during a drag.
 - **Preview not compared:** exports of clips without shot volumes are identical to v2.2.0, but the preview was not compared.
 
+## Live classes, drafts and callouts · 25 December 2026
+
+- **Not tried on real hardware:** losing a camera or screen on air, changing displays, sleep and wake. By hand: attach slides in a new Live Stream project and press ⌘W, which should ask to save; on air, unplug the camera and plug it in; on air, sleep and wake the Mac.
+- **Callouts** don't show in Composite thumbnails, which also show the original while comparing. One exactly at the trim start stays put when the trim is turned off. Selecting a scene doesn't clear a selected callout.
+- **All Sources** with Screen set to None records the main display.
+- **Attached slides** aren't cleared when switching projects.
+- **A missing overlay picture** still counts as ready in Stream, and makes it redraw every frame.
+- **`lutty-cli --workflow --workspace`** doesn't pass Video edits to the draft step. Fixed with the take cutting still to come.
+
 ## Level Dialogue, ducking and Composite sound (Plans 21 and 141) · 25 December 2026
 
 - **Needs a person listening:** nobody has heard any of this yet. Noise taken for speech could dip the music.
@@ -85,7 +97,6 @@ All are described in [what to fix first](../Plans/scenarios/investigation.md), w
 - **Two exports at once** can leave the older one's preset as the one Quick Export repeats.
 - **Quick export with `--project`** says no previous export is saved. Use `export run`.
 - **Undoing Unlink Look** links the files again even if their looks have since been changed separately.
-- **An export that stops making progress** never ends by itself yet, in the app or the command line.
 - **A virtual copy can be lost through History:** jump back to before it was made while its original is out of the project, then jump forward again. Fixed in Protect's next batch.
 - **Transcript editing, virtual copies, following moved files and undo between commands** haven't been tried by a person in the app.
 - **Very large photos** are decoded in full to check them, on the shared thread pool.
