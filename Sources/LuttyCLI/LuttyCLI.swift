@@ -485,6 +485,7 @@ struct LuttyCLI {
         "transcript analyze",
         "transcript show",
         "transcript review",
+        "transcript export",
         "motion show",
         "fx list",
         "history list",

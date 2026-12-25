@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -1257,4 +1258,88 @@ def transcript_editing(cli, root):
     restored_timeline = cli.call("timeline", "inspect")
     assert len(restored_timeline["segments"]) == 1, restored_timeline
     assert abs(restored_timeline["totalDuration"] - initial_duration) < 0.01, (restored_timeline, initial_duration)
+
+    # 6. Save captions and the transcript. Their words and times are the edited video's.
+    file_fixture = root / "file-fixture.json"
+    file_fixture.write_text(json.dumps({
+        "language": "en-GB",
+        "tokens": [
+            {"text": "Open", "startSeconds": 0.10, "endSeconds": 0.40},
+            {"text": "um", "startSeconds": 0.42, "endSeconds": 0.80},
+            {"text": "the", "startSeconds": 0.80, "endSeconds": 1.20},
+            {"text": "file.", "startSeconds": 1.25, "endSeconds": 1.60},
+            {"text": "Then", "startSeconds": 2.60, "endSeconds": 2.80},
+            {"text": "save", "startSeconds": 2.85, "endSeconds": 3.30},
+            {"text": "it.", "startSeconds": 3.35, "endSeconds": 3.70},
+        ],
+    }))
+    file_env = {"LUTTY_TRANSCRIPT_FIXTURE": str(file_fixture)}
+    vtt = root / "dialogue.vtt"
+    markdown = root / "dialogue.md"
+
+    def export(kind, path, *flags, expected=None):
+        return cli.call("transcript", "export", "--format", kind, "--output", path, *flags,
+                        env_overrides=file_env, expected=expected)
+
+    def captions():
+        export("vtt", vtt, "--overwrite")
+        return vtt.read_text(encoding="utf-8")
+
+    # Nothing is written before the clip is transcribed.
+    assert "transcript analyze" in export("vtt", vtt, expected=("E_OPERATION", 1))
+    assert not vtt.exists()
+    cli.call("transcript", "analyze", env_overrides=file_env)
+
+    # Cut 0.5 to 0.875 s: most of "um" goes, and most of "the" stays.
+    cli.call("timeline", "split", "0.5")
+    cli.call("timeline", "split", "0.875")
+    cut_out = cli.call("timeline", "inspect")["segments"][1]
+    assert cut_out["sourceStart"] == 0.5 and cut_out["sourceEnd"] == 0.875, cut_out
+    cli.call("timeline", "delete", cut_out["id"])
+    before_export = digest(cli.workspace)
+    saved = export("vtt", vtt)
+    assert saved["output"] == str(vtt) and saved["format"] == "vtt", saved
+    after_cut = ("WEBVTT\n\n00:00:00.100 --> 00:00:01.225\nOpen the file.\n\n"
+                 "00:00:02.225 --> 00:00:03.325\nThen save it.\n")
+    assert vtt.read_text(encoding="utf-8") == after_cut
+    found = cli.call("frames", "find", "--srt", vtt, without_workspace=True)
+    assert not found["warnings"], found
+    assert [(cue["start"], cue["end"], cue["text"]) for cue in found["matches"]] == [
+        (0.1, 1.225, "Open the file."), (2.225, 3.325, "Then save it."),
+    ], found
+    export("markdown", markdown)
+    assert markdown.read_text(encoding="utf-8") == (
+        "# dialogue\n\n**00:00:00** Open the file.\n\n**00:00:02** Then save it.\n"
+    )
+
+    # A file already there stays without --overwrite, and the extension must match the format.
+    vtt.write_text("mine")
+    export("vtt", vtt, expected=("E_EXISTS", 1))
+    assert vtt.read_text() == "mine"
+    export("vtt", clip, "--overwrite", expected=("E_USAGE", 2))
+    assert captions() == after_cut
+    assert digest(cli.workspace) == before_export
+
+    # A freeze and a slower shot move the words after them.
+    cli.call("timeline", "freeze", "2.0", "--duration", "0.5")
+    assert "00:00:02.725 --> 00:00:03.825\nThen save it.\n" in captions()
+    cli.call("history", "undo")
+    cli.call("timeline", "speed", "1", "0.5")
+    slowed = captions()
+    assert slowed == ("WEBVTT\n\n00:00:00.100 --> 00:00:01.950\nOpen the file.\n\n"
+                      "00:00:03.950 --> 00:00:06.150\nThen save it.\n"), slowed
+
+    # Words in a silent shot are left out. With none left, the file already there is unchanged.
+    cli.call("timeline", "speed", "1", "1", "--pitch", "mute")
+    only_first = captions()
+    assert only_first == "WEBVTT\n\n00:00:00.100 --> 00:00:01.100\nOpen\n", only_first
+    cli.call("timeline", "speed", "0", "1", "--pitch", "mute")
+    assert "can be heard" in export("vtt", vtt, "--overwrite", expected=("E_OPERATION", 1))
+    assert vtt.read_text(encoding="utf-8") == only_first
+
+    # A transcript of an earlier version of the file isn't used.
+    os.utime(clip, (1, 1))
+    assert "version of the video" in export("vtt", vtt, "--overwrite", expected=("E_OPERATION", 1))
+    assert vtt.read_text(encoding="utf-8") == only_first
+    assert sorted(path.name for path in root.glob("*.vtt")) == ["dialogue.vtt"]
     assert digest(clip) == original_digest

@@ -88,7 +88,8 @@ struct WorkspaceOperation {
         if id == "timeline inspect" {
             return try await inspectTimeline()
         }
-        if id == "transcript analyze" || id == "transcript show" || id == "transcript review" {
+        if id == "transcript analyze" || id == "transcript show" || id == "transcript review"
+            || id == "transcript export" {
             return try await TranscriptCommands.run(command, state: state)
         }
         if id == "motion show" {

@@ -306,6 +306,8 @@ struct Command {
               values: ["file", "min-pause", "from", "through"]),
         .init("transcript apply REVIEW_PATH --ids ID,ID [--file PATH] [--accept-estimated]", 1...1,
               values: ["ids", "file"], flags: ["accept-estimated"]),
+        .init("transcript export --format vtt|markdown --output PATH [--file PATH] [--overwrite]",
+              values: ["format", "output", "file"], flags: ["overwrite"]),
         .init("motion preset none|ken-burns-in|ken-burns-out|drift-left|drift-right|punch-in|dynamic-zoom [--playhead SECONDS] [--file PATH]",
               1...1, values: ["playhead", "file"]),
         .init("motion keyframe set scale|pan-x|pan-y|rotation|opacity --at SECONDS --value NUMBER [--easing linear|ease-in|ease-out|ease-in-out|smooth|hold] [--file PATH]",
