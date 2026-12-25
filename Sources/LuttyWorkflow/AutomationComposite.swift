@@ -15,7 +15,7 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
     /// Whether this step needs a version 20 workflow.
     var changesScenes: Bool {
         switch change {
-        case .scenes, .titleCardLength: true
+        case .scenes, .titleCardLength, .annotations: true
         default: false
         }
     }
@@ -43,6 +43,8 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
         case scenes([CompositeScene], layouts: [CompositeLayout])
         /// How long the title card that starts at `atSeconds` shows. What follows it moves too.
         case titleCardLength(seconds: Double, atSeconds: Double)
+        /// Every timed teaching annotation as an edit left it.
+        case annotations([CompositeAnnotation])
 
         private enum CodingKeys: String, CodingKey {
             case kind
@@ -67,6 +69,7 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             case hideIgnoredRegionsOverride
             case scenes
             case layouts
+            case annotations
         }
 
         private enum Kind: String, Codable {
@@ -80,6 +83,7 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             case cleanupPreset
             case scenes
             case titleCardLength
+            case annotations
         }
 
         public init(from decoder: Decoder) throws {
@@ -148,6 +152,8 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
                     seconds: try container.decode(Double.self, forKey: .durationSeconds),
                     atSeconds: try container.decode(Double.self, forKey: .atSeconds)
                 )
+            case .annotations:
+                self = .annotations(try container.decode([CompositeAnnotation].self, forKey: .annotations))
             }
         }
 
@@ -199,6 +205,9 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
                 try container.encode(Kind.titleCardLength, forKey: .kind)
                 try container.encode(seconds, forKey: .durationSeconds)
                 try container.encode(atSeconds, forKey: .atSeconds)
+            case let .annotations(annotations):
+                try container.encode(Kind.annotations, forKey: .kind)
+                try container.encode(annotations, forKey: .annotations)
             }
         }
     }
@@ -343,6 +352,43 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
         case let .titleCardLength(seconds, atSeconds):
             guard seconds.isFinite, seconds > 0, atSeconds.isFinite, atSeconds >= 0 else {
                 throw LuttyError.message("A Composite title card length step needs a positive length and a valid start time.")
+            }
+        case let .annotations(annotations):
+            var seenIDs: Set<String> = []
+            for annotation in annotations {
+                guard !annotation.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    throw LuttyError.message("A Composite annotation step requires non-empty annotation ids.")
+                }
+                guard seenIDs.insert(annotation.id).inserted else {
+                    throw LuttyError.message("Duplicate Composite annotation id '\(annotation.id)'.")
+                }
+                guard annotation.startSeconds.isFinite, annotation.startSeconds >= 0,
+                      annotation.endSeconds.isFinite, annotation.endSeconds > annotation.startSeconds else {
+                    throw LuttyError.message("Composite annotation '\(annotation.id)' needs finite startSeconds < endSeconds.")
+                }
+                guard annotation.fadeInSeconds.isFinite, annotation.fadeInSeconds >= 0,
+                      annotation.fadeOutSeconds.isFinite, annotation.fadeOutSeconds >= 0 else {
+                    throw LuttyError.message("Composite annotation '\(annotation.id)' fades must be finite and non-negative.")
+                }
+                guard CompositeProject.isValidNormalizedRect(annotation.rect) else {
+                    throw LuttyError.message("Composite annotation '\(annotation.id)' rect must be a valid normalised rectangle within 0...1.")
+                }
+                if annotation.kind == .arrow {
+                    if let s = annotation.arrowStart, !s.isNormalized {
+                        throw LuttyError.message("Composite annotation '\(annotation.id)' arrowStart must be within 0...1.")
+                    }
+                    if let e = annotation.arrowEnd, !e.isNormalized {
+                        throw LuttyError.message("Composite annotation '\(annotation.id)' arrowEnd must be within 0...1.")
+                    }
+                }
+                guard annotation.style.strokeWidthFraction.isFinite,
+                      annotation.style.strokeWidthFraction > 0,
+                      annotation.style.strokeWidthFraction <= 0.25,
+                      annotation.style.fillOpacity.isFinite,
+                      (0.0...1.0).contains(annotation.style.fillOpacity),
+                      CompositeRenderer.parseHexColor(annotation.style.colorHex) != nil else {
+                    throw LuttyError.message("Composite annotation '\(annotation.id)' has an invalid style.")
+                }
             }
         }
     }
@@ -496,7 +542,8 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             rebuilt.marks = project.marks
             rebuilt.redoMarkers = project.redoMarkers
             rebuilt.sourceSessionDirectory = project.sourceSessionDirectory
-            return rebuilt
+            rebuilt.annotations = project.annotations.filter(\.anchor.isCanvas)
+            return rebuilt.renumberingStepAnnotations()
 
         case let .cleanupPreset(preset, silenceTrimStart, silenceTrimEnd, hideIgnoredRegionsOverride):
             let silenceTrim: (start: Double?, end: Double?)? = (silenceTrimStart != nil || silenceTrimEnd != nil)
@@ -538,6 +585,15 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             guard let scene = project.scenes.first(where: { $0.titleCard != nil && abs($0.startSeconds - atSeconds) <= 0.01 })
             else { return project }
             return project.settingTitleCardSeconds(seconds, sceneID: scene.id)
+        case let .annotations(annotations):
+            var updated = project
+            updated.annotations = annotations.filter { annotation in
+                if case let .source(sourceID) = annotation.anchor {
+                    return updated.source(forID: sourceID) != nil
+                }
+                return true
+            }
+            return updated.renumberingStepAnnotations()
         }
     }
 }
