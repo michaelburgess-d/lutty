@@ -1193,7 +1193,7 @@ enum RecordCommands {
             throw CLIError.usage("--duration SECONDS is required unless --plan-only is set.")
         }
 
-        let savedSettings = loadSavedRecordPlanSettings()
+        let (savedSettings, choices) = loadSavedRecordSetup()
         let (environment, screenTargets, _) = await buildQuickCaptureEnvironment(
             for: savedSettings,
             folderOverride: folderOverride,
@@ -1203,6 +1203,7 @@ enum RecordCommands {
         let resolutionResult = QuickCaptureResolver.resolve(
             mode: mode,
             savedSettings: savedSettings,
+            choices: choices,
             environment: environment,
             folderOverride: folderOverride,
             nameOverride: nameOverride
@@ -1214,10 +1215,12 @@ enum RecordCommands {
             resolution = resolved
         case let .failure(failure):
             switch failure {
-            case let .permissionRequired(message):
-                throw CLIError.failed("E_PERMISSION", message)
+            case .permissionRequired:
+                throw CLIError.failed("E_PERMISSION", failure.localizedDescription)
             case let .noSourcesAvailable(message):
                 throw CLIError.failed("E_DEVICE", message)
+            case .sourceMissing:
+                throw CLIError.failed("E_DEVICE", failure.localizedDescription)
             case let .invalidPlan(message):
                 throw CLIError.usage(message)
             }
@@ -1249,7 +1252,7 @@ enum RecordCommands {
     }
 
     private static func quickStatus(_ command: Invocation) async -> [String: Any] {
-        var savedSettings = loadSavedRecordPlanSettings()
+        var (savedSettings, choices) = loadSavedRecordSetup()
         let folderOverride = command["folder"].map {
             URL(fileURLWithPath: WorkspaceState.path($0), isDirectory: true)
         }
@@ -1277,6 +1280,7 @@ enum RecordCommands {
             let availability = QuickCaptureResolver.availability(
                 mode: mode,
                 savedSettings: savedSettings,
+                choices: choices,
                 environment: environment
             )
             var row: [String: Any] = [
@@ -1379,21 +1383,28 @@ enum RecordCommands {
         return (environment, screenTargets, permissionsPayload)
     }
 
-    private static func loadSavedRecordPlanSettings() -> RecordPlanSettings {
+    /// The setup Lutty saved, and what else it knows about the chosen sources.
+    private static func loadSavedRecordSetup() -> (RecordPlanSettings, CaptureChoices) {
         var defaults = RecordPlanSettings()
-        let rawData: Data?
-        if let standardData = UserDefaults.standard.data(forKey: "LuttyPreferences.v1") {
-            rawData = standardData
-        } else if ProcessInfo.processInfo.environment["LUTTY_SETTINGS_DIR"] == nil {
-            rawData = UserDefaults(suiteName: "com.michaelburgess-d.lutty")?.data(forKey: "LuttyPreferences.v1")
+        let store: UserDefaults
+        if UserDefaults.standard.data(forKey: "LuttyPreferences.v1") != nil {
+            store = .standard
+        } else if ProcessInfo.processInfo.environment["LUTTY_SETTINGS_DIR"] == nil,
+                  let app = UserDefaults(suiteName: "com.michaelburgess-d.lutty") {
+            store = app
         } else {
-            rawData = nil
+            return (defaults, CaptureChoices())
         }
-        guard let rawData,
+        guard let rawData = store.data(forKey: "LuttyPreferences.v1"),
               let envelope = try? JSONDecoder().decode(SavedPreferencesEnvelope.self, from: rawData),
               let saved = envelope.record else {
-            return defaults
+            return (defaults, CaptureChoices())
         }
+        let choices = CaptureChoices(
+            camera: saved.camera, microphone: saved.microphone, screen: saved.screen,
+            deviceNames: store.dictionary(forKey: CaptureChoices.deviceNamesKey) as? [String: String] ?? [:],
+            recentScreens: store.data(forKey: CaptureChoices.recentScreensKey)
+                .flatMap { try? JSONDecoder().decode([RecordRecentScreenTarget].self, from: $0) } ?? [])
 
         if let camera = saved.camera {
             defaults.cameraDeviceID = (camera == "none" || camera.isEmpty) ? nil : camera
@@ -1440,7 +1451,7 @@ enum RecordCommands {
         if let name = saved.name, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             defaults.name = name
         }
-        return defaults
+        return (defaults, choices)
     }
 
     private static func parseSavedScreenChoice(_ saved: String) -> RecordScreenChoice? {

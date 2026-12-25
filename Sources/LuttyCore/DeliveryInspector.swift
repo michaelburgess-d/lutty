@@ -358,6 +358,7 @@ public enum DeliveryInspector {
         case "tif", "tiff": "tiff"
         case "png": "png"
         case "gif": "gif"
+        case "webp": "webp"
         case "mov", "qt": "mov"
         case "mp4", "m4v": "mp4"
         case "mkv", "matroska": "mkv"
@@ -374,6 +375,7 @@ public enum DeliveryInspector {
         case "png": "PNG"
         case "tiff": "TIFF"
         case "gif": "GIF"
+        case "webp": "WebP"
         case "mov": "QuickTime (MOV)"
         case "mp4": "MP4"
         case "mkv": "Matroska (MKV)"
@@ -435,6 +437,8 @@ public enum DeliveryInspector {
         case "heif", "heic": "HEIF"
         case "png": "PNG"
         case "tiff", "tif": "TIFF"
+        case "gif": "GIF"
+        case "webp": "WebP"
         case "av01", "'av01'": "AV1"
         case "vp09", "'vp09'": "VP9"
         default: "another format"
@@ -495,6 +499,8 @@ public enum DeliveryInspector {
             detectedStillFormat.rawValue
         } else if detectedUTType?.conforms(to: .gif) == true {
             "gif"
+        } else if detectedUTType?.conforms(to: .webP) == true {
+            "webp"
         } else if let ext = detectedUTType?.preferredFilenameExtension {
             ext.lowercased()
         } else {
@@ -584,7 +590,43 @@ public enum DeliveryInspector {
         try Task.checkCancellation()
         guardState.recordProgress()
 
-        // One full read at reduced size (ignoring any embedded preview thumbnail)
+        let isAnimatedStill = detectedContainer == "gif" || detectedContainer == "webp"
+        if let expectedFrames = expectation.frameCount {
+            if imageCount != expectedFrames {
+                result.findings.append(DeliveryFinding.make(
+                    .frameCountWrong,
+                    severity: .failure,
+                    message: "The file has \(DeliveryFormatting.integer(imageCount)) \(imageCount == 1 ? "frame" : "frames") instead of \(DeliveryFormatting.integer(expectedFrames)).",
+                    expected: "\(DeliveryFormatting.integer(expectedFrames)) \(expectedFrames == 1 ? "frame" : "frames")",
+                    actual: "\(DeliveryFormatting.integer(imageCount)) \(imageCount == 1 ? "frame" : "frames")"
+                ))
+                result.coverage.append(DeliveryCheckResult(
+                    check: .timing,
+                    status: .failed,
+                    coverage: "\(DeliveryFormatting.integer(imageCount)) of \(DeliveryFormatting.integer(expectedFrames)) frames",
+                    sampledCount: imageCount,
+                    totalCount: expectedFrames
+                ))
+            } else {
+                result.coverage.append(DeliveryCheckResult(
+                    check: .timing,
+                    status: .passed,
+                    coverage: "\(DeliveryFormatting.integer(imageCount)) \(imageCount == 1 ? "frame" : "frames")",
+                    sampledCount: imageCount,
+                    totalCount: expectedFrames
+                ))
+            }
+        } else if isAnimatedStill {
+            result.coverage.append(DeliveryCheckResult(
+                check: .timing,
+                status: .passed,
+                coverage: "\(DeliveryFormatting.integer(imageCount)) \(imageCount == 1 ? "frame" : "frames")",
+                sampledCount: imageCount,
+                totalCount: imageCount
+            ))
+        }
+
+        // One full read at reduced size (ignoring any embedded preview thumbnail); for multi-frame GIF/WebP check last frame too.
         let maxThumbEdge = max(1, min(512, max(displayWidth ?? 512, displayHeight ?? 512)))
         let decodeOptions: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -596,15 +638,31 @@ public enum DeliveryInspector {
         let imageStatus = CGImageSourceGetStatusAtIndex(source, primaryIndex)
         guardState.recordProgress()
 
-        if let decoded, decoded.width > 0, decoded.height > 0, imageStatus == .statusComplete {
-            let coverageText = imageCount > 1
-                ? "1 of \(DeliveryFormatting.integer(imageCount)) images checked at reduced size"
-                : "Photo checked at reduced size"
+        var sampledCount = 1
+        var lastOK = true
+        if isAnimatedStill, imageCount > 1 {
+            let lastIndex = imageCount - 1
+            let lastDecoded = CGImageSourceCreateThumbnailAtIndex(source, lastIndex, decodeOptions as CFDictionary)
+            let lastStatus = CGImageSourceGetStatusAtIndex(source, lastIndex)
+            guardState.recordProgress()
+            lastOK = lastDecoded != nil && (lastDecoded?.width ?? 0) > 0 && (lastDecoded?.height ?? 0) > 0
+                && lastStatus == .statusComplete
+            sampledCount = 2
+        }
+
+        if let decoded, decoded.width > 0, decoded.height > 0, imageStatus == .statusComplete, lastOK {
+            let coverageText: String = if isAnimatedStill && imageCount > 1 {
+                "\(sampledCount) of \(DeliveryFormatting.integer(imageCount)) frames checked at reduced size"
+            } else if imageCount > 1 {
+                "1 of \(DeliveryFormatting.integer(imageCount)) images checked at reduced size"
+            } else {
+                "Photo checked at reduced size"
+            }
             result.coverage.append(DeliveryCheckResult(
                 check: .decode,
                 status: .passed,
                 coverage: coverageText,
-                sampledCount: 1,
+                sampledCount: sampledCount,
                 totalCount: imageCount
             ))
         } else {
@@ -613,7 +671,7 @@ public enum DeliveryInspector {
                 severity: .failure,
                 message: "The photo is incomplete or damaged.",
                 expected: "Complete photo",
-                actual: decoded == nil ? "Could not open photo" : "Incomplete photo"
+                actual: (decoded == nil || !lastOK) ? "Could not open photo" : "Incomplete photo"
             ))
             result.coverage.append(DeliveryCheckResult(
                 check: .decode,

@@ -37,7 +37,7 @@ To choose from a whole shoot, open **Cull** at the top of the Media inspector or
 
 **Style & Send** shows every five-star photo with your last look, Auto and crop already on. Choose another look, Auto or a crop for all of them, or select some first. Crops are placed around faces and people. **Check** gathers the photos where something may be wrong. **Space** shows a photo large, **E** opens it in the editor and **X** takes it out of the set. Return exports them all with the last destination: 2048 px, WhatsApp, Instagram or full size. Every change can be undone. It is also in the Go menu. Five-star videos are included. Switch on Files, Carousel or Reel to make any of them in one press, in the order of the grid.
 
-The **Camera** page works the same way straight from the card, before anything is copied. A card with new five-star photos opens on ★5, and Return styles all of them. Their files are fetched in the background while you look, and your choices are kept on this Mac when you leave or unplug. **⌘C** copies the picture in view for WhatsApp.
+The **Camera** page works the same way straight from the card, before anything is copied. It opens on the newest picture. Press **1** for the five-star ones, and Return styles all the new ones. Their files are fetched in the background while you look, and your choices are kept on this Mac when you leave or unplug. **⌘C** copies the picture in view for WhatsApp.
 
 A RAW and the JPEG taken with it are one picture. The RAW is the one shown and edited, and a mark covers both. Choose **Show Both Files** from its menu to see them separately.
 

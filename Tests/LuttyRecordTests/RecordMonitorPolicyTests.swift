@@ -27,7 +27,9 @@ struct RecordMonitorPolicyTests {
             hasMicrophone: Bool = true,
             screenAuthorizedOrPicker: Bool = true,
             streamPreviewActive: Bool = false,
-            streamOnAir: Bool = false
+            streamOnAir: Bool = false,
+            recordedCameraEnded: Bool = false,
+            recordedScreenEnded: Bool = false
         ) {
             testDescription = name
             input = RecordMonitorInput(
@@ -36,7 +38,8 @@ struct RecordMonitorPolicyTests {
                 hasCamera: true, cameraAuthorized: cameraAuthorized,
                 hasMicrophone: hasMicrophone, microphoneAuthorized: true,
                 hasScreen: true, screenAuthorizedOrPicker: screenAuthorizedOrPicker,
-                streamPreviewActive: streamPreviewActive, streamOnAir: streamOnAir
+                streamPreviewActive: streamPreviewActive, streamOnAir: streamOnAir,
+                recordedCameraEnded: recordedCameraEnded, recordedScreenEnded: recordedScreenEnded
             )
             expected = RecordMonitorDecision(
                 monitorsAllowed: reason == nil, camera: camera, microphone: microphone, screen: screen,
@@ -118,6 +121,20 @@ struct RecordMonitorPolicyTests {
         .init("take recording", camera: .stop, microphone: .holdForRecording, screen: .stop,
               reason: .recordingTransition, section: .stream, phase: .recording, appActive: false,
               windowVisible: false, streamPreviewActive: true, streamOnAir: true),
+        // The take no longer feeds the broadcast, so the broadcast opens the screen itself.
+        .init("the take being recorded lost its screen", camera: .stop, microphone: .holdForRecording, screen: .run,
+              reason: .recordingTransition, section: .stream, phase: .recording, appActive: false,
+              windowVisible: false, streamPreviewActive: true, streamOnAir: true, recordedScreenEnded: true),
+        .init("the take lost its screen, off air", camera: .stop, microphone: .holdForRecording, screen: .stop,
+              reason: .recordingTransition, section: .stream, phase: .recording, streamPreviewActive: true,
+              recordedScreenEnded: true),
+        // The take lost its camera, so a returning or newly chosen camera feeds the broadcast while recording goes on.
+        .init("the take being recorded lost its camera", camera: .run, microphone: .holdForRecording, screen: .stop,
+              reason: .recordingTransition, section: .stream, phase: .recording, appActive: false,
+              windowVisible: false, streamPreviewActive: true, streamOnAir: true, recordedCameraEnded: true),
+        .init("the take lost its camera, off air", camera: .stop, microphone: .holdForRecording, screen: .stop,
+              reason: .recordingTransition, section: .stream, phase: .recording, streamPreviewActive: true,
+              recordedCameraEnded: true),
     ] as [Case])
     func monitorPolicyStreamOnAirContinuity(row: Case) {
         #expect(RecordMonitorPolicy.evaluate(row.input) == row.expected)

@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreAudio
 import Foundation
 
 /// The PCM one audio track delivers: resolved once and shared by export and loudness analysis, so

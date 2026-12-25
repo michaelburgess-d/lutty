@@ -3,6 +3,7 @@ import AVFoundation
 @preconcurrency import CoreImage
 import CoreMedia
 import CoreVideo
+import Combine
 import LuttyCore
 import os
 import SwiftUI
@@ -101,6 +102,39 @@ package final class RecordCameraPreview: ObservableObject {
     private let queue = DispatchQueue(label: "lutty.record.camera-preview")
 
     package var session: AVCaptureSession { box.session }
+    private var sessionEvents: Set<AnyCancellable> = []
+    /// Counts starts and stops, so an earlier start can't report over a later one.
+    private var startEpoch = 0
+    /// Whether a start has yet to report. It checks the session itself, so events until then say nothing new.
+    private var isStarting = false
+    private var isInterrupted = false
+
+    package init() {
+        let center = NotificationCenter.default
+        // A camera that stops while running leaves its last picture behind, so it counts as a failure.
+        center.publisher(for: AVCaptureSession.runtimeErrorNotification, object: box.session)
+            .merge(with: center.publisher(for: AVCaptureSession.wasInterruptedNotification, object: box.session))
+            .map { $0.name == AVCaptureSession.wasInterruptedNotification }
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] interrupted in
+                MainActor.assumeIsolated {
+                    guard let self, self.deviceID != nil, !self.isStarting else { return }
+                    self.isInterrupted = interrupted
+                    self.failure = "The camera stopped."
+                }
+            }
+            .store(in: &sessionEvents)
+        center.publisher(for: AVCaptureSession.interruptionEndedNotification, object: box.session)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, let deviceID = self.deviceID, self.isInterrupted else { return }
+                    self.isInterrupted = false
+                    if self.session.isRunning { self.failure = nil } else { self.start(deviceID: deviceID) }
+                }
+            }
+            .store(in: &sessionEvents)
+    }
 
     /// Installs or removes a zero-MainActor-hop live `CVPixelBuffer` frame tap for Stream.
     /// When `nil`, any `AVCaptureVideoDataOutput` is removed so Capture preview has zero extra overhead.
@@ -116,9 +150,16 @@ package final class RecordCameraPreview: ObservableObject {
     }
 
     package func start(deviceID: String) {
-        guard self.deviceID != deviceID else { return }
+        let isRestart = self.deviceID == deviceID
+        // A camera that failed is tried again, once at a time. An interrupted one comes back by itself.
+        guard !isRestart || (failure != nil && !isStarting && !isInterrupted) else { return }
+        startEpoch &+= 1
+        let epoch = startEpoch
+        isStarting = true
+        isInterrupted = false
         self.deviceID = deviceID
-        failure = nil
+        // The failure stays until the restart succeeds, so its notice doesn't come and go with each try.
+        if !isRestart { failure = nil }
         let box = box
         queue.async {
             let session = box.session
@@ -150,8 +191,9 @@ package final class RecordCameraPreview: ObservableObject {
             let failure = problem
             Task { @MainActor in
                 // A later start or stop has replaced this one.
-                guard self.deviceID == deviceID else { return }
-                self.failure = failure
+                guard self.startEpoch == epoch else { return }
+                self.isStarting = false
+                if self.failure != failure { self.failure = failure }
             }
         }
     }
@@ -214,6 +256,9 @@ package final class RecordCameraPreview: ObservableObject {
     /// already under way.
     package func stop() async {
         let wasRunning = deviceID != nil
+        startEpoch &+= 1
+        isStarting = false
+        isInterrupted = false
         deviceID = nil
         failure = nil
         let box = box
@@ -266,8 +311,6 @@ package final class RecordCameraPreview: ObservableObject {
             // Leave the device's current format if another owner holds the configuration lock.
         }
     }
-
-    package init() {}
 }
 
 /// Shows a camera preview session using the slot's framing mode (`.fill` or `.fit`).

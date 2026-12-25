@@ -75,7 +75,8 @@ extension Workspace {
         let crops = exportPreviewAspect == .set
         let note = ExportSummary.framingNote(
             picture: Double(picture.width / picture.height), output: Double(plan.width) / Double(plan.height),
-            crops: crops, fill: plan.fill ?? .color, transparent: plan.preservesAlpha)
+            crops: crops, fill: plan.fill ?? .color, transparent: plan.preservesAlpha,
+            aroundPeople: plan.croppedAroundPeople)
         return note.map { ($0, !crops && (plan.fill ?? .color) == .color) }
     }
 
@@ -94,7 +95,7 @@ extension Workspace {
                 : nil
             if scoped.count == 1, let source = scoped.first {
                 let names = exportOutputNames(for: source)
-                content.title = names.count > 1 ? "\(names.count) files" : names.first ?? source.lastPathComponent
+                content.title = names.count > 1 ? "\(names.count) files" : names.first ?? source.itemName
                 content.lines = names.count > 1 ? names : []
                 if let preview { content.facts = exportFacts(preview) } else { content.facts = [activeExportPresetTitle] }
                 if let framing = preview.flatMap({ framingChange(of: $0) }) {
@@ -127,7 +128,7 @@ extension Workspace {
                 if let split = currentCarouselSplitPlan {
                     content.facts = ["\(split.slideWidth) × \(split.slideHeight) each", "JPEG"]
                 }
-                if let selection { content.lines = ["From \(selection.lastPathComponent)"] }
+                if let selection { content.lines = ["From \(selection.itemName)"] }
             } else {
                 content.title = "\(plan.targetCount) \(plan.targetCount == 1 ? "slide" : "slides")"
                 content.facts = ["\(batchCarouselOptions.frame.width) × \(batchCarouselOptions.frame.height)",
@@ -151,7 +152,7 @@ extension Workspace {
         let presetID = activeExportPresetID
         let settings = exportSettings(for: source, includeCarouselSplit: false)
         let formats = (try? ProductionExport.outputExtensions(source: source, preset: presetID, settings: settings)) ?? []
-        let stem = source.deletingPathExtension().lastPathComponent + "__" + ProductionExport.presetFilenameSlug(presetID)
+        let stem = source.itemStem + "__" + ProductionExport.presetFilenameSlug(presetID)
         return formats.map { "\(stem).\($0)" }
     }
 
@@ -179,9 +180,17 @@ extension Workspace {
               sourceSize.width > 0, sourceSize.height > 0 else { return nil }
         let picture = grade.cropBounds(in: CGRect(origin: .zero, size: sourceSize)).size
         guard picture.width > 0, picture.height > 0 else { return nil }
+        let isPhoto = !GradeEngine.isVideo(selection)
+        let wouldCrop: Bool = if target == exportTarget && selectedUserExportPresetID == nil {
+            exportAspect == .set
+        } else if exportFramingIsAutomatic {
+            isPhoto && ExportPresetCatalog.defaultsToFillFrameForPhoto(target.rawValue)
+        } else {
+            exportAspect == .set
+        }
         return ExportSummary.tileFramingNote(picture: Double(picture.width / picture.height),
                                              preset: target.definition?.targetAspectRatio.map { Double($0) },
-                                             crops: exportAspect == .set)
+                                             crops: wouldCrop)
     }
 
     // MARK: Export set outputs
@@ -189,7 +198,7 @@ extension Workspace {
     /// What the chosen set makes from the file on screen, in the set's order.
     var exportSetOutputs: [ExportSetOutput] {
         guard let set = selectedExportSet, let selection else { return [] }
-        let stem = selection.deletingPathExtension().lastPathComponent
+        let stem = selection.itemStem
         return set.members.enumerated().flatMap { index, member -> [ExportSetOutput] in
             let settings = member.resolvedSettings(for: selection)
             let formats = (try? ProductionExport.outputExtensions(source: selection, preset: member.preset, settings: settings)) ?? []

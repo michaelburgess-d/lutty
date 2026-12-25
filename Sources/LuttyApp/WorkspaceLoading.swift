@@ -4,6 +4,7 @@ import Combine
 import Darwin
 import ImageIO
 import LuttyCore
+import LuttyFoundation
 import SwiftUI
 import UniformTypeIdentifiers
 import LuttyGeneration
@@ -531,7 +532,8 @@ extension Workspace {
     /// `includingWaiting` adds the project's files that were still on their way when an earlier scan was replaced by
     /// this one.
     private func looseFiles(opening folder: URL, recursive: Bool, includingWaiting: Bool) -> [URL] {
-        let tray = media + (includingWaiting ? projectSession.unresolvedMedia.loadingURLs : [])
+        let tray = media.filter { !VirtualCopyKey.isCopy($0.path) }
+            + (includingWaiting ? projectSession.unresolvedMedia.loadingURLs : [])
         let previous = currentFolder ?? projectSession.unresolvedMedia.folderURL
         // Scanning the same folder again only brings its own files up to date.
         if let previous, LibraryPathKey.normalizedFolderPath(previous.path) == LibraryPathKey.normalizedFolderPath(folder.path) {
@@ -931,7 +933,7 @@ extension Workspace {
         if !replaceMedia {
             for url in ordered where !styles.contains(url) { succeeded(doing: "add \(url.lastPathComponent)") }
         }
-        media = (replaceMedia ? [] : media) + imported
+        media = (replaceMedia ? [] : media) + withVirtualCopies(imported)
         if individually { individuallyAddedFiles.formUnion(imported) }
         if !replaceMedia {
             unlinkStaleReturningLooks(for: imported)
@@ -1223,7 +1225,7 @@ extension Workspace {
         exportReelCover = grade.reelCover != nil
         ensureTextTokenMetadata(for: url)
         // A missing style file keeps its loaded tables; say so rather than replacing the warning with the file name.
-        status = styleWarning ?? missingStyleWarning(for: grade) ?? url.lastPathComponent
+        status = styleWarning ?? missingStyleWarning(for: grade) ?? url.itemName
         if isVideo { loadVideo(url) } else { loadStill(url) }
     }
 
@@ -1272,7 +1274,9 @@ extension Workspace {
                     frameRevision += 1
                     requestViewerRedraw()
                 }
-                report(error, doing: "open this file", unaffected: "Its edits are kept.", blocksViewing: true)
+                if !openFailedForMovedFile(url) {
+                    report(error, doing: "open this file", unaffected: "Its edits are kept.", blocksViewing: true)
+                }
                 outcome = "failed"
             } catch {}
             profile?.record("media.decode.end", trace: trace, since: trace, outcome: outcome)
@@ -1394,8 +1398,8 @@ extension Workspace {
         let trace = profile?.begin("media.decode.start", page: page.automationName, outcome: "video")
         let preparingMatroska = MediaFormats.isMatroska(url)
         matroskaOpenFailed = false
-        if preparingMatroska { status = "Preparing \(url.lastPathComponent)…" }
-        let background = preparingMatroska ? jobs.start(url.lastPathComponent, kind: .media, detail: "Preparing MKV") : nil
+        if preparingMatroska { status = "Preparing \(url.itemName)…" }
+        let background = preparingMatroska ? jobs.start(url.itemName, kind: .media, detail: "Preparing MKV") : nil
         let task = Task { [self] in
             var outcome = "cancelled"
             defer {
@@ -1585,8 +1589,10 @@ extension Workspace {
                     matroskaOpenFailed = preparingMatroska
                     previewLoadFailed = true
                     invalidateSnappedShotSegments()
-                    report(error, doing: "open this file", unaffected: "Its edits are kept.", job: background,
-                           blocksViewing: true)
+                    if !openFailedForMovedFile(url, job: background) {
+                        report(error, doing: "open this file", unaffected: "Its edits are kept.", job: background,
+                               blocksViewing: true)
+                    }
                 }
             }
         }

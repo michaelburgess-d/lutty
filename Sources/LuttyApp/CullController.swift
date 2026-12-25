@@ -105,6 +105,7 @@ final class CullController: ObservableObject {
     private var liveProgress = CullProgress()
     private var runID = UUID()
     private var currentPauseReason: AnalysisScheduler.PauseReason?
+    @Published private(set) var pauseDetail: String?
     /// The library the current or last run covered.
     private var analyzedMedia: [URL] = []
     private var pending: [URL: CullAnalysis] = [:]
@@ -475,7 +476,8 @@ final class CullController: ObservableObject {
     /// One line for the inspector while pictures are being checked, or nil.
     var statusLine: String? {
         guard progress.running, progress.total > 0 else { return nil }
-        return "Checking \(progress.completed) of \(progress.total)" + (progress.paused ? " · Paused while playing or exporting" : "")
+        return "Checking \(progress.completed) of \(progress.total)"
+            + (progress.paused ? " · \(pauseDetail ?? "Paused while playing or exporting")" : "")
     }
 
     // MARK: - Mode and library changes
@@ -630,6 +632,7 @@ final class CullController: ObservableObject {
         let run = UUID()
         runID = run
         currentPauseReason = nil
+        pauseDetail = nil
         analysisGate.beginSync { [weak self] state in
             guard let self, run == self.runID, self.liveProgress.running else { return }
             self.applyPauseState(state)
@@ -790,16 +793,21 @@ final class CullController: ObservableObject {
         }
         liveProgress.paused = shouldPause
         currentPauseReason = state.reason
+        pauseDetail = state.statusLine
         if progress != liveProgress {
             progress = liveProgress
         }
         guard let delayedJob else { return }
         if let reason = state.reason {
             delayedJob.markPaused(reason: reason)
-        } else if state.exportBusy {
-            delayedJob.update(detail: "Paused while exporting", completed: progress.completed, total: progress.total)
+        } else if let busyDetail = state.statusLine {
+            if previousReason != nil {
+                delayedJob.markResumed(detail: busyDetail)
+            }
+            delayedJob.update(detail: busyDetail, completed: progress.completed, total: progress.total)
         } else if wasPaused || previousReason != nil {
             delayedJob.markResumed(detail: jobDetail)
+            delayedJob.update(detail: jobDetail, completed: progress.completed, total: progress.total)
         }
     }
 
@@ -853,6 +861,7 @@ final class CullController: ObservableObject {
         liveProgress.running = false
         liveProgress.paused = false
         currentPauseReason = nil
+        pauseDetail = nil
         flush(regroupImmediately: true)
         analysisTask = nil
         let job = delayedJob
@@ -870,6 +879,7 @@ final class CullController: ObservableObject {
         liveProgress.running = false
         liveProgress.paused = false
         currentPauseReason = nil
+        pauseDetail = nil
         flush(regroupImmediately: true)
         analysisTask = nil
         let job = delayedJob
@@ -885,6 +895,7 @@ final class CullController: ObservableObject {
         analysisTask = nil
         runID = UUID()
         currentPauseReason = nil
+        pauseDetail = nil
         if liveProgress.running {
             liveProgress.running = false
             liveProgress.paused = false
@@ -900,6 +911,7 @@ final class CullController: ObservableObject {
 
     private var jobDetail: String {
         if let currentPauseReason { return currentPauseReason.statusLine }
+        if let pauseDetail { return pauseDetail }
         return progress.paused ? "Paused while exporting" : "\(progress.completed) of \(progress.total)"
     }
 

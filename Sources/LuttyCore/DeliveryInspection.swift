@@ -116,6 +116,8 @@ public struct DeliveryExpectation: Codable, Equatable, Sendable {
     public var audioTracks: Int?
     /// Expected duration of the edited output in seconds.
     public var duration: Double?
+    /// Expected number of frames for multi-frame still formats such as GIF and WebP.
+    public var frameCount: Int?
     /// Nominal frame duration in seconds, used to size timing tolerances.
     public var frameDuration: Double?
     /// Intended silent intervals in output seconds (gaps, freezes, muted shots, pauses).
@@ -145,6 +147,7 @@ public struct DeliveryExpectation: Codable, Equatable, Sendable {
         stillHDR: Bool? = nil,
         audioTracks: Int? = nil,
         duration: Double? = nil,
+        frameCount: Int? = nil,
         frameDuration: Double? = nil,
         silentRanges: [DeliveryRange] = [],
         blackRanges: [DeliveryRange] = [],
@@ -164,6 +167,7 @@ public struct DeliveryExpectation: Codable, Equatable, Sendable {
         self.stillHDR = stillHDR
         self.audioTracks = audioTracks
         self.duration = duration
+        self.frameCount = frameCount
         self.frameDuration = frameDuration
         self.silentRanges = silentRanges
         self.blackRanges = blackRanges
@@ -408,6 +412,7 @@ enum DeliveryCopy {
         case noPicture
         case extraVideoTrack
         case endsEarly
+        case frameCountWrong
         case lengthSlightlyDifferent
         case soundStartsLate
         case soundEndsEarly
@@ -467,6 +472,8 @@ enum DeliveryCopy {
             Entry(check: .streamInventory, title: "There is an extra video track", action: "Export it again.")
         case .endsEarly:
             Entry(check: .timing, title: "The file ends early", action: "Play the start and end.")
+        case .frameCountWrong:
+            Entry(check: .timing, title: "The file has the wrong number of frames", action: "Export it again.")
         case .lengthSlightlyDifferent:
             Entry(check: .timing, title: "The length is slightly different", action: "Play the start and end.")
         case .soundStartsLate:

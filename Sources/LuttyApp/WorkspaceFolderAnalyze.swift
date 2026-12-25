@@ -1,6 +1,7 @@
 import Combine
 import Foundation
 import LuttyCore
+import LuttyRecord
 import SwiftUI
 import LuttyProject
 
@@ -240,7 +241,7 @@ extension Workspace {
         if control?.userPaused == true { return .userPaused }
         if control?.overridePause == true { return nil }
         if let schedulerReason = control?.schedulerPauseReason { return schedulerReason }
-        if playing { return .playbackActive }
+        if liveActivityPauseReason == nil, playing { return .playbackActive }
         return nil
     }
 
@@ -251,6 +252,9 @@ extension Workspace {
         if control?.overridePause == true { return nil }
         if let schedulerReason = control?.schedulerPauseReason {
             return schedulerReason.statusLine
+        }
+        if let livePause = liveActivityPauseReason {
+            return livePause.statusLine
         }
         if playing { return "Paused during playback" }
         if isExportBusy { return "Paused during export" }
@@ -380,6 +384,8 @@ extension Workspace {
                     self.folderAnalyzeJob = job
                     if let reason = self.folderAnalyzeStructuredPauseReason() {
                         self.jobs.markPaused(job, reason: reason)
+                    } else if let livePause = self.liveActivityPauseReason {
+                        self.jobs.update(job, detail: livePause.statusLine)
                     }
                 }
             },
@@ -406,6 +412,7 @@ extension Workspace {
                         if let reason = self.folderAnalyzeStructuredPauseReason() {
                             self.jobs.markPaused(job, reason: reason)
                         } else {
+                            self.jobs.markResumed(job, detail: pause)
                             self.jobs.update(job, detail: pause, completed: progress.completed, total: progress.total)
                         }
                     } else {

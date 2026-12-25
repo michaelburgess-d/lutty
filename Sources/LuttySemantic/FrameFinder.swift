@@ -24,7 +24,7 @@ extension FrameFinder {
     // Hash the source revision and persisted picture decisions, excluding transient
     // analysis, UUIDs generated on LUT load and the set of frames being reviewed.
     static func identity(_ source: URL, grade: Grade) throws -> String {
-        let file = source.resolvingSymlinksInPath().standardizedFileURL
+        let file = source.mediaFile.resolvingSymlinksInPath().standardizedFileURL
         let info = try file.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]

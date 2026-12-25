@@ -2,6 +2,7 @@ import CoreGraphics
 import CoreImage
 import Foundation
 import LuttyCore
+import LuttyFoundation
 import LuttySemantic
 
 extension WorkspaceOperation {
@@ -449,11 +450,12 @@ extension WorkspaceOperation {
     // MARK: - Private Helpers
 
     private static func validateReadableMediaFile(at path: String, label: String) throws {
+        let source = VirtualCopyKey.sourcePath(of: path)
         var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory), !isDirectory.boolValue else {
+        guard FileManager.default.fileExists(atPath: source, isDirectory: &isDirectory), !isDirectory.boolValue else {
             throw CLIError.failed("E_MEDIA", "\(label) not found: \(path)")
         }
-        guard FileManager.default.isReadableFile(atPath: path) else {
+        guard FileManager.default.isReadableFile(atPath: source) else {
             throw CLIError.failed("E_MEDIA", "\(label) is not readable: \(path)")
         }
     }

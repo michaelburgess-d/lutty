@@ -110,7 +110,7 @@ extension Workspace {
         }
 
         let capturedTimeline = grade.timeline
-        let name = source.lastPathComponent
+        let name = source.itemName
         let runtime = DialogueLevelRegistry.runtime(for: self)
         runtime.clear(cancelJob: true)
         runtime.requestID &+= 1

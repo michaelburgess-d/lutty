@@ -101,6 +101,13 @@ package final class RecordScreenPreview: ObservableObject {
         }
     }
 
+    package enum FeedEvent: Equatable, Sendable {
+        case started(generation: UInt64)
+        case running(generation: UInt64)
+        case stopped
+        case failed(generation: UInt64, reason: String)
+    }
+
     private struct TargetKey: Equatable {
         let selection: RecordScreenSelection
         let prebuiltFilterID: ObjectIdentifier?
@@ -305,6 +312,8 @@ package final class RecordScreenPreview: ObservableObject {
     @Published package private(set) var activeDisplayName: String?
     @Published package private(set) var contentAspectRatio: CGFloat?
     @Published package private(set) var contentPixelSize: CGSize?
+    package private(set) var feedGeneration: UInt64 = 0
+    package var onFeedEvent: (@MainActor (FeedEvent) -> Void)?
 
     package let surfaceHub = SurfaceHub()
 
@@ -352,11 +361,13 @@ package final class RecordScreenPreview: ObservableObject {
         }
 
         let generation = streamBox.advanceGeneration()
+        feedGeneration = generation
         let previousStart = streamBox.takeStartTask()
         previousStart?.cancel()
         activeTargetKey = key
         state = .starting
         surfaceHub.clear()
+        onFeedEvent?(.started(generation: generation))
 
         let prebuiltBox = prebuiltFilter.map { PreviewUncheckedBox($0) }
         let newTask = Task { [weak self] in
@@ -431,6 +442,7 @@ package final class RecordScreenPreview: ObservableObject {
                                 }
                                 if self.state == .starting {
                                     self.state = .running
+                                    self.onFeedEvent?(.running(generation: generation))
                                 }
                             }
                         }
@@ -443,7 +455,9 @@ package final class RecordScreenPreview: ObservableObject {
                                 existingBridge?.deactivate()
                                 self.activeTargetKey = nil
                                 self.surfaceHub.clear()
-                                self.state = .failed(Self.describe(error))
+                                let message = Self.describe(error)
+                                self.state = .failed(message)
+                                self.onFeedEvent?(.failed(generation: generation, reason: message))
                             }
                         }
                     }
@@ -482,6 +496,7 @@ package final class RecordScreenPreview: ObservableObject {
                     self.contentAspectRatio = CGFloat(pixelSize.width) / CGFloat(pixelSize.height)
                     self.contentPixelSize = CGSize(width: pixelSize.width, height: pixelSize.height)
                 }
+                self.onFeedEvent?(.running(generation: generation))
             } catch {
                 guard !Task.isCancelled, self.streamBox.currentGeneration() == generation else { return }
                 let (staleStream, staleBridge, wasStarted) = self.streamBox.takeStream()
@@ -495,7 +510,9 @@ package final class RecordScreenPreview: ObservableObject {
                 }
                 self.activeTargetKey = nil
                 self.surfaceHub.clear()
-                self.state = .failed(Self.describe(error))
+                let message = Self.describe(error)
+                self.state = .failed(message)
+                self.onFeedEvent?(.failed(generation: generation, reason: message))
             }
         }
         streamBox.setStartTask(newTask)
@@ -504,12 +521,13 @@ package final class RecordScreenPreview: ObservableObject {
     /// Stops the live screen preview and awaits any in-flight `startCapture()` + `SCStream.stopCapture()`
     /// before returning so recording can cleanly acquire the same target (including `SCContentSharingPicker` filters).
     package func stop(reason: State = .stopped) async {
-        _ = streamBox.advanceGeneration()
+        feedGeneration = streamBox.advanceGeneration()
         let inFlightStart = streamBox.takeStartTask()
         inFlightStart?.cancel()
         activeTargetKey = nil
         surfaceHub.clear()
         state = reason
+        onFeedEvent?(.stopped)
         if let inFlightStart {
             await withTaskGroup(of: Void.self) { group in
                 group.addTask { await inFlightStart.value }

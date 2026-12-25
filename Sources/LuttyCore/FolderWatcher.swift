@@ -1,3 +1,4 @@
+#if os(macOS)
 import CoreServices
 import Foundation
 import os
@@ -525,3 +526,4 @@ public final class FolderWatcher: @unchecked Sendable {
         return TimeInterval(components.seconds) + TimeInterval(components.attoseconds) / 1e18
     }
 }
+#endif

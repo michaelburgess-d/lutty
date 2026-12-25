@@ -2,6 +2,7 @@ import CoreGraphics
 import CryptoKit
 import Darwin
 import Foundation
+import LuttyFoundation
 import LuttyTestSupport
 import SQLite3
 import Testing
@@ -140,6 +141,8 @@ struct LibraryStoreTests {
         neutralDepth.depth = DepthAdjustments()
         var named = LibrarySnapshot.Edit()
         named.snapshots = edit.snapshots
+        var copied = LibrarySnapshot.Edit()
+        copied.virtualCopy = edit.virtualCopy
         let features: [(LibrarySnapshot.Edit, String?)] = [
             (.init(styleLayers: edit.styleLayers), LibraryCapability.smartMasksV1),
             (.init(shotMatch: edit.shotMatch), LibraryCapability.shotMatchV1),
@@ -151,6 +154,7 @@ struct LibraryStoreTests {
             (.init(clipMotion: edit.clipMotion), LibraryCapability.videoFXAndMotionV1),
             (.init(videoFX: edit.videoFX), LibraryCapability.videoFXAndMotionV1),
             (named, LibraryCapability.editSnapshotsV1),
+            (copied, LibraryCapability.virtualCopiesV1),
             (.init(picture: neutralDepth), nil),
             (.init(retouchOperations: []), nil),
             (.init(stabilisation: StabilisationSettings()), nil),
@@ -390,6 +394,16 @@ struct LibraryStoreTests {
             seed.setMark(.reject, forFilePath: oldB)
             seed.setEdit(existingDestEditB, forFilePath: newB)
 
+            // A virtual copy of A has an edit and a mark of its own, and no file.
+            let copyID = UUID()
+            let oldCopy = VirtualCopyKey.path(copying: oldA, id: copyID), newCopy = VirtualCopyKey.path(copying: newA, id: copyID)
+            #expect(VirtualCopyKey.sourcePath(of: oldCopy) == oldA && !VirtualCopyKey.isCopy(oldA))
+            #expect(LibraryPathKey.normalizedFilePath(oldCopy) == oldCopy)
+            var copyEdit = LibrarySnapshot.Edit(look: StockLook.cool.rawValue)
+            copyEdit.virtualCopy = try VirtualCopy(name: "Cool", taken: ["Warm"])
+            seed.setEdit(copyEdit, forFilePath: oldCopy)
+            seed.setMark(.reject, forFilePath: oldCopy)
+
             try await store.saveMutations(seed)
 
             let remappedCount = try await store.remapFilePaths([
@@ -398,7 +412,7 @@ struct LibraryStoreTests {
                 "\(oldDir)/same.jpg": "\(oldDir)/same.jpg", // No-op
                 "\(oldDir)/absent.jpg": "\(newDir)/absent.jpg", // No rows exist
             ])
-            #expect(remappedCount == 2)
+            #expect(remappedCount == 3)
 
             // Verify all 6 tables for File A moved to newDir with updated parent_dir.
             let newSlice = try await store.loadFolder(newDir, recursive: false)
@@ -408,6 +422,8 @@ struct LibraryStoreTests {
             #expect(newSlice.enhanceByFile[newA] == enhanceA)
             #expect(newSlice.inheritedDefaults[newA] == inheritedA)
             #expect(newSlice.postNotes[newA] == postNotesA)
+            #expect(newSlice.edits[newCopy] == copyEdit && newSlice.marks[newCopy] == .reject)
+            #expect(try await store.loadAllMissingCandidates().allSatisfy { !VirtualCopyKey.isCopy($0.filePath) })
 
             // Verify File B preserved existing destination edit, kept oldB's conflicting edit non-destructively,
             // and moved the non-conflicting mark to newB.
@@ -424,6 +440,7 @@ struct LibraryStoreTests {
 
             #expect(oldSlice.edits[oldB] == editB)
             #expect(oldSlice.marks[oldB] == nil)
+            #expect(oldSlice.edits[oldCopy] == nil && oldSlice.marks[oldCopy] == nil)
 
             // Relinking one missing file takes along everything saved for it, and what is still waiting to be saved.
             let facts = CameraFacts(stars: 3)
@@ -446,16 +463,63 @@ struct LibraryStoreTests {
             var bookmarkedEdit = editA, bookmarkedMoments = momentsA
             bookmarkedEdit.bookmark = Data([7])
             bookmarkedMoments.bookmark = Data([7])
+            let foundCopy = VirtualCopyKey.path(copying: relink.to, id: copyID)
+            copyEdit.bookmark = Data([7])
             #expect(relinked == LibraryFolderSlice(
-                edits: [relink.to: bookmarkedEdit], momentsByFile: [relink.to: bookmarkedMoments], marks: [relink.to: .pick],
+                edits: [relink.to: bookmarkedEdit, foundCopy: copyEdit], momentsByFile: [relink.to: bookmarkedMoments],
+                marks: [relink.to: .pick, foundCopy: .reject],
                 enhanceByFile: [relink.to: enhanceA], inheritedDefaults: [relink.to: inheritedA],
                 postNotes: [relink.to: newerNotes], cameraFacts: [relink.to: facts]))
             // A file with work of its own can't stand in for another, or one of the two would be lost.
             let taken = try #require(LibraryRelink(from: URL(fileURLWithPath: oldB), to: found))
             #expect(taken.replacementHasOwnWork(in: LibraryFolderSlice(), pending: LibraryMutationBatch(),
                                                 saved: try await store.hasRecords(for: relink.to), movingDefaults: nil))
-            #expect(relink.updated(profileGridOrder: ["/Grid": [newA, oldB], "/Other": [oldB]])
-                    == ["/Grid": [relink.to, oldB], "/Other": [oldB]])
+            #expect(relink.updated(profileGridOrder: ["/Grid": [newA, newCopy, oldB], "/Other": [oldB]])
+                    == ["/Grid": [relink.to, foundCopy, oldB], "/Other": [oldB]])
+
+            // A file that only has a virtual copy still counts as having work of its own.
+            let copyOnly = dir.appending(path: "Found/copyOnly.jpg")
+            let copyOnlyChild = VirtualCopyKey.path(copying: copyOnly.path, id: UUID())
+            var copyOnlyEdit = LibrarySnapshot.Edit(look: StockLook.warm.rawValue)
+            copyOnlyEdit.virtualCopy = try VirtualCopy(name: "Alt", taken: [])
+            var copyOnlyBatch = LibraryMutationBatch()
+            copyOnlyBatch.setEdit(copyOnlyEdit, forFilePath: copyOnlyChild)
+            try await store.saveMutations(copyOnlyBatch)
+            let copyOnlyPresence = try await store.hasRecords(for: copyOnly.path)
+            #expect(copyOnlyPresence.hasVirtualCopies && copyOnlyPresence.hasAnyDecision && !copyOnlyPresence.hasEdit)
+            let ontoCopyOnly = try #require(LibraryRelink(from: URL(fileURLWithPath: oldB), to: copyOnly))
+            #expect(ontoCopyOnly.replacementHasOwnWork(in: LibraryFolderSlice(), pending: LibraryMutationBatch(),
+                                                       saved: copyOnlyPresence, movingDefaults: nil))
+            let copyOnlySlice = try await store.loadFiles([copyOnly.path])
+            #expect(ontoCopyOnly.replacementHasOwnWork(in: copyOnlySlice, pending: LibraryMutationBatch(),
+                                                       saved: nil, movingDefaults: nil))
+
+            // Missing-candidate tracking merges copy work onto its real file even when the real file has a default edit.
+            let sampleLike = dir.appending(path: "Found/sampleLike.jpg")
+            let sampleCopy = VirtualCopyKey.path(copying: sampleLike.path, id: UUID())
+            var sampleCopyEdit = LibrarySnapshot.Edit()
+            sampleCopyEdit.virtualCopy = try VirtualCopy(name: "SampleCopy", taken: [])
+            var sampleBatch = LibraryMutationBatch()
+            sampleBatch.setEdit(LibrarySnapshot.Edit(), forFilePath: sampleLike.path)
+            sampleBatch.setEdit(sampleCopyEdit, forFilePath: sampleCopy)
+            sampleBatch.setMark(.pick, forFilePath: sampleCopy)
+            sampleBatch.setPostNotes(PostNotes(caption: "Copy note"), forFilePath: sampleCopy)
+            try await store.saveMutations(sampleBatch)
+            let missingCandidates = try await store.loadAllMissingCandidates()
+            #expect(missingCandidates.allSatisfy { !VirtualCopyKey.isCopy($0.filePath) })
+            let mergedCandidate = try #require(missingCandidates.first {
+                $0.filePath == LibraryPathKey.normalizedFilePath(sampleLike.path)
+            })
+            #expect(mergedCandidate.edit?.virtualCopy?.name == "SampleCopy")
+            #expect(mergedCandidate.mark == .pick && mergedCandidate.postNotes == PostNotes(caption: "Copy note"))
+
+            // Copy names reject control characters and names over 60 characters, and lookup normalises /private.
+            #expect(throws: LuttyError.self) { _ = try VirtualCopy(name: String(repeating: "a", count: 61), taken: []) }
+            #expect(throws: LuttyError.self) { _ = try VirtualCopy(name: "Bad\0Name", taken: []) }
+            #expect(throws: LuttyError.self) { _ = try VirtualCopy(name: "Bad\u{0007}Name", taken: []) }
+            let privateTestCopy = VirtualCopyKey.path(copying: "/var/tmp/photo.jpg", id: copyID)
+            VirtualCopyNames.set("Dark", for: privateTestCopy)
+            #expect(URL(fileURLWithPath: "/private" + privateTestCopy).itemName == "photo.jpg · Dark")
 
             // The folder opened last comes first, once, and the list outlives the project that was open.
             for name in ["a", "b", "c", "a"] {
@@ -641,6 +705,7 @@ struct LibraryStoreTests {
                 "futureNested": .object(["flag": .bool(false), "items": .array([.int(1), .string("two"), .null])]),
             ])
         edit.snapshots = [EditSnapshot(name: "Before", edit: .init(look: StockLook.warm.rawValue))]
+        edit.virtualCopy = try VirtualCopy(name: "Warm", taken: [])
         return LibrarySnapshot(
             edits: ["/Shoot/A.mp4": edit],
             momentsByFile: ["/Shoot/B.mp4": .init(moments: try .sample(), bookmark: Data([0xCA, 0xFE]))],

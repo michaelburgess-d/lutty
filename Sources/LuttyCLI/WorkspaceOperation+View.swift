@@ -499,7 +499,7 @@ extension WorkspaceOperation {
             }
 
             var recovery: [String] = []
-            let missingCount = state.files.count { !FileManager.default.fileExists(atPath: $0) }
+            let missingCount = state.files.count { !VirtualCopyKey.isCopy($0) && !FileManager.default.fileExists(atPath: $0) }
             if missingCount > 0 {
                 recovery.append(missingCount == 1 ? "1 missing media file" : "\(missingCount) missing media files")
             }

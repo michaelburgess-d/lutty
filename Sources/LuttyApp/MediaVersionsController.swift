@@ -32,6 +32,7 @@ final class MediaVersionsController: ObservableObject {
     private nonisolated(unsafe) var confirmTask: Task<Void, Never>?
     private var delayedJob: DelayedBackgroundJob?
     private var isPausedForBusy = false
+    private var busyPauseDetail: String?
     private var runID = UUID()
     private var candidateTask: Task<Void, Never>?
     private var confirmsAfterRebuild = false
@@ -277,6 +278,7 @@ final class MediaVersionsController: ObservableObject {
         runID = UUID()
         confirming = false
         isPausedForBusy = false
+        busyPauseDetail = nil
         let job = delayedJob
         delayedJob = nil
         job?.finish(state: .cancelled, detail: "Stopped at \(confirmedCount)/\(totalToConfirm)")
@@ -290,6 +292,7 @@ final class MediaVersionsController: ObservableObject {
         runID = run
         confirming = true
         isPausedForBusy = false
+        busyPauseDetail = nil
         confirmedCount = 0
         totalToConfirm = total
 
@@ -302,7 +305,7 @@ final class MediaVersionsController: ObservableObject {
             after: .milliseconds(500),
             "Confirming Clip Versions",
             kind: .analysis,
-            detail: "\(confirmedCount) of \(totalToConfirm)",
+            detail: isPausedForBusy ? (busyPauseDetail ?? "Paused while playing or exporting") : "\(confirmedCount) of \(totalToConfirm)",
             isStillValid: { [weak self] in
                 guard let self else { return false }
                 return self.runID == run && self.confirming
@@ -405,9 +408,10 @@ final class MediaVersionsController: ObservableObject {
         let shouldPause = state.isPaused
         let wasPaused = isPausedForBusy
         isPausedForBusy = shouldPause
+        busyPauseDetail = state.statusLine
         if shouldPause {
             delayedJob?.update(
-                detail: "Paused while playing or exporting",
+                detail: busyPauseDetail ?? "Paused while playing or exporting",
                 completed: confirmedCount,
                 total: totalToConfirm
             )
@@ -425,7 +429,7 @@ final class MediaVersionsController: ObservableObject {
     private func updateJob() {
         guard let delayedJob else { return }
         let detail = isPausedForBusy
-            ? "Paused while playing or exporting"
+            ? (busyPauseDetail ?? "Paused while playing or exporting")
             : "\(confirmedCount) of \(totalToConfirm)"
         delayedJob.update(
             detail: detail,
@@ -438,6 +442,7 @@ final class MediaVersionsController: ObservableObject {
         analysisGate.stop()
         confirming = false
         isPausedForBusy = false
+        busyPauseDetail = nil
         confirmTask = nil
         let job = delayedJob
         delayedJob = nil
