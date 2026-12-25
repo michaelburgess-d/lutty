@@ -594,6 +594,17 @@ enum CanonicalMediaThumbnailMenu {
                 enabled: selectable
             )
         }
+        if workspace.supportsClips && menuTargets.count == 1 && GradeEngine.isVideo(url) {
+            LuttyNativeMenu.addItem(
+                to: menu,
+                title: "Make Clip Sequence…",
+                symbol: "film.stack",
+                enabled: selectable,
+                toolTip: "Split this video into a numbered sequence of short clips to review and export."
+            ) {
+                workspace.clips.open(film: url)
+            }
+        }
         let canMakeReel = workspace.batchSelection.count >= 2
         let reelVisible = workspace.activeTabPolicy.isVisible(.unify)
         let reelMenuTitle = reelVisible ? "Make Reel from Selection" : "Make Reel from Selection…"
