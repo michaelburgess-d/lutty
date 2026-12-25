@@ -124,8 +124,8 @@ None of this has been seen in the open app.
 ## Replacing a passage and Drafts (Plan 167) · 25 December 2026
 
 - **Replace Screen:** a replacement video moved in Finder isn't followed; use Relink. A replaced range left over a gap has no special handling.
-- **Replace Voice:** Audio Match and Level Dialogue still measure the old words. Captions over a replaced passage are refused: export the video, then transcribe that file. Reel and Composite exports refuse these clips: export the clip first.
-- **Replace Voice recording:** if the microphone is unplugged or the disk fills during a take, Lutty says so but deletes the unfinished take. Pressing Stop can drop the last moment of a take. Both are next on Protect's list.
+- **Replace Voice:** Captions over a replaced passage are refused: export the video, then transcribe that file. Reel and Composite exports refuse these clips: export the clip first.
+- **Replace Voice recording** was tested with a generated source, not a real microphone.
 - **Replace Screen, Replace Voice and Drafts** haven't been tried in the running app, including recording.
 
 ## Clip Sequences, DJI drones and guides · 25 December 2026
