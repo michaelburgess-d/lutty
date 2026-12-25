@@ -1032,20 +1032,42 @@ extension Workspace {
         loadedRecord?.pauseReviewPlayback()
     }
 
+    /// The Activity job ID whose delivery report belongs to the open project's latest export result, if any.
+    private var currentExportReportJobID: UUID? {
+        guard hasActiveProject,
+              exportRunning == nil,
+              let result = currentExportResult,
+              let jobID = result.activityJobID,
+              jobs.entries.contains(where: { $0.id == jobID && !$0.deliveries.isEmpty }) else {
+            return nil
+        }
+        return jobID
+    }
+
     /// Why the latest export's delivery report cannot be opened right now, or `nil` when it can.
     var lastExportReportUnavailableReason: String? {
-        if jobs.latestInspectableExportJobID == nil {
-            return "Export a file first."
-        }
         if !hasActiveProject {
             return "Open or create a project first."
+        }
+        if exportRunning != nil {
+            return "Wait for the current export to finish."
+        }
+        guard let result = currentExportResult else {
+            return "Export a file first."
+        }
+        guard let jobID = result.activityJobID,
+              jobs.entries.contains(where: { $0.id == jobID && !$0.deliveries.isEmpty }) else {
+            return "There is no report for the last export."
         }
         return nil
     }
 
-    /// Opens the Activity delivery report for the most recent completed export without starting a full scan.
+    /// Opens the Activity delivery report for the open project's latest export without starting a full scan.
     func showLastExportReport() {
-        guard let jobID = jobs.latestInspectableExportJobID else { return }
+        guard let jobID = currentExportReportJobID else { return }
+        if previewFullscreen {
+            leavePreviewFullscreen()
+        }
         jobs.requestShowDeliveryReport(for: jobID, startFullScan: false)
     }
 

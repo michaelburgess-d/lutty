@@ -719,7 +719,13 @@ private struct FileSaveMenuCommands: View {
                 .disabled(quickExportAvailability.isDisabled)
                 .help(quickExportAvailability.tooltip(whenEnabled: quickExportEnabledDetail))
 
-            LastExportReportMenuCommand(workspace: workspace, jobs: workspace.jobs, loaded: loaded)
+            let lastExportReportAvailability = ActionAvailability.firstBlocker([
+                loaded,
+                .from(disabledReason: workspace.lastExportReportUnavailableReason),
+            ])
+            Button("Show Last Export Report", action: workspace.showLastExportReport)
+                .disabled(lastExportReportAvailability.isDisabled)
+                .help(lastExportReportAvailability.tooltip(whenEnabled: "Open the check report for the latest export in Activity."))
 
             if hasActiveProject && projectKind == .composite {
                 let compositeBusy = workspace.loadedRecord?.composite.isExporting == true
@@ -763,23 +769,6 @@ private struct FileSaveMenuCommands: View {
                         : "Record edits as reusable workflow steps."
                 ))
         }
-    }
-}
-
-/// File ▸ Show Last Export Report: opens the delivery report for the latest checked export in Activity.
-private struct LastExportReportMenuCommand: View {
-    let workspace: Workspace
-    @ObservedObject var jobs: BackgroundJobs
-    let loaded: ActionAvailability
-
-    var body: some View {
-        let availability = ActionAvailability.firstBlocker([
-            loaded,
-            .from(disabledReason: workspace.lastExportReportUnavailableReason),
-        ])
-        Button("Show Last Export Report", action: workspace.showLastExportReport)
-            .disabled(availability.isDisabled)
-            .help(availability.tooltip(whenEnabled: "Open the check report for the latest export in Activity."))
     }
 }
 

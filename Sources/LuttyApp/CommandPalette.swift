@@ -1293,9 +1293,9 @@ extension Workspace {
         case .inspectLastExport:
             return jobs.latestInspectableExportJobID == nil ? "Export a file first" : nil
         case .showLastExportReport:
-            if jobs.latestInspectableExportJobID == nil { return "Export a file first" }
-            if !hasActiveProject { return "Open or start a project first" }
-            return nil
+            return lastExportReportUnavailableReason.map { reason in
+                reason.hasSuffix(".") ? String(reason.dropLast()) : reason
+            }
         }
     }
 
