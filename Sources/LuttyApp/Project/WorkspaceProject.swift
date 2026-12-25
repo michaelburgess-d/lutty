@@ -583,6 +583,9 @@ extension Workspace {
         if let savedCollections = opened.collections {
             sliceURLs += savedCollections.files
         }
+        if let savedClips = opened.clips {
+            sliceURLs += savedClips.files
+        }
         if !sliceURLs.isEmpty {
             await loadLibrarySlice(forFiles: sliceURLs)
         }
@@ -626,6 +629,16 @@ extension Workspace {
         if opened.collections != nil || collectionsLoaded || savedCollectionsOpen {
             let remappedCollections = opened.collections.map { (try? relinks.updated($0)) ?? $0 }
             collections.loadFromProject(remappedCollections, viewState: viewState, projectKind: manifest.kind)
+        }
+        let savedClipsOpen: Bool = if case .bool(let flag) = viewState.unknownFields["clipsOpen"] { flag } else { false }
+        if opened.clips != nil || clipsLoaded || savedClipsOpen {
+            let remappedClips = opened.clips.map { (try? relinks.updated($0)) ?? $0 }
+            clips.loadFromProject(
+                remappedClips,
+                viewState: viewState,
+                projectKind: manifest.kind,
+                relinks: opened.pathRemap.followed(by: relinks)
+            )
         }
         applyProjectViewState(viewState, kind: manifest.kind)
         automation.clampRunScope(for: activeTabPolicy)
@@ -1370,6 +1383,9 @@ extension Workspace {
             if collectionsLoaded, ![.mediaEdit, .reel].contains(newKind) {
                 collections.close()
             }
+            if clipsLoaded, ![.mediaEdit, .reel].contains(newKind) {
+                clips.close()
+            }
             configureWorkspaceForKind(newKind)
             if newKind == .reel, unify.options == UnifyOptions() { unify.beginNewReel() }
             automation.clampRunScope(for: activeTabPolicy)
@@ -1734,6 +1750,7 @@ extension Workspace {
 
     private func confirmCancellingExports(quitting: Bool) -> Bool {
         let collectionsExporting = collectionsLoaded && collections.exporting
+        let clipsExporting = clipsLoaded && clips.exporting
         guard hasPendingExports || RecordWorkspace.loaded?.composite.isExporting == true else { return true }
         let alert = NSAlert()
         alert.alertStyle = .warning
@@ -1745,6 +1762,7 @@ extension Workspace {
         let exporting = exportJobs.contains { [.waiting, .rendering].contains($0.status) }
             || loadedUnify?.hasActiveExportWork == true
             || collectionsExporting
+            || clipsExporting
             || FinishScreen.loaded?.hasPendingReel == true
             || RecordWorkspace.loaded?.composite.isExporting == true
         if draft && !exporting {
@@ -1816,6 +1834,7 @@ extension Workspace {
     func cancelExportsAndWait() async {
         await cancelAllExports()
         if collectionsLoaded { await collections.cancelExportAndWait() }
+        if clipsLoaded { await clips.cancelExportAndWait() }
         guard let composite = RecordWorkspace.loaded?.composite, composite.isExporting else { return }
         composite.cancelExport()
         // It clears itself once the writer has stopped.
@@ -2048,6 +2067,9 @@ extension Workspace {
         if collectionsLoaded {
             collections.resetForProjectSwitch()
         }
+        if clipsLoaded {
+            clips.resetForProjectSwitch()
+        }
         goToTimePresented = false
         shotVolumePopoverPresented = false
         ProjectSidecarWriter.shared.waitForPendingWrites()
@@ -2254,6 +2276,9 @@ extension Workspace {
         if collectionsLoaded, let saved = collections.sidecarForSave {
             sidecars.collections = saved
         }
+        if clipsLoaded, let saved = clips.sidecarForSave {
+            sidecars.clips = saved
+        }
         if !projectSession.relinks.isEmpty {
             if sidecars.unify == nil, unifyLoaded, !unify.selection.isEmpty {
                 sidecars.unify = ProjectUnifyState(commit: unify.commit, canvasFollowsMedia: unify.canvasFollowsMedia)
@@ -2343,6 +2368,9 @@ extension Workspace {
         viewState.recordSection = loadedRecord?.section.rawValue
         if collectionsLoaded {
             collections.persistViewState(into: &viewState)
+        }
+        if clipsLoaded {
+            clips.persistViewState(into: &viewState)
         }
         manifest.viewState = viewState
         project.manifest = manifest

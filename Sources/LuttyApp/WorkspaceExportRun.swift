@@ -229,8 +229,12 @@ extension Workspace {
 
         guard !pending.isEmpty else {
             status = skipped.first ?? "Select a photo or video first."
+            if tutorials.expected == .copyForWhatsApp, let source = tutorials.run?.source, targets.contains(source) {
+                tutorials.exportFailed(status)
+            }
             return false
         }
+        if let job = pending.first(where: { $0.source == tutorials.run?.source }) { tutorials.exportQueued(job) }
         queueExportRun(pending, name: exportRunName(pending), clearOneTimeScope: false)
         if let first = skipped.first {
             status = "Exporting \(pending.count) for WhatsApp. Skipped \(skipped.count). \(first)"

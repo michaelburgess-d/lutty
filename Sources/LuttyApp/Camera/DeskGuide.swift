@@ -101,7 +101,7 @@ extension CameraDesk {
         case .receive: "Start Receiving"
         case .openCopied: handover.progress?.title
         case .style: styleTitle
-        case .deliver: destination.title(count: targetCount)
+        case .deliver: primaryDestination.title(count: targetCount)
         case .openRecord: "Open Record"
         case .backToPick: "Back to Pick"
         case .privacySettings, .photosSettings: "Open Privacy Settings"

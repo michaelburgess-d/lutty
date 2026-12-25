@@ -1543,6 +1543,7 @@ extension Workspace {
             || FinishScreen.loaded?.hasPendingReel == true
             || (loadedRecord?.composite.isExporting == true)
             || (collectionsLoaded && collections.exporting)
+            || (clipsLoaded && clips.exporting)
     }
 
     /// Wait for every pending export, including its final status update, before replying to a quit request.

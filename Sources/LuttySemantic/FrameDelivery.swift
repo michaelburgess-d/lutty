@@ -287,6 +287,24 @@ package struct FrameSession: Sendable {
         return try await image(pick, treatment: FrameTreatment(options, matchVideo: matchesVideo), credited: credited)
     }
 
+    /// Runs `prepare` (e.g. Fill crop and slot downscale) after looks and before drawing credits,
+    /// so credits are never clipped by a crop and resolution can be measured from the full cropped size.
+    func proofImage(
+        _ pick: FramePick,
+        film: FrameLook?,
+        book: FrameLook?,
+        credited: Bool,
+        prepare: @Sendable (CIImage) -> (image: CIImage, fullSize: CGSize)
+    ) async throws -> (image: CIImage, fullSize: CGSize) {
+        var options = options
+        options.filmLook = film
+        options.bookLook = book
+        let frame = try await FrameTreatment(options, matchVideo: matchesVideo).render(cleanImage(pick))
+        let prepared = prepare(frame)
+        guard credited, let creditRenderer else { return prepared }
+        return (try creditRenderer.render(prepared.image, pick: pick), prepared.fullSize)
+    }
+
     private func image(_ pick: FramePick, treatment: FrameTreatment, credited: Bool) async throws -> CIImage {
         let frame = try await treatment.render(cleanImage(pick))
         guard credited, let creditRenderer else { return frame }

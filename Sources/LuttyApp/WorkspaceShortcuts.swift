@@ -54,6 +54,9 @@ extension Workspace {
         if collectionsLoaded {
             collections.commitPendingGesture()
         }
+        if clipsLoaded {
+            clips.commitPendingGesture()
+        }
     }
 
     /// Pure workspace facts used by `ShortcutContext` for scope resolution and shortcut availability.
@@ -68,46 +71,47 @@ extension Workspace {
         }
         return ShortcutContext(
             page: page.automationName,
-            hasSelection: selection != nil,
-            isVideo: isVideo,
-            isStill: selection.map(GradeEngine.isStill) ?? false,
-            isNativeVideo: selection.map { isVideo && !MediaFormats.isMatroska($0) } ?? false,
+            hasSelection: clipsActive ? false : selection != nil,
+            isVideo: clipsActive ? false : isVideo,
+            isStill: clipsActive ? false : (selection.map(GradeEngine.isStill) ?? false),
+            isNativeVideo: clipsActive ? false : (selection.map { isVideo && !MediaFormats.isMatroska($0) } ?? false),
             cropEditing: cropEditing,
             retouchEditing: retouchEditing,
-            selectedTimelineSegment: selectedTimelineSegment != nil,
-            selectedTimelineItem: selectedTransitionSectionID != nil || selectedVideoFXID != nil
-                || selectedTimelineKeyframeID != nil,
-            timelineInView: timelineItemsInView,
-            selectedTextOverlay: selectedTextOverlay != nil && (page == .text || timelineItemsInView),
-            hasSelectedMoment: hasSelectedMoment,
-            hasSelectedSuggestedMoment: hasSelectedSuggestedMoment,
-            hasMoments: hasMomentLane,
+            selectedTimelineSegment: clipsActive ? false : selectedTimelineSegment != nil,
+            selectedTimelineItem: clipsActive ? false : (selectedTransitionSectionID != nil || selectedVideoFXID != nil
+                || selectedTimelineKeyframeID != nil),
+            timelineInView: clipsActive ? false : timelineItemsInView,
+            selectedTextOverlay: clipsActive ? false : (selectedTextOverlay != nil && (page == .text || timelineItemsInView)),
+            hasSelectedMoment: clipsActive ? false : hasSelectedMoment,
+            hasSelectedSuggestedMoment: clipsActive ? false : hasSelectedSuggestedMoment,
+            hasMoments: clipsActive ? false : hasMomentLane,
             momentsRunning: moments.running,
-            canKeepOnlyMoments: canKeepOnlyMoments,
+            canKeepOnlyMoments: clipsActive ? false : canKeepOnlyMoments,
             unifyHasPlan: page == .unify ? (unify.plan != nil) : (unifyLoaded && unify.plan != nil),
             recordCompositeActive: isCompositeActive,
-            cullMode: cullOn,
+            cullMode: clipsActive ? false : cullOn,
             collectionMode: collectionsActive,
+            clipsMode: clipsActive,
             collectionHasSelection: collectionsActive && !collections.isSearchActive && !collections.selectedPlacementIDs.isEmpty,
             collectionCanExport: collectionsActive && collections.canExport,
             cullInGroup: cullOn && selection.flatMap(cull.group(for:)) != nil,
             cullCompareWithBest: cullOn && cull.compareWithBest,
             cullCanCompareWithBest: cullOn && canCompareWithBest,
             multiPreviewActive: multiPreviewEffective,
-            markTargetsEmpty: markTargets.isEmpty,
+            markTargetsEmpty: clipsActive ? true : markTargets.isEmpty,
             libraryMarksLoaded: libraryMarksLoaded,
-            hasShotMatch: activeShotMatch?.reference.path?.isEmpty == false,
+            hasShotMatch: clipsActive ? false : (activeShotMatch?.reference.path?.isEmpty == false),
             isComparingMatchReference: isComparingMatchReference,
             viewerReferenceCompareAllowed: viewerReferenceCompareAllowed,
             shotMatchRunning: shotMatchState.isRunning,
             canEditActiveShotMatch: canEditActiveShotMatch,
-            hasCaption: selection != nil && !currentPostNotes.caption.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            hasCaption: clipsActive ? false : (selection != nil && !currentPostNotes.caption.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty),
             hasLastShareableExport: !lastShareableExportOutputs.isEmpty,
             recordSection: activeRecordSection,
             recordPhase: activeRecordPhase,
             compositeHasDuration: (loadedRecord?.composite.duration ?? 0) > 0,
             recordReviewHasMedia: loadedRecord?.reviewPlayback.isLoaded ?? false,
-            hasBatchSelection: !batchSelection.isEmpty,
+            hasBatchSelection: clipsActive ? false : !batchSelection.isEmpty,
             hasCompositeReturnTarget: compositeReturn.isActive || loadedRecord?.composite.activeEditorReturnContext != nil,
             gridShown: columnRegions.showsSelector && columnRegions.selector == .grid,
             brushEditing: brushEditing,
@@ -163,6 +167,7 @@ extension Workspace {
             perform(step)
             return true
         }
+        if clipsActive, clips.handleKey(event) { return true }
         guard let match = shortcuts.match(event, in: shortcutContext) else { return false }
         switch (match.command, match.phase) {
         // The brush's own canvas pans, and may see the key after this.
@@ -248,16 +253,21 @@ extension Workspace {
         }
         let context = shortcutContext
         if let allowed = context.canPerformAppShortcut(action) { return allowed }
+        if clipsActive {
+            if action == .undo { return clipsLoaded && clips.canUndo }
+            if action == .redo { return clipsLoaded && clips.canRedo }
+            if action == .quickExport { return false }
+        }
         return switch action {
         case .playPause: page == .unify ? unify.canTogglePlayback : true
         // Settings focuses its search bar; Styles and Media focus their inspector's search; every other tab with media focuses the media selector's.
-        case .focusSearch: (collectionsActive && collections.canSearch) || (!collectionsActive && (page == .settings || page == .media || page == .looks || showsTraySelector))
+        case .focusSearch: (collectionsActive && collections.canSearch) || (!collectionsActive && !clipsActive && (page == .settings || page == .media || page == .looks || showsTraySelector))
         case .deleteSection: timelineDeleteTarget != nil
         case .trimStartToPlayhead, .trimEndToPlayhead: shotToTrimAtPlayhead != nil
         case .trimStartEarlier, .trimStartLater, .trimEndEarlier, .trimEndLater: shotToTrimByFrame != nil
         case .fullScreenPreview:
             previewFullscreen
-                || (!collectionsActive && selection != nil && WorkspaceSurface.stagePages.contains(page.automationName))
+                || (!collectionsActive && !clipsActive && selection != nil && WorkspaceSurface.stagePages.contains(page.automationName))
         case .freezeFrame: canInsertFreezeFrame
         case .openSegmentSpeed: speedTarget != nil || selectedFreezeFrame != nil
         case .resetSegmentSpeed: speedTarget != nil
@@ -311,9 +321,9 @@ extension Workspace {
         case .applyBatch: batchApplyUnavailableReason == nil
         case .revealOutput: exportJobs.contains { $0.status == .done }
         case .reviewGeneration: generation.canReview
-        case .copyEdits: !collectionsActive && page.hasEditTargets && selection != nil
+        case .copyEdits: !collectionsActive && !clipsActive && page.hasEditTargets && selection != nil
         case .pasteEdits, .pasteEditsSpecial, .sameAsPrevious:
-            !collectionsActive && page.hasEditTargets && !editPasteTargets.isEmpty && !EditClipboard.shared.applying
+            !collectionsActive && !clipsActive && page.hasEditTargets && !editPasteTargets.isEmpty && !EditClipboard.shared.applying
         case .enhance: enhanceUnavailableReason == nil
         case .retouch: retouchEditing || ((page == .touchUp || page == .picture) && retouchUnavailableReason == nil)
         case .nextRetouchSource:
@@ -340,7 +350,7 @@ extension Workspace {
         // Cull mode's single keys and ⌥ chords act only in Cull mode on Media (WorkspaceCull.swift);
         // G also toggles clip-version stacks on Media, Batch, or when the Grid selector is open.
         case .toggleGroupStacks:
-            context.canPerformCullShortcut(.toggleGroupStacks) || (!context.cullActive && !versions.stacks.isEmpty)
+            !clipsActive && (context.canPerformCullShortcut(.toggleGroupStacks) || (!context.cullActive && !versions.stacks.isEmpty))
         default: true
         }
     }
@@ -552,10 +562,12 @@ extension Workspace {
                 semantic.findSimilar(to: selection)
             }
         case .selectVisible:
+            if clipsActive { return }
             if collectionsActive { collections.selectAll() }
             else if page == .unify { unify.add(unifyVisibleMedia) }
             else { selectShown() }
         case .clearSelection:
+            if clipsActive { return }
             if collectionsActive { collections.clearSelection() }
             else if page == .unify { unify.clear() }
             else { clearSelection() }
@@ -907,7 +919,7 @@ extension Workspace {
         if page == .unify, !isCompositeActive, action.scope == .video { return "Only playback controls work on Reel" }
         return switch action {
         case .focusSearch: collectionsActive ? "Add pictures to this collection first" : "Needs media in the library"
-        case .findSimilar: selection == nil ? "Needs selected media" : nil
+        case .findSimilar: clipsActive ? "Not available in Clip Sequence" : (selection == nil ? "Needs selected media" : nil)
         case .previousMedia, .nextMedia, .extendPreviousMedia, .extendNextMedia, .openInPicture:
             "Needs selected media on the Media tab"
         case .markPick, .markReject, .clearMark:
@@ -987,7 +999,7 @@ extension Workspace {
              .previousInGroup, .nextInGroup:
             shortcutContext.cullShortcutUnavailableReason(action)
         case .quickLookOriginal:
-            selection == nil ? "Needs selected media" : nil
+            clipsActive ? "Not available in Clip Sequence" : (selection == nil ? "Needs selected media" : nil)
         case .matchToReference: shotMatchState.isRunning ? "Wait for the current match to finish"
             : selection == nil ? "Needs selected media" : "Move the playhead onto a shot"
         case .toggleMatchReference:

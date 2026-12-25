@@ -191,13 +191,24 @@ extension Workspace {
     /// Formatted Undo title for the active `historyDocument`, prefixed with the active domain when inside a
     /// Reel, Talk & Composite, or Live Stream project (Plan 103.4). `nil` when nothing can be undone.
     var activeUndoTitle: String? {
-        formattedHistoryTitle(for: .undo, document: historyDocument)
+        if clipsActive { return formattedClipsHistoryTitle(for: .undo) }
+        return formattedHistoryTitle(for: .undo, document: historyDocument)
     }
 
     /// Formatted Redo title for the active `historyDocument`, prefixed with the active domain when inside a
     /// Reel, Talk & Composite, or Live Stream project (Plan 103.4). `nil` when nothing can be redone.
     var activeRedoTitle: String? {
-        formattedHistoryTitle(for: .redo, document: historyDocument)
+        if clipsActive { return formattedClipsHistoryTitle(for: .redo) }
+        return formattedHistoryTitle(for: .redo, document: historyDocument)
+    }
+
+    func formattedClipsHistoryTitle(for direction: EditDirection, rawTitle: String? = nil) -> String? {
+        guard clipsLoaded else { return nil }
+        let canApply = direction == .undo ? clips.canUndo : clips.canRedo
+        guard canApply else { return nil }
+        let raw = rawTitle ?? (direction == .undo ? clips.undoTitle : clips.redoTitle)
+        let action = raw.map { Self.strippingHistoryPrefix($0, direction: direction) } ?? "Clip Change"
+        return "\(direction.title) Clip Sequence · \(action)"
     }
 
     /// Formats the next Undo or Redo title for `document`, returning `nil` when that domain has nothing to apply.
@@ -323,6 +334,14 @@ extension Workspace {
 
     /// Undo or redo on the current tab's history. The labelled history browser still applies edits explicitly.
     func performHistory(_ direction: EditDirection) {
+        if clipsActive {
+            let label = direction == .undo ? clips.undo() : clips.redo()
+            if let label {
+                let action = Self.strippingHistoryPrefix(label, direction: direction)
+                setHistoryNotice(direction, actionTitle: "Clip Sequence · \(action)")
+            }
+            return
+        }
         performHistory(direction, document: historyDocument)
     }
 
@@ -427,7 +446,10 @@ extension Workspace {
 
     private func setHistoryNotice(_ direction: EditDirection, actionTitle: String) {
         let verb = direction == .undo ? "Undid" : "Redid"
-        lastCommandNotice = "\(verb): \(actionTitle)"
+        let notice = "\(verb): \(actionTitle)"
+        lastCommandNotice = notice
+        // The words beside the arrows are hidden in a narrow window.
+        notices.showResult(notice)
         luttyAnnounce("\(verb) \(actionTitle)")
     }
 

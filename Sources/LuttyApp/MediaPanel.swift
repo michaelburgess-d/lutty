@@ -120,6 +120,8 @@ struct MediaPanel: View {
     var body: some View {
         if workspace.collectionsActive {
             CollectionsInspector(collections: workspace.collections)
+        } else if workspace.clipsActive {
+            ClipSequenceInspector(clips: workspace.clips)
         } else if cull.isCullMode {
             // section-inventory: header. Inline recovery banner when the user explicitly hid the Media tray (Plan 115 Decision 2A).
             hiddenTrayBanner
@@ -168,6 +170,20 @@ struct MediaPanel: View {
                 action: workspace.importMedia
             )
             .accessibilityIdentifier("lutty.media.header.addFiles")
+            if tutorials.run == nil, !isStreamProject {
+                LuttyTitleMenu("Guides", systemImage: "book.pages",
+                               detail: "Practise a whole job on samples, such as trimming a clip and sending it. "
+                                   + "Your files aren’t used.") {
+                    ForEach(TutorialGuide.guides(in: .wholeJobs).filter { $0 != .teachLive }) { guide in
+                        Button(guide.title) {
+                            OptionTooltips.dismissAll()
+                            Task { await workspace.beginIsolatedTutorial(guide) }
+                        }
+                    }
+                }
+                .fixedSize()
+                .accessibilityIdentifier("lutty.media.header.guides")
+            }
         }
     }
 
@@ -547,8 +563,6 @@ struct MediaPanel: View {
                         MediaExampleTileGrid(workspace: workspace, urls: examples, guidedExample: guidedExample)
                     }
                 }
-                TutorialStartLink(guide: .trimAndSend, workspace: workspace)
-                TutorialStartLink(guide: .snapAndSend, workspace: workspace)
             }
         }
     }

@@ -209,6 +209,7 @@ struct ExportVideoSource {
                grade: Grade, engine: GradeEngine, loudness: AudioEditing.LoudnessAnalysis?, includeLocation: Bool,
                includeMetadata: Bool = true,
                audioCalibration: inout AudioCalibrationCache, stallTimeout: Duration = .seconds(45),
+               precomputedAudio: [ProductionExport.ClipExportReference.AudioKey: ProductionExport.ClipExportReference.AudioValues]? = nil,
                usesExternalFinalizingWatchdog: Bool = false,
                progress: (@Sendable (ProductionExport.Progress) async -> Void)?,
                onActivity: (@Sendable (String) -> Void)? = nil) async throws -> (audioTracks: Int, warnings: [String]) {
@@ -300,6 +301,10 @@ struct ExportVideoSource {
                 ? try await VoiceReplacementMixer.load(grade.audio.voiceReplacements)
                 : []
             let tapes = audioCalibration.tapes
+            let allAudioTracks = precomputedAudio != nil ? (try await asset.loadTracks(withMediaType: .audio)) : []
+            let audioOrdinalByTrackID = Dictionary(
+                uniqueKeysWithValues: allAudioTracks.enumerated().map { ($0.element.trackID, $0.offset) }
+            )
             for audioTrack in audio {
                 guard var trackPlan = plans[audioTrack.trackID] else { continue }
                 if truncated, !(try await Self.hasAudioMedia(in: outputRange, track: audioTrack)) { continue }
@@ -307,7 +312,9 @@ struct ExportVideoSource {
                 let route: AudioPipe.Setup
                 let retimedInput: RetimedAudioExportInput?
                 let boundaries: AudioEditing.BoundaryPlan
+                let trackOrdinal = audioOrdinalByTrackID[audioTrack.trackID]
                 var gain: Double
+                let usedPrecomputedGain: Bool
                 if let retimedSegments {
                     guard let delivery = trackPlan.processedDelivery else {
                         throw LuttyError.message("Retimed audio export requires a processed delivery.")
@@ -321,10 +328,24 @@ struct ExportVideoSource {
                     boundaries = .empty
                     route = try AudioPipe.setup(retimed: input, plan: trackPlan, writer: writer, timeRange: range,
                                                 voiceReplacements: voiceReplacementSources)
-                    onActivity?("loudness measurement")
-                    gain = try await AudioEditing.gain(for: input, edits: grade.audio, delivery: delivery,
-                                                       tapes: tapes, voiceReplacements: voiceReplacementSources,
-                                                       recordProgress: { onActivity?("loudness measurement") })
+                    let audioKey = trackOrdinal.map {
+                        ProductionExport.ClipExportReference.AudioKey(
+                            ordinal: $0, deliveryKey: delivery.key, aacBitrate: delivery.aac?.bitrate
+                        )
+                    }
+                    if let audioKey, let pre = precomputedAudio?[audioKey] {
+                        gain = pre.gain
+                        if let calibratedCeiling = pre.calibratedLimiterCeilingDB {
+                            trackPlan.delivery.limiterCeilingDB = calibratedCeiling
+                        }
+                        usedPrecomputedGain = true
+                    } else {
+                        onActivity?("loudness measurement")
+                        gain = try await AudioEditing.gain(for: input, edits: grade.audio, delivery: delivery, tapes: tapes,
+                                                           voiceReplacements: voiceReplacementSources,
+                                                           recordProgress: { onActivity?("loudness measurement") })
+                        usedPrecomputedGain = false
+                    }
                 } else {
                     retimedInput = nil
                     if trackPlan.processedDelivery != nil {
@@ -343,13 +364,28 @@ struct ExportVideoSource {
                                                 voiceReplacements: voiceReplacementSources,
                                                 clipDuration: end)
                     if let delivery = route.plan.processedDelivery {
-                        onActivity?("loudness measurement")
-                        gain = try await AudioEditing.gain(for: audioTrack, asset: asset, edits: grade.audio,
-                                                           analysis: loudness, delivery: delivery, boundaries: boundaries,
-                                                           tapes: tapes, voiceReplacements: voiceReplacementSources,
-                                                           recordProgress: { onActivity?("loudness measurement") })
+                        let audioKey = trackOrdinal.map {
+                            ProductionExport.ClipExportReference.AudioKey(
+                                ordinal: $0, deliveryKey: delivery.key, aacBitrate: delivery.aac?.bitrate
+                            )
+                        }
+                        if let audioKey, let pre = precomputedAudio?[audioKey] {
+                            gain = pre.gain
+                            if let calibratedCeiling = pre.calibratedLimiterCeilingDB {
+                                trackPlan.delivery.limiterCeilingDB = calibratedCeiling
+                            }
+                            usedPrecomputedGain = true
+                        } else {
+                            onActivity?("loudness measurement")
+                            gain = try await AudioEditing.gain(for: audioTrack, asset: asset, edits: grade.audio,
+                                                               analysis: loudness, delivery: delivery, boundaries: boundaries,
+                                                               tapes: tapes, voiceReplacements: voiceReplacementSources,
+                                                               recordProgress: { onActivity?("loudness measurement") })
+                            usedPrecomputedGain = false
+                        }
                     } else {
                         gain = 1
+                        usedPrecomputedGain = false
                     }
                 }
                 if route.plan.verifiesAAC {
@@ -360,7 +396,7 @@ struct ExportVideoSource {
                         let result = try await AudioCodecCeiling.calibrate(
                             trackPlan, retimed: retimedInput, edits: grade.audio, gain: gain,
                             timeRange: range, in: staging, stallTimeout: stallTimeout, tapes: tapes,
-                            voiceReplacements: voiceReplacementSources,
+                            preserveLoudnessGain: usedPrecomputedGain, voiceReplacements: voiceReplacementSources,
                             onProgress: { onActivity?("audio calibration") })
                         calibrated = .init(plan: result.plan, gain: result.gain,
                                            loudnessShortfallLU: result.loudnessShortfallLU)
@@ -371,7 +407,7 @@ struct ExportVideoSource {
                             let result = try await AudioCodecCeiling.calibrate(
                                 trackPlan, track: audioTrack, asset: asset, edits: grade.audio, gain: gain,
                                 timeRange: range, boundaries: boundaries, in: staging, stallTimeout: stallTimeout,
-                                tapes: tapes, voiceReplacements: voiceReplacementSources,
+                                tapes: tapes, preserveLoudnessGain: usedPrecomputedGain, voiceReplacements: voiceReplacementSources,
                                 onProgress: { onActivity?("audio calibration") })
                             return .init(plan: result.plan, gain: result.gain,
                                          loudnessShortfallLU: result.loudnessShortfallLU)

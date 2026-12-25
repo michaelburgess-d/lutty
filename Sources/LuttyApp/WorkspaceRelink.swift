@@ -283,7 +283,8 @@ extension Workspace {
             replacement, reel: unifyLoaded ? unify.commit : nil, composite: loadedRecord?.composite.project,
             compositeFolder: loadedRecord?.composite.baseDirectory,
             record: loadedRecord?.recordStateForRelinkCheck,
-            collections: collectionsLoaded ? collections.store : nil)
+            collections: collectionsLoaded ? collections.store : nil,
+            clips: clipsLoaded ? clips.store : nil)
     }
 
     /// Whether `file` has marks or steps to undo. Edits are saved as they are made, so `replacementHasOwnWork` finds them;
@@ -413,6 +414,7 @@ extension Workspace {
         loadedRecord?.composite.relink(moves)
         loadedRecord?.relink(moves)
         if collectionsLoaded { collections.relink(moves) }
+        if clipsLoaded { clips.relink(moves) }
     }
 
     // MARK: Undo and Redo

@@ -5,12 +5,70 @@ import LuttyFoundation
 public enum CameraLink: Hashable, Sendable {
     /// Remote Shoot: Lutty can control the camera and read its card.
     case remote
-    /// Mass Storage, or the card in a reader. The URL is the volume.
-    case storage(URL)
+    /// Mass Storage, or the card in a reader. One device may mount more than one volume (such as internal storage and a card).
+    case storage([URL])
     /// A webcam. The ID is the capture device's unique ID.
     case streaming(deviceID: String)
     /// MTP: connected, but Lutty can do nothing useful until another USB mode is chosen.
     case transferOnly
+}
+
+/// What a picture source can do, and the plain words used for it on screen.
+public struct SourceCapabilities: Hashable, Sendable {
+    /// Can switch to Shoot (live view, shutter, remote control), or show how to choose Remote Shoot.
+    public var canShoot: Bool
+    /// The device itself keeps star ratings on its files or card.
+    public var hasCameraStars: Bool
+    /// Lutty can change settings on the device (and puts them back on leave), or set up Wi-Fi sending.
+    public var hasCameraSettings: Bool
+    /// Uses Sony connection guidance (Remote Shoot, Imaging Edge, Wi-Fi receiving).
+    public var hasConnectionHelp: Bool
+    /// Pressing Return on a clip copies and verifies the original and opens it in Lutty so it can be trimmed.
+    public var opensClipsInLutty: Bool
+    /// Plain name in a sentence, such as "the camera", "the drone", "Photos" or "the iPhone".
+    public var subject: String
+    /// Where the files live, for "Nothing changes <place>." or "Everything <place>.".
+    public var place: String
+    /// Capitalised short name for headings and buttons, such as "Camera", "Drone", "Photos" or "iPhone".
+    public var title: String
+
+    public init(canShoot: Bool, hasCameraStars: Bool, hasCameraSettings: Bool, hasConnectionHelp: Bool,
+                opensClipsInLutty: Bool = false, subject: String, place: String, title: String) {
+        self.canShoot = canShoot
+        self.hasCameraStars = hasCameraStars
+        self.hasCameraSettings = hasCameraSettings
+        self.hasConnectionHelp = hasConnectionHelp
+        self.opensClipsInLutty = opensClipsInLutty
+        self.subject = subject
+        self.place = place
+        self.title = title
+    }
+
+    /// `subject` at the start of a sentence, such as "The camera" or "The iPhone".
+    public var sentenceSubject: String { subject.prefix(1).uppercased() + subject.dropFirst() }
+
+    /// The target in a title-cased button, such as "the Camera", "the iPhone" or "Photos".
+    public var waitingTarget: String { subject.hasPrefix("the ") ? "the \(title)" : title }
+
+    public static let sony = SourceCapabilities(
+        canShoot: true, hasCameraStars: true, hasCameraSettings: true, hasConnectionHelp: true,
+        subject: "the camera", place: "on the card", title: "Camera"
+    )
+
+    public static let photos = SourceCapabilities(
+        canShoot: false, hasCameraStars: false, hasCameraSettings: false, hasConnectionHelp: false,
+        subject: "Photos", place: "in Photos", title: "Photos"
+    )
+
+    public static let iPhone = SourceCapabilities(
+        canShoot: false, hasCameraStars: false, hasCameraSettings: false, hasConnectionHelp: false,
+        subject: "the iPhone", place: "on the iPhone", title: "iPhone"
+    )
+
+    public static let dji = SourceCapabilities(
+        canShoot: false, hasCameraStars: false, hasCameraSettings: false, hasConnectionHelp: false,
+        opensClipsInLutty: true, subject: "the drone", place: "on the drone", title: "Drone"
+    )
 }
 
 /// A camera or card that is connected now. Finding it opens no session and sends no command.
@@ -20,11 +78,13 @@ public struct CameraPresence: Hashable, Identifiable, Sendable {
     /// A name to show, such as "Sony A7C II" or the volume's name.
     public var name: String
     public var link: CameraLink
+    public var capabilities: SourceCapabilities
 
-    public init(id: UUID = UUID(), name: String, link: CameraLink) {
+    public init(id: UUID = UUID(), name: String, link: CameraLink, capabilities: SourceCapabilities = .sony) {
         self.id = id
         self.name = name
         self.link = link
+        self.capabilities = capabilities
     }
 }
 
@@ -32,6 +92,12 @@ public struct CameraPresence: Hashable, Identifiable, Sendable {
 public protocol CameraWatching: Sendable {
     /// The current list at once, then every change. More than one reader is allowed.
     func presences() -> AsyncStream<[CameraPresence]>
+    /// True while a cabled device's volume is still being read or retried.
+    var isCheckingVolumes: Bool { get }
+}
+
+public extension CameraWatching {
+    var isCheckingVolumes: Bool { false }
 }
 
 /// One shot or clip, from either kind of source. RAW+JPEG is one item.
@@ -51,12 +117,14 @@ public struct RollItem: Identifiable, Equatable, Sendable {
     public var hasJPEG: Bool
     public var isSLog3: Bool
     public var bytes: UInt64
+    /// Clip length in seconds when read from the file header without opening AVFoundation.
+    public var durationSeconds: Double?
     /// False when the item's only file is a RAW format Lutty cannot open (such as DNG).
     public var canOpen: Bool
 
     public init(id: String, name: String, kind: Kind, taken: CameraClock, rating: Int = 0, isProtected: Bool = false,
                 hasShotMarks: Bool = false, hasRAW: Bool = false, hasJPEG: Bool = false, isSLog3: Bool = false,
-                bytes: UInt64 = 0, canOpen: Bool = true) {
+                bytes: UInt64 = 0, durationSeconds: Double? = nil, canOpen: Bool = true) {
         self.id = id
         self.name = name
         self.kind = kind
@@ -68,6 +136,7 @@ public struct RollItem: Identifiable, Equatable, Sendable {
         self.hasJPEG = hasJPEG
         self.isSLog3 = isSLog3
         self.bytes = bytes
+        self.durationSeconds = durationSeconds
         self.canOpen = canOpen
     }
 }

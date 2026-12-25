@@ -119,7 +119,7 @@ extension Workspace {
         for url in examples {
             extraPathsSet.insert(LibraryPathKey.normalizedFilePath(url.path))
         }
-        for url in activeCompositeSourceURLs() + (unifyLoaded ? unify.selection : []) + (collectionsLoaded ? collections.usedFiles : []) {
+        for url in activeCompositeSourceURLs() + (unifyLoaded ? unify.selection : []) + (collectionsLoaded ? collections.usedFiles : []) + (clipsLoaded ? clips.usedFiles : []) {
             extraPathsSet.insert(LibraryPathKey.normalizedFilePath(url.path))
         }
         for url in sampleMissingFiles + projectSession.unresolvedMedia.missingURLs + looseFiles {
@@ -1075,6 +1075,7 @@ extension Workspace {
         // through here. A visible Unify tab plans again; unchanged fingerprints leave its storyboard alone.
         if unifyLoaded, page == .unify { unify.gradesChanged() }
         if collectionsLoaded { collections.fileEditsChanged() }
+        if clipsLoaded { clips.fileEditsChanged() }
         if hasActiveProject && !isCaptureSession {
             if byPerson { projectSession.markUserMutation() }
             scheduleProjectSidecarSave()

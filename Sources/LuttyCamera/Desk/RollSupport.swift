@@ -45,10 +45,11 @@ struct RollIndex<Shot: Sendable>: Sendable {
     /// one camera. If a card holds them anyway, the second gets an ID of its own.
     mutating func add(_ new: [(item: RollItem, shot: Shot)]) {
         for (item, shot) in new {
+            let base = item.id
             var item = item, copy = 1
             while shots[item.id] != nil {
                 copy += 1
-                item.id = "\(RollItem.id(name: item.name, taken: item.taken))#\(copy)"
+                item.id = "\(base)#\(copy)"
             }
             shots[item.id] = shot
             items.append(item)

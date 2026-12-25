@@ -148,23 +148,27 @@ public struct HelpTopic: Identifiable, Hashable, Sendable {
         HelpTopic(
             id: "trim-and-send",
             title: "Trim & Send a Clip",
-            summary: "Cut both ends of a clip with Q and W, add a look, export a WhatsApp-sized MP4 and copy it into the chat.",
+            summary: "Cut both ends of a clip with Q and W, add a look and copy a WhatsApp-sized MP4 with ⇧⌘E.",
             keywords: [
-                "trim", "send", "clip", "whatsapp", "cut", "shorten", "video", "share", "copy", "finder",
+                "trim", "send", "clip", "whatsapp", "copy for whatsapp", "cut", "shorten", "video", "share", "copy", "finder",
                 "hdr", "slog3", "s-log3", "480p", "16 mb", "quick export", "s2",
             ],
             sections: [
                 Section(
                     heading: "Quickest route",
-                    body: "Drop the clip onto Lutty (or press ⇧⌘I). Click the timeline ruler where the good part starts and press Q, then where it ends and press W. Press ⌘2 to pick a look, press ⌘9 for Export › WhatsApp (or ⌘E for Quick Export if WhatsApp was your last preset), then click Show in Finder (the MP4 is already selected), press ⌘C and press ⌘V in WhatsApp. WhatsApp isn’t in the Mac’s Share menu; use Share… on the export card for Messages, Mail or AirDrop."
+                    body: "Drop the clip onto Lutty (or press ⇧⌘I). Click the timeline ruler where the good part starts and press Q, then where it ends and press W. Press ⌘2 to pick a look. Press ⇧⌘E for Copy for WhatsApp, then ⌘V in the chat."
+                ),
+                Section(
+                    heading: "Another route: Export and Show in Finder",
+                    body: "Press ⌘9 for Export and choose WhatsApp, or press ⌘E for Quick Export if WhatsApp was your last preset. On the finished export card, click Show in Finder (the MP4 is already selected), press ⌘C, then ⌘V in WhatsApp. WhatsApp isn’t in the Mac’s Share menu; use Share… on the card for Messages, Mail or AirDrop."
                 ),
                 Section(
                     heading: "Variants and finer cuts",
-                    body: "For longer clips, choose WhatsApp 480p (854 × 480 MP4 targeting 16 MB). You can also drag a shot’s left and right edges on the timeline, nudge the start by one frame with ⌃, and ⌃., nudge the end with ⌃⇧, and ⌃⇧., or cut out a middle pause by pressing B at both ends and ⌫ to remove it. iPhone HDR and Sony S-Log3 clips are colour-managed automatically so they look right on the receiving phone, and sideways clips export upright. Location is left out by default."
+                    body: "For longer clips, choose WhatsApp 480p in Export (854 × 480 MP4 targeting 16 MB). You can also drag a shot’s left and right edges on the timeline, nudge the start by one frame with ⌃, and ⌃., nudge the end with ⌃⇧, and ⌃⇧., or cut out a middle pause by pressing B at both ends and ⌫ to remove it. iPhone HDR and Sony S-Log3 clips are colour-managed automatically so they look right on the receiving phone, and sideways clips export upright. Location is left out by default."
                 ),
                 Section(
                     heading: "If something goes wrong",
-                    body: "Nothing trimmed? Move the playhead inside the clip first — Q and W do nothing at 0.0 s or the very end. Clip looks flat or grey? Open Styles › Input Profile and choose the camera’s log profile (such as S-Log3 / S-Gamut3.Cine). Export looks soft on a long clip? Trim tighter or switch from WhatsApp 480p to WhatsApp (1280 px). Press ⌘Z to undo any trim or look."
+                    body: "Nothing trimmed? Move the playhead inside the clip first — Q and W do nothing at 0.0 s or the very end. “Kept what you copied”? You copied something else while Lutty worked: click Copy on the finished export. Clip looks flat or grey? Open Styles › Input Profile and choose the camera’s log profile (such as S-Log3 / S-Gamut3.Cine). Export looks soft on a long clip? Trim tighter or switch from WhatsApp 480p to WhatsApp (1280 px). Press ⌘Z to undo any trim or look."
                 ),
                 Section(
                     heading: "What agents can do",
@@ -176,15 +180,15 @@ public struct HelpTopic: Identifiable, Hashable, Sendable {
         HelpTopic(
             id: "snap-and-send",
             title: "Snap & Send (Sony Photo at the Mac)",
-            summary: "Take the newest Sony photo, pick a look and crop, and copy it for WhatsApp with ⌘C on the Camera page (⇧⌘K) or with lutty-cli camera latest.",
+            summary: "Take the newest Sony photo, pick a look and crop, and copy it for WhatsApp: ⌘C on the Camera page (⇧⌘K), or ⇧⌘E for a photo open in Lutty.",
             keywords: [
-                "snap", "send", "sony", "a7c", "camera", "whatsapp", "copy", "newest", "hotspot",
+                "snap", "send", "sony", "a7c", "camera", "whatsapp", "copy for whatsapp", "copy", "newest", "hotspot",
                 "wifi", "wi-fi", "usb", "remote shoot", "mass storage", "card reader", "five stars", "s1",
             ],
             sections: [
                 Section(
                     heading: "Equipment needed",
-                    body: "The Camera page (⇧⌘K) needs a Sony camera (tested on A7C II) over USB in Remote Shoot (PC Remote) or Mass Storage mode, a camera card in a reader, or wireless receiving over Wi-Fi or your iPhone’s Personal Hotspot. Without a camera, start the Snap & Send tutorial to practise the same look, crop and WhatsApp export on the bundled Sony RAW sample — then click Show in Finder, press ⌘C and press ⌘V in WhatsApp."
+                    body: "The Camera page (⇧⌘K) needs a Sony camera (tested on A7C II) over USB in Remote Shoot (PC Remote) or Mass Storage mode, a camera card in a reader, or wireless receiving over Wi-Fi or your iPhone’s Personal Hotspot. Without a camera, start the Snap & Send tutorial to practise the same look and crop on the bundled Sony RAW sample. Then press ⇧⌘E for Copy for WhatsApp, and ⌘V in the chat."
                 ),
                 Section(
                     heading: "Quickest route on the Camera page",
@@ -193,6 +197,10 @@ public struct HelpTopic: Identifiable, Hashable, Sendable {
                 Section(
                     heading: "Other destinations and variants",
                     body: "Open the menu beside Copy for WhatsApp for Copy for WhatsApp HD (4096 px), Copy for Instagram (4:5), Copy for Instagram Story (9:16), Share… (for AirDrop, Messages and Mail — WhatsApp isn’t in the Mac’s Share menu), Save to Photos, Import (⌘S) or Open in Lutty (⌘O). To style several shots together, press P to give each five stars and press ↩ (Style N Photos). Delivered photos strip GPS location, serial number and owner name by default."
+                ),
+                Section(
+                    heading: "Another route: Export and Show in Finder",
+                    body: "For a photo open in Lutty, press ⌘9 for Export and choose WhatsApp, then press ⌘↩. Click Show in Finder on the finished export card (the JPEG is already selected), press ⌘C, then ⌘V in WhatsApp."
                 ),
                 Section(
                     heading: "One-time Wi-Fi or iPhone hotspot setup",
@@ -249,6 +257,94 @@ public struct HelpTopic: Identifiable, Hashable, Sendable {
                 ),
             ],
             tutorialID: "teach-live"
+        ),
+        HelpTopic(
+            id: "fly-pick-share",
+            title: "Fly, Pick, Share",
+            summary: "Connect a DJI drone or its card, open a flight, trim it to the best part and copy it for WhatsApp with ⇧⌘E.",
+            keywords: [
+                "fly", "drone", "dji", "avata", "avata 2", "flight", "aerial", "rocksteady", "horizonsteady", "steady",
+                "stabilised", "microsd", "card reader", "lrf", "location", "copy for whatsapp", "whatsapp", "s9",
+            ],
+            sections: [
+                Section(
+                    heading: "Equipment needed",
+                    body: "Bringing in a flight needs a DJI drone on a USB data cable, or its microSD card in a reader. The DJI Avata 2 can be read switched off. Without a drone, start the Fly, Pick, Share tutorial and practise on a sample clip."
+                ),
+                Section(
+                    heading: "Before you fly",
+                    body: "On an Avata 2, choose 4K, 30 fps, Standard colour and RockSteady on. 1080p has to be enlarged to fill a Reel. Standard colour needs no extra work. Choose 4:3 for posts that will mostly be vertical, 60 fps only for slow motion, and Wide for more room to crop."
+                ),
+                Section(
+                    heading: "Quickest route",
+                    body: "Connect the drone or card and press ⇧⌘K. The newest flight comes first. Move with ← and →, then press ↩ (Open in Lutty). Lutty copies and checks the original, then opens it on Styles, where you pick a look. Click the timeline ruler where the best part begins and press Q, then where it ends and press W. Press ⇧⌘E for Copy for WhatsApp, then ⌘V in the chat. Copying a flight of over four minutes takes about a minute."
+                ),
+                Section(
+                    heading: "Other routes",
+                    body: "On the Camera page, ⌘C copies a whole flight for WhatsApp without opening it, and ⌘S imports the original. Press P for five stars or X to reject, and 1, 2 or 3 to show the five-star ones, those still to review, or all. The stars stay on this Mac. For Instagram, open Turn a Share into a Post. Lutty only reads the drone. It never changes or deletes anything on it."
+                ),
+                Section(
+                    heading: "Two storages and .LRF files",
+                    body: "A drone can have built-in storage and a microSD card. By cable, Lutty shows both in one list. If each holds a file with the same name, both are shown. Next to a flight the drone may save a small .LRF preview. Lutty never lists or copies those: the .MP4 is the original."
+                ),
+                Section(
+                    heading: "Already stabilised by the drone",
+                    body: "With RockSteady or HorizonSteady on, the drone has steadied the clip. Video › Effects › Stabilisation then says so, and Enhance leaves stabilising out. Doing it again crops the picture and can add wobble. For a clip the drone did not steady, click Stabilise Video there."
+                ),
+                Section(
+                    heading: "Location and serial number",
+                    body: "Finished files from Export and Copy for WhatsApp leave out where you flew and the drone’s serial number. The original keeps both. Dragging an original out of Lutty, copying it in Finder or sending a project that contains its media shares them too. Lutty does not warn about this for Avata 2 clips yet, so send the finished file instead."
+                ),
+                Section(
+                    heading: "If something goes wrong",
+                    body: "Drone not shown? Use a cable that carries data, or put the card in a reader. macOS keeping it back? Turn on Removable Volumes for Lutty in System Settings › Privacy & Security › Files & Folders, then open Lutty again. No sound? Avata 2 clips have none. “Kept what you copied”? You copied something else while Lutty worked: click Copy on the finished export. Clip over 16 MB? Trim it tighter."
+                ),
+                Section(
+                    heading: "What agents can do",
+                    body: "An agent can find the drone (lutty-cli camera detect), list its clips (lutty-cli camera card list --kind clip), copy the chosen ones (lutty-cli camera card pull) and prepare a trimmed WhatsApp file for you to check. Run lutty-cli help fly-pick-share for the worked example. Agents never delete from the drone and never send files."
+                ),
+            ],
+            tutorialID: "fly-pick-share"
+        ),
+        HelpTopic(
+            id: "share-to-post",
+            title: "Turn a Share into a Post",
+            summary: "Go back to a clip you have sent, crop it to 9:16, choose a cover, copy a caption and export a Reel from the original.",
+            keywords: [
+                "post", "instagram", "reel", "story", "feed", "cover", "caption", "9:16", "4:5", "vertical", "crop",
+                "virtual copy", "save to photos", "airdrop", "phone", "iphone", "s3",
+            ],
+            sections: [
+                Section(
+                    heading: "Find what you sent",
+                    body: "Open the project you edited it in, from the Project Hub or Open Project… (⇧⌘O). The trim and look are still there. Something copied straight from the Camera page left no project: open the original in Lutty and edit it again. Start from the original, not the smaller file you sent."
+                ),
+                Section(
+                    heading: "Quickest route",
+                    body: "Select the clip and press ⌘2, then ⌃3 for Frame. Click 9:16, press C to move the crop, and press ↩ to apply it. Press ⌘9 for Export and click Reel. Click the timeline ruler at a good frame, then click Use This Frame under Size, Format & Framing › Reel Cover. Type a caption under Post Notes and click Copy Caption. Press ⌘↩ to export."
+                ),
+                Section(
+                    heading: "Keep the WhatsApp version as it was",
+                    body: "A new crop changes the edit you sent from. To keep both, right-click the clip in the Media Tray first, choose Create Virtual Copy…, and crop the copy. It has its own edit, and the file is not copied. This works in a Photo & Video project that is being saved."
+                ),
+                Section(
+                    heading: "Feed posts, Stories and several at once",
+                    body: "For a photo or a feed video, crop to 4:5 and choose Feed 4:5. For a Story, crop to 9:16 and choose Story 9:16. Auto Frame (⇧C) suggests a crop to check. Preview in Profile Grid shows how the cover will look among your posts. To make several formats in one go, see the Export Several Formats at Once tutorial."
+                ),
+                Section(
+                    heading: "Onto your iPhone",
+                    body: "Click Share… on the finished export card and choose AirDrop. Or open Activity, choose More Export Actions (⋯) beside the Reel, then Save to Photos: with iCloud Photos on, it then appears on your iPhone. For the caption, click Copy Caption last, just before you paste it on the iPhone with Universal Clipboard: copying a file replaces it."
+                ),
+                Section(
+                    heading: "If something goes wrong",
+                    body: "Bars at the sides? The crop is not 9:16: go back to Frame. Someone cut off part-way? Play the whole clip and move the crop, or choose 4:5 and Feed 4:5. No Reel Cover? It shows only for a video with the Reel preset. Copy Caption greyed out? Type a caption first. Reel looks soft? A narrow crop of a small video has to be enlarged, so use a wider crop or a 4K original. Press ⌘Z to undo any step."
+                ),
+                Section(
+                    heading: "What agents can do",
+                    body: "An agent can make a virtual copy, crop it, set the cover, draft the caption and export a Reel for you to check. Run lutty-cli help share-to-post for the worked example. Agents never post or send anything."
+                ),
+            ],
+            tutorialID: "share-to-post"
         ),
     ]
 }
@@ -442,11 +538,15 @@ package struct PaletteIndex: Sendable {
                 keywords.append(contentsOf: ["moments", "moment", "highlights", "best bits", "keep only moments", "add moment", "trim to highlights"])
             // Whole-job scenario tutorials
             case .trimAndSend:
-                keywords.append(contentsOf: ["trim", "trim and send", "send clip", "whatsapp", "shorten", "cut ends", "trim start", "trim end", "share video", "quick video", "s2"])
+                keywords.append(contentsOf: ["trim", "trim and send", "send clip", "whatsapp", "copy for whatsapp", "shorten", "cut ends", "trim start", "trim end", "share video", "quick video", "s2"])
             case .snapAndSend:
                 keywords.append(contentsOf: ["snap", "snap and send", "sony", "a7c", "camera", "whatsapp", "copy for whatsapp", "newest photo", "hotspot", "wifi", "share photo", "s1"])
             case .teachLive:
                 keywords.append(contentsOf: ["teach", "teach live", "zoom", "teams", "microsoft teams", "google meet", "slack", "stream", "on air", "virtual display", "rehearse", "rehearsal", "timetable", "live keys", "cue keys", "record while on air", "class", "s6"])
+            case .flyPickShare:
+                keywords.append(contentsOf: ["fly", "drone", "dji", "avata", "flight", "aerial", "footage", "rocksteady", "whatsapp", "copy for whatsapp", "share flight", "s9"])
+            case .shareToPost:
+                keywords.append(contentsOf: ["post", "instagram", "reel", "story", "cover", "caption", "vertical", "9:16", "crop", "instagram version", "share again", "s3"])
             default:
                 break
             }

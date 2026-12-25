@@ -38,7 +38,8 @@ extension Workspace {
             reel: activeProject?.kind == .reel && unifyLoaded ? unify.selection : [],
             composite: activeProject?.kind == .composite
                 ? (loadedRecord?.composite.project).map { compositeSourceURLs(from: [$0]) } ?? [] : [],
-            collections: collectionsLoaded && supportsCollections ? collections.usedFiles : [])
+            collections: collectionsLoaded && supportsCollections ? collections.usedFiles : [],
+            clips: clipsLoaded && supportsClips ? clips.usedFiles : [])
     }
 
     func removeFromProject(_ files: Set<URL>) {
@@ -164,6 +165,7 @@ extension Workspace {
         }
         forgetVirtualCopies(files)
         media.removeAll(where: files.contains)
+        if clipsLoaded { clips.purgeRemovedMedia(files) }
         if unifyLoaded { unify.dropFromEditForMePool(files) }
         for file in files { projectSession.unresolvedMedia.forget(file) }
     }

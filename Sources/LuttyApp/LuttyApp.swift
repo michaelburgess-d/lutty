@@ -702,6 +702,7 @@ private struct FileSaveMenuCommands: View {
             let quickExportAvailability = ActionAvailability.firstBlocker([
                 loaded,
                 projectOpen,
+                .when(!workspace.clipsActive, disabledReason: "Use Export Clips on this page instead."),
                 quickExportKindBlocker,
             ])
             let quickExportEnabledDetail: String = switch projectKind {
@@ -1028,7 +1029,7 @@ private struct MediaMenuCommands: View {
 
             let rejectAvailability = ActionAvailability.firstBlocker([
                 markAvailability,
-                .when(!workspace.collectionsActive, disabledReason: "Reject isn’t used in Collections."),
+                .when(!workspace.collectionsActive && !workspace.clipsActive, disabledReason: "Reject isn’t used here."),
             ])
             Button(MenuShortcutHelper.singleKeyTitle("Reject", action: .markReject, in: settings.shortcuts)) {
                 workspace.markCurrent(.reject)
@@ -1125,7 +1126,7 @@ private struct MediaMenuCommands: View {
                 let targets = Array(workspace.selectedTargets)
                 let addAvailability = ActionAvailability.firstBlocker([
                     loaded,
-                    .when(!workspace.collectionsActive, disabledReason: "Select photos or a video in Media first."),
+                    .when(!workspace.collectionsActive && !workspace.clipsActive, disabledReason: "Select photos or a video in Media first."),
                     .when(!targets.isEmpty, disabledReason: "Select a photo or video first."),
                 ])
                 Menu("Add to Collection") {
@@ -1141,6 +1142,17 @@ private struct MediaMenuCommands: View {
                 }
                 .disabled(addAvailability.isDisabled)
                 .help(addAvailability.tooltip(whenEnabled: "Add the selected photos or the shown video frame to a collection."))
+
+                let clipsVideo = workspace.singleSelectedVideoForClips
+                let clipsAvailability = ActionAvailability.firstBlocker([
+                    loaded,
+                    .when(clipsVideo != nil, disabledReason: "Select a single video first."),
+                ])
+                Button("Make Clip Sequence…") {
+                    if let video = clipsVideo { workspace.clips.open(film: video) }
+                }
+                .disabled(clipsAvailability.isDisabled)
+                .help(clipsAvailability.tooltip(whenEnabled: "Split this video into a numbered sequence of short clips to review and export."))
             }
 
             let enhanceAvailability = ActionAvailability.firstBlocker([
@@ -1274,6 +1286,7 @@ private struct RevertEditsMenuButton: View {
     var body: some View {
         let availability = ActionAvailability.firstBlocker([
             .when(workspace.loadedExamples, disabledReason: "Library is still loading."),
+            .when(!workspace.clipsActive, disabledReason: "Revert Edits isn’t used in Clip Sequences."),
             .when(workspace.selection != nil, item: "Revert Edits", requirement: "select media first"),
             .when(workspace.selection.map { workspace.isEdited($0) } ?? false, disabledReason: "No edits to revert."),
         ])
@@ -1484,6 +1497,9 @@ struct UnifiedHistoryMenuCommands: View {
             HistoryMenuPair(undoTitle: manager.undoMenuItemTitle, redoTitle: manager.redoMenuItemTitle,
                             canUndo: manager.canUndo, canRedo: manager.canRedo,
                             undo: performUndo, redo: performRedo)
+        } else if workspace.clipsActive {
+            UnifiedClipsHistoryMenuItems(workspace: workspace, clips: workspace.clips,
+                                         undo: performUndo, redo: performRedo)
         } else {
             switch workspace.historyDocument {
             case .edits:
@@ -1668,6 +1684,25 @@ private struct UnifiedCollectionsHistoryMenuItems: View {
             redoTitle: redoTitle ?? "Redo",
             canUndo: collections.canUndo,
             canRedo: collections.canRedo,
+            undo: undo, redo: redo)
+    }
+}
+
+private struct UnifiedClipsHistoryMenuItems: View {
+    let workspace: Workspace
+    @ObservedObject var clips: ClipSequenceController
+    let undo: () -> Void
+    let redo: () -> Void
+
+    var body: some View {
+        let _ = (clips.canUndo, clips.canRedo, clips.undoTitle, clips.redoTitle)
+        let undoTitle = workspace.formattedClipsHistoryTitle(for: .undo)
+        let redoTitle = workspace.formattedClipsHistoryTitle(for: .redo)
+        HistoryMenuPair(
+            undoTitle: undoTitle ?? "Undo",
+            redoTitle: redoTitle ?? "Redo",
+            canUndo: clips.canUndo,
+            canRedo: clips.canRedo,
             undo: undo, redo: redo)
     }
 }

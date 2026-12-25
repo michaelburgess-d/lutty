@@ -81,10 +81,11 @@ public struct RemovedProjectMedia: Codable, Equatable, Sendable {
     /// Why `files` can't be removed yet, or nil. A file the Reel or Composite plays has to be taken out there first, so
     /// that removing a file never changes the finished piece.
     public static func problem(removing files: [URL], reel: [URL] = [], composite: [URL] = [],
-                               collections: [URL] = []) -> String? {
+                               collections: [URL] = [], clips: [URL] = []) -> String? {
         let names = Dictionary(files.map { (LibraryPathKey.normalizedFilePath($0.path), $0.itemName) },
                                uniquingKeysWith: { first, _ in first })
-        for (place, used) in [("the Reel", reel), ("the Composite", composite), ("a collection", collections)] {
+        for (place, used) in [("the Reel", reel), ("the Composite", composite),
+                              ("a collection", collections), ("a clip sequence", clips)] {
             let inUse = Set(used.map { LibraryPathKey.normalizedFilePath($0.path) }).intersection(names.keys)
             guard let first = inUse.min(), let name = names[first] else { continue }
             return inUse.count == 1

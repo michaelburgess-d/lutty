@@ -16,8 +16,8 @@ struct CollectionsSearchBar: View {
 
     private var placeholder: String {
         collections.hasPictureSearchModel
-            ? "Search subtitles and pictures in “\(collection.name)”…"
-            : "Search subtitles in “\(collection.name)”…"
+            ? "Search subtitles, on-screen text and pictures in “\(collection.name)”…"
+            : "Search subtitles and on-screen text in “\(collection.name)”…"
     }
 
     var body: some View {
@@ -39,7 +39,7 @@ struct CollectionsSearchBar: View {
             }
             .optionTooltip(
                 "Search Collection",
-                detail: "Searches subtitles in this collection’s films, and pictures when a search model is installed.",
+                detail: "Searches subtitles and on-screen text in this collection’s files, and pictures when a search model is installed.",
                 action: .focusSearch
             )
 
@@ -84,20 +84,24 @@ struct CollectionsSearchBar: View {
                     .font(LuttyTheme.captionFont)
                     .foregroundStyle(LuttyTheme.secondary)
             }
-        case .searching:
+        case .searching(_, let status):
             HStack(spacing: 6) {
                 ProgressView()
                     .controlSize(.small)
-                Text("Searching…")
-                    .font(LuttyTheme.captionFont)
+                Text(status ?? "Searching…")
+                    .font(LuttyTheme.captionFont.monospacedDigit())
                     .foregroundStyle(LuttyTheme.secondary)
-                Button("Cancel") {
-                    collections.closeSearch()
+                    .lineLimit(1)
+                let keeps = collections.searchSoFar != nil
+                Button(keeps ? "Stop" : "Cancel") {
+                    collections.stopSearch()
                     searchFocused = false
                 }
                 .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
-                .optionTooltip("Cancel Search", detail: "Stops this search and returns to the collection grid.")
-                .accessibilityLabel("Cancel search")
+                .optionTooltip(keeps ? "Stop Search" : "Cancel Search",
+                               detail: keeps ? "Stops looking and keeps the matches found so far."
+                                   : "Stops this search and returns to the collection grid.")
+                .accessibilityLabel(keeps ? "Stop search" : "Cancel search")
                 .accessibilityIdentifier("lutty.collections.search.cancel")
             }
         case .results(_, let result):
@@ -139,8 +143,12 @@ struct CollectionsSearchResultsView: View {
             switch collections.searchPhase {
             case .idle:
                 EmptyView()
-            case .searching(let query):
-                searchingState(query: query)
+            case .searching(let query, let status):
+                if let found = collections.searchSoFar {
+                    matchesList(query: query, result: found, summary: nil)
+                } else {
+                    searchingState(query: query, status: status)
+                }
             case .failed(_, let message):
                 failedState(message: message)
             case .results(let query, let result):
@@ -158,7 +166,7 @@ struct CollectionsSearchResultsView: View {
 
     // MARK: - Searching / Failed / Empty States
 
-    private func searchingState(query: String) -> some View {
+    private func searchingState(query: String, status: String?) -> some View {
         VStack(spacing: LuttyTheme.controlSpacing) {
             ProgressView()
                 .controlSize(.regular)
@@ -167,11 +175,13 @@ struct CollectionsSearchResultsView: View {
                     .font(LuttyTheme.sectionFont)
                     .foregroundStyle(LuttyTheme.primary)
                 Text(
-                    collections.hasPictureSearchModel
-                        ? "Checking subtitles and pictures for “\(query)”."
-                        : "Checking subtitles for “\(query)”."
+                    status ?? (
+                        collections.hasPictureSearchModel
+                            ? "Checking subtitles, on-screen text and pictures for “\(query)”."
+                            : "Checking subtitles and on-screen text for “\(query)”."
+                    )
                 )
-                .font(LuttyTheme.secondaryFont)
+                .font(LuttyTheme.secondaryFont.monospacedDigit())
                 .foregroundStyle(LuttyTheme.secondary)
                 .multilineTextAlignment(.center)
             }
@@ -304,12 +314,12 @@ struct CollectionsSearchResultsView: View {
     private func matchesList(
         query: String,
         result: CollectionSearchResult,
-        summary: CollectionSearchCoverageSummary
+        summary: CollectionSearchCoverageSummary?
     ) -> some View {
         let groups = collections.searchGroups(for: result, in: collection)
         return ScrollView {
             LazyVStack(alignment: .leading, spacing: LuttyTheme.sectionSpacing) {
-                coverageSummaryCard(summary)
+                if let summary { coverageSummaryCard(summary) }
 
                 ForEach(groups) { group in
                     VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
@@ -567,14 +577,32 @@ private struct CollectionSearchResultRow: View {
                     .monospacedDigit()
                     .foregroundStyle(LuttyTheme.primary)
 
-                if item.match.evidence == .dialogue, let track = item.match.track, !track.isEmpty {
+                switch item.match.evidence {
+                case .dialogue:
                     LuttyMiddleDot()
-                    Text(track)
-                        .font(LuttyTheme.captionFont)
-                        .foregroundStyle(LuttyTheme.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                } else if item.match.evidence == .picture {
+                    HStack(spacing: 3) {
+                        Image(systemName: "captions.bubble")
+                            .font(LuttyTheme.captionFont)
+                            .foregroundStyle(LuttyTheme.secondary)
+                            .accessibilityHidden(true)
+                        Text(item.match.track.flatMap { $0.isEmpty ? nil : $0 } ?? "Subtitles")
+                            .font(LuttyTheme.captionFont)
+                            .foregroundStyle(LuttyTheme.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                case .text:
+                    LuttyMiddleDot()
+                    HStack(spacing: 3) {
+                        Image(systemName: "text.viewfinder")
+                            .font(LuttyTheme.captionFont)
+                            .foregroundStyle(LuttyTheme.secondary)
+                            .accessibilityHidden(true)
+                        Text("On-screen text")
+                            .font(LuttyTheme.captionFont)
+                            .foregroundStyle(LuttyTheme.secondary)
+                    }
+                case .picture:
                     LuttyMiddleDot()
                     HStack(spacing: 3) {
                         Image(systemName: "sparkles")
@@ -605,13 +633,16 @@ private struct CollectionSearchResultRow: View {
                 }
             }
 
-            if item.match.evidence == .dialogue, let text = item.match.text, !text.isEmpty {
-                Text(highlightedDialogue(text, query: query))
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(LuttyTheme.primary)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
-            } else {
+            switch item.match.evidence {
+            case .dialogue, .text:
+                if let text = item.match.text, !text.isEmpty {
+                    Text(highlightedMatch(text, query: query))
+                        .font(LuttyTheme.secondaryFont)
+                        .foregroundStyle(LuttyTheme.primary)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            case .picture:
                 Text(item.source.kind == .film ? "Matched by picture at this moment." : "Matched by picture.")
                     .font(LuttyTheme.secondaryFont)
                     .foregroundStyle(LuttyTheme.secondary)
@@ -672,20 +703,28 @@ private struct CollectionSearchResultRow: View {
 
     private var spokenRowSummary: String {
         var parts = [item.match.source, timeLabel]
-        if item.match.evidence == .dialogue, let text = item.match.text {
-            parts.append(text.replacingOccurrences(of: "\n", with: " "))
+        switch item.match.evidence {
+        case .dialogue:
+            if let text = item.match.text {
+                parts.append(text.replacingOccurrences(of: "\n", with: " "))
+            }
             if let track = item.match.track { parts.append(track) }
-        } else {
+        case .text:
+            parts.append("On-screen text")
+            if let text = item.match.text {
+                parts.append(text.replacingOccurrences(of: "\n", with: " "))
+            }
+        case .picture:
             parts.append("Picture match")
         }
         if isPlaced { parts.append("In collection") }
         return parts.joined(separator: ", ")
     }
 
-    private func highlightedDialogue(_ source: String, query: String) -> AttributedString {
+    private func highlightedMatch(_ source: String, query: String) -> AttributedString {
         let cleaned = source.replacingOccurrences(of: "\n", with: " ")
         var attr = AttributedString(cleaned)
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = query.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).joined(separator: " ")
         guard !trimmed.isEmpty else { return attr }
 
         let nsText = cleaned as NSString

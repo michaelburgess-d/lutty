@@ -42,7 +42,7 @@ struct Command {
     ]
     private static let recordPlanOptions = "[--camera ID] [--microphone ID] [--mic-channels mono|1|2|stereo] [--hdr on|off] [--display ID | --window ID | --app BUNDLEID [--display ID]] [--system-audio] [--voice-wav] [--background PATH] [--content PATH]... [--copy-attachments] [--layout ID] [--screen-fps 30|60] [--full-retina] [--pointer-log] [--hide-cursor] [--camera-codec hevc|h264|prores] [--screen-codec hevc|h264|prores] --folder PATH [--name NAME]"
 
-    static let all: [Command] = FrameCommands.commands + CollectionCommands.commands + CameraCommands.commands
+    static let all: [Command] = FrameCommands.commands + CollectionCommands.commands + ClipCommands.commands + CameraCommands.commands
         + PhotosCommands.commands + DraftCommands.commands + [
         .init("workspace init"),
         .init("workspace status"),
