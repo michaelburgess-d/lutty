@@ -13,6 +13,7 @@ struct ColourChangeControls: View {
 
     var body: some View {
         let isPicking = workspace.colourPickOverlayActive, index = selected
+        let selectedID = index.map { colours[$0].id }
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 ForEach(Array(colours.enumerated()), id: \.element.id) { place, change in
@@ -29,6 +30,14 @@ struct ColourChangeControls: View {
                 .accessibilityIdentifier("lutty.styles.pickColour")
             }
             if let index { controls(index) }
+        }
+        .onChange(of: selectedID) { _, newID in
+            workspace.heldColourArea = nil
+            if let shown = workspace.colourArea, shown.asset == workspace.selection, shown.layerID == layerID {
+                workspace.colourArea = newID.flatMap { id in
+                    workspace.selection.map { ColourPick(asset: $0, layerID: layerID, changeID: id) }
+                }
+            }
         }
         .onDisappear {
             // What switches it off is gone.
@@ -65,32 +74,40 @@ struct ColourChangeControls: View {
         workspace.changeColours(in: layerID, "Remove Colour") { $0.removeAll { $0.id == change.id } }
     }
 
-    @ViewBuilder private func controls(_ index: Int) -> some View {
+    private func controls(_ index: Int) -> some View {
         let change = colours[index], isShown = workspace.colourArea?.changeID == change.id
-        grid {
-            slider("Hue", \.hue, of: change, detail: "Turns this colour into another.")
-            slider("Saturation", \.saturation, of: change, detail: "Makes this colour stronger or greyer.")
-            slider("Brightness", \.brightness, of: change, detail: "Makes this colour lighter or darker.")
-        }
-        LuttyDisclosure("More", id: "styles.controls.colour.more", level: .group, defaultExpanded: false) {
+        return VStack(alignment: .leading, spacing: 8) {
             grid {
-                slider("Range", \.range, of: change, scale: .init(range: ColourChange.rangeBounds, neutral: ColourChange.defaultRange, neutralSlope: 1),
-                       showsArea: true, detail: "How far from the picked colour others change with it.")
-                slider("Feather", \.feather, of: change, scale: .init(range: ColourChange.featherBounds, neutral: ColourChange.defaultFeather, neutralSlope: 1),
-                       showsArea: true, detail: "How softly the change ends.")
+                slider("Hue", \.hue, of: change, detail: "Turns this colour into another.")
+                slider("Saturation", \.saturation, of: change, detail: "Makes this colour stronger or greyer.")
+                slider("Brightness", \.brightness, of: change, detail: "Makes this colour lighter or darker.")
+            }
+            LuttyDisclosure("More", id: "styles.controls.colour.more", level: .group, defaultExpanded: false) {
+                grid {
+                    slider("Range", \.range, of: change, scale: .init(range: ColourChange.rangeBounds, neutral: ColourChange.defaultRange, neutralSlope: 1),
+                           showsArea: true, detail: "How far from the picked colour others change with it.")
+                    slider("Feather", \.feather, of: change, scale: .init(range: ColourChange.featherBounds, neutral: ColourChange.defaultFeather, neutralSlope: 1),
+                           showsArea: true, detail: "How softly the change ends.")
+                }
+            }
+            HStack(spacing: 6) {
+                LuttyChip("Show Area", icon: "eye", detail: "Marks what this colour changes, until you switch it off. Range and Feather show it while you drag.",
+                          isSelected: isShown) { workspace.colourArea = isShown ? nil : area(of: change) }
+                    .accessibilityValue(isShown ? "On" : "Off")
+                LuttyChip("Pick Again", icon: "eyedropper", detail: "Picks another colour for these settings.") {
+                    workspace.pickColour(for: layerID, replacing: change.id)
+                }
+                Spacer(minLength: 0)
+                LuttyIconButton(title: "Remove Colour", systemImage: "trash", detail: "Removes the selected colour and its change.") { remove(change) }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .id(change.id)
+        .onDisappear {
+            if workspace.heldColourArea?.changeID == change.id {
+                workspace.heldColourArea = nil
             }
         }
-        HStack(spacing: 6) {
-            LuttyChip("Show Area", icon: "eye", detail: "Marks what this colour changes, until you switch it off. Range and Feather show it while you drag.",
-                      isSelected: isShown) { workspace.colourArea = isShown ? nil : area(of: change) }
-                .accessibilityValue(isShown ? "On" : "Off")
-            LuttyChip("Pick Again", icon: "eyedropper", detail: "Picks another colour for these settings.") {
-                workspace.pickColour(for: layerID, replacing: change.id)
-            }
-            Spacer(minLength: 0)
-            LuttyIconButton(title: "Remove Colour", systemImage: "trash", detail: "Removes the selected colour and its change.") { remove(change) }
-        }
-        .fixedSize(horizontal: false, vertical: true)
     }
 
     private func grid<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
@@ -130,9 +147,13 @@ struct BrightnessCurveEditor: View {
         /// The points while one is dragged. A curve that passes through straight must not lose the point under the pointer.
         @Published var points: [BrightnessCurve.Point]?
         var index: Int?
+        var origin: BrightnessCurve.Point?
+        var isEditing = false
+        var expectedFocusCount: Int?
     }
 
     @StateObject private var drag = Drag()
+    @GestureState private var pressing = false
     @FocusState private var focused: Int?
 
     private var points: [BrightnessCurve.Point] { drag.points ?? curve?.points ?? BrightnessCurve.identity.points }
@@ -143,7 +164,7 @@ struct BrightnessCurveEditor: View {
             HStack {
                 Text("Brightness Curve").font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
                 Spacer()
-                if curve != nil {
+                if curve?.normalized() != nil {
                     LuttyResetButton(title: "Reset Brightness Curve", target: "a straight line", undoable: true) { commit(nil) }
                 }
             }
@@ -152,7 +173,13 @@ struct BrightnessCurveEditor: View {
                 ZStack {
                     Canvas { canvas, size in draw(points, in: &canvas, size) }
                         .contentShape(Rectangle())
-                        .gesture(DragGesture(minimumDistance: 0).onChanged { move(to: $0, size) }.onEnded { _ in end() })
+                        .gesture(DragGesture(minimumDistance: 0)
+                            .updating($pressing) { _, pressing, _ in pressing = true }
+                            .onChanged { move(to: $0, size) }
+                            .onEnded { _ in end() })
+                        .onChange(of: pressing) { _, isPressing in
+                            if !isPressing { end() }
+                        }
                         .accessibilityHidden(true)
                     ForEach(points.indices, id: \.self) { index in
                         handle(index, points)
@@ -162,8 +189,21 @@ struct BrightnessCurveEditor: View {
             }
             .frame(height: 160)
         }
+        .onChange(of: points.count) { _, newCount in
+            if drag.expectedFocusCount == newCount {
+                drag.expectedFocusCount = nil
+            } else if drag.index == nil {
+                focused = nil
+            }
+        }
+        .onDisappear { end() }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Brightness curve")
+        .accessibilityActions {
+            if widestGapMidpoint(in: points) != nil {
+                Button("Add Point") { addPoint() }
+            }
+        }
         .accessibilityIdentifier("lutty.styles.brightnessCurve")
         .optionTooltip("Brightness Curve", detail: "Click the line to add a point, and drag it up for lighter or down for darker. Delete or a double-click removes it.")
     }
@@ -193,28 +233,66 @@ struct BrightnessCurveEditor: View {
     /// Drawn over the canvas, which takes the clicks. This is for the keyboard and VoiceOver.
     private func handle(_ index: Int, _ points: [BrightnessCurve.Point]) -> some View {
         let point = points[index]
+        let canRemove = index > 0 && index < points.count - 1
         func percent(_ value: Double) -> String { value.formatted(.percent.precision(.fractionLength(0))) }
         return Circle().fill(LuttyTheme.primary)
             .overlay { Circle().strokeBorder(LuttyTheme.accent, lineWidth: 2) }
             .frame(width: 11, height: 11)
             .frame(width: 24, height: 24)
             .luttyDragHandle(name: "Point \(index + 1) of \(points.count)", value: "\(percent(point.x)) becomes \(percent(point.y))",
-                             focusRadius: 12, onEditingChanged: onEditingChanged,
+                             focusRadius: 12,
+                             directions: canRemove ? LuttyDragDirection.allCases : [.up, .down],
+                             onEditingChanged: onEditingChanged,
                              onAdjust: { nudge(index, 0, Double($0) * 0.01) },
                              onMove: { nudge(index, Double($0) * 0.01, Double(-$1) * 0.01) })
             .focused($focused, equals: index)
-            .luttyOwnsKeys([.arrows, .delete], focused: focused == index)
+            .luttyOwnsKeys(canRemove ? [.arrows, .delete] : .arrows, focused: focused == index)
             .onKeyPress(keys: [.delete, .deleteForward]) { _ in
+                guard canRemove else { return .ignored }
                 remove(index)
                 return .handled
             }
-            .accessibilityAction(named: "Remove Point") { remove(index) }
+            .accessibilityActions {
+                if canRemove {
+                    Button("Remove Point") { remove(index) }
+                }
+                if widestGapMidpoint(in: points) != nil {
+                    Button("Add Point") { addPoint() }
+                }
+            }
             .allowsHitTesting(false)
     }
 
     // MARK: Changing it
 
+    private func widestGapMidpoint(in points: [BrightnessCurve.Point]) -> (index: Int, point: BrightnessCurve.Point)? {
+        guard points.count < BrightnessCurve.maxPoints, points.count >= 2 else { return nil }
+        var bestIndex: Int?
+        var bestGap = 0.0
+        for i in 0..<(points.count - 1) {
+            let gap = points[i + 1].x - points[i].x
+            if gap >= BrightnessCurve.minimumSpacing * 2, gap > bestGap {
+                bestGap = gap
+                bestIndex = i
+            }
+        }
+        guard let i = bestIndex else { return nil }
+        let x = (points[i].x + points[i + 1].x) * 0.5
+        let y = min(1, max(0, BrightnessCurve(points: points).evaluate(x)))
+        return (i + 1, BrightnessCurve.Point(x: x, y: y))
+    }
+
+    private func addPoint() {
+        var next = points
+        guard let insertion = widestGapMidpoint(in: next) else { return }
+        next.insert(insertion.point, at: insertion.index)
+        drag.expectedFocusCount = next.count
+        commit(next)
+        focused = insertion.index
+    }
+
     private func commit(_ points: [BrightnessCurve.Point]?) {
+        if points == nil { focused = nil }
         onEditingChanged(true)
         curve = points.flatMap { BrightnessCurve(points: $0).normalized() }
         onEditingChanged(false)
@@ -222,63 +300,87 @@ struct BrightnessCurveEditor: View {
 
     /// The ends stay at black and white, and a point stays between its neighbours.
     private func moved(_ index: Int, to x: Double, _ y: Double, in points: [BrightnessCurve.Point]) -> [BrightnessCurve.Point] {
-        var points = points
-        if index > 0, index < points.count - 1 {
-            let gap = BrightnessCurve.minimumSpacing
-            points[index].x = min(points[index + 1].x - gap, max(points[index - 1].x + gap, x))
-        }
-        points[index].y = min(1, max(0, y))
-        return points
+        BrightnessCurve(points: points).movingPoint(at: index, toX: x, y: y).points
     }
 
     private func nudge(_ index: Int, _ x: Double, _ y: Double) {
         let points = points
         guard points.indices.contains(index) else { return }
-        curve = BrightnessCurve(points: moved(index, to: points[index].x + x, points[index].y + y, in: points))
+        curve = BrightnessCurve(points: moved(index, to: points[index].x + x, points[index].y + y, in: points)).normalized()
     }
 
     private func remove(_ index: Int) {
         var points = points
         guard index > 0, index < points.count - 1 else { return }
         points.remove(at: index)
+        focused = nil
         commit(points)
     }
 
     private func move(to value: DragGesture.Value, _ size: CGSize) {
         guard size.width > 0, size.height > 0 else { return }
-        let x = value.location.x / size.width, y = 1 - value.location.y / size.height
+        let dx = value.translation.width / size.width
+        let dy = -value.translation.height / size.height
+        let hasMoved = value.translation != .zero
         if drag.points == nil {
             var points = points
             let near = points.indices.map { index in
                 (index, hypot(points[index].x * size.width - value.startLocation.x, (1 - points[index].y) * size.height - value.startLocation.y))
             }.min { $0.1 < $1.1 }
             if let near, near.1 <= 14 {
-                drag.index = near.0
                 if NSApp.currentEvent?.clickCount == 2 {
                     drag.index = nil
+                    drag.origin = nil
                     drag.points = points
                     return remove(near.0)
                 }
-            } else if points.count < BrightnessCurve.maxPoints, let next = points.firstIndex(where: { $0.x > x }), next > 0,
-                      x - points[next - 1].x > BrightnessCurve.minimumSpacing * 2, points[next].x - x > BrightnessCurve.minimumSpacing * 2 {
-                points.insert(.init(x: x, y: min(1, max(0, y))), at: next)
-                drag.index = next
+                drag.index = near.0
+                drag.origin = points[near.0]
+                drag.points = points
+                focused = near.0
+                if !hasMoved { return }
+            } else {
+                let startX = value.startLocation.x / size.width
+                let startY = min(1, max(0, 1 - value.startLocation.y / size.height))
+                if points.count < BrightnessCurve.maxPoints,
+                   let next = points.firstIndex(where: { $0.x > startX }), next > 0,
+                   startX - points[next - 1].x >= BrightnessCurve.minimumSpacing,
+                   points[next].x - startX >= BrightnessCurve.minimumSpacing {
+                    let inserted = BrightnessCurve.Point(x: startX, y: startY)
+                    points.insert(inserted, at: next)
+                    drag.index = next
+                    drag.origin = inserted
+                    drag.points = points
+                    drag.isEditing = true
+                    focused = next
+                    onEditingChanged(true)
+                    let initial = hasMoved ? moved(next, to: inserted.x + dx, inserted.y + dy, in: points) : points
+                    drag.points = initial
+                    curve = BrightnessCurve(points: initial).normalized()
+                    return
+                }
+                drag.points = points
+                drag.index = nil
+                drag.origin = nil
+                return
             }
-            drag.points = points
-            focused = drag.index
-            if drag.index != nil { onEditingChanged(true) }
-            // A click on a point selects it, and moves nothing.
-            if let near, near.1 <= 14 { return }
         }
-        guard let index = drag.index, let points = drag.points else { return }
-        let new = moved(index, to: x, y, in: points)
+        guard let index = drag.index, let origin = drag.origin, let points = drag.points else { return }
+        guard hasMoved || drag.isEditing else { return }
+        if !drag.isEditing {
+            drag.isEditing = true
+            onEditingChanged(true)
+        }
+        let new = moved(index, to: origin.x + dx, origin.y + dy, in: points)
         drag.points = new
         curve = BrightnessCurve(points: new).normalized()
     }
 
     private func end() {
-        if drag.index != nil { onEditingChanged(false) }
+        if drag.isEditing { onEditingChanged(false) }
+        drag.isEditing = false
         drag.points = nil
         drag.index = nil
+        drag.origin = nil
     }
 }

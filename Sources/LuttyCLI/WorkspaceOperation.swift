@@ -16,7 +16,8 @@ struct WorkspaceOperation {
     func run() async throws -> (Any, WorkspaceState?) {
         if id.hasPrefix("history ") { return try await WorkspaceHistory.run(command, state: state) }
         if id == "picture show" || id == "picture colour list"
-            || (["picture set", "picture reset", "picture colour add", "picture curve"].contains(id) && command["dry-run"] != nil) {
+            || (["picture set", "picture reset", "picture curve"].contains(id) && command["dry-run"] != nil)
+            || (id == "picture colour add" && command["dry-run"] != nil && command["at"] == nil) {
             return try await PictureCommands.run(command, state: state)
         }
         if id == "picture stabilize", command["status"] != nil {
@@ -97,7 +98,7 @@ struct WorkspaceOperation {
         let tagsChanged = await operation.state.refreshCameraLogTags(dryRun: dryRun)
         let refreshed = operation.state
         let (output, update) = try await operation.execute()
-        guard var update else { return (output, tagsChanged && id != "edit copy-from" ? refreshed : nil) }
+        guard var update else { return (output, !dryRun && tagsChanged && id != "edit copy-from" ? refreshed : nil) }
         // Apply already validated the source revisions immediately before returning its changes.
         // It neither adds media nor needs another camera tag read before the workspace save. Commands that add
         // media have read its tags already.
