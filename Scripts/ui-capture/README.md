@@ -95,7 +95,7 @@ The injected library:
 - **Never starts a device:** camera and microphone report "not determined", so Record never switches on a device or raises a prompt. `LUTTY_UI_CAPTURE_ALLOW_DEVICES=1` turns this off.
 - **Accepts first clicks:** every view accepts the first mouse. Otherwise AppKit would swallow each synthetic click in the never-active window as an activation click.
 - **Holds the button:** `NSEvent.pressedMouseButtons` reports the synthetic button instead of the real mouse, so a drag behaves like a real one.
-- **Presses keys:** Lutty's shortcuts only work in the key window, and this window never is one. While `key` sends its key, the main window says that it is.
+- **Presses keys:** Lutty's shortcuts only work in the key window, and this window never is one. While `key` sends its key, the main window says that it is, and `NSApp.mainWindow` returns it, which page shortcuts check.
 - **Looks past click-through windows:** the shortcut guide draws its badges in a clear window over the main one. Screenshots include it. Clicks, keys, `escape`, `frame` and `scroll` skip any window that ignores the mouse.
 - **Takes commands:** commands arrive in `raw/cmd` (`snap`, `scroll`, `frame`, `unhide`, `escape`, `closepopovers`, `mainmenu`, `windows`, `pick`, `click`, `drag`, `pdrag`, `key`, `repeat`). Every command logs `done <command>` to `raw/snap.log`.
 

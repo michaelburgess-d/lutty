@@ -166,6 +166,9 @@ static void postMouse(NSEventType type, NSWindow *w, NSPoint topLeft, NSInteger 
 static NSWindow *gKeyWindow;
 static IMP gIsKeyWindow;
 static BOOL isKeyWindow(id self, SEL _cmd) { return self == gKeyWindow || ((BOOL (*)(id, SEL))gIsKeyWindow)(self, _cmd); }
+// Page shortcuts only work in NSApp.mainWindow, which a hidden copy doesn't have.
+static IMP gAppMainWindow;
+static NSWindow *appMainWindow(id self, SEL _cmd) { return gKeyWindow ?: ((NSWindow *(*)(id, SEL))gAppMainWindow)(self, _cmd); }
 static NSArray<NSValue *> *parsePoints(NSArray<NSString *> *parts, NSUInteger from) {
   NSMutableArray *pts = [NSMutableArray array];
   for (NSUInteger i = from; i < parts.count; i++) {
@@ -381,6 +384,7 @@ __attribute__((constructor)) static void init(void) {
   method_setImplementation(class_getClassMethod([NSMenu class], @selector(popUpContextMenu:withEvent:forView:)), (IMP)fakeContext);
   method_setImplementation(class_getClassMethod([NSMenu class], @selector(popUpContextMenu:withEvent:forView:withFont:)), (IMP)fakeContextFont);
   gIsKeyWindow = method_setImplementation(class_getInstanceMethod([NSWindow class], @selector(isKeyWindow)), (IMP)isKeyWindow);
+  gAppMainWindow = method_setImplementation(class_getInstanceMethod([NSApplication class], @selector(mainWindow)), (IMP)appMainWindow);
   method_setImplementation(class_getInstanceMethod([NSWindow class], @selector(constrainFrameRect:toScreen:)), (IMP)passFrame);
   method_setImplementation(class_getInstanceMethod([NSPopUpButtonCell class], @selector(performClickWithFrame:inView:)), (IMP)fakeCellClick);
   method_setImplementation(class_getInstanceMethod([NSPopUpButtonCell class], @selector(attachPopUpWithFrame:inView:)), (IMP)fakeCellClick);

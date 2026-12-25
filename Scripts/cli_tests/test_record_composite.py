@@ -1746,6 +1746,9 @@ def composite_cli(cli, root):
         "--emit-workflow", ann_wf,
         without_workspace=True,
     )
+    for option in ("--fill-opacity", "--stroke-width"):
+        cli.call("composite", "annotation", "add", proj_path, "--kind", "step", "--source", "screen", "--start", "0.2",
+                 option, "0.2", without_workspace=True, expected=("E_USAGE", 2))
     hl = hl_res["annotation"]
     assert hl["id"] == "hl-1" and hl["kind"] == "highlight", hl
     assert hl["anchor"] == {"kind": "source", "sourceID": "screen"}, hl

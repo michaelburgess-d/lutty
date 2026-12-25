@@ -194,7 +194,9 @@ public actor CollectionRenderer {
         guard let frame = placement.frame else { throw LuttyError.message("That picture has no frame time.") }
         let session = try await session(source, key: key, credit: credited ? source.credit : nil)
         let pick = try await pick(frame, in: session)
-        return try await session.image(pick, film: looks.source, book: looks.collection, credited: credited)
+        // An open film may still have a credit that has since been taken away.
+        return try await session.image(pick, film: looks.source, book: looks.collection,
+                                       credited: credited && source.credit != nil)
     }
 
     public func thumbnail(_ placement: CollectionPlacement, in collection: MediaCollection,

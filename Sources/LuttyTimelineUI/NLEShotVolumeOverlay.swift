@@ -173,6 +173,8 @@ struct NLEShotVolumeCanvas: View {
             let height = Double(size.height)
             let zeroY = CGFloat(NLEShotVolumeGeometry.y(forGainDB: 0, drawHeight: height))
 
+            // One changed shot shows every shot's line, so its level can be compared with its neighbours at 0 dB.
+            let showsAllLines = spans.contains { $0.isEditable && abs($0.gainDB) > 1e-6 }
             for span in spans where span.isEditable {
                 let isDraggingThis = volumeState.isDraggingVolume && volumeState.activeSpanID == span.shotID
                 let isPressedThis = volumeState.activeSpanID == span.shotID
@@ -182,6 +184,7 @@ struct NLEShotVolumeCanvas: View {
                 let dB = isPressedThis ? (volumeState.liveGainDB ?? span.gainDB) : span.gainDB
 
                 let shouldShow = span.isSelected
+                    || showsAllLines
                     || abs(dB) > 1e-6
                     || isHoveredThis
                     || isFocusedThis

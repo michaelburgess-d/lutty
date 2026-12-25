@@ -9,14 +9,21 @@ Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet u
 - **Match Light** — Press M in Style & Send to give the other files the light of one, and each keeps its own look.
 - **Send to several places** — One export can go to more than one place, each in its own folder, with short names such as `photo-1__web.jpg`.
 - **Volume for each shot** — Drag the line on the audio lane, or use the Shot Volume slider in Audio and Video › Edit. It sounds the same in the preview, the export, Reel and Composite.
+- **Level Dialogue** — One press evens out speech across the shots of a video, and one Undo takes it back.
+- **Music makes room for speech** — In Reel and Composite, music goes down when someone speaks and holds through short pauses, the same in the preview and the export. The Reel timeline shows the real curve.
+- **Composite preview plays your edits** — Silenced parts stay silent, and Normalise Loudness now works in both the preview and the export, so projects that use it export at a different level than before.
 - **Collections** — Keep an ordered set of photos and exact film frames in Media, give each film its own look, and export them as numbered stills with a contact sheet.
-- **Collections from the command line** — `lutty-cli` can also make a PDF proof of a collection and search inside it.
+- **See a PDF proof before saving it** — Preview each page of a collection's proof, singly or as facing pages, with film credits if you want them and a warning for pictures too small to print well.
+- **Search a collection** — Press ⌘F to find words in subtitles, or pictures if a search model is installed, and add a match with one click. Proofs and search work from `lutty-cli` too.
 - **Picture search sees more of each video** — It now looks every 2 seconds, up to 600 times, so saved search indexes are rebuilt once.
 - **Exports are checked** — Every photo and video is checked before it is delivered, and a faulty file never replaces a good one. Activity shows what was checked, and Inspect plays through the whole file.
 - **Undo a relink** — Relinking a file or folder can be undone, and one that was interrupted finishes when the project next opens.
 - **Find a missing file in a Composite** — Find File… relinks a source that has moved.
 - **Cancel Save As** — Saving a copy can be cancelled, and it includes files that only a Reel or Composite uses.
-- **Masks say where they stop** — Warnings say when in a clip the subject isn't found, and Next Mask Problem goes to each place.
+- **Masks say where they stop** — Warnings say when in a clip the subject isn't found, and Next Mask Problem goes to each place. Exports, the timeline and the command line agree on where that is.
+- **Snapshots** — Keep a named copy of a photo or video's edit in History, and go back to it whenever you like.
+- **Read an open project** — `lutty-cli` can now read a project while it is open in Lutty, as it was last saved.
+- **Workflows record Composite** — Scene and title card edits are now recorded, and Undo takes a recorded step back.
 
 ## v2.2.0 — 2026-12-23
 

@@ -119,7 +119,7 @@ struct AudioShotAndJoinCard: View {
                 HStack(spacing: 6) {
                     LuttyGroupLabel("Timeline Audio")
                     Spacer(minLength: 4)
-                    Button("Edit Cut in Video › Edit →") {
+                    Button("Edit Cut in Video →") {
                         workspace.page = .video
                         if let cutJoin {
                             workspace.selectedTransitionSectionID = cutJoin.incomingSectionID
@@ -131,6 +131,8 @@ struct AudioShotAndJoinCard: View {
                         }
                     }
                     .buttonStyle(LuttyLinkButtonStyle())
+                    .lineLimit(1)
+                    .fixedSize()
                     .accessibilityLabel("Edit cut in Video Edit")
                     .accessibilityIdentifier("lutty.audio.editCutInVideo")
                     .optionTooltip("Edit Cut in Video › Edit", detail: "Open Video › Edit for full visual transitions, speed ramps, and shot controls.")

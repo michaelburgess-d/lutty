@@ -10,6 +10,8 @@
 
 Photos, Video, Reel, Record, Lessons and Collections are activities. Use contextual entry points and focused views. **Opening one video, trimming and sharing it must take no extra steps.** The same applies to a quick camera pick, recording a take and saving one frame.
 
+**Core scenarios:** [ten jobs from the owner's own work](scenarios/README.md) that Lutty must do extremely well, each with its own tutorial and help. They refine the core and exclude nothing. Films and books (Make Collection) are no longer a priority.
+
 **In progress:** four [parallel streams](parallel-streams.md), started 25 December 2026.
 
 ## What to build first
@@ -62,6 +64,7 @@ NEXT is the active backlog across these stages. Release scope is decided separat
 | [121 · Lessons to clips](121-lesson-to-clips-NEXT.md) | Publish chapters, individual explanations and vertical excerpts. |
 | [166 · Instant replay](166-instant-replay-NEXT.md) | Save a recent explanation while an explicit rolling capture is active. |
 | [187 · Goggles live view](187-goggles-live-view-NEXT.md) | Show the pilot's view from Goggles 3 beside a camera and voice. Experimental, with a hardware test first. |
+| [190 · Lutty Snap for iPhone photos and clips](190-lutty-snap-iphone-NEXT.md) | Style, trim and share what the iPhone just took, without a Mac. Starts with a test that Lutty's renderer runs on the phone. |
 
 ## Film and photographic collections
 
