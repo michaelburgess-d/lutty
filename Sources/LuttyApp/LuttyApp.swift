@@ -1453,6 +1453,14 @@ struct UnifiedHistoryMenuCommands: View {
         }
             .disabled(copyProblem != nil)
             .help(copyProblem ?? Workspace.createVirtualCopyDetail)
+        if workspace.activeProject?.kind == .mediaEdit {
+            let renameProblem = workspace.renameVirtualCopyProblem(workspace.selection)
+            Button(Workspace.renameVirtualCopyLabel) {
+                if let file = workspace.selection { workspace.askToRenameVirtualCopy(file) }
+            }
+                .disabled(renameProblem != nil)
+                .help(renameProblem ?? Workspace.renameVirtualCopyDetail)
+        }
     }
 
     @ViewBuilder private var pair: some View {

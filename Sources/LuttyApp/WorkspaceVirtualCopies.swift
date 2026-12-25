@@ -9,31 +9,75 @@ import LuttyProject
 extension Workspace {
     static let createVirtualCopyLabel = "Create Virtual Copy…"
     static let createVirtualCopyDetail = "Add a second version of this file with its own edit. The file itself isn’t copied."
+    static let createVirtualCopyFromSnapshotLabel = "Create Virtual Copy from Snapshot…"
+    static let createVirtualCopyFromSnapshotDetail = "Make a new copy starting from this snapshot’s edit. The current edit stays as it is."
+    static let renameVirtualCopyLabel = "Rename Virtual Copy…"
+    static let renameVirtualCopyDetail = "Give this virtual copy a new name. Its edit and the original file stay the same."
 
     /// Asks for a name, then makes the copy.
     func askForVirtualCopy(of file: URL) {
         guard virtualCopyProblem(file) == nil else { return }
+        promptForVirtualCopyName(
+            title: "Create a virtual copy of “\(file.mediaFile.lastPathComponent)”",
+            detail: "The copy starts with this edit, and you can then edit each one on its own. The file itself isn’t copied.",
+            action: "Create Copy",
+            initial: freeVirtualCopyName(for: file)
+        ) { createVirtualCopy(of: file, named: $0) }
+    }
+
+    /// Asks for a name, then makes a copy starting from `snapshot`'s edit.
+    func askForVirtualCopy(of file: URL, from snapshot: EditSnapshot) {
+        guard virtualCopyProblem(file) == nil else { return }
+        promptForVirtualCopyName(
+            title: "Create a virtual copy from “\(snapshot.name)”",
+            detail: "The copy starts with this snapshot’s edit, and the current edit stays as it is. The file itself isn’t copied.",
+            action: "Create Copy",
+            initial: snapshot.name
+        ) { createVirtualCopy(of: file, named: $0, from: snapshot) }
+    }
+
+    /// Asks for a new name, then renames the copy.
+    func askToRenameVirtualCopy(_ copy: URL) {
+        guard renameVirtualCopyProblem(copy) == nil else { return }
+        promptForVirtualCopyName(
+            title: "Rename virtual copy of “\(copy.mediaFile.lastPathComponent)”",
+            detail: "Only the copy’s name changes. Its edit and the original file stay the same.",
+            action: "Rename Copy",
+            initial: virtualCopyName(of: copy) ?? ""
+        ) { renameVirtualCopy(copy, to: $0) }
+    }
+
+    private func promptForVirtualCopyName(
+        title: String, detail: String, action: String, initial: String,
+        apply: (String) -> String?
+    ) {
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
-        field.stringValue = freeVirtualCopyName(for: file)
+        field.stringValue = initial
         field.setAccessibilityLabel("Copy name")
         var problem: String?
         repeat {
             let alert = NSAlert()
-            alert.messageText = "Create a virtual copy of “\(file.mediaFile.lastPathComponent)”"
-            alert.informativeText = problem
-                ?? "The copy starts with this edit, and you can then edit each one on its own. The file itself isn’t copied."
-            alert.addButton(withTitle: "Create Copy")
+            alert.messageText = title
+            alert.informativeText = problem ?? detail
+            alert.addButton(withTitle: action)
             alert.addButton(withTitle: "Cancel")
             alert.accessoryView = field
             alert.window.initialFirstResponder = field
             guard alert.runModal() == .alertFirstButtonReturn else { return }
-            problem = createVirtualCopy(of: file, named: field.stringValue)
+            problem = apply(field.stringValue)
         } while problem != nil
     }
 
-    private func virtualCopyNames(of file: URL) -> [String] {
-        virtualCopies(of: file.mediaFile).compactMap {
-            librarySlice.edits[LibraryPathKey.normalizedFilePath($0.path)]?.virtualCopy?.name
+    func virtualCopyName(of copy: URL) -> String? {
+        librarySlice.edits[LibraryPathKey.normalizedFilePath(copy.path)]?.virtualCopy?.name
+    }
+
+    private func virtualCopyNames(of file: URL, excluding excluded: URL? = nil) -> [String] {
+        let excludedKey = excluded.map { LibraryPathKey.normalizedFilePath($0.path) }
+        return virtualCopies(of: file.mediaFile).compactMap { url in
+            let key = LibraryPathKey.normalizedFilePath(url.path)
+            guard key != excludedKey else { return nil }
+            return librarySlice.edits[key]?.virtualCopy?.name
         }
     }
 
@@ -111,13 +155,85 @@ extension Workspace {
         return nil
     }
 
-    /// Makes a copy that starts with the edit `file` has now, and selects it. Undo deletes it. Returns what went wrong.
+    /// Why `file` can't be renamed as a virtual copy now, or nil.
+    func renameVirtualCopyProblem(_ file: URL?) -> String? {
+        guard let project = activeProject else { return "Open or start a project first." }
+        guard project.kind == .mediaEdit else { return "Copies can only be renamed in a photo and video project." }
+        guard let file, VirtualCopyKey.isCopy(file.path), media.contains(file) else {
+            return "Select a virtual copy first."
+        }
+        guard saveEnabled, !project.isReadOnly else {
+            return "Copies can’t be renamed because this project isn’t being saved."
+        }
+        return nil
+    }
+
+    /// Gives `copy` a new name without changing its path or edit. Undo puts the old name back. Returns what went wrong.
     @discardableResult
-    func createVirtualCopy(of file: URL, named name: String? = nil) -> String? {
+    func renameVirtualCopy(_ copy: URL, to newName: String) -> String? {
+        if let problem = renameVirtualCopyProblem(copy) { return problem }
+        let key = LibraryPathKey.normalizedFilePath(copy.path)
+        guard var edit = librarySlice.edits[key], var virtualCopy = edit.virtualCopy else {
+            return "Select a virtual copy first."
+        }
+        let before = virtualCopy.name
+        let taken = virtualCopyNames(of: copy.mediaFile, excluding: copy)
+        do {
+            try virtualCopy.rename(newName, taken: taken)
+        } catch {
+            return FailureText.plainReason(for: error)
+        }
+        guard virtualCopy.name != before else { return nil }
+        edit.virtualCopy = virtualCopy
+        librarySlice.edits[key] = edit
+        pendingLibraryMutations.setEdit(edit, forFilePath: key)
+        VirtualCopyNames.set(virtualCopy.name, for: key)
+        editHistory.record([EditHistoryRenameChange(media: copy, before: before, after: virtualCopy.name)],
+                           label: "Rename Virtual Copy")
+        picturesChanged()
+        scheduleLibraryWrite()
+        status = "Renamed the copy to “\(copy.itemName)”."
+        luttyAnnounce(status)
+        return nil
+    }
+
+    /// Why Undo or Redo can't rename these copies now, or nil.
+    func historyRenameProblem(_ renames: [URL: String]) -> String? {
+        guard !renames.isEmpty else { return nil }
+        if activeProject?.kind != .mediaEdit {
+            return "Virtual copies only work in a photo and video project. Change the project type back first."
+        }
+        guard saveEnabled, activeProject?.isReadOnly != true else {
+            return "Copies can’t be renamed because this project isn’t being saved."
+        }
+        return nil
+    }
+
+    /// Applies virtual copy renames from Undo or Redo, including to a copy that is currently deleted.
+    func applyHistoryRenames(_ renames: [URL: String]) {
+        guard !renames.isEmpty else { return }
+        var changedVisible = false
+        for (copy, name) in renames {
+            let key = LibraryPathKey.normalizedFilePath(copy.path)
+            if updateDeletedVirtualCopy(copy, { $0.edit.virtualCopy?.name = name }) {
+                VirtualCopyNames.set(name, for: key)
+                continue
+            }
+            guard saveEnabled, var edit = librarySlice.edits[key], edit.virtualCopy != nil else { continue }
+            edit.virtualCopy?.name = name
+            librarySlice.edits[key] = edit
+            pendingLibraryMutations.setEdit(edit, forFilePath: key)
+            VirtualCopyNames.set(name, for: key)
+            changedVisible = true
+        }
+        if changedVisible { picturesChanged() }
+    }
+
+    /// Makes a copy that starts with `snapshot`'s edit (or the edit `file` has now), and selects it. Undo deletes it.
+    /// Returns what went wrong.
+    @discardableResult
+    func createVirtualCopy(of file: URL, named name: String? = nil, from snapshot: EditSnapshot? = nil) -> String? {
         if let problem = virtualCopyProblem(file) { return problem }
-        LuttyOpenEdits.finish()
-        finishPendingRetouchCommits()
-        if cropEditing { finishCrop() }
         let source = file.mediaFile
         let taken = virtualCopyNames(of: file)
         let copy: VirtualCopy
@@ -126,11 +242,29 @@ extension Workspace {
         } catch {
             return FailureText.plainReason(for: error)
         }
+        LuttyOpenEdits.finish()
+        finishPendingRetouchCommits()
+        if cropEditing {
+            if snapshot != nil {
+                cancelCrop()
+            } else {
+                finishCrop()
+            }
+        }
         let sourceKey = LibraryPathKey.normalizedFilePath(source.path)
         let key = VirtualCopyKey.path(copying: sourceKey, id: UUID())
         let url = URL(fileURLWithPath: key)
+        let startingGrade: Grade
+        if let snapshot {
+            var restored = savedGrade(snapshot.edit, for: file)
+            restored.layerStyles = importedLayerStyles
+            restored.timeline.rippleDelete = resolvedGrade(for: file).timeline.rippleDelete
+            startingGrade = restored
+        } else {
+            startingGrade = resolvedGrade(for: file)
+        }
         // A copy starts unlinked, or changing its look would change the original's too.
-        var edit = libraryEdit(resolvedGrade(for: file), bookmark: librarySlice.edits[sourceKey]?.bookmark,
+        var edit = libraryEdit(startingGrade, bookmark: librarySlice.edits[sourceKey]?.bookmark,
                                includeLookLink: false)
         edit.virtualCopy = copy
         librarySlice.edits[key] = edit
@@ -148,7 +282,8 @@ extension Workspace {
                            label: "Create Virtual Copy")
         scheduleLibraryWrite()
         select(url)
-        status = "Made “\(url.itemName)”. It has its own edit, and uses the same file."
+        let warning = snapshot != nil ? missingStyleWarning(for: startingGrade) : nil
+        status = warning ?? "Made “\(url.itemName)”. It has its own edit, and uses the same file."
         luttyAnnounce(status)
         return nil
     }
@@ -201,15 +336,29 @@ extension Workspace {
         return true
     }
 
-    /// Why a deleted copy can't come back beside a newer one that has taken its name, or nil.
-    func returningCopyNameProblem(_ changes: [EditHistoryMembershipChange]) -> String? {
-        let leaving = Set(changes.filter { !$0.isAdded }.map(\.media))
-        for copy in changes where copy.isAdded {
-            guard let name = projectSession.deletedVirtualCopies[copy.media]?.edit.virtualCopy?.name else { continue }
-            let taken = virtualCopies(of: copy.media.mediaFile).contains { other in
-                other != copy.media && !leaving.contains(other)
-                    && librarySlice.edits[LibraryPathKey.normalizedFilePath(other.path)]?.virtualCopy?.name
-                        .localizedCaseInsensitiveCompare(name) == .orderedSame
+    /// Why a deleted copy can't come back, or a copy can't be renamed, beside another with the same name, or nil.
+    func returningCopyNameProblem(
+        _ changes: [EditHistoryMembershipChange], renames: [URL: String] = [:]
+    ) -> String? {
+        let deleted = Set(changes.filter { !$0.isAdded && !$0.keepsSavedCopy }.map(\.media))
+        let returning = Set(changes.filter {
+            ($0.isAdded || $0.keepsSavedCopy) && VirtualCopyKey.isCopy($0.media.path)
+        }.map(\.media))
+        let affected = returning.union(renames.keys).subtracting(deleted)
+        guard !affected.isEmpty else { return nil }
+        func resultingName(of copy: URL) -> String? {
+            renames[copy]
+                ?? projectSession.deletedVirtualCopies[copy]?.edit.virtualCopy?.name
+                ?? virtualCopyName(of: copy)
+        }
+        for copy in affected {
+            guard let name = resultingName(of: copy) else { continue }
+            let peers = Set(virtualCopies(of: copy.mediaFile))
+                .union(returning.filter { $0.mediaFile == copy.mediaFile })
+                .subtracting(deleted)
+            let taken = peers.contains { other in
+                other != copy
+                    && resultingName(of: other)?.localizedCaseInsensitiveCompare(name) == .orderedSame
             }
             if taken { return "This file has another copy called “\(name)” now. Delete that one first, then try again." }
         }

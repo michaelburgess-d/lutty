@@ -320,7 +320,7 @@ struct WorkspaceOperation {
             return try await editReelCover()
         case "edit snapshot create", "edit snapshot restore", "edit snapshot delete":
             return try editSnapshots()
-        case "media copy create", "media copy delete":
+        case "media copy create", "media copy rename", "media copy delete":
             return try virtualCopies()
         case "notes get", "notes set", "notes clear":
             return try editNotes()

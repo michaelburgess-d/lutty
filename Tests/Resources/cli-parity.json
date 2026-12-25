@@ -8006,6 +8006,11 @@
       "inCLIdoc": true
     },
     {
+      "id": "media copy rename",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
       "id": "media copy delete",
       "inCapabilities": true,
       "inCLIdoc": true

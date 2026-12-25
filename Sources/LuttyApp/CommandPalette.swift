@@ -193,6 +193,7 @@ enum PaletteCommand: Sendable {
     /// Selects every file marked Pick across the library (`UX-104`).
     case selectPicks
     case createVirtualCopy
+    case renameVirtualCopy
     /// Links the whole-frame look across the selected files (Plan 153).
     case linkLook
     /// Unlinks the look on the selected files (Plan 153).
@@ -659,7 +660,7 @@ extension Workspace {
             return [.openFolder, .importMedia, .importStyles, .fullScreenPreview, .openSegmentSpeed, .pasteEditsSpecial, .showHistory, .focusSearch,
                     .focusGenerationPrompt, .reviewGeneration, .commandPalette, .retouch, .openModels, .openCamera, .styleAndSend].contains(action)
         case .recentFolder, .control, .inspectorSection, .setting, .tutorial, .resumeTutorial, .helpTopic, .whatsNew,
-             .findFrames, .goToTime, .setShotVolume, .inspectLastExport, .showLastExportReport, .createVirtualCopy:
+             .findFrames, .goToTime, .setShotVolume, .inspectLastExport, .showLastExportReport, .createVirtualCopy, .renameVirtualCopy:
             // A jump needs the palette gone to show the control, setting or help view it opens.
             return true
         case .collection(let command):
@@ -852,6 +853,8 @@ extension Workspace {
             selectPicks()
         case .createVirtualCopy:
             if let selection { askForVirtualCopy(of: selection) }
+        case .renameVirtualCopy:
+            if let selection { askToRenameVirtualCopy(selection) }
         case .linkLook:
             linkLooks(editPasteTargets)
         case .unlinkLook:
@@ -1249,6 +1252,8 @@ extension Workspace {
             return fileScopeCounts.picked == 0 ? "Give files five stars in Media › Cull first" : nil
         case .createVirtualCopy:
             return virtualCopyProblem(selection)
+        case .renameVirtualCopy:
+            return renameVirtualCopyProblem(selection)
         case .linkLook:
             if let reason = projectNavigationUnavailableReason(for: .looks) { return reason }
             return editPasteTargets.count >= 2 ? nil : "Select two or more files first"
@@ -1521,6 +1526,18 @@ extension Workspace {
             disabledReason: paletteUnavailableReason(.createVirtualCopy)
         )
         entries.append((createVirtualCopyEntry, .createVirtualCopy))
+
+        if activeProject?.kind == .mediaEdit {
+            let renameVirtualCopyEntry = PaletteEntry(
+                id: "action.renameVirtualCopy",
+                kind: .action,
+                title: Self.renameVirtualCopyLabel,
+                keywords: ["rename virtual copy", "virtual copy", "rename copy", "version", "variant"],
+                suggestedAction: "Run",
+                disabledReason: paletteUnavailableReason(.renameVirtualCopy)
+            )
+            entries.append((renameVirtualCopyEntry, .renameVirtualCopy))
+        }
 
         let linkLookEntry = PaletteEntry(
             id: "action.linkLook",
