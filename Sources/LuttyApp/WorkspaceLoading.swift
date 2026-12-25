@@ -125,7 +125,11 @@ extension Workspace {
         changeLayout { layout in
             if kinds.contains(.select) || kinds.contains(.reelAdd) { layout.setShown(true, .selector) }
             if inspectorSteps { layout.setShown(true, .inspector) }
-            if kinds.contains(.split) || kinds.contains(.speed) || kinds.contains(.freeze) { layout.setShown(true, .lanes) }
+            if kinds.contains(.split) || kinds.contains(.speed) || kinds.contains(.freeze)
+                || kinds.contains(.trimStart) || kinds.contains(.trimEnd) { layout.setShown(true, .lanes) }
+        }
+        if !kinds.contains(.exportScope) && !kinds.contains(.select) && !kinds.contains(.batchExport) {
+            exportScope = .current
         }
         if kinds.contains(.batchPreset) || kinds.contains(.batchExport) {
             batchExportMode = .files

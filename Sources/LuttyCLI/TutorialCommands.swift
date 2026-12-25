@@ -47,7 +47,9 @@ enum TutorialCommands {
         } else {
             guides = TutorialGuide.allCases
         }
+        let checkedIDs: Set<String>? = invocation.arguments.isEmpty ? nil : Set(guides.map(\.rawValue))
         let problems = TutorialGuide.checkIntegrity(guides: guides)
+            + ScenarioHelp.validateCommands(for: checkedIDs)
         let problemRecords: [[String: Any]] = problems.map { problem in
             var entry: [String: Any] = [
                 "guide": problem.guide,

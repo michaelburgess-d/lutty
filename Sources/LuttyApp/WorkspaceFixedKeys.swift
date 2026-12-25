@@ -97,8 +97,14 @@ extension Workspace {
         case .workflowDuplicate: if let id = automation.selectedNodeID { automation.duplicateGraphNode(id) }
         case .reelRemove: unify.removeSelectedSegment()
         case .momentKeep: if let id = selectedMomentID { keepMoment(id) }
-        case .streamLayout: if let number = Int(chord.key) { record.stream.selectLayout(number: number) }
-        case .streamNextFocus: record.stream.cycleFocus()
+        case .streamLayout:
+            if let number = Int(chord.key) {
+                record.stream.selectLayout(number: number)
+                tutorials.perform(.streamLayout)
+            }
+        case .streamNextFocus:
+            record.stream.cycleFocus()
+            tutorials.perform(.streamFocus)
         case .layoutNextPart, .layoutPreviousPart: editableLayoutStudio?.cycleSelection(forward: key == .layoutNextPart)
         case .layoutNudge, .layoutNudgeTen:
             guard let studio = editableLayoutStudio else { return }
@@ -167,6 +173,7 @@ extension Workspace {
             if composite.isEditingRegions { return composite.selectedRegionID == nil ? .leaveRegions : .deselectRegion }
             if composite.isEditingFocusRegion { return .leaveFocusRegion }
             if composite.selectedAnnotationID != nil { return .deselectAnnotation }
+            if composite.passageMarkStart != nil { return .clearPassageMark }
         }
         if editableLayoutStudio?.selectedPartID != nil { return .deselectLayoutPart }
         if page == .record, loadedRecord?.isLayoutStudioOpen == true { return .leaveLayoutStudio }
@@ -214,6 +221,7 @@ extension Workspace {
         case .leaveRegions: loadedRecord?.composite.cancelRegionEditing()
         case .leaveFocusRegion: loadedRecord?.composite.cancelFocusRegionEditing()
         case .deselectAnnotation: loadedRecord?.composite.selectAnnotation(nil)
+        case .clearPassageMark: loadedRecord?.composite.clearPassageMark()
         case .deselectLayoutPart: editableLayoutStudio?.onSelectPart(nil)
         case .leaveLayoutStudio: loadedRecord?.exitLayoutStudio()
         case .leaveMatchReference: endMatchReferenceComparison()
@@ -288,8 +296,7 @@ extension Workspace {
     /// Opens a page from the words at the top of the tab, or its key.
     func open(_ tabPage: TabPage) {
         func go(_ destination: Page) {
-            guard page != destination else { return }
-            page = destination
+            if page != destination { page = destination }
             tutorials.perform(.tab(destination))
         }
         func export(_ mode: BatchExportMode) {

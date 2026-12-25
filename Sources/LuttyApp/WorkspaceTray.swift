@@ -224,6 +224,7 @@ struct WorkspaceTray: View {
                 if layout.showsLanes {
                     WorkspaceTrayTimelineStack(
                         workspace: workspace,
+                        tutorials: workspace.tutorials,
                         layout: layout,
                         nleState: workspace.nleTimelineState,
                         availableWidth: columnWidth,
@@ -557,6 +558,7 @@ private struct ShotSuggestionsReviewPill: View {
 @MainActor
 private struct WorkspaceTrayTimelineStack: View {
     @ObservedObject var workspace: Workspace
+    @ObservedObject var tutorials: GuidedTutorials
     let layout: LuttyCore.PreviewLayout
     @ObservedObject var nleState: NLETimelineViewState
     let availableWidth: CGFloat?
@@ -839,6 +841,7 @@ private struct WorkspaceTrayTimelineStack: View {
                         contentWidth: contentWidth,
                         viewportWidth: viewportWidth
                     )
+                    .tutorialTarget(tutorials.expected == .trimStart ? .trimStart : (tutorials.expected == .trimEnd ? .trimEnd : nil))
 
                     timelineAudioLane(
                         ctx: ctx,

@@ -4,6 +4,9 @@ Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet u
 
 ## Unreleased
 
+- **Remove Passage** — Cuts a part out of every recording of a Composite take at once, and the layout moves with it.
+- **Level Dialogue is easier to find** — It now appears in Audio and Video › Edit whenever a clip has more than one shot, without selecting a shot first.
+- **Three guides for whole jobs** — Trim & Send a Clip, Snap & Send, and Teach on Zoom or Teams go from start to finish, with full Help pages and `lutty-cli help examples`. The teaching guide uses your own Live Stream project, keeps your choices and never goes on air by itself.
 - **A stopped screen comes back** — Stream restarts a dropped screen feed once while on air. If it can't, Lutty removes the frozen picture, marks Screen not ready, and offers Restart Screen and Choose Screen.
 - **Your class setup is remembered** — New Live Stream projects start on the layout you last taught with, and Choose Screen… opens your saved screens.
 - **Live Stream and Composite changes are kept** — Closing a project with changed slides, layout or stream settings asks you to save.

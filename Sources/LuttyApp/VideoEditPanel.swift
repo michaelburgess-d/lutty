@@ -501,6 +501,9 @@ struct VideoEditPanel: View {
                         .buttonStyle(LuttyButtonStyle(compact: true))
                         .accessibilityLabel("Remove Freeze Frame")
                         .accessibilityIdentifier("lutty.video.shot.removeFreeze")
+                        if workspace.showsLevelDialogue {
+                            LevelDialogueButton(workspace: workspace)
+                        }
                     } else if segment.isGap {
                         LuttyValueRow("Selected", value: "Retained gap")
                         Button("Close Gap") {
@@ -509,11 +512,17 @@ struct VideoEditPanel: View {
                         .buttonStyle(LuttyButtonStyle(compact: true))
                         .accessibilityLabel("Close Gap")
                         .accessibilityIdentifier("lutty.video.shot.closeGap")
+                        if workspace.showsLevelDialogue {
+                            LevelDialogueButton(workspace: workspace)
+                        }
                     } else {
                         SelectedShotControls(workspace: workspace, segment: segment)
                     }
                 } else {
                     LuttyRowNote("Select a shot or freeze frame on the timeline to adjust its speed, volume, speed ramp, or freeze length.")
+                    if workspace.showsLevelDialogue {
+                        LevelDialogueButton(workspace: workspace)
+                    }
                 }
             }
         }
