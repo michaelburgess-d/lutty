@@ -161,10 +161,13 @@ public struct CompositeRemovedRange: Codable, Equatable, Hashable, Sendable {
 public struct CompositeCheckedTimeRange: Codable, Equatable, Hashable, Sendable {
     public var startSeconds: Double
     public var endSeconds: Double
+    /// `CompositeRegions.fileRevision` of the recording when it was checked. A file put in its place counts as unchecked.
+    public var fileRevision: String?
 
-    public init(startSeconds: Double, endSeconds: Double) {
+    public init(startSeconds: Double, endSeconds: Double, fileRevision: String? = nil) {
         self.startSeconds = startSeconds
         self.endSeconds = endSeconds
+        self.fileRevision = fileRevision
     }
 }
 
@@ -2187,8 +2190,9 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
                     resolvedReview = explicitReview
                     switch explicitReview {
                     case .shownAsFound:
+                        // An answer of only "This Is Me" never shows the screen beside it.
                         resolvedConfirmedCamID = mappedConfirmedCam
-                        resolvedShownScreenID = mappedShownScreen ?? (stretch.isUnsure ? nil : stretchConfidentScreenIDs.first)
+                        resolvedShownScreenID = mappedShownScreen
                     case .notChecked, .keptCovered:
                         resolvedConfirmedCamID = nil
                         resolvedShownScreenID = nil

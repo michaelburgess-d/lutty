@@ -524,12 +524,15 @@ extension CompositeProject {
         defaultFullScreenIfEmpty: Bool = false
     ) -> ReconstructedStretches {
         let canonical = CompositeRegions.canonicalFilePath(recordingPath, relativeTo: baseDirectory)
-        let matchingSources = sources.filter {
+        let allSources = sources.filter {
             CompositeRegions.canonicalFilePath($0.path, relativeTo: baseDirectory) == canonical
         }
         let matchingIgnores = ignoreRegions.filter {
             CompositeRegions.canonicalFilePath($0.sourcePath, relativeTo: baseDirectory) == canonical
         }
+        // The recording added again as a plain source isn't a region, and would count as a screen filling the frame.
+        let hasRegions = !matchingIgnores.isEmpty || allSources.contains { $0.region != nil }
+        let matchingSources = hasRegions ? allSources.filter { $0.region != nil } : allSources
 
         let effectiveDuration: Double = {
             if let probed = matchingSources.compactMap({ sourceDurations[$0.id]?.seconds })
@@ -574,7 +577,7 @@ extension CompositeProject {
 
         func keyFor(start: Double?, end: Double?) -> (RangeKey, Double, Double) {
             let s = max(0, start ?? 0)
-            let e = max(s + 0.1, end ?? effectiveDuration)
+            let e = max(s + 0.001, end ?? effectiveDuration)
             let k = RangeKey(startMS: Int64((s * 1000).rounded()), endMS: Int64((e * 1000).rounded()))
             return (k, s, e)
         }
@@ -604,7 +607,7 @@ extension CompositeProject {
                 start: s,
                 end: e,
                 regions: [],
-                review: nil,
+                review: hasRegions ? .notChecked : nil,
                 confirmedCameraID: nil,
                 shownScreenID: nil,
                 isUnsure: false,
@@ -630,7 +633,7 @@ extension CompositeProject {
                 start: s,
                 end: e,
                 regions: [],
-                review: nil,
+                review: hasRegions ? .notChecked : nil,
                 confirmedCameraID: nil,
                 shownScreenID: nil,
                 isUnsure: false,

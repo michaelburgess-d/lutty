@@ -468,6 +468,21 @@ struct AutomationCompositeTests {
         #expect(replayedOverride.sources.allSatisfy { abs(($0.trimStartSeconds ?? -1) - 1.5) < 1e-6 })
         #expect(replayedOverride.sources.allSatisfy { abs(($0.trimEndSeconds ?? -1) - 10.5) < 1e-6 })
 
+        // Replaying it in a project that hides others leaves them hidden, and answers about an earlier file at the
+        // same path are asked again.
+        var answered = stretch
+        answered.review = .shownAsFound
+        answered.shownScreenID = "screen-1"
+        for (revision, review) in [(nil, CompositeRegionStretchState.Review.shownAsFound), ("an earlier file", .notChecked)] {
+            let replay = try Self.saved([
+                AutomationCompositeStep(title: "Apply Regions", change: .applyRegions(
+                    recordingPath: "/tmp/zoom-call.mp4", stretches: [answered], hideIgnoredRegions: false, fileRevision: revision)),
+                tidyWithOverridesStep,
+            ]).applyingComposite(to: first)
+            #expect(replay.hideIgnoredRegions)
+            #expect(replay.regionStretches.map(\.review) == [review])
+        }
+
         // Replaying .applyRegions onto another recording (absolute OR relative path in another session folder)
         // must go back to unchecked and refuse export.
         let otherRecordingBase = CompositeProject(

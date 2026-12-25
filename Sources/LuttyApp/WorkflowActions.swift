@@ -54,7 +54,7 @@ extension Workspace {
     /// and logs it in `Recent Exports` so `Show in Finder`, `Share…`, and `Save to Photos` work immediately
     /// (Plan 117 §2.3).
     func saveCurrentFrameToExports() {
-        guard let source = selection, isVideo else { return }
+        guard let source = selection, isVideo, !refusesRawPicture(of: source) else { return }
         let directory = mainExportDestination ?? defaultExportDirectory(for: source, batch: false)
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -71,7 +71,7 @@ extension Workspace {
     }
 
     func saveCurrentFrame() {
-        guard let source = selection, isVideo else { return }
+        guard let source = selection, isVideo, !refusesRawPicture(of: source) else { return }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.png, .jpeg]
         panel.nameFieldStringValue = source.itemStem + "-frame.png"
@@ -167,7 +167,7 @@ extension Workspace {
     }
 
     func copyCurrentFrame() {
-        guard let source = selection, isVideo else { return }
+        guard let source = selection, isVideo, !refusesRawPicture(of: source) else { return }
         finishPendingRetouchCommits()
         let exactTime = currentDisplayedFrameCMTime
         let fallbackTime = overlayTime ?? playhead

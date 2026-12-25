@@ -8,6 +8,7 @@ import ImageIO
 import LuttyCore
 import UniformTypeIdentifiers
 import LuttyComposite
+import LuttyProject
 import LuttyWorkflow
 
 enum CompositeCommands {
@@ -1247,8 +1248,14 @@ enum CompositeCommands {
                 baseDirectory: baseDir
             )
 
-            let isAllTarget = reviewAction == .keepAllCovered || regionID.lowercased() == "all"
+            let hasStretchMatch = reviewStart != nil || reviewEnd != nil
+            // Without an ID, times name the part to answer.
+            let isRangeTarget = hasStretchMatch && reviewAction != .keepAllCovered && explicitRegionID == nil
+            let isAllTarget = !isRangeTarget && (reviewAction == .keepAllCovered || regionID.lowercased() == "all")
             let isUncheckedTarget = regionID.lowercased() == "unchecked"
+            if reviewAction == .showScreen, isAllTarget || isUncheckedTarget {
+                throw CLIError.usage("Show the screen one question at a time: pass an issue id from privacyIssues, or --start and --end.")
+            }
             let hasRegion = project.sources.contains(where: { $0.id == regionID && $0.region != nil })
                 || project.ignoreRegions.contains(where: { $0.id == regionID })
             let hasSection = project.regionStretches.contains(where: { $0.sectionID == regionID })
@@ -1258,7 +1265,6 @@ enum CompositeCommands {
                     || issue.screenSourceID == regionID
                     || issue.cameraOptions.contains(where: { $0.id == regionID })
             })
-            let hasStretchMatch = reviewStart != nil || reviewEnd != nil
             guard isAllTarget || isUncheckedTarget || hasRegion || hasSection || matchedIssue != nil || hasStretchMatch else {
                 throw CLIError.usage("Unknown region id '\(regionID)'. Pass a regionID or issue id from privacyIssues, 'unchecked', or 'all'.")
             }
@@ -1293,7 +1299,7 @@ enum CompositeCommands {
                 project = CompositeRegions.applyingPrivacyReview(
                     reviewAction,
                     to: project,
-                    regionID: (isAllTarget || isUncheckedTarget) ? nil : regionID,
+                    regionID: (isAllTarget || isUncheckedTarget || isRangeTarget) ? nil : regionID,
                     startSeconds: isAllTarget ? nil : reviewStart,
                     endSeconds: isAllTarget ? nil : reviewEnd,
                     sourcePath: isAllTarget ? nil : targetRecordingPath,
@@ -1648,12 +1654,11 @@ enum CompositeCommands {
                        newSource.audioDuplicateOfSourceID == nil {
                         project.audio.primaryVoiceSourceID = newSource.id
                     }
-                    project = project.invalidatingStretchStates(
-                        forSourcePath: ignore.sourcePath,
-                        startSeconds: nextStart ?? ignore.startSeconds,
-                        endSeconds: nextEnd ?? ignore.endSeconds,
-                        baseDirectory: baseDir
-                    )
+                    // Both where it was hidden and where it is now.
+                    for (start, end) in [(ignore.startSeconds, ignore.endSeconds), (nextStart, nextEnd)] {
+                        project = project.invalidatingStretchStates(
+                            forSourcePath: ignore.sourcePath, startSeconds: start, endSeconds: end, baseDirectory: baseDir)
+                    }
                     if isPresenter {
                         let issues = CompositeRegions.privacyIssues(in: project, baseDirectory: baseDir)
                         if let matched = issues.first(where: { $0.cameraOptions.contains(where: { $0.id == restoredSourceID }) }) {
@@ -1740,7 +1745,9 @@ enum CompositeCommands {
                     change: .applyRegions(
                         recordingPath: recPath,
                         stretches: stretches,
-                        hideIgnoredRegions: project.hideIgnoredRegions
+                        hideIgnoredRegions: project.hideIgnoredRegions,
+                        fileRevision: CompositeRegions.checkedFileRevision(
+                            in: project, sourcePath: recPath, baseDirectory: baseDirectory)
                     )
                 ),
             ]
@@ -2209,7 +2216,11 @@ enum CompositeCommands {
             if let rawPath = command["path"] {
                 let resolvedPath = WorkspaceState.path(rawPath)
                 try requireReadableFile(resolvedPath)
+                let previousPath = project.sources[idx].path
                 project.sources[idx].path = resolvedPath
+                // The old recording loses this source's cover, and nobody has checked the new one.
+                project = CompositeRegions.resettingPrivacyChecks(
+                    in: project, forSourcePaths: [previousPath, resolvedPath], baseDirectory: baseDir)
                 let probeProject = CompositeProject(name: "probe", sources: [project.sources[idx]])
                 if let probe = try await probeMetadata(for: probeProject, baseDirectory: baseDir)[id] {
                     project.sources[idx].isStillImage = probe.isStillImage
@@ -2219,7 +2230,14 @@ enum CompositeCommands {
                 }
             }
             if let rawRole = command["role"] {
-                project.sources[idx].role = try parseSourceRole(rawRole)
+                let role = try parseSourceRole(rawRole)
+                if role != project.sources[idx].role, let region = project.sources[idx].region {
+                    project.sources[idx].region?.confidence = 0
+                    project = project.invalidatingStretchStates(
+                        forSourcePath: project.sources[idx].path,
+                        startSeconds: region.startSeconds, endSeconds: region.endSeconds, baseDirectory: baseDir)
+                }
+                project.sources[idx].role = role
             }
             if let label = command["label"] {
                 project.sources[idx].label = label
@@ -3357,6 +3375,9 @@ enum CompositeCommands {
     static func saveProject(_ project: CompositeProject, to url: URL) throws {
         do {
             try project.save(to: url)
+            if url.lastPathComponent == ProjectPackageLayout.compositeProjectFileName {
+                ProjectPackageStore.removeThumbnail(hiddenBy: project, in: url.deletingLastPathComponent())
+            }
         } catch let error as CompositeProjectError {
             throw mapProjectError(error)
         } catch {
@@ -3718,6 +3739,8 @@ enum CompositeCommands {
             if stretch.isUnsure {
                 row["isUnsure"] = true
             }
+            if let note = stretch.note { row["note"] = note }
+            if let sectionID = stretch.sectionID { row["sectionID"] = sectionID }
             return row
         }
 

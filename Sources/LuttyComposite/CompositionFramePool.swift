@@ -105,7 +105,7 @@ public final class CompositionSourceReaderPool: @unchecked Sendable {
             self.prepared = prepared
         }
 
-        func frame(at sourceTime: CMTime, engine: GradeEngine) throws -> CIImage? {
+        func frame(at sourceTime: CMTime, engine: GradeEngine) throws -> DecodedFrame? {
             guard !closed, TimelineTimeMath.isTimelineTime(sourceTime), sourceTime >= .zero else {
                 return nil
             }
@@ -132,15 +132,15 @@ public final class CompositionSourceReaderPool: @unchecked Sendable {
             // Fast path: 2-frame lookahead cache hit (covers VFR repeats and `.holdLastFrame` at EOF).
             if next == nil {
                 cacheHits += 1
-                return active.image
+                return active
             }
             if let peek = next, sourceTime < peek.pts {
                 cacheHits += 1
-                return active.image
+                return active
             }
 
             try advance(to: sourceTime, engine: engine)
-            return current?.image
+            return current
         }
 
         /// Advances sequentially until `current.pts <= sourceTime < next.pts` or EOF.
@@ -400,10 +400,15 @@ public final class CompositionSourceReaderPool: @unchecked Sendable {
     /// Uses a bounded 2-frame lookahead buffer per source so repeated lookups for the same displayed
     /// frame (VFR screen recordings, freeze frames, `.holdLastFrame`) incur zero additional decoding.
     public func frame(for sourceID: SourceSlotID, at sourceTime: CMTime) throws -> CIImage? {
+        try timedFrame(for: sourceID, at: sourceTime)?.image
+    }
+
+    /// `frame(for:at:)` with the time that frame starts, which can be well before `sourceTime`.
+    func timedFrame(for sourceID: SourceSlotID, at sourceTime: CMTime) throws -> (image: CIImage, start: CMTime)? {
         lock.lock()
         defer { lock.unlock() }
         guard !isClosed, let slot = slots[sourceID] else { return nil }
-        return try slot.frame(at: sourceTime, engine: engine)
+        return try slot.frame(at: sourceTime, engine: engine).map { ($0.image, $0.pts) }
     }
 
     /// Cancels every active `AVAssetReader`, releases cached `CVPixelBuffer`-backed images,

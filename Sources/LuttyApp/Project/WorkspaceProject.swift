@@ -2409,6 +2409,19 @@ extension Workspace {
         }
     }
 
+    /// Why a picture or movie can't be made straight from `url`: Hide Others covers only what Composite draws.
+    func rawPictureUnavailableReason(for url: URL?) -> String? {
+        guard let url, hidesRawThumbnail(for: url) else { return nil }
+        return "Hide Others is on, and this uses the recording itself, with nobody covered. Export the Composite instead."
+    }
+
+    /// Says why, and returns true, when `url` can't be used on its own.
+    func refusesRawPicture(of url: URL?) -> Bool {
+        guard let reason = rawPictureUnavailableReason(for: url) else { return false }
+        reportWorkflowStatus(reason)
+        return true
+    }
+
     /// Writes a ≤480 px poster of the current file (or first media item with one) as `thumbnail.jpg`.
     /// When a Composite project has Hide Others on, never writes a raw recording poster (and removes any stale one).
     private func saveProjectThumbnail() {
@@ -2418,7 +2431,7 @@ extension Workspace {
             try? FileManager.default.removeItem(at: thumbURL)
             return
         }
-        let candidates = ([selection].compactMap { $0 } + media)
+        let candidates = ([selection].compactMap { $0 } + media).filter { !hidesRawThumbnail(for: $0) }
         let posterImages = posters.images
         guard let image = candidates.lazy.compactMap({ posterImages[$0] }).first else { return }
         let data = NSMutableData()

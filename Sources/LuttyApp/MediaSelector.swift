@@ -1317,7 +1317,7 @@ private struct MediaSelectorStripTileContent: View, Equatable {
             .padding(.top, 3)
             .padding(.trailing, 4)
         }
-        .task(id: workspace.posters.revision) { await workspace.loadMediaThumbnail(url) }
+        .task(id: state.hideRawFrame ? nil : workspace.posters.revision) { await workspace.loadMediaThumbnail(url) }
     }
 }
 
@@ -1477,7 +1477,7 @@ private struct MediaSelectorGridTileContent: View, Equatable {
             )
             .padding(6)
         }
-        .task(id: workspace.posters.revision) { await workspace.loadMediaThumbnail(url) }
+        .task(id: state.hideRawFrame ? nil : workspace.posters.revision) { await workspace.loadMediaThumbnail(url) }
     }
 }
 

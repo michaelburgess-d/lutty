@@ -1333,12 +1333,12 @@ private final class RecentProjectPicture: ObservableObject {
             return
         }
         let data: Data? = await Task.detached(priority: .userInitiated) {
-            if kind == .composite, let packageURL {
+            if let packageURL {
                 let compURL = packageURL.appending(path: ProjectPackageLayout.compositeProjectFileName)
-                if let compData = try? Data(contentsOf: compURL),
-                   let check = try? JSONDecoder().decode(RecentCompositeHideCheck.self, from: compData),
-                   check.hideIgnoredRegions == true {
-                    return nil
+                if FileManager.default.fileExists(atPath: compURL.path) {
+                    guard let compData = try? Data(contentsOf: compURL),
+                          let check = try? JSONDecoder().decode(RecentCompositeHideCheck.self, from: compData),
+                          check.hideIgnoredRegions != true else { return nil }
                 }
             }
             return try? Data(contentsOf: url)

@@ -3749,6 +3749,14 @@ final class CompositeWorkspace: ObservableObject {
         for idx in regionDraftStretches[activeIdx].regions.indices where regionDraftStretches[activeIdx].regions[idx].role == .camera {
             regionDraftStretches[activeIdx].regions[idx].isPresenter = (idx == activeRegionIdx)
         }
+        // A clearly found screen shows beside the person, unless they answered for this part before and left it covered.
+        let stretch = regionDraftStretches[activeIdx]
+        if stretch.review != .shownAsFound {
+            regionDraftStretches[activeIdx].shownScreenID = stretch.regions.first {
+                $0.role == .screen && CompositeRegions.isConfidentScreen(
+                    rect: $0.rect, confidence: $0.confidence, isUnsure: stretch.isUnsure)
+            }?.id
+        }
         regionDraftStretches[activeIdx].confirmedCameraID = id
         regionDraftStretches[activeIdx].review = .shownAsFound
         selectedRegionID = id
@@ -3797,7 +3805,8 @@ final class CompositeWorkspace: ObservableObject {
                 change: .applyRegions(
                     recordingPath: url.path,
                     stretches: result.stretches,
-                    hideIgnoredRegions: project.hideIgnoredRegions
+                    hideIgnoredRegions: project.hideIgnoredRegions,
+                    fileRevision: checkedFileRevision(of: url)
                 )
             )
             seek(to: masterSecondsForSingleRecording(atNativeSeconds: startSeconds, sourcePath: url.path))
@@ -3817,7 +3826,7 @@ final class CompositeWorkspace: ObservableObject {
 
         let sanitizedStretches: [CompositeRegionStretch] = regionDraftStretches.enumerated().map { idx, stretch in
             let safeStart = stretch.startSeconds.isFinite && stretch.startSeconds >= 0 ? stretch.startSeconds : 0
-            let safeEnd = (stretch.endSeconds.isFinite && stretch.endSeconds > safeStart + 0.01)
+            let safeEnd = (stretch.endSeconds.isFinite && stretch.endSeconds > safeStart)
                 ? stretch.endSeconds
                 : max(safeStart + 0.1, regionDraftDuration)
             let safeRegions = stretch.regions.map { reg -> CompositeDetectedRegion in
@@ -3919,7 +3928,8 @@ final class CompositeWorkspace: ObservableObject {
                 change: .applyRegions(
                     recordingPath: recordingURL.path,
                     stretches: sanitizedStretches,
-                    hideIgnoredRegions: hideIgnored
+                    hideIgnoredRegions: hideIgnored,
+                    fileRevision: checkedFileRevision(of: recordingURL)
                 )
             )
         }
@@ -4067,9 +4077,14 @@ final class CompositeWorkspace: ObservableObject {
             change: .applyRegions(
                 recordingPath: url.path,
                 stretches: reconstructed.stretches,
-                hideIgnoredRegions: project.hideIgnoredRegions
+                hideIgnoredRegions: project.hideIgnoredRegions,
+                fileRevision: checkedFileRevision(of: url)
             )
         )
+    }
+
+    private func checkedFileRevision(of url: URL) -> String? {
+        CompositeRegions.checkedFileRevision(in: project, sourcePath: url.path, baseDirectory: baseDirectory)
     }
 
     // MARK: - Private Region Detection & Preview Helpers

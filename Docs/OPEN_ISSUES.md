@@ -17,6 +17,11 @@ All are described in [what to fix first](../Plans/scenarios/investigation.md), w
 - **Where a lot moves,** such as a film or a moving teacher, Lutty can't tell when someone appears. It asks you to watch that whole part, so if you show it without watching, a learner may show too.
 - **What a shared screen shows** isn't checked once you choose Show Screen. A learner's name or face inside it stays.
 - **Two people without names** who swap places in the same box may be taken for one.
+- **A small name label or notice** that comes and goes over a shared screen in under two seconds can be missed.
+- **The other tabs show the recording itself,** as does a second display. Hide Others covers only what Composite draws. Save Frame, Copy for WhatsApp, Find Frames and the Reel cover are refused, but Cloud AI isn't.
+- **Speed or cuts made in Video** can bring back a part that Composite had trimmed. The export then isn't refused for that part's open question, but the part stays covered.
+- **Saving over the recording,** or changing its date, asks every question again, even when the picture is the same.
+- **Taking back the improved draft's Hide Others** turns it off, even after questions were answered.
 - **A replaced screen** can't be used with Hide Others, because nobody has looked for people in it. Lutty refuses the export and says what to do.
 - **The sound isn't changed,** so learners can still be heard. The recording itself isn't changed either.
 - **A screen of only code** may not be recognised. Add it with Add Section or `--add-section`. Films and moving teachers give more questions, and the teacher's picture can be cropped loosely.

@@ -1094,6 +1094,7 @@ private struct MediaMenuCommands: View {
             let saveFrameAvailability = ActionAvailability.firstBlocker([
                 loaded,
                 .from(disabledReason: workspace.paletteUnavailableReason(.grabFrame)),
+                .from(disabledReason: workspace.rawPictureUnavailableReason(for: workspace.selection)),
                 .when(workspace.selection != nil && workspace.isVideo && workspace.duration > 0,
                       disabledReason: "Needs a selected video clip."),
             ])
@@ -1109,6 +1110,7 @@ private struct MediaMenuCommands: View {
             let copyFrameAvailability = ActionAvailability.firstBlocker([
                 loaded,
                 .from(disabledReason: workspace.paletteUnavailableReason(.copyFrame)),
+                .from(disabledReason: workspace.rawPictureUnavailableReason(for: workspace.selection)),
                 .when(workspace.selection != nil && workspace.isVideo && workspace.duration > 0,
                       disabledReason: "Needs a selected video clip."),
             ])

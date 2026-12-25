@@ -2045,7 +2045,8 @@ def composite_regions_cli(cli, root):
         "frameHeight": 180,
         "durationSeconds": 2.0,
         "sampleCount": 3,
-        "checkedRanges": [{"startSeconds": 0.0, "endSeconds": 2.0}],
+        "checkedRanges": [{"startSeconds": 0.0, "endSeconds": 2.0,
+                           "fileRevision": f"{clip.stat().st_size}-{clip.stat().st_mtime_ns}"}],
         "stretches": [
             {
                 "id": "stretch-1",
@@ -2418,6 +2419,11 @@ def composite_regions_cli(cli, root):
     )
     assert chk_magenta == 0, f"Single-frame preview during 2s learner leaked {chk_magenta} magenta pixels"
 
+    # The screen is shown one question at a time, never everywhere at once.
+    for target in ([], ["all"], ["unchecked"]):
+        cli.call("composite", "regions", "set", class_proj, *target, "--review", "show-screen",
+                 expected=("E_USAGE", 2), without_workspace=True)
+
     # Check each listed row using its issue id (one answer covers the whole coalesced row).
     for issue in class_created["privacyIssues"]:
         cli.call(
@@ -2456,6 +2462,24 @@ def composite_regions_cli(cli, root):
         )
     after_recheck = cli.call("composite", "regions", "list", class_proj, without_workspace=True)
     assert after_recheck["privacyIssues"] == [], after_recheck
+
+    # Using another file for a region takes its cover off the first one, so that is asked about again.
+    moved_proj = root / "tiny-class-moved.composite.json"
+    shutil.copy(class_proj, moved_proj)
+    region = next(item["id"] for item in after_recheck["regions"] if item["role"] != "ignore")
+    cli.call("composite", "source", moved_proj, "--action", "update", "--id", region, "--path", clip, without_workspace=True)
+    cli.call("composite", "run", refused_mp4, moved_proj, expected=("E_PRIVACY_CHECK", 1), without_workspace=True)
+
+    # In a project, nothing makes a picture straight from the recording, and an uncovered project picture goes.
+    package = root / "TinyClass.luttyproj"
+    cli.call("project", "import", package, "--composite-json", class_proj, without_workspace=True)
+    for command in (["export", "frame", root / "raw.png"], ["media", "poster", root / "raw.png"], ["export", "quick"]):
+        cli.call("--project", package, *command, expected=("E_PRIVACY_CHECK", 1), without_workspace=True)
+    assert not (root / "raw.png").exists()
+    (package / "thumbnail.jpg").write_bytes(b"uncovered")
+    cli.call("composite", "source", package / "composite.json", "--action", "update", "--id", region, "--label", "Class",
+             without_workspace=True)
+    assert not (package / "thumbnail.jpg").exists()
 
     clean_mp4 = root / "tiny-class-clean.mp4"
     cli.call("composite", "run", clean_mp4, class_proj, without_workspace=True)

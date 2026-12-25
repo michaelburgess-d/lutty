@@ -2347,6 +2347,33 @@ public enum CompositeRegions {
         }
     }
 
+    /// Identifies the file now at `path` by its size and the time it was last changed. Nil when there is none.
+    public static func fileRevision(at path: String, relativeTo baseDirectory: URL? = nil) -> String? {
+        var info = stat()
+        guard stat(CompositeSource.resolveFilePath(path, relativeTo: baseDirectory).mediaFile.path, &info) == 0 else { return nil }
+        return "\(info.st_size)-\(Int(info.st_mtimespec.tv_sec) * 1_000_000_000 + info.st_mtimespec.tv_nsec)"
+    }
+
+    /// The revision of the recording that its saved checks were made on.
+    public static func checkedFileRevision(
+        in project: CompositeProject, sourcePath: String, baseDirectory: URL? = nil
+    ) -> String? {
+        let canon = canonicalFilePath(sourcePath, relativeTo: baseDirectory)
+        return project.checkedRanges?.first { canonicalFilePath($0.sourcePath, relativeTo: baseDirectory) == canon }?
+            .ranges.first?.fileRevision
+    }
+
+    /// The checked times of a recording that were found in the file now at its path.
+    private static func currentCheckedRanges(
+        forCanonicalPath canon: String, rawPath: String, in project: CompositeProject, baseDirectory: URL?
+    ) -> [CompositeCheckedTimeRange] {
+        guard let entry = project.checkedRanges?.first(where: {
+            $0.sourcePath == rawPath || canonicalFilePath($0.sourcePath, relativeTo: baseDirectory) == canon
+        }) else { return [] }
+        let revision = fileRevision(at: canon)
+        return entry.ranges.filter { $0.fileRevision == revision }
+    }
+
     /// Resets every privacy check, confirmation, and checked time range for `affectedPaths` (or all recordings when `nil`).
     /// Used when a recording file is replaced, relinked, or replayed onto a different file.
     public static func resettingPrivacyChecks(
@@ -2382,13 +2409,10 @@ public enum CompositeRegions {
         in project: CompositeProject,
         baseDirectory: URL?
     ) -> Bool {
-        guard let entry = project.checkedRanges?.first(where: {
-            $0.sourcePath == rawPath || canonicalFilePath($0.sourcePath, relativeTo: baseDirectory) == canon
-        }) else {
-            return false
-        }
         let eps = 1e-9
-        return entry.ranges.contains { range in
+        return currentCheckedRanges(
+            forCanonicalPath: canon, rawPath: rawPath, in: project, baseDirectory: baseDirectory
+        ).contains { range in
             timeSeconds >= range.startSeconds - eps && timeSeconds < range.endSeconds - eps
         }
     }
@@ -2560,9 +2584,12 @@ public enum CompositeRegions {
             func sameRowSignature(_ lhs: [CompositeSource], _ rhs: [CompositeSource]) -> Bool {
                 let lhsScreens = lhs.filter { $0.role == .screen }
                 let rhsScreens = rhs.filter { $0.role == .screen }
-                guard lhsScreens.isEmpty == rhsScreens.isEmpty,
-                      Set(lhsScreens.map { ($0.region?.confidence ?? 1) >= minimumConfidentScreenConfidence })
-                        == Set(rhsScreens.map { ($0.region?.confidence ?? 1) >= minimumConfidentScreenConfidence })
+                // One Show Screen answers for a row, so its parts must have the same, clearly found screen.
+                guard lhsScreens.count == rhsScreens.count,
+                      (lhsScreens + rhsScreens).allSatisfy({ ($0.region?.confidence ?? 1) >= minimumConfidentScreenConfidence }),
+                      lhsScreens.allSatisfy({ screen in
+                          rhsScreens.contains { iou(screen.region?.rect ?? .full, $0.region?.rect ?? .full) >= 0.9 }
+                      })
                 else { return false }
                 let lhsCams = lhs.filter { $0.role == .camera }
                 let rhsCams = rhs.filter { $0.role == .camera }
@@ -2664,15 +2691,14 @@ public enum CompositeRegions {
             }
 
             // 4. Unchecked time ranges (parts nobody looked at).
-            let matchingChecked = project.checkedRanges?.first {
-                $0.sourcePath == info.rawPath || canonicalFilePath($0.sourcePath, relativeTo: baseDirectory) == canon
-            }
+            let checkedNow = currentCheckedRanges(
+                forCanonicalPath: canon, rawPath: info.rawPath, in: project, baseDirectory: baseDirectory)
             // A part explicitly kept covered counts as checked for export without marking it as looked at.
             let keptCoveredRanges: [CompositeCheckedTimeRange] = recordingStretches
                 .filter { $0.review == .keptCovered }
                 .map { CompositeCheckedTimeRange(startSeconds: $0.startSeconds, endSeconds: $0.endSeconds) }
 
-            let combined = (matchingChecked?.ranges ?? []) + keptCoveredRanges
+            let combined = checkedNow + keptCoveredRanges
 
             // Unknown duration on a non-still video blocks export.
             if !info.isStillOnly, (info.duration == nil || (info.duration ?? 0) <= 0.05) {

@@ -31,7 +31,8 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
         case applyRegions(
             recordingPath: String,
             stretches: [CompositeRegionStretch],
-            hideIgnoredRegions: Bool = false
+            hideIgnoredRegions: Bool = false,
+            fileRevision: String? = nil
         )
         case cleanupPreset(
             CompositeCleanupPreset,
@@ -68,6 +69,7 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             case style
             case sceneID
             case recordingPath
+            case fileRevision
             case stretches
             case hideIgnoredRegions
             case preset
@@ -142,7 +144,8 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
                 self = .applyRegions(
                     recordingPath: recordingPath,
                     stretches: stretches,
-                    hideIgnoredRegions: hideIgnoredRegions
+                    hideIgnoredRegions: hideIgnoredRegions,
+                    fileRevision: try container.decodeIfPresent(String.self, forKey: .fileRevision)
                 )
             case .cleanupPreset:
                 let preset = try container.decode(CompositeCleanupPreset.self, forKey: .preset)
@@ -208,11 +211,12 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
                 try container.encode(targetID, forKey: .targetID)
                 try container.encode(style, forKey: .style)
                 try container.encodeIfPresent(sceneID, forKey: .sceneID)
-            case let .applyRegions(recordingPath, stretches, hideIgnoredRegions):
+            case let .applyRegions(recordingPath, stretches, hideIgnoredRegions, fileRevision):
                 try container.encode(Kind.applyRegions, forKey: .kind)
                 try container.encode(recordingPath, forKey: .recordingPath)
                 try container.encode(stretches, forKey: .stretches)
                 try container.encode(hideIgnoredRegions, forKey: .hideIgnoredRegions)
+                try container.encodeIfPresent(fileRevision, forKey: .fileRevision)
             case let .cleanupPreset(preset, silenceTrimStart, silenceTrimEnd, hideIgnoredRegionsOverride):
                 try container.encode(Kind.cleanupPreset, forKey: .kind)
                 try container.encode(preset, forKey: .preset)
@@ -330,7 +334,7 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
                 throw LuttyError.message("Composite part style step requires a non-empty target identifier.")
             }
             try style.validate()
-        case let .applyRegions(recordingPath, stretches, _):
+        case let .applyRegions(recordingPath, stretches, _, _):
             guard !recordingPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw LuttyError.message("Composite applyRegions step requires a non-empty recordingPath.")
             }
@@ -540,7 +544,7 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             }
             return updated
 
-        case let .applyRegions(recordingPath, stretches, hideIgnoredRegions):
+        case let .applyRegions(recordingPath, stretches, hideIgnoredRegions, fileRevision):
             let sessionDirURL = project.sourceSessionDirectory
                 .flatMap { dir -> URL? in
                     let trimmed = dir.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -560,8 +564,14 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             }()
             let targetRecordingPath = isDifferentFile ? (existingPrimary?.path ?? recordingPath) : recordingPath
 
+            // The answers were given about one file. Another one, even at the same path, is asked about again.
+            let answersHold = !isDifferentFile
+                && fileRevision == CompositeRegions.fileRevision(at: targetRecordingPath, relativeTo: sessionDirURL)
+            // A workflow can turn Hide Others on, never off.
+            let hideIgnoredRegions = project.hideIgnoredRegions || hideIgnoredRegions
+
             let effectiveStretches: [CompositeRegionStretch]
-            if isDifferentFile {
+            if !answersHold {
                 effectiveStretches = stretches.map { stretch in
                     var copy = stretch
                     copy.review = .notChecked
@@ -634,7 +644,7 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
                 : nil
             var updated = CompositeRegions.applyCleanupPreset(preset, to: project, silenceTrim: silenceTrim)
             if let hideOverride = hideIgnoredRegionsOverride {
-                updated.hideIgnoredRegions = hideOverride
+                updated.hideIgnoredRegions = project.hideIgnoredRegions || hideOverride
             }
             return updated
 

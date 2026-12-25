@@ -303,7 +303,7 @@ private struct MediaRowTile: View, Equatable {
             value: spoken(selected: selected, current: current, edited: edited, mark: mark)
         ))
         // Nothing else loads these: the Media tab may never have been open.
-        .task(id: posters.revision) { await workspace.loadMediaThumbnail(url) }
+        .task(id: hideRawFrame ? nil : posters.revision) { await workspace.loadMediaThumbnail(url) }
     }
 
     private func spoken(selected: Bool, current: Bool, edited: Bool, mark: MediaMark) -> String {

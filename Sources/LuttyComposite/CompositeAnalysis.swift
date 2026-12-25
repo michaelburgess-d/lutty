@@ -269,6 +269,9 @@ public enum CompositeAnalysis {
             throw LuttyError.message("Recording file not found: \(url.path)")
         }
 
+        // Read before the first frame, so a file replaced while it is being checked doesn't count as checked.
+        let fileRevision = CompositeRegions.fileRevision(at: url.path)
+
         // Handle still-image inputs gracefully as a single 1-sample observation.
         if MediaFormats.isStill(url) {
             progress?(0.1)
@@ -286,7 +289,7 @@ public enum CompositeAnalysis {
                 silenceTrimStart: nil,
                 silenceTrimEnd: nil,
                 hasAudio: false,
-                checkedRanges: [CompositeCheckedTimeRange(startSeconds: 0, endSeconds: 0)],
+                checkedRanges: [CompositeCheckedTimeRange(startSeconds: 0, endSeconds: 0, fileRevision: fileRevision)],
                 scannedFrameCount: 1,
                 fullAnalysisCount: 1,
                 boundaryPadSeconds: 0
@@ -440,7 +443,7 @@ public enum CompositeAnalysis {
 
         func noteMovement(in areas: [FrameGlance.Area]) {
             for area in areas where area.isMovement {
-                let rect = preferredTransform.isIdentity ? area.box : .full
+                let rect = Self.upright(area.box, frame: rawSize, orientation: preferredTransform)
                 guard !movement.contains(where: { CompositeRegions.iou($0.rect, rect) > 0.7 }) else { continue }
                 movement.append(CompositeRegionChangedArea(rect: rect, share: area.share, isTile: false, isMovement: true))
             }
@@ -606,8 +609,11 @@ public enum CompositeAnalysis {
 
                     let glance = CMSampleBufferGetImageBuffer(sampleBuffer).flatMap { FrameGlance($0, at: actualSec) }
                     let seen: (needsLook: Bool, areas: [CompositeRegionChangedArea]) = glance.map { change(at: $0) } ?? (false, [])
-                    let changedAreas = seen.areas.isEmpty || preferredTransform.isIdentity
-                        ? seen.areas : [CompositeRegionChangedArea(rect: .full, share: 1, isTile: true)]
+                    let changedAreas = seen.areas.map { area in
+                        var area = area
+                        area.rect = Self.upright(area.rect, frame: rawSize, orientation: preferredTransform)
+                        return area
+                    }
                     previousFrame = glance.map { (sampleBuffer, $0) }
 
                     if lastSampledSec != nil && actualSec < nextTargetTime - 1e-4 {
@@ -694,7 +700,7 @@ public enum CompositeAnalysis {
             failedTimes: failedSampleTimes,
             durationSeconds: durationSeconds,
             nominalStepSeconds: effectiveStep
-        )
+        ).map { CompositeCheckedTimeRange(startSeconds: $0.startSeconds, endSeconds: $0.endSeconds, fileRevision: fileRevision) }
 
         let result = CompositeRegions.analyze(
             samples: observations,
@@ -712,6 +718,17 @@ public enum CompositeAnalysis {
         )
         progress?(1.0)
         return result
+    }
+
+    /// Where a box in a frame as it was stored is once the frame is turned the right way up.
+    static func upright(_ box: CompositeRect, frame: CGSize, orientation: CGAffineTransform) -> CompositeRect {
+        guard !orientation.isIdentity, frame.width > 0, frame.height > 0 else { return box }
+        let whole = CGRect(origin: .zero, size: frame).applying(orientation)
+        guard whole.width > 0, whole.height > 0 else { return .full }
+        let turned = CGRect(x: box.x * frame.width, y: box.y * frame.height,
+                            width: box.width * frame.width, height: box.height * frame.height).applying(orientation)
+        return CompositeRect(x: (turned.minX - whole.minX) / whole.width, y: (turned.minY - whole.minY) / whole.height,
+                             width: turned.width / whole.width, height: turned.height / whole.height)
     }
 
     /// Scans the first audio track of `recordingURL` with a lightweight downmixed 16 kHz mono

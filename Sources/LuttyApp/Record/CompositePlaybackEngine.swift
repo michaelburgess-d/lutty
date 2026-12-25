@@ -1348,7 +1348,7 @@ final class CompositePlaybackEngine: ObservableObject {
             channelDisplayedTime = nil
         }
         guard let raw else { return nil }
-        guard let source = plan.project.source(forID: sourceID) else { return raw }
+        guard let source = plan.project.source(forID: sourceID) else { return nil }
         let nativeSeconds: Double
         if let displayed = channelDisplayedTime {
             nativeSeconds = displayed.isNumeric ? displayed.seconds : -1

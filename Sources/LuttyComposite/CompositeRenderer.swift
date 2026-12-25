@@ -726,7 +726,8 @@ public enum CompositeRenderer {
         let fullExtent = image.extent
         // Default-deny: start fully covered with solid matte, then reveal only inward-rounded allowed rects.
         var result = CIImage(color: privacyCoverColor).cropped(to: fullExtent)
-        for rect in shownRects {
+        // `sourceCropRect` gives the whole frame for a rectangle with nothing inside the frame, which must show nothing.
+        for rect in shownRects where min(rect.width, 1 - rect.x) > 1e-6 && min(rect.height, 1 - rect.y) > 1e-6 {
             let raw = CompositePlannedSlot.sourceCropRect(
                 for: rect,
                 in: fullExtent,
@@ -772,24 +773,26 @@ public enum CompositeRenderer {
         source: CompositeSource,
         in project: CompositeProject,
         at timeSeconds: Double,
+        frameStart: Double? = nil,
         baseDirectory: URL? = nil
     ) -> CIImage {
-        let redacted: CIImage
+        var redacted = image
         if project.hideIgnoredRegions {
-            let redaction = CompositeRegions.frameRedaction(
-                in: project,
-                sourcePath: source.path,
-                atNativeSeconds: timeSeconds,
-                baseDirectory: baseDirectory
-            )
-            redacted = applyRedaction(
-                image,
-                shownRects: redaction.shown,
-                coverRects: redaction.covers,
-                hideIgnoredRegions: true
-            )
-        } else {
-            redacted = image
+            // A frame still on screen from the part before shows only what both parts allow.
+            for time in Set([timeSeconds, frameStart ?? timeSeconds]) {
+                let redaction = CompositeRegions.frameRedaction(
+                    in: project,
+                    sourcePath: source.path,
+                    atNativeSeconds: time,
+                    baseDirectory: baseDirectory
+                )
+                redacted = applyRedaction(
+                    redacted,
+                    shownRects: redaction.shown,
+                    coverRects: redaction.covers,
+                    hideIgnoredRegions: true
+                )
+            }
         }
         return cropToSourceRegion(redacted, region: source.region)
     }

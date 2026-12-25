@@ -517,7 +517,7 @@ extension Workspace {
         let targetNode = workflow.effectiveGraph.node(id: nodeID)
         let nodeTitle = targetNode?.displayTitle ?? "Node"
         let isInputNode = targetNode?.isInput ?? false
-        let poster = posters.images[source]
+        let poster = hidesRawThumbnail(for: source) ? nil : posters.images[source]
         automation.inspectedNodePreview = WorkflowNodeMiniPreview(
             workflowID: workflowID,
             nodeID: nodeID,

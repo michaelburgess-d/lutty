@@ -654,7 +654,7 @@ struct CompositeRegionsTests {
             checkedRanges: [
                 CompositeRecordingCheckedRanges(
                     sourcePath: quadURL.path,
-                    ranges: [CompositeCheckedTimeRange(startSeconds: 0, endSeconds: 5.0)]
+                    ranges: [CompositeCheckedTimeRange(startSeconds: 0, endSeconds: 5.0, fileRevision: CompositeRegions.fileRevision(at: quadURL.path))]
                 ),
             ],
             regionStretches: [
@@ -752,7 +752,7 @@ struct CompositeRegionsTests {
             hasAudio: false,
             hideIgnoredRegions: true,
             output: CompositeOutputSettings(width: 64, height: 36),
-            checkedRanges: [CompositeCheckedTimeRange(startSeconds: 0, endSeconds: 5.0)]
+            checkedRanges: [CompositeCheckedTimeRange(startSeconds: 0, endSeconds: 5.0, fileRevision: CompositeRegions.fileRevision(at: quadURL.path))]
         )
         for idx in loneProject.sources.indices { loneProject.sources[idx].isStillImage = true }
         for preset in CompositeCleanupPreset.allCases {
@@ -956,6 +956,67 @@ struct CompositeRegionsTests {
         }
     }
 
+    /// A box found in a frame stored on its side is where the person sees it, so a small tile stays small.
+    @Test func aTurnedRecordingKeepsItsBoxesInPlace() {
+        let turned = CompositeAnalysis.upright(
+            CompositeRect(x: 0, y: 0, width: 0.25, height: 0.5), frame: CGSize(width: 640, height: 360),
+            orientation: CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: 360, ty: 0))
+        #expect(CompositeRegions.iou(turned, CompositeRect(x: 0.5, y: 0, width: 0.5, height: 0.25)) > 0.999)
+    }
+
+    /// A shown box with nothing inside the frame shows nothing, not the whole frame.
+    @Test func aShownBoxOutsideTheFrameShowsNothing() {
+        let canvas = CGRect(x: 0, y: 0, width: 64, height: 36)
+        let covered = CompositeRenderer.applyRedaction(
+            CIImage(color: CIColor(red: 1, green: 1, blue: 1)).cropped(to: canvas),
+            shownRects: [CompositeRect(x: 1, y: 0, width: 1e-9, height: 0.5)], coverRects: [], hideIgnoredRegions: true)
+        #expect(RenderedPixels(covered, canvas: canvas, engine: GradeEngine()).all.allSatisfy { $0.r < 60 })
+    }
+
+    /// One Show Screen never answers for a part whose screen is somewhere else, or isn't clearly a screen.
+    @Test(arguments: [(0.98, 0.02, 1), (0.98, 0.28, 2), (0.6, 0.02, 2)])
+    func screensThatDifferAreAskedAboutSeparately(confidence: Double, secondX: Double, rows: Int) {
+        func part(_ id: String, _ start: Double, x: Double) -> CompositeRegionStretch {
+            CompositeRegionStretch(id: id, startSeconds: start, endSeconds: start + 10, regions: [
+                CompositeDetectedRegion(id: id, role: .screen, rect: CompositeRect(x: x, y: 0.05, width: 0.7, height: 0.9), confidence: confidence),
+            ], isUnsure: true, note: CompositeRegions.busyNote)
+        }
+        let project = CompositeProject.fromSingleRecording(
+            recordingPath: "/tmp/class.mp4", stretches: [part("a", 0, x: 0.02), part("b", 10, x: secondX)],
+            durationSeconds: 20, hasAudio: false, hideIgnoredRegions: true,
+            checkedRanges: [CompositeCheckedTimeRange(startSeconds: 0, endSeconds: 20)])
+        #expect(CompositeRegions.privacyIssues(in: project).count == rows)
+    }
+
+    /// Rebuilding a recording's regions, as Add Section and a replayed workflow do, shows nothing that wasn't shown before.
+    @Test func rebuildingRegionsShowsNothingNew() throws {
+        let screen = CompositeRect(x: 0.02, y: 0.05, width: 0.70, height: 0.90)
+        let teacher = CompositeRect(x: 0.74, y: 0.05, width: 0.24, height: 0.45)
+        let path = "/tmp/class.mp4"
+        var project = CompositeProject.fromSingleRecording(
+            recordingPath: path,
+            stretches: [
+                CompositeRegionStretch(id: "a", startSeconds: 0, endSeconds: 8, regions: [
+                    CompositeDetectedRegion(id: "a-camera", role: .camera, rect: teacher),
+                    CompositeDetectedRegion(id: "a-screen", role: .screen, rect: screen, confidence: 0.98)]),
+                CompositeRegionStretch(id: "b", startSeconds: 8, endSeconds: 8.04, regions: [
+                    CompositeDetectedRegion(id: "b-screen", role: .screen, rect: screen, confidence: 0.98)]),
+                CompositeRegionStretch(id: "c", startSeconds: 8.04, endSeconds: 20, regions: [], isUnsure: true),
+            ],
+            durationSeconds: 20, hasAudio: false, hideIgnoredRegions: true,
+            checkedRanges: [CompositeCheckedTimeRange(startSeconds: 0, endSeconds: 20)])
+        let me = try #require(project.sources.first { $0.role == .camera }?.id)
+        project = project.settingPresenter(sourceID: me)
+        project = project.addingSource(CompositeSource(id: "again", path: path, role: .screen, durationSeconds: 20, hasAudio: false))
+        let rebuilt = CompositeRegions.mergingSingleRecordingStretches(
+            into: project, recordingPath: path, stretches: project.reconstructingStretches(for: path).stretches,
+            durationSeconds: 20, hasAudio: false)
+        for (time, shown) in [(4.0, [teacher]), (8.02, [screen]), (8.06, []), (15, [])] {
+            #expect(CompositeRegions.shownRects(in: project, sourcePath: path, atNativeSeconds: time) == shown)
+            #expect(CompositeRegions.shownRects(in: rebuilt, sourcePath: path, atNativeSeconds: time) == shown, "At \(time) s")
+        }
+    }
+
     @Test func audioCarrierRebalanceAndUniqueIgnoreIDs() throws {
         // Removing the source that carries the recording's sound hands its audio edits and level to another one.
         let stretch = CompositeRegionStretch(
@@ -1146,6 +1207,8 @@ struct CompositeRegionsTestsMedia {
             ]
         )
 
+        let checkedWhole = CompositeCheckedTimeRange(
+            startSeconds: 0, endSeconds: 1, fileRevision: CompositeRegions.fileRevision(at: recordingURL.path))
         let project = CompositeProject.fromSingleRecording(
             name: "Single File Test",
             recordingPath: recordingURL.path,
@@ -1161,7 +1224,7 @@ struct CompositeRegionsTestsMedia {
                 codec: .h264,
                 videoBitrate: 2_000_000
             ),
-            checkedRanges: [CompositeCheckedTimeRange(startSeconds: 0, endSeconds: 1.0)]
+            checkedRanges: [checkedWhole]
         )
         try project.validate()
 
@@ -1221,7 +1284,7 @@ struct CompositeRegionsTestsMedia {
             var whole = CompositeProject.fromSingleRecording(
                 recordingPath: recordingURL.path, stretches: [fullStretch], durationSeconds: 1.0, hasAudio: false,
                 hideIgnoredRegions: hidden, output: project.output,
-                checkedRanges: [CompositeCheckedTimeRange(startSeconds: 0, endSeconds: 1.0)]
+                checkedRanges: [checkedWhole]
             )
             whole.customLayouts = [CompositeLayout(id: "whole", name: "Whole", number: 0, slots: [
                 CompositeSlot(id: "focus", role: .focus, frame: .full, shape: .rectangle, fit: .fill, zOrder: 0),
@@ -1247,6 +1310,25 @@ struct CompositeRegionsTestsMedia {
         #expect(shown.allSatisfy { $0 > 400 }, "\(shown)")
         let hidden = try await yellowPixels(hidden: true)
         #expect(hidden.allSatisfy { $0 == 0 }, "\(hidden)")
+
+        // 3b. A part that starts between two frames doesn't show the frame left on screen from the covered part before it.
+        func greenScreen(at time: CMTime) async throws -> Int {
+            func part(_ id: String, _ start: Double, _ end: Double, _ review: CompositeRegionStretchState.Review) -> CompositeRegionStretch {
+                CompositeRegionStretch(id: id, startSeconds: start, endSeconds: end, regions: [
+                    CompositeDetectedRegion(id: id, role: .screen, rect: .full, confidence: 0.95)],
+                    review: review, shownScreenID: review == .shownAsFound ? id : nil)
+            }
+            let split = CompositeProject.fromSingleRecording(
+                recordingPath: recordingURL.path,
+                stretches: [part("hidden", 0, 0.51, .keptCovered), part("shown", 0.51, 1, .shownAsFound)],
+                durationSeconds: 1, hasAudio: false, hideIgnoredRegions: true, output: project.output, checkedRanges: [checkedWhole])
+            let splitPlan = try CompositePlanner.plan(
+                split, sourceDurations: Dictionary(uniqueKeysWithValues: split.sources.map { ($0.id, CMTime(value: 1, timescale: 1)) }))
+            let still = try await CompositeRender.renderFrame(plan: splitPlan, at: time, engine: engine)
+            return RenderedPixels(still, canvas: canvas, engine: engine).all.count { $0.g > 150 && $0.r < 90 }
+        }
+        #expect(try await greenScreen(at: CMTime(value: 52, timescale: 100)) == 0)
+        #expect(try await greenScreen(at: CMTime(value: 60, timescale: 100)) > 100)
 
         // 4. Verify CompositeAnalysis.detectRegions executes end-to-end on the generated clip without error
         let detected = try await CompositeAnalysis.detectRegions(at: recordingURL, sampleCount: 3)
@@ -1356,6 +1438,14 @@ struct CompositeRegionsTestsMedia {
         }
         #expect(sawGreenInMainLayout, "Main layout green screen with real slide text should still render outside the covered 2-second learner")
 
+        // Another file put at the same path is nobody's checked recording: it is covered and refused.
+        let extraDate = try #require(try FileManager.default.attributesOfItem(atPath: extraLayoutURL.path)[.modificationDate] as? Date)
+        #expect(!CompositeRegions.shownRects(in: reviewedExtra, sourcePath: extraLayoutURL.path, atNativeSeconds: 1).isEmpty)
+        try FileManager.default.setAttributes([.modificationDate: extraDate.addingTimeInterval(5)], ofItemAtPath: extraLayoutURL.path)
+        #expect(CompositeRegions.shownRects(in: reviewedExtra, sourcePath: extraLayoutURL.path, atNativeSeconds: 1).isEmpty)
+        #expect(CompositeRegions.exportPrivacyBlocker(for: reviewedExtra) != nil)
+        try FileManager.default.setAttributes([.modificationDate: extraDate], ofItemAtPath: extraLayoutURL.path)
+
         // Stale short durationSeconds on a reviewed project MUST still refuse export when plan probes a longer file.
         var staleReviewed = reviewedExtra
         for idx in staleReviewed.sources.indices {
@@ -1365,7 +1455,8 @@ struct CompositeRegionsTestsMedia {
         staleReviewed.checkedRanges = [
             CompositeRecordingCheckedRanges(
                 sourcePath: extraLayoutURL.path,
-                ranges: [CompositeCheckedTimeRange(startSeconds: 0, endSeconds: 2.0)]
+                ranges: [CompositeCheckedTimeRange(
+                    startSeconds: 0, endSeconds: 2.0, fileRevision: extraDetected.checkedRanges.first?.fileRevision)]
             ),
         ]
         staleReviewed.regionStretches = staleReviewed.regionStretches.filter { $0.endSeconds <= 2.05 }

@@ -376,6 +376,7 @@ final class Workspace: ObservableObject {
     }
 
     func openFrameFinder(initialMode: FrameLocateMode?, initialTime: Double?) {
+        guard !refusesRawPicture(of: selection) else { return }
         // Both take over the preview, so only one can be open.
         if collectionsLoaded { collections.close() }
         if clipsLoaded { clips.close() }

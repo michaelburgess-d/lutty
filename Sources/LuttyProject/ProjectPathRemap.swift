@@ -129,9 +129,10 @@ public struct ProjectPathRemap: Codable, Equatable, Sendable {
 
         if !files.isEmpty {
             var replacedPaths: Set<String> = []
+            let singleFiles = ProjectPathRemap(files: files)
             for source in composite.sources {
                 let oldResolved = LibraryPathKey.normalizedFilePath(source.resolvedURL(relativeTo: folder).path)
-                if let moved = files[oldResolved], moved != oldResolved {
+                if let moved = singleFiles.newPath(for: oldResolved) {
                     replacedPaths.insert(oldResolved)
                     replacedPaths.insert(moved)
                 }

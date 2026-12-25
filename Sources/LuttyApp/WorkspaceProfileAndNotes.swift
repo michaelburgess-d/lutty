@@ -165,7 +165,7 @@ extension Workspace {
     }
 
     func exportReelCoverOnly() {
-        guard let source = selection, isVideo else { return }
+        guard let source = selection, isVideo, !refusesRawPicture(of: source) else { return }
         let directory = mainExportDestination ?? defaultExportDirectory(for: source, batch: false)
         let stem = source.itemStem + "__" + Self.exportPresetFilenameSlug(activeExportPresetID)
         let videoPlaceholder = directory.appending(path: "\(stem).mp4")

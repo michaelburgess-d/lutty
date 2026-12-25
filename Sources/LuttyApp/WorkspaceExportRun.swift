@@ -130,7 +130,7 @@ extension Workspace {
         }
         if collectionsActive { return "Not available in Collections." }
         if targets.isEmpty { return "Select a photo or video first." }
-        return nil
+        return targets.lazy.compactMap { self.rawPictureUnavailableReason(for: $0) }.first
     }
 
     /// Exports the current or selected files with the `whatsapp` preset through the ordinary export queue,

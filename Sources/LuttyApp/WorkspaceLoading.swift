@@ -642,7 +642,7 @@ extension Workspace {
 
     // Each tile runs this in a SwiftUI task, which cancels when the tile disappears.
     func loadMediaThumbnail(_ url: URL, allowsUnregistered: Bool = false) async {
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, !hidesRawThumbnail(for: url) else { return }
         posterCache.pin(url)
         defer {
             for evicted in posterCache.unpin(url) {
