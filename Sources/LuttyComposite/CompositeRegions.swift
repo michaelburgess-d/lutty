@@ -122,19 +122,55 @@ public struct CompositeRegionStretch: Codable, Equatable, Hashable, Identifiable
     public var endSeconds: Double
     public var regions: [CompositeDetectedRegion]
     public var activeSpeakerRegionID: String?
+    /// True when Lutty is unsure of the layout here (transition gap, unreadable frame, single-sample layout,
+    /// or a newly added section). Always covered with `.cover` while Hide Others is on.
+    public var isUnsure: Bool
 
     public init(
         id: String,
         startSeconds: Double,
         endSeconds: Double,
         regions: [CompositeDetectedRegion],
-        activeSpeakerRegionID: String? = nil
+        activeSpeakerRegionID: String? = nil,
+        isUnsure: Bool = false
     ) {
         self.id = id
         self.startSeconds = startSeconds
         self.endSeconds = endSeconds
         self.regions = regions
         self.activeSpeakerRegionID = activeSpeakerRegionID
+        self.isUnsure = isUnsure
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case startSeconds
+        case endSeconds
+        case regions
+        case activeSpeakerRegionID
+        case isUnsure
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decode(String.self, forKey: .id)
+        self.startSeconds = try container.decode(Double.self, forKey: .startSeconds)
+        self.endSeconds = try container.decode(Double.self, forKey: .endSeconds)
+        self.regions = try container.decode([CompositeDetectedRegion].self, forKey: .regions)
+        self.activeSpeakerRegionID = try container.decodeIfPresent(String.self, forKey: .activeSpeakerRegionID)
+        self.isUnsure = try container.decodeIfPresent(Bool.self, forKey: .isUnsure) ?? false
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(startSeconds, forKey: .startSeconds)
+        try container.encode(endSeconds, forKey: .endSeconds)
+        try container.encode(regions, forKey: .regions)
+        try container.encodeIfPresent(activeSpeakerRegionID, forKey: .activeSpeakerRegionID)
+        if isUnsure {
+            try container.encode(true, forKey: .isUnsure)
+        }
     }
 }
 
@@ -149,6 +185,10 @@ public struct CompositeRegionDetectionResult: Codable, Equatable, Hashable, Send
     public var silenceTrimStart: Double?
     public var silenceTrimEnd: Double?
     public var hasAudio: Bool
+    /// Contiguous time ranges in the recording that were successfully decoded and checked.
+    public var checkedRanges: [CompositeCheckedTimeRange]
+    /// Number of frames that received full Vision face/text and panel analysis (optional metadata).
+    public var fullAnalysisCount: Int?
 
     public var naturalSize: CGSize {
         CGSize(width: frameWidth, height: frameHeight)
@@ -163,7 +203,9 @@ public struct CompositeRegionDetectionResult: Codable, Equatable, Hashable, Send
         stretches: [CompositeRegionStretch],
         silenceTrimStart: Double? = nil,
         silenceTrimEnd: Double? = nil,
-        hasAudio: Bool = true
+        hasAudio: Bool = true,
+        checkedRanges: [CompositeCheckedTimeRange] = [],
+        fullAnalysisCount: Int? = nil
     ) {
         self.recordingPath = recordingPath
         self.frameWidth = max(0, frameWidth)
@@ -174,6 +216,8 @@ public struct CompositeRegionDetectionResult: Codable, Equatable, Hashable, Send
         self.silenceTrimStart = silenceTrimStart
         self.silenceTrimEnd = silenceTrimEnd
         self.hasAudio = hasAudio
+        self.checkedRanges = checkedRanges
+        self.fullAnalysisCount = fullAnalysisCount
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -186,6 +230,8 @@ public struct CompositeRegionDetectionResult: Codable, Equatable, Hashable, Send
         case silenceTrimStart
         case silenceTrimEnd
         case hasAudio
+        case checkedRanges
+        case fullAnalysisCount
     }
 
     public init(from decoder: Decoder) throws {
@@ -199,6 +245,8 @@ public struct CompositeRegionDetectionResult: Codable, Equatable, Hashable, Send
         self.silenceTrimStart = try container.decodeIfPresent(Double.self, forKey: .silenceTrimStart)
         self.silenceTrimEnd = try container.decodeIfPresent(Double.self, forKey: .silenceTrimEnd)
         self.hasAudio = try container.decodeIfPresent(Bool.self, forKey: .hasAudio) ?? true
+        self.checkedRanges = try container.decodeIfPresent([CompositeCheckedTimeRange].self, forKey: .checkedRanges) ?? []
+        self.fullAnalysisCount = try container.decodeIfPresent(Int.self, forKey: .fullAnalysisCount)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -212,6 +260,10 @@ public struct CompositeRegionDetectionResult: Codable, Equatable, Hashable, Send
         try container.encodeIfPresent(silenceTrimStart, forKey: .silenceTrimStart)
         try container.encodeIfPresent(silenceTrimEnd, forKey: .silenceTrimEnd)
         try container.encode(hasAudio, forKey: .hasAudio)
+        if !checkedRanges.isEmpty {
+            try container.encode(checkedRanges, forKey: .checkedRanges)
+        }
+        try container.encodeIfPresent(fullAnalysisCount, forKey: .fullAnalysisCount)
     }
 }
 
@@ -369,9 +421,53 @@ public struct CompositeRegionResolutionWarning: Codable, Equatable, Hashable, Id
     }
 }
 
-/// Pure, media-free Single-Recording Composite region detection, stretch splitting, active-speaker scoring,
-/// resolution warning, privacy suggestion, and clean-up preset engine (Plan 81).
+/// One concrete privacy issue found in a Composite project.
+public struct CompositePrivacyIssue: Codable, Equatable, Hashable, Identifiable, Sendable {
+    public enum Kind: String, Codable, CaseIterable, Hashable, Sendable {
+        /// A person, name tile, chat or other hidden panel may be visible in the output.
+        case visibleRegion = "visible-region"
+        /// A stretch or region needs human review (unsure gap, unreadable frame, unconfirmed person,
+        /// small/uncertain screen, or added section).
+        case needsReview = "needs-review"
+        /// Part or all of a recording has not been checked for layout changes.
+        case uncheckedRange = "unchecked-range"
+    }
+
+    public var id: String
+    public var kind: Kind
+    public var startSeconds: Double
+    public var endSeconds: Double?
+    public var message: String
+    public var sourcePath: String?
+    public var regionID: String?
+
+    public init(
+        id: String,
+        kind: Kind,
+        startSeconds: Double,
+        endSeconds: Double? = nil,
+        message: String,
+        sourcePath: String? = nil,
+        regionID: String? = nil
+    ) {
+        self.id = id
+        self.kind = kind
+        self.startSeconds = startSeconds
+        self.endSeconds = endSeconds
+        self.message = message
+        self.sourcePath = sourcePath
+        self.regionID = regionID
+    }
+}
+
+/// Pure, media-free Single-Recording Composite region detection, stretch splitting, privacy check,
+/// resolution warning, and clean-up preset engine (Plan 81).
 public enum CompositeRegions {
+    /// Minimum fraction of the frame required before Lutty trusts a panel as a shared screen without asking.
+    public static let minimumConfidentScreenArea: Double = 0.25
+    /// Minimum classification confidence required before Lutty shows a shared screen while Hide Others is on.
+    public static let minimumConfidentScreenConfidence: Double = 0.70
+
     private static let uiChromeKeywords: Set<String> = [
         "mute", "unmute", "start video", "stop video", "share", "share screen",
         "stop share", "participants", "chat", "record", "reactions", "more",
@@ -379,6 +475,65 @@ public enum CompositeRegions {
         "speaker", "fullscreen", "exit", "raise hand", "captions", "audio",
         "video", "settings", "mic", "camera", "present", "presenting", "you are screen sharing",
     ]
+
+    private static let chatPanelHeaderKeywords: Set<String> = [
+        "chat", "meeting chat", "in-call messages", "participants", "people", "q&a", "questions",
+    ]
+
+    private static let genericRegionPrefixes: [String] = [
+        "camera", "screen", "content", "ignore", "name tile", "toolbar", "label",
+        "chat", "participants", "presenter", "other participant", "unsure", "section",
+        "shared screen", "uncertain screen", "unconfirmed person",
+    ]
+
+    /// Returns `true` when a `.screen` region is large and confident enough to show while Hide Others is on.
+    public static func isConfidentScreen(
+        rect: CompositeRect,
+        confidence: Double?,
+        isUnsure: Bool = false
+    ) -> Bool {
+        guard !isUnsure else { return false }
+        let area = rect.width * rect.height
+        guard area.isFinite, area >= minimumConfidentScreenArea - 1e-6 else { return false }
+        let conf = confidence ?? 1.0
+        guard conf.isFinite, conf >= minimumConfidentScreenConfidence - 1e-6 else { return false }
+        return true
+    }
+
+    /// Returns `true` when a committed `.screen` `CompositeSourceRegion` is confident enough to show while Hide Others is on.
+    public static func isConfidentScreen(_ region: CompositeSourceRegion) -> Bool {
+        isConfidentScreen(rect: region.rect, confidence: region.confidence, isUnsure: region.isUnsure)
+    }
+
+    /// Extracts a participant's readable name from a region label (for example `"Camera · Priya"` -> `"Priya"`),
+    /// returning `nil` for generic labels such as `"Camera 1"`.
+    public static func participantName(from label: String?) -> String? {
+        guard let raw = label?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return nil
+        }
+        let candidate: String
+        if let dotRange = raw.range(of: "·") {
+            candidate = raw[dotRange.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+        } else {
+            let lower = raw.lowercased()
+            let isGeneric = genericRegionPrefixes.contains { prefix in
+                if lower == prefix { return true }
+                guard lower.hasPrefix(prefix + " ") else { return false }
+                let tail = lower.dropFirst(prefix.count + 1).trimmingCharacters(in: .whitespacesAndNewlines)
+                return !tail.isEmpty && tail.allSatisfy(\.isNumber)
+            }
+            guard !isGeneric else { return nil }
+            candidate = raw
+        }
+        guard isPlausibleParticipantName(candidate) else { return nil }
+        return candidate
+    }
+
+    /// Canonical case- and whitespace-normalised participant name used when matching "This Is Me" across stretches.
+    public static func normalizedParticipantName(from label: String?) -> String? {
+        guard let name = participantName(from: label) else { return nil }
+        return name.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
 
     // MARK: - Panel Finding
 
@@ -718,6 +873,12 @@ public enum CompositeRegions {
             return (.ignore, conf, label)
         }
 
+        // 1b. Meeting chat / participants sidebar panel -> `.ignore`.
+        if insideFaces.isEmpty && area <= 0.45,
+           let chatHeader = detectChatPanelHeader(in: rect, insideTexts: insideTexts) {
+            return (.ignore, 0.90, chatHeader)
+        }
+
         // 2. Camera panel: contains a face (excluding a huge screen share with dense text & tiny avatar icon).
         let largestFaceArea = insideFaces.map { $0.rect.width * $0.rect.height }.max() ?? 0
         let looksLikeScreenWithTinyAvatar = area >= 0.52 && totalTextChars >= 24 && largestFaceArea < 0.004
@@ -734,7 +895,18 @@ public enum CompositeRegions {
             return (.camera, min(0.99, max(0.5, conf)), label)
         }
 
-        // 3. Screen vs Content: large panel, dense text, or sharp/flat UI content.
+        // 2b. Learners with cameras off (name tiles): a row/column/grid of similar small tiles, or a small tile with a name.
+        if area < minimumConfidentScreenArea {
+            let hasSimilarTilePeer = hasSimilarSmallTilePeer(for: rect, in: allPanels)
+            let tileName = extractTileName(for: rect, insideTexts: insideTexts, ocrTexts: ocrTexts)
+            let looksLikeSingleNameTile = tileName != nil && insideTexts.count <= 3 && totalTextChars <= 36
+            if hasSimilarTilePeer || looksLikeSingleNameTile {
+                let label = tileName.map { "Name Tile · \($0)" } ?? "Name Tile"
+                return (.ignore, hasSimilarTilePeer ? 0.88 : 0.82, label)
+            }
+        }
+
+        // 3. Screen vs Content: must be at least a quarter of the frame to be accepted as a shared screen.
         let nonFacePeers = allPanels.filter { peer in
             let peerFaces = faces.filter { faceCenterInside($0.rect, in: peer) }
             let peerThin = (peer.height <= 0.09 && peer.width >= 0.16 && (peer.width / max(1e-6, peer.height)) >= 3.8)
@@ -745,8 +917,12 @@ public enum CompositeRegions {
 
         let hasDenseText = insideTexts.count >= 2 || totalTextChars >= 16
         let hasScreenMetrics = metrics.map { $0.flatness >= 0.45 || $0.edgeSharpness >= 0.30 } ?? false
+        let looksLikeUnfacedWebcam = metrics.map { $0.textureEnergy >= 0.20 && $0.flatness < 0.45 } ?? false
 
-        if isLargestNonFace && (area >= 0.18 || hasDenseText || hasScreenMetrics || allPanels.count <= 1) {
+        if area >= minimumConfidentScreenArea - 1e-6 && isLargestNonFace {
+            if looksLikeUnfacedWebcam && !hasDenseText {
+                return (.screen, 0.55, "Screen")
+            }
             var conf = 0.65
             if hasDenseText { conf += 0.18 }
             if hasScreenMetrics { conf += 0.12 }
@@ -760,6 +936,69 @@ public enum CompositeRegions {
         }
 
         return (.ignore, 0.70, "Ignore")
+    }
+
+    private static func detectChatPanelHeader(
+        in rect: CompositeRect,
+        insideTexts: [CompositeRegionOCRText]
+    ) -> String? {
+        let headerBottom = rect.y + max(0.08, rect.height * 0.22)
+        for item in insideTexts {
+            guard item.rect.y >= rect.y - 0.01 && (item.rect.y + item.rect.height) <= headerBottom else {
+                continue
+            }
+            let raw = item.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let beforeParen = raw.split(separator: "(", maxSplits: 1).first.map(String.init) ?? raw
+            let normalized = beforeParen.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if chatPanelHeaderKeywords.contains(normalized) {
+                if normalized.contains("participant") || normalized == "people" {
+                    return "Participants"
+                }
+                return "Chat"
+            }
+        }
+        return nil
+    }
+
+    private static func hasSimilarSmallTilePeer(
+        for rect: CompositeRect,
+        in allPanels: [CompositeRect]
+    ) -> Bool {
+        let rectArea = rect.width * rect.height
+        guard rectArea < minimumConfidentScreenArea, rect.width >= 0.05, rect.height >= 0.05 else {
+            return false
+        }
+        for peer in allPanels {
+            guard iou(peer, rect) < 0.85 else { continue }
+            let peerArea = peer.width * peer.height
+            guard peerArea < minimumConfidentScreenArea, peer.width >= 0.05, peer.height >= 0.05 else {
+                continue
+            }
+            let maxW = max(rect.width, peer.width)
+            let maxH = max(rect.height, peer.height)
+            let similarSize = abs(rect.width - peer.width) <= max(0.04, maxW * 0.35)
+                && abs(rect.height - peer.height) <= max(0.04, maxH * 0.35)
+            guard similarSize else { continue }
+            let alignedCol = abs(rect.x - peer.x) <= 0.06
+            let alignedRow = abs(rect.y - peer.y) <= 0.06
+            if alignedCol || alignedRow {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func extractTileName(
+        for rect: CompositeRect,
+        insideTexts: [CompositeRegionOCRText],
+        ocrTexts: [CompositeRegionOCRText]
+    ) -> String? {
+        if let bottomOrEdge = extractParticipantName(forCameraRect: rect, ocrTexts: ocrTexts) {
+            return bottomOrEdge
+        }
+        return insideTexts
+            .map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { isPlausibleParticipantName($0) }
     }
 
     private static func extractParticipantName(
@@ -826,8 +1065,45 @@ public enum CompositeRegions {
         let panels: [SampleClassifiedPanel]
     }
 
-    /// Runs multi-sample stability filtering, layout-change stretch splitting, and Stage 4 active-speaker
-    /// scoring across sampled frame observations.
+    private enum TimelineSample {
+        case good(EvaluatedSample)
+        case failed(Double)
+
+        var timeSeconds: Double {
+            switch self {
+            case let .good(sample): sample.timeSeconds
+            case let .failed(t): t
+            }
+        }
+    }
+
+    private enum RawSegment {
+        case good([EvaluatedSample])
+        case failed(firstTime: Double, lastTime: Double)
+
+        var firstTime: Double {
+            switch self {
+            case let .good(samples): samples.first?.timeSeconds ?? 0
+            case let .failed(first, _): first
+            }
+        }
+
+        var lastTime: Double {
+            switch self {
+            case let .good(samples): samples.last?.timeSeconds ?? 0
+            case let .failed(_, last): last
+            }
+        }
+
+        var isFailed: Bool {
+            if case .failed = self { return true }
+            return false
+        }
+    }
+
+    /// Runs layout-change stretch splitting across sampled frame observations, keeping every layout change
+    /// (including single-sample ones), widening unsure transition boundaries by one sample interval on each side,
+    /// marking undecodable spans as unsure, and never assigning a presenter automatically.
     public static func analyze(
         samples: [CompositeRegionSampleObservation],
         frameSize: CGSize,
@@ -835,9 +1111,15 @@ public enum CompositeRegions {
         recordingPath: String = "",
         silenceTrimStart: Double? = nil,
         silenceTrimEnd: Double? = nil,
-        minStableSamples: Int = 2,
-        hasAudio: Bool = true
+        minStableSamples: Int = 1,
+        hasAudio: Bool = true,
+        failedSampleTimes: [Double] = [],
+        checkedRanges: [CompositeCheckedTimeRange]? = nil,
+        scannedFrameCount: Int? = nil,
+        fullAnalysisCount: Int? = nil,
+        boundaryPadSeconds: Double? = nil
     ) -> CompositeRegionDetectionResult {
+        _ = minStableSamples // Single-sample layouts and panels are always kept for privacy safety.
         let frameW = max(0, Int(frameSize.width.rounded()))
         let frameH = max(0, Int(frameSize.height.rounded()))
         let validDuration = durationSeconds.isFinite && durationSeconds > 0 ? durationSeconds : 0
@@ -845,22 +1127,33 @@ public enum CompositeRegions {
         let orderedSamples = samples
             .filter { $0.timeSeconds.isFinite && $0.timeSeconds >= 0 }
             .sorted { $0.timeSeconds < $1.timeSeconds }
+        let orderedFailures = failedSampleTimes
+            .filter { $0.isFinite && $0 >= 0 }
+            .sorted()
 
-        guard !orderedSamples.isEmpty else {
+        let resolvedChecked = checkedRanges ?? inferCheckedRanges(
+            sampleTimes: orderedSamples.map(\.timeSeconds),
+            failedTimes: orderedFailures,
+            durationSeconds: validDuration
+        )
+
+        guard !orderedSamples.isEmpty || !orderedFailures.isEmpty else {
             return CompositeRegionDetectionResult(
                 recordingPath: recordingPath,
                 frameWidth: frameW,
                 frameHeight: frameH,
                 durationSeconds: validDuration,
-                sampleCount: 0,
+                sampleCount: scannedFrameCount ?? 0,
                 stretches: [],
                 silenceTrimStart: silenceTrimStart,
                 silenceTrimEnd: silenceTrimEnd,
-                hasAudio: hasAudio
+                hasAudio: hasAudio,
+                checkedRanges: resolvedChecked,
+                fullAnalysisCount: fullAnalysisCount
             )
         }
 
-        // 1. Evaluate every sample independently.
+        // 1. Evaluate every decoded sample independently.
         let evaluated: [EvaluatedSample] = orderedSamples.map { sample in
             let candidateRects: [CompositeRect]
             if let pre = sample.predetectedPanels, !pre.isEmpty {
@@ -901,66 +1194,265 @@ public enum CompositeRegions {
             return EvaluatedSample(timeSeconds: sample.timeSeconds, panels: classified)
         }
 
-        // 2. Split into contiguous layout stretches (ignoring transient single-sample layout glitches).
-        let requiredPersistence = max(1, min(minStableSamples, evaluated.count))
-        var groups: [[EvaluatedSample]] = []
-        var currentGroup: [EvaluatedSample] = [evaluated[0]]
-        var pendingGroup: [EvaluatedSample] = []
+        // 2. Merge decoded samples and decode failures into one ordered timeline.
+        var timeline: [TimelineSample] = evaluated.map { .good($0) } + orderedFailures.map { .failed($0) }
+        timeline.sort { lhs, rhs in
+            if abs(lhs.timeSeconds - rhs.timeSeconds) > 1e-9 {
+                return lhs.timeSeconds < rhs.timeSeconds
+            }
+            if case .failed = lhs, case .good = rhs { return true }
+            return false
+        }
 
-        for sample in evaluated.dropFirst() {
-            let reference = currentGroup[currentGroup.count - 1]
-            if layoutsMatch(reference.panels, sample.panels) {
-                // Any brief pending glitch was transient: absorb it into current group as noise (do not split).
-                pendingGroup.removeAll()
-                currentGroup.append(sample)
-            } else {
-                if let pendingRef = pendingGroup.last, layoutsMatch(pendingRef.panels, sample.panels) {
-                    pendingGroup.append(sample)
+        // 3. Split into raw contiguous segments without ever dropping single-sample layouts.
+        var segments: [RawSegment] = []
+        for entry in timeline {
+            switch entry {
+            case let .failed(t):
+                if case let .failed(first, _) = segments.last {
+                    segments[segments.count - 1] = .failed(firstTime: first, lastTime: t)
                 } else {
-                    pendingGroup = [sample]
+                    segments.append(.failed(firstTime: t, lastTime: t))
                 }
-                if pendingGroup.count >= requiredPersistence {
-                    if groups.isEmpty && currentGroup.count < requiredPersistence {
-                        // Absorb transient opening glitch sample(s) into the first persistent stretch.
-                        currentGroup = pendingGroup
-                    } else {
-                        groups.append(currentGroup)
-                        currentGroup = pendingGroup
-                    }
-                    pendingGroup = []
+            case let .good(sample):
+                if case var .good(existing) = segments.last,
+                   let ref = existing.last,
+                   layoutsMatch(ref.panels, sample.panels) {
+                    existing.append(sample)
+                    segments[segments.count - 1] = .good(existing)
+                } else {
+                    segments.append(.good([sample]))
                 }
             }
         }
-        // If a tail layout change had fewer remaining samples than requiredPersistence:
-        // only start a tail stretch if minStableSamples == 1; otherwise keep it merged with currentGroup.
-        if !pendingGroup.isEmpty && requiredPersistence == 1 {
-            groups.append(currentGroup)
-            currentGroup = pendingGroup
+
+        let totalEnd = max(validDuration, timeline.last?.timeSeconds ?? 0)
+        let effectiveEnd = max(0.001, totalEnd)
+
+        // Single consistent segment covering the whole recording.
+        if segments.count == 1 {
+            switch segments[0] {
+            case let .good(group):
+                let stretch = buildStretch(
+                    index: 0,
+                    multiStretch: false,
+                    startSeconds: 0.0,
+                    endSeconds: effectiveEnd,
+                    samples: group,
+                    frameSize: frameSize,
+                    isUnsure: false
+                )
+                return CompositeRegionDetectionResult(
+                    recordingPath: recordingPath,
+                    frameWidth: frameW,
+                    frameHeight: frameH,
+                    durationSeconds: validDuration,
+                    sampleCount: scannedFrameCount ?? orderedSamples.count,
+                    stretches: [stretch],
+                    silenceTrimStart: silenceTrimStart,
+                    silenceTrimEnd: silenceTrimEnd,
+                    hasAudio: hasAudio,
+                    checkedRanges: resolvedChecked,
+                    fullAnalysisCount: fullAnalysisCount ?? orderedSamples.count
+                )
+            case .failed:
+                let unsure = makeUnsureStretch(
+                    index: 0,
+                    multiStretch: false,
+                    startSeconds: 0.0,
+                    endSeconds: effectiveEnd,
+                    label: "Frame could not be read",
+                    frameSize: frameSize
+                )
+                return CompositeRegionDetectionResult(
+                    recordingPath: recordingPath,
+                    frameWidth: frameW,
+                    frameHeight: frameH,
+                    durationSeconds: validDuration,
+                    sampleCount: scannedFrameCount ?? orderedSamples.count,
+                    stretches: [unsure],
+                    silenceTrimStart: silenceTrimStart,
+                    silenceTrimEnd: silenceTrimEnd,
+                    hasAudio: hasAudio,
+                    checkedRanges: resolvedChecked,
+                    fullAnalysisCount: fullAnalysisCount ?? orderedSamples.count
+                )
+            }
         }
-        groups.append(currentGroup)
 
-        // 3. Build each stretch with stability filtering and Stage 4 active-speaker scoring.
-        let totalEnd = max(validDuration, evaluated.last?.timeSeconds ?? 0)
-        var stretches: [CompositeRegionStretch] = []
-        stretches.reserveCapacity(groups.count)
+        // 4. Compute one sample interval to widen every layout-change / failure boundary on both sides.
+        let padSeconds: Double = {
+            if let explicit = boundaryPadSeconds, explicit.isFinite {
+                return max(0, explicit)
+            }
+            var deltas: [Double] = []
+            for idx in 1..<timeline.count {
+                let d = timeline[idx].timeSeconds - timeline[idx - 1].timeSeconds
+                if d > 1e-6 { deltas.append(d) }
+            }
+            guard !deltas.isEmpty else { return 0 }
+            deltas.sort()
+            return deltas[deltas.count / 2]
+        }()
 
-        for (groupIdx, group) in groups.enumerated() {
-            let stretchStart: Double = groupIdx == 0 ? 0.0 : group[0].timeSeconds
-            let stretchEnd: Double = groupIdx + 1 < groups.count
-                ? groups[groupIdx + 1][0].timeSeconds
-                : max(stretchStart + 0.001, totalEnd)
+        // 5. Determine confirmed (non-unsure) interior spans for each multi-sample good segment,
+        //    leaving transition gaps, single-sample layouts, and failure spans as unsure stretches.
+        struct PlannedStretch {
+            let start: Double
+            let end: Double
+            let samples: [EvaluatedSample]?
+            let isUnsure: Bool
+            let fallbackLabel: String
+        }
 
-            let stableRequired = max(1, min(minStableSamples, group.count))
-            let stretch = buildStretch(
-                index: groupIdx,
-                multiStretch: groups.count > 1,
-                startSeconds: stretchStart,
-                endSeconds: stretchEnd,
-                samples: group,
-                minAppearances: stableRequired,
-                frameSize: frameSize
-            )
-            stretches.append(stretch)
+        let confirmedSpans: [(start: Double, end: Double)?] = segments.enumerated().map { idx, seg in
+            guard case let .good(group) = seg, group.count >= 2 else { return nil }
+            let rawStart = idx == 0 ? 0.0 : group.first!.timeSeconds
+            let rawEnd = idx == segments.count - 1 ? effectiveEnd : group.last!.timeSeconds
+            let paddedStart = idx == 0 ? rawStart : min(effectiveEnd, rawStart + padSeconds)
+            let paddedEnd = idx == segments.count - 1 ? rawEnd : max(0.0, rawEnd - padSeconds)
+            guard paddedEnd - paddedStart > 0.02 else { return nil }
+            return (start: paddedStart, end: paddedEnd)
+        }
+
+        var planned: [PlannedStretch] = []
+        var pendingUnsure: [RawSegment] = []
+        var cursor = 0.0
+
+        func flushPendingUnsure(from rangeStart: Double, to rangeEnd: Double) {
+            let spanEnd = max(rangeStart, rangeEnd)
+            guard spanEnd - rangeStart > 1e-4 else {
+                pendingUnsure.removeAll()
+                return
+            }
+            if pendingUnsure.isEmpty {
+                planned.append(PlannedStretch(
+                    start: rangeStart,
+                    end: spanEnd,
+                    samples: nil,
+                    isUnsure: true,
+                    fallbackLabel: "Unsure transition"
+                ))
+                return
+            }
+            if pendingUnsure.count == 1 {
+                let seg = pendingUnsure[0]
+                switch seg {
+                case let .good(group):
+                    planned.append(PlannedStretch(
+                        start: rangeStart,
+                        end: spanEnd,
+                        samples: group,
+                        isUnsure: true,
+                        fallbackLabel: "Unsure section"
+                    ))
+                case .failed:
+                    planned.append(PlannedStretch(
+                        start: rangeStart,
+                        end: spanEnd,
+                        samples: nil,
+                        isUnsure: true,
+                        fallbackLabel: "Frame could not be read"
+                    ))
+                }
+                pendingUnsure.removeAll()
+                return
+            }
+
+            // Multiple adjacent unsure segments inside [rangeStart, rangeEnd]: partition cleanly at midpoints.
+            let count = pendingUnsure.count
+            var segCursor = rangeStart
+            for (pIdx, seg) in pendingUnsure.enumerated() {
+                let segEnd: Double
+                if pIdx == count - 1 {
+                    segEnd = spanEnd
+                } else {
+                    let nextSeg = pendingUnsure[pIdx + 1]
+                    let mid = (seg.lastTime + nextSeg.firstTime) * 0.5
+                    let minSlice = (spanEnd - segCursor) / Double(count - pIdx)
+                    let clamped = min(spanEnd - 1e-3 * Double(count - 1 - pIdx), max(segCursor + 1e-3, mid))
+                    segEnd = (clamped > segCursor + 1e-4 && clamped < spanEnd - 1e-4)
+                        ? clamped
+                        : (segCursor + minSlice)
+                }
+                if segEnd > segCursor + 1e-4 {
+                    switch seg {
+                    case let .good(group):
+                        planned.append(PlannedStretch(
+                            start: segCursor,
+                            end: segEnd,
+                            samples: group,
+                            isUnsure: true,
+                            fallbackLabel: "Unsure section"
+                        ))
+                    case .failed:
+                        planned.append(PlannedStretch(
+                            start: segCursor,
+                            end: segEnd,
+                            samples: nil,
+                            isUnsure: true,
+                            fallbackLabel: "Frame could not be read"
+                        ))
+                    }
+                    segCursor = segEnd
+                }
+            }
+            pendingUnsure.removeAll()
+        }
+
+        for (idx, seg) in segments.enumerated() {
+            if let confirmed = confirmedSpans[idx], case let .good(group) = seg {
+                let cStart = max(cursor, confirmed.start)
+                let cEnd = max(cStart, confirmed.end)
+                if cEnd - cStart > 0.02 {
+                    if cStart > cursor + 1e-4 {
+                        flushPendingUnsure(from: cursor, to: cStart)
+                    } else {
+                        pendingUnsure.removeAll()
+                    }
+                    planned.append(PlannedStretch(
+                        start: cStart,
+                        end: cEnd,
+                        samples: group,
+                        isUnsure: false,
+                        fallbackLabel: "Section"
+                    ))
+                    cursor = cEnd
+                } else {
+                    pendingUnsure.append(seg)
+                }
+            } else {
+                pendingUnsure.append(seg)
+            }
+        }
+
+        if cursor < effectiveEnd - 1e-4 || planned.isEmpty {
+            let tailEnd = max(cursor + 0.001, effectiveEnd)
+            flushPendingUnsure(from: cursor, to: tailEnd)
+        }
+
+        let multiStretch = planned.count > 1
+        let stretches: [CompositeRegionStretch] = planned.enumerated().map { idx, item in
+            if let group = item.samples, !group.isEmpty {
+                return buildStretch(
+                    index: idx,
+                    multiStretch: multiStretch,
+                    startSeconds: item.start,
+                    endSeconds: item.end,
+                    samples: group,
+                    frameSize: frameSize,
+                    isUnsure: item.isUnsure
+                )
+            } else {
+                return makeUnsureStretch(
+                    index: idx,
+                    multiStretch: multiStretch,
+                    startSeconds: item.start,
+                    endSeconds: item.end,
+                    label: item.fallbackLabel,
+                    frameSize: frameSize
+                )
+            }
         }
 
         return CompositeRegionDetectionResult(
@@ -968,11 +1460,96 @@ public enum CompositeRegions {
             frameWidth: frameW,
             frameHeight: frameH,
             durationSeconds: validDuration,
-            sampleCount: orderedSamples.count,
+            sampleCount: scannedFrameCount ?? orderedSamples.count,
             stretches: stretches,
             silenceTrimStart: silenceTrimStart,
             silenceTrimEnd: silenceTrimEnd,
-            hasAudio: hasAudio
+            hasAudio: hasAudio,
+            checkedRanges: resolvedChecked,
+            fullAnalysisCount: fullAnalysisCount ?? orderedSamples.count
+        )
+    }
+
+    /// Computes contiguous checked time ranges from sample timestamps and any decode failure timestamps.
+    public static func inferCheckedRanges(
+        sampleTimes: [Double],
+        failedTimes: [Double],
+        durationSeconds: Double,
+        maxContiguousGapSeconds: Double = 4.5
+    ) -> [CompositeCheckedTimeRange] {
+        let good = sampleTimes.filter { $0.isFinite && $0 >= 0 }.sorted()
+        guard !good.isEmpty else { return [] }
+        let validDuration = durationSeconds.isFinite && durationSeconds > 0 ? durationSeconds : 0
+        if validDuration <= 0 {
+            return [CompositeCheckedTimeRange(startSeconds: 0, endSeconds: 0)]
+        }
+        let failures = failedTimes.filter { $0.isFinite && $0 >= 0 }.sorted()
+        let gapLimit = max(0.5, maxContiguousGapSeconds)
+
+        func hasFailure(strictlyBetween a: Double, and b: Double) -> Bool {
+            failures.contains { $0 > a + 1e-6 && $0 < b - 1e-6 }
+        }
+
+        var ranges: [CompositeCheckedTimeRange] = []
+        var runStart = good[0]
+        var runEnd = good[0]
+
+        for t in good.dropFirst() {
+            let delta = t - runEnd
+            if delta <= gapLimit + 1e-6 && !hasFailure(strictlyBetween: runEnd, and: t) {
+                runEnd = t
+            } else {
+                ranges.append(CompositeCheckedTimeRange(startSeconds: runStart, endSeconds: runEnd))
+                runStart = t
+                runEnd = t
+            }
+        }
+        ranges.append(CompositeCheckedTimeRange(startSeconds: runStart, endSeconds: runEnd))
+
+        // Snap leading edge to 0 and trailing edge to duration when no failure lies outside them and edge gap is within tolerance.
+        let edgeSnap = min(gapLimit * 0.6, 2.5)
+        if !ranges.isEmpty {
+            if ranges[0].startSeconds <= edgeSnap && !failures.contains(where: { $0 <= ranges[0].startSeconds + 1e-6 }) {
+                ranges[0].startSeconds = 0
+            }
+            let lastIdx = ranges.count - 1
+            if validDuration - ranges[lastIdx].endSeconds <= edgeSnap
+                && !failures.contains(where: { $0 >= ranges[lastIdx].endSeconds - 1e-6 }) {
+                ranges[lastIdx].endSeconds = validDuration
+            }
+        }
+        return ranges
+    }
+
+    private static func makeUnsureStretch(
+        index: Int,
+        multiStretch: Bool,
+        startSeconds: Double,
+        endSeconds: Double,
+        label: String,
+        frameSize: CGSize
+    ) -> CompositeRegionStretch {
+        let prefix = multiStretch ? "s\(index + 1)-" : ""
+        let px = CompositePixelSize(
+            width: max(1, Int(frameSize.width.rounded())),
+            height: max(1, Int(frameSize.height.rounded()))
+        )
+        return CompositeRegionStretch(
+            id: "stretch-\(index + 1)",
+            startSeconds: startSeconds,
+            endSeconds: max(startSeconds + 0.001, endSeconds),
+            regions: [
+                CompositeDetectedRegion(
+                    id: "\(prefix)ignore-1",
+                    role: .ignore,
+                    rect: .full,
+                    pixelSize: px,
+                    confidence: 1.0,
+                    label: label
+                ),
+            ],
+            activeSpeakerRegionID: nil,
+            isUnsure: true
         )
     }
 
@@ -1002,8 +1579,8 @@ public enum CompositeRegions {
         startSeconds: Double,
         endSeconds: Double,
         samples: [EvaluatedSample],
-        minAppearances: Int,
-        frameSize: CGSize
+        frameSize: CGSize,
+        isUnsure: Bool
     ) -> CompositeRegionStretch {
         var clusters: [PanelCluster] = []
 
@@ -1046,13 +1623,8 @@ public enum CompositeRegions {
             }
         }
 
-        // Keep only stable clusters appearing in at least `minAppearances` samples.
-        var stableClusters = clusters.filter { $0.rects.count >= minAppearances }
-        if stableClusters.isEmpty && !clusters.isEmpty {
-            // Fall back to the most frequent cluster(s) so detection never yields empty on erratic input.
-            let maxCount = clusters.map(\.rects.count).max() ?? 1
-            stableClusters = clusters.filter { $0.rects.count == maxCount }
-        }
+        // Never drop panels seen once: keep every detected cluster.
+        var stableClusters = clusters
 
         // Sort deterministically: screen -> content -> camera -> ignore, then top-left spatial order.
         let roleOrder: [CompositeRegionRole: Int] = [.screen: 0, .content: 1, .camera: 2, .ignore: 3]
@@ -1111,57 +1683,15 @@ public enum CompositeRegions {
             ))
         }
 
-        // Stage 4 Active-Speaker / Presenter Scoring:
-        // 1. Highlight border (primary, most reliable when meeting app draws an active-speaker ring)
-        // 2. Mouth movement variance / activity (secondary)
-        // 3. Single camera fallback
-        let cameraIndices = regions.indices.filter { regions[$0].role == .camera }
-        var activeSpeakerID: String?
-
-        if cameraIndices.count == 1 {
-            let idx = cameraIndices[0]
-            regions[idx].isPresenter = true
-            activeSpeakerID = regions[idx].id
-        } else if cameraIndices.count > 1 {
-            let byHighlight = cameraIndices
-                .compactMap { idx -> (idx: Int, score: Double)? in
-                    guard let score = regions[idx].highlightScore, score.isFinite else { return nil }
-                    return (idx, score)
-                }
-                .sorted { $0.score > $1.score }
-
-            if let top = byHighlight.first, top.score >= 0.25 {
-                let runnerUp = byHighlight.count > 1 ? byHighlight[1].score : 0.0
-                if top.score - runnerUp >= 0.10 {
-                    regions[top.idx].isPresenter = true
-                    activeSpeakerID = regions[top.idx].id
-                }
-            }
-
-            if activeSpeakerID == nil {
-                let byMouth = cameraIndices
-                    .compactMap { idx -> (idx: Int, score: Double)? in
-                        guard let score = regions[idx].mouthActivity, score.isFinite else { return nil }
-                        return (idx, score)
-                    }
-                    .sorted { $0.score > $1.score }
-
-                if let top = byMouth.first, top.score >= 0.015 {
-                    let runnerUp = byMouth.count > 1 ? byMouth[1].score : 0.0
-                    if top.score - runnerUp >= 0.005 {
-                        regions[top.idx].isPresenter = true
-                        activeSpeakerID = regions[top.idx].id
-                    }
-                }
-            }
-        }
-
+        // Lutty never decides who the teacher/presenter is on its own: every camera starts unconfirmed
+        // until the user explicitly chooses "This Is Me".
         return CompositeRegionStretch(
             id: "stretch-\(index + 1)",
             startSeconds: startSeconds,
-            endSeconds: endSeconds,
+            endSeconds: max(startSeconds + 0.001, endSeconds),
             regions: regions,
-            activeSpeakerRegionID: activeSpeakerID
+            activeSpeakerRegionID: nil,
+            isUnsure: isUnsure
         )
     }
 
@@ -1201,20 +1731,32 @@ public enum CompositeRegions {
         _ lhs: [SampleClassifiedPanel],
         _ rhs: [SampleClassifiedPanel]
     ) -> Bool {
-        let a = lhs.filter { $0.role != .ignore }
-        let b = rhs.filter { $0.role != .ignore }
+        // Keep all non-ignore panels plus substantial ignored panels (chat sidebars, name tiles) so
+        // opening chat or name tiles splits into a distinct stretch, while tiny toolbars do not.
+        func isSignificant(_ panel: SampleClassifiedPanel) -> Bool {
+            if panel.role != .ignore { return true }
+            return (panel.rect.width * panel.rect.height) >= 0.04
+        }
+        let a = lhs.filter(isSignificant)
+        let b = rhs.filter(isSignificant)
         guard a.count == b.count else { return false }
         if a.isEmpty { return true }
 
         var usedB: Set<Int> = []
         for panelA in a {
             var matched = false
+            let nameA = panelA.role == .camera ? normalizedParticipantName(from: panelA.label) : nil
             for (idxB, panelB) in b.enumerated() where !usedB.contains(idxB) {
-                if panelA.role == panelB.role && iou(panelA.rect, panelB.rect) >= 0.65 {
-                    usedB.insert(idxB)
-                    matched = true
-                    break
+                guard panelA.role == panelB.role && iou(panelA.rect, panelB.rect) >= 0.65 else { continue }
+                if panelA.role == .camera {
+                    let nameB = normalizedParticipantName(from: panelB.label)
+                    if let nameA, let nameB, nameA != nameB {
+                        continue
+                    }
                 }
+                usedB.insert(idxB)
+                matched = true
+                break
             }
             if !matched { return false }
         }
@@ -1307,13 +1849,26 @@ public enum CompositeRegions {
         return warnings
     }
 
-    // MARK: - Privacy Suggestion (Hide Others)
+    // MARK: - Privacy Check (Honest Issue List)
 
-    /// Returns `true` when `project` has ignored regions that could remain visible in at least one scene
-    /// while `hideIgnoredRegions` is currently `false`.
-    public static func privacySuggestionActive(in project: CompositeProject) -> Bool {
-        guard !project.ignoreRegions.isEmpty, !project.hideIgnoredRegions else {
-            return false
+    /// Lists every concrete privacy issue in `project`:
+    /// 1. A person or panel that may be showing (`visibleRegion`).
+    /// 2. A stretch or region waiting for review (`needsReview`).
+    /// 3. A part of a recording nobody looked at (`uncheckedRange`).
+    ///
+    /// Turning on Hide Others never empties this list on its own.
+    public static func privacyIssues(
+        in project: CompositeProject,
+        sourceDurations: [String: Double] = [:],
+        baseDirectory: URL? = nil
+    ) -> [CompositePrivacyIssue] {
+        let isSingleRecordingProject = project.sources.contains(where: { $0.region != nil })
+            || !project.ignoreRegions.isEmpty
+            || project.checkedRanges != nil
+        guard isSingleRecordingProject else { return [] }
+
+        func resolvedCanonical(_ rawPath: String) -> String {
+            CompositeSource.resolveFilePath(rawPath, relativeTo: baseDirectory).standardizedFileURL.path
         }
 
         let effectiveScenes: [CompositeScene]
@@ -1335,46 +1890,347 @@ public enum CompositeRegions {
             effectiveScenes = project.scenes
         }
 
-        for scene in effectiveScenes {
-            let layout = scene.customLayout ?? project.layout(forID: scene.layoutID)
-            let visibleRoles: Set<CompositeSlotRole> = Set((layout?.slots ?? []).filter { !$0.isHidden }.map(\.role))
+        var issues: [CompositePrivacyIssue] = []
+        var reportedVisibleIgnoreIDs: Set<String> = []
+        var reportedUnsureRangeKeys: Set<String> = []
 
-            var activeSourceIDs: [String] = []
-            if visibleRoles.contains(.focus), let id = scene.focusSourceID ?? project.defaultFocusSourceID(at: scene.startSeconds) {
-                activeSourceIDs.append(id)
-            }
-            if visibleRoles.contains(.secondary), let id = scene.secondarySourceID ?? project.defaultSecondarySourceID(excluding: scene.focusSourceID, at: scene.startSeconds) {
-                activeSourceIDs.append(id)
-            }
-            if visibleRoles.contains(.camera), let id = scene.cameraSourceID ?? project.defaultCameraSourceID(at: scene.startSeconds) {
-                activeSourceIDs.append(id)
-            }
-            if visibleRoles.contains(.background), let id = project.sources.first(where: { $0.role == .background })?.id {
-                activeSourceIDs.append(id)
-            }
+        func rangeKey(_ path: String, _ start: Double?, _ end: Double?) -> String {
+            let s = Int64(((start ?? 0) * 100).rounded())
+            let e = end.map { Int64(($0 * 100).rounded()) } ?? -1
+            return "\(path):\(s):\(e)"
+        }
 
-            for sourceID in activeSourceIDs {
-                guard let source = project.source(forID: sourceID) else { continue }
-                let sourceRect = source.region?.rect ?? .full
-                let srcCanon = canonicalPath(source.path)
-                for ignore in project.ignoreRegions {
-                    guard ignore.sourcePath == source.path || canonicalPath(ignore.sourcePath) == srcCanon else {
-                        continue
-                    }
-                    let inter = intersection(sourceRect, ignore.rect)
-                    guard inter.width * inter.height > 1e-6 else { continue }
-                    if timeRangesOverlap(
-                        aStart: source.region?.startSeconds,
-                        aEnd: source.region?.endSeconds,
-                        bStart: ignore.startSeconds,
-                        bEnd: ignore.endSeconds
-                    ) {
-                        return true
+        func isCoveredByActiveIgnore(source: CompositeSource) -> Bool {
+            guard project.hideIgnoredRegions, let region = source.region else { return false }
+            let srcCanon = resolvedCanonical(source.path)
+            return project.ignoreRegions.contains { ignore in
+                guard ignore.sourcePath == source.path || resolvedCanonical(ignore.sourcePath) == srcCanon else {
+                    return false
+                }
+                guard overlapFraction(of: region.rect, inside: ignore.rect) >= 0.95 else { return false }
+                let s1 = region.startSeconds ?? 0
+                let e1 = region.endSeconds ?? Double.infinity
+                let s2 = ignore.startSeconds ?? 0
+                let e2 = ignore.endSeconds ?? Double.infinity
+                return s2 <= s1 + 1e-4 && e2 >= e1 - 1e-4
+            }
+        }
+
+        // 1. People or panels that may be showing.
+        if !project.hideIgnoredRegions {
+            for scene in effectiveScenes {
+                let layout = scene.customLayout ?? project.layout(forID: scene.layoutID)
+                let visibleRoles: Set<CompositeSlotRole> = Set((layout?.slots ?? []).filter { !$0.isHidden }.map(\.role))
+
+                var activeSourceIDs: [String] = []
+                if visibleRoles.contains(.focus), let id = scene.focusSourceID ?? project.defaultFocusSourceID(at: scene.startSeconds) {
+                    activeSourceIDs.append(id)
+                }
+                if visibleRoles.contains(.secondary), let id = scene.secondarySourceID ?? project.defaultSecondarySourceID(excluding: scene.focusSourceID, at: scene.startSeconds) {
+                    activeSourceIDs.append(id)
+                }
+                if visibleRoles.contains(.camera), let id = scene.cameraSourceID ?? project.defaultCameraSourceID(at: scene.startSeconds) {
+                    activeSourceIDs.append(id)
+                }
+                if visibleRoles.contains(.background), let id = project.sources.first(where: { $0.role == .background })?.id {
+                    activeSourceIDs.append(id)
+                }
+
+                for sourceID in activeSourceIDs {
+                    guard let source = project.source(forID: sourceID) else { continue }
+                    let sourceRect = source.region?.rect ?? .full
+                    let srcCanon = resolvedCanonical(source.path)
+                    for ignore in project.ignoreRegions where !reportedVisibleIgnoreIDs.contains(ignore.id) {
+                        guard ignore.sourcePath == source.path || resolvedCanonical(ignore.sourcePath) == srcCanon else {
+                            continue
+                        }
+                        let inter = intersection(sourceRect, ignore.rect)
+                        guard inter.width * inter.height > 1e-6 else { continue }
+                        if timeRangesOverlap(
+                            aStart: source.region?.startSeconds,
+                            aEnd: source.region?.endSeconds,
+                            bStart: ignore.startSeconds,
+                            bEnd: ignore.endSeconds
+                        ) {
+                            reportedVisibleIgnoreIDs.insert(ignore.id)
+                            let label = ignore.label?.trimmingCharacters(in: .whitespacesAndNewlines)
+                            let name = (label?.isEmpty == false) ? label! : "An ignored region"
+                            issues.append(CompositePrivacyIssue(
+                                id: "visible:\(ignore.id)",
+                                kind: .visibleRegion,
+                                startSeconds: max(0, ignore.startSeconds ?? source.region?.startSeconds ?? scene.startSeconds),
+                                endSeconds: ignore.endSeconds ?? source.region?.endSeconds,
+                                message: "Hide Others is off — \(name) may show.",
+                                sourcePath: ignore.sourcePath,
+                                regionID: ignore.id
+                            ))
+                        }
                     }
                 }
             }
         }
-        return false
+
+        // Check for unconfirmed cameras, content panels, or uncertain screens that are not covered at all.
+        var reportedVisibleSourceIDs: Set<String> = []
+        for source in project.sources {
+            guard let region = source.region else { continue }
+            let needsCover: Bool
+            switch source.role {
+            case .camera:
+                needsCover = !region.isPresenter
+            case .content:
+                needsCover = true
+            case .screen:
+                needsCover = !isConfidentScreen(region)
+            case .background, .voice, .music:
+                needsCover = false
+            }
+            guard needsCover else { continue }
+            if !project.hideIgnoredRegions || !isCoveredByActiveIgnore(source: source) {
+                let alreadyLinked = project.ignoreRegions.contains {
+                    $0.linkedSourceID == source.id && reportedVisibleIgnoreIDs.contains($0.id)
+                }
+                if !alreadyLinked && reportedVisibleSourceIDs.insert(source.id).inserted {
+                    let label = (source.label ?? region.label)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let name = (label?.isEmpty == false) ? label! : source.role.rawValue.capitalized
+                    let reason = project.hideIgnoredRegions
+                        ? "\(name) is not covered yet."
+                        : "Hide Others is off — \(name) may show."
+                    issues.append(CompositePrivacyIssue(
+                        id: "visible-src:\(source.id)",
+                        kind: .visibleRegion,
+                        startSeconds: max(0, region.startSeconds ?? 0),
+                        endSeconds: region.endSeconds,
+                        message: reason,
+                        sourcePath: source.path,
+                        regionID: source.id
+                    ))
+                }
+            }
+        }
+
+        // 2. Stretches or regions waiting for review (reported even when Hide Others is on).
+        for ignore in project.ignoreRegions where ignore.kind == .unsure {
+            let canon = resolvedCanonical(ignore.sourcePath)
+            let key = rangeKey(canon, ignore.startSeconds, ignore.endSeconds)
+            if reportedUnsureRangeKeys.insert(key).inserted {
+                let rawLabel = ignore.label?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let message: String
+                if rawLabel.lowercased().contains("could not be read") || rawLabel.lowercased().contains("undecodable") {
+                    message = "Frames could not be read here — covered until you check."
+                } else if rawLabel.lowercased().contains("added") {
+                    message = "Added section — covered until you set its regions."
+                } else if rawLabel.lowercased().contains("transition") {
+                    message = "Layout changed here — covered until you check."
+                } else {
+                    message = "Lutty is unsure here — covered until you check."
+                }
+                issues.append(CompositePrivacyIssue(
+                    id: "review:\(ignore.id)",
+                    kind: .needsReview,
+                    startSeconds: max(0, ignore.startSeconds ?? 0),
+                    endSeconds: ignore.endSeconds,
+                    message: message,
+                    sourcePath: ignore.sourcePath,
+                    regionID: ignore.id
+                ))
+            }
+        }
+
+        // Unconfirmed cameras in stretches that do not yet have a confirmed presenter.
+        struct StretchBucketKey: Hashable {
+            let canonPath: String
+            let startMS: Int64
+            let endMS: Int64
+        }
+        var cameraBuckets: [StretchBucketKey: (path: String, start: Double?, end: Double?, cameras: [CompositeSource])] = [:]
+        for source in project.sources where source.role == .camera && source.region != nil {
+            let region = source.region!
+            let canon = resolvedCanonical(source.path)
+            let key = StretchBucketKey(
+                canonPath: canon,
+                startMS: Int64(((region.startSeconds ?? 0) * 100).rounded()),
+                endMS: region.endSeconds.map { Int64(($0 * 100).rounded()) } ?? -1
+            )
+            var entry = cameraBuckets[key] ?? (path: source.path, start: region.startSeconds, end: region.endSeconds, cameras: [])
+            entry.cameras.append(source)
+            cameraBuckets[key] = entry
+        }
+        for (_, bucket) in cameraBuckets {
+            let hasConfirmedPresenter = bucket.cameras.contains { $0.region?.isPresenter == true }
+            guard !hasConfirmedPresenter, let firstCam = bucket.cameras.first else { continue }
+            let canon = resolvedCanonical(bucket.path)
+            let key = rangeKey(canon, bucket.start, bucket.end)
+            guard !reportedUnsureRangeKeys.contains(key) else { continue }
+            reportedUnsureRangeKeys.insert(key)
+            let msg = bucket.cameras.count == 1
+                ? "Camera not confirmed — pick This Is Me or mark as Ignore."
+                : "No presenter chosen — pick This Is Me or mark others as Ignore."
+            issues.append(CompositePrivacyIssue(
+                id: "review-cam:\(firstCam.id)",
+                kind: .needsReview,
+                startSeconds: max(0, bucket.start ?? 0),
+                endSeconds: bucket.end,
+                message: msg,
+                sourcePath: bucket.path,
+                regionID: firstCam.id
+            ))
+        }
+
+        // Small or uncertain screens not already reported via an unsure cover at the same range.
+        for source in project.sources where source.role == .screen && source.region != nil {
+            let region = source.region!
+            guard !isConfidentScreen(region) else { continue }
+            let canon = resolvedCanonical(source.path)
+            let key = rangeKey(canon, region.startSeconds, region.endSeconds)
+            guard reportedUnsureRangeKeys.insert(key).inserted else { continue }
+            issues.append(CompositePrivacyIssue(
+                id: "review-scr:\(source.id)",
+                kind: .needsReview,
+                startSeconds: max(0, region.startSeconds ?? 0),
+                endSeconds: region.endSeconds,
+                message: "Screen region is small or uncertain — check this section.",
+                sourcePath: source.path,
+                regionID: source.id
+            ))
+        }
+
+        // 3. Parts of each recording that nobody looked at (reported even when Hide Others is on).
+        struct RecordingInfo {
+            let rawPath: String
+            let canonPath: String
+            var duration: Double?
+            var isStillOnly: Bool
+        }
+        var recordingsByCanon: [String: RecordingInfo] = [:]
+        var recordingOrder: [String] = []
+
+        func registerRecording(rawPath: String, duration: Double?, isStill: Bool) {
+            let canon = resolvedCanonical(rawPath)
+            if var existing = recordingsByCanon[canon] {
+                if let duration, duration.isFinite, duration > 0 {
+                    existing.duration = max(existing.duration ?? 0, duration)
+                }
+                existing.isStillOnly = existing.isStillOnly && isStill
+                recordingsByCanon[canon] = existing
+            } else {
+                recordingOrder.append(canon)
+                recordingsByCanon[canon] = RecordingInfo(
+                    rawPath: rawPath,
+                    canonPath: canon,
+                    duration: (duration?.isFinite == true && (duration ?? 0) > 0) ? duration : nil,
+                    isStillOnly: isStill
+                )
+            }
+        }
+
+        for source in project.sources where source.region != nil {
+            let probed = sourceDurations[source.id]
+                ?? sourceDurations[source.path]
+                ?? sourceDurations[resolvedCanonical(source.path)]
+            let knownDur = probed ?? source.durationSeconds ?? source.region?.endSeconds
+            registerRecording(rawPath: source.path, duration: knownDur, isStill: source.isStillImage)
+        }
+        for ignore in project.ignoreRegions {
+            let canon = resolvedCanonical(ignore.sourcePath)
+            let probed = sourceDurations[ignore.sourcePath] ?? sourceDurations[canon]
+            let knownDur = probed ?? ignore.endSeconds
+            registerRecording(rawPath: ignore.sourcePath, duration: knownDur, isStill: false)
+        }
+
+        for canon in recordingOrder {
+            guard let info = recordingsByCanon[canon] else { continue }
+            let matchingChecked = project.checkedRanges?.first {
+                $0.sourcePath == info.rawPath || resolvedCanonical($0.sourcePath) == canon
+            }
+            guard let matchingChecked, !matchingChecked.ranges.isEmpty else {
+                issues.append(CompositePrivacyIssue(
+                    id: "unchecked:\(canon):all",
+                    kind: .uncheckedRange,
+                    startSeconds: 0,
+                    endSeconds: info.duration,
+                    message: "This recording has not been checked for layout changes.",
+                    sourcePath: info.rawPath,
+                    regionID: nil
+                ))
+                continue
+            }
+
+            guard !info.isStillOnly, let totalDur = info.duration, totalDur > 0.5 else {
+                continue
+            }
+
+            // Merge checked ranges and compute uncovered gaps inside [0, totalDur].
+            let sortedRanges = matchingChecked.ranges
+                .filter { $0.startSeconds.isFinite && $0.endSeconds.isFinite && $0.endSeconds >= $0.startSeconds }
+                .sorted { $0.startSeconds < $1.startSeconds }
+
+            var merged: [CompositeCheckedTimeRange] = []
+            for r in sortedRanges {
+                let s = max(0, min(totalDur, r.startSeconds))
+                let e = max(s, min(totalDur, r.endSeconds))
+                if let last = merged.last, s <= last.endSeconds + 0.25 {
+                    merged[merged.count - 1].endSeconds = max(last.endSeconds, e)
+                } else {
+                    merged.append(CompositeCheckedTimeRange(startSeconds: s, endSeconds: e))
+                }
+            }
+
+            let minGapToReport = 0.5
+            var cursor = 0.0
+            var gapIdx = 1
+            for r in merged {
+                if r.startSeconds - cursor >= minGapToReport {
+                    issues.append(CompositePrivacyIssue(
+                        id: "unchecked:\(canon):\(gapIdx)",
+                        kind: .uncheckedRange,
+                        startSeconds: cursor,
+                        endSeconds: r.startSeconds,
+                        message: "This part of the recording was not checked.",
+                        sourcePath: info.rawPath,
+                        regionID: nil
+                    ))
+                    gapIdx += 1
+                }
+                cursor = max(cursor, r.endSeconds)
+            }
+            if totalDur - cursor >= minGapToReport {
+                issues.append(CompositePrivacyIssue(
+                    id: "unchecked:\(canon):\(gapIdx)",
+                    kind: .uncheckedRange,
+                    startSeconds: cursor,
+                    endSeconds: totalDur,
+                    message: "This part of the recording was not checked.",
+                    sourcePath: info.rawPath,
+                    regionID: nil
+                ))
+            }
+        }
+
+        let kindOrder: [CompositePrivacyIssue.Kind: Int] = [
+            .visibleRegion: 0,
+            .needsReview: 1,
+            .uncheckedRange: 2,
+        ]
+        issues.sort { lhs, rhs in
+            if abs(lhs.startSeconds - rhs.startSeconds) > 1e-3 {
+                return lhs.startSeconds < rhs.startSeconds
+            }
+            let lo = kindOrder[lhs.kind] ?? 9
+            let ro = kindOrder[rhs.kind] ?? 9
+            if lo != ro { return lo < ro }
+            return lhs.id < rhs.id
+        }
+        return issues
+    }
+
+    /// Returns `true` whenever `privacyIssues(in:)` is non-empty.
+    public static func privacySuggestionActive(
+        in project: CompositeProject,
+        sourceDurations: [String: Double] = [:],
+        baseDirectory: URL? = nil
+    ) -> Bool {
+        !privacyIssues(in: project, sourceDurations: sourceDurations, baseDirectory: baseDirectory).isEmpty
     }
 
     // MARK: - Clean-Up Presets
@@ -1508,10 +2364,17 @@ public enum CompositeRegions {
                 let t = updated.scenes[idx].startSeconds
                 let existingFocus = updated.scenes[idx].focusSourceID.flatMap { id -> String? in
                     guard let src = updated.source(forID: id), updated.isSourceActive(src, at: t) else { return nil }
+                    if updated.hideIgnoredRegions, let region = src.region {
+                        if src.role == .screen && !isConfidentScreen(region) { return nil }
+                        if src.role == .content { return nil }
+                    }
                     return id
                 }
                 let existingCamera = updated.scenes[idx].cameraSourceID.flatMap { id -> String? in
                     guard let src = updated.source(forID: id), updated.isSourceActive(src, at: t) else { return nil }
+                    if updated.hideIgnoredRegions, let region = src.region, src.role == .camera, !region.isPresenter {
+                        return nil
+                    }
                     return id
                 }
                 let focusID = existingFocus ?? updated.defaultFocusSourceID(at: t)
@@ -1529,6 +2392,8 @@ public enum CompositeRegions {
                     updated.scenes[idx].layoutID = "screen"
                 } else if cameraID != nil {
                     updated.scenes[idx].layoutID = "camera"
+                } else {
+                    updated.scenes[idx].layoutID = "screen"
                 }
             }
 
@@ -1556,10 +2421,17 @@ public enum CompositeRegions {
                 let t = updated.scenes[idx].startSeconds
                 let existingFocus = updated.scenes[idx].focusSourceID.flatMap { id -> String? in
                     guard let src = updated.source(forID: id), updated.isSourceActive(src, at: t) else { return nil }
+                    if updated.hideIgnoredRegions, let region = src.region {
+                        if src.role == .screen && !isConfidentScreen(region) { return nil }
+                        if src.role == .content { return nil }
+                    }
                     return id
                 }
                 let existingCamera = updated.scenes[idx].cameraSourceID.flatMap { id -> String? in
                     guard let src = updated.source(forID: id), updated.isSourceActive(src, at: t) else { return nil }
+                    if updated.hideIgnoredRegions, let region = src.region, src.role == .camera, !region.isPresenter {
+                        return nil
+                    }
                     return id
                 }
                 let focusID = existingFocus ?? updated.defaultFocusSourceID(at: t)
@@ -1573,7 +2445,7 @@ public enum CompositeRegions {
                 } else if cameraID != nil {
                     updated.scenes[idx].layoutID = "camera"
                 } else {
-                    updated.scenes[idx].layoutID = "presenter"
+                    updated.scenes[idx].layoutID = "screen"
                 }
             }
 
@@ -1584,14 +2456,8 @@ public enum CompositeRegions {
             if !startsWithCard {
                 let speakerLabel = updated.sources
                     .first(where: { $0.role == .camera && $0.region?.isPresenter == true })?.label
-                    ?? updated.sources.first(where: { $0.role == .camera })?.label
-                let speakerName: String? = speakerLabel.flatMap { raw in
-                    if let dotRange = raw.range(of: "·") {
-                        let trimmed = raw[dotRange.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
-                        return trimmed.isEmpty ? nil : trimmed
-                    }
-                    return nil
-                }
+                    ?? (updated.hideIgnoredRegions ? nil : updated.sources.first(where: { $0.role == .camera })?.label)
+                let speakerName = participantName(from: speakerLabel)
                 let card = CompositeTitleCard(
                     title: updated.name,
                     speaker: speakerName,
@@ -1635,8 +2501,15 @@ public enum CompositeRegions {
                     continue
                 }
                 let t = updated.scenes[idx].startSeconds
-                let screenOrContent = updated.sources.first(where: {
-                    ($0.role == .screen || $0.role == .content) && updated.isSourceActive($0, at: t)
+                let screenOrContent = updated.sources.first(where: { src in
+                    guard (src.role == .screen || src.role == .content) && updated.isSourceActive(src, at: t) else {
+                        return false
+                    }
+                    if updated.hideIgnoredRegions, let region = src.region {
+                        if src.role == .content { return false }
+                        if src.role == .screen && !isConfidentScreen(region) { return false }
+                    }
+                    return true
                 })?.id ?? updated.defaultFocusSourceID(at: t)
                 updated.scenes[idx].layoutID = screenOnlyLayout.id
                 updated.scenes[idx].customLayout = nil
@@ -1650,9 +2523,16 @@ public enum CompositeRegions {
                     continue
                 }
                 let t = updated.scenes[idx].startSeconds
-                let cameraID = updated.scenes[idx].cameraSourceID
+                let existingCamera = updated.scenes[idx].cameraSourceID.flatMap { id -> String? in
+                    guard let src = updated.source(forID: id), updated.isSourceActive(src, at: t) else { return nil }
+                    if updated.hideIgnoredRegions, let region = src.region, src.role == .camera, !region.isPresenter {
+                        return nil
+                    }
+                    return id
+                }
+                let cameraID = existingCamera
                     ?? updated.defaultCameraSourceID(at: t)
-                    ?? updated.defaultCameraSourceID(at: nil)
+                    ?? (updated.hideIgnoredRegions ? nil : updated.defaultCameraSourceID(at: nil))
                 updated.scenes[idx].layoutID = "camera"
                 updated.scenes[idx].customLayout = nil
                 updated.scenes[idx].cameraSourceID = cameraID
@@ -1661,6 +2541,256 @@ public enum CompositeRegions {
         }
 
         return updated
+    }
+
+    // MARK: - Adding a Missed Section
+
+    /// Inserts a new fully-covered unsure section `[startSeconds, endSeconds]` into `stretches`,
+    /// splitting any existing stretches that overlap the range.
+    public static func insertingUnsureSection(
+        into stretches: [CompositeRegionStretch],
+        startSeconds: Double,
+        endSeconds: Double,
+        sectionID: String? = nil,
+        label: String = "Added section"
+    ) -> (stretches: [CompositeRegionStretch], insertedIndex: Int) {
+        let s = max(0, startSeconds)
+        let e = max(s + 0.05, endSeconds)
+        let eps = 1e-4
+
+        var next: [CompositeRegionStretch] = []
+        for stretch in stretches.sorted(by: { $0.startSeconds < $1.startSeconds }) {
+            if stretch.endSeconds <= s + eps || stretch.startSeconds >= e - eps {
+                next.append(stretch)
+                continue
+            }
+            if stretch.startSeconds < s - eps {
+                var head = stretch
+                head.endSeconds = s
+                next.append(head)
+            }
+            if stretch.endSeconds > e + eps {
+                var tail = stretch
+                tail.startSeconds = e
+                next.append(tail)
+            }
+        }
+
+        let resolvedSectionID = sectionID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let newStretchID = (resolvedSectionID?.isEmpty == false) ? resolvedSectionID! : "stretch-added-\(next.count + 1)"
+        let newStretch = CompositeRegionStretch(
+            id: newStretchID,
+            startSeconds: s,
+            endSeconds: e,
+            regions: [
+                CompositeDetectedRegion(
+                    id: (resolvedSectionID?.isEmpty == false) ? resolvedSectionID! : "ignore-added-\(next.count + 1)",
+                    role: .ignore,
+                    rect: .full,
+                    confidence: 1.0,
+                    label: label
+                ),
+            ],
+            activeSpeakerRegionID: nil,
+            isUnsure: true
+        )
+        next.append(newStretch)
+        next.sort { lhs, rhs in
+            if abs(lhs.startSeconds - rhs.startSeconds) > 1e-6 {
+                return lhs.startSeconds < rhs.startSeconds
+            }
+            return lhs.endSeconds < rhs.endSeconds
+        }
+
+        let insertedIndex = next.firstIndex(where: { $0.id == newStretchID }) ?? 0
+        let renumbered = next.enumerated().map { idx, stretch -> CompositeRegionStretch in
+            var copy = stretch
+            copy.id = "stretch-\(idx + 1)"
+            return copy
+        }
+        return (renumbered, insertedIndex)
+    }
+
+    /// Adds a missed section `[startSeconds, endSeconds]` to `project` for `recordingPath` so it starts
+    /// fully covered (`.cover`, `kind: .unsure`) until its regions are set, preserving unrelated sources,
+    /// title cards, trims, audio settings, and `checkedRanges`.
+    public static func addingMissedSection(
+        to project: CompositeProject,
+        recordingPath: String,
+        startSeconds: Double,
+        endSeconds: Double,
+        sectionID: String? = nil,
+        label: String? = nil,
+        baseDirectory: URL? = nil,
+        naturalSizes: [String: CGSize] = [:],
+        sourceDurations: [String: CMTime] = [:],
+        fallbackDuration: Double? = nil
+    ) -> (project: CompositeProject, stretches: [CompositeRegionStretch], sectionRegionID: String) {
+        let resolvedLabel: String = {
+            if let trimmed = label?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
+                return trimmed
+            }
+            return "Added section"
+        }()
+
+        let reconstructed = project.reconstructingStretches(
+            for: recordingPath,
+            baseDirectory: baseDirectory,
+            naturalSizes: naturalSizes,
+            sourceDurations: sourceDurations,
+            fallbackDuration: fallbackDuration,
+            defaultFullScreenIfEmpty: true
+        )
+        let inserted = insertingUnsureSection(
+            into: reconstructed.stretches,
+            startSeconds: startSeconds,
+            endSeconds: endSeconds,
+            sectionID: sectionID,
+            label: resolvedLabel
+        )
+
+        let canonical = CompositeSource.resolveFilePath(recordingPath, relativeTo: baseDirectory).standardizedFileURL.path
+        let existingSources = project.sources.filter {
+            $0.resolvedURL(relativeTo: baseDirectory).standardizedFileURL.path == canonical
+        }
+        let unrelatedSources = project.sources.filter {
+            $0.resolvedURL(relativeTo: baseDirectory).standardizedFileURL.path != canonical
+        }
+        let unrelatedIgnores = project.ignoreRegions.filter {
+            CompositeSource.resolveFilePath($0.sourcePath, relativeTo: baseDirectory).standardizedFileURL.path != canonical
+        }
+        let currentStyle = project.ignoreRegions.first(where: { $0.kind != .unsure })?.style
+            ?? project.ignoreRegions.first?.style
+            ?? .cover
+
+        let rebuilt = CompositeProject.fromSingleRecording(
+            name: project.name,
+            recordingPath: recordingPath,
+            stretches: inserted.stretches,
+            durationSeconds: max(reconstructed.duration, endSeconds),
+            naturalSize: reconstructed.frameSize,
+            hasAudio: reconstructed.hasAudio,
+            hideIgnoredRegions: project.hideIgnoredRegions,
+            ignoreStyle: currentStyle,
+            output: project.output
+        )
+
+        let preservedOffset = existingSources.first?.offsetSeconds ?? 0
+        let preservedTrimStart = existingSources.compactMap(\.trimStartSeconds).first
+        let preservedTrimEnd = existingSources.compactMap(\.trimEndSeconds).first
+        let preservedInputProfile = existingSources.compactMap(\.inputProfile).first
+        let existingCarrier = existingSources.first(where: { $0.hasAudio && $0.audioDuplicateOfSourceID == nil })
+            ?? existingSources.first(where: \.hasAudio)
+
+        var usedSourceIDs = Set(unrelatedSources.map(\.id))
+        var sourceIDMap: [String: String] = [:]
+        var newRecordingSources: [CompositeSource] = []
+        for var src in rebuilt.sources {
+            let origID = src.id
+            if !usedSourceIDs.insert(origID).inserted {
+                var suffix = 2
+                while !usedSourceIDs.insert("\(origID)-\(suffix)").inserted { suffix += 1 }
+                src.id = "\(origID)-\(suffix)"
+            }
+            sourceIDMap[origID] = src.id
+            src.offsetSeconds = preservedOffset
+            src.trimStartSeconds = preservedTrimStart
+            src.trimEndSeconds = preservedTrimEnd
+            if let preservedInputProfile {
+                src.inputProfile = preservedInputProfile
+            }
+            newRecordingSources.append(src)
+        }
+        for idx in newRecordingSources.indices {
+            if let dup = newRecordingSources[idx].audioDuplicateOfSourceID, let mapped = sourceIDMap[dup] {
+                newRecordingSources[idx].audioDuplicateOfSourceID = mapped
+            }
+        }
+        let newCarrierIdx = newRecordingSources.firstIndex(where: { $0.hasAudio && $0.audioDuplicateOfSourceID == nil })
+        if let newCarrierIdx, let existingCarrier {
+            newRecordingSources[newCarrierIdx].audioEdits = existingCarrier.audioEdits
+            newRecordingSources[newCarrierIdx].audioGain = existingCarrier.audioGain
+            newRecordingSources[newCarrierIdx].audioMuted = existingCarrier.audioMuted
+        }
+
+        let explicitID = sectionID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        var usedIgnoreIDs = Set(unrelatedIgnores.map(\.id))
+        var newRecordingIgnores: [CompositeIgnoreRegion] = []
+        var addedIgnoreID: String?
+        for var ignore in rebuilt.ignoreRegions {
+            if let linked = ignore.linkedSourceID, let mapped = sourceIDMap[linked] {
+                ignore.linkedSourceID = mapped
+            }
+            let matchesAddedRange = ignore.kind == .unsure
+                && abs((ignore.startSeconds ?? 0) - max(0, startSeconds)) <= 1e-3
+                && abs((ignore.endSeconds ?? max(reconstructed.duration, endSeconds)) - max(startSeconds + 0.05, endSeconds)) <= 1e-3
+            if matchesAddedRange, let explicitID, !explicitID.isEmpty, addedIgnoreID == nil,
+               !usedIgnoreIDs.contains(explicitID), !usedSourceIDs.contains(explicitID) {
+                ignore.id = explicitID
+            }
+            if !usedIgnoreIDs.insert(ignore.id).inserted {
+                var suffix = 2
+                while !usedIgnoreIDs.insert("\(ignore.id)-\(suffix)").inserted { suffix += 1 }
+                ignore.id = "\(ignore.id)-\(suffix)"
+            }
+            if matchesAddedRange && addedIgnoreID == nil {
+                addedIgnoreID = ignore.id
+            }
+            newRecordingIgnores.append(ignore)
+        }
+
+        let oldRecordingIDs = Set(existingSources.map(\.id))
+        let newRecordingIDSet = Set(newRecordingSources.map(\.id))
+        let newCarrierID = newCarrierIdx.map { newRecordingSources[$0].id }
+        var mergedAudio = project.audio
+        if let primary = mergedAudio.primaryVoiceSourceID, oldRecordingIDs.contains(primary) {
+            mergedAudio.primaryVoiceSourceID = newCarrierID
+        } else if mergedAudio.primaryVoiceSourceID == nil {
+            mergedAudio.primaryVoiceSourceID = newCarrierID
+        }
+        if let oldCarrierID = existingCarrier?.id, let newCarrierID {
+            if let lvl = project.audio.sourceLevels[oldCarrierID] { mergedAudio.sourceLevels[newCarrierID] = lvl }
+            if let muted = project.audio.sourceMuted[oldCarrierID] { mergedAudio.sourceMuted[newCarrierID] = muted }
+        }
+        for oldID in oldRecordingIDs where !newRecordingIDSet.contains(oldID) {
+            mergedAudio.sourceLevels.removeValue(forKey: oldID)
+            mergedAudio.sourceMuted.removeValue(forKey: oldID)
+        }
+
+        let existingTitleCards = project.scenes.filter { $0.layoutID == "title-card" || $0.titleCard != nil }
+        let referenceSource = newRecordingSources.first
+        let mappedScenes: [CompositeScene] = rebuilt.scenes.map { raw in
+            var scene = raw
+            if let f = scene.focusSourceID, let mapped = sourceIDMap[f] { scene.focusSourceID = mapped }
+            if let s = scene.secondarySourceID, let mapped = sourceIDMap[s] { scene.secondarySourceID = mapped }
+            if let c = scene.cameraSourceID, let mapped = sourceIDMap[c] { scene.cameraSourceID = mapped }
+            if let ref = referenceSource {
+                let mappedStart = scene.startSeconds <= 1e-6
+                    ? preservedOffset
+                    : max(preservedOffset, CompositeProject.masterTime(for: ref, atNativeSeconds: scene.startSeconds))
+                scene.startSeconds = max(0, mappedStart)
+            }
+            return scene
+        }
+
+        var usedSceneIDs: Set<String> = []
+        var combinedScenes: [CompositeScene] = []
+        for var scene in (existingTitleCards + mappedScenes).sorted(by: { $0.startSeconds < $1.startSeconds }) {
+            if !usedSceneIDs.insert(scene.id).inserted {
+                var counter = usedSceneIDs.count + 1
+                while !usedSceneIDs.insert("scene-\(counter)").inserted { counter += 1 }
+                scene.id = "scene-\(counter)"
+            }
+            combinedScenes.append(scene)
+        }
+
+        var updated = project
+        updated.sources = unrelatedSources + newRecordingSources
+        updated.ignoreRegions = unrelatedIgnores + newRecordingIgnores
+        updated.audio = mergedAudio
+        updated.scenes = combinedScenes
+        let finalRegionID = addedIgnoreID ?? newRecordingIgnores.last?.id ?? (explicitID ?? "section-1")
+        return (updated, inserted.stretches, finalRegionID)
     }
 
     // MARK: - Pure Geometry Utilities

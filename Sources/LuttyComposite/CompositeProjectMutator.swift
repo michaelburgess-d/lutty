@@ -123,32 +123,116 @@ extension CompositeProject {
         )
     }
 
-    /// Marks `sourceID` (which must be a `.camera` source) as the presenter across its stretch and active scenes.
+    /// Marks `sourceID` (which must be a `.camera` source) as the presenter ("This Is Me") in its stretch,
+    /// carrying the choice to other stretches of the same recording ONLY when the same participant name label
+    /// is read there (never by position). Updates linked ignore regions and scene bindings cleanly.
     public func settingPresenter(sourceID: String) -> CompositeProject {
         guard let target = source(forID: sourceID), target.role == .camera else { return self }
-        return clearingCompetingPresenters(
+        var copy = clearingCompetingPresenters(
             except: sourceID,
             startSeconds: target.region?.startSeconds,
             endSeconds: target.region?.endSeconds
         )
+
+        // Carry "This Is Me" to other stretches ONLY when the same normalized name label is read there.
+        guard let targetName = CompositeRegions.normalizedParticipantName(from: target.label ?? target.region?.label) else {
+            return copy
+        }
+        let targetCanonical = CompositeSource.resolveFilePath(target.path).standardizedFileURL.path
+
+        struct StretchSpan: Hashable {
+            let startMS: Int64
+            let endMS: Int64
+        }
+        let targetSpan = StretchSpan(
+            startMS: Int64(((target.region?.startSeconds ?? 0) * 1000).rounded()),
+            endMS: target.region?.endSeconds.map { Int64(($0 * 1000).rounded()) } ?? -1
+        )
+
+        var matchesBySpan: [StretchSpan: (start: Double?, end: Double?, ids: [String])] = [:]
+        for src in copy.sources where src.role == .camera && src.region != nil {
+            let srcCanonical = CompositeSource.resolveFilePath(src.path).standardizedFileURL.path
+            guard src.path == target.path || srcCanonical == targetCanonical else { continue }
+            let span = StretchSpan(
+                startMS: Int64(((src.region?.startSeconds ?? 0) * 1000).rounded()),
+                endMS: src.region?.endSeconds.map { Int64(($0 * 1000).rounded()) } ?? -1
+            )
+            guard span != targetSpan else { continue }
+            guard CompositeRegions.normalizedParticipantName(from: src.label ?? src.region?.label) == targetName else {
+                continue
+            }
+            var bucket = matchesBySpan[span] ?? (start: src.region?.startSeconds, end: src.region?.endSeconds, ids: [])
+            bucket.ids.append(src.id)
+            matchesBySpan[span] = bucket
+        }
+
+        for (_, bucket) in matchesBySpan where bucket.ids.count == 1 {
+            let matchedID = bucket.ids[0]
+            copy = copy.clearingCompetingPresenters(
+                except: matchedID,
+                startSeconds: bucket.start,
+                endSeconds: bucket.end
+            )
+        }
+        return copy
     }
 
     /// Clears `isPresenter` on competing `.camera` regions sharing `(startSeconds, endSeconds)` while marking
-    /// `targetID` as the presenter and binding active non-title-card scenes to `targetID`.
+    /// `targetID` as the presenter, keeping auto-cover ignore regions in sync, and binding active non-title-card
+    /// scenes to `targetID`.
     public func clearingCompetingPresenters(
         except targetID: String,
         startSeconds: Double?,
         endSeconds: Double?
     ) -> CompositeProject {
         var copy = self
+        let defaultStyle = copy.ignoreRegions.first(where: { $0.kind != .unsure })?.style
+            ?? copy.ignoreRegions.first?.style
+            ?? .blur
+
+        var targetPath: String?
         for idx in copy.sources.indices where copy.sources[idx].role == .camera && copy.sources[idx].region != nil {
             let sameStretch = copy.sources[idx].region?.startSeconds == startSeconds
                 && copy.sources[idx].region?.endSeconds == endSeconds
             if sameStretch {
                 let isTarget = copy.sources[idx].id == targetID
                 copy.sources[idx].region?.isPresenter = isTarget
+                if isTarget {
+                    copy.sources[idx].region?.isUnsure = false
+                    targetPath = copy.sources[idx].path
+                    copy.ignoreRegions.removeAll { $0.linkedSourceID == targetID }
+                } else {
+                    let otherID = copy.sources[idx].id
+                    if !copy.ignoreRegions.contains(where: { $0.linkedSourceID == otherID }) {
+                        if let region = copy.sources[idx].region {
+                            copy.ignoreRegions.append(CompositeIgnoreRegion(
+                                id: copy.nextIgnoreRegionID(prefix: "ignore-camera"),
+                                sourcePath: copy.sources[idx].path,
+                                rect: region.rect,
+                                startSeconds: region.startSeconds,
+                                endSeconds: region.endSeconds,
+                                label: copy.sources[idx].label ?? region.label ?? "Camera",
+                                style: defaultStyle,
+                                kind: .unconfirmedSource,
+                                linkedSourceID: otherID
+                            ))
+                        }
+                    }
+                }
             }
         }
+
+        // Confirming "This Is Me" clears a stretch-level unsure full-frame cover on that same stretch.
+        if let targetPath {
+            let targetCanon = CompositeSource.resolveFilePath(targetPath).standardizedFileURL.path
+            copy.ignoreRegions.removeAll { ignore in
+                guard ignore.kind == .unsure, ignore.linkedSourceID == nil else { return false }
+                let canon = CompositeSource.resolveFilePath(ignore.sourcePath).standardizedFileURL.path
+                guard ignore.sourcePath == targetPath || canon == targetCanon else { return false }
+                return ignore.startSeconds == startSeconds && ignore.endSeconds == endSeconds
+            }
+        }
+
         let targetSource = copy.source(forID: targetID)
         let targetRegion = targetSource?.region
         for sIdx in copy.scenes.indices {
@@ -159,6 +243,13 @@ extension CompositeProject {
             let native = targetSource.map { Self.nativeTime(for: $0, atMasterSeconds: t) } ?? t
             if targetRegion?.covers(timeSeconds: native) ?? true {
                 copy.scenes[sIdx].cameraSourceID = targetID
+                if copy.scenes[sIdx].layoutID == "screen" {
+                    if copy.scenes[sIdx].focusSourceID != nil {
+                        copy.scenes[sIdx].layoutID = "presenter"
+                    } else {
+                        copy.scenes[sIdx].layoutID = "camera"
+                    }
+                }
             }
         }
         return copy
@@ -245,6 +336,17 @@ extension CompositeProject {
                 label: effectiveLabel,
                 style: resolvedStyle
             ))
+            if effectiveRect.width >= 0.90 && effectiveRect.height >= 0.90 {
+                let srcCanon = CompositeSource.resolveFilePath(source.path, relativeTo: baseDirectory).standardizedFileURL.path
+                copy.ignoreRegions.removeAll { existing in
+                    guard existing.id != ignoreID, existing.kind == .unsure, existing.linkedSourceID == nil else {
+                        return false
+                    }
+                    let canon = CompositeSource.resolveFilePath(existing.sourcePath, relativeTo: baseDirectory).standardizedFileURL.path
+                    guard existing.sourcePath == source.path || canon == srcCanon else { return false }
+                    return existing.startSeconds == effectiveStart && existing.endSeconds == effectiveEnd
+                }
+            }
             copy = copy.removingSourceRebalancingSingleRecordingAudio(id: source.id, baseDirectory: baseDirectory)
             return RegionRoleConversionResult(project: copy, effectiveRegionID: ignoreID)
         }
@@ -267,6 +369,42 @@ extension CompositeProject {
         }
         if nextSourceRole != .camera {
             copy.sources[idx].region?.isPresenter = false
+        }
+        // Keep auto-cover ignore regions in sync with the updated region role, size, and time range.
+        if let updatedRegion = copy.sources[idx].region {
+            let defaultStyle = ignoreStyle
+                ?? copy.ignoreRegions.first(where: { $0.kind != .unsure })?.style
+                ?? copy.ignoreRegions.first?.style
+                ?? .blur
+            if nextSourceRole == .screen && CompositeRegions.isConfidentScreen(rect: updatedRegion.rect, confidence: updatedRegion.confidence, isUnsure: false) {
+                copy.sources[idx].region?.isUnsure = false
+                copy.ignoreRegions.removeAll { $0.linkedSourceID == sourceID }
+            } else if nextSourceRole == .camera && updatedRegion.isPresenter {
+                copy.ignoreRegions.removeAll { $0.linkedSourceID == sourceID }
+            } else if nextSourceRole == .screen || nextSourceRole == .camera || nextSourceRole == .content {
+                let kind: CompositeIgnoreRegion.ProtectionKind = nextSourceRole == .screen ? .unsure : .unconfirmedSource
+                let style: CompositeIgnoreRegion.Style = kind == .unsure ? .cover : defaultStyle
+                if let linkedIdx = copy.ignoreRegions.firstIndex(where: { $0.linkedSourceID == sourceID }) {
+                    copy.ignoreRegions[linkedIdx].rect = updatedRegion.rect
+                    copy.ignoreRegions[linkedIdx].startSeconds = updatedRegion.startSeconds
+                    copy.ignoreRegions[linkedIdx].endSeconds = updatedRegion.endSeconds
+                    copy.ignoreRegions[linkedIdx].label = copy.sources[idx].label ?? updatedRegion.label
+                    copy.ignoreRegions[linkedIdx].kind = kind
+                    copy.ignoreRegions[linkedIdx].style = style
+                } else {
+                    copy.ignoreRegions.append(CompositeIgnoreRegion(
+                        id: copy.nextIgnoreRegionID(prefix: "ignore-\(role.rawValue)"),
+                        sourcePath: copy.sources[idx].path,
+                        rect: updatedRegion.rect,
+                        startSeconds: updatedRegion.startSeconds,
+                        endSeconds: updatedRegion.endSeconds,
+                        label: copy.sources[idx].label ?? updatedRegion.label ?? role.rawValue.capitalized,
+                        style: style,
+                        kind: kind,
+                        linkedSourceID: sourceID
+                    ))
+                }
+            }
         }
         if previousRole != nextSourceRole {
             copy = copy.refreshingSceneBindings(
@@ -327,7 +465,7 @@ extension CompositeProject {
             let startMS: Int64
             let endMS: Int64
         }
-        var grouped: [RangeKey: (start: Double, end: Double, regions: [CompositeDetectedRegion], activeSpeaker: String?)] = [:]
+        var grouped: [RangeKey: (start: Double, end: Double, regions: [CompositeDetectedRegion], activeSpeaker: String?, isUnsure: Bool)] = [:]
 
         func keyFor(start: Double?, end: Double?) -> (RangeKey, Double, Double) {
             let s = max(0, start ?? 0)
@@ -339,6 +477,14 @@ extension CompositeProject {
         for src in matchingSources {
             let rect = src.region?.rect ?? .full
             let (key, s, e) = keyFor(start: src.region?.startSeconds, end: src.region?.endSeconds)
+            // Skip synthetic full-frame placeholder sources created solely for unsure stretches.
+            if src.role == .screen && src.region?.isUnsure == true && (src.region?.confidence ?? 1.0) <= 1e-6
+                && rect.width >= 0.99 && rect.height >= 0.99 {
+                var entry = grouped[key] ?? (start: s, end: e, regions: [], activeSpeaker: nil, isUnsure: true)
+                entry.isUnsure = true
+                grouped[key] = entry
+                continue
+            }
             let detected = CompositeDetectedRegion(
                 id: src.id,
                 role: Self.regionRole(for: src.role),
@@ -348,7 +494,7 @@ extension CompositeProject {
                 label: src.label ?? src.region?.label,
                 isPresenter: src.region?.isPresenter ?? false
             )
-            var entry = grouped[key] ?? (start: s, end: e, regions: [], activeSpeaker: nil)
+            var entry = grouped[key] ?? (start: s, end: e, regions: [], activeSpeaker: nil, isUnsure: false)
             entry.regions.append(detected)
             if detected.isPresenter && entry.activeSpeaker == nil {
                 entry.activeSpeaker = detected.id
@@ -357,7 +503,27 @@ extension CompositeProject {
         }
 
         for ignore in matchingIgnores {
+            // Skip auto-generated covers linked to regional sources already reconstructed above.
+            if ignore.kind == .unconfirmedSource || ignore.linkedSourceID != nil {
+                continue
+            }
             let (key, s, e) = keyFor(start: ignore.startSeconds, end: ignore.endSeconds)
+            var entry = grouped[key] ?? (start: s, end: e, regions: [], activeSpeaker: nil, isUnsure: false)
+            if ignore.kind == .unsure && ignore.rect.width >= 0.99 && ignore.rect.height >= 0.99 {
+                entry.isUnsure = true
+                if entry.regions.isEmpty {
+                    entry.regions.append(CompositeDetectedRegion(
+                        id: ignore.id,
+                        role: .ignore,
+                        rect: ignore.rect,
+                        pixelSize: Self.regionPixelSize(for: ignore.rect, naturalSize: frameSize),
+                        confidence: 1.0,
+                        label: ignore.label ?? "Unsure section"
+                    ))
+                }
+                grouped[key] = entry
+                continue
+            }
             let detected = CompositeDetectedRegion(
                 id: ignore.id,
                 role: .ignore,
@@ -366,7 +532,6 @@ extension CompositeProject {
                 confidence: 1.0,
                 label: ignore.label ?? "Ignore"
             )
-            var entry = grouped[key] ?? (start: s, end: e, regions: [], activeSpeaker: nil)
             entry.regions.append(detected)
             grouped[key] = entry
         }
@@ -381,7 +546,8 @@ extension CompositeProject {
                 startSeconds: entry.start,
                 endSeconds: entry.end,
                 regions: entry.regions,
-                activeSpeakerRegionID: entry.activeSpeaker
+                activeSpeakerRegionID: entry.activeSpeaker,
+                isUnsure: entry.isUnsure
             )
         }
         if stretches.isEmpty && defaultFullScreenIfEmpty {
