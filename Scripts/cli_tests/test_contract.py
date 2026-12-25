@@ -57,7 +57,7 @@ def contract(cli, root):
     assert all(isinstance(code, str) and code.startswith("E_") for code in error_codes), error_codes
     assert {"E_USAGE", "E_WORKSPACE", "E_PROJECT_LOCKED", "E_PROJECT_KIND_MISMATCH", "E_NOT_IMPLEMENTED"} <= set(error_codes)
 
-    sources = Path(__file__).resolve().parents[2] / "Sources"
+    sources = ROOT / "Sources"
     used = {code for file in sources.rglob("*.swift") if file.name != "CommandInventory.swift"
             for code in re.findall(r'"(E_[A-Z_]+)"', file.read_text())}
     assert set(error_codes) == used, set(error_codes) ^ used
