@@ -422,7 +422,8 @@ extension WorkspaceOperation {
             effectiveScope = rawScope
         }
         let explicitFile: String?
-        if let requestedFile = command["file"] {
+        // A workflow's --file is already in manifestFiles, and needn't be in the project.
+        if manifestFiles == nil, let requestedFile = command["file"] {
             guard command["scope"] == nil else {
                 throw CLIError.usage("Choose either --file or --scope.")
             }
