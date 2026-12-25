@@ -4,7 +4,11 @@ Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet u
 
 ## Unreleased
 
-- **Shared originals are kept** — The Shared list keeps a copy of each original, so you can reopen a shared edit after the card or file is gone. See the space used and remove copies from the Project Hub. The command line asks for `--confirm` before deleting a copy that may be the last original.
+- **Shared originals are kept** — The Shared list keeps a copy of each original, so you can reopen a shared edit after the card or file is gone. See the space used and remove copies from the Project Hub. A shared virtual copy reopens as that copy. The command line asks for `--confirm` before deleting a copy that may be the last original.
+- **Stuck exports stop** — An export that gets no further while measuring loudness ends with an error after 45 seconds, instead of waiting for ever.
+- **All Sources records only the screen you chose** — With Screen set to None, Lutty records the camera and microphone and says no screen is chosen.
+- **Slides stay with their project** — Switching projects clears attached slides and backgrounds, and Stream says when an overlay picture is missing.
+- **Quick Export repeats your latest export** — It repeats the export you asked for last, even if an older one finishes later. When a file in a group fails, Activity says which.
 - **Style & Send shows tiles sooner** — Tiles appear before capture times are read, one notice covers files, slides and Reel, and holding ⌥← or ⌥→ is one undo step.
 - **Clip Sequences** — Make Clip Sequence… turns a long video into numbered clips, with shapes, captions beside each clip and a chapter list.
 - **Clip titles from what is said** — Suggest Titles names each clip in a Clip Sequence from its first sentence, using a saved transcript or subtitles, and keeps the titles you typed.

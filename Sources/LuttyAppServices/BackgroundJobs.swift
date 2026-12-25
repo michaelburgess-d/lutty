@@ -540,6 +540,8 @@ package final class BackgroundJobs: ObservableObject {
     package var activeCount: Int { entries.count(where: { $0.state.isActive }) }
     package var pausedCount: Int { entries.count(where: { $0.state.isPaused }) }
     package var failedCount: Int { entries.count(where: { $0.state == .failed && !$0.isSettled }) }
+    /// Finished exports with something to check that nobody has opened yet.
+    package var toCheckCount: Int { entries.count(where: { $0.hasUnopenedDeliveryFindings }) }
     package var inFlightCount: Int { entries.count(where: { $0.state.isInFlight }) }
     package var cancellableInFlightCount: Int { entries.count(where: { canCancel($0) }) }
 

@@ -70,7 +70,7 @@ public enum VirtualCopyNames {
     }
 
     public static func set(_ name: String, for copy: String) { names.withLock { $0[key(for: copy)] = name } }
-    static func name(of copy: String) -> String { names.withLock { $0[key(for: copy)] } ?? "Copy" }
+    package static func name(of copy: String) -> String { names.withLock { $0[key(for: copy)] } ?? "Copy" }
 }
 
 public extension URL {

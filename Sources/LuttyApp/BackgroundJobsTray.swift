@@ -140,7 +140,7 @@ struct JobsStatusItem: View {
     var body: some View {
         let activeCount = jobs.activeCount
         let readyCount = jobs.readyDownloadCount
-        let toCheckCount = jobs.entries.count(where: { $0.hasUnopenedDeliveryFindings })
+        let toCheckCount = jobs.toCheckCount
         let pausedCount = jobs.entries.count(where: { $0.state.isPaused && $0.attachment?.isReadyDownload != true })
         let failedCount = jobs.failedCount
         let note = Self.badgeNote(

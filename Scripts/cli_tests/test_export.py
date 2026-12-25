@@ -362,11 +362,21 @@ def export_quick(cli, root):
     assert json.loads(cli.workspace.read_text())["state"]["lastExport"]["preset"] == "instagram-feed"
     wait_for_export_worker()
 
-    # The disk has space again.
+    # The disk has space again. The older export finishes after a newer one, and export quick still repeats the newer.
+    cli.call("export", "run", root / "paused-newer", "--preset", "web-2048", expected=("E_EXPORT", 1))
+    wait_for_export_worker()
     resumed_state = json.loads(cli.workspace.read_text())
     del resumed_state["state"]["pausedExportVolumes"]
-    resumed_state["state"]["jobs"] = [job for job in resumed_state["state"]["jobs"] if job["status"] != "waiting"]
+    jobs = resumed_state["state"]["jobs"]
+    waiting = [job for job in jobs if job["status"] == "waiting"]
+    assert [job["recipe"]["preset"] for job in waiting] == ["whatsapp", "web-2048"], waiting
+    resumed_state["state"]["jobs"] = [job for job in jobs if job["status"] != "waiting"] + waiting[::-1]
     cli.workspace.write_text(json.dumps(resumed_state))
+    cli.call("export", "quick")
+    resumed_jobs = json.loads(cli.workspace.read_text())["state"]
+    assert all(job["status"] == "done" for job in resumed_jobs["jobs"][-3:]), resumed_jobs["jobs"][-3:]
+    assert resumed_jobs["lastExport"]["preset"] == "web-2048", resumed_jobs["lastExport"]
+    wait_for_export_worker()
     cli.call("media", "select", first)
 
     # Instagram photo presets default to Fill Frame (`set`) without mutating edits; explicit `--aspect keep` keeps bars.
@@ -564,6 +574,9 @@ def export_quick(cli, root):
     assert vc_quick["failures"] == 0 and len(vc_quick["jobs"]) == 1, vc_quick
     assert vc_quick["jobs"][0]["file"] == copy_path, vc_quick
     assert Path(vc_quick["jobs"][0]["output"]).is_file(), vc_quick
+    # The Shared list knows which copy was shared, so reopening it can't put the copy's edit on the photo itself.
+    vc_shared = cli.call("shared", "list", without_workspace=True)["items"]
+    assert "Mono" in [item["virtualCopyName"] for item in vc_shared], vc_shared
     assert Path(cli.call("--project", vc_project, "workspace", "status", without_workspace=True)["current"]).resolve() == first.resolve()
 
     vc_outside_dir = root / "vc-outside-out"
