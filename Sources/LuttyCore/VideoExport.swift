@@ -341,9 +341,14 @@ struct ExportVideoSource {
                         usedPrecomputedGain = true
                     } else {
                         onActivity?("loudness measurement")
-                        gain = try await AudioEditing.gain(for: input, edits: grade.audio, delivery: delivery, tapes: tapes,
-                                                           voiceReplacements: voiceReplacementSources,
-                                                           recordProgress: { onActivity?("loudness measurement") })
+                        let edits = grade.audio
+                        gain = try await AudioReadback.run(
+                            timeout: stallTimeout, phase: "measuring loudness",
+                            onProgress: { onActivity?("loudness measurement") }) { state in
+                            try await AudioEditing.gain(for: input, edits: edits, delivery: delivery, tapes: tapes,
+                                                        voiceReplacements: voiceReplacementSources,
+                                                        recordProgress: { state.recordProgress() })
+                        }
                         usedPrecomputedGain = false
                     }
                 } else {
@@ -351,7 +356,7 @@ struct ExportVideoSource {
                     if trackPlan.processedDelivery != nil {
                         onActivity?("preparing audio")
                         boundaries = try await audioCalibration.boundaries(for: audioTrack, transitions: resolvedTransitions,
-                                                                           levels: shotLevels,
+                                                                           levels: shotLevels, stallTimeout: stallTimeout,
                                                                            recordProgress: { onActivity?("preparing audio") })
                     } else {
                         boundaries = .empty
@@ -377,10 +382,16 @@ struct ExportVideoSource {
                             usedPrecomputedGain = true
                         } else {
                             onActivity?("loudness measurement")
-                            gain = try await AudioEditing.gain(for: audioTrack, asset: asset, edits: grade.audio,
-                                                               analysis: loudness, delivery: delivery, boundaries: boundaries,
-                                                               tapes: tapes, voiceReplacements: voiceReplacementSources,
-                                                               recordProgress: { onActivity?("loudness measurement") })
+                            let media = UncheckedBox((track: audioTrack, asset: asset))
+                            let (edits, plan) = (grade.audio, boundaries)
+                            gain = try await AudioReadback.run(
+                                timeout: stallTimeout, phase: "measuring loudness",
+                                onProgress: { onActivity?("loudness measurement") }) { state in
+                                try await AudioEditing.gain(for: media.value.track, asset: media.value.asset, edits: edits,
+                                                            analysis: loudness, delivery: delivery, boundaries: plan,
+                                                            tapes: tapes, voiceReplacements: voiceReplacementSources,
+                                                            recordProgress: { state.recordProgress() })
+                            }
                             usedPrecomputedGain = false
                         }
                     } else {

@@ -235,9 +235,17 @@ public enum ProjectDraftStore: Sendable {
         guard (info.mode & S_IFMT) == S_IFDIR else { return summary(problem: "Expected a project package directory.") }
 
         let pictureKey = ProjectDraftPicture.cacheKey(for: packageURL)
+        // Said on the Hub, so in plain words and without file names. The rest is for the log.
+        func describe(_ error: any Error) -> String {
+            LuttyLog.library.warning("A draft can't be read: \(error.localizedDescription, privacy: .private)")
+            return switch error as? ProjectError {
+            case .projectLocked, .unsupportedSchemaVersion, .unsupportedCapabilities: error.localizedDescription
+            default: "This draft is damaged and can’t be opened."
+            }
+        }
         var problems: [String] = []
         var metadata: ProjectDraftMetadata?
-        do { metadata = try readMetadata(in: packageURL) } catch { problems.append(error.localizedDescription) }
+        do { metadata = try readMetadata(in: packageURL) } catch { problems.append(describe(error)) }
         var opened: OpenedProjectPackage?
         var snapshot: LibrarySnapshot?
         var isBusy = false
@@ -246,10 +254,10 @@ public enum ProjectDraftStore: Sendable {
             opened = pkg
             do { snapshot = try await loadIsolatedSnapshot(in: packageURL, pathRemap: pkg.pathRemap) }
             catch ProjectError.projectLocked { isBusy = true }
-            catch { problems.append("Could not read edits database: \(error.localizedDescription)") }
-        } catch { problems.append(error.localizedDescription) }
+            catch { problems.append(describe(error)) }
+        } catch { problems.append(describe(error)) }
 
-        if !problems.isEmpty { return summary(manifest: opened?.manifest, metadata: metadata, problem: problems.joined(separator: " ")) }
+        if !problems.isEmpty { return summary(manifest: opened?.manifest, metadata: metadata, problem: problems[0]) }
         if isBusy { return summary(manifest: opened?.manifest, metadata: metadata, isBusy: true) }
         var pictureURL: URL?
         if includePictures {
@@ -374,7 +382,8 @@ public enum ProjectDraftStore: Sendable {
 
     public static func keep(
         at packageURL: URL, draftsDirectory: URL = Self.draftsDirectory(),
-        projectsDirectory: URL = Self.defaultProjectsDirectory(), recentStore: RecentProjectsStore = .shared
+        projectsDirectory: URL = Self.defaultProjectsDirectory(), recentStore: RecentProjectsStore = .shared,
+        cacheDirectory: URL = Self.pictureCacheDirectory()
     ) async throws -> KeptDraft {
         let standardized = try requireDraftPackage(packageURL, in: draftsDirectory)
         return try await withLock(on: standardized) {
@@ -383,9 +392,15 @@ public enum ProjectDraftStore: Sendable {
             try ProjectPackageStore.ensureNonSymlinkDirectory(at: projectsDirectory)
             let preferred = manifest.name.trimmingCharacters(in: .whitespacesAndNewlines)
             let target = uniquePackageURL(stem: preferred.isEmpty ? standardized.deletingPathExtension().lastPathComponent : preferred, in: projectsDirectory)
+            let picture = cacheDirectory.appending(path: "\(ProjectDraftPicture.cacheKey(for: standardized)).jpg")
             let moved = try await ProjectPackageStore.movePackage(from: standardized, to: target.url, holdLock: false)
             do { try ProjectPackageStore.removeRegularFileNoFollowIfPresent(at: target.url.appending(path: ProjectPackageLayout.draftFileName)) }
             catch { try await rollbackMove(from: target.url, backTo: standardized, originalError: error) }
+            // The project has no picture of its own until it is opened, so it keeps the one the draft was shown with.
+            if FileStatIdentity.stat(at: target.url.appending(path: ProjectPackageLayout.thumbnailFileName)) == nil,
+               let data = try? Data(contentsOf: picture) {
+                try? ProjectPackageStore.saveThumbnail(data, in: target.url)
+            }
             _ = try? await recentStore.recordOpen(manifest: moved, packageURL: target.url)
             return KeptDraft(projectID: moved.id, name: moved.name, fromURL: standardized, destinationURL: target.url,
                              renamedForCollision: target.didCollide, draft: metadata)

@@ -947,7 +947,7 @@ def drafts_lifecycle(cli, root):
     assert sunset["ready"] is True and sunset["problem"] is None and not (draft_path / "thumbnail.jpg").exists()
     assert str(pic_after.resolve()).startswith(str((cache_dir / "Drafts").resolve()))
     assert image_size(pic_after) == {"width": 36, "height": 36} and pic_after.read_bytes() != pic_before.read_bytes()
-    assert listed["Broken"]["problem"] and listed["Broken"]["picture"] is None
+    assert listed["Broken"]["problem"] == "This draft is damaged and can’t be opened." and listed["Broken"]["picture"] is None
 
     # Save As excludes draft.json; stray draft.json outside Drafts is ignored and refused (including by draft undo).
     saved_as = root / "SavedCopy.luttyproj"
@@ -978,6 +978,8 @@ def drafts_lifecycle(cli, root):
 
     kept = dcall("draft", "keep", "Sunset Post")
     kept_path = Path(kept["path"])
+    # It keeps the picture the draft was shown with, or its card has none until it is opened.
+    assert (kept_path / "thumbnail.jpg").read_bytes() == pic_after.read_bytes()
     assert kept["renamedForCollision"] is True and kept_path != existing and kept_path.parent.resolve() == projects_dir.resolve()
     assert not draft_path.exists() and not (kept_path / "draft.json").exists() and snap(existing) == existing_snap
     recent_file = state_dir / "recent-projects.json"

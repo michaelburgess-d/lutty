@@ -256,7 +256,8 @@ struct ProjectHubView: View {
     }
 
     fileprivate static func relativeDateString(_ date: Date) -> String {
-        relativeDateFormatter.localizedString(for: date, relativeTo: Date())
+        // A date a moment ahead of the clock would otherwise read “in 0 sec”.
+        abs(date.timeIntervalSinceNow) < 60 ? "just now" : relativeDateFormatter.localizedString(for: date, relativeTo: Date())
     }
 
     fileprivate static func abbreviatedParentPath(for packagePath: String) -> String {
@@ -660,7 +661,7 @@ private struct DraftProjectRow: View {
     @StateObject private var picture = RecentProjectPicture()
 
     var body: some View {
-        let disabledReason = draft.problem.map { "This draft can’t be opened: \($0)" }
+        let disabledReason = draft.problem
         let kind = draft.kind ?? .mediaEdit
         LuttyListRow(horizontalPadding: 10, verticalPadding: 8) {
             HStack(alignment: .center, spacing: 12) {

@@ -242,6 +242,7 @@ enum LuttySectionRegistry {
         .section("video.clip", .page(.video)),
         .section("video.shot", .page(.video)),
         .section("video.transitions", .page(.video)),
+        .section("video.replaceScreen", .page(.video)),
         .section("video.shots", .page(.video)),
         .section("media.moments", .page(.video)),
         // Find Frames replaces the tab's inspector while it is open and always starts closed up, so its own
@@ -264,7 +265,6 @@ enum LuttySectionRegistry {
     private static let audio: [LuttySectionEntry] = [
         .section("audio.level", .page(.audio)),
         .section("audio.replaceVoice", .page(.audio)),
-        .section("audio.replaceScreen", .page(.audio)),
         .section("audio.cleanup", .page(.audio)),
         .section("audio.equalizer", .page(.audio)),
         .group("audio.equalizer.bands", .page(.audio)),

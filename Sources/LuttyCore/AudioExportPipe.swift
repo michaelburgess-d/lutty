@@ -389,6 +389,7 @@ struct AudioCalibrationCache {
         for track: AVAssetTrack,
         transitions: [ResolvedTransitionSpan],
         levels: ShotLevels,
+        stallTimeout: Duration = .seconds(45),
         recordProgress: @escaping @Sendable () -> Void = {}
     ) async throws -> AudioEditing.BoundaryPlan {
         // Transitions shape the fades and levels scale them, so a plan made without either can't stand in for one
@@ -397,8 +398,12 @@ struct AudioCalibrationCache {
            boundaryTransitions[track.trackID] == transitions {
             return existing
         }
-        let plan = try await AudioEditing.boundaryPlan(for: track, transitions: transitions, levels: levels,
-                                                       recordProgress: recordProgress)
+        let source = UncheckedBox(track)
+        let plan = try await AudioReadback.run(timeout: stallTimeout, phase: "preparing audio",
+                                               onProgress: recordProgress) { state in
+            try await AudioEditing.boundaryPlan(for: source.value, transitions: transitions, levels: levels,
+                                                recordProgress: { state.recordProgress() })
+        }
         boundaryPlans[track.trackID] = plan
         boundaryTransitions[track.trackID] = transitions
         return plan

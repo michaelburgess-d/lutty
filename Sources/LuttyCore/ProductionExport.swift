@@ -1282,15 +1282,22 @@ public enum ProductionExport {
                         for track in video.audio {
                             _ = try await audioCalibration.boundaries(for: track, transitions: transitions,
                                                                       levels: video.shotLevels,
+                                                                      stallTimeout: stallTimeout ?? .seconds(45),
                                                                       recordProgress: { onActivity?("preparing audio") })
                         }
                         onActivity?("loudness measurement")
-                        loudness = try await AudioEditing.measureLoudness(
-                            for: video.asset, edits: exportGrade.audio, deliveries: deliveries,
-                            boundaryPlans: audioCalibration.boundaryPlans, transitions: transitions,
-                            levels: video.shotLevels, tracks: video.audio,
-                            tapes: audioCalibration.tapes,
-                            recordProgress: { onActivity?("loudness measurement") })
+                        let media = UncheckedBox((asset: video.asset, tracks: video.audio))
+                        let (edits, plans) = (exportGrade.audio, audioCalibration.boundaryPlans)
+                        let (levels, tapes) = (video.shotLevels, audioCalibration.tapes)
+                        loudness = try await AudioReadback.run(
+                            timeout: stallTimeout ?? .seconds(45), phase: "measuring loudness",
+                            onProgress: { onActivity?("loudness measurement") }) { state in
+                            try await AudioEditing.measureLoudness(
+                                for: media.value.asset, edits: edits, deliveries: deliveries,
+                                boundaryPlans: plans, transitions: transitions,
+                                levels: levels, tracks: media.value.tracks, tapes: tapes,
+                                recordProgress: { state.recordProgress() })
+                        }
                     }
                 }
                 let effectiveVideoLocation = includeLocation && !plan.stripGPS

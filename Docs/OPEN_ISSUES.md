@@ -8,7 +8,7 @@ All are described in [what to fix first](../Plans/scenarios/investigation.md), w
 
 - **Don't share a tidied class recording.** With Hide Others on, learners' faces and names can still appear full size. Being fixed on `stream/recording`.
 - **Cutting one file of a take** still puts camera and screen out of step, now with a warning. Use Remove Passage, which cuts every file of the take.
-- **An export that stops making progress in the app** never ends by itself while Lutty measures its loudness. Queued command-line exports are retried once, then fail, except with `--export-cover` or when a network disk hangs while the finished file is moved. A stuck analysis can hold up later analysis in the same worker.
+- **Stalled exports that still wait:** `--export-cover`, or a network disk that hangs while the finished file is moved. A stuck analysis can hold up later analysis in the same worker.
 - **Drone clips:** Originals dragged out of Media still hold the location and serial number.
 
 ## Lutty Snap for iPhone (Plan 190) · 25 December 2026
@@ -39,7 +39,7 @@ None of this has been seen in the open app.
 - **Reels:** on a slow beat the end of a clip can freeze for about 0.2 s. The playhead can jump after two shots of one recording change places. Steady, constant sound is scored on picture alone. Edit for Me encodes grades on the main thread, which may stall with many files.
 - **Suggest Ten** hasn't been tried on a real shoot of about 200 photos.
 - **Check Exposure** can count vivid colours in a RAW as lost.
-- **Shared list:** a moved original isn't found when another file has its old place. The edit recorded for a high-frame-rate clip leaves out its speed change. Reopening a shared virtual copy puts its edit on the main photo.
+- **Shared list:** a moved original isn't found when another file has its old place. The edit recorded for a high-frame-rate clip leaves out its speed change.
 - **Clip Sequences** exports aren't added to the Shared list, so their film gets no kept copy.
 - **No kept copy** is made when the card is already gone as the share is recorded, or for an original that was relinked without one. A file changed before its first copy loses the earlier version.
 - **Undo after reopening a relinked item** leaves the list on the new place. A Relink choice isn't remembered if the project's drive is away.
@@ -95,8 +95,6 @@ None of this has been seen in the open app.
 
 ## Relinking and checked exports (Plan 99) · 25 December 2026
 
-- **Moving a file and moving it back strands its edits.** If the file moves while its project is open and is later put back, it opens with no edits or snapshots and no warning. They are still in the project, filed under the other path. Being fixed on `stream/protect`.
-- **A file moved while its project is open isn't found:** Check Missing Media says nothing is missing and the file won't open. `lutty-cli project media status` does find it. Being fixed on `stream/protect`.
 - **MKV quick check:** doesn't decode the sound, and can take up to 35 seconds.
 - **Late-start mask tracks made before this version** can show as not fully tracked until they are tracked again. Exports handle them.
 - **Replacing a project on a disk that can't swap files:** a crash between the two renames leaves the old project as a hidden `.lutty-replaced-*.tmp` beside it. Nothing restores it yet.

@@ -76,6 +76,7 @@ struct VideoEditPanel: View {
             clipSection
             shotSection
             transitionsSection
+            ReplaceScreenSection(workspace: workspace)
             shotDetectionSection
             MomentsInspectorSection(workspace: workspace, moments: moments, revealed: expectsMomentsTutorial)
         }
