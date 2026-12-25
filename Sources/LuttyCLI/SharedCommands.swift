@@ -26,17 +26,20 @@ enum SharedCommands {
         let entries = await SharedHistoryStore.shared.resolvedEntries()
         return [
             "count": entries.count,
+            "totalCopyBytes": SharedHistoryStore.totalCopiesBytes(in: entries),
             "items": entries.map(summaryJSON),
         ]
     }
 
     private static func show(_ command: Invocation) async throws -> [String: Any] {
         let id = try parseID(command.arguments[0])
-        guard let item = await SharedHistoryStore.shared.item(id: id) else {
+        let entries = await SharedHistoryStore.shared.resolvedEntries()
+        guard let item = entries.first(where: { $0.id == id })?.item else {
             throw CLIError.failed("E_NOT_FOUND", "No shared item matches '\(command.arguments[0])'.")
         }
         let resolved = await SharedHistoryStore.shared.resolveForOpen(item)
         var result = summaryJSON(resolved)
+        result["totalCopyBytes"] = SharedHistoryStore.totalCopiesBytes(in: entries)
         result["edit"] = try json(item.edit.withoutBookmark())
         return result
     }
@@ -53,7 +56,21 @@ enum SharedCommands {
         guard resolved.hasOriginalOnThisMac else {
             throw CLIError.failed("E_MEDIA", "The original for this shared item is not on this Mac.")
         }
-        guard let originalURL = resolved.resolvedOriginalURL else {
+        let originalURL: URL
+        let restoredFromCopy: Bool
+        if let found = resolved.resolvedOriginalURL {
+            originalURL = found
+            restoredFromCopy = false
+        } else if let copyURL = resolved.keptCopyURL {
+            do {
+                let restored = try SharedOriginalCopies.restoreFromKeptCopy(item: item, copyURL: copyURL)
+                originalURL = restored.url
+                restoredFromCopy = true
+                _ = try? await SharedHistoryStore.shared.updateOriginal(id: item.id, url: restored.url)
+            } catch {
+                throw CLIError.failed("E_MEDIA", error.localizedDescription)
+            }
+        } else {
             let reason = resolved.isOriginalUnmountedVolume
                 ? "The original file is on a drive or card that is not connected."
                 : "The original file could not be found. It may have been moved or deleted."
@@ -110,14 +127,53 @@ enum SharedCommands {
             "projectPath": opened.packageURL.path,
             "projectID": opened.manifest.id.uuidString,
             "originalPath": originalURL.path,
+            "restoredFromCopy": restoredFromCopy,
             "edit": try json(editToSave),
         ]
     }
 
     private static func remove(_ command: Invocation) async throws -> [String: Any] {
-        let id = try parseID(command.arguments[0])
+        let removeCopy = command["copy"] != nil
+        let removeAllCopies = command["copies"] != nil
+        if removeCopy && removeAllCopies {
+            throw CLIError.usage("Use either --copy or --copies, not both.")
+        }
+        if removeAllCopies {
+            guard command.arguments.isEmpty else {
+                throw CLIError.usage("Use --copies without an ID, or pass an ID with --copy.")
+            }
+            let cleared: Int
+            do {
+                cleared = try await SharedHistoryStore.shared.removeAllCopies()
+            } catch {
+                throw CLIError.failed("E_OPERATION", error.localizedDescription)
+            }
+            return [
+                "removedCopies": cleared,
+                "totalCopyBytes": Int64(0),
+            ]
+        }
+        guard let rawID = command.arguments.first else {
+            throw CLIError.usage(command.command.usage)
+        }
+        let id = try parseID(rawID)
         guard await SharedHistoryStore.shared.item(id: id) != nil else {
-            throw CLIError.failed("E_NOT_FOUND", "No shared item matches '\(command.arguments[0])'.")
+            throw CLIError.failed("E_NOT_FOUND", "No shared item matches '\(rawID)'.")
+        }
+        if removeCopy {
+            let removedCopy: Bool
+            do {
+                removedCopy = try await SharedHistoryStore.shared.removeCopy(id: id)
+            } catch {
+                throw CLIError.failed("E_OPERATION", error.localizedDescription)
+            }
+            let remainingBytes = SharedHistoryStore.totalCopiesBytes(in: await SharedHistoryStore.shared.resolvedEntries())
+            return [
+                "id": id.uuidString,
+                "removed": false,
+                "removedCopy": removedCopy,
+                "totalCopyBytes": remainingBytes,
+            ]
         }
         do {
             _ = try await SharedHistoryStore.shared.remove(id: id)
@@ -140,7 +196,7 @@ enum SharedCommands {
         let presetID = recipe.preset
         let presetTitle = (try? Preset.named(presetID))?.title ?? presetID
         let edit = ProjectWorkspaceBridge.libraryEdit(from: recipe.decision, preserving: nil)
-        _ = await SharedHistoryStore.recordShareOffMain(
+        let saved = await SharedHistoryStore.recordShareOffMain(
             store: .shared,
             source: sourceURL,
             outputs: outputs,
@@ -150,6 +206,7 @@ enum SharedCommands {
             projectID: job.projectID,
             projectPath: job.projectPath
         )
+        await ensureKeptCopy(for: saved, source: sourceURL, projectPath: job.projectPath)
     }
 
     /// Records a completed `project export` Photo & Video output into `SharedHistoryStore`. Never throws.
@@ -164,7 +221,7 @@ enum SharedCommands {
         guard !outputs.isEmpty else { return }
         let presetTitle = (try? Preset.named(presetID))?.title ?? presetID
         let edit = ProjectWorkspaceBridge.libraryEdit(from: decision, preserving: nil)
-        _ = await SharedHistoryStore.recordShareOffMain(
+        let saved = await SharedHistoryStore.recordShareOffMain(
             store: .shared,
             source: source,
             outputs: outputs,
@@ -174,6 +231,7 @@ enum SharedCommands {
             projectID: projectID,
             projectPath: projectPath
         )
+        await ensureKeptCopy(for: saved, source: source, projectPath: projectPath)
     }
 
     /// Records a completed `camera latest` photo into `SharedHistoryStore`. Never throws or fails the command.
@@ -184,7 +242,7 @@ enum SharedCommands {
         target: QuickDelivery.Target
     ) async {
         let edit = ProjectWorkspaceBridge.libraryEdit(from: decision, preserving: nil)
-        _ = await SharedHistoryStore.recordShareOffMain(
+        let saved = await SharedHistoryStore.recordShareOffMain(
             store: .shared,
             source: source,
             outputs: [output],
@@ -194,6 +252,66 @@ enum SharedCommands {
             projectID: nil,
             projectPath: nil
         )
+        await ensureKeptCopy(for: saved, source: source, projectPath: nil)
+    }
+
+    /// Runs the detached `--shared-copy-worker` process for cross-volume real copies so the parent CLI
+    /// command can return immediately while the copy finishes safely under `Originals/.copy.lock`.
+    static func runCopyWorker(entryID: String, sourcePath: String, projectPath: String?) async {
+        guard let uuid = UUID(uuidString: entryID) else { return }
+        let sourceURL = URL(fileURLWithPath: sourcePath).standardizedFileURL
+        await Task.detached(priority: .background) {
+            _ = await SharedOriginalCopies.keepCopy(
+                for: uuid,
+                source: sourceURL,
+                projectPath: projectPath,
+                in: .shared,
+                allowRealCopy: true
+            )
+        }.value
+    }
+
+    /// Waits inline for an APFS clone or reuse of an existing copy; if a cross-volume real copy is
+    /// needed, launches a detached `--shared-copy-worker` (falling back inline only if spawning fails).
+    private static func ensureKeptCopy(for saved: SharedItem?, source: URL, projectPath: String?) async {
+        guard let saved else { return }
+        let outcome = await SharedOriginalCopies.keepCopy(
+            for: saved.id,
+            source: source,
+            projectPath: projectPath,
+            in: .shared,
+            allowRealCopy: false
+        )
+        guard outcome == .needsRealCopy else { return }
+        if !spawnDetachedCopyWorker(entryID: saved.id, source: source, projectPath: projectPath) {
+            _ = await SharedOriginalCopies.keepCopy(
+                for: saved.id,
+                source: source,
+                projectPath: projectPath,
+                in: .shared,
+                allowRealCopy: true
+            )
+        }
+    }
+
+    private static func spawnDetachedCopyWorker(entryID: UUID, source: URL, projectPath: String?) -> Bool {
+        let worker = Process()
+        worker.executableURL = Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL
+        var arguments = ["--shared-copy-worker", entryID.uuidString, source.standardizedFileURL.path]
+        if let projectPath, !projectPath.isEmpty {
+            arguments.append(projectPath)
+        }
+        worker.arguments = arguments
+        worker.standardInput = FileHandle.nullDevice
+        worker.standardOutput = FileHandle.nullDevice
+        worker.standardError = FileHandle.nullDevice
+        worker.qualityOfService = .background
+        do {
+            try worker.run()
+            return true
+        } catch {
+            return false
+        }
     }
 
     // MARK: - Helpers
@@ -254,6 +372,9 @@ enum SharedCommands {
             "projectPath": item.projectPath ?? NSNull(),
             "projectAvailable": resolved.resolvedProjectURL != nil,
             "thumbnailPath": resolved.thumbnailURL?.path ?? NSNull(),
+            "hasKeptCopy": resolved.hasKeptCopy,
+            "keptCopyPath": resolved.keptCopyURL?.path ?? NSNull(),
+            "keptCopyBytes": resolved.keptCopyBytes ?? NSNull(),
         ]
     }
 }

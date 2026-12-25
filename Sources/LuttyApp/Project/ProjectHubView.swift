@@ -717,13 +717,34 @@ private struct ProjectHubSharedSection: View {
 
     var body: some View {
         let visible = showsAll ? items : Array(items.prefix(Self.collapsedCount))
+        let copyBytes = SharedHistoryStore.totalCopiesBytes(in: items)
         VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
             HStack(spacing: LuttyTheme.rowSpacing) {
                 Text("Shared")
                     .font(LuttyTheme.sectionFont)
                     .foregroundStyle(LuttyTheme.primary)
                     .accessibilityAddTraits(.isHeader)
+                if copyBytes > 0 {
+                    Text("Copies use up to \(ByteCountFormatter.string(fromByteCount: copyBytes, countStyle: .file))")
+                        .font(LuttyTheme.captionFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .lineLimit(1)
+                        .accessibilityIdentifier("lutty.project.hub.sharedCopiesSize")
+                }
                 Spacer(minLength: 8)
+                if copyBytes > 0 {
+                    Button("Remove All Copies…") {
+                        workspace.confirmRemoveAllSharedCopies()
+                    }
+                    .buttonStyle(LuttyLinkButtonStyle(quiet: true))
+                    .disabled(isBusy)
+                    .accessibilityLabel("Remove All Kept Copies")
+                    .accessibilityIdentifier("lutty.project.hub.removeAllSharedCopies")
+                    .optionTooltip(
+                        "Remove All Copies…",
+                        detail: "Removes kept copies to free space after asking. Items stay in Shared."
+                    )
+                }
                 if !items.isEmpty {
                     Button("Clear List") {
                         workspace.confirmClearSharedHistory()
@@ -734,7 +755,9 @@ private struct ProjectHubSharedSection: View {
                     .accessibilityIdentifier("lutty.project.hub.clearShared")
                     .optionTooltip(
                         "Clear List",
-                        detail: "Empties this list after asking. Your originals and exported files stay where they are."
+                        detail: copyBytes > 0
+                            ? "Empties this list and deletes kept copies after asking. Your originals and exported files stay where they are."
+                            : "Empties this list after asking. Your originals and exported files stay where they are."
                     )
                 }
             }
@@ -764,6 +787,9 @@ private struct ProjectHubSharedSection: View {
                             onReveal: {
                                 guard !resolved.resolvedOutputURLs.isEmpty else { return }
                                 NSWorkspace.shared.activateFileViewerSelecting(resolved.resolvedOutputURLs)
+                            },
+                            onRemoveCopy: {
+                                workspace.confirmRemoveSharedCopy(resolved)
                             },
                             onRemove: {
                                 workspace.removeSharedItem(resolved.id)
@@ -799,6 +825,7 @@ private struct SharedItemTile: View {
     let isBusy: Bool
     let onOpen: () -> Void
     let onReveal: () -> Void
+    let onRemoveCopy: () -> Void
     let onRemove: () -> Void
 
     @StateObject private var hover = LuttyHoverBox()
@@ -807,7 +834,7 @@ private struct SharedItemTile: View {
 
     var body: some View {
         let item = resolved.item
-        let available = resolved.isOriginalAvailable
+        let available = resolved.canOpen
         let hasOutputs = !resolved.resolvedOutputURLs.isEmpty
         let destination = item.displayDestination
         let detailText: String = if available {
@@ -822,9 +849,15 @@ private struct SharedItemTile: View {
         let statusLine = destination.map { "\($0) · \(detailText)" } ?? detailText
         let accessibilityText = destination.map { "\(item.displayName), \($0), shared \(relativeDate)" }
             ?? "\(item.displayName), shared \(relativeDate)"
-        let availableTooltip = destination.map {
-            "Shared for \($0) \(relativeDate). Click to reopen with the edit it was shared with."
-        } ?? "Shared \(relativeDate). Click to reopen with the edit it was shared with."
+        let availableTooltip: String = if resolved.isOriginalAvailable {
+            destination.map {
+                "Shared for \($0) \(relativeDate). Click to reopen with the edit it was shared with."
+            } ?? "Shared \(relativeDate). Click to reopen with the edit it was shared with."
+        } else {
+            destination.map {
+                "Shared for \($0) \(relativeDate). Original gone; click to reopen from its kept copy."
+            } ?? "Shared \(relativeDate). Original gone; click to reopen from its kept copy."
+        }
 
         VStack(alignment: .leading, spacing: 0) {
             Button(action: onOpen) {
@@ -874,13 +907,19 @@ private struct SharedItemTile: View {
             LuttyIconMenu(
                 title: "Actions for \(item.displayName)",
                 systemImage: "ellipsis",
-                detail: "Open with its shared edit, show the finished file in Finder, or take it off this list."
+                detail: resolved.hasKeptCopy
+                    ? "Open with its shared edit, show the finished file in Finder, remove its copy, or take it off this list."
+                    : "Open with its shared edit, show the finished file in Finder, or take it off this list."
             ) {
                 Button("Open", systemImage: "arrow.up.forward.square", action: onOpen)
                     .disabled(isBusy)
                 Button("Show in Finder", systemImage: "folder", action: onReveal)
                     .disabled(!hasOutputs)
                 Divider()
+                if resolved.hasKeptCopy {
+                    Button("Remove Copy", systemImage: "trash", action: onRemoveCopy)
+                        .disabled(isBusy)
+                }
                 Button("Remove from List", systemImage: "minus.circle", action: onRemove)
                     .disabled(isBusy)
             }

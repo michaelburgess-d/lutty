@@ -347,13 +347,35 @@ def export_quick(cli, root):
     finally:
         subprocess.run(["osascript", "-l", "JavaScript", "-e", clear_pb_js], capture_output=True)
 
-    # Shared list: export a small photo with a look and crop, verify shared list/show/open/remove
-    # in an isolated LUTTY_STATE_DIR, verify a failed export adds nothing, and verify a removed
-    # original fails cleanly while staying on the list.
+    # Shared list & kept copies of originals: export a small photo with a look and crop, verify
+    # deduplication (sharing twice, same bytes at another path, same-size different bytes),
+    # reference-counted removal, restoring from a kept copy after removing the original, and
+    # `shared remove --copy` / `--copies` — all isolated under LUTTY_STATE_DIR.
+    import struct
+    import zlib
+
+    def with_png_note(base_bytes: bytes, tag: bytes) -> bytes:
+        assert base_bytes.endswith(b"\x00\x00\x00\x00IEND\xae\x42\x60\x82")
+        payload = b"LuttyNote\x00" + tag
+        chunk = (
+            struct.pack(">I", len(payload))
+            + b"tEXt"
+            + payload
+            + struct.pack(">I", zlib.crc32(b"tEXt" + payload) & 0xFFFFFFFF)
+        )
+        return base_bytes[:-12] + chunk + base_bytes[-12:]
+
     shared_state = root / "shared-state"
     shared_env = {"LUTTY_STATE_DIR": str(shared_state)}
+    originals_dir = shared_state / "Originals"
     shared_photo = root / "shared-photo.png"
     write_solid_png(shared_photo, 120, 90, (70, 140, 210))
+    base_png = shared_photo.read_bytes()
+    shared_photo_bytes = with_png_note(base_png, b"aaaa")
+    same_size_bytes = with_png_note(base_png, b"bbbb")
+    assert len(shared_photo_bytes) == len(same_size_bytes) and shared_photo_bytes != same_size_bytes
+    shared_photo.write_bytes(shared_photo_bytes)
+
     cli.call("media", "add", shared_photo)
     cli.call("media", "select", shared_photo)
     cli.call("grade", "auto", "off")
@@ -370,11 +392,75 @@ def export_quick(cli, root):
 
     listed = cli.call("shared", "list", without_workspace=True, env_overrides=shared_env)
     assert listed["count"] == 1 and len(listed["items"]) == 1, listed
+    assert listed["totalCopyBytes"] == len(shared_photo_bytes), listed
     shared_entry = listed["items"][0]
     shared_id = shared_entry["id"]
     assert shared_entry["destinationID"] == "whatsapp", shared_entry
     assert shared_entry["originalAvailable"] is True, shared_entry
     assert shared_entry["thumbnailPath"] and Path(shared_entry["thumbnailPath"]).is_file(), shared_entry
+    assert shared_entry["hasKeptCopy"] is True and shared_entry["keptCopyBytes"] == len(shared_photo_bytes), shared_entry
+    first_copy_path = Path(shared_entry["keptCopyPath"])
+    assert first_copy_path.is_file() and first_copy_path.parent.resolve() == originals_dir.resolve(), shared_entry
+
+    # Sharing the same original again (different destination) reuses the single kept copy.
+    second_export = cli.call(
+        "export", "run", root / "shared-out-ig",
+        "--preset", "instagram-feed",
+        env_overrides=shared_env,
+    )
+    assert second_export["failures"] == 0 and len(second_export["jobs"]) == 1, second_export
+    listed_twice = cli.call("shared", "list", without_workspace=True, env_overrides=shared_env)
+    assert listed_twice["count"] == 2 and listed_twice["totalCopyBytes"] == len(shared_photo_bytes), listed_twice
+    second_entry = next(item for item in listed_twice["items"] if item["id"] != shared_id)
+    assert Path(second_entry["keptCopyPath"]).resolve() == first_copy_path.resolve(), listed_twice
+
+    # Identical bytes at another path make no second copy.
+    twin_photo = root / "shared-photo-twin.png"
+    twin_photo.write_bytes(shared_photo_bytes)
+    cli.call("media", "add", twin_photo)
+    cli.call("media", "select", twin_photo)
+    twin_export = cli.call(
+        "export", "run", root / "shared-out-twin",
+        "--preset", "whatsapp",
+        env_overrides=shared_env,
+    )
+    assert twin_export["failures"] == 0, twin_export
+    listed_twin = cli.call("shared", "list", without_workspace=True, env_overrides=shared_env)
+    assert listed_twin["count"] == 3 and listed_twin["totalCopyBytes"] == len(shared_photo_bytes), listed_twin
+    twin_entry = next(item for item in listed_twin["items"] if item["id"] not in {shared_id, second_entry["id"]})
+    assert Path(twin_entry["keptCopyPath"]).resolve() == first_copy_path.resolve(), listed_twin
+
+    # A different file of the exact same size makes a second kept copy.
+    same_size_photo = root / "shared-photo-same-size.png"
+    same_size_photo.write_bytes(same_size_bytes)
+    cli.call("media", "add", same_size_photo)
+    cli.call("media", "select", same_size_photo)
+    same_size_export = cli.call(
+        "export", "run", root / "shared-out-same-size",
+        "--preset", "whatsapp",
+        env_overrides=shared_env,
+    )
+    assert same_size_export["failures"] == 0, same_size_export
+    listed_four = cli.call("shared", "list", without_workspace=True, env_overrides=shared_env)
+    assert listed_four["count"] == 4 and listed_four["totalCopyBytes"] == 2 * len(shared_photo_bytes), listed_four
+    same_size_entry = next(
+        item for item in listed_four["items"]
+        if item["id"] not in {shared_id, second_entry["id"], twin_entry["id"]}
+    )
+    second_copy_path = Path(same_size_entry["keptCopyPath"])
+    assert second_copy_path.is_file() and second_copy_path.resolve() != first_copy_path.resolve(), listed_four
+
+    # Removing one of the entries sharing the first copy keeps the file on disk.
+    cli.call("shared", "remove", twin_entry["id"], without_workspace=True, env_overrides=shared_env)
+    assert first_copy_path.is_file()
+    removed_copy_only = cli.call(
+        "shared", "remove", second_entry["id"], "--copy",
+        without_workspace=True, env_overrides=shared_env,
+    )
+    assert removed_copy_only["removed"] is False and removed_copy_only["removedCopy"] is True, removed_copy_only
+    assert first_copy_path.is_file()
+    cli.call("shared", "remove", second_entry["id"], without_workspace=True, env_overrides=shared_env)
+    assert first_copy_path.is_file()
 
     # A failed export adds nothing to the Shared list.
     broken_photo = root / "broken-shared.jpg"
@@ -388,10 +474,12 @@ def export_quick(cli, root):
     )
     assert failed_export["failures"] == 1, failed_export
     listed_after_fail = cli.call("shared", "list", without_workspace=True, env_overrides=shared_env)
-    assert listed_after_fail["count"] == 1 and listed_after_fail["items"][0]["id"] == shared_id, listed_after_fail
+    assert listed_after_fail["count"] == 2, listed_after_fail
 
-    # `shared show` returns the shared edit, and `shared open` makes a project with an equal edit.
+    # `shared show` returns the shared edit, kept copy metadata and total, and `shared open` preserves the edit.
     shown = cli.call("shared", "show", shared_id, without_workspace=True, env_overrides=shared_env)
+    assert shown["hasKeptCopy"] is True and shown["keptCopyBytes"] == len(shared_photo_bytes), shown
+    assert shown["totalCopyBytes"] == 2 * len(shared_photo_bytes), shown
     assert shown["edit"]["look"] == expected_grade["look"], (shown["edit"], expected_grade)
     assert shown["edit"]["crop"] == expected_grade["crop"], (shown["edit"], expected_grade)
 
@@ -400,7 +488,7 @@ def export_quick(cli, root):
         "shared", "open", shared_id, "--project", reopened_proj,
         without_workspace=True, env_overrides=shared_env,
     )
-    assert Path(opened["projectPath"]).is_dir(), opened
+    assert Path(opened["projectPath"]).is_dir() and opened["restoredFromCopy"] is False, opened
     reopened_grade = cli.call("--project", reopened_proj, "grade", "show", without_workspace=True, env_overrides=shared_env)
     assert reopened_grade["look"] == expected_grade["look"], (reopened_grade, expected_grade)
     assert abs(reopened_grade["strength"] - expected_grade["strength"]) < 1e-6, (reopened_grade, expected_grade)
@@ -408,26 +496,66 @@ def export_quick(cli, root):
     assert reopened_grade["rectangle"] == expected_grade["rectangle"], (reopened_grade, expected_grade)
     assert reopened_grade["auto"] == expected_grade["auto"], (reopened_grade, expected_grade)
 
-    # Removing the original yields a clear error on `shared open` and leaves the entry in the list.
+    # Removing the original and running `shared open` restores the kept copy outside Originals/ with
+    # the same bytes and edit, reuses it on a second open, and keeps the project's file intact after
+    # removing the Shared entry (which deletes the kept copy in Originals/).
     shared_photo.unlink()
+    reopened_from_copy = root / "reopened-from-copy.luttyproj"
+    opened_from_copy = cli.call(
+        "shared", "open", shared_id, "--project", reopened_from_copy,
+        without_workspace=True, env_overrides=shared_env,
+    )
+    assert opened_from_copy["restoredFromCopy"] is True, opened_from_copy
+    restored_path = Path(opened_from_copy["originalPath"])
+    assert restored_path.is_file() and restored_path.read_bytes() == shared_photo_bytes, opened_from_copy
+    assert restored_path.resolve().parent.parent != originals_dir.resolve(), restored_path
+    assert str(originals_dir.resolve()) not in str(restored_path.resolve()), restored_path
+    restored_grade = cli.call("--project", reopened_from_copy, "grade", "show", without_workspace=True, env_overrides=shared_env)
+    assert restored_grade["look"] == expected_grade["look"], (restored_grade, expected_grade)
+    assert abs(restored_grade["strength"] - expected_grade["strength"]) < 1e-6, (restored_grade, expected_grade)
+    assert restored_grade["crop"] == expected_grade["crop"], (restored_grade, expected_grade)
+    assert restored_grade["rectangle"] == expected_grade["rectangle"], (restored_grade, expected_grade)
+
+    # Opening a second time uses the file already put back.
+    reopened_second = root / "reopened-from-copy-2.luttyproj"
+    opened_second = cli.call(
+        "shared", "open", shared_id, "--project", reopened_second,
+        without_workspace=True, env_overrides=shared_env,
+    )
+    assert opened_second["restoredFromCopy"] is False, opened_second
+    assert Path(opened_second["originalPath"]).resolve() == restored_path.resolve(), opened_second
+
+    # Removing the entry deletes its thumbnail and kept copy, while the restored project file stays.
+    thumb_path = Path(shared_entry["thumbnailPath"])
+    removed = cli.call("shared", "remove", shared_id, without_workspace=True, env_overrides=shared_env)
+    assert removed["removed"] is True, removed
+    assert not thumb_path.exists()
+    assert not first_copy_path.exists()
+    assert restored_path.is_file() and restored_path.read_bytes() == shared_photo_bytes
+
+    # Removing the kept copy with `--copy` and deleting the original makes `shared open` fail cleanly
+    # while leaving the entry in the list.
+    removed_second_copy = cli.call(
+        "shared", "remove", same_size_entry["id"], "--copy",
+        without_workspace=True, env_overrides=shared_env,
+    )
+    assert removed_second_copy["removed"] is False and removed_second_copy["removedCopy"] is True, removed_second_copy
+    assert removed_second_copy["totalCopyBytes"] == 0 and not second_copy_path.exists(), removed_second_copy
+    same_size_photo.unlink()
     missing_msg = cli.call(
-        "shared", "open", shared_id, "--project", root / "missing-shared.luttyproj",
+        "shared", "open", same_size_entry["id"], "--project", root / "missing-shared.luttyproj",
         without_workspace=True, env_overrides=shared_env, expected=("E_MEDIA", 1),
     )
     assert "original" in missing_msg.lower(), missing_msg
     assert not (root / "missing-shared.luttyproj").exists()
     still_listed = cli.call("shared", "list", without_workspace=True, env_overrides=shared_env)
     assert still_listed["count"] == 1 and still_listed["items"][0]["originalAvailable"] is False, still_listed
-
-    # `shared remove` removes the entry and its thumbnail.
-    thumb_path = Path(shared_entry["thumbnailPath"])
-    removed = cli.call("shared", "remove", shared_id, without_workspace=True, env_overrides=shared_env)
-    assert removed["removed"] is True, removed
+    cli.call("shared", "remove", same_size_entry["id"], without_workspace=True, env_overrides=shared_env)
     assert cli.call("shared", "list", without_workspace=True, env_overrides=shared_env)["count"] == 0
-    assert not thumb_path.exists()
 
     # Trimmed clip + `export run --enqueue`: Reel creation (`unify run`) adds nothing to Shared,
-    # exporting a trimmed clip via `--enqueue` records one entry, and `shared open` preserves the trim.
+    # exporting a trimmed clip via `--enqueue` records one entry, `shared open` preserves the trim,
+    # and `shared remove --copies` removes all kept copies while keeping entries.
     clip_path = root / "shared-clip.mp4"
     cli.call(
         "unify", "run", clip_path, first, second,
@@ -462,6 +590,9 @@ def export_quick(cli, root):
     assert listed_clip["count"] == 1, listed_clip
     clip_entry = listed_clip["items"][0]
     assert clip_entry["isVideo"] is True and clip_entry["originalAvailable"] is True, clip_entry
+    assert clip_entry["hasKeptCopy"] is True and listed_clip["totalCopyBytes"] == clip_path.stat().st_size, listed_clip
+    clip_copy_path = Path(clip_entry["keptCopyPath"])
+    assert clip_copy_path.is_file()
 
     reopened_clip_proj = root / "reopened-clip.luttyproj"
     cli.call(
@@ -479,6 +610,12 @@ def export_quick(cli, root):
         reopened_timeline, expected_timeline
     )
     assert reopened_timeline["totalDuration"] < full_timeline["totalDuration"] - 0.5, reopened_timeline
+
+    cleared_copies = cli.call("shared", "remove", "--copies", without_workspace=True, env_overrides=shared_env)
+    assert cleared_copies["removedCopies"] == 1 and cleared_copies["totalCopyBytes"] == 0, cleared_copies
+    assert not clip_copy_path.exists()
+    after_clear_copies = cli.call("shared", "list", without_workspace=True, env_overrides=shared_env)
+    assert after_clear_copies["count"] == 1 and after_clear_copies["items"][0]["hasKeptCopy"] is False, after_clear_copies
 
 
 @scenario(name="export_sets", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("export",))

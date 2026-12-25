@@ -31,6 +31,10 @@ public struct SharedItem: Codable, Equatable, Identifiable, Sendable {
     public var outputPaths: [String]
     public var projectID: UUID?
     public var projectPath: String?
+    /// Filename of the kept original inside `Originals/` beside `shared.json`, if one was saved.
+    public var keptCopyFileName: String?
+    /// Recorded byte size of the kept copy when stored.
+    public var keptCopySize: Int64?
     public var edit: LibrarySnapshot.Edit
 
     public init(
@@ -46,6 +50,8 @@ public struct SharedItem: Codable, Equatable, Identifiable, Sendable {
         outputPaths: [String] = [],
         projectID: UUID? = nil,
         projectPath: String? = nil,
+        keptCopyFileName: String? = nil,
+        keptCopySize: Int64? = nil,
         edit: LibrarySnapshot.Edit = LibrarySnapshot.Edit()
     ) {
         self.id = id
@@ -60,6 +66,8 @@ public struct SharedItem: Codable, Equatable, Identifiable, Sendable {
         self.outputPaths = outputPaths
         self.projectID = projectID
         self.projectPath = projectPath
+        self.keptCopyFileName = keptCopyFileName
+        self.keptCopySize = keptCopySize
         self.edit = edit.withoutBookmark()
     }
 
@@ -76,6 +84,8 @@ public struct SharedItem: Codable, Equatable, Identifiable, Sendable {
         case outputPaths
         case projectID
         case projectPath
+        case keptCopyFileName
+        case keptCopySize
         case edit
     }
 
@@ -93,6 +103,8 @@ public struct SharedItem: Codable, Equatable, Identifiable, Sendable {
         outputPaths = try container.decodeIfPresent([String].self, forKey: .outputPaths) ?? []
         projectID = try container.decodeIfPresent(UUID.self, forKey: .projectID)
         projectPath = try container.decodeIfPresent(String.self, forKey: .projectPath)
+        keptCopyFileName = try container.decodeIfPresent(String.self, forKey: .keptCopyFileName)
+        keptCopySize = try container.decodeIfPresent(Int64.self, forKey: .keptCopySize)
         edit = (try container.decodeIfPresent(LibrarySnapshot.Edit.self, forKey: .edit) ?? LibrarySnapshot.Edit()).withoutBookmark()
     }
 
@@ -112,6 +124,8 @@ public struct SharedItem: Codable, Equatable, Identifiable, Sendable {
         }
         try container.encodeIfPresent(projectID, forKey: .projectID)
         try container.encodeIfPresent(projectPath, forKey: .projectPath)
+        try container.encodeIfPresent(keptCopyFileName, forKey: .keptCopyFileName)
+        try container.encodeIfPresent(keptCopySize, forKey: .keptCopySize)
         try container.encode(edit.withoutBookmark(), forKey: .edit)
     }
 
@@ -156,10 +170,16 @@ public struct ResolvedSharedItem: Equatable, Identifiable, Sendable {
     public var resolvedProjectURL: URL?
     /// Existing 320 px thumbnail JPEG next to `shared.json`.
     public var thumbnailURL: URL?
+    /// Existing kept copy in `Originals/` beside `shared.json`, if present on disk.
+    public var keptCopyURL: URL?
+    /// Size on disk of `keptCopyURL`, or `nil` when no copy is kept.
+    public var keptCopyBytes: Int64?
 
     public var isOriginalAvailable: Bool { resolvedOriginalURL != nil }
+    public var hasKeptCopy: Bool { keptCopyURL != nil }
+    public var canOpen: Bool { resolvedOriginalURL != nil || keptCopyURL != nil }
     public var hasOriginalOnThisMac: Bool {
-        (item.originalPath?.isEmpty == false) || item.originalBookmark != nil
+        (item.originalPath?.isEmpty == false) || item.originalBookmark != nil || keptCopyURL != nil
     }
 
     public init(
@@ -168,7 +188,9 @@ public struct ResolvedSharedItem: Equatable, Identifiable, Sendable {
         isOriginalUnmountedVolume: Bool,
         resolvedOutputURLs: [URL],
         resolvedProjectURL: URL?,
-        thumbnailURL: URL?
+        thumbnailURL: URL?,
+        keptCopyURL: URL? = nil,
+        keptCopyBytes: Int64? = nil
     ) {
         self.item = item
         self.resolvedOriginalURL = resolvedOriginalURL
@@ -176,6 +198,8 @@ public struct ResolvedSharedItem: Equatable, Identifiable, Sendable {
         self.resolvedOutputURLs = resolvedOutputURLs
         self.resolvedProjectURL = resolvedProjectURL
         self.thumbnailURL = thumbnailURL
+        self.keptCopyURL = keptCopyURL
+        self.keptCopyBytes = keptCopyBytes
     }
 }
 
@@ -217,6 +241,44 @@ public actor SharedHistoryStore {
 
     public nonisolated var thumbnailsDirectory: URL {
         file.deletingLastPathComponent().appending(path: "shared-thumbnails", directoryHint: .isDirectory)
+    }
+
+    public nonisolated var originalsDirectory: URL {
+        file.deletingLastPathComponent().appending(path: "Originals", directoryHint: .isDirectory)
+    }
+
+    public nonisolated func keptCopyURL(for fileName: String) -> URL? {
+        guard !fileName.isEmpty, fileName != ".", fileName != "..", !fileName.contains("/") else {
+            return nil
+        }
+        return originalsDirectory.appending(path: fileName)
+    }
+
+    public nonisolated func isInsideOriginalsDirectory(_ url: URL) -> Bool {
+        Self.isURL(url, insideDirectory: originalsDirectory)
+    }
+
+    private static func isURL(_ url: URL, insideDirectory directory: URL) -> Bool {
+        let resolvedFile = LibraryPathKey.normalizedFilePath(
+            url.resolvingSymlinksInPath().standardizedFileURL.path
+        )
+        let resolvedDir = LibraryPathKey.normalizedFolderPath(
+            directory.resolvingSymlinksInPath().standardizedFileURL.path
+        )
+        return resolvedFile.hasPrefix(resolvedDir + "/")
+    }
+
+    /// Total bytes across unique kept copies referenced by `entries` (shared copies are counted once).
+    public static func totalCopiesBytes(in entries: [ResolvedSharedItem]) -> Int64 {
+        var seen: Set<String> = []
+        var total: Int64 = 0
+        for entry in entries {
+            guard let name = entry.item.keptCopyFileName,
+                  let bytes = entry.keptCopyBytes,
+                  seen.insert(name).inserted else { continue }
+            total += bytes
+        }
+        return total
     }
 
     private nonisolated var directory: URL { file.deletingLastPathComponent() }
@@ -295,16 +357,17 @@ public actor SharedHistoryStore {
     public func resolvedEntries() -> [ResolvedSharedItem] {
         let items = load()
         let thumbsDir = thumbnailsDirectory
-        return items.map { Self.resolve($0, thumbnailsDirectory: thumbsDir) }
+        let origDir = originalsDirectory
+        return items.map { Self.resolve($0, thumbnailsDirectory: thumbsDir, originalsDirectory: origDir) }
     }
 
     public nonisolated func resolve(_ item: SharedItem) -> ResolvedSharedItem {
-        Self.resolve(item, thumbnailsDirectory: thumbnailsDirectory)
+        Self.resolve(item, thumbnailsDirectory: thumbnailsDirectory, originalsDirectory: originalsDirectory)
     }
 
     /// Resolves `item` for opening, checking file size first and then capture date when both are known.
     public nonisolated func resolveForOpen(_ item: SharedItem) async -> ResolvedSharedItem {
-        await Self.resolveForOpen(item, thumbnailsDirectory: thumbnailsDirectory)
+        await Self.resolveForOpen(item, thumbnailsDirectory: thumbnailsDirectory, originalsDirectory: originalsDirectory)
     }
 
     // MARK: - Mutating
@@ -350,6 +413,10 @@ public actor SharedHistoryStore {
                 }
                 merged.projectID = storedItem.projectID
                 merged.projectPath = storedItem.projectPath
+                if let copyName = storedItem.keptCopyFileName {
+                    merged.keptCopyFileName = copyName
+                    merged.keptCopySize = storedItem.keptCopySize
+                }
                 updated.insert(merged, at: 0)
                 chosenItem = merged
             } else {
@@ -404,11 +471,73 @@ public actor SharedHistoryStore {
         }
     }
 
-    /// Clears all entries and removes their thumbnails under the lock while leaving files from newer versions untouched.
+    /// Clears all entries and removes their thumbnails and kept copies under the lock while leaving
+    /// files from newer versions untouched.
     public func clear() throws {
-        _ = try performLockedMutation(clearAllThumbnails: true) { current in
+        _ = try performLockedMutation(clearAllThumbnails: true, clearAllCopies: true) { current in
             ([], current.map(\.id), nil)
         }
+    }
+
+    /// Attaches a kept copy filename and size to an existing entry under the store lock.
+    /// Verifies the copy file is still present on disk so a concurrent deletion cannot attach a missing file.
+    /// If the entry was already removed and no other entry uses `fileName`, deletes the file under the lock.
+    @discardableResult
+    public func attachKeptCopy(entryID: UUID, fileName: String, size: Int64) throws -> Bool {
+        var attached = false
+        _ = try performLockedMutation { current in
+            var next = current
+            guard let copyURL = keptCopyURL(for: fileName) else {
+                return (next, [], nil)
+            }
+            if let index = next.firstIndex(where: { $0.id == entryID }) {
+                if let actualSize = Self.existingRegularFileSizeNonSymlink(at: copyURL),
+                   actualSize > 0, actualSize == size {
+                    next[index].keptCopyFileName = fileName
+                    next[index].keptCopySize = actualSize
+                    attached = true
+                }
+            } else if !next.contains(where: { $0.keptCopyFileName == fileName }) {
+                removeKeptCopiesBestEffort(for: [fileName])
+            }
+            return (next, [], nil)
+        }
+        return attached
+    }
+
+    /// Removes the kept copy from the entry matching `id` while keeping the entry itself.
+    /// Deletes the underlying file in `Originals/` under the lock if no other entry uses it.
+    @discardableResult
+    public func removeCopy(id: UUID) throws -> Bool {
+        var hadCopy = false
+        _ = try performLockedMutation { current in
+            var next = current
+            if let index = next.firstIndex(where: { $0.id == id }),
+               next[index].keptCopyFileName != nil {
+                next[index].keptCopyFileName = nil
+                next[index].keptCopySize = nil
+                hadCopy = true
+            }
+            return (next, [], nil)
+        }
+        return hadCopy
+    }
+
+    /// Removes all kept copies across every entry while keeping the entries themselves.
+    /// Returns the number of entries that had a copy reference cleared.
+    @discardableResult
+    public func removeAllCopies() throws -> Int {
+        var clearedCount = 0
+        _ = try performLockedMutation(clearAllCopies: true) { current in
+            var next = current
+            for index in next.indices where next[index].keptCopyFileName != nil {
+                next[index].keptCopyFileName = nil
+                next[index].keptCopySize = nil
+                clearedCount += 1
+            }
+            return (next, [], nil)
+        }
+        return clearedCount
     }
 
     // MARK: - Off-Main Capture & Recording
@@ -562,13 +691,20 @@ public actor SharedHistoryStore {
 
     // MARK: - Resolution
 
-    public static func resolve(_ item: SharedItem, thumbnailsDirectory: URL) -> ResolvedSharedItem {
+    public static func resolve(
+        _ item: SharedItem,
+        thumbnailsDirectory: URL,
+        originalsDirectory: URL? = nil
+    ) -> ResolvedSharedItem {
+        let resolvedOriginalsDir = originalsDirectory
+            ?? thumbnailsDirectory.deletingLastPathComponent().appending(path: "Originals", directoryHint: .isDirectory)
         let outputKeys = Set(item.outputPaths.map { LibraryPathKey.normalizedFilePath($0) })
 
         func isUsableOriginal(_ candidate: URL) -> Bool {
             let standardized = candidate.standardizedFileURL
             guard !VolumeSpace.isUnmountedVolumePath(standardized) else { return false }
             guard isExistingRegularFile(at: standardized) else { return false }
+            guard !isURL(standardized, insideDirectory: resolvedOriginalsDir) else { return false }
             let key = LibraryPathKey.normalizedFilePath(standardized.path)
             guard !outputKeys.contains(key) else { return false }
             return matchesRecordedSize(standardized, expected: item.originalFileSize)
@@ -600,19 +736,27 @@ public actor SharedHistoryStore {
             item: item,
             resolvedOriginal: resolvedOriginal,
             isUnmounted: isUnmounted,
-            thumbnailsDirectory: thumbnailsDirectory
+            thumbnailsDirectory: thumbnailsDirectory,
+            originalsDirectory: resolvedOriginalsDir
         )
     }
 
     /// Resolves `item` for opening: checks file size first and then capture date when both are known.
     /// If the file at the old path is not the original, falls through to the bookmark before reporting missing.
-    public static func resolveForOpen(_ item: SharedItem, thumbnailsDirectory: URL) async -> ResolvedSharedItem {
+    public static func resolveForOpen(
+        _ item: SharedItem,
+        thumbnailsDirectory: URL,
+        originalsDirectory: URL? = nil
+    ) async -> ResolvedSharedItem {
+        let resolvedOriginalsDir = originalsDirectory
+            ?? thumbnailsDirectory.deletingLastPathComponent().appending(path: "Originals", directoryHint: .isDirectory)
         let outputKeys = Set(item.outputPaths.map { LibraryPathKey.normalizedFilePath($0) })
 
         func matchesOriginalIdentity(_ candidate: URL) async -> Bool {
             let standardized = candidate.standardizedFileURL
             guard !VolumeSpace.isUnmountedVolumePath(standardized) else { return false }
             guard isExistingRegularFile(at: standardized) else { return false }
+            guard !isURL(standardized, insideDirectory: resolvedOriginalsDir) else { return false }
             let key = LibraryPathKey.normalizedFilePath(standardized.path)
             guard !outputKeys.contains(key) else { return false }
             guard matchesRecordedSize(standardized, expected: item.originalFileSize) else { return false }
@@ -651,7 +795,8 @@ public actor SharedHistoryStore {
             item: item,
             resolvedOriginal: resolvedOriginal,
             isUnmounted: isUnmounted,
-            thumbnailsDirectory: thumbnailsDirectory
+            thumbnailsDirectory: thumbnailsDirectory,
+            originalsDirectory: resolvedOriginalsDir
         )
     }
 
@@ -667,7 +812,8 @@ public actor SharedHistoryStore {
         item: SharedItem,
         resolvedOriginal: URL?,
         isUnmounted: Bool,
-        thumbnailsDirectory: URL
+        thumbnailsDirectory: URL,
+        originalsDirectory: URL
     ) -> ResolvedSharedItem {
         let resolvedOutputs: [URL] = item.outputPaths.compactMap { rawPath in
             guard !rawPath.isEmpty else { return nil }
@@ -687,13 +833,26 @@ public actor SharedHistoryStore {
         let thumbCandidate = thumbnailsDirectory.appending(path: "\(item.id.uuidString).jpg")
         let thumbURL = existingRegularFileNonSymlink(at: thumbCandidate)
 
+        var keptCopyURL: URL?
+        var keptCopyBytes: Int64?
+        if let fileName = item.keptCopyFileName,
+           !fileName.isEmpty, fileName != ".", fileName != "..", !fileName.contains("/") {
+            let candidate = originalsDirectory.appending(path: fileName)
+            if let size = existingRegularFileSizeNonSymlink(at: candidate), size > 0 {
+                keptCopyURL = candidate
+                keptCopyBytes = size
+            }
+        }
+
         return ResolvedSharedItem(
             item: item,
             resolvedOriginalURL: resolvedOriginal,
             isOriginalUnmountedVolume: isUnmounted,
             resolvedOutputURLs: resolvedOutputs,
             resolvedProjectURL: resolvedProject,
-            thumbnailURL: thumbURL
+            thumbnailURL: thumbURL,
+            keptCopyURL: keptCopyURL,
+            keptCopyBytes: keptCopyBytes
         )
     }
 
@@ -755,15 +914,20 @@ public actor SharedHistoryStore {
     }
 
     private static func existingRegularFileNonSymlink(at url: URL) -> URL? {
+        guard let size = existingRegularFileSizeNonSymlink(at: url), size > 0 else { return nil }
+        return url
+    }
+
+    private static func existingRegularFileSizeNonSymlink(at url: URL) -> Int64? {
         var info = Darwin.stat()
         let rc = url.withUnsafeFileSystemRepresentation { path -> Int32 in
             guard let path else { return -1 }
             return Darwin.lstat(path, &info)
         }
-        guard rc == 0, (info.st_mode & S_IFMT) == S_IFREG, info.st_size > 0 else {
+        guard rc == 0, (info.st_mode & S_IFMT) == S_IFREG else {
             return nil
         }
-        return url
+        return Int64(info.st_size)
     }
 
     // MARK: - Thumbnail Files
@@ -811,11 +975,56 @@ public actor SharedHistoryStore {
         }
     }
 
+    private func removeKeptCopiesBestEffort(for fileNames: Set<String>) {
+        guard !fileNames.isEmpty else { return }
+        for fileName in fileNames {
+            guard let url = keptCopyURL(for: fileName) else { continue }
+            url.withUnsafeFileSystemRepresentation { path in
+                if let path { _ = Darwin.unlink(path) }
+            }
+        }
+    }
+
+    private func removeAllKeptCopiesBestEffort() {
+        let dir = originalsDirectory
+        guard let files = try? FileManager.default.contentsOfDirectory(
+            at: dir,
+            includingPropertiesForKeys: nil
+        ) else { return }
+        let copyWorkerActive = isCopyLockHeld()
+        for url in files {
+            let name = url.lastPathComponent
+            // Keep the copy serialisation lock file intact, and never unlink an active worker's temp file.
+            guard name != ".copy.lock" else { continue }
+            if copyWorkerActive, name.hasPrefix(".shared-copy-") && name.hasSuffix(".tmp") {
+                continue
+            }
+            url.withUnsafeFileSystemRepresentation { path in
+                if let path { _ = Darwin.unlink(path) }
+            }
+        }
+    }
+
+    private func isCopyLockHeld() -> Bool {
+        let copyLock = originalsDirectory.appending(path: ".copy.lock")
+        let fd = copyLock.withUnsafeFileSystemRepresentation { path -> Int32 in
+            guard let path else { return -1 }
+            return Darwin.open(path, O_RDWR | O_NOFOLLOW | O_CLOEXEC)
+        }
+        guard fd >= 0 else { return false }
+        defer { _ = Darwin.close(fd) }
+        if Darwin.flock(fd, LOCK_EX | LOCK_NB) == 0 {
+            return false
+        }
+        return errno == EWOULDBLOCK
+    }
+
     // MARK: - Hardened Atomic I/O
 
     private func performLockedMutation(
         thumbnailJPEG: Data? = nil,
         clearAllThumbnails: Bool = false,
+        clearAllCopies: Bool = false,
         _ transform: ([SharedItem]) -> (next: [SharedItem], removedIDs: [UUID], thumbnailID: UUID?)
     ) throws -> [SharedItem] {
         try Self.validateNotSymlink(at: directory, expectDirectory: true)
@@ -855,6 +1064,14 @@ public actor SharedHistoryStore {
                         removeAllThumbnailsBestEffort()
                     } else {
                         removeThumbnailsBestEffort(for: removedIDs)
+                    }
+                    let previousCopies = Set(current.compactMap(\.keptCopyFileName))
+                    let liveCopies = Set(next.compactMap(\.keptCopyFileName))
+                    if clearAllCopies {
+                        removeAllKeptCopiesBestEffort()
+                    } else {
+                        let unreferenced = previousCopies.subtracting(liveCopies)
+                        removeKeptCopiesBestEffort(for: unreferenced)
                     }
                     if let thumbnailJPEG, !thumbnailJPEG.isEmpty,
                        let thumbID = outcome.thumbnailID,

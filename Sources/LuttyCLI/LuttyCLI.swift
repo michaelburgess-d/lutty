@@ -26,6 +26,12 @@ struct LuttyCLI {
                 try await ExportQueue.run(workspace)
                 return
             }
+            if args.first == "--shared-copy-worker", (3...4).contains(args.count) {
+                let workerArgs = Array(args.dropFirst())
+                let projectPath = workerArgs.count == 3 && !workerArgs[2].isEmpty ? workerArgs[2] : nil
+                await SharedCommands.runCopyWorker(entryID: workerArgs[0], sourcePath: workerArgs[1], projectPath: projectPath)
+                return
+            }
             while let argument = args.first {
                 if argument == "--json" {
                     forceJSON = true
