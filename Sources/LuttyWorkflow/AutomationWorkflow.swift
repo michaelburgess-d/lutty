@@ -34,8 +34,9 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
     /// Version 18 adds visual workflow DAG graphs (`WorkflowGraph`), conditional branching, and export routing.
     /// Version 19 adds cut-boundary transitions, Clip Motion keyframes, creative Video FX spans, time-ranged
     /// style layers, and styled/animated text overlays.
+    /// Version 20 adds per-shot timeline volume changes.
     public static let graphVersion = 18
-    public static let currentVersion = 19
+    public static let currentVersion = 20
 
     public enum MomentsAction: Codable, Equatable, Sendable {
         case findMoments(force: Bool = false)
@@ -87,6 +88,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
     public let id: UUID
     /// The oldest format that holds this workflow.
     public var version: Int {
+        if allSteps.contains(where: \.usesShotVolumes) { return 20 }
         if allSteps.contains(where: \.usesVideoFXOrTransitions) { return 19 }
         if graph != nil { return Self.graphVersion }
         if steps.contains(where: \.changesRetouchOperations) { return 17 }
@@ -131,6 +133,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
     private let mislabelledRetouchOperations: Bool
     private let mislabelledGraph: Bool
     private let mislabelledVideoFXOrTransitions: Bool
+    private let mislabelledShotVolumes: Bool
     public var name: String
     /// Edits and analysis requests replayed on each file.
     public var steps: [AutomationStep]
@@ -169,6 +172,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         self.mislabelledRetouchOperations = false
         self.mislabelledGraph = false
         self.mislabelledVideoFXOrTransitions = false
+        self.mislabelledShotVolumes = false
         self.name = name
         self.steps = steps
         self.unify = unify
@@ -214,6 +218,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
             mislabelledRetouchOperations = false
             mislabelledGraph = false
             mislabelledVideoFXOrTransitions = false
+            mislabelledShotVolumes = false
             return
         }
         if declaredVersion >= 6 {
@@ -264,6 +269,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         mislabelledGraph = declaredVersion < Self.graphVersion && graph != nil
         let decodedAllSteps = graph?.allSteps ?? steps
         mislabelledVideoFXOrTransitions = declaredVersion < 19 && decodedAllSteps.contains(where: \.usesVideoFXOrTransitions)
+        mislabelledShotVolumes = declaredVersion < 20 && decodedAllSteps.contains(where: \.usesShotVolumes)
     }
 
     /// Version 1 workflows encode exactly as before: `id`, `version`, `name` and `steps`.
@@ -471,6 +477,9 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         }
         guard !mislabelledVideoFXOrTransitions else {
             throw LuttyError.message("Transitions, clip motion, video FX, time-ranged layers, and animated text need a version 19 workflow.")
+        }
+        guard !mislabelledShotVolumes else {
+            throw LuttyError.message("Per-shot volume changes need a version 20 workflow.")
         }
         guard !mislabelledGraph else {
             throw LuttyError.message("Workflow graphs need a version \(Self.graphVersion) workflow.")
@@ -1160,6 +1169,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
         if text?.upserts.contains(where: { $0.hasAnimation || $0.backingStyle != .none || $0.strokeWidth > 0 || $0.shadowOpacity > 0 }) == true { return true }
         return false
     }
+    fileprivate var usesShotVolumes: Bool { timeline?.usesShotVolumes == true }
     fileprivate var usesDepth: Bool {
         if depth != nil { return true }
         if styles?.upserts.contains(where: { $0.smartMask?.kind == .depth }) == true { return true }

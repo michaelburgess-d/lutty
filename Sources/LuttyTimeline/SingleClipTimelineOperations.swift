@@ -226,6 +226,34 @@ public enum SingleClipShotNaming {
         return String(format: "%.2f×", locale: posix, safe)
     }
 
+    /// Shared disabled reasons for Shot Volume controls and timeline spans (Plan 140).
+    public static let noAudioShotVolumeDisabledReason = "This clip has no audio track."
+    public static let removedAudioShotVolumeDisabledReason = "Audio track is removed."
+    public static let silentShotVolumeDisabledReason =
+        "This shot is Silent. Choose Keep Pitch or Change Pitch to change its volume."
+
+    /// Formats a shot volume in decibels with one decimal place (`"+4.0 dB"`, `"−3.0 dB"`, `"0.0 dB"`).
+    public static func formatVolume(_ dB: Double) -> String {
+        guard dB.isFinite else { return "0.0 dB" }
+        let rounded = (dB * 10).rounded() / 10
+        let magnitude = String(format: "%.1f", locale: posix, abs(rounded))
+        if rounded > 0 { return "+\(magnitude) dB" }
+        if rounded < 0 { return "−\(magnitude) dB" }
+        return "0.0 dB"
+    }
+
+    /// VoiceOver reading for a shot volume: `"plus 4 decibels"`, `"minus 2.5 decibels"`, `"0 decibels"`.
+    public static func spokenVolume(_ dB: Double) -> String {
+        let rounded = NLEShotVolumeGeometry.roundedGainDB(dB)
+        if rounded == 0 { return "0 decibels" }
+        let magnitude = abs(rounded)
+        let number = magnitude == magnitude.rounded()
+            ? String(Int(magnitude.rounded()))
+            : String(format: "%.1f", locale: posix, magnitude)
+        let unit = magnitude == 1 ? "decibel" : "decibels"
+        return rounded > 0 ? "plus \(number) \(unit)" : "minus \(number) \(unit)"
+    }
+
     /// Live trim tooltip while dragging a shot edge (`UX-080`):
     /// `"Shot 2 · 2.40 s → 2.12 s · −7 frames"`.
     public static func trimTooltip(
@@ -713,16 +741,25 @@ public enum SingleClipTimelineOperations {
             beforeSegmentID: parsed.beforeID,
             sourceDuration: sourceCMTime
         ) else { return nil }
-        let leftTitle = segments.first(where: { $0.id == parsed.afterID })
+        let leftSegment = segments.first(where: { $0.id == parsed.afterID })
+        let rightSegment = segments.first(where: { $0.id == parsed.beforeID })
+        let leftTitle = leftSegment
             .map { SingleClipShotNaming.shortTitle(for: $0, in: segments) } ?? "Shot"
-        let rightTitle = segments.first(where: { $0.id == parsed.beforeID })
+        let rightTitle = rightSegment
             .map { SingleClipShotNaming.shortTitle(for: $0, in: segments) } ?? "Shot"
-        let resume = segments.first(where: { $0.id == parsed.afterID })?.end ?? 0
+        let resume = leftSegment?.end ?? 0
+        let leftGain = timeline.shotVolume(segmentID: parsed.afterID) ?? leftSegment?.gainDB ?? 0
+        let rightGain = timeline.shotVolume(segmentID: parsed.beforeID) ?? rightSegment?.gainDB ?? 0
+        let confirmation = if leftGain != rightGain {
+            "Removed the cut. The shot uses \(leftTitle)'s volume, \(SingleClipShotNaming.formatVolume(leftGain)) — ⌘Z restores it."
+        } else {
+            "Removed cut between \(leftTitle) and \(rightTitle) — ⌘Z restores it."
+        }
         return ActionOutcome(
             timeline: healed.timeline,
             actionName: "Remove Cut",
             editedPlayheadTime: resume,
-            confirmation: "Removed cut between \(leftTitle) and \(rightTitle) — ⌘Z restores it."
+            confirmation: confirmation
         )
     }
 
@@ -778,6 +815,7 @@ public enum SingleClipTimelineOperations {
             var audioMode: SegmentAudioSpeedMode?
             var slowMotionMethod: SlowMotionMethod?
             var isConformed: Bool?
+            var gainDB: Double?
             var holdID: UUID?
             var holdDurationValue: Int64?
             var holdDurationTimeScale: Int32?

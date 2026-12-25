@@ -147,9 +147,11 @@ struct CompositePlannerTests {
         project.audio.sourceLevels["scr"] = 0.5
         let planWithScreen = try CompositePlanner.plan(project)
         #expect(Set(planWithScreen.audioVoices.map(\.sourceID)) == ["voice", "scr", "music"])
+
+        checkSourceEditOverrides()
     }
 
-    @Test func sourceEditOverridesCaptureLogSceneRenderingAndPresetCrop() {
+    private func checkSourceEditOverrides() {
         var neutral = Grade()
         #expect(CompositeSourceEditOverrides.from(grade: neutral).isEmpty)
         #expect(CompositeSourceEditOverrides.from(grade: neutral).effectiveVisualGrade() == nil)

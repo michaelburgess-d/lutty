@@ -42,6 +42,7 @@ Not in this round: the 30-minute recording check and the camera, drone and phone
 ## Keep moving
 
 - **At most two delegates at once** per stream, in your own worktree with separate files. Delegates edit. **They don't build, test, commit or edit docs**, unless the brief says otherwise. The manager builds once for all of them.
+- **Keep the next plan moving.** While your worktree builds, tests or waits for review, have at least one delegate writing the next plan or stage in its own worktree (`isolation: "worktree"`, based on your stream branch). It edits and commits on its own branch, and doesn't build. You merge that branch into the stream after the current milestone, then build once. Write code yourself only when it is smaller than the brief would be.
 - **Never idle.** While a delegate or build runs, write the next brief, read the next plan or check a diff. End your turn only when nothing else can be done until a delegate returns.
 - **Decide, don't ask.** Take the plan's recommended choice, or the simplest one that fits `DECISIONS.md`, and note it in your report. Only a decision that is expensive to reverse goes to the coordinator, and work continues on something else meanwhile.
 - **Plans can be out of date.** v2.2.0 already fixed some of what they describe. Check the code before building, and skip what is done.

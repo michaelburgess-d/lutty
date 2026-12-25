@@ -7,9 +7,9 @@ extension Workspace {
     /// Where the exports go: the project's folder for them, or the one the person chose.
     func finishFolder(for photo: URL) -> URL { exportDirectory ?? defaultExportDirectory(for: photo, batch: false) }
 
-    /// Queues `list` as separate files for `destination`, as the slides of a carousel, or both, in one export. It takes
+    /// Queues `list` as separate files for each of `destinations`, as the slides of a carousel, or both, in one export. It takes
     /// no files from the Export tab and changes nothing there. `auto` gives a measurement that is known already.
-    func exportFinished(_ list: [URL], to destination: FinishDestination?, slides frame: CarouselFrame?,
+    func exportFinished(_ list: [URL], to destinations: Set<FinishDestination>, slides frame: CarouselFrame?,
                         auto: (URL, Grade) -> AutoAdjustment?) -> (files: Set<UUID>, slides: Set<UUID>, folder: URL?)? {
         finishPendingRetouchCommits()
         let models = modelPreflightReport(for: list)
@@ -48,37 +48,36 @@ extension Workspace {
         }
 
         var names = ExportNames(reserving: reservedExportDestinations), files: [AppExportJob] = [], slides: [AppExportJob] = []
-        if let destination {
+        var bases: Set<URL> = []
+        for destination in FinishDestination.allCases where destinations.contains(destination) {
             for source in ready {
                 let grade = resolvedGrade(for: source)
                 let chosen = destination.preset(for: grade.finishCrop, isVideo: GradeEngine.isVideo(source))
                 let settings = settings.merging(chosen.settings) { $1 }
                 guard let preset = ExportTarget(rawValue: chosen.id),
                       let format = (try? ProductionExport.outputExtensions(source: source, preset: chosen.id, settings: settings))?.first else { continue }
-                let folder = finishFolder(for: source)
+                var folder = finishFolder(for: source)
+                bases.insert(folder)
+                if destinations.count > 1 { folder.append(path: destination.folderName, directoryHint: .isDirectory) }
                 guard make(folder) else { return nil }
-                let name = source.deletingPathExtension().lastPathComponent + "__" + ProductionExport.presetFilenameSlug(chosen.id)
+                let name = source.deletingPathExtension().lastPathComponent + "__" + destination.rawValue
                 files.append(job(source, to: names.allocate(folder.appending(path: "\(name).\(format)")), grade, preset: preset, fills: chosen.fills, settings,
                                  kind: .files))
             }
         }
         var folder: URL?
         if let frame, ready.count >= CarouselBatchPlan.minimumSlideCount {
-            var options = CarouselBatchOptions(frame: frame)
             let name = Self.sanitisedExportStem(activeProject?.displayName, fallback: first.deletingPathExtension().lastPathComponent)
             let place = resolvedCarouselOutputFolder(for: first, preferredSubfolderName: "\(name)-carousel")
-            let plan = CarouselBatchPlan.resolve(sources: Array(ready.prefix(CarouselBatchPlan.maximumSlideCount)), directory: place, options: options,
+            let plan = CarouselBatchPlan.resolve(sources: Array(ready.prefix(CarouselBatchPlan.maximumSlideCount)), directory: place, options: CarouselBatchOptions(frame: frame),
                                                  reserving: reservedExportDestinations, extraSettings: settings)
             guard make(place) else { return nil }
             folder = place
-            options.aspect = "set"
             for slide in plan.slides {
                 guard let preset = ExportTarget(rawValue: slide.preset) else { continue }
                 let grade = resolvedGrade(for: slide.source)
-                // One cropped to the shape of the slide fills it. Any other is shown whole.
-                let fills = grade.finishCrop.map { $0.shape.ratio == frame.ratio } ?? false
-                slides.append(job(slide.source, to: slide.destination, grade, preset: preset, fills: fills,
-                                  fills ? options.presetAndSettings(for: slide.source, extraSettings: settings).settings : slide.settings,
+                let made = CarouselBatchOptions.finishSlide(slide.source, grade, frame: frame, extraSettings: settings)
+                slides.append(job(slide.source, to: slide.destination, grade, preset: preset, fills: made.fills, made.settings,
                                   kind: .carousel, folder: place))
             }
         }
@@ -91,10 +90,10 @@ extension Workspace {
         let name = FinishWords.things(makes, count: files.count, noun: FinishScreen.noun(of: files.map(\.source)))
         if jobs.count > 1 {
             // One press is one thing, whatever it makes.
-            let group = UUID(), common = folders.count == 1 ? folders.first : nil
+            let group = UUID(), common = bases.count == 1 ? bases.first : nil
             for index in jobs.indices {
                 jobs[index].groupID = group
-                jobs[index].groupName = slides.isEmpty ? "\(name) · \(destination?.title ?? "")" : name.prefix(1).capitalized + name.dropFirst()
+                jobs[index].groupName = slides.isEmpty ? "\(name) · \(FinishDestination.title(of: destinations))" : name.prefix(1).capitalized + name.dropFirst()
                 if jobs[index].groupKind == .files { jobs[index].groupDirectory = common }
             }
         } else {
@@ -104,8 +103,4 @@ extension Workspace {
         if ready.count < list.count { finish.say("\(list.count - ready.count) left out, because they need an on-device model.") }
         return (Set(files.map(\.id)), Set(slides.map(\.id)), folder)
     }
-}
-
-private extension CarouselFrame {
-    var ratio: CGFloat { CGFloat(width) / CGFloat(height) }
 }

@@ -7,8 +7,7 @@ import simd
 @testable import LuttyGeneration
 
 @Suite(.timeLimit(.minutes(1))) struct GenerationReferenceTests {
-    private static let samples = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-        .deletingLastPathComponent().appending(path: "Samples")
+    private static let samples = repositoryRoot.appending(path: "Samples")
 
     enum Look: CaseIterable {
         case technicalLUT, adjustments

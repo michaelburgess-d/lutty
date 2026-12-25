@@ -333,7 +333,7 @@ struct WorkspaceOperation {
                 throw CLIError.failed("E_OPERATION", error.localizedDescription)
             }
             return (["saved": RecipeLibraryCommands.describe(saved), "recipe": try json(saved.recipe)], nil)
-        case "timeline list", "timeline split", "timeline speed", "timeline ramp", "timeline conform", "timeline freeze",
+        case "timeline list", "timeline split", "timeline speed", "timeline volume", "timeline ramp", "timeline conform", "timeline freeze",
              "timeline trim", "timeline remove-cut", "timeline close-gap", "timeline delete", "timeline reset",
              "timeline transition set", "timeline transition clear", "timeline audio-split set":
             return try await editTimeline()

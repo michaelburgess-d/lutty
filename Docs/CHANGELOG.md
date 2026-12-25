@@ -5,6 +5,14 @@ Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet u
 ## Unreleased
 
 - **Files, a carousel and a Reel in one press** — Style & Send now takes your five-star videos too, and makes separate files, numbered slides and a short Reel together.
+- **Put files in order** — Drag files in Style & Send, or press ⌥← and ⌥→, to set the order of the carousel and Reel, and see each file as its slide or Reel shot.
+- **Match Light** — Press M in Style & Send to give the other files the light of one, and each keeps its own look.
+- **Send to several places** — One export can go to more than one place, each in its own folder, with short names such as `photo-1__web.jpg`.
+- **Exports are checked** — Every photo and video is checked before it is delivered, and a faulty file never replaces a good one. Activity shows what was checked, and Inspect plays through the whole file.
+- **Undo a relink** — Relinking a file or folder can be undone, and one that was interrupted finishes when the project next opens.
+- **Find a missing file in a Composite** — Find File… relinks a source that has moved.
+- **Cancel Save As** — Saving a copy can be cancelled, and it includes files that only a Reel or Composite uses.
+- **Masks say where they stop** — Warnings say when in a clip the subject isn't found, and Next Mask Problem goes to each place.
 
 ## v2.2.0 — 2026-12-23
 

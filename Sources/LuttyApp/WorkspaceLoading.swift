@@ -1124,8 +1124,9 @@ extension Workspace {
         let url = url.map(picturePairs.shown)
         if page == .generation, generationLoaded, url != nil { generation.clearJobPreview() }
         guard selection != url else { return }
-        // A number still being typed, or a held key, belongs to the file on screen.
+        // A number still being typed, a held key or a drag on the timeline belongs to the file on screen.
         LuttyOpenEdits.finish()
+        nleTimelineState.drag.cancel()
         if url != nil, cropDraftNeedsConfirmation {
             leaveCropOrConfirm { [weak self] in
                 self?.select(url)
@@ -1403,7 +1404,7 @@ extension Workspace {
             do {
                 let prepared = try await MediaFormats.prepareVideoWithWarnings(url)
                 try Task.checkCancellation()
-                let readsFrameTimes = timeline.hasEdits && !timeline.hasRetimeEdits
+                let readsFrameTimes = timeline.withoutShotVolumes.hasEdits && !timeline.hasRetimeEdits
                 // The exact cuts need a second read of the file, so start it beside the first.
                 if readsFrameTimes, selection == url, knownExactSegments(for: url, timeline: timeline) == nil {
                     startFrameTimeline(for: url)
@@ -1435,7 +1436,7 @@ extension Workspace {
                 let snappedSegments: [TimelineSegment]
                 if let carrier {
                     snappedSegments = carrier.snappedSegments
-                } else if timeline.hasEdits {
+                } else if timeline.withoutShotVolumes.hasEdits {
                     try Task.checkCancellation()
                     guard selection == url else { return }
                     snappedSegments = try await exactSegments(for: url, timeline: timeline)
@@ -1607,7 +1608,7 @@ extension Workspace {
             cancelSnappedShotSegmentsLoad()
             return
         }
-        if !timeline.hasEdits {
+        if !timeline.withoutShotVolumes.hasEdits {
             cancelSnappedShotSegmentsLoad()
             if Self.isShotTimelineTime(sourceDurationTime), sourceDurationTime > .zero {
                 cacheSnappedShotSegments(timeline.segments(sourceDuration: sourceDurationTime),

@@ -55,7 +55,7 @@ final class CompositeEditedSoundPlayer {
     func update(voices planned: [CompositePlannedAudioVoice], urls: [String: URL]) {
         var requests: [String: Request] = [:]
         for voice in planned {
-            guard let timeMap = voice.timeMap, !timeMap.transitions.isEmpty, let url = urls[voice.sourceID] else { continue }
+            guard let timeMap = voice.timeMap, CompositeEditedSound.isNeeded(for: timeMap), let url = urls[voice.sourceID] else { continue }
             requests[voice.sourceID] = Request(url: url, timeMap: timeMap, audioEdits: voice.audioEdits)
         }
         for (id, voice) in voices where requests[id] != voice.request {
@@ -83,7 +83,7 @@ final class CompositeEditedSoundPlayer {
                 } catch {
                     guard !Task.isCancelled, let self else { return }
                     let text = FailureText(
-                        doing: "play the transitions in the sound of \(request.url.lastPathComponent)", error: error).text
+                        doing: "play the edited sound of \(request.url.lastPathComponent)", error: error).text
                     self.failure = text
                     self.onFailure?(text)
                 }

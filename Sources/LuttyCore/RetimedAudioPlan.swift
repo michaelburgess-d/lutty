@@ -80,6 +80,8 @@ package struct RetimedAudioPlan: Sendable {
         }
 
         package fileprivate(set) var run: Run
+        /// The shots whose volume this sound has, however far it runs past its cut.
+        package let levelRange: Range<Int64>
         package fileprivate(set) var fadeIn: Fade?
         package fileprivate(set) var fadeOut: Fade?
 
@@ -100,11 +102,14 @@ package struct RetimedAudioPlan: Sendable {
     /// The runs as they sound with the timeline's transitions: overlapping, and mixed together. Nil when no
     /// transition reaches the sound, so `runs` play one after another.
     package let voices: [Voice]?
+    /// The shots' volumes. Runs merge across a split whatever their volumes, so a pitch run never restarts for one.
+    package let levels: ShotLevels
 
     /// `transitions` carry each dissolve's crossfade, and sound that starts early or ends late. A silent shot, a hold
-    /// or a gap has no sound of its own, but the shot beside it still fades across the join.
+    /// or a gap has no sound of its own, but the shot beside it still fades across the join. `levels` replaces the
+    /// volumes in `segments`, for a preview whose volumes changed since.
     package init(segments: [TimelineSegment], trackRange: CMTimeRange, sampleRate: Double,
-                 transitions: [ResolvedTransitionSpan] = []) throws {
+                 transitions: [ResolvedTransitionSpan] = [], levels: ShotLevels? = nil) throws {
         guard let scale = Int32(exactly: sampleRate), scale > 0 else {
             throw LuttyError.message("Retimed audio requires a positive integer sample rate.")
         }
@@ -145,6 +150,7 @@ package struct RetimedAudioPlan: Sendable {
         self.sampleRate = scale
         self.totalFrames = total
         self.runs = runs
+        self.levels = levels ?? ShotLevels(segments: segments)
         let first = try Self.frame(trackStart, at: scale, rounding: .roundTowardPositiveInfinity)
         let last = try Self.frame(trackEnd, at: scale, rounding: .roundTowardNegativeInfinity)
         voices = try Self.voices(of: shots, runs: runs, track: first..<max(first, last), scale: scale,
@@ -186,7 +192,7 @@ package struct RetimedAudioPlan: Sendable {
     private static func voices(of shots: [Shot], runs: [Run], track: Range<Int64>, scale: Int32,
                                transitions: [ResolvedTransitionSpan]) throws -> [Voice]? {
         guard !transitions.isEmpty, shots.count > 1 else { return nil }
-        var voices: [Voice?] = runs.map { $0.sourceFrames == nil ? nil : Voice(run: $0) }
+        var voices: [Voice?] = runs.map { $0.sourceFrames == nil ? nil : Voice(run: $0, levelRange: $0.editedFrames) }
         var crosses = false
         for index in 1..<shots.count {
             let (outgoing, incoming) = (shots[index - 1], shots[index])

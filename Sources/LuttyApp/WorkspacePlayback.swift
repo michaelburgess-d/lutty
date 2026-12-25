@@ -175,6 +175,12 @@ extension Workspace {
         return grade.timeline.resolvedTransitions(sourceDuration: sourceDuration)
     }
 
+    /// The volume of each shot in the open clip. Read from the grade, because cached shots may hold earlier volumes.
+    var playbackLevels: ShotLevels {
+        guard grade.timeline.changesShotLevels else { return .none }
+        return ShotLevels(segments: snappedShotSegments ?? timelineSegments, timeline: grade.timeline)
+    }
+
     func refreshAudioMix() {
         updatePlayerMute()
         audioMixTask?.cancel()
@@ -190,8 +196,9 @@ extension Workspace {
         )
         let edits = audioEdits.resolvingLoudnessTarget(previewLoudnessTarget)
         let resolvedTransitions = playbackTransitions
+        let levels = playbackLevels
         let cachedAnalysis = edits.normalizeLoudness
-            ? loudnessAnalysis.flatMap { $0.matches(source, edits: edits, transitions: resolvedTransitions) ? $0 : nil }
+            ? loudnessAnalysis.flatMap { $0.matches(source, edits: edits, levels: levels, transitions: resolvedTransitions) ? $0 : nil }
             : nil
 
         // RNNoise and Apple Sound Isolation set the chain's latency, so turning one on for the
@@ -199,7 +206,7 @@ extension Workspace {
         // transitions or J/L split offsets also rebuilds the tap's boundary crossfade plan.
         let transitionsMatch = audioPlaybackTransitions == resolvedTransitions
         let currentSession = (audioPlaybackItem === item && transitionsMatch) ? audioPlaybackSession : nil
-        let existingSession = currentSession?.update(edits: edits, analysis: cachedAnalysis) == true ? currentSession : nil
+        let existingSession = currentSession?.update(edits: edits, levels: levels, analysis: cachedAnalysis) == true ? currentSession : nil
         let needsAnalysis = edits.normalizeLoudness && !edits.silencesTrack && cachedAnalysis == nil
         guard existingSession == nil || needsAnalysis else { return }
 
@@ -214,12 +221,13 @@ extension Workspace {
                     var initialEdits = edits
                     if needsAnalysis { initialEdits.normalizeLoudness = false }
                     let built = if let carrier {
-                        try await carrier.replacingAudio(edits: initialEdits, analysis: cachedAnalysis,
+                        try await carrier.replacingAudio(edits: initialEdits, levels: levels, analysis: cachedAnalysis,
                                                          startingAt: queuedSeek?.time ?? activeSeek ?? item.currentTime())
                     } else {
                         try await AudioEditing.playbackSession(
                             for: item.asset,
                             edits: initialEdits,
+                            levels: levels,
                             analysis: cachedAnalysis,
                             transitions: resolvedTransitions
                         )
@@ -237,14 +245,19 @@ extension Workspace {
                 measuringLoudness = true
                 defer { if player.currentItem === item { measuringLoudness = false } }
                 try await Task.sleep(for: .milliseconds(80))
-                let analysis = try await AudioEditing.measureLoudness(for: source, edits: edits,
+                let analysis = try await AudioEditing.measureLoudness(for: source, edits: edits, levels: levels,
                                                                       transitions: resolvedTransitions)
                 guard !Task.isCancelled, player.currentItem === item else { return }
                 loudnessAnalysis = analysis
                 succeeded(doing: "measure this clip’s loudness")
-                session.update(edits: edits, analysis: analysis)
+                if analysis == nil {
+                    session.updateWithoutLoudness(edits: edits, levels: levels)
+                } else {
+                    session.update(edits: edits, levels: levels, analysis: analysis)
+                }
             } catch {
                 guard !Task.isCancelled, player.currentItem === item else { return }
+                if audioPlaybackItem === item { audioPlaybackSession?.updateWithoutLoudness(edits: edits, levels: levels) }
                 report(error, doing: "measure this clip’s loudness", unaffected: "It still plays, without Normalise Loudness.")
             }
         }
@@ -456,7 +469,9 @@ extension Workspace {
         next.keepTimedItemsInStep(from: previousTimeline, sourceDuration: sourceDurationTime)
         edit("Reset All Cuts", scope: .timeline, grade: next, resetCuts: true)
         selectedTimelineSegment = nil
-        reloadTimeline(url, at: originalTime)
+        if previousTimeline.withoutShotVolumes.hasEdits {
+            reloadTimeline(url, at: originalTime)
+        }
     }
 
     func reloadTimeline(_ url: URL, at time: Double) {

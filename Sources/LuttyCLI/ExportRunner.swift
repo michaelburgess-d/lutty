@@ -55,7 +55,8 @@ enum ExportRunner {
             let identity: UnifyFileIdentity
             var warnings: [String] = []
             let delivery: DeliveryRecord
-            if recipe.preset == "prototype", !grade.timeline.changesPlayback, grade.shotGrades.isEmpty {
+            if recipe.preset == "prototype", !grade.timeline.changesPlayback, !grade.timeline.changesShotLevels,
+               grade.shotGrades.isEmpty {
                 let render = Render()
                 let prepared = try await render.prepare(grade, source: job.file)
                 if GradeEngine.isVideo(source) {

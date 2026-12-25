@@ -1,5 +1,6 @@
 import Foundation
 import LuttyCore
+import LuttyProject
 
 /// The finishing screen (plan 188): every five-star photo with one look, Auto and crop, and one button to send them.
 @MainActor
@@ -14,6 +15,40 @@ extension Workspace {
     var finishUnavailableReason: String? {
         guard hasActiveProject else { return "Open or start a project first" }
         return media.isEmpty ? "Add photos or videos first" : nil
+    }
+
+    // MARK: - The order
+
+    private static let finishOrderKey = "style-and-send"
+    /// The order the project keeps for Style & Send. Empty until something is moved.
+    private var finishOrder: [String] { libraryGlobal.profileGridOrder?[Self.finishOrderKey] ?? [] }
+
+    /// The five-star files in the order they were put in, and new ones after them as the library has them.
+    var finishPicks: [URL] {
+        let picks = pickedMedia, order = finishOrder
+        guard !order.isEmpty else { return picks }
+        let places = Dictionary(order.enumerated().map { ($1, $0) }) { first, _ in first }
+        return picks.enumerated().map { (places[LibraryPathKey.normalizedFilePath($1.path)] ?? .max, $0, $1) }
+            .sorted { ($0.0, $0.1) < ($1.0, $1.1) }.map(\.2)
+    }
+
+    /// Saves `picks` as the new order, as one step that can be undone. A file without its stars now keeps a place at the end.
+    func reorderFinish(_ picks: [URL], moved: [URL], label: String, coalescingKey: String? = nil) {
+        let here = Set(picks.map { LibraryPathKey.normalizedFilePath($0.path) })
+        let before = finishOrder.map { URL(fileURLWithPath: $0, isDirectory: false) }
+        let after = picks + before.filter { !here.contains($0.path) }
+        guard editHistory.record(EditHistoryOrderChange(media: moved, before: before, after: after), label: label,
+                                 coalescingKey: coalescingKey) else { return }
+        saveFinishOrder(after)
+        scheduleLibraryWrite()
+    }
+
+    func saveFinishOrder(_ order: [URL]) {
+        var orders = libraryGlobal.profileGridOrder ?? [:]
+        orders[Self.finishOrderKey] = order.isEmpty ? nil : order.map { LibraryPathKey.normalizedFilePath($0.path) }
+        libraryGlobal.profileGridOrder = orders.isEmpty ? nil : orders
+        pendingLibraryMutations.profileGridOrder = .some(libraryGlobal.profileGridOrder)
+        profileGridOrderRevision += 1
     }
 }
 

@@ -43,7 +43,9 @@ struct ShortcutTests {
             (.init(code: 7, character: "x"), .remove), (.init(code: 14, character: "e"), .openInEditor),
             (.init(code: 18, character: "1"), .make(.files)), (.init(code: 19, character: "2"), .make(.carousel)),
             (.init(code: 20, character: "3"), .make(.reel)), (.init(code: 36, character: "\r", shift: true), .exportSelected),
-            (.init(code: 15, character: "r"), .openReel),
+            (.init(code: 15, character: "r"), .openReel), (.init(code: 46, character: "m"), .matchLight),
+            (.init(code: 123, option: true), .reorder(.earlier)), (.init(code: 124, option: true), .reorder(.later)),
+            (.init(code: 123, shift: true, option: true), .reorder(.first)),
         ] {
             #expect(key.action == action)
         }

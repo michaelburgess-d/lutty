@@ -63,6 +63,46 @@ struct LibrarySelectionTests {
         selection.settle(in: photos.filter { $0 != 10 }, before: photos)
         #expect(selection.targets(in: photos) == [9])
 
+        // The first one selected leads, however the others are added, until it is left out.
+        selection.select(2)
+        selection.toggle(5)
+        #expect(selection.lead == 2)
+        selection.extend(to: 7, in: photos)
+        #expect(selection.lead == 5)
+        selection.toggle(5)
+        selection.toggle(5)
+        #expect(selection.lead == nil && selection.selected == [5, 6, 7])
+
+        // Match Light leaves other light alone, and guesses nothing.
+        let noon = Date(timeIntervalSinceReferenceDate: 0), sunset = FinishScene(date: noon, brightness: 10, camera: "A")
+        for (hours, brightness, camera, isSame): (Double?, Double?, String?, Bool) in [
+            (1, 11.5, "A", true), (1, 5, "A", false), (3, 10, "A", false), (nil, 9, "A", true),
+            // Another camera's clock can be hours out.
+            (3, 10, "B", true), (24, 10, "B", false),
+            (1, nil, "A", true), (1, nil, "B", false), (nil, nil, "A", false),
+        ] {
+            let other = FinishScene(date: hours.map { noon.addingTimeInterval($0 * 3600) }, brightness: brightness, camera: camera)
+            #expect(sunset.isSameLight(as: other) == isSame && other.isSameLight(as: sunset) == isSame,
+                    "\(hours ?? -1) h, \(brightness ?? -1) stops, \(camera ?? "no camera")")
+        }
+        // Two files that say neither are not from one camera.
+        #expect(!FinishScene(date: noon).isSameLight(as: FinishScene(date: noon)))
+
+        // Moving keeps the files together and in their own order, and stops at the ends.
+        for (step, moving, expected): (FinishReorder, Set<Int>, [Int]) in [
+            (.earlier, [3], [1, 3, 2, 4, 5]), (.earlier, [1, 2], [1, 2, 3, 4, 5]), (.earlier, [3, 5], [1, 3, 5, 2, 4]),
+            (.later, [2, 3], [1, 4, 2, 3, 5]), (.later, [5], [1, 2, 3, 4, 5]), (.later, [1, 3], [2, 4, 1, 3, 5]),
+            (.first, [2, 4], [2, 4, 1, 3, 5]),
+        ] {
+            #expect(step.applied(to: Array(1...5), moving: moving) == expected, "\(step) \(moving.sorted())")
+        }
+        // Dropped files take the place of the one they are dropped on, from either side.
+        for (moving, target, expected): (Set<Int>, Int, [Int]) in [
+            ([1], 5, [2, 3, 4, 5, 1]), ([5], 1, [5, 1, 2, 3, 4]), ([1, 2], 4, [3, 4, 1, 2, 5]), ([2, 3], 3, [1, 2, 3, 4, 5]),
+        ] {
+            #expect(FinishReorder.dropping(moving, on: target, in: Array(1...5)) == expected, "\(moving.sorted()) on \(target)")
+        }
+
         // What is on screen comes first, then crops that wait, and slow work never fills every slot.
         let needs: [FinishQueue.Need<Int>] = [.init(1, .check), .init(2, .exact), .init(3, .redraw), .init(9, .quick, isAwaited: true), .init(5, .quick)]
         func next(_ visible: Set<Int>, heavy: Bool = true) -> Int? {

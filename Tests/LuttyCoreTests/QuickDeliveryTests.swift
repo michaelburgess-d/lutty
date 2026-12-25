@@ -113,6 +113,17 @@ struct QuickDeliveryTests {
                 #expect(shown.width == ordinary.width && shown.height == ordinary.height)
                 #expect(try difference(shown, ordinary) < 2)
             }
+            // A slide too, whether the crop fills it or the picture is shown whole.
+            for (frame, fills) in [(CarouselFrame.square1x1, true), (.feed4x5, false)] {
+                let slide = CarouselBatchOptions.finishSlide(large, styled, frame: frame)
+                #expect(slide.fills == fills)
+                let plan = try ProductionExport.Configuration(source: large, preset: slide.preset, settings: slide.settings)
+                    .resolve(bounds: exported.image.extent, grade: exported.grade, aspect: fills ? "set" : "keep", ext: "jpg")
+                let ordinary = try ProductionExport.renderQuantizedStill(exported.image, plan: plan, grade: exported.grade, engine: engine)
+                let shown = try await pictures.drawSlide(large, with: styled, frame: frame)
+                #expect(shown.width == frame.width && shown.height == frame.height)
+                #expect(try difference(shown, ordinary) < 2)
+            }
             // The camera's picture comes first, with the same edits, so that nothing jumps when the exact one replaces it.
             let quick = try await pictures.quick(large, grade: styled)
             #expect(quick.duration == nil)

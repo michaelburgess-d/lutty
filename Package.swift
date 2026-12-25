@@ -15,6 +15,7 @@ let package = Package(
             name: "CRNNoise",
             exclude: ["README.md"],
             resources: [.copy("Resources/rnnoise-model.lzfse"), .copy("COPYING")],
+            packageAccess: false,
             cSettings: [
                 .headerSearchPath("src"),
                 .define("DISABLE_DEBUG_FLOAT", to: "1"),
@@ -23,29 +24,34 @@ let package = Package(
         ),
         // Layer 0 — Zero-media OS/POSIX/concurrency primitives and the compile-time feature-plugin contract.
         .target(
-            name: "LuttyFoundation"
+            name: "LuttyFoundation",
+            packageAccess: false
         ),
         // Layer 0.5a — Self-contained audio DSP & settings store modules below LuttyCore.
         .target(
             name: "LuttyAudio",
             dependencies: ["CRNNoise", "LuttyFoundation"],
+            packageAccess: false,
             swiftSettings: [
                 .unsafeFlags(["-Xcc", "-DACCELERATE_NEW_LAPACK"]),
             ]
         ),
         .target(
             name: "LuttySettings",
-            dependencies: ["LuttyFoundation"]
+            dependencies: ["LuttyFoundation"],
+            packageAccess: false
         ),
         // Layer 0.5b — Model download, runtime, cache, and scheduler infrastructure below LuttyCore.
         .target(
             name: "LuttyMLRuntime",
-            dependencies: ["LuttyFoundation", "LuttySettings"]
+            dependencies: ["LuttyFoundation", "LuttySettings"],
+            packageAccess: false
         ),
         // Layer 1 — Media, grading, ML, export, and editing kernel.
         .target(
             name: "LuttyCore",
             dependencies: ["LuttyFoundation", "LuttyAudio", "LuttySettings", "LuttyMLRuntime"],
+            packageAccess: false,
             // Core Image Kernel Language (`CIColorKernel(source:)`) is deprecated but ships on every supported
             // macOS and keeps the core free of compiled Metal resources. `ACCELERATE_NEW_LAPACK` opts into
             // the current Accelerate BLAS/LAPACK interfaces without legacy CBLAS deprecation warnings.
@@ -60,11 +66,13 @@ let package = Package(
         // Layer 2 — Independent compile-time feature and subsystem modules sitting on top of LuttyCore.
         .target(
             name: "LuttySemantic",
-            dependencies: ["LuttyFoundation", "LuttyMLRuntime", "LuttyCore"]
+            dependencies: ["LuttyFoundation", "LuttyMLRuntime", "LuttyCore"],
+            packageAccess: false
         ),
         .target(
             name: "LuttyUnify",
             dependencies: ["LuttyFoundation", "LuttyAudio", "LuttyMLRuntime", "LuttyCore"],
+            packageAccess: false,
             swiftSettings: [
                 .unsafeFlags(["-Xcc", "-DACCELERATE_NEW_LAPACK"]),
             ]
@@ -72,6 +80,7 @@ let package = Package(
         .target(
             name: "LuttyComposite",
             dependencies: ["LuttyFoundation", "LuttyAudio", "LuttyMLRuntime", "LuttyCore"],
+            packageAccess: false,
             swiftSettings: [
                 .unsafeFlags(["-no-whole-module-optimization", "-incremental"], .when(configuration: .release)),
             ]
@@ -87,6 +96,7 @@ let package = Package(
                 "LuttyComposite",
                 "LuttyUnify",
             ],
+            packageAccess: false,
             swiftSettings: [
                 .unsafeFlags(["-no-whole-module-optimization", "-incremental"], .when(configuration: .release)),
             ]
@@ -102,27 +112,32 @@ let package = Package(
                 "LuttyComposite",
                 "LuttyUnify",
             ],
+            packageAccess: false,
             swiftSettings: [
                 .unsafeFlags(["-no-whole-module-optimization", "-incremental"], .when(configuration: .release)),
             ]
         ),
         .target(
             name: "LuttyGeneration",
-            dependencies: ["LuttyFoundation", "LuttyCore"]
+            dependencies: ["LuttyFoundation", "LuttyCore"],
+            packageAccess: false
         ),
         .target(
             name: "LuttyTimeline",
-            dependencies: ["LuttyFoundation", "LuttyCore", "LuttyComposite", "LuttyUnify"]
+            dependencies: ["LuttyFoundation", "LuttyCore", "LuttyComposite", "LuttyUnify"],
+            packageAccess: false
         ),
         .target(
             name: "LuttyRecord",
-            dependencies: ["LuttyFoundation", "LuttyCore", "LuttyComposite"]
+            dependencies: ["LuttyFoundation", "LuttyCore", "LuttyComposite"],
+            packageAccess: false
         ),
         // Camera control, card access and wireless delivery. Media-agnostic on purpose: it depends on
         // LuttyFoundation only, so hosts connect it to LuttyCore.
         .target(
             name: "LuttyCamera",
-            dependencies: ["LuttyFoundation"]
+            dependencies: ["LuttyFoundation"],
+            packageAccess: false
         ),
         // Layer 2.5 — Acyclic UI library targets extracted from LuttyApp for parallel/incremental builds.
         .target(
@@ -135,6 +150,7 @@ let package = Package(
                 "LuttyCore",
                 "LuttyComposite",
             ],
+            packageAccess: false,
             swiftSettings: [
                 .unsafeFlags(["-no-whole-module-optimization", "-incremental"], .when(configuration: .release)),
             ]
@@ -147,6 +163,7 @@ let package = Package(
                 "LuttyUnify",
                 "LuttyDesignSystem",
             ],
+            packageAccess: false,
             swiftSettings: [
                 .unsafeFlags(["-no-whole-module-optimization", "-incremental"], .when(configuration: .release)),
             ]
@@ -162,6 +179,7 @@ let package = Package(
                 "LuttyTimeline",
                 "LuttyDesignSystem",
             ],
+            packageAccess: false,
             swiftSettings: [
                 .unsafeFlags(["-no-whole-module-optimization", "-incremental"], .when(configuration: .release)),
             ]
@@ -174,7 +192,8 @@ let package = Package(
                 "LuttyComposite",
                 "LuttyRecord",
                 "LuttyDesignSystem",
-            ]
+            ],
+            packageAccess: false
         ),
         .target(
             name: "LuttyWorkflowUI",
@@ -183,7 +202,8 @@ let package = Package(
                 "LuttyCore",
                 "LuttyWorkflow",
                 "LuttyDesignSystem",
-            ]
+            ],
+            packageAccess: false
         ),
         .target(
             name: "LuttyMLUI",
@@ -193,7 +213,8 @@ let package = Package(
                 "LuttyCore",
                 "LuttyDesignSystem",
                 "LuttyAppServices",
-            ]
+            ],
+            packageAccess: false
         ),
         // Layer 3 — Host executables composing core + built-in feature modules.
         .executableTarget(
@@ -218,6 +239,7 @@ let package = Package(
                 "LuttyMLUI",
             ],
             exclude: ["Resources"],
+            packageAccess: false,
             swiftSettings: [
                 .unsafeFlags(["-no-whole-module-optimization", "-incremental"], .when(configuration: .release)),
             ]
@@ -237,6 +259,7 @@ let package = Package(
                 "LuttyRecord",
                 "LuttyCamera",
             ],
+            packageAccess: false,
             swiftSettings: [
                 .unsafeFlags(["-no-whole-module-optimization", "-incremental"], .when(configuration: .release)),
             ]
@@ -246,21 +269,25 @@ let package = Package(
         .target(
             name: "LuttyFoundationTestSupport",
             dependencies: ["LuttyFoundation"],
-            path: "Tests/LuttyFoundationTestSupport"
+            path: "Tests/LuttyFoundationTestSupport",
+            packageAccess: false
         ),
         .target(
             name: "LuttyTestSupport",
             dependencies: ["LuttyFoundation", "LuttyCore", "LuttyFoundationTestSupport"],
-            path: "Tests/LuttyTestSupport"
+            path: "Tests/LuttyTestSupport",
+            packageAccess: false
         ),
         // Per-module / per-plugin test targets.
         .testTarget(
             name: "LuttyFoundationTests",
-            dependencies: ["LuttyFoundation", "LuttyFoundationTestSupport"]
+            dependencies: ["LuttyFoundation", "LuttyFoundationTestSupport"],
+            packageAccess: false
         ),
         .testTarget(
             name: "LuttyMLRuntimeTests",
-            dependencies: ["LuttyFoundation", "LuttySettings", "LuttyMLRuntime", "LuttyFoundationTestSupport"]
+            dependencies: ["LuttyFoundation", "LuttySettings", "LuttyMLRuntime", "LuttyFoundationTestSupport"],
+            packageAccess: false
         ),
         .testTarget(
             name: "LuttyCoreTests",
@@ -271,19 +298,23 @@ let package = Package(
                 "LuttyMLRuntime",
                 "LuttyCore",
                 "LuttyTestSupport",
-            ]
+            ],
+            packageAccess: false
         ),
         .testTarget(
             name: "LuttySemanticTests",
-            dependencies: ["LuttyFoundation", "LuttyCore", "LuttySemantic", "LuttyTestSupport"]
+            dependencies: ["LuttyFoundation", "LuttyCore", "LuttySemantic", "LuttyTestSupport"],
+            packageAccess: false
         ),
         .testTarget(
             name: "LuttyCompositeTests",
-            dependencies: ["LuttyFoundation", "LuttyCore", "LuttyComposite", "LuttyTestSupport"]
+            dependencies: ["LuttyFoundation", "LuttyCore", "LuttyComposite", "LuttyTestSupport"],
+            packageAccess: false
         ),
         .testTarget(
             name: "LuttyUnifyTests",
-            dependencies: ["LuttyFoundation", "LuttyCore", "LuttyUnify", "LuttyCamera", "LuttyTestSupport"]
+            dependencies: ["LuttyFoundation", "LuttyCore", "LuttyUnify", "LuttyCamera", "LuttyTestSupport"],
+            packageAccess: false
         ),
         .testTarget(
             name: "LuttyProjectTests",
@@ -294,7 +325,8 @@ let package = Package(
                 "LuttyUnify",
                 "LuttyProject",
                 "LuttyTestSupport",
-            ]
+            ],
+            packageAccess: false
         ),
         .testTarget(
             name: "LuttyWorkflowTests",
@@ -310,23 +342,34 @@ let package = Package(
                 "LuttyRecord",
                 "LuttyCamera",
                 "LuttyTestSupport",
-            ]
+            ],
+            packageAccess: false
         ),
         .testTarget(
             name: "LuttyGenerationTests",
-            dependencies: ["LuttyFoundation", "LuttyCore", "LuttyGeneration", "LuttyTestSupport"]
+            dependencies: ["LuttyFoundation", "LuttyCore", "LuttyGeneration", "LuttyTestSupport"],
+            packageAccess: false
         ),
         .testTarget(
             name: "LuttyTimelineTests",
-            dependencies: ["LuttyFoundation", "LuttyCore", "LuttyComposite", "LuttyUnify", "LuttyTimeline", "LuttyTestSupport"]
+            dependencies: ["LuttyFoundation", "LuttyCore", "LuttyComposite", "LuttyUnify", "LuttyTimeline", "LuttyTestSupport"],
+            packageAccess: false
         ),
         .testTarget(
             name: "LuttyRecordTests",
-            dependencies: ["LuttyFoundation", "LuttyCore", "LuttyComposite", "LuttyRecord", "LuttyTestSupport"]
+            dependencies: ["LuttyFoundation", "LuttyCore", "LuttyComposite", "LuttyRecord", "LuttyTestSupport"],
+            packageAccess: false
         ),
         .testTarget(
             name: "LuttyCameraTests",
-            dependencies: ["LuttyFoundation", "LuttyCamera", "LuttyFoundationTestSupport"]
+            dependencies: ["LuttyFoundation", "LuttyCamera", "LuttyFoundationTestSupport"],
+            packageAccess: false
         ),
     ]
 )
+
+// SwiftPM names the package after its folder, so every worktree would compile with different flags and share nothing
+// in the compile cache. A fixed name keeps `package` access working and makes the flags identical everywhere.
+for target in package.targets {
+    target.swiftSettings = (target.swiftSettings ?? []) + [.unsafeFlags(["-package-name", "lutty"])]
+}

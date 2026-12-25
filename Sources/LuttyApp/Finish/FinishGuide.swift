@@ -46,6 +46,7 @@ extension FinishScreen {
         case .move(.up, _) where large != nil: "Previous Photo"
         case .move(.down, _) where large != nil: "Next Photo"
         case .large where large != nil: "Back to All"
+        case .make(let make) where large != nil: "Show as \(make.framingTitle)"
         case .back:
             switch backStep {
             case .large: "Close the Large View"
@@ -60,6 +61,7 @@ extension FinishScreen {
     /// The large view has no rows above or below, so all four arrows do the same there.
     private func row(of entry: FinishKey.Entry) -> String? {
         if large != nil, case .move = entry.action { return FinishKey.entry(for: .move(.left, extending: false))?.row }
+        if large != nil, case .make = entry.action { return nil }
         return entry.row
     }
 

@@ -248,6 +248,122 @@ def nle_timeline(cli, root):
     cli.call("history", "undo")
     assert any(seg["isGap"] for seg in cli.call("timeline", "list")["segments"])
 
+    # 11. Plan 140 Stage 1: per-shot volume (`timeline volume`), errors, remove-cut notice, undo, and exported levels.
+    vol_clip = root / "shot-volume-tone.mov"
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+            "-f", "lavfi", "-i", "color=c=0x304050:s=64x36:r=30:d=1.2",
+            "-f", "lavfi", "-i", "sine=frequency=1000:sample_rate=48000:duration=1.2",
+            "-filter_complex", "[1:a]volume=-18dB,aformat=channel_layouts=stereo[a]",
+            "-map", "0:v", "-map", "[a]",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", "-shortest", str(vol_clip),
+        ],
+        check=True,
+    )
+    cli.call("media", "add", str(vol_clip))
+    cli.call("media", "select", str(vol_clip))
+    cli.call("timeline", "split", "0.6")
+    vol_segs = cli.call("timeline", "list")["segments"]
+    assert len(vol_segs) == 2 and all(seg["gainDB"] == 0 for seg in vol_segs), vol_segs
+
+    # Set by index (+6 dB) and verify history label and no-op behavior.
+    vol_set0 = cli.call("timeline", "volume", "0", "6")
+    assert vol_set0["segments"][0]["gainDB"] == 6 and vol_set0["segments"][1]["gainDB"] == 0, vol_set0
+    assert cli.call("history", "list")["undo"][0]["label"] == "Set Shot Volume"
+    before_noop = digest(cli.workspace)
+    hist_noop = len(cli.call("history", "list")["undo"])
+    cli.call("timeline", "volume", "0", "6")
+    assert digest(cli.workspace) == before_noop and len(cli.call("history", "list")["undo"]) == hist_noop
+
+    # Set by ID with negative argument (-6 dB) and verify `timeline inspect` reports shot volume spans.
+    seg1_id = vol_segs[1]["id"]
+    vol_set1 = cli.call("timeline", "volume", seg1_id, "-6")
+    assert vol_set1["segments"][0]["gainDB"] == 6 and vol_set1["segments"][1]["gainDB"] == -6, vol_set1
+    vol_inspect = cli.call("timeline", "inspect")
+    vol_audio = next(lane for lane in vol_inspect["lanes"] if lane["kind"] == "audio")["items"][0]["audio"]["_0"]
+    assert [(s["shotID"], s["gainDB"]) for s in vol_audio["shotVolumes"]] == [
+        (vol_segs[0]["id"], 6), (vol_segs[1]["id"], -6)
+    ] and vol_audio["gainEnvelope"] == [], vol_audio
+
+    # Export and verify measured audio levels differ by ~12 dB between shot 0 (+6 dB) and shot 1 (-6 dB).
+    vol_out = root / "shot-volume-out"
+    vol_export = cli.call("export", "run", vol_out, "--preset", "custom")
+    assert vol_export["failures"] == 0, vol_export
+    exported_vol = Path(vol_export["jobs"][0]["output"])
+    assert exported_vol.is_file()
+
+    def measure_mean_db(path: Path, start: float, duration: float) -> float:
+        proc = subprocess.run(
+            [
+                "ffmpeg", "-hide_banner", "-ss", f"{start:.2f}", "-t", f"{duration:.2f}",
+                "-i", str(path), "-af", "volumedetect", "-f", "null", "-",
+            ],
+            capture_output=True, text=True, check=True, timeout=30,
+        )
+        match = re.search(r"mean_volume:\s*(-?\d+(?:\.\d+)?)\s*dB", proc.stderr)
+        assert match, proc.stderr
+        return float(match.group(1))
+
+    shot0_db = measure_mean_db(exported_vol, 0.10, 0.40)
+    shot1_db = measure_mean_db(exported_vol, 0.70, 0.40)
+    assert 10.0 <= (shot0_db - shot1_db) <= 14.0, (shot0_db, shot1_db)
+
+    # Remove Cut between shots with differing volumes keeps left shot's volume and reports keptGainDB + message.
+    healed_vol = cli.call("timeline", "remove-cut", "0")
+    assert healed_vol["keptGainDB"] == 6, healed_vol
+    assert "+6.0 dB" in healed_vol["message"], healed_vol
+    assert len(healed_vol["segments"]) == 1 and healed_vol["segments"][0]["gainDB"] == 6, healed_vol
+    cli.call("history", "undo", "--scope", "timeline")
+    restored_vol = cli.call("timeline", "list")["segments"]
+    assert [seg["gainDB"] for seg in restored_vol] == [6, -6], restored_vol
+
+    # Out-of-range, non-numeric, unknown index, freeze frame, gap, and Silent shot fail with E_USAGE and change nothing.
+    before_bad = digest(cli.workspace)
+    for bad_args in (("0", "25"), ("0", "-30"), ("0", "abc"), ("9", "2"), ("all", "13")):
+        cli.call("timeline", "volume", *bad_args, expected=("E_USAGE", 2))
+    assert digest(cli.workspace) == before_bad
+
+    frozen_vol = cli.call("timeline", "freeze", "0.2", "--duration", "0.2")
+    before_freeze_err = digest(cli.workspace)
+    cli.call("timeline", "volume", frozen_vol["freezeID"], "2", expected=("E_USAGE", 2))
+    assert digest(cli.workspace) == before_freeze_err
+    cli.call("history", "undo", "--scope", "timeline")
+
+    cli.call("timeline", "delete", seg1_id, "--keep-gap")
+    gap_vol_seg = next(seg for seg in cli.call("timeline", "list")["segments"] if seg["isGap"])
+    assert gap_vol_seg["gainDB"] == 0, gap_vol_seg
+    before_gap_err = digest(cli.workspace)
+    cli.call("timeline", "volume", gap_vol_seg["id"], "2", expected=("E_USAGE", 2))
+    assert digest(cli.workspace) == before_gap_err
+    cli.call("history", "undo", "--scope", "timeline")
+
+    # Silent shot keeps stored gainDB, rejects direct volume edit, is skipped by `all -3`, and reset by `all 0`.
+    cli.call("timeline", "speed", "1", "1", "--pitch", "mute")
+    muted_segs = cli.call("timeline", "list")["segments"]
+    assert muted_segs[1]["audioMode"] == "mute" and muted_segs[1]["gainDB"] == -6, muted_segs
+    before_mute_err = digest(cli.workspace)
+    silent_err = cli.call("timeline", "volume", "1", "3", expected=("E_USAGE", 2))
+    assert "Silent" in silent_err and "Keep Pitch" in silent_err and "Change Pitch" in silent_err, silent_err
+    assert digest(cli.workspace) == before_mute_err
+
+    all_neg = cli.call("timeline", "volume", "all", "-3")
+    assert [seg["gainDB"] for seg in all_neg["segments"]] == [-3, -6], all_neg
+    assert cli.call("history", "list")["undo"][0]["label"] == "Set Volume of All Shots"
+
+    reset_one = cli.call("timeline", "volume", "0", "0")
+    assert [seg["gainDB"] for seg in reset_one["segments"]] == [0, -6], reset_one
+    assert cli.call("history", "list")["undo"][0]["label"] == "Reset Shot Volume"
+
+    reset_all = cli.call("timeline", "volume", "all", "0")
+    assert [seg["gainDB"] for seg in reset_all["segments"]] == [0, 0], reset_all
+    assert cli.call("history", "list")["undo"][0]["label"] == "Reset All Shot Volumes"
+
+    cli.call("history", "undo", "--scope", "timeline")
+    assert [seg["gainDB"] for seg in cli.call("timeline", "list")["segments"]] == [0, -6]
+    cli.call("history", "redo")
+    assert [seg["gainDB"] for seg in cli.call("timeline", "list")["segments"]] == [0, 0]
+
 
 @scenario(name="speed_ramps_conform", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("timeline",))
 def speed_ramps_conform(cli, root):
