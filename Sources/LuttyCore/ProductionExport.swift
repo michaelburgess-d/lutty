@@ -2,6 +2,7 @@ import AVFoundation
 import CoreImage
 import Darwin
 import Foundation
+import LuttyFoundation
 
 public struct FrameRate: Codable, Equatable, Hashable, Sendable {
     public let numerator: Int
@@ -837,9 +838,10 @@ public enum ProductionExport {
         existingTrack: MaskTrackHandle?
     ) async -> Bool {
         guard duration.isFinite, duration > 0 else { return existingTrack == nil }
+        let pictureRange = await GradeEngine.videoPictureTimeRange(source)
         let shown = grade.timeline
             .timeMap(sourceDuration: CMTime(seconds: duration, preferredTimescale: TimelineEdits.timeScale))
-            .shownSourceRanges(excluding: config.excludedSegments)
+            .shownSourceRanges(excluding: config.excludedSegments, within: pictureRange)
         guard !shown.isEmpty else { return false }
         let track: MaskTrackHandle?
         if let existingTrack {
@@ -889,12 +891,18 @@ public enum ProductionExport {
             } else {
                 await depthResolver.cachedTrack(for: source, grade: grade)
             }
+            let pictureRange = await GradeEngine.videoPictureTimeRange(source)
             let segments = grade.timeline.segments(sourceDuration: duration).filter { !$0.isGap }
             let covered: Bool = if let track, !segments.isEmpty {
                 segments.allSatisfy { seg in
-                    seg.isFreeze
-                        ? track.covers(sourceSeconds: seg.sourceStart)
-                        : track.covers(rangeStart: seg.sourceStart, rangeEnd: seg.sourceEnd)
+                    if seg.isFreeze {
+                        if let pictureRange, !pictureRange.contains(seg.sourceStart, tolerance: 1e-4) { return true }
+                        return track.covers(sourceSeconds: seg.sourceStart)
+                    }
+                    let lo = max(min(seg.sourceStart, seg.sourceEnd), pictureRange?.start ?? 0)
+                    let hi = min(max(seg.sourceStart, seg.sourceEnd), pictureRange?.end ?? duration)
+                    guard lo <= hi + 1e-6 else { return true }
+                    return track.covers(rangeStart: lo, rangeEnd: max(lo, hi))
                 }
             } else {
                 false
@@ -950,7 +958,7 @@ public enum ProductionExport {
 
     /// A file that has gone reads as an empty picture further on, which would blame its crop.
     static func checkSource(_ source: URL) throws {
-        guard source.isFileURL, !FileManager.default.fileExists(atPath: source.path) else { return }
+        guard source.isFileURL, !FileManager.default.fileExists(atPath: source.mediaFile.path) else { return }
         throw LuttyError.message("The original file is missing.")
     }
 

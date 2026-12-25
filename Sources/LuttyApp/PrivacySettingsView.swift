@@ -323,6 +323,7 @@ struct PrivacySettingsView: View {
         let photosDetail = albumName.map {
             "Used to save exports into the “\($0)” album (requires library read/write access)."
         } ?? "Used by Save to Photos. Recents uses add-only access; choosing a named album requires library access."
+        let photosUses = photosDetail + " The Camera page reads your newest photos after you choose Photos there."
 
         return VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
             permissionRow(
@@ -371,7 +372,7 @@ struct PrivacySettingsView: View {
                     title: "Photos",
                     symbol: "photo.on.rectangle",
                     status: snap.photos,
-                    detail: photosDetail,
+                    detail: photosUses,
                     settingsURL: "x-apple.systempreferences:com.apple.preference.security?Privacy_Photos"
                 )
                 HStack(spacing: 6) {

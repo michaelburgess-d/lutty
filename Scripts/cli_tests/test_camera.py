@@ -135,13 +135,18 @@ def camera_desk(cli, root):
     share.write_text("a file where the folder should be")
     camera(cli, "latest", share, "--new", expected=("E_OPERATION", 1))
     share.unlink()
-    latest = camera(cli, "latest", share, "--look", "warm", "--new")
+    latest = camera(cli, "latest", share, "--look", "warm", "--new", "--starred")
     first = latest["files"][0]
     assert (latest["source"], latest["chosen"], first["name"], first["rating"]) == ("camera", "five-stars", "DSC90001", 5), latest
     picture = open(first["file"], "rb").read()
     assert picture.startswith(b"\xff\xd8") and b"2026:12:" in picture and b"SIMULATED" not in picture, first
     second = camera(cli, "latest", share, "--new")
     assert (second["chosen"], second["files"][0]["name"]) == ("newest", "DSC90002"), second
+    # The newest comes first, also when an older one has five stars.
+    plain = camera(cli, "latest", share)
+    assert (plain["chosen"], plain["files"][0]["name"]) == ("newest", "DSC90002"), plain
+    assert "five stars" in camera(cli, "latest", share, "--new", "--starred", expected=("E_NO_PHOTO", 1))
+    camera(cli, "latest", share, "--newest", "--starred", expected=("E_USAGE", 2))
     camera(cli, "latest", share, "--new", expected=("E_NO_PHOTO", 1))
     assert camera(cli, "latest", share, "--newest")["files"][0]["name"] == "DSC90002"
     many = camera(cli, "latest", share, "--count", "9", "--newest", "--target", "instagram-feed")
@@ -165,7 +170,7 @@ def camera_desk(cli, root):
         item("DSC90001"): "reject", item("DSC90002"): "pick"}
     picked = call("card", "list", "--min-rating", "5")["entries"]
     assert [(row["name"], row["rating"], row["mark"]) for row in picked] == [("DSC90002", listed["DSC90002"]["rating"], "pick")], picked
-    marked = call("latest", share)
+    marked = call("latest", share, "--starred")
     assert (marked["chosen"], marked["files"][0]["name"], marked["files"][0]["mark"]) == ("five-stars", "DSC90002", "pick"), marked
     assert [f["name"] for f in call("latest", share, "--count", "9", "--newest")["files"]] == ["DSC90002"]
     call("card", "mark", "camera", "DSC90001")
@@ -269,3 +274,87 @@ def camera_receive(cli, root):
     assert "set receiving up again" in call(folder, "--seconds", "1", expected=("E_NETWORK", 1))
     assert call("status", kind="simulated-none")["addressIsCurrent"] is False
     assert call("off")["sending"] is False and not saved.exists()
+
+
+@scenario(name="photos-and-iphone", tier="full", tags=("camera",))
+def photos_and_iphone(cli, root):
+    """A made-up roll stands in for Apple Photos and for an iPhone: three photos and a clip, the oldest only in iCloud."""
+    def photos(*args, expected=None, access="allowed", stdin=None):
+        return cli.call("photos", *args, without_workspace=True, expected=expected, stdin=stdin,
+                        env_overrides={"LUTTY_CAMERA": "simulated-none", "LUTTY_PHOTOS": access})
+
+    def names(*args):
+        return [row["name"] for row in photos("list", *args)["items"]]
+
+    # Newest first, and by kind and day.
+    rows = photos("list")["items"]
+    assert [row["name"] for row in rows] == ["IMG_2004", "IMG_2003", "IMG_2002", "IMG_2001"], rows
+    assert [row["kind"] for row in rows] == ["photo", "clip", "photo", "photo"], rows
+    assert [row["inCloud"] for row in rows] == [False, False, False, True] and all(row["new"] for row in rows), rows
+    assert names("--kind", "clip") == ["IMG_2003"]
+    assert names("--kind", "photo", "--count", "2") == ["IMG_2004", "IMG_2002"]
+    day = rows[0]["taken"][:10]
+    assert len(names("--since", day)) == 4 and names("--since", "2099-01-01") == []
+    photos("list", "--since", "yesterday", expected=("E_USAGE", 2))
+
+    # A fetched photo is no longer new, whether it is seen in Photos or on the iPhone.
+    folder = root / "photos"
+    first = photos("fetch", folder)["items"][0]
+    assert first["name"] == "IMG_2004" and not first["downloaded"], first
+    assert open(first["files"][0], "rb").read().startswith(b"\xff\xd8"), first
+    assert names("--new") == names("--from", "iphone", "--new") == ["IMG_2003", "IMG_2002", "IMG_2001"]
+    assert photos("fetch", folder, "--new", "--kind", "photo")["items"][0]["name"] == "IMG_2002"
+    # One by its ID, which has to be downloaded first. The same again makes no second copy.
+    first_cloud = photos("fetch", folder, "--id", rows[3]["id"])["items"][0]
+    assert first_cloud["name"] == "IMG_2001" and first_cloud["downloaded"], first_cloud
+    second_cloud = photos("fetch", folder, "--id", rows[3]["id"])["items"][0]
+    assert second_cloud["name"] == "IMG_2001" and second_cloud["files"] == first_cloud["files"], second_cloud
+    assert sorted(path.name for path in folder.iterdir()) == ["IMG_2001.JPG", "IMG_2002.JPG", "IMG_2004.JPG"]
+    photos("fetch", folder, "--id", "IMG_9999-1", expected=("E_NO_PHOTO", 1))
+    photos("fetch", folder, "--id", rows[3]["id"], "--new", expected=("E_USAGE", 2))
+    photos("fetch", folder, "--new", "--kind", "photo", expected=("E_NO_PHOTO", 1))
+
+    # Finished with a look. The Sony commands are not involved.
+    share = root / "share"
+    latest = camera(cli, "latest", share, "--from", "iphone", "--look", "warm", kind="simulated-none")
+    assert (latest["source"], latest["files"][0]["name"]) == ("iphone", "IMG_2004"), latest
+    assert open(latest["files"][0]["file"], "rb").read().startswith(b"\xff\xd8"), latest
+    camera(cli, "latest", share, "--from", "photos", "--card", root, expected=("E_USAGE", 2), kind="simulated-none")
+
+    # Photos that may not be read, limited access, no terminal when not asked, and a locked iPhone.
+    assert "Privacy & Security" in photos("list", expected=("E_PHOTOS_ACCESS", 1), access="refused")
+    assert "Unlock" in photos("list", "--from", "iphone", expected=("E_IPHONE_LOCKED", 1), access="refused")
+    limited = photos("list", access="limited")
+    assert limited["access"] == "limited" and limited["count"] == 4, limited
+    started = time.monotonic()
+    not_asked = photos("list", expected=("E_PHOTOS_ACCESS", 1), access="not-asked", stdin="")
+    assert time.monotonic() - started < 10 and "Privacy & Security" in not_asked, not_asked
+
+    # Same-name photos and a RAW + JPEG pair in a pretend roll both survive listing and fetching.
+    sample_jpeg = open(first["files"][0], "rb").read()
+    custom = root / "custom-roll"
+    for rel, content in [
+        ("100APPLE/IMG_0001.JPG", sample_jpeg),
+        ("101APPLE/IMG_0001.JPG", sample_jpeg + b"\x00"),
+        ("102APPLE/IMG_0002.JPG", sample_jpeg),
+        ("102APPLE/IMG_0002.ARW", b"II*\x00" + b"\x00" * 1024),
+    ]:
+        path = custom / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+
+    def custom_photos(*args, expected=None):
+        return cli.call("photos", *args, without_workspace=True, expected=expected,
+                        env_overrides={"LUTTY_CAMERA": f"simulated-none:{custom}", "LUTTY_PHOTOS": "allowed"})
+
+    custom_rows = custom_photos("list", "--from", "iphone")["items"]
+    assert len(custom_rows) == 3 and len({r["id"] for r in custom_rows}) == 3, custom_rows
+    assert [r["name"] for r in custom_rows].count("IMG_0001") == 2, custom_rows
+    pair = next(r for r in custom_rows if r["name"] == "IMG_0002")
+    assert pair.get("raw") is True, pair
+    custom_out = root / "custom-out"
+    fetched = custom_photos("fetch", custom_out, "--from", "iphone", "--count", "3")["items"]
+    assert len(fetched) == 3, fetched
+    assert sorted(path.name for path in custom_out.iterdir()) == [
+        "IMG_0001 (2).JPG", "IMG_0001.JPG", "IMG_0002.ARW", "IMG_0002.JPG",
+    ]

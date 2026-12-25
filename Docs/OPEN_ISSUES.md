@@ -18,6 +18,13 @@ All are described in [what to fix first](../Plans/scenarios/investigation.md), w
 - **WhatsApp exports of 60 fps clips look soft,** because every frame is kept in a small file. Being fixed on `stream/shoot`.
 - **Style & Send orders two cameras by file name,** not by the time taken. Being fixed on `stream/shoot`.
 
+## Photos, iPhone and Copy for WhatsApp (Plan 191) · 25 December 2026
+
+- **Photos and iPhone sources:** check on a real iPhone and Photos library. The list is in [Plan 191](../Plans/191-iphone-to-mac-NEXT.md).
+- **HDR** of edited and slow-motion clips from Photos is unproven, and a ProRAW photo without a JPEG or HEIC can be imported but not opened.
+- **Copy for WhatsApp** hasn't been pasted into WhatsApp itself. A large JPEG is read on the main thread, which can make Lutty pause.
+- **`export run --copy`** leaves out Reel covers, and `export quick` after a run with mixed settings remembers only the first file's.
+
 ## Style & Send: files, carousel and Reel (Plan 149) · 25 December 2026
 
 - **The export notice comes too early:** when files and a Reel are exported together, it appears once the files are done, before the Reel is.
@@ -68,11 +75,20 @@ All are described in [what to fix first](../Plans/scenarios/investigation.md), w
 
 - **Moving a file and moving it back strands its edits.** If the file moves while its project is open and is later put back, it opens with no edits or snapshots and no warning. They are still in the project, filed under the other path. Being fixed on `stream/protect`.
 - **A file moved while its project is open isn't found:** Check Missing Media says nothing is missing and the file won't open. `lutty-cli project media status` does find it. Being fixed on `stream/protect`.
-- **Record attachments:** relinking in an open project doesn't change them.
-- **Relinking from the command line** doesn't match `/private` aliases, or names that differ only in upper and lower case.
-- **Not checked after export:** Reel covers, GIF and WebP. The quick check of an MKV doesn't decode its sound, and can take up to 35 seconds.
+- **MKV quick check:** doesn't decode the sound, and can take up to 35 seconds.
+- **Late-start mask tracks made before this version** can show as not fully tracked until they are tracked again. Exports handle them.
+- **Replacing a project on a disk that can't swap files:** a crash between the two renames leaves the old project as a hidden `.lutty-replaced-*.tmp` beside it. Nothing restores it yet.
+- **Undoing a relink** can point another file's Shot Match at the wrong file if it already used the replacement. The picture stays the same until it is matched again.
+- **Relinking many files at once** reads every edit once per file, so it is slow in a large project.
+- **Collections** can't show a virtual copy's edits. They refuse it and say so.
+- **Takes recorded as separate files:** ordinary timeline cuts still put one file out of step with the others. Transcript cuts refuse, unless the file was copied out of its take's folder.
+- **Two exports at once** can leave the older one's preset as the one Quick Export repeats.
+- **Quick export with `--project`** says no previous export is saved. Use `export run`.
+- **Undoing Unlink Look** links the files again even if their looks have since been changed separately.
+- **An export that stops making progress** never ends by itself yet, in the app or the command line.
+- **A virtual copy can be lost through History:** jump back to before it was made while its original is out of the project, then jump forward again. Fixed in Protect's next batch.
+- **Transcript editing, virtual copies, following moved files and undo between commands** haven't been tried by a person in the app.
 - **Very large photos** are decoded in full to check them, on the shared thread pool.
-- **Putting a replaced file back** after a failed delivery is not atomic.
 - **Reports** are lost when Lutty quits.
 - **Needs a person:** Escape in the Activity popover, quitting and then cancelling, read-only projects, and originals on a disconnected disk.
 

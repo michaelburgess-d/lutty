@@ -34,13 +34,15 @@ Pass global options before the command. Each structured command writes one JSON 
 | Exit | Meaning |
 |---|---|
 | 0 | Command ran. A batch can include individual failed jobs. Check `result.failures` and each job's `status`. |
-| 1 | Operational failure. Error codes include `E_MEDIA`, `E_LOOK`, `E_EXISTS`, `E_WORKSPACE`, `E_PLAYBACK`, `E_SCREENSHOT`, `E_PLACES`, `E_UNIFY`, `E_CANCELLED`, and `E_OPERATION`. |
+| 1 | Operational failure. Error codes include `E_MEDIA`, `E_LOOK`, `E_EXISTS`, `E_WORKSPACE`, `E_PLAYBACK`, `E_SCREENSHOT`, `E_PLACES`, `E_UNIFY`, `E_CANCELLED`, and `E_OPERATION`. Also when an export job failed, was cancelled or wrote no file, or its disk is paused because it was full: `result.outputs` still lists the files that were written. |
 | 2 | Invalid command, argument, or option. `error.code` is `E_USAGE`. |
 | 3 | A recognized operation or option is pending. `error.code` is `E_NOT_IMPLEMENTED`, and `error.message` is the feature ID. |
 
 Capability statuses are `ready`, `partial`, and `planned`. A partial command runs its supported options and returns exit 3 for the others. Pending requests leave workspace state untouched. Relative paths resolve against the caller’s working directory. Filenames with spaces are passed as one shell argument. The workspace lock serializes changes across same-workspace commands. Preview operations and export planning leave decisions unchanged.
 
 Success payloads are stable for tests. `media list` includes `items`, `count`, and `current`. `grade show` returns the item decision. Render commands return an absolute `output`, dimensions, and the playback timestamp when applicable. `export plan` returns the preset, jobs, and skipped inputs. `export run` returns per-job results and a failure count. Queue cancellation may report `cancelling` until the worker has released the encoder and its temporary files. Use `export wait` to observe completion. If a destination fills up, jobs on that volume wait until the failed job is retried. A successful visual capture returns `output`, `page`, `window`, and `backend`.
+
+`help COMMAND --json` describes one command and `help --all --json` all of them: `id`, `usage`, `status`, `arguments` (`min`, `max`), `options` (`name`, `takesValue`, `repeatable`, `values`), `changes`, `dryRun` and `projectKinds`. `help --all` also lists every error code. `changes` is `none`, `edits` or `depends` (on the options or arguments). It covers projects, workspaces, settings, saved libraries and the camera, not output files: a command listed as `none` can still write or replace the file you name. The older `frame SOURCE OUTPUT` and `export SOURCE OUTPUT` aren't in the list.
 
 ## Find Frames
 
@@ -190,6 +192,8 @@ Every built-in preset leaves location out. Add it with `--location include`, or 
 
 Plans accept `--aspect keep|set`, `--location include|omit`, `--strip-gps` (mutually exclusive with `--location include`, honored on both stills and videos), `--metadata include|omit`, `--dpi N` (`1...2400`, written to JPEG JFIF/EXIF, TIFF, PNG `pHYs`, and HEIF density properties), and `--settings JSON` across `export plan`, `export run`, `export preflight`, `export batch`, `export preview`, `export split`, and `automation run` (photo density/privacy flags are rejected on `prototype`). `export plan` includes structured `"preflight"` notices (`code`, `severity`, `message`) inside `details[*].plan`, and `export preflight [DIRECTORY] [--preset ID] [--scope SCOPE] [--aspect keep|set] [--location include|omit] [--strip-gps] [--metadata include|omit] [--dpi N] [--settings JSON]` runs a read-only preflight summary returning `preset`, `items`, `warningCount`, `infoCount`, `blockedCount` and `skipped`. `export batch` also accepts `--photo-preset ID` and `--video-preset ID` (mutually exclusive with `--preset`, `--set`, and `--carousel`) to route stills and videos in a mixed batch through independent Photo and Video presets. The full preset contract includes codec, dimensions, frame rate, audio, quality, bitrate, aspect, and metadata behavior described in [DESIGN.md](DESIGN.md). Outputs use a preset suffix (`user-<slug>` for user presets) and receive a numeric suffix if a file already exists.
 
+`export run --copy` puts the finished files on the clipboard and returns `copied` and `copiedFiles`. It can't be used with `--enqueue`, and copies nothing if any export failed. Instagram photo presets fill the frame (`--aspect set`) unless `--aspect`, `fill` or `fillColor` is given. The `whatsapp` preset accepts 24, 25 or 30 fps, and a clip over 16 MB comes with a warning.
+
 Export Sets are managed without a workspace using `export sets list`, `export sets show NAME`, `export sets save NAME --preset ID... [--aspect keep|set] [--location include|omit] [--settings JSON]`, and `export sets remove NAME`. Export Sets and repeatable `--preset` runs accept built-in presets and saved `user:` presets (excluding `prototype`). Custom sets are saved to `sets.json` v1 (`LUTTY_EXPORT_SETS_DIR` or `~/Library/Application Support/Lutty/ExportSets/sets.json`), preserve unrecognized future-preset entries verbatim, and refuse corrupt, oversized, or future-version files with `E_EXPORT` without clobbering disk state. Built-in sets are `Video + Vertical + Poster` and `Social Photo Pack`; the legacy `prototype` preset is excluded from Export Sets. `export plan`, `export run`, `export batch`, and `automation run` accept repeatable `--preset ID` flags or `--set NAME` (mutually exclusive; multi-preset runs default to `--aspect set`, resolve each preset's saved `cropVariants` falling back to the current crop, isolate per-member failures so sibling outputs still complete, avoid filename collisions, and report group and set metadata).
 
 `export formats` reports the available still formats and video container/codec pairs without a workspace.
@@ -237,6 +241,14 @@ For a target-size export, pass a byte cap in the production preset settings, for
 For scene rendering of a Sony RAW still, use `grade input camera-raw`. Video generation frame references with no explicit input inherit the media default, including a detected Apple Log tag. They accept `tint`, with zero as the default for older requests. A style layer can include `halation` beside glow and grain. Look-import results expose ramp analysis, a suggested role, warnings and approximated preset operations. Input styles accept 3DL and Hald tables as well as cube and CLF/CTF files.
 
 Export settings accept `fillColor` for colour fill and `matteColor` and `matteWidth` for borders. A matte sets `padding` even when source and output aspects match. Supported plans accept `dynamicRange=hlg` for HDR video, `colorSpace=srgb|display-p3|adobe-rgb|prophoto-rgb` for stills, `bitDepth=8|16` for PNG/TIFF (and `bitDepth=10` with `hdr=on` on `custom-photo` HEIF), `dpi=1...2400`, `includeMetadata=on|off`, `stripGPS=on|off`, `compression=lzw|none|deflate` for TIFF, `orientation=auto|landscape|portrait` for 300 DPI Print presets, and `viewing=bt1886` for still viewing. Set `codec=h264` to select eight-bit SDR on YouTube presets.
+
+### Virtual copies
+
+`media copy list|create|delete` keeps second versions of a file, each with its own edit, in a Photo & Video project. `media copy create --name Mono --file PATH` starts one from the file's edit; without `--name` it is called Copy 1, Copy 2 and so on. The reply gives each copy a `file`. Use that wherever a command takes a file of the project, such as `picture set --file`, `media select` or `export`. A copy exports as `NAME - Mono`. `media copy delete --name Mono --file PATH` deletes the copy and its edit, never the file.
+
+### Transcript editing
+
+`transcript analyze [--file PATH] [--language auto|BCP47] [--engine auto|apple] [--force]` transcribes a video on this Mac and keeps the result. `transcript show [--after TOKEN_ID] [--limit N]` lists the words with their times in the file and in the edited video. `transcript review fillers|pauses|selection [--min-pause SEC] [--from ID] [--through ID]` suggests cuts and changes nothing. Save its JSON, then `transcript apply REVIEW_PATH --ids ID,ID [--accept-estimated]` makes the chosen cuts as one undo step. A review is refused once the timeline or the transcript has changed, and so is one file of a take that was recorded as separate files.
 
 ### Edit and batch examples
 
@@ -514,7 +526,7 @@ Choose the mode on the camera under Setup › USB › USB Connection Mode. **Rem
 ```sh
 # Is a camera connected, and in which mode?
 lutty-cli --json camera detect
-# The newest five-star photo with a look, sized for WhatsApp
+# The newest photo with a look, sized for WhatsApp
 lutty-cli camera latest ~/Desktop --look warm
 # Copy today's five-star photos and check every byte
 lutty-cli camera card pull ~/Pictures/Selects --date 2026-12-22 --min-rating 5
@@ -534,13 +546,13 @@ Lutty puts every setting it changed back when a command ends. The exceptions say
 | Clips | `camera record [DIR] --seconds S [--log on\|off]` |
 | Focus | `camera focus [X Y] [--frame FILE.jpg]`, with X and Y from 0 to 1 and the origin at the top left |
 | Card | `camera card days`, `camera card list`, `camera card mark pick\|5\|reject\|unmarked\|camera NAME...` and `camera card pull DIR [NAME...]`, filtered with `--date`, `--from`, `--to`, `--kind`, `--min-rating`, `--protected`, `--marked` and `--limit`. `camera card thumbnail NAME FILE.jpg [--large]` saves one small picture. |
-| Newest photo | `camera latest DIR [--card VOLUME] [--look … \| --recipe-file …] [--target whatsapp\|whatsapp-hd\|instagram-feed\|instagram-story\|full-size] [--count N] [--new] [--newest] [--raw]` |
+| Newest photo | `camera latest DIR [--card VOLUME \| --from photos\|iphone] [--look … \| --recipe-file …] [--target whatsapp\|whatsapp-hd\|instagram-feed\|instagram-story\|full-size] [--count N] [--new] [--starred] [--raw]` |
 | Looks in the camera | `camera looks list`, `camera looks send FILE.cube`, `camera looks bake DIR`, `camera looks monitor SLOT` and `camera looks remove SLOT` |
 | Wireless | `camera receive setup`, `camera receive DIR --seconds S`, `camera receive status` and `camera receive off` |
 
 Marks from the Camera page, or from `camera card mark`, are kept on this Mac and win over the camera's stars. Nothing is written to the card, and `camera` forgets the choice. For `--min-rating`, five stars given in Lutty count as 5, and a reject or cleared stars as 0. `camera card list` shows such a choice as `mark`. `camera latest` counts those stars, leaves rejects out, and gives each photo's `mark`.
 
-`camera latest` takes the newest five-star photos first and the newest photo of any kind when there is none. `chosen` in the result says which. `--new` skips photos it has already delivered, and `--newest` ignores stars. The finished files hold no location, serial number or owner name.
+`camera latest` takes the newest photos that are not rejected. `--starred` takes the newest five-star photos instead, and gives `E_NO_PHOTO` when there are none. `chosen` in the result says which. `--new` skips photos it has already delivered. The finished files hold no location, serial number or owner name.
 
 `camera looks bake` turns a look or recipe into a table the camera can show. Effects a table cannot hold, such as a vignette, are listed in `leftOut`. The look then changes the camera's screen and live view. A recorded S-Log3 clip stays S-Log3.
 
@@ -557,6 +569,33 @@ Marks from the Camera page, or from `camera card mark`, are kept on this Mac and
 Errors specific to these commands: `E_NO_CAMERA`, `E_CAMERA_BUSY`, `E_DISCONNECTED`, `E_CAMERA_SETTING`, `E_CAMERA_IGNORED`, `E_SHUTTER`, `E_RECORDING`, `E_CARD`, `E_LOOK`, `E_CAMERA`, `E_NO_PHOTO`, `E_NOT_SET_UP`, `E_NETWORK` and `E_PORT`.
 
 For tests without a camera, set `LUTTY_CAMERA` to `simulated`, `simulated:/folder`, `simulated-storage:/path`, `simulated-streaming`, `simulated-transfer`, `simulated-blocked` or `simulated-none`. Any other value means that no camera is connected.
+
+### Photos and iPhone
+
+`photos …` lists and copies the newest photos and clips from Apple Photos, or from an iPhone on a cable. It never changes, stars or deletes an original.
+
+```sh
+lutty-cli photos list --kind photo --count 10
+lutty-cli photos fetch ~/Pictures/Selects --new --count 5
+lutty-cli camera latest ~/Desktop --from iphone --look warm
+```
+
+| Area | Commands |
+|---|---|
+| List | `photos list [--from photos\|iphone] [--kind photo\|clip\|any] [--count N] [--since YYYY-MM-DD] [--new]` gives each item's ID, name, kind, time and whether it is new. For Photos, `inCloud` says that the file must be downloaded first. |
+| Copy | `photos fetch DIR [--from photos\|iphone] [--kind photo\|clip\|any] [--count N] [--since YYYY-MM-DD] [--new] [--id ID]...` copies the newest item, or the ones named by `--id`. `--new` skips what Lutty has already delivered or copied. |
+
+Photos gives the edited version of a photo and the still of a Live Photo. Screenshots, screen recordings and hidden items are left out. Over a cable, a HEIC screenshot cannot be recognised.
+
+macOS gives access to Photos to the app that started the command, such as the terminal. If that app gives no reason for reading Photos, macOS refuses and the command ends with `E_PHOTOS_ACCESS`. Use `--from iphone`, or choose Photos on the Camera page.
+
+Without a terminal, these commands never wait for the permission question: until access has been given, they end at once with `E_PHOTOS_ACCESS`. If macOS shares only selected photos, `photos list` says `"access": "limited"`.
+
+`camera latest --from photos|iphone` uses the HEIC or JPEG beside a RAW file from another maker, such as ProRAW DNG. If there is only such a RAW file, it stops before copying. `photos fetch` copies it.
+
+Errors specific to these commands: `E_PHOTOS_ACCESS`, `E_PHOTOS`, `E_NO_IPHONE`, `E_IPHONE_LOCKED` and `E_IPHONE`. They can also give `E_NO_PHOTO` and `E_DISCONNECTED`.
+
+With any `LUTTY_CAMERA` value, a made-up roll stands in for Photos and the iPhone. `LUTTY_PHOTOS=refused` makes Photos refuse access and the iPhone locked.
 
 ### Saved automation workflows
 
@@ -755,6 +794,12 @@ dist/lutty-cli project validate ~/Projects/Autumn.luttyproj
   - `export.newProject.photoPreset` and `export.newProject.videoPreset`: `original`, `lastUsed` or a preset ID.
   - `record.stopCue.onAir` (`recording` or `recordingAndBroadcast`).
   - `timeline.reelPreviewsWhileIdle` (default `true`).
+
+### Undo between commands
+
+Undo and redo steps are saved in the project's `cli-history.json` (100 steps, 4 MiB; the oldest go first). They belong to that project only: Save As leaves them behind, and renaming the package, changing its kind, removing media, relinking, consolidating, or files being found in a new place clears them. If the same edit was changed in Lutty since, `history undo` refuses with `E_HISTORY`. Relinks, Record attachments and Composite steps that write another file aren't kept.
+
+`--enqueue` returns at once with no outputs. `export quick` uses an export's settings only once a file has been written.
 
 ## Guided tutorials, updates and generated reference docs
 

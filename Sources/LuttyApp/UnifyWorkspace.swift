@@ -2,6 +2,7 @@ import AppKit
 @preconcurrency import AVFoundation
 import CoreImage
 import LuttyCore
+import LuttyFoundation
 import Observation
 import SwiftUI
 import LuttyUnify
@@ -427,12 +428,14 @@ final class UnifyWorkspace: ObservableObject {
     func position(of url: URL) -> Int? { selection.firstIndex(of: url).map { $0 + 1 } }
 
     func toggle(_ url: URL) {
+        guard !VirtualCopyKey.isCopy(url.path) else { return }
         if let index = selection.firstIndex(of: url) { selection.remove(at: index) } else { selection.append(url) }
         scheduleRefresh()
     }
 
     func add(_ urls: [URL]) {
-        let new = urls.filter { !selection.contains($0) }
+        // A Reel plays files with their own edits, not virtual copies.
+        let new = urls.filter { !selection.contains($0) && !VirtualCopyKey.isCopy($0.path) }
         guard !new.isEmpty else { return }
         selection += new
         scheduleRefresh()
@@ -767,6 +770,7 @@ final class UnifyWorkspace: ObservableObject {
     /// Replace the selection and options with `recorded`, such as a reel recipe read with `UnifyCommit.read(from:)`
     /// or the result of a workflow's Unify steps. It is one undoable step named `label`, and is recorded as one.
     func replay(_ recorded: UnifyCommit, label: String = "Open Reel Settings") {
+        let recorded = UnifyCommit(files: VirtualCopyKey.mediaFiles(of: recorded.files), options: recorded.options)
         let previous = commit
         guard history.record(from: previous, to: recorded, label: label) else { return }
         restore(recorded)

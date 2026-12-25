@@ -42,7 +42,8 @@ struct Command {
     ]
     private static let recordPlanOptions = "[--camera ID] [--microphone ID] [--mic-channels mono|1|2|stereo] [--hdr on|off] [--display ID | --window ID | --app BUNDLEID [--display ID]] [--system-audio] [--voice-wav] [--background PATH] [--content PATH]... [--copy-attachments] [--layout ID] [--screen-fps 30|60] [--full-retina] [--pointer-log] [--hide-cursor] [--camera-codec hevc|h264|prores] [--screen-codec hevc|h264|prores] --folder PATH [--name NAME]"
 
-    static let all: [Command] = FrameCommands.commands + CollectionCommands.commands + CameraCommands.commands + [
+    static let all: [Command] = FrameCommands.commands + CollectionCommands.commands + CameraCommands.commands
+        + PhotosCommands.commands + [
         .init("workspace init"),
         .init("workspace status"),
         .init("workspace defaults [--input PROFILE] [--auto MODE] [--enhance on|off] [--analyze on|off]",
@@ -90,6 +91,9 @@ struct Command {
               values: ["sensitivity"], flags: ["overwrite", "dry-run"], nameWords: 3),
         .init("media cull reject-flagged [--blurry] [--utility] [--eyes-closed] [--exposure] [--overwrite] [--dry-run]",
               flags: ["blurry", "utility", "eyes-closed", "exposure", "overwrite", "dry-run"], nameWords: 3),
+        .init("media copy list [--file PATH]", values: ["file"], nameWords: 3),
+        .init("media copy create [--name NAME] [--file PATH]", values: ["name", "file"], nameWords: 3),
+        .init("media copy delete --name NAME [--file PATH]", values: ["name", "file"], nameWords: 3),
         .init("media missing list", nameWords: 3),
         .init("media missing relink MISSING REPLACEMENT", 2...2, nameWords: 3),
         .init("media missing relink-folder FOLDER [--dry-run]", 1...1, flags: ["dry-run"], nameWords: 3),
@@ -105,7 +109,7 @@ struct Command {
         .init("look compare creative|normalized OUTPUT [--time SECONDS]", 2...2, values: ["time"]),
         .init("look thumbnails DIRECTORY [--time SECONDS] [--long-edge PIXELS]", 1...1,
               values: ["time", "long-edge"]),
-        .init("look apply [--scope current|selection|filtered] [--include-input] [--dry-run]",
+        .init("look apply [--scope current|selection|filtered|picked|all] [--include-input] [--dry-run]",
               values: ["scope"], flags: ["include-input", "dry-run"]),
         .init("look link PATH...", 2...5_000),
         .init("look unlink PATH...", 1...5_000),
@@ -252,9 +256,9 @@ struct Command {
         .init("models verify [ID...]", 0...10_000),
         .init("analysis status [--feature FEATURE]", values: ["feature"]),
         .init("analysis clear [--feature FEATURE]", values: ["feature"]),
-        .init("analysis resume [JOB_ID] [--all] [--reason low-power-mode|thermal|playing|user]",
+        .init("analysis resume [JOB_ID] [--all] [--reason low-power-mode|thermal|memory-pressure|playing|user]",
               0...1, values: ["reason"], flags: ["all"]),
-        .init("analysis run-now [JOB_ID] [--all] [--reason low-power-mode|thermal|playing|user]",
+        .init("analysis run-now [JOB_ID] [--all] [--reason low-power-mode|thermal|memory-pressure|playing|user]",
               0...1, values: ["reason"], flags: ["all"]),
         .init("shots detect PATH [--engine auto|heuristic] [--sensitivity low|balanced|high] [--min-shot-seconds N] [--no-cache]",
               1...1, values: ["engine", "sensitivity", "min-shot-seconds"], flags: ["no-cache"]),
@@ -303,6 +307,14 @@ struct Command {
         .init("timeline transition clear SECTION_OR_CUT_INDEX", 1...1, nameWords: 3),
         .init("timeline audio-split set SECTION_OR_CUT_INDEX SECONDS", 2...2, nameWords: 3),
         .init("timeline reset"),
+        .init("transcript analyze [--file PATH] [--language auto|BCP47] [--engine auto|apple] [--force]",
+              values: ["file", "language", "engine"], flags: ["force"]),
+        .init("transcript show [--file PATH] [--after TOKEN_ID] [--limit N]",
+              values: ["file", "after", "limit"]),
+        .init("transcript review fillers|pauses|selection [--file PATH] [--min-pause SEC] [--from ID] [--through ID]", 1...1,
+              values: ["file", "min-pause", "from", "through"]),
+        .init("transcript apply REVIEW_PATH --ids ID,ID [--file PATH] [--accept-estimated]", 1...1,
+              values: ["ids", "file"], flags: ["accept-estimated"]),
         .init("motion preset none|ken-burns-in|ken-burns-out|drift-left|drift-right|punch-in|dynamic-zoom [--playhead SECONDS] [--file PATH]",
               1...1, values: ["playhead", "file"]),
         .init("motion keyframe set scale|pan-x|pan-y|rotation|opacity --at SECONDS --value NUMBER [--easing linear|ease-in|ease-out|ease-in-out|smooth|hold] [--file PATH]",

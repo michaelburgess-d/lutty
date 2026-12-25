@@ -7,11 +7,13 @@ import os
 struct ExportQueueState {
     private(set) var jobs: [WorkspaceState.Job]
     var pausedExportVolumes: Set<String>?
+    var lastExport: QuickExportConfiguration?
     private(set) var changedJobs: Set<Int> = []
 
-    init(jobs: [WorkspaceState.Job], pausedExportVolumes: Set<String>?) {
+    init(jobs: [WorkspaceState.Job], pausedExportVolumes: Set<String>?, lastExport: QuickExportConfiguration? = nil) {
         self.jobs = jobs
         self.pausedExportVolumes = pausedExportVolumes
+        self.lastExport = lastExport
     }
 
     subscript(index: Int) -> WorkspaceState.Job {
@@ -52,7 +54,7 @@ final class ExportQueueStore {
             try load(lock.url)
             let value = try change(&queue)
             let next = value == nil ? claim() : nil
-            if !queue.changedJobs.isEmpty { try save(with: lock) }
+            if !queue.changedJobs.isEmpty || state.lastExport != queue.lastExport { try save(with: lock) }
             if value == nil, next == nil {
                 // An enqueue that saves after this empty check must see an idle worker.
                 guard flock(lease, LOCK_UN) == 0 else { throw POSIXError(.EIO) }
@@ -74,7 +76,11 @@ final class ExportQueueStore {
         let (file, current) = try WorkspaceRevision.open(url.path)
         guard revision != current else { return }
         state = try WorkspaceLock.decodeSnapshot(file.readToEnd() ?? Data())
-        queue = ExportQueueState(jobs: state.jobs, pausedExportVolumes: state.pausedExportVolumes)
+        queue = ExportQueueState(
+            jobs: state.jobs,
+            pausedExportVolumes: state.pausedExportVolumes,
+            lastExport: state.lastExport
+        )
         state.jobs = []
         frame = nil
         encodedJobs = []
@@ -84,8 +90,9 @@ final class ExportQueueStore {
     private func save(with lock: WorkspaceLock) throws {
         // Until this save is complete, the state in memory does not match any file.
         revision = nil
-        if frame == nil || state.pausedExportVolumes != queue.pausedExportVolumes {
+        if frame == nil || state.pausedExportVolumes != queue.pausedExportVolumes || state.lastExport != queue.lastExport {
             state.pausedExportVolumes = queue.pausedExportVolumes
+            state.lastExport = queue.lastExport
             var marked = state
             let marker = UUID().uuidString
             marked.jobs = [WorkspaceState.Job(id: marker, file: "", output: "", status: "")]

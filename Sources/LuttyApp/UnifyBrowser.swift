@@ -8,6 +8,7 @@ extension Workspace {
     /// Library media, then examples while they are shown, that match the one library filter (search, kind, mark
     /// and Media's metadata filters), as the media selector lists them on every tab.
     var unifyVisibleMedia: [URL] {
+        let visibleMedia = visibleMedia.filter { !VirtualCopyKey.isCopy($0.path) }
         guard showExamples else { return visibleMedia }
         let library = Set(media)
         return visibleMedia + workflow.visibleMarkedMedia(visibleExamples).filter { !library.contains($0) }

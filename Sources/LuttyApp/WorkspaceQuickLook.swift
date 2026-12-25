@@ -94,6 +94,7 @@ final class QuickLookOriginalController: NSResponder, QLPreviewPanelDataSource, 
     }
 
     func toggle(url: URL?) {
+        let url = url?.mediaFile
         if QLPreviewPanel.sharedPreviewPanelExists(),
            let panel = QLPreviewPanel.shared(),
            panel.isVisible,
@@ -118,6 +119,7 @@ final class QuickLookOriginalController: NSResponder, QLPreviewPanelDataSource, 
     }
 
     func updateIfVisible(url: URL?) {
+        let url = url?.mediaFile
         guard QLPreviewPanel.sharedPreviewPanelExists(),
               let panel = QLPreviewPanel.shared(),
               panel.isVisible,

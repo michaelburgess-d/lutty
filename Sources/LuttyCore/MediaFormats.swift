@@ -2,6 +2,7 @@ import AudioToolbox
 import AVFoundation
 import CoreMedia
 import Foundation
+import LuttyFoundation
 import ImageIO
 import ObjectiveC
 import os
@@ -138,7 +139,7 @@ public enum MediaFormats {
         /// The asset carries the lease even when a reader keeps it beyond the caller's scope.
         package func makeAsset(preciseTiming: Bool = false) -> AVURLAsset {
             let options: [String: Any]? = preciseTiming ? [AVURLAssetPreferPreciseDurationAndTimingKey: true] : nil
-            let asset = AVURLAsset(url: url, options: options)
+            let asset = AVURLAsset(url: url.mediaFile, options: options)
             if let lease {
                 objc_setAssociatedObject(asset, MediaFormats.leaseAssociation, lease, .OBJC_ASSOCIATION_RETAIN)
             }
@@ -254,8 +255,8 @@ public enum MediaFormats {
     private static func probeStill(_ source: URL) throws -> Probe {
         try Task.checkCancellation()
         guard source.isFileURL, isStill(source),
-              try source.resolvingSymlinksInPath().resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true,
-              let image = CGImageSourceCreateWithURL(source as CFURL, nil),
+              try source.mediaFile.resolvingSymlinksInPath().resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true,
+              let image = CGImageSourceCreateWithURL(source.mediaFile as CFURL, nil),
               let identifier = CGImageSourceGetType(image) as String?,
               let attributes = CGImageSourceCopyPropertiesAtIndex(image, CGImageSourceGetPrimaryImageIndex(image), nil) as? [String: Any],
               let width = attributes[kCGImagePropertyPixelWidth as String] as? Int,
@@ -280,11 +281,11 @@ public enum MediaFormats {
 
     private static func probeNativeVideo(_ source: URL) async throws -> Probe {
         guard source.isFileURL,
-              try source.resolvingSymlinksInPath().resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
+              try source.mediaFile.resolvingSymlinksInPath().resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
             throw LuttyError.message("Choose a local video file.")
         }
         let container = try nativeContainer(source)
-        let asset = AVURLAsset(url: source)
+        let asset = AVURLAsset(url: source.mediaFile)
         let videos = try await asset.loadTracks(withMediaType: .video)
         let sound = try await asset.loadTracks(withMediaType: .audio)
         guard !videos.isEmpty else { throw LuttyError.message("This file has no readable video track.") }
@@ -343,7 +344,7 @@ public enum MediaFormats {
 
     /// Recognize ISO BMFF brands without relying on a filename suffix. Older QuickTime files omit ftyp.
     private static func nativeContainer(_ url: URL) throws -> String {
-        let handle = try FileHandle(forReadingFrom: url)
+        let handle = try FileHandle(forReadingFrom: url.mediaFile)
         defer { try? handle.close() }
         let count = try handle.seekToEnd()
         var offset: UInt64 = 0

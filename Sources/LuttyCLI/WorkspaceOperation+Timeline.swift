@@ -71,7 +71,7 @@ extension WorkspaceOperation {
 
         let snapshot: NLETimelineSnapshot
         if isVideo {
-            guard FileManager.default.fileExists(atPath: file) else {
+            guard FileManager.default.fileExists(atPath: VirtualCopyKey.sourcePath(of: file)) else {
                 throw CLIError.failed("E_MEDIA", "The media file could not be read.")
             }
             let frames: VideoFrameTimeline
@@ -129,8 +129,8 @@ extension WorkspaceOperation {
                 )
             )
         } else {
-            guard FileManager.default.fileExists(atPath: file),
-                  let imageSource = CGImageSourceCreateWithURL(url as CFURL, nil),
+            guard FileManager.default.fileExists(atPath: VirtualCopyKey.sourcePath(of: file)),
+                  let imageSource = CGImageSourceCreateWithURL(url.mediaFile as CFURL, nil),
                   CGImageSourceGetCount(imageSource) > 0 else {
                 throw CLIError.failed("E_MEDIA", "The media file could not be read.")
             }

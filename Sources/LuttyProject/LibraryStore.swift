@@ -101,10 +101,11 @@ public actor LibraryStore {
         return try withDatabase { try $0.loadFolder(folderPath, recursive: recursive) }
     }
 
+    /// Everything saved for these files and for their virtual copies.
     public func loadFiles(_ filePaths: [String]) throws -> LibraryFolderSlice {
         guard moves.isEmpty else {
             let wanted = Set(filePaths.map(LibraryPathKey.normalizedFilePath))
-            return try movedSlice(wanted.contains)
+            return try movedSlice { wanted.contains($0) || wanted.contains(VirtualCopyKey.sourcePath(of: $0)) }
         }
         return try withDatabase { try $0.loadFiles(filePaths) }
     }

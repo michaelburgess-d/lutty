@@ -99,6 +99,7 @@ public enum LibraryCapability: Sendable {
     public static let retouchOperationsV1 = "retouchOperations.v1"
     public static let videoFXAndMotionV1 = "videoFXAndMotion.v1"
     public static let editSnapshotsV1 = "editSnapshots.v1"
+    public static let virtualCopiesV1 = "virtualCopies.v1"
 
     public static let supported: Set<String> = [
         smartMasksV1,
@@ -109,6 +110,7 @@ public enum LibraryCapability: Sendable {
         retouchOperationsV1,
         videoFXAndMotionV1,
         editSnapshotsV1,
+        virtualCopiesV1,
     ]
 
     /// Lists a library no longer keeps. One that still names them opens, and forgets them at its next save.
@@ -142,6 +144,9 @@ public enum LibraryCapability: Sendable {
         if let snapshots = edit.snapshots, !snapshots.isEmpty {
             result.insert(editSnapshotsV1)
             for snapshot in snapshots { result.formUnion(required(for: snapshot.edit)) }
+        }
+        if edit.virtualCopy != nil {
+            result.insert(virtualCopiesV1)
         }
         return result
     }
@@ -289,6 +294,8 @@ public struct LibrarySnapshot: Sendable, Equatable {
         public var reelCover: ReelCover?
         /// Named copies of earlier edits. Anything that saves a new edit for a file has to keep these.
         public var snapshots: [EditSnapshot]?
+        /// Set when this is a virtual copy’s edit. Anything that saves a new edit for it has to keep this.
+        public var virtualCopy: VirtualCopy?
         /// Unknown additive fields preserved losslessly across decode/encode round-trips.
         public var unknownFields: [String: LibraryJSONValue]
 
@@ -381,6 +388,7 @@ public struct LibrarySnapshot: Sendable, Equatable {
             case videoFX
             case reelCover
             case snapshots
+            case virtualCopy
         }
 
         private static let knownKeys = Set(CodingKeys.allCases.map(\.rawValue))
@@ -415,6 +423,7 @@ public struct LibrarySnapshot: Sendable, Equatable {
             videoFX = try container.decodeIfPresent([VideoFXSpan].self, forKey: .videoFX)
             reelCover = try container.decodeIfPresent(ReelCover.self, forKey: .reelCover)
             snapshots = try container.decodeIfPresent([EditSnapshot].self, forKey: .snapshots)
+            virtualCopy = try container.decodeIfPresent(VirtualCopy.self, forKey: .virtualCopy)
 
             let dynamic = try decoder.container(keyedBy: AnyCodingKey.self)
             var extra: [String: LibraryJSONValue] = [:]
@@ -458,6 +467,7 @@ public struct LibrarySnapshot: Sendable, Equatable {
             }
             try container.encodeIfPresent(reelCover, forKey: .reelCover)
             try container.encodeIfPresent(snapshots, forKey: .snapshots)
+            try container.encodeIfPresent(virtualCopy, forKey: .virtualCopy)
 
             if !unknownFields.isEmpty {
                 var dynamic = encoder.container(keyedBy: AnyCodingKey.self)
@@ -608,6 +618,16 @@ public struct LibraryFolderSlice: Equatable, Sendable {
         for (path, facts) in other.cameraFacts { cameraFacts[path] = facts }
     }
 
+    public mutating func removeVirtualCopies() {
+        edits = edits.filter { !VirtualCopyKey.isCopy($0.key) }
+        momentsByFile = momentsByFile.filter { !VirtualCopyKey.isCopy($0.key) }
+        marks = marks.filter { !VirtualCopyKey.isCopy($0.key) }
+        enhanceByFile = enhanceByFile.filter { !VirtualCopyKey.isCopy($0.key) }
+        inheritedDefaults = inheritedDefaults.filter { !VirtualCopyKey.isCopy($0.key) }
+        postNotes = postNotes.filter { !VirtualCopyKey.isCopy($0.key) }
+        cameraFacts = cameraFacts.filter { !VirtualCopyKey.isCopy($0.key) }
+    }
+
     public func merged(with other: LibraryFolderSlice) -> LibraryFolderSlice {
         var copy = self
         copy.merge(other)
@@ -706,6 +726,7 @@ public struct LibraryFileRecordPresence: Equatable, Sendable {
     public var hasEnhance: Bool
     public var inheritedDefaults: LibrarySnapshot.FolderSettings?
     public var hasPostNotes: Bool
+    public var hasVirtualCopies: Bool
 
     public init(
         hasEdit: Bool = false,
@@ -713,7 +734,8 @@ public struct LibraryFileRecordPresence: Equatable, Sendable {
         hasMark: Bool = false,
         hasEnhance: Bool = false,
         inheritedDefaults: LibrarySnapshot.FolderSettings? = nil,
-        hasPostNotes: Bool = false
+        hasPostNotes: Bool = false,
+        hasVirtualCopies: Bool = false
     ) {
         self.hasEdit = hasEdit
         self.hasMoments = hasMoments
@@ -721,10 +743,11 @@ public struct LibraryFileRecordPresence: Equatable, Sendable {
         self.hasEnhance = hasEnhance
         self.inheritedDefaults = inheritedDefaults
         self.hasPostNotes = hasPostNotes
+        self.hasVirtualCopies = hasVirtualCopies
     }
 
     public var hasAnyDecision: Bool {
-        hasEdit || hasMoments || hasMark || hasEnhance || hasPostNotes ||
+        hasEdit || hasMoments || hasMark || hasEnhance || hasPostNotes || hasVirtualCopies ||
             (inheritedDefaults != nil && inheritedDefaults != LibrarySnapshot.FolderSettings())
     }
 }

@@ -485,6 +485,8 @@ public enum CullGrouper {
         var undatedKeyed: [(url: URL, path: String, payload: Data?)] = []
         for url in urls where seen.insert(url).inserted {
             let path = url.path
+            // A virtual copy is the same picture as its file, not another one from the burst.
+            if VirtualCopyKey.isCopy(path) { continue }
             let analysis = analyses[url]
             let payload: Data? = (analysis != nil && analysis?.analysisFailed == false) ? analysis?.featurePrintData : nil
             if let date = analysis?.captureDate {

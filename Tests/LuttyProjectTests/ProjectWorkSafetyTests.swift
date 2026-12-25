@@ -242,17 +242,51 @@ struct ProjectWorkSafetyTests {
             var refs = old.map { ProjectMediaRef(absolutePath: $0.path, roleHint: "camera", addedIndividually: true) }
             // The replacement is in the project already, as when its folder is linked.
             refs.append(ProjectMediaRef(absolutePath: new[0].path))
+            let overlayPart = CompositeOverlayPart(
+                id: "overlay-1",
+                name: "Overlay",
+                content: .image(path: old[0].path, fit: .fit),
+                frame: CompositeRect(x: 0.1, y: 0.1, width: 0.2, height: 0.2)
+            )
+            let customLayout = CompositeLayout.builtIn[0].addingCustomPart(overlayPart)
+            let customLayoutJSON = try #require(String(data: try JSONEncoder().encode(customLayout), encoding: .utf8))
+            let recordState = ProjectRecordState(
+                layoutID: customLayout.id,
+                customLayoutJSON: customLayoutJSON,
+                attachments: [
+                    "background": ProjectMediaRef(
+                        packageRelativePath: "media/a.mov",
+                        siblingRelativePath: "../Old/a.mov",
+                        absolutePath: old[0].path,
+                        bookmarkData: Data("old-bg".utf8)
+                    ),
+                    "content1": ProjectMediaRef(absolutePath: old[1].path),
+                ]
+            )
             var opened = try await ProjectPackageStore.create(
                 at: package, manifest: ProjectManifest(name: "Trip", kind: .reel, mediaItems: refs),
                 unifyState: ProjectUnifyState(commit: UnifyCommit(files: old, options: UnifyOptions())),
                 compositeProject: CompositeProject(
                     name: "Trip", sources: [CompositeSource(id: "camera", path: "a.mov", role: .camera)],
-                    sourceSessionDirectory: root.appending(path: "Old").path))
+                    sourceSessionDirectory: root.appending(path: "Old").path),
+                recordState: recordState)
             let collected = try Self.collections(of: [old[0], new[3]], contents: new[0])
             try ProjectPackageStore.saveCollections(collected, in: package)
             opened.collections = collected
             try await opened.libraryStore.saveMutations(.edit("film", for: old[0]))
             try await opened.libraryStore.saveMutations(.edit("other", for: new[2]))
+            let copyOnlyTarget = root.appending(path: "New/copied.mov")
+            try Self.writeFile(copyOnlyTarget)
+            var copyOnlyEdit = LibrarySnapshot.Edit(look: "alt")
+            copyOnlyEdit.virtualCopy = try VirtualCopy(name: "Alt", taken: [])
+            var copyOnlyBatch = LibraryMutationBatch()
+            copyOnlyBatch.setEdit(copyOnlyEdit, forFilePath: VirtualCopyKey.path(copying: copyOnlyTarget.libraryKey, id: UUID()))
+            try await opened.libraryStore.saveMutations(copyOnlyBatch)
+            let recordConflict = ProjectRecordState(attachments: [
+                "background": ProjectMediaRef(absolutePath: new[0].path),
+            ])
+            #expect(ProjectRelink.useProblem(
+                new[0], reel: nil, composite: nil, compositeFolder: nil, record: recordConflict) != nil)
             func savedManifest() throws -> ProjectManifest {
                 let decoder = JSONDecoder()
                 decoder.dateDecodingStrategy = .iso8601
@@ -263,7 +297,9 @@ struct ProjectWorkSafetyTests {
                 zip(old, targets).map { .init(missing: $0, replacement: new[$1]) }
             }
             // The second file can't be used, so the first stays missing too.
-            for refused in [moves(0, 2), moves(0, 0), moves(0, 3)] {
+            let copySource = URL(fileURLWithPath: VirtualCopyKey.path(copying: old[0].path, id: UUID()))
+            #expect(ProjectRelink.problem(with: [.init(missing: copySource, replacement: new[1])]) != nil)
+            for refused in [moves(0, 2), moves(0, 0), moves(0, 3), [.init(missing: old[0], replacement: copyOnlyTarget)]] {
                 await #expect(throws: ProjectRelinkRefusal.self) { try await ProjectRelink.perform(refused, in: &opened) }
             }
             #expect(try savedManifest() == before)
@@ -274,6 +310,18 @@ struct ProjectWorkSafetyTests {
                 #expect(project.resolvedMedia.map { $0.resolvedURL?.libraryKey } == new.prefix(2).map(\.libraryKey))
                 #expect(project.unifyState?.commit.files.map(\.libraryKey) == new.prefix(2).map(\.libraryKey))
                 #expect(project.compositeProject?.sources.map(\.path) == [new[0].libraryKey])
+                let bg = try #require(project.recordState?.attachments["background"])
+                #expect(bg.absolutePath == new[0].libraryKey)
+                #expect(bg.packageRelativePath == nil && bg.siblingRelativePath == nil && bg.bookmarkData == nil)
+                #expect(project.recordState?.attachments["content1"]?.absolutePath == new[1].libraryKey)
+                let layoutData = try #require(project.recordState?.customLayoutJSON?.data(using: .utf8))
+                let decodedLayout = try JSONDecoder().decode(CompositeLayout.self, from: layoutData)
+                let decodedOverlay = try #require(decodedLayout.customParts?.first)
+                if case let .image(path, _) = decodedOverlay.content {
+                    #expect(path == new[0].libraryKey)
+                } else {
+                    Issue.record("Expected relinked image overlay part.")
+                }
                 var collections = try #require(project.collections)
                 #expect(collections.files.map(\.libraryKey) == [new[0].libraryKey, new[3].libraryKey])
                 // Undoing the relink gives back the collection as it was, and the steps from before it follow the file.
@@ -327,6 +375,44 @@ struct ProjectWorkSafetyTests {
             let again = try await ProjectPackageStore.open(at: package)
             try await expectRelinked(again)
             await again.libraryStore.close()
+
+            // Relinking in memory also updates paths referenced inside other files' edits and snapshots.
+            var slice = LibraryFolderSlice()
+            var refEdit = LibrarySnapshot.Edit(look: old[0].path)
+            refEdit.snapshots = [EditSnapshot(name: "Saved", edit: LibrarySnapshot.Edit(look: old[0].path))]
+            let otherKey = LibraryPathKey.normalizedFilePath(new[2].path)
+            slice.edits[otherKey] = refEdit
+            var pending = LibraryMutationBatch()
+            try #require(LibraryRelink(from: old[0], to: new[0])).apply(to: &slice, pending: &pending, bookmark: nil)
+            #expect(slice.edits[otherKey]?.look == new[0].libraryKey)
+            #expect(slice.edits[otherKey]?.snapshots?.first?.edit.look == new[0].libraryKey)
+            #expect(pending.upsertEdits[otherKey]?.look == new[0].libraryKey)
+
+            // A file moved while its project is open keeps its edits there, and when it is moved back while it is closed.
+            let home = root.appending(path: "Media/sea.mov")
+            let away = root.appending(path: "Media/moved/sea.mov")
+            try Self.writeFile(home)
+            try FileManager.default.createDirectory(at: away.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let sea = root.appending(path: "Sea.luttyproj", directoryHint: .isDirectory)
+            var open = try await ProjectPackageStore.create(at: sea, manifest: ProjectManifest(
+                name: "Sea", kind: .mediaEdit,
+                mediaItems: ProjectPathResolver.makeMediaRefs(for: [home], packageURL: sea)))
+            try await open.libraryStore.saveMutations(.edit("film", for: home))
+            #expect(ProjectRelink.movedFiles([home], in: open.manifest, packageURL: sea).isEmpty)
+            try FileManager.default.moveItem(at: home, to: away)
+            let found = ProjectRelink.movedFiles([home], in: open.manifest, packageURL: sea)
+            #expect(found.map(\.replacement.libraryKey) == [away.libraryKey])
+            try await ProjectRelink.perform(found, in: &open)
+            #expect(open.manifest.mediaItems.map { URL(fileURLWithPath: $0.absolutePath).libraryKey } == [away.libraryKey])
+            let lookAway = try await open.libraryStore.look(of: away)
+            #expect(lookAway == "film")
+            await open.libraryStore.checkpointAndClose()
+            try FileManager.default.moveItem(at: away, to: home)
+            let reopened = try await ProjectPackageStore.open(at: sea)
+            #expect(reopened.resolvedMedia.map { $0.resolvedURL?.libraryKey } == [home.libraryKey])
+            let lookHome = try await reopened.libraryStore.look(of: home)
+            #expect(lookHome == "film")
+            await reopened.libraryStore.close()
         }
     }
 
@@ -424,6 +510,13 @@ struct ProjectWorkSafetyTests {
             let package = root.appending(path: "Old.luttyproj", directoryHint: .isDirectory)
             try await Self.makePackagedProject(at: package)
             let source = try await ProjectPackageStore.open(at: package)
+            let id = UUID()
+            var second = LibrarySnapshot.Edit(look: "second")
+            second.virtualCopy = try VirtualCopy(name: "Second", taken: [])
+            var batch = LibraryMutationBatch()
+            batch.setEdit(second, forFilePath: VirtualCopyKey.path(
+                copying: package.appending(path: "media/clip.mov").libraryKey, id: id))
+            try await source.libraryStore.saveMutations(batch)
             let copyURL = root.appending(path: "Copy.luttyproj", directoryHint: .isDirectory)
             let copiedClip = copyURL.appending(path: "media/clip.mov")
             var copy = try await ProjectPackageStore.saveAs(
@@ -443,6 +536,10 @@ struct ProjectWorkSafetyTests {
             try FileManager.default.removeItem(at: package)
             let look = try await copy.libraryStore.look(of: copiedClip)
             #expect(look == "film")
+            // The file's virtual copy went too, and has no file of its own.
+            let secondLook = try await copy.libraryStore.loadSnapshot()
+                .edits[VirtualCopyKey.path(copying: copiedClip.libraryKey, id: id)]?.look
+            #expect(secondLook == "second")
             await copy.libraryStore.close()
         }
     }
@@ -478,6 +575,27 @@ struct ProjectWorkSafetyTests {
             await ProjectPackageStore.discardCopy(unused)
             let kept = try await look(at: old)
             #expect(kept == "old")
+            #expect(try names() == before)
+
+            // Even when the discarded copy cannot be deleted in place, putting the old project back still swaps it atomically.
+            let unremovable = try await ProjectPackageStore.saveAs(
+                from: new, sourceLibraryStore: nil, to: old, overwrite: true, keepsReplaced: true)
+            let replacedSidecar = try #require(unremovable.replacedPackageURL)
+            let lockedDir = old.appending(path: "locked", directoryHint: .isDirectory)
+            try Self.writeFile(lockedDir.appending(path: "file"))
+            try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: lockedDir.path)
+            defer {
+                try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: lockedDir.path)
+                try? FileManager.default.setAttributes(
+                    [.posixPermissions: 0o700], ofItemAtPath: replacedSidecar.appending(path: "locked").path)
+                try? FileManager.default.removeItem(at: replacedSidecar)
+            }
+            await ProjectPackageStore.discardCopy(unremovable)
+            let restored = try await look(at: old)
+            #expect(restored == "old")
+            try? FileManager.default.setAttributes(
+                [.posixPermissions: 0o700], ofItemAtPath: replacedSidecar.appending(path: "locked").path)
+            try? FileManager.default.removeItem(at: replacedSidecar)
             #expect(try names() == before)
 
             var used = try await ProjectPackageStore.saveAs(

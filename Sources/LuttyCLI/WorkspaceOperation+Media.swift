@@ -10,9 +10,9 @@ extension WorkspaceOperation {
     private func mediaInfo(_ file: String, selected: Bool, dropped: Bool, cameraStars: Int, pair: String?) -> [String: Any] {
         let url = URL(filePath: file, directoryHint: .notDirectory)
         let decision = state.decisions[file]
-        return ["path": file, "name": url.lastPathComponent, "kind": GradeEngine.isVideo(url) ? "video" : "still",
+        return ["path": file, "name": url.itemName, "kind": GradeEngine.isVideo(url) ? "video" : "still",
                 "selected": selected, "dropped": dropped,
-                "missing": !FileManager.default.fileExists(atPath: file),
+                "missing": !FileManager.default.fileExists(atPath: url.mediaFile.path),
                 "input": decision?.input ?? AdditionalCommands.defaultInput(file, state: state), "edited": decision != nil,
                 "mark": state.mark(for: file).rawValue,
                 "stars": state.mark(for: file).stars(camera: cameraStars), "cameraStars": cameraStars,
@@ -187,7 +187,7 @@ extension WorkspaceOperation {
             try? MomentAnalyzer.visitCachedSignals(for: clips) { index, signals in momentSignals[videos[index]] = signals }
         }
         let items = files.map { file in
-            let modified = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+            let modified = try? file.mediaFile.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
             let interest: ClipInterest?
             if needsMoments {
                 let committed = state.moments(for: file.path)
@@ -230,7 +230,7 @@ extension WorkspaceOperation {
                 return false
             }
             guard searchByPlace else { return true }
-            if item.url.lastPathComponent.localizedCaseInsensitiveContains(searchQuery) { return true }
+            if item.url.itemName.localizedCaseInsensitiveContains(searchQuery) { return true }
             return MediaPlaces.Coordinate(item.metadata)
                 .flatMap { savedNames.nearestName(for: $0) }?
                 .localizedCaseInsensitiveContains(searchQuery) == true

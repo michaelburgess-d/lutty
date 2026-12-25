@@ -267,7 +267,7 @@ enum MediaInfoFormatting {
             core.append(capturedRow)
         }
         if let file {
-            core.append(Row(title: "Filename", value: file.lastPathComponent))
+            core.append(Row(title: "Filename", value: file.itemName))
             let folderName = file.deletingLastPathComponent().lastPathComponent
             if !folderName.isEmpty {
                 core.append(Row(title: "Folder", value: folderName))

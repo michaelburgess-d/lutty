@@ -1,6 +1,7 @@
 import Combine
 import Foundation
 import LuttyCore
+import LuttyFoundation
 import LuttyProject
 
 /// Camera stars, and the RAW and JPEG files that are one picture (plan 188).
@@ -116,8 +117,8 @@ extension Workspace {
         guard libraryMarksLoaded, saveEnabled || isCaptureSession || activeProject?.isReadOnly == true else { return [] }
         let new = media.lazy.filter { [pictureFacts, loadedLibraryFiles, librarySlice] url in
             let key = LibraryPathKey.normalizedFilePath(url.path)
-            return librarySlice.cameraFacts[key] == nil && loadedLibraryFiles.contains(key) && MediaFormats.isStill(url)
-                && !pictureFacts.unreadable.contains(url)
+            return !VirtualCopyKey.isCopy(key) && librarySlice.cameraFacts[key] == nil && loadedLibraryFiles.contains(key)
+                && MediaFormats.isStill(url) && !pictureFacts.unreadable.contains(url)
         }
         return Array(new.prefix(500))
     }
