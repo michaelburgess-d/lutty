@@ -1445,7 +1445,7 @@ def transcript_editing(cli, root):
     cli.call("timeline", "freeze", "2.0", "--duration", "0.5")
     assert "00:00:02.725 --> 00:00:03.825\nThen save it.\n" in captions()
     cli.call("history", "undo")
-    cli.call("timeline", "freeze", "2.625", "--duration", "0.8")
+    cli.call("timeline", "freeze", "2.64", "--duration", "0.8")
     held = captions()
     assert held.endswith("\n\n00:00:02.225 --> 00:00:03.225\nThen\n\n"
                          "00:00:03.425 --> 00:00:04.425\nsave it.\n"), held
