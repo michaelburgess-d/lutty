@@ -85,6 +85,8 @@ struct Command {
         .init("media cull groups [--sensitivity tight|normal|loose]", values: ["sensitivity"], nameWords: 3),
         .init("media cull auto-pick [--sensitivity tight|normal|loose] [--overwrite] [--dry-run]",
               values: ["sensitivity"], flags: ["overwrite", "dry-run"], nameWords: 3),
+        .init("media cull suggest [--count N] [--sensitivity tight|normal|loose] [--dry-run]",
+              values: ["count", "sensitivity"], flags: ["dry-run"], nameWords: 3),
         .init("media cull reject-flagged [--blurry] [--utility] [--eyes-closed] [--exposure] [--overwrite] [--dry-run]",
               flags: ["blurry", "utility", "eyes-closed", "exposure", "overwrite", "dry-run"], nameWords: 3),
         .init("media missing list", nameWords: 3),
