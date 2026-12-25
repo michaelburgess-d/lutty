@@ -231,17 +231,25 @@ lutty-cli --project Lesson.luttyproj clips export Lesson.mp4 ./clips --name "{in
 
 ### Virtual copies
 
-`media copy list|create|delete` keeps second versions of a file, each with its own edit, in a Photo & Video project. `media copy create --name Mono --file PATH` starts one from the file's edit; without `--name` it is called Copy 1, Copy 2 and so on. The reply gives each copy a `file`. Use that wherever a command takes a file of the project, such as `picture set --file`, `media select` or `export`. A copy exports as `NAME - Mono`. `media copy delete --name Mono --file PATH` deletes the copy and its edit, never the file.
+`media copy list|create|rename|delete` keeps second versions of a file, each with its own edit, in a Photo & Video project. `media copy create --name Mono --file PATH` starts one from the file's edit; without `--name` it is called Copy 1, Copy 2 and so on. The reply gives each copy a `file`. Use that wherever a command takes a file of the project, such as `picture set --file`, `media select` or `export`. A copy exports as `NAME - Mono`. `media copy delete --name Mono --file PATH` deletes the copy and its edit, never the file. `--from-snapshot NAME` starts the copy from that snapshot's edit, and takes its name if `--name` is left out. `media copy rename --name NAME --to NEW_NAME` refuses a name that another copy of the file has.
 
 ### Transcript editing
 
 `transcript analyze [--file PATH] [--language auto|BCP47] [--engine auto|apple] [--force]` transcribes a video on this Mac and keeps the result. `transcript show [--after TOKEN_ID] [--limit N]` lists the words with their times in the file and in the edited video. `transcript review fillers|pauses|selection [--min-pause SEC] [--from ID] [--through ID]` suggests cuts and changes nothing. Save its JSON, then `transcript apply REVIEW_PATH --ids ID,ID [--accept-estimated]` makes the chosen cuts as one undo step. A review is refused once the timeline or the transcript has changed, and so is one file of a take that was recorded as separate files.
+
+`transcript export --format vtt|markdown --output PATH` saves captions or the transcript, with the words and times heard in the edited video. Nothing is saved when the sound is muted or removed, or no words are left.
 
 ## Export, batch, carousels, and post notes
 
 `export run --copy` puts the finished files on the clipboard and returns `copied` and `copiedFiles`. It can't be used with `--enqueue`, and copies nothing if any export failed. Instagram photo presets fill the frame (`--aspect set`) unless `--aspect`, `fill` or `fillColor` is given. The `whatsapp` preset accepts 24, 25 or 30 fps, and a clip over 16 MB comes with a warning.
 
 `--enqueue` returns at once with no outputs. `export quick` uses an export's settings only once a file has been written.
+
+A queued export that makes no progress is retried once, then fails with the file and stage. The limit is 60 seconds for stages that report progress, and 10 minutes for preparation, analysis and stills. Mac sleep doesn't count.
+
+`--file PATH` on `export run` and `export quick` exports one file, or virtual copy, without changing which is current. With `--project`, `export quick` repeats that project's last export. `export inspect JOB` returns `files[]` with `index`, `output`, `changedSinceExport` and `report` for each file.
+
+`export course MEDIA_FOLDER --id ID --title TITLE` exports a transcribed clip to a ts-builder media folder as `ID.mp4`, `ID.vtt`, `ID.md` and `ID.png`, updates its `media.toml` entry, and returns the line for the lesson. It never replaces an entry or file that isn't its own. The files hold no location, serial number, recording date or look name.
 
 ```sh
 "$cli" --workspace "$session" export batch "$scratch/out" \
