@@ -32,7 +32,8 @@ extension Workspace {
             title: "Create a virtual copy from “\(snapshot.name)”",
             detail: "The copy starts with this snapshot’s edit, and the current edit stays as it is. The file itself isn’t copied.",
             action: "Create Copy",
-            initial: snapshot.name
+            initial: (try? VirtualCopy(name: snapshot.name, taken: virtualCopyNames(of: file)))?.name
+                ?? freeVirtualCopyName(for: file)
         ) { createVirtualCopy(of: file, named: $0, from: snapshot) }
     }
 
@@ -148,7 +149,7 @@ extension Workspace {
     func virtualCopyProblem(_ file: URL?) -> String? {
         guard let project = activeProject else { return "Open or start a project first." }
         guard project.kind == .mediaEdit else { return "Copies can only be made in a photo and video project." }
-        guard let file, media.contains(file) else { return "Select a file in the project first." }
+        guard !collectionsActive, let file, media.contains(file) else { return "Select a file in Media first." }
         guard saveEnabled, !project.isReadOnly else {
             return "Copies can’t be made because this project isn’t being saved."
         }
@@ -159,8 +160,8 @@ extension Workspace {
     func renameVirtualCopyProblem(_ file: URL?) -> String? {
         guard let project = activeProject else { return "Open or start a project first." }
         guard project.kind == .mediaEdit else { return "Copies can only be renamed in a photo and video project." }
-        guard let file, VirtualCopyKey.isCopy(file.path), media.contains(file) else {
-            return "Select a virtual copy first."
+        guard !collectionsActive, let file, VirtualCopyKey.isCopy(file.path), media.contains(file) else {
+            return "Select a virtual copy in Media first."
         }
         guard saveEnabled, !project.isReadOnly else {
             return "Copies can’t be renamed because this project isn’t being saved."

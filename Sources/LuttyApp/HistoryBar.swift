@@ -372,7 +372,7 @@ struct HistoryStatusItem: View {
 
     private func entrySubtitle(_ entry: EditHistoryEntry) -> String {
         let entry = entry.showing(workspace.picturePairs.shown)
-        let media = entry.media.count == 1 ? entry.media[0].lastPathComponent : "\(entry.media.count) items"
+        let media = entry.media.count == 1 ? entry.media[0].itemName : "\(entry.media.count) items"
         var parts = [entry.scope.title, media]
         // The second line quotes the step's before → after where the recorded payload provides one (UX-009);
         // `EditHistory.valueDetail` says which entries that covers and why the rest stay unquoted.

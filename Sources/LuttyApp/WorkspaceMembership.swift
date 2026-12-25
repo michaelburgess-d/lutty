@@ -125,7 +125,8 @@ extension Workspace {
         let leaving = Set(changes.filter { !$0.isAdded }.map(\.media))
         takeOutOfProject(leaving.intersection(present))
         // Undoing past a copy's creation while its file was out of the project. The copy isn't on show, but it is saved.
-        forgetVirtualCopies(leaving.subtracting(present))
+        let forgotten = Set(changes.filter { !$0.isAdded && !$0.keepsSavedCopy }.map(\.media))
+        forgetVirtualCopies(forgotten.subtracting(present))
         var files = media
         var returned: Set<URL> = []
         var lost: [URL] = []
