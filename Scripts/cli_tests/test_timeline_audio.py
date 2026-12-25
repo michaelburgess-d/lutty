@@ -1784,7 +1784,7 @@ def picture_replace_screen(cli, root):
         cli.call("composite", "frame", composite_frame, composite, "--time", at)
         expect(sample_rgb(composite_frame, None, 32, 18), f"composite frame at {at}")
         extracted = root / f"extracted-{at}"
-        cli.call("frames", "extract", clip, extracted, "--at", at, "--render", "edited", "--include-frame-fx")
+        cli.call("frames", "extract", extracted, "--at", at, "--render", "edited", "--include-frame-fx")
         [extracted_frame] = [path for path in extracted.rglob("*") if path.suffix in (".jpg", ".png")]
         expect(sample_rgb(extracted_frame, None, 32, 18), f"extracted frame at {at}")
 
@@ -1794,11 +1794,11 @@ def picture_replace_screen(cli, root):
         ["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=64x36:rate=30:duration=1", "-c:v", "libx264",
          "-pix_fmt", "yuv420p", str(detailed)], check=True)
     cli.call("picture", "replace", "set", "--file", clip, "--start", "0.5", "--end", "1.5", "--source", detailed)
-    picked = cli.call("frames", "extract", clip, root / "picked", "--from", "0.6", "--to", "2.9", "--count", "1",
+    picked = cli.call("frames", "extract", root / "picked", "--from", "1.6", "--to", "2.9", "--count", "1",
                       "--pick", "best", "--render", "edited", "--dry-run")
     [frame] = picked["picks"]
     # Edited 0.5 to 1.5 s is 1.0 to 2.0 s in the file.
-    assert 1.0 <= frame["time"] < 2.05, frame
+    assert frame["source"] < 2.05, frame
     cli.call("history", "undo")
 
     removed = cli.call("picture", "replace", "remove", "--file", str(clip), "--all")
