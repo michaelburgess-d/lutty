@@ -48,6 +48,7 @@ struct CompositeTransportBar: View {
                         anchorTime: { composite.currentTime },
                         toggleSnapping: controls.toggleSnapping
                     )
+                    .fixedSize(horizontal: true, vertical: false)
                 }
                 CompositeTimelineSettingsMenu(nleState: controls.state, duration: composite.duration,
                                               toggleSnapping: controls.toggleSnapping)

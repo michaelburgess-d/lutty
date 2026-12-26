@@ -38,6 +38,7 @@ Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet u
 - **Callouts** — Add a Highlight, an Arrow or a numbered Step over the picture in a Composite.
 - **Lesson themes** — Save the layouts, images, fonts, colours and title card style of a lesson as a theme, and apply it to another lesson.
 - **Composite preview plays your edits** — Silenced parts now stay silent in the preview, and Normalise Loudness works in both the preview and the export, so projects that use it export at a different level than before.
+- **Composite layout tiles match the preview** — They appear as soon as a project opens, and show replaced screens.
 - **Steadier live classes** — When a camera or screen stops, Stream takes its frozen picture away and brings it back when it can, and Lutty keeps the Mac awake while you’re on air.
 - **Your class setup is remembered** — A new Live Stream project starts on the layout you last taught with.
 - **Live Stream and Composite changes are kept** — Closing a project with changed slides, layout or stream settings asks you to save.

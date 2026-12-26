@@ -142,7 +142,7 @@ None of this has been seen in the open app.
 - **Deleting a shot without closing the gap** under a Replace Voice range makes the export refuse, with a message. Restoring a snapshot from before a voice file was relinked can ask for the file again.
 - **Replace Voice:** Captions over a replaced passage are refused: export the video, then transcribe that file. Reel and Composite exports refuse these clips: export the clip first.
 - **Replace Voice recording** was tested with a generated source, not a real microphone.
-- **Replace Screen, Replace Voice and Drafts** haven't been tried in the running app, including recording.
+- **Recording a take in Replace Voice** hasn't been tried in the running app. The rest of Replace Screen, Replace Voice and Drafts has.
 
 ## Clip Sequences, DJI drones and guides · 25 December 2026
 

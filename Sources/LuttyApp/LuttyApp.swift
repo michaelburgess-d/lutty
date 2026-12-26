@@ -208,8 +208,13 @@ private struct ProjectWindowTitleRepresentable: NSViewRepresentable {
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
+            // Otherwise a window that opens straight into a project gives its first text field the focus, and a layout
+            // key such as 2 renames the scene.
+            window?.initialFirstResponder = self
             syncToWindow()
         }
+
+        override var acceptsFirstResponder: Bool { true }
 
         private func syncToWindow() {
             guard let window else { return }
