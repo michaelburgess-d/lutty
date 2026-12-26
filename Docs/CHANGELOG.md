@@ -2,7 +2,7 @@
 
 Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet uses `- **Feature** — One-sentence plain-English description.`
 
-## Unreleased
+## v2.3.0 — 2026-12-26
 
 - **Copy for WhatsApp** — Press ⇧⌘E to export a photo or clip and copy it in one step, then paste it into a chat; Lutty warns you when a clip is over WhatsApp’s 16 MB limit.
 - **Files, a carousel and a Reel together** — Style & Send now takes your five-star videos as well as photos, makes separate files, numbered slides and a short Reel in one press, and lets you drag files into order.
