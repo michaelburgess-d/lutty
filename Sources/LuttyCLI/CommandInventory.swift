@@ -71,6 +71,7 @@ enum CommandInventory {
         "E_PLACES",
         "E_PLAYBACK",
         "E_PORT",
+        "E_PRIVACY_CHECK",
         "E_PROJECT",
         "E_PROJECT_KIND_MISMATCH",
         "E_PROJECT_LOCKED",

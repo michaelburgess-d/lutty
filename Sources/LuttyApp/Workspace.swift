@@ -2352,6 +2352,8 @@ final class Workspace: ObservableObject {
     /// Preview-owned screen replacement decoders, cleared when the clip or project changes.
     let previewPictureReplacements = PictureReplacementSession(mode: .preview)
     var pictureReplacementPreloadTask: Task<Void, Never>?
+    /// Counts finished preloads, so the viewer redraws a frame it drew black while the replacement was still opening.
+    var pictureReplacementRevision: UInt64 = 0
     weak var audioPlaybackItem: AVPlayerItem?
     var audioPlaybackTransitions: [ResolvedTransitionSpan] = []
     var retimedCarrier: RetimedPlaybackCarrier?

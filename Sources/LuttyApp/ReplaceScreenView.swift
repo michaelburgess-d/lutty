@@ -530,7 +530,9 @@ extension Workspace {
         let session = previewPictureReplacements
         pictureReplacementPreloadTask = Task { [weak self] in
             await session.preloadAvailable(replacements)
-            if !Task.isCancelled { self?.viewerRedraw.send() }
+            guard !Task.isCancelled, let self else { return }
+            pictureReplacementRevision += 1
+            viewerRedraw.send()
         }
     }
 

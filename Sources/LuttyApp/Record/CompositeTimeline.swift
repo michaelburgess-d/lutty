@@ -34,7 +34,7 @@ struct CompositeTransportBar: View {
         HStack(spacing: 6) {
             CompositePlayControls(composite: composite, playback: playback)
             if composite.hasContent {
-                sceneTools
+                sceneTools.fixedSize(horizontal: true, vertical: false) // Otherwise the labels run into each other.
                 if showsScene { CompositeNowShowing(composite: composite, playback: playback) }
             }
             if !composite.suggestedScenes.isEmpty { suggestions }
