@@ -130,7 +130,7 @@ None of this has been seen in the open app.
 - **Slow or sleeping disks** can pause the Export tab, which looks for its files while drawing.
 - **A queued export of a virtual copy with `{name}` text** uses the new name if the copy is renamed before it renders.
 - **Save Captions stays off** if every word's picture is cut, even when an L cut leaves words audible.
-- **A Swift test run hung once** on 25 December, using no processor time for 20 minutes. It hasn't come back, and the test isn't known.
+- **macOS's video decoder can stop for good.** `copyNextSampleBuffer` never returned in `timelineSplitSnapsToFrameBoundariesAndEliminatesSubFrameSlivers` on 26 December, while another job was exporting, and probably also on 25 December. The next run passed. Exports read video the same way with nothing to notice a stop, and Cancel waits for the read to return, so one could wait for ever. Not seen in an export. Add a limit in v2.4. After a test run times out, look for a leftover `swiftpm-testing-helper`: `Scripts/dev` doesn't stop it.
 - **Transcript editing, virtual copies, following moved files and undo between commands** haven't been tried by a person in the app.
 - **Very large photos** are decoded in full to check them, on the shared thread pool.
 - **Reports** are lost when Lutty quits.
