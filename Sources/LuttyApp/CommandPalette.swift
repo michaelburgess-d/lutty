@@ -1193,6 +1193,7 @@ extension Workspace {
         case .exportPreset(let target):
             if let reason = projectNavigationUnavailableReason(for: .export) { return reason }
             if let reason = exportUnavailableReason(preset: target, scope: .current, ignoreSelectedUserPreset: true) { return reason }
+            if let reason = rawPictureUnavailableReason(for: selection) { return reason }
             if tutorials.run?.pendingExport != nil { return "Wait for the tutorial export to finish" }
             guard let selection else { return "Needs a selected file" }
             guard let extensions = try? ProductionExport.outputExtensions(source: selection, preset: target.rawValue),
@@ -1200,6 +1201,7 @@ extension Workspace {
             return nil
         case .userExportPreset(let saved):
             if let reason = projectNavigationUnavailableReason(for: .export) { return reason }
+            if let reason = rawPictureUnavailableReason(for: selection) { return reason }
             if tutorials.run?.pendingExport != nil { return "Wait for the tutorial export to finish" }
             guard let selection else { return "Needs a selected file" }
             guard saved.mediaKind == (GradeEngine.isVideo(selection) ? .video : .photo) else {

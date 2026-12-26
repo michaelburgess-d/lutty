@@ -270,7 +270,7 @@ extension Workspace {
             carouselSplitOutputs: outputs,
             writeCaptionSidecar: exportWriteCaptionSidecar
         )
-        queueExportRun([job], name: "")
+        guard queueExportRun([job], name: "") else { return false }
         status = "Queued \(slideCount)-slide panorama split · \(folder.lastPathComponent)"
         return true
     }
@@ -361,7 +361,7 @@ extension Workspace {
             ))
         }
 
-        queueExportRun(pending, name: groupTitle)
+        guard queueExportRun(pending, name: groupTitle) else { return false }
         if tutorialBatch { tutorials.exportsQueued(pending) }
 
         var notes: [String] = ["Queued \(pending.count)-slide carousel · \(folder.lastPathComponent)"]

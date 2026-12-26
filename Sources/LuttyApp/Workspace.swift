@@ -135,6 +135,7 @@ final class Workspace: ObservableObject {
         model.onPreviewJobChanged = { [weak self] job in
             self?.updateGenerationPreviewJob(job)
         }
+        model.fileUnavailableReason = { [weak self] file in self?.rawPictureUnavailableReason(for: file) }
         return model
     }()
 

@@ -570,7 +570,7 @@ extension Workspace {
             status = skipped.first ?? "Select files to export."
             return false
         }
-        queueExportRun(pending, name: exportRunName(pending))
+        guard queueExportRun(pending, name: exportRunName(pending)) else { return false }
         if let first = skipped.first {
             status = "Queued \(pending.count) exports. Skipped \(skipped.count). \(first)"
         } else {
@@ -1072,7 +1072,7 @@ extension Workspace {
             tutorials.exportQueued(job)
         }
         if tutorialBatch { tutorials.exportsQueued(pending) }
-        queueExportRun(pending, name: exportRunName(pending))
+        guard queueExportRun(pending, name: exportRunName(pending)) else { return false }
         if let first = skipped.first {
             status = "Queued \(pending.count) exports. Skipped \(skipped.count). \(first)"
         } else if let quick {
@@ -1504,7 +1504,8 @@ extension Workspace {
 
     func retryExport(_ id: UUID) {
         guard let index = exportJobs.firstIndex(where: { $0.id == id }),
-              [.failed, .cancelled].contains(exportJobs[index].status), exportJobs[index].grade != nil else { return }
+              [.failed, .cancelled].contains(exportJobs[index].status), exportJobs[index].grade != nil,
+              !refusesRawPicture(of: exportJobs[index].source) else { return }
         exportJobs[index].requestedAt = Date().timeIntervalSinceReferenceDate
         var names = ExportNames(reserving: reservedExportDestinations)
         if !exportJobs[index].carouselSplitOutputs.isEmpty {

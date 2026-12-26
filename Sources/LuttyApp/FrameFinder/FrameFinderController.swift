@@ -2337,6 +2337,10 @@ final class FrameFinderController: ObservableObject {
 
     func startExport() {
         guard let workspace, let source = activeSourceURL, let exportPlan = buildExportablePlan() else { return }
+        if let reason = workspace.rawPictureUnavailableReason(for: source) {
+            exportError = reason
+            return
+        }
         guard !exportPlan.picks.isEmpty else {
             exportError = "Choose at least one frame to export."
             return

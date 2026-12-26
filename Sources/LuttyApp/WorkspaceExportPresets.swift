@@ -844,7 +844,7 @@ extension Workspace {
             status = skipped.first ?? "Select files to export."
             return false
         }
-        queueExportRun(pending, name: exportRunName(pending))
+        guard queueExportRun(pending, name: exportRunName(pending)) else { return false }
         if let first = skipped.first {
             status = "Queued \(pending.count) exports. Skipped \(skipped.count). \(first)"
         } else {

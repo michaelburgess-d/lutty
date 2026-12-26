@@ -18,9 +18,10 @@ All are described in [what to fix first](../Plans/scenarios/investigation.md), w
 - **What a shared screen shows** isn't checked once you choose Show Screen. A learner's name or face inside it stays.
 - **Two people without names** who swap places in the same box may be taken for one.
 - **A small name label or notice** that comes and goes over a shared screen in under two seconds can be missed.
-- **The other tabs show the recording itself,** as does a second display. Hide Others covers only what Composite draws. Save Frame, Copy for WhatsApp, Find Frames and the Reel cover are refused, but Cloud AI isn't.
+- **The other tabs show the recording itself,** as does a second display. Hide Others covers only what Composite draws. Exporting the recording on its own, saving or copying a frame from it, and sending it to Cloud AI are refused.
+- **The recording itself can still be given away:** dragging it out of Media, Show in Finder, or passing on a project that holds a copy of it. A new project made from it starts with Hide Others off, and the command line covers people only with `--project` or a Composite file.
 - **Speed or cuts made in Video** can bring back a part that Composite had trimmed. The export then isn't refused for that part's open question, but the part stays covered.
-- **Saving over the recording,** or changing its date, asks every question again, even when the picture is the same.
+- **Saving over the recording,** changing its date, or copying it to most USB sticks and memory cards, asks every question again, even when the picture is the same.
 - **Taking back the improved draft's Hide Others** turns it off, even after questions were answered.
 - **A replaced screen** can't be used with Hide Others, because nobody has looked for people in it. Lutty refuses the export and says what to do.
 - **The sound isn't changed,** so learners can still be heard. The recording itself isn't changed either.
