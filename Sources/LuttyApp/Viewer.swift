@@ -651,6 +651,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         let clipMotion: ClipMotion
         let videoFX: [VideoFXSpan]
         let pictureReplacements: [PictureReplacement]
+        let pictureReplacementRevision: UInt64
         let animatedTime: Double?
         let transitionKey: String?
         let clipDuration: Double?
@@ -970,6 +971,7 @@ final class Renderer: NSObject, MTKViewDelegate {
            lastRender.activeSectionCompare == sectionCompare,
            lastRender.transitionKey == transitionKey,
            lastRender.pictureReplacements == effectivePictureReplacements,
+           lastRender.pictureReplacementRevision == workspace.pictureReplacementRevision,
            (!isAnimated && workspace.grade.textOverlays.isEmpty && !textHoverHost.hasActivePreview && !hasTrackedSmartMask && !hasTrackedDepthMap && !hasTimedRetouch) || lastOverlayTime == time { return }
         controlsChanged = true
         var grade = workspace.grade
@@ -1181,6 +1183,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                             clipMotion: grade.clipMotion,
                             videoFX: grade.videoFX,
                             pictureReplacements: grade.pictureReplacements,
+                            pictureReplacementRevision: workspace.pictureReplacementRevision,
                             animatedTime: isAnimated ? time : nil,
                             transitionKey: transitionKey,
                             clipDuration: clipDuration,

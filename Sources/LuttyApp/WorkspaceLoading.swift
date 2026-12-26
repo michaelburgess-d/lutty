@@ -1425,6 +1425,7 @@ extension Workspace {
 
     func loadVideo(_ url: URL, startingAt: CMTime? = nil) {
         resetAudioPreview()
+        preloadPictureReplacements() // The reset closed them, and the edits are already in place.
         previewLoadFailed = false
         let timeline = grade.timeline
         let profile = LuttyProfiler.active
