@@ -256,6 +256,8 @@ final class CompositePlaybackEngine: ObservableObject {
     private var loadedLayoutAssetPaths: Set<String> = []
     private let layoutThumbnails = CompositeLayoutThumbnails()
     private var activeRegions: [Bool] = []
+    /// The replaced screen each source's tile picture shows, so tiles are drawn again where one starts or ends.
+    private var tileReplacements: [String: UUID] = [:]
     private var voicesByID: [String: CompositePlannedAudioVoice] = [:]
     /// Nil until a frame is drawn and during a crossfade.
     private var lastDrawnScene: DrawnScene?
@@ -345,6 +347,7 @@ final class CompositePlaybackEngine: ObservableObject {
         pictureReplacementsLoad = Task { [weak self] in
             await session.preloadAvailable(wanted)
             guard !Task.isCancelled else { return }
+            self?.bumpThumbnailRevision()
             self?.requestRedraw()
         }
     }
@@ -1322,7 +1325,9 @@ final class CompositePlaybackEngine: ObservableObject {
         let queryTime = displayTime(of: channel, output: output, sourceTime: sourceTime)
         if queryTime.isValid,
            channel.lastNormalizedImage == nil || output.hasNewPixelBuffer(forItemTime: queryTime) {
-            pullFrame(for: channel, at: queryTime)
+            let isFirst = channel.lastNormalizedImage == nil
+            // Tiles drawn before a channel has a frame are black, and nothing else asks for them again.
+            if pullFrame(for: channel, at: queryTime), isFirst { bumpThumbnailRevision() }
         }
         channel.lastDecodedFrameSequence = frameSequence
         return channel.lastNormalizedImage
@@ -1376,8 +1381,14 @@ final class CompositePlaybackEngine: ObservableObject {
             raw = nil
             channelDisplayedTime = nil
         }
-        guard let raw else { return nil }
+        guard var raw else { return nil }
         guard let source = plan.project.source(forID: sourceID) else { return nil }
+        // Before the crop and Hide Others, as `fetchVisualImage` does.
+        if let replaced = tileReplacement(for: sourceID, at: masterTime, plan: plan),
+           var grade = sourceEdits[sourceID]?.effectiveVisualGrade() {
+            grade.pictureReplacementSession = pictureReplacements
+            _ = CompositeSourceEditOverrides.drawReplacedScreen(on: &raw, grade: &grade, at: replaced.time, engine: engine)
+        }
         let nativeSeconds: Double
         if let displayed = channelDisplayedTime {
             nativeSeconds = displayed.isNumeric ? displayed.seconds : -1
@@ -1395,6 +1406,28 @@ final class CompositePlaybackEngine: ObservableObject {
             at: nativeSeconds,
             baseDirectory: baseDirectory
         )
+    }
+
+    /// The replaced screen a tile shows for `sourceID`, and its time in the edited clip. A tile keeps its picture while the
+    /// playhead moves on, so the time of the frame it holds counts too: a replaced frame never shows what was replaced.
+    private func tileReplacement(for sourceID: String, at masterTime: CMTime, plan: CompositePlan) -> (id: UUID, time: Double)? {
+        guard let edits = sourceEdits[sourceID], let grade = edits.grade, !grade.pictureReplacements.isEmpty else { return nil }
+        let sample = plan.blurredCardSample(forSourceID: sourceID, at: masterTime)
+        var samples = [sample]
+        if let shown = channelKeyBySourceID[sourceID].flatMap({ channels[$0] })?.lastFetchedSourceTime, shown.isNumeric {
+            let played = plan.clock.source(for: SourceSlotID(sourceID))?.timeMap.editedTimes(forSourceTime: shown) ?? []
+            let nearest = played.min {
+                abs(($0 - sample.localEditedTime).seconds) < abs(($1 - sample.localEditedTime).seconds)
+            }
+            samples.append(SourceSampleTime(sourceTime: shown, localEditedTime: nearest ?? sample.localEditedTime))
+        }
+        let cutMap = plan.cutMap(forSourceID: sourceID)
+        for sample in samples {
+            if let time = edits.gradeTime(for: sample, cutMap: cutMap), let active = grade.activePictureReplacement(at: time) {
+                return (active.id, time)
+            }
+        }
+        return nil
     }
 
     private func effectiveBaseDirectory(for plan: CompositePlan) -> URL? {
@@ -1521,6 +1554,14 @@ final class CompositePlaybackEngine: ObservableObject {
     }
 
     private func updateThumbnailSourceTime(for masterSeconds: Double, in plan: CompositePlan) {
+        let masterTime = TimelineEdits.roundedTime(masterSeconds)
+        let replacements = plan.project.sources.reduce(into: [String: UUID]()) {
+            $0[$1.id] = tileReplacement(for: $1.id, at: masterTime, plan: plan)?.id
+        }
+        if replacements != tileReplacements {
+            tileReplacements = replacements
+            bumpThumbnailRevision()
+        }
         let active = plan.project.sources.map { source in
             guard let region = source.region else { return true }
             return region.covers(timeSeconds: CompositeProject.nativeTime(for: source, atMasterSeconds: masterSeconds))
