@@ -674,6 +674,23 @@ final class CompositePlaybackEngine: ObservableObject {
             }
             self.bumpThumbnailRevision()
             self.requestRedraw()
+            await self.pullFirstFrames(generation: generation)
+        }
+    }
+
+    /// Gets the first picture of each recording that the scene at the playhead doesn't draw, such as under a title card.
+    /// Their first seek often runs before the player is ready, and without a picture their layout tiles stay black.
+    private func pullFirstFrames(generation: UInt64) async {
+        for _ in 0..<50 {
+            guard !Task.isCancelled, loadGeneration == generation else { return }
+            let waiting = channels.values.filter { $0.videoOutput != nil && $0.geometry != nil && $0.lastNormalizedImage == nil }
+            guard !waiting.isEmpty else { return }
+            var pulled = false
+            for channel in waiting where !channel.seekInFlight {
+                if pullFrame(for: channel, at: channel.player.currentTime()) { pulled = true }
+            }
+            if pulled { bumpThumbnailRevision() }
+            try? await Task.sleep(for: .milliseconds(100))
         }
     }
 
