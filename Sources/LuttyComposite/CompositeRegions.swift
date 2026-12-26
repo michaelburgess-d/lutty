@@ -2254,6 +2254,45 @@ public enum CompositeRegions {
         ).shown
     }
 
+    /// The unanswered question that leaves the whole picture covered at `masterSeconds`, or nil when something shows,
+    /// a title card is up, or the cover was chosen.
+    public static func issueCoveringPicture(
+        of plan: CompositePlan,
+        atMasterSeconds masterSeconds: Double,
+        issues: [CompositePrivacyIssue],
+        baseDirectory: URL? = nil
+    ) -> CompositePrivacyIssue? {
+        let project = plan.project
+        guard project.hideIgnoredRegions else { return nil }
+        let base = baseDirectory
+        let issue = issues.first { issue in
+            guard issue.kind != .visibleRegion, let path = issue.sourcePath,
+                  let source = project.sources.first(where: { $0.path == path })
+                    ?? project.sources.first(where: {
+                        canonicalFilePath($0.path, relativeTo: base) == canonicalFilePath(path, relativeTo: base)
+                    }) else { return false }
+            let native = CompositeProject.nativeTime(for: source, atMasterSeconds: masterSeconds)
+            // The end counts, because the last frame of a recording is covered too.
+            return native >= issue.startSeconds - 1e-3 && native <= (issue.endSeconds ?? .infinity) + 1e-3
+        }
+        guard let issue,
+              let state = plan.frameState(at: CMTime(seconds: masterSeconds, preferredTimescale: 600)),
+              state.scene.titleCard == nil else { return nil }
+        let samples = Array(state.slotSamples.values) + Array(state.outgoingSlotSamples.values)
+        let somethingShows = samples.contains { sample in
+            guard let source = project.source(forID: sample.sourceID) else { return false }
+            if source.region != nil {
+                return isSourceAllowedWhenHidingOthers(source, in: project, atMasterSeconds: masterSeconds, baseDirectory: base)
+            }
+            return !shownRects(
+                in: project, sourcePath: source.path,
+                atNativeSeconds: CompositeProject.nativeTime(for: source, atMasterSeconds: masterSeconds),
+                baseDirectory: base
+            ).isEmpty
+        }
+        return somethingShows ? nil : issue
+    }
+
     private static func probeNativeSeconds(for source: CompositeSource, region: CompositeSourceRegion) -> Double {
         let start = max(0, region.startSeconds ?? 0)
         if let end = region.endSeconds ?? source.durationSeconds, end > start {

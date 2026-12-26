@@ -15,6 +15,8 @@ final class LayoutStore {
     }
     var nativeFullscreen = false
     var multiPreviewPage = 0
+    /// Set to scroll the inspector to Privacy Check, and cleared once it has.
+    var privacyCheckScrollRequest: UUID?
     private(set) var captureLayout: LayoutPreferences?
     private(set) var storedLayout: LayoutPreferences
 

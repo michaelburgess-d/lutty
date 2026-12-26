@@ -26,6 +26,7 @@ All are described in [what to fix first](../Plans/scenarios/investigation.md), w
 - **A replaced screen** can't be used with Hide Others, because nobody has looked for people in it. Lutty refuses the export and says what to do.
 - **The sound isn't changed,** so learners can still be heard. The recording itself isn't changed either.
 - **A screen of only code** may not be recognised. Add it with Add Section or `--add-section`. Films and moving teachers give more questions, and the teacher's picture can be cropped loosely.
+- **An export already waiting** when Hide Others is turned on still runs as it was asked for.
 - **Not seen in the open app yet:** the Privacy Check list with Show Screen and Me.
 
 ## Lutty Snap for iPhone (Plan 190) · 25 December 2026

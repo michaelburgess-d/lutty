@@ -199,6 +199,10 @@ struct CompositeStage: View {
                     CompositeRegionsCanvasOverlay(composite: composite)
                 }
 
+                if hasContent && !composite.isEditingRegions && !composite.isEditingFocusRegion && !composite.isComparingOriginal && titleTyping == nil {
+                    CompositeUncheckedNotice(workspace: workspace, composite: composite)
+                }
+
                 if !composite.isEditingRegions, let error = composite.planError ?? composite.playback.loadError {
                     VStack {
                         Spacer()
@@ -566,5 +570,33 @@ private struct CompositeFocusRegionOverlay: View {
         let x = min(max(0.0, r.x), 1.0 - w)
         let y = min(max(0.0, r.y), 1.0 - h)
         return CompositeRect(x: x, y: y, width: w, height: h)
+    }
+}
+
+/// Says why the preview is black where Hide Others covers a part nobody has checked. It is a view over the preview,
+/// so no export or saved picture has it. Apart from the stage, because it follows the playhead.
+private struct CompositeUncheckedNotice: View {
+    let workspace: Workspace
+    @ObservedObject var composite: CompositeWorkspace
+
+    var body: some View {
+        if composite.project.hideIgnoredRegions, !composite.privacyIssues.isEmpty, let plan = composite.plan,
+           let issue = CompositeRegions.issueCoveringPicture(
+               of: plan,
+               atMasterSeconds: composite.currentTime,
+               issues: composite.privacyIssues,
+               baseDirectory: composite.baseDirectory
+           ) {
+            LuttyBanner(
+                message: "Covered until you check this part",
+                systemImage: "eye.slash",
+                actionTitle: "Check",
+                action: { workspace.showPrivacyIssue(issue) },
+                dismissal: .whileTrue("Clears when you choose what to show or keep covered.")
+            )
+            .frame(maxWidth: 380)
+            .padding(10)
+            .accessibilityIdentifier("lutty.composite.uncheckedNotice")
+        }
     }
 }

@@ -714,7 +714,8 @@ struct CompositeRegionsSectionContent: View {
             }
             .accessibilityIdentifier("lutty.composite.regions.newFromRecording")
 
-            HStack(spacing: 6) {
+            // Wraps, because the three buttons don't fit one row of a narrow inspector.
+            LuttyFlowLayout(spacing: 6, rowSpacing: 6) {
                 if composite.isEditingRegions {
                     LuttyIconButton(
                         title: "Detect Regions",
@@ -1104,6 +1105,7 @@ struct CompositeRegionsSectionContent: View {
             showTurnOnHideOthers: true,
             accessibilityID: "lutty.composite.regions.privacyCheck"
         )
+        .id(CompositePrivacyCheckSection.scrollID)
     }
 
     private var hideOthersSection: some View {
@@ -1140,6 +1142,9 @@ struct CompositeRegionsSectionContent: View {
 
 /// Shared Privacy Check list used in both `CompositeRegionsEditor` and `CompositeExportView`.
 struct CompositePrivacyCheckSection: View {
+    /// Marks the list in Regions, for `Workspace.revealPrivacyCheck()`.
+    static let scrollID = "lutty.composite.regions.privacyCheck.scroll"
+
     @ObservedObject var composite: CompositeWorkspace
     var showTurnOnHideOthers: Bool = true
     var accessibilityID: String

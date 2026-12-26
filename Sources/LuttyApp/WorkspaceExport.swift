@@ -630,9 +630,7 @@ extension Workspace {
         }
         if let blocker = comp.exportPrivacyBlocker {
             status = blocker.message
-            openCompositeTab()
-            LuttySectionRegistry.open("record.composite.regions")
-            comp.goToPrivacyIssue(blocker.firstIssue)
+            showPrivacyIssue(blocker.firstIssue)
             return
         }
         let compSettings = activeProject?.exportConfiguration.composite ?? CompositeExportSettings()

@@ -988,6 +988,38 @@ struct CompositeRegionsTests {
         #expect(CompositeRegions.privacyIssues(in: project).count == rows)
     }
 
+    /// The line over a black preview: only where nothing shows because nobody has answered.
+    @Test func theCoveredLineShowsOnlyOverAnUnansweredBlackPicture() throws {
+        func part(_ id: String, _ start: Double, unsure: Bool) -> CompositeRegionStretch {
+            CompositeRegionStretch(id: id, startSeconds: start, endSeconds: start + 10, regions: [
+                CompositeDetectedRegion(id: id, role: .screen, rect: CompositeRect(x: 0.02, y: 0.05, width: 0.7, height: 0.9),
+                                        confidence: 0.98),
+            ], isUnsure: unsure, note: unsure ? CompositeRegions.busyNote : nil)
+        }
+        var project = CompositeProject.fromSingleRecording(
+            recordingPath: "/tmp/class.mp4", stretches: [part("a", 0, unsure: false), part("b", 10, unsure: true)],
+            durationSeconds: 20, hasAudio: false, hideIgnoredRegions: true,
+            checkedRanges: [CompositeCheckedTimeRange(startSeconds: 0, endSeconds: 20)])
+        func covering(_ seconds: Double) throws -> CompositePrivacyIssue? {
+            CompositeRegions.issueCoveringPicture(
+                of: try CompositePlanner.plan(project), atMasterSeconds: seconds,
+                issues: CompositeRegions.privacyIssues(in: project))
+        }
+        #expect(try covering(5) == nil)
+        // A question about this moment, but the screen shows.
+        let wholeClass = CompositePrivacyIssue(id: "all", kind: .uncheckedRange, startSeconds: 0, endSeconds: 20,
+                                               message: "", sourcePath: "/tmp/class.mp4")
+        #expect(CompositeRegions.issueCoveringPicture(
+            of: try CompositePlanner.plan(project), atMasterSeconds: 5, issues: [wholeClass]) == nil)
+        #expect(try covering(15)?.kind == .needsReview)
+        // Covered by choice: still black, but there is nothing to check.
+        for index in project.regionStretches.indices where project.regionStretches[index].startSeconds >= 10 {
+            project.regionStretches[index].review = .keptCovered
+        }
+        #expect(CompositeRegions.privacyIssues(in: project).isEmpty)
+        #expect(try covering(15) == nil)
+    }
+
     /// Rebuilding a recording's regions, as Add Section and a replayed workflow do, shows nothing that wasn't shown before.
     @Test func rebuildingRegionsShowsNothingNew() throws {
         let screen = CompositeRect(x: 0.02, y: 0.05, width: 0.70, height: 0.90)
