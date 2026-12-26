@@ -107,9 +107,11 @@ enum ProjectWorkspaceBridge {
         try validateCommandKind(commandID, for: opened.manifest)
         // Without a file to write, it only moves the playhead.
         if commandID == "transport scrub", arguments.count < 2 { return }
-        guard opened.manifest.kind == .composite, opened.compositeProject?.hideIgnoredRegions == true,
+        guard opened.manifest.kind == .composite, let composite = opened.compositeProject, composite.hideIgnoredRegions,
               rawPictureCommands.contains(commandID),
-              opened.resolvedMedia.contains(where: { $0.resolvedURL.map { !MediaFormats.isStill($0) } ?? true }) else { return }
+              opened.resolvedMedia.contains(where: {
+                  $0.resolvedURL.map { CompositeRegions.coversRawFile($0, in: composite) } ?? true
+              }) else { return }
         throw CLIError.failed(
             "E_PRIVACY_CHECK",
             "Hide Others is on, and `\(commandID)` uses the recording itself, with nobody covered. "

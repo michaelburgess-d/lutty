@@ -1172,7 +1172,7 @@ final class CompositePlaybackEngine: ObservableObject {
 
         var samples = state.slotSamples.values.map { ($0.sourceID, $0.sampleTime.sourceTime) }
         if case let .blurredSource(id) = state.scene.titleCard?.background {
-            samples.append((id, plan.clock.sampleTime(for: SourceSlotID(id), at: masterTime)?.sourceTime ?? .zero))
+            samples.append((id, plan.blurredCardSample(forSourceID: id, at: masterTime).sourceTime))
         }
         for (sourceID, sourceTime) in samples {
             if let channel = channelKeyBySourceID[sourceID].flatMap({ channels[$0] }), let output = channel.videoOutput {
@@ -1604,11 +1604,13 @@ final class CompositePlaybackEngine: ObservableObject {
                 if channel.player.rate != 0 { channel.player.pause() }
                 channel.player.isMuted = true
                 let blurredIDs = activeBlurredSourceIDs(in: plan, at: masterTime)
-                if channel.boundSourceIDs.contains(where: { blurredIDs.contains($0) }) {
+                if let blurredID = channel.boundSourceIDs.first(where: { blurredIDs.contains($0) }) {
+                    let cardTime = plan.blurredCardSample(forSourceID: blurredID, at: masterTime).sourceTime
                     let currentSec = channel.player.currentTime().seconds
-                    let isAway = channel.lastNormalizedImage == nil || !currentSec.isFinite || abs(currentSec) > 0.05
+                    let isAway = channel.lastNormalizedImage == nil || !currentSec.isFinite
+                        || abs(currentSec - cardTime.seconds) > 0.05
                     if forceSeek || (isAway && !channel.seekInFlight) {
-                        seek(channel, to: .zero)
+                        seek(channel, to: cardTime)
                     }
                 }
                 continue
@@ -1660,8 +1662,8 @@ final class CompositePlaybackEngine: ObservableObject {
             let targetTime: CMTime
             if let sample = sampleTime(for: channel, in: plan, at: masterTime) {
                 targetTime = sample.sourceTime
-            } else if channel.boundSourceIDs.contains(where: { blurredIDs.contains($0) }) {
-                targetTime = .zero
+            } else if let blurredID = channel.boundSourceIDs.first(where: { blurredIDs.contains($0) }) {
+                targetTime = plan.blurredCardSample(forSourceID: blurredID, at: masterTime).sourceTime
             } else {
                 channel.pendingSeek = nil
                 continue

@@ -1261,10 +1261,12 @@ extension Workspace {
             let job = exportJobs[index]
             // `fillExportFacts` schedules again once the file has been read.
             if job.missingFacts != nil { continue }
-            guard let grade = job.grade else {
+            // Hide Others may have been turned on while it waited.
+            let hidden = rawPictureUnavailableReason(for: job.source)
+            guard let grade = job.grade, hidden == nil else {
                 // Only a finished row releases its grade; a waiting row without one cannot be rendered.
                 exportJobs[index].status = .failed
-                exportJobs[index].error = "This export can no longer be rendered. Export it again."
+                exportJobs[index].error = hidden ?? "This export can no longer be rendered. Export it again."
                 if job.isCombinedGroup, let groupID = job.groupID {
                     syncExportGroupBackgroundJob(groupID, failureDetail: exportJobs[index].error)
                 } else {
