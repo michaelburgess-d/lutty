@@ -2395,11 +2395,11 @@ extension Workspace {
 
     /// True when raw frames of `url` must stay hidden in thumbnails because Hide Others is on in Composite.
     func hidesRawThumbnail(for url: URL) -> Bool {
-        guard !MediaFormats.isStill(url),
-              let comp = loadedRecord?.composite,
-              comp.project.hideIgnoredRegions else {
+        guard let comp = loadedRecord?.composite,
+              CompositeRegions.coversRawFile(url, in: comp.project, baseDirectory: comp.baseDirectory) else {
             return false
         }
+        if MediaFormats.isStill(url) { return true }
         if activeProject?.kind == .composite {
             return true
         }

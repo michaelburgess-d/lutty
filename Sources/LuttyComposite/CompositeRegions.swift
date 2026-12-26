@@ -3836,6 +3836,22 @@ public enum CompositeRegions {
         }
     }
 
+    /// Whether `file` on its own would show what Hide Others covers: any movie, and a picture, such as a screenshot of a
+    /// class, that has regions, hidden areas or checked parts here. Other photos stay usable.
+    public static func coversRawFile(_ file: URL, in project: CompositeProject, baseDirectory: URL? = nil) -> Bool {
+        guard project.hideIgnoredRegions else { return false }
+        guard MediaFormats.isStill(file) else { return true }
+        let base = baseDirectory ?? project.sourceSessionDirectory.map { URL(fileURLWithPath: $0, isDirectory: true) }
+        let target = file.mediaFile.resolvingSymlinksInPath().path
+        let paths = project.sources.filter { $0.region != nil }.map(\.path) + project.ignoreRegions.map(\.sourcePath)
+            + project.regionStretches.map(\.sourcePath) + (project.checkedRanges ?? []).map(\.sourcePath)
+        return Set(paths).contains { path in
+            // With no folder to find it from, the name decides.
+            if base == nil, !path.hasPrefix("/") { return (path as NSString).lastPathComponent == file.mediaFile.lastPathComponent }
+            return CompositeSource.resolveFilePath(path, relativeTo: base).mediaFile.resolvingSymlinksInPath().path == target
+        }
+    }
+
     package static func canonicalFilePath(_ rawPath: String, relativeTo baseDirectory: URL?) -> String {
         CompositeSource.resolveFilePath(rawPath, relativeTo: baseDirectory).standardizedFileURL.path
     }

@@ -1012,12 +1012,34 @@ struct CompositeRegionsTests {
         #expect(CompositeRegions.issueCoveringPicture(
             of: try CompositePlanner.plan(project), atMasterSeconds: 5, issues: [wholeClass]) == nil)
         #expect(try covering(15)?.kind == .needsReview)
+        // The first part is covered by choice, and the question is about the second.
+        let answered = project
+        project.regionStretches[0].review = .keptCovered
+        #expect(try covering(5) == nil)
+        #expect(try covering(15) != nil)
+        project = answered
         // Covered by choice: still black, but there is nothing to check.
         for index in project.regionStretches.indices where project.regionStretches[index].startSeconds >= 10 {
             project.regionStretches[index].review = .keptCovered
         }
         #expect(CompositeRegions.privacyIssues(in: project).isEmpty)
         #expect(try covering(15) == nil)
+    }
+
+    /// A screenshot of a class is as private as a movie of one. Other photos in the project stay usable.
+    @Test(arguments: [("/tmp/class.png", true), ("/tmp/holiday.png", false), ("/tmp/other.mp4", true)])
+    func onlyPicturesWithRegionsAreKeptBack(file: String, covered: Bool) {
+        var project = CompositeProject.fromSingleRecording(
+            recordingPath: "/tmp/class.png", stretches: [
+                CompositeRegionStretch(id: "a", startSeconds: 0, endSeconds: 5, regions: [
+                    CompositeDetectedRegion(id: "s", role: .screen, rect: CompositeRect(x: 0.02, y: 0.05, width: 0.7, height: 0.9),
+                                            confidence: 0.98),
+                ]),
+            ], durationSeconds: 5, hasAudio: false, hideIgnoredRegions: true)
+        project.sources.append(CompositeSource(id: "photo", path: "/tmp/holiday.png", role: .content))
+        #expect(CompositeRegions.coversRawFile(URL(fileURLWithPath: file), in: project) == covered)
+        project.hideIgnoredRegions = false
+        #expect(!CompositeRegions.coversRawFile(URL(fileURLWithPath: file), in: project))
     }
 
     /// Rebuilding a recording's regions, as Add Section and a replayed workflow do, shows nothing that wasn't shown before.

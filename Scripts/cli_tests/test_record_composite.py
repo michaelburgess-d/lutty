@@ -2902,6 +2902,25 @@ def composite_regions_cli(cli, root):
     assert not list(raw.iterdir())
     cli.call("--project", package, "transport", "scrub", "1", without_workspace=True)
 
+    # A screenshot of a class is refused too. An ordinary photo is not.
+    picture_proj = root / "class-picture.composite.json"
+    cli.call("composite", "new", picture_proj, "--recording", learner_png, "--hide-others", "cover", without_workspace=True)
+    picture_package = root / "ClassPicture.luttyproj"
+    cli.call("project", "import", picture_package, "--composite-json", picture_proj, without_workspace=True)
+    cli.call("--project", picture_package, "view", "render", raw / "a.png", expected=("E_PRIVACY_CHECK", 1), without_workspace=True)
+    cli.call("--project", picture_package, "generate", "cleanup", learner_png, "--target", "photo", "--model", "any",
+             expected=("E_PRIVACY_CHECK", 1), without_workspace=True)
+    assert not list(raw.iterdir())
+    photo_proj = root / "photo.composite.json"
+    cli.call("composite", "new", photo_proj, "--content", slide_png, without_workspace=True)
+    saved = json.loads(photo_proj.read_text())
+    saved.get("project", saved)["hideIgnoredRegions"] = True
+    photo_proj.write_text(json.dumps(saved))
+    photo_package = root / "Photo.luttyproj"
+    cli.call("project", "import", photo_package, "--composite-json", photo_proj, without_workspace=True)
+    cli.call("--project", photo_package, "view", "render", raw / "a.png", without_workspace=True)
+    (raw / "a.png").unlink()
+
     # A new command that writes files has to be put in one of these lists.
     covered = {"composite frame", "composite run", "project export"}
     no_picture = {
@@ -2924,6 +2943,32 @@ def composite_regions_cli(cli, root):
     cli.call("--project", package, "project", "consolidate", without_workspace=True)
     copied = cli.call("composite", "regions", "list", package / "composite.json", without_workspace=True)
     assert copied["privacyIssues"] == [], copied
+
+    # So does moving, renaming, saving as or duplicating that project, and renaming the recording in it.
+    def answered(at):
+        # Any change saves where the files are now.
+        cli.call("--project", at, "project", "rename", "Class", without_workspace=True)
+        saved = json.loads((at / "composite.json").read_text())
+        sources = saved.get("project", saved)["sources"]
+        assert sources and all(Path(s["path"]).resolve().is_relative_to(at.resolve())
+                               and Path(s["path"]).is_file() for s in sources), sources
+        listed = cli.call("composite", "regions", "list", at / "composite.json", without_workspace=True)
+        assert listed["privacyIssues"] == [], (at, listed)
+
+    for consolidate in ([], ["--consolidate"]):
+        saved_as = root / f"SavedAs{len(consolidate)}.luttyproj"
+        cli.call("--project", package, "project", "save-as", saved_as, *consolidate, without_workspace=True)
+        answered(saved_as)
+    elsewhere = root / "elsewhere"
+    elsewhere.mkdir()
+    saved_as = saved_as.rename(elsewhere / "Moved in Finder.luttyproj")
+    answered(saved_as)
+    cli.call("--project", saved_as, "project", "rename", "Renamed", "--rename-package", without_workspace=True)
+    saved_as = elsewhere / "Renamed.luttyproj"
+    answered(saved_as)
+    for recording in list((saved_as / "media").iterdir()):
+        recording.rename(recording.with_name(f"renamed-{recording.name}"))
+    answered(saved_as)
     (package / "thumbnail.jpg").write_bytes(b"uncovered")
     cli.call("composite", "source", package / "composite.json", "--action", "update", "--id", region, "--label", "Class",
              without_workspace=True)
