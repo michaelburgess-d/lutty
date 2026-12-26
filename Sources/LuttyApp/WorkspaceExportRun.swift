@@ -84,7 +84,13 @@ extension Workspace {
     // MARK: Starting
 
     /// Queues what one press of Export made. More than one file becomes a group, so it is reported once.
-    func queueExportRun(_ pending: [AppExportJob], name: @autoclosure () -> String, clearOneTimeScope: Bool = true) {
+    /// Queues nothing, says why in `status` and returns false when Hide Others covers people in one of the files. Every
+    /// export of a file on its own comes through here.
+    func queueExportRun(_ pending: [AppExportJob], name: @autoclosure () -> String, clearOneTimeScope: Bool = true) -> Bool {
+        if let reason = pending.lazy.compactMap({ self.rawPictureUnavailableReason(for: $0.source) }).first {
+            status = reason
+            return false
+        }
         var run = pending.map { capturingExport($0) }
         if run.count > 1, run.allSatisfy({ $0.groupID == nil }) {
             let id = UUID()
@@ -106,6 +112,7 @@ extension Workspace {
         }
         scheduleExports()
         readExportFacts(for: run)
+        return true
     }
 
     // MARK: Copy for WhatsApp
@@ -234,8 +241,8 @@ extension Workspace {
             }
             return false
         }
+        guard queueExportRun(pending, name: exportRunName(pending), clearOneTimeScope: false) else { return false }
         if let job = pending.first(where: { $0.source == tutorials.run?.source }) { tutorials.exportQueued(job) }
-        queueExportRun(pending, name: exportRunName(pending), clearOneTimeScope: false)
         if let first = skipped.first {
             status = "Exporting \(pending.count) for WhatsApp. Skipped \(skipped.count). \(first)"
         } else if preflightReport.isPartiallyBlocked {

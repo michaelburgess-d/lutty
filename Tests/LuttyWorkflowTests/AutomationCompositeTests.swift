@@ -552,6 +552,33 @@ struct AutomationCompositeTests {
         #expect(CompositeRegions.exportPrivacyBlocker(for: relinked) != nil)
         #expect(CompositeRegions.shownRects(in: relinked, sourcePath: "/tmp/relinked-class.mp4", atNativeSeconds: 2.0).isEmpty)
 
+        // A copy of the same file keeps its answers. Another file, or one that isn't there, never does.
+        let folder = FileManager.default.temporaryDirectory.appending(path: "remap-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let original = folder.appending(path: "class.mp4"), copy = folder.appending(path: "copy.mp4")
+        let other = folder.appending(path: "other.mp4"), missing = folder.appending(path: "missing.mp4")
+        try Data("class".utf8).write(to: original)
+        try Data("another".utf8).write(to: other)
+        try FileManager.default.copyItem(at: original, to: copy)
+        var reviewedFile = try #require(try ProjectPathRemap(files: ["/tmp/zoom-call.mp4": original.path]).updated(reviewedFirst, relativeTo: nil))
+        for index in reviewedFile.regionStretches.indices {
+            reviewedFile.regionStretches[index].review = reviewedFirst.regionStretches[index].review
+            reviewedFile.regionStretches[index].confirmedCameraID = reviewedFirst.regionStretches[index].confirmedCameraID
+            reviewedFile.regionStretches[index].shownScreenID = reviewedFirst.regionStretches[index].shownScreenID
+        }
+        reviewedFile.checkedRanges = [
+            CompositeRecordingCheckedRanges(sourcePath: original.path, ranges: [
+                CompositeCheckedTimeRange(startSeconds: 0, endSeconds: 12.0,
+                                          fileRevision: CompositeRegions.fileRevision(at: original.path)),
+            ]),
+        ]
+        for (file, keeps) in [(copy, true), (other, false), (missing, false)] {
+            let moved = try #require(try ProjectPathRemap(files: [original.path: file.path]).updated(reviewedFile, relativeTo: nil))
+            #expect((CompositeRegions.exportPrivacyBlocker(for: moved) == nil) == keeps)
+            #expect((moved.regionStretches.map(\.review) == reviewedFile.regionStretches.map(\.review)) == keeps)
+        }
+
         // Invalid silenceTrimStart >= silenceTrimEnd is rejected by validate().
         let badSilenceTidy = AutomationWorkflow(
             name: "Bad Silence Bounds",

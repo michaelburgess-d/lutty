@@ -264,8 +264,14 @@ extension FinishScreen {
                                                  details: reason))
     }
 
+    /// Why these files can't be sent: Hide Others covers people in one of them.
+    private func hiddenReason(in files: [URL]) -> String? {
+        files.lazy.compactMap { self.workspace.rawPictureUnavailableReason(for: $0) }.first
+    }
+
     private func startReel(_ files: [URL], with reel: UnifyWorkspace) {
         guard let first = files.first else { return }
+        if let reason = hiddenReason(in: files) { return failReel(reason) }
         let name = workspace.activeProject.map(\.displayName) ?? first.itemStem
         let folder = workspace.finishFolder(for: first)
         do {
@@ -306,6 +312,7 @@ extension FinishScreen {
 
     /// `set` is nil when `list` is only a part of it.
     func send(_ list: [URL], set: SentSet?, auto: (URL, Grade) -> AutoAdjustment?) {
+        if let reason = hiddenReason(in: list) { return say(reason) }
         let makes = makes.made(from: list.count)
         var next = Sent(makes: makes, list: list, set: set)
         next.destinations = destinations.count

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import signal
@@ -2883,9 +2884,46 @@ def composite_regions_cli(cli, root):
     # In a project, nothing makes a picture straight from the recording, and an uncovered project picture goes.
     package = root / "TinyClass.luttyproj"
     cli.call("project", "import", package, "--composite-json", class_proj, without_workspace=True)
-    for command in (["export", "frame", root / "raw.png"], ["media", "poster", root / "raw.png"], ["export", "quick"]):
-        cli.call("--project", package, *command, expected=("E_PRIVACY_CHECK", 1), without_workspace=True)
-    assert not (root / "raw.png").exists()
+    raw = root / "raw"
+    raw.mkdir()
+    refused = {
+        "export frame": [raw / "a.png"], "export run": [raw], "export split": [raw], "export carousel": [raw],
+        "export batch": [raw], "export preview": [raw / "a.mp4"], "export course": [raw, "--id", "a", "--title", "A"],
+        "automation run": ["Any", raw], "media poster": [raw / "a.png"], "look preview": ["Any", raw / "a.png"],
+        "look compare": ["creative", raw / "a.png"], "look thumbnails": [raw], "view render": [raw / "a.png"],
+        "frames extract": [clip, raw, "--at", "1"], "transport scrub": ["1", raw / "a.png"],
+        "mask export": ["--layer", "1", raw / "a.png"], "depth export": [raw / "a.png"],
+    }
+    refused_without_a_file = {"export quick": [], "automation preview": ["Any"]}
+    for name, arguments in {**refused, **refused_without_a_file}.items():
+        cli.call("--project", package, *name.split(), *arguments, expected=("E_PRIVACY_CHECK", 1), without_workspace=True)
+    cli.call("--project", package, "generate", "cleanup", clip, "--target", "clip", "--model", "any",
+             expected=("E_PRIVACY_CHECK", 1), without_workspace=True)
+    assert not list(raw.iterdir())
+    cli.call("--project", package, "transport", "scrub", "1", without_workspace=True)
+
+    # A new command that writes files has to be put in one of these lists.
+    covered = {"composite frame", "composite run", "project export"}
+    no_picture = {
+        "recipe save", "automation export", "automation graph set", "shortcuts export", "docs generate", "export plan",
+        "export preflight", "debug info", "settings export", "composite new", "composite draft", "media open",
+        "media missing relink-folder",
+    }
+    names_its_own_file = {"frames treat", "ui screenshot"}
+    copies_the_project = {"project init", "project save-as", "project spawn", "project import"}
+    other_projects_or_sources = ("collection ", "clips ", "unify ", "camera ", "photos ", "draft ", "record ")
+    writers = {
+        item["id"] for item in cli.call("help", "--all", without_workspace=True)["commands"]
+        if re.search(r"\b(OUTPUT|DIRECTORY|DIR|DEST|\w*FOLDER)\b", item["usage"])
+        and not item["id"].startswith(other_projects_or_sources)
+    }
+    listed = set(refused) | covered | no_picture | names_its_own_file | copies_the_project
+    assert writers == listed, writers ^ listed
+
+    # Copying the recording into the project keeps its answers. It is the same file.
+    cli.call("--project", package, "project", "consolidate", without_workspace=True)
+    copied = cli.call("composite", "regions", "list", package / "composite.json", without_workspace=True)
+    assert copied["privacyIssues"] == [], copied
     (package / "thumbnail.jpg").write_bytes(b"uncovered")
     cli.call("composite", "source", package / "composite.json", "--action", "update", "--id", region, "--label", "Class",
              without_workspace=True)

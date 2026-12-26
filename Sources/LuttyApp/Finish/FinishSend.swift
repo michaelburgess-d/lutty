@@ -99,7 +99,10 @@ extension Workspace {
         } else {
             jobs[0].groupKind = nil
         }
-        queueExportRun(jobs, name: name)
+        guard queueExportRun(jobs, name: name) else {
+            finish.say(status)
+            return nil
+        }
         if ready.count < list.count { finish.say("\(list.count - ready.count) left out, because they need an on-device model.") }
         return (Set(files.map(\.id)), Set(slides.map(\.id)), folder)
     }

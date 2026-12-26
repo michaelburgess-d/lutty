@@ -48,6 +48,7 @@ enum GenerationCommands {
             case "generate plan", "generate submit":
                 let request = try await request(command.arguments[0], workspace: workspace,
                                                 defaultDirectory: service.defaultOutputDirectory)
+                try refuseHiddenRecordings(in: request, workspace: workspace)
                 let quote = try await service.plan(request)
                 if let ceiling {
                     let job = try await service.submit(quote, maxCostUSD: ceiling)
@@ -57,6 +58,7 @@ enum GenerationCommands {
             case "generate cleanup":
                 let request = try await cleanupRequest(command, workspace: workspace,
                                                        defaultDirectory: service.defaultOutputDirectory)
+                try refuseHiddenRecordings(in: request, workspace: workspace)
                 if ceiling != nil, !hasKeySource { throw GenerationError.missingCredential }
                 let quote = try await service.plan(request)
                 if let ceiling {
@@ -161,6 +163,15 @@ enum GenerationCommands {
         return Set(references.indices.filter { index in
             ((references[index] as? [String: Any])?["videoFrame"] as? [String: Any])?["input"] != nil
         })
+    }
+
+    /// Hide Others covers people only in what Composite draws, so the recording itself is never sent.
+    private static func refuseHiddenRecordings(in request: GenerationRequest, workspace: String?) throws {
+        guard let workspace, request.references?.contains(where: { !MediaFormats.isStill($0.file) }) == true,
+              try WorkspaceLock.loadSnapshot(at: URL(fileURLWithPath: WorkspaceState.path(workspace)))
+                .compositeProject?.hideIgnoredRegions == true else { return }
+        throw CLIError.failed("E_PRIVACY_CHECK", "Hide Others is on, and this would send the recording itself, with nobody "
+            + "covered. Send a picture made with `composite frame`, or turn off Hide Others.")
     }
 
     private static func cleanupRequest(_ command: Invocation, workspace: String?,

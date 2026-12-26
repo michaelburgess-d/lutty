@@ -206,6 +206,15 @@ struct WorkspaceInspectorHost<Inspector: View>: View {
                         }
                     }
                 }
+                .task(id: workspace.layoutStore.privacyCheckScrollRequest) {
+                    guard workspace.layoutStore.privacyCheckScrollRequest != nil else { return }
+                    // The tab and the section may still be opening, so it tries again until they are there.
+                    for delay in [30, 120, 250, 400] {
+                        do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
+                        proxy.scrollTo(CompositePrivacyCheckSection.scrollID, anchor: .top)
+                    }
+                    workspace.layoutStore.privacyCheckScrollRequest = nil
+                }
         }
         .frame(maxHeight: .infinity)
     }

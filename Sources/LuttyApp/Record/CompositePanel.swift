@@ -25,9 +25,11 @@ struct CompositePrimaryActionHeader: View {
             title: askEachTime ? "\(plan.actionTitle)…" : plan.actionTitle,
             systemImage: "square.and.arrow.up",
             consequence: plan.consequenceLine,
-            blockedReason: composite.exportBlockedReason(missingFiles: composite.missingSourceCount) {
-                LuttySectionRegistry.open("record.composite.sources")
-            },
+            blockedReason: composite.exportBlockedReason(
+                missingFiles: composite.missingSourceCount,
+                openSources: { LuttySectionRegistry.open("record.composite.sources") },
+                openPrivacyIssue: { workspace.showPrivacyIssue($0) }
+            ),
             identifier: "lutty.composite.export",
             running: composite.headerRunning
         ) {
@@ -53,7 +55,7 @@ extension CompositeWorkspace {
     func exportBlockedReason(
         missingFiles: Int,
         openSources: @escaping () -> Void,
-        openPrivacyIssue: ((CompositePrivacyIssue) -> Void)? = nil
+        openPrivacyIssue: @escaping (CompositePrivacyIssue) -> Void
     ) -> PrimaryActionHeader.BlockedReason? {
         if missingFiles > 0 {
             return .init(
@@ -73,14 +75,7 @@ extension CompositeWorkspace {
             return .init(
                 message: blocker.message,
                 detail: "Goes to the first part that needs checking.",
-                openFixingSection: { [weak self] in
-                    if let openPrivacyIssue {
-                        openPrivacyIssue(blocker.firstIssue)
-                    } else {
-                        LuttySectionRegistry.open("record.composite.regions")
-                        self?.goToPrivacyIssue(blocker.firstIssue)
-                    }
-                }
+                openFixingSection: { openPrivacyIssue(blocker.firstIssue) }
             )
         }
         return nil

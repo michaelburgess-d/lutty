@@ -99,12 +99,14 @@ enum ProjectWorkspaceBridge {
     private static let rawPictureCommands: Set<String> = [
         "export run", "export quick", "export split", "export carousel", "export batch", "export frame", "export preview",
         "automation run", "automation preview", "media poster", "look preview", "look compare", "look thumbnails",
-        "view render", "frames extract",
+        "view render", "frames extract", "transport scrub", "export course", "mask export", "depth export",
     ]
 
     /// `validateCommandKind(_:for:)`, and refuses to show the recording itself while its Composite hides people.
-    static func validateCommandKind(_ commandID: String, in opened: OpenedProjectPackage) throws {
+    static func validateCommandKind(_ commandID: String, arguments: [String] = [], in opened: OpenedProjectPackage) throws {
         try validateCommandKind(commandID, for: opened.manifest)
+        // Without a file to write, it only moves the playhead.
+        if commandID == "transport scrub", arguments.count < 2 { return }
         guard opened.manifest.kind == .composite, opened.compositeProject?.hideIgnoredRegions == true,
               rawPictureCommands.contains(commandID),
               opened.resolvedMedia.contains(where: { $0.resolvedURL.map { !MediaFormats.isStill($0) } ?? true }) else { return }
@@ -1095,7 +1097,7 @@ enum ProjectWorkspaceBridge {
         if isReadOnly {
             let needsHistory = id == "history list" || id == "workspace status"
             return try await withLockedProject(at: projectPath, exclusive: false, lastSavedIfOpen: true) { opened in
-                try validateCommandKind(id, in: opened)
+                try validateCommandKind(id, arguments: command.arguments, in: opened)
                 let (state, _, _) = try await hydrateWorkspaceState(from: opened, includeHistory: needsHistory)
                 return try await WorkspaceOperation(
                     command: command,
@@ -1113,7 +1115,7 @@ enum ProjectWorkspaceBridge {
             || (id == "media moments keep-only" && command["dry-run"] == nil)
             || (id == "grade match apply" && command["dry-run"] == nil && command["no-cache"] == nil) {
             let warmState = try await withLockedProject(at: projectPath, exclusive: false) { opened -> WorkspaceState in
-                try validateCommandKind(id, in: opened)
+                try validateCommandKind(id, arguments: command.arguments, in: opened)
                 return try await hydrateWorkspaceState(from: opened).state
             }
             if id == "media cull auto-pick" || id == "media cull suggest" || id == "media cull reject-flagged" {
@@ -1129,7 +1131,7 @@ enum ProjectWorkspaceBridge {
 
         var pendingAnalysis: (state: WorkspaceState, candidates: [String])?
         let result: Any = try await withLockedProject(at: projectPath, exclusive: true) { opened in
-            try validateCommandKind(id, in: opened)
+            try validateCommandKind(id, arguments: command.arguments, in: opened)
             let (state, snapshot, loadedHistory) = try await hydrateWorkspaceState(from: opened, includeHistory: true)
             let operation = WorkspaceOperation(
                 command: command,
@@ -1333,7 +1335,7 @@ enum ProjectWorkspaceBridge {
         let tempWorkspace = tempDir.appending(path: "workspace.json")
 
         let (before, projectID, canonicalProjectPath) = try await withLockedProject(at: projectPath, exclusive: false) { opened -> (WorkspaceState, UUID, String) in
-            try validateCommandKind(id, in: opened)
+            try validateCommandKind(id, arguments: command.arguments, in: opened)
             let state = try await hydrateWorkspaceState(from: opened).state
             return (state, opened.manifest.id, opened.packageURL.path)
         }

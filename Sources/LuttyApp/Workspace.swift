@@ -7,6 +7,7 @@ import LuttyCore
 import SwiftUI
 import UniformTypeIdentifiers
 import LuttyGeneration
+import LuttyComposite
 import LuttySemantic
 import LuttyTimeline
 import LuttyUnify
@@ -135,6 +136,7 @@ final class Workspace: ObservableObject {
         model.onPreviewJobChanged = { [weak self] job in
             self?.updateGenerationPreviewJob(job)
         }
+        model.fileUnavailableReason = { [weak self] file in self?.rawPictureUnavailableReason(for: file) }
         return model
     }()
 
@@ -444,6 +446,21 @@ final class Workspace: ObservableObject {
         if page != .unify {
             page = .unify
         }
+    }
+
+    /// Opens Compose › Composite › Regions with Privacy Check in view.
+    func revealPrivacyCheck() {
+        leavePreviewFullscreen()
+        openCompositeTab()
+        LuttySectionRegistry.open("record.composite.regions")
+        showLayoutRegion(.inspector)
+        layoutStore.privacyCheckScrollRequest = UUID()
+    }
+
+    /// Goes to one part that needs checking, with its question in view.
+    func showPrivacyIssue(_ issue: CompositePrivacyIssue) {
+        revealPrivacyCheck()
+        record.composite.goToPrivacyIssue(issue)
     }
 
     /// Switches directly to Compose › Unify (`composeSection = .unify`, `page = .unify`).

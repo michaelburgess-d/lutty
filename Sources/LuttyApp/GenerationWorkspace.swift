@@ -777,12 +777,23 @@ final class GenerationWorkspace: ObservableObject {
         if reviewingDraft === draft { quote = nil }
     }
 
+    /// Why a file can't be sent to Cloud AI. The workspace sets it.
+    var fileUnavailableReason: (URL) -> String? = { _ in nil }
+
+    /// Says why, and returns true, when one of the request's files can't be sent.
+    private func refuses(_ request: GenerationRequest) -> Bool {
+        guard let reason = request.references?.lazy.compactMap({ self.fileUnavailableReason($0.file) }).first else { return false }
+        message = reason
+        return true
+    }
+
     func review(folder: URL?, draft: GenerationDraft? = nil) {
         guard LuttySettings.shared.cloudAIEnabled else { return }
         let draft = draft ?? activeDraft
         let output = folder?.appending(path: "generated") ?? service?.defaultOutputDirectory
         guard let service, canReview(draft), let candidate = draft.request(outputDirectory: output) else { return }
         activate(draft)
+        guard !refuses(candidate) else { return }
         working = true
         clearNotice()
         reviewingDraft = draft
@@ -819,7 +830,8 @@ final class GenerationWorkspace: ObservableObject {
     }
 
     func submit(_ reviewed: GenerationQuote) {
-        guard LuttySettings.shared.cloudAIEnabled, let service, let approved = reviewed.upperBoundUSD, !working else { return }
+        guard LuttySettings.shared.cloudAIEnabled, let service, let approved = reviewed.upperBoundUSD, !working,
+              !refuses(reviewed.request) else { return }
         working = true
         quote = nil
         clearNotice()

@@ -133,6 +133,9 @@ public struct ProjectPathRemap: Codable, Equatable, Sendable {
             for source in composite.sources {
                 let oldResolved = LibraryPathKey.normalizedFilePath(source.resolvedURL(relativeTo: folder).path)
                 if let moved = singleFiles.newPath(for: oldResolved) {
+                    // The same file in another place, such as a copy made in the project, keeps its answers.
+                    if let revision = CompositeRegions.checkedFileRevision(in: composite, sourcePath: source.path, baseDirectory: folder),
+                       revision == CompositeRegions.fileRevision(at: moved) { continue }
                     replacedPaths.insert(oldResolved)
                     replacedPaths.insert(moved)
                 }

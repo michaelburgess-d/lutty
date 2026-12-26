@@ -39,11 +39,7 @@ struct CompositeExportPinnedHeader: View {
                     workspace.openCompositeTab()
                     LuttySectionRegistry.open("record.composite.sources")
                 },
-                openPrivacyIssue: { issue in
-                    workspace.openCompositeTab()
-                    LuttySectionRegistry.open("record.composite.regions")
-                    composite.goToPrivacyIssue(issue)
-                }
+                openPrivacyIssue: { workspace.showPrivacyIssue($0) }
             ),
             identifier: "lutty.export.primaryAction",
             running: composite.headerRunning
@@ -464,10 +460,7 @@ struct CompositeExportView: View {
                 composite: composite,
                 showTurnOnHideOthers: false,
                 accessibilityID: "lutty.export.composite.preflight.privacyIssues",
-                onBeforeJump: {
-                    workspace.openCompositeTab()
-                    LuttySectionRegistry.open("record.composite.regions")
-                }
+                onBeforeJump: { workspace.revealPrivacyCheck() }
             )
         }
 

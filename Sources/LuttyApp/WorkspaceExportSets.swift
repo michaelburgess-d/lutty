@@ -302,7 +302,7 @@ extension Workspace {
             )
         }
 
-        queueExportRun(pending, name: groupName)
+        guard queueExportRun(pending, name: groupName) else { return false }
         if !batch && quick == nil { tutorials.exportSetQueued(pending) }
 
         if let first = skipped.first {
@@ -356,7 +356,8 @@ extension Workspace {
                 && [.failed, .cancelled].contains(job.status)
                 && job.grade != nil
         }
-        guard !retryIndices.isEmpty else { return }
+        guard !retryIndices.isEmpty,
+              !retryIndices.contains(where: { refusesRawPicture(of: exportJobs[$0].source) }) else { return }
         jobs.cancelFullDeliveryScan(for: groupID)
         lastExportRun = nil
         let refreshedChangeCount = ExportSuccessCenter.shared.pasteboard.changeCount
