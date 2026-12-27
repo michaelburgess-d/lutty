@@ -21,11 +21,7 @@ Standing decisions for Lutty. Read this before planning, coordinating or releasi
 
 - **Samples (2026-12-27).** Store redistributable binary examples and test fixtures in Git LFS. Ship only the [example pack](Samples/README.md) and its credits in a separate verified ZIP. The installer reuses unchanged samples across versions. Keep test-only files, local downloads and personal media out of the pack.
 - **Releases go to the network share, and to GitHub when the owner asks (2026-12-22).** Use `Scripts/dev release shared --version vX.Y.Z`, which publishes to `~/Shared/lutty` (the SMB share named `Shared`). Never publish to `/Users/Shared/Lutty` or another user’s Public folder. GitHub uses `Scripts/dev release github`. A release runs every command-line scenario.
-- **v2.3.0 comes first, with a feature freeze (2026-12-25).** The owner wants a polished Mac release before anything new, iPhone work included. Streams only finish and fix. It needs:
-  1. Merge agreed release fixes to `main`.
-  2. Have the coordinator check new screens in the running app.
-  3. Pass the full test suite on the exact release commit.
-  4. Have the owner check WhatsApp paste, iPhone and drone import, and a Replace Voice take with a real microphone.
+- **v2.3.0 GitHub release (2026-12-27).** The owner approved publication after the automated and running-app checks. Defer WhatsApp paste, iPhone and drone imports and a real-microphone Replace Voice take to [owner follow-up](OPEN_ACTIONS.md#v230-mac-release). The [Mac release](Plans/roadmaps/v2.3.0.md) ends the feature freeze.
 
 - **v2.5.0 · Lutty 3D (2026-12-27).** [Capture real spaces and objects](Plans/roadmaps/v2.5.0.md) for Three.js and similar engines. Deliver a usable textured mesh and independent gameplay geometry. Guide Game Environment capture and offer [three export presets](Plans/roadmaps/v2.5.0-spatial-scenes.md#export-presets). Default to Interactive Game for this mode. Gaussian splats remain optional. Preserve the observations needed for reconstruction in v2.4.0.
 - **v2.4.0 · From shutter to finished photograph (2026-12-27).** The [twelve release scenarios](Plans/roadmaps/v2.4.0.md) define the approved scope after v2.3.0 ships. Include Lutty Snap, drafts on arrival, Shared history for clip exports, named chapters and agent-prepared shoots. Follow the [four stream assignments](Plans/parallel-streams.md). A proven Sony wireless limitation need not delay the release.

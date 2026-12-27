@@ -54,7 +54,7 @@ All are described in [what to fix first](../Plans/scenarios/investigation.md), w
 
 ## Repeated shots, Suggest Ten, Check Exposure and the Shared list · 25 December 2026
 
-None of this has been seen in the open app.
+The [build 1402 checks](../Plans/roadmaps/v2.3.0.md#release-checks) used examples and a simulated Reel. Large shoots and physical cards still need testing.
 
 - **Reels:** a clip with no spare footage ends off the beat. Steady, constant sound is scored on picture alone. Edit for Me encodes grades on the main thread, which may stall with many files.
 - **Suggest Ten** hasn't been tried on a real shoot of about 200 photos.
@@ -69,7 +69,7 @@ None of this has been seen in the open app.
 
 ## Linked looks, colour changes and Remembered Tweaks (Plans 153, 151 and 92) · 25 December 2026
 
-- **Not seen in the app yet:** the link menus, picking a colour, Show Area, the curve, and the tweak chips, suggestion and settings.
+- **Still to check in the app** are the Remembered Tweaks chips and suggestions after learning from a shoot.
 - **Remembered Tweaks**, found by reading the code and not reproduced:
   - Tweaks saved with "Use on this file now" still stop when Normalise Source is turned off.
   - Automation replays Auto Adjust and Enhance without them.

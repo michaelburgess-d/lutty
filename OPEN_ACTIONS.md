@@ -1,6 +1,6 @@
 # Waiting on the owner
 
-The four checks below are needed for the [Mac release](Plans/roadmaps/v2.3.0.md). Other checks can wait. Agents keep working meanwhile. Add new requests here and don't ask again in chat.
+The owner deferred the four [Mac release](Plans/roadmaps/v2.3.0.md) checks until after publication on 27 December 2026. Agents keep working meanwhile. Add new requests here and don't ask again in chat.
 
 ## v2.3.0 Mac release
 

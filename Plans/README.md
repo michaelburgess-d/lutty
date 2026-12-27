@@ -2,9 +2,9 @@
 
 ## [Release roadmaps](roadmaps/README.md)
 
-**First up · [Finish the v2.3.0 Mac release](roadmaps/v2.3.0.md).** The feature freeze applies to every NEXT plan below.
+**Released · [v2.3.0 for Mac](roadmaps/v2.3.0.md).** Published on GitHub on 27 December 2026.
 
-**Then · [v2.4.0 — From shutter to finished photograph](roadmaps/v2.4.0.md).** Twelve approved scenarios and six demonstrations set the release scope.
+**Next · [v2.4.0 — From shutter to finished photograph](roadmaps/v2.4.0.md).** Twelve approved scenarios and six demonstrations set the release scope.
 
 **Following · [v2.5.0 — Lutty 3D](roadmaps/v2.5.0.md).** Capture objects and rooms, combine LiDAR and photos, then [export playable scenes](roadmaps/v2.5.0-spatial-scenes.md). v2.4 preserves the source observations. The remaining NEXT work stays in the backlog.
 
