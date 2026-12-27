@@ -27,6 +27,7 @@ Standing decisions for Lutty. Read this before planning, coordinating or releasi
   4. The full test suite passing on the exact release commit.
   5. The owner's own checks: pasting into WhatsApp, importing from the iPhone, the drone, and a Replace Voice take with a real microphone.
 
+- **v2.5.0 · Lutty 3D (2026-12-27).** [Capture real spaces and objects](Plans/release-2.5-NEXT.md) for Three.js and similar engines. Deliver a usable textured mesh and independent gameplay geometry. Gaussian splats enhance static appearance optionally. Preserve the observations needed for reconstruction in v2.4.0.
 - **v2.4.0 · From shutter to finished photograph (2026-12-27).** The [twelve release scenarios](Plans/release-2.4-NEXT.md) define the approved scope after v2.3.0 ships. Include Lutty Snap, drafts on arrival, Shared history for clip exports, named chapters and agent-prepared shoots. Follow the [four stream assignments](Plans/parallel-streams.md). A proven Sony wireless limitation need not delay the release.
 - **Toolchain (2026-12-22).** Command Line Tools must match `release_toolchains` in `Scripts/lutty-dev.toml`, now 27.0 or 27.2. `Scripts/dev doctor` checks. Don't upgrade the dev Mac for this: use another linked Mac, such as mac01-mjb.
 
@@ -49,7 +50,7 @@ Standing decisions for Lutty. Read this before planning, coordinating or releasi
 - **Aim for the best workflow of any app:** quick and effective, without overwhelming anyone.
 - **Opening one video, trimming and sharing it takes no extra steps,** sequence or mode. Multi-clip editing belongs in a separate tab.
 - **Focus on finishing a shoot and finishing a recording.** Films, exact frames and photo books are not a priority (2026-12-25). What is built stays.
-- **Keep specialist work separate.** Prefer simple selective adjustments, accurate automatic results and clear speech. Professional scopes, advanced mastering and broadcast tools wait. Full visual effects, 3D and professional audio workstations are out of scope.
+- **Keep specialist work separate.** Prefer simple selective adjustments, accurate automatic results and clear speech. Professional scopes, advanced mastering and broadcast tools wait. Full visual effects, general 3D modelling, game authoring and professional audio workstations are out of scope.
 - **A plan is not approval** of an architecture, a model licence or a release.
 
 ## 6. How it behaves

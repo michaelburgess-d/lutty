@@ -84,6 +84,14 @@ Use a Sony burst or the paired motion of an [iPhone Live Photo](191-iphone-to-ma
 
 Using [lutty-cli and Automation](142-automation-and-cli-NEXT.md), inspect proofs and return an ordinary editable draft with reasons. Ask for three alternatives or a warmer version. Replace one pick without losing the rest. Replay from the same originals and compare to the app. Report a missing input explicitly. Never send, post, delete originals or upload private material as part of preparing a draft.
 
+## Preserve inputs for v2.5.0
+
+This supports [Lutty 3D](release-2.5-NEXT.md) within the existing milestones. No scan UI or scene reconstruction is required in v2.4.
+
+- **M1–M2 · Photographic quality.** Keep original pixels, exposure groups, lens and calibration metadata, masks and alignment transforms separate from developed stills. Record crop, orientation and lens correction so points can be traced to source pixels. A burst merge must never replace the original viewpoints.
+- **M3–M4 · Capture and mobile.** Define a session containing viewpoints, each with one or more frames. Retain stable IDs, source times and timebases, device and lens profiles without serial numbers, and available calibration and motion. Prototype a short ARKit capture on the real phone to check timing, pose, depth and confidence pairing. Record missing observations explicitly. Keep normal Snap fast and free of extra permissions.
+- **M5–M6 · Shoot and delivery, Recording and protection.** Round-trip two overlapping viewpoints with a bracket at each through import, development, draft, reopen, relink and CLI inspection. Recover the original frames and associations even after changing the chosen still. Check a plain untracked photo too. Keep private sensor data out of shared exports.
+
 ## Milestone demonstrations
 
 | Milestone | Show the result | Scenarios |

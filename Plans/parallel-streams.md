@@ -15,6 +15,8 @@ Use the [release demonstrations](release-2.4-NEXT.md) in place of the December w
 | Shoot and delivery | 24.3, 24.8, 24.9 | Cull, burst controls, Style & Send, arrival drafts and Shared. Persist all contributing originals and edits. |
 | Recording and protection | 24.11, 24.12 | Chapters, recovery, Automation and end-to-end CLI replay. Check drafts against the same operations used in the app. |
 
+Include the [v2.4 preservation checks](release-2.4-NEXT.md#preserve-inputs-for-v250) in these assignments. [Lutty 3D](release-2.5-NEXT.md) follows v2.4.
+
 ## Earlier assignments · December backlog only
 
 | Stream | Branch | Work, in order | Owns |

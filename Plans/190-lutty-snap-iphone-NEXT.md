@@ -2,6 +2,8 @@
 
 **NEXT. Written, not yet on a phone.** Style, trim and share what the iPhone just took, without a Mac. This is the first part of Lutty Snap (owner, 25 December 2026) and serves [S1, S2 and S3](scenarios/README.md). Photos sent by the Sony come later and have [their own plan](sony-a7c2/iphone-app.md).
 
+For [v2.4 M4](release-2.4-NEXT.md#preserve-inputs-for-v250), check spatial observation capture separately from quick sharing. [Scan mode](spatial-scenes-NEXT.md) belongs to v2.5.
+
 ## What the owner does
 
 **A photo:** press the Action button. The newest photo is already on screen with the last look on it. Tap **Share**, tap the person, tap **Send**.

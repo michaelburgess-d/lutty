@@ -2,7 +2,9 @@
 
 **First up · [Finish the v2.3.0 Mac release](release-2.3-NEXT.md).** The feature freeze applies to every NEXT plan below.
 
-**Then · [v2.4.0 — From shutter to finished photograph](release-2.4-NEXT.md).** Twelve approved scenarios and six demonstrations set the release scope. The remaining NEXT work stays in the backlog.
+**Then · [v2.4.0 — From shutter to finished photograph](release-2.4-NEXT.md).** Twelve approved scenarios and six demonstrations set the release scope.
+
+**Following · [v2.5.0 — Lutty 3D](release-2.5-NEXT.md).** Capture objects and rooms, combine LiDAR and photos, then [export playable scenes](spatial-scenes-NEXT.md). v2.4 preserves the source observations. The remaining NEXT work stays in the backlog.
 
 **23 December 2026 · Three ways to finish something worth sharing.** Open the material, see a useful first result, fix exceptions and choose what to deliver. Keep ordinary edits and direct sharing available throughout.
 
@@ -119,7 +121,7 @@ Archived deferred plans (in git history). Revisit only when the simpler path is 
 
 Also out of scope for now: stitching, focus stacking, specialist printing, a global catalogue, full mobile editing, professional interchange, direct broadcasting, virtual devices, complex audio routing, hardware controllers, interactive course packages, free-form publishing, print production, film databases, cloud collaboration, plug-ins, distributed rendering and enterprise asset management.
 
-Keep full VFX and 3D, general animation or raster authoring, cinema mastering and professional audio workstation features outside this roadmap. Simple instructional graphics and presenter background replacement belong within teaching.
+Keep full VFX, general 3D modelling, game authoring, general animation or raster authoring, cinema mastering and professional audio workstation features outside this roadmap. Simple instructional graphics and presenter background replacement belong within teaching.
 
 ## Working agreements
 

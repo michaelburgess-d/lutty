@@ -2,6 +2,8 @@
 
 **NEXT.** Establish where the existing `CIRAWFilter` camera rendering and Lutty Scene treatment fall short. Keep Apple's decoder as the control. Choose changes by measured benefit on real photographs.
 
+Apply the [v2.4 preservation checks](release-2.4-NEXT.md#preserve-inputs-for-v250) before merging. Preserve parallax between viewpoints for [spatial reconstruction](spatial-scenes-NEXT.md).
+
 ## Reference set first
 
 Use authorised originals with recorded body, lens, ISO, exposure, lighting and camera settings. Include Sony ARW and matching camera JPEG, a measured chart in daylight and tungsten, saturated LEDs, skin, hair, foliage, fabric, deep shadows, clipped channels, fine detail at the corners and aligned and moving bursts. Keep private images local. Record permitted reuse, hashes, settings and crop locations. Use a small development subset and separate held-out shoots.
