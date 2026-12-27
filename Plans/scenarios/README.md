@@ -4,6 +4,8 @@
 
 These are the jobs Lutty has to do extremely well for its owner. They refine its core capabilities. **They don't exclude anything:** other features stay, and can still be added. Use them to plan, audit and review the core work. [UX-CRITERIA.md](../../Docs/UX-CRITERIA.md) covers how any screen must behave. This file covers which whole jobs matter, and how fast they must be.
 
+[The v2.4.0 scenarios](../release-2.4-NEXT.md) apply these jobs to the next release. Use the 24.x numbers for release checks and S1–S10 for the continuing workflows.
+
 ## The owner
 
 | | |

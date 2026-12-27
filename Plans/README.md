@@ -2,6 +2,8 @@
 
 **First up · [Finish the v2.3.0 Mac release](release-2.3-NEXT.md).** The feature freeze applies to every NEXT plan below.
 
+**Then · [v2.4.0 — From shutter to finished photograph](release-2.4-NEXT.md).** Twelve approved scenarios and six demonstrations set the release scope. The remaining NEXT work stays in the backlog.
+
 **23 December 2026 · Three ways to finish something worth sharing.** Open the material, see a useful first result, fix exceptions and choose what to deliver. Keep ordinary edits and direct sharing available throughout.
 
 | Start with | Main action | First useful result |

@@ -2,6 +2,8 @@
 
 **NEXT.** Measure time and quality together. Record a baseline before changing each workflow. Report a recommended next change and the evidence for it. Targets are proposed experiments, never claims about shipped performance.
 
+For [v2.4.0](release-2.4-NEXT.md), run the six-scene outing and the 200-file mixed shoot. Keep the larger benchmark below separate.
+
 ## Repeatable tasks
 
 | Task | Starting point and finish | Quality checks |

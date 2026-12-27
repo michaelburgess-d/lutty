@@ -27,7 +27,7 @@ Standing decisions for Lutty. Read this before planning, coordinating or releasi
   4. The full test suite passing on the exact release commit.
   5. The owner's own checks: pasting into WhatsApp, importing from the iPhone, the drone, and a Replace Voice take with a real microphone.
 
-  Waiting for v2.4: clip exports in the Shared list (`clip-exports-shared-history`), drafts when photos arrive (`drafts-on-arrival`), and named chapters.
+- **v2.4.0 · From shutter to finished photograph (2026-12-27).** The [twelve release scenarios](Plans/release-2.4-NEXT.md) define the approved scope after v2.3.0 ships. Include Lutty Snap, drafts on arrival, Shared history for clip exports, named chapters and agent-prepared shoots. Follow the [four stream assignments](Plans/parallel-streams.md). A proven Sony wireless limitation need not delay the release.
 - **Toolchain (2026-12-22).** Command Line Tools must match `release_toolchains` in `Scripts/lutty-dev.toml`, now 27.0 or 27.2. `Scripts/dev doctor` checks. Don't upgrade the dev Mac for this: use another linked Mac, such as mac01-mjb.
 
 ## 3. Macs
@@ -73,7 +73,7 @@ Standing decisions for Lutty. Read this before planning, coordinating or releasi
 
 ## 8. Camera, iPhone and drone
 
-- **Computational photography (2026-12-27).** Put RAW exposure merging, burst noise reduction, handheld HDR and night photography, automatic improvement, Sony capture modes, best moments and moving photos, and HDR still delivery in NEXT. Start with the α7C II in [Plan 148](Plans/148-raw-development-NEXT.md). This sets backlog scope only.
+- **Computational photography (2026-12-27).** Put RAW exposure merging, burst noise reduction, handheld HDR and night photography, automatic improvement, Sony capture modes, best moments and moving photos, and HDR still delivery in v2.4.0. Start with the α7C II in [Plan 148](Plans/148-raw-development-NEXT.md).
 - **Never make the owner join the camera's own Wi-Fi,** on the phone or the Mac. The camera joins a network the owner already uses: home Wi-Fi, or the iPhone's hotspot when out.
 - **The newest photo comes first (2026-12-25),** ahead of five-star ones, which are one step away.
 - **Lutty reacts when the camera is connected.** A card opens a fast pick, look and send page. Remote control opens a shooting page. Features come before transfer speed.

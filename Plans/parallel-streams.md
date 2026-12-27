@@ -4,6 +4,19 @@
 
 Four T3 threads each take one part of the [roadmap](README.md) in their own worktree. A coordinator thread assigns work, merges to `main` and watches the machine. Every stream manager and every delegate reads this file and [AGENTS.md](../AGENTS.md) first. Where the two differ, this file wins for these streams.
 
+## After v2.3.0 · v2.4.0 assignments
+
+Use the [release demonstrations](release-2.4-NEXT.md) in place of the December work queues. Each stream owns its tests, help and CLI support. Coordinate shared files before editing.
+
+| Stream | Scenarios | Owns |
+|---|---|---|
+| Photographic quality | 24.1, 24.2, 24.5, 24.10 | RAW development, alignment, motion processing and SDR/HDR output. Supply a common renderer for imported and tethered frames. |
+| Capture and mobile | 24.4, 24.6, 24.7 | Sony control, transfers, Snap and paired Live Photo access. Hand off complete capture groups and timing. |
+| Shoot and delivery | 24.3, 24.8, 24.9 | Cull, burst controls, Style & Send, arrival drafts and Shared. Persist all contributing originals and edits. |
+| Recording and protection | 24.11, 24.12 | Chapters, recovery, Automation and end-to-end CLI replay. Check drafts against the same operations used in the app. |
+
+## Earlier assignments · December backlog only
+
 | Stream | Branch | Work, in order | Owns |
 |---|---|---|---|
 | **Shoot** | `stream/shoot` | [149](149-finish-shoot-NEXT.md) first version (Picks, Look, Share; optional Reel from existing Unify styles) → [153](153-linked-looks-NEXT.md) → [151](151-selective-colour-NEXT.md) | `LuttyApp/Finish`, `Camera`, `Cull*`, Styles and Picture panels, `ShotMatch*`, `LuttyUnify` |

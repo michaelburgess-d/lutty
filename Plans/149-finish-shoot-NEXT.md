@@ -38,6 +38,10 @@ Sharing one photo or one clip never takes an extra step.
 - Scrub the burst in capture order. Suggest a sharp frame with open eyes and a good expression when faces are present. Let the photographer override it. Keep camera stars and original faces intact. Check groups, blinks, pets and action without faces.
 - Offer a short moving photo with a chosen key still and an aligned long-exposure effect for trails or flowing water. Keep real frame times and any available audio for motion playback. Label preview-only footage and gaps. Test a moving subject against a still background, a silent burst and changing the key photo after reopening.
 
+## 6. v2.4.0 · Return to the shoot
+
+Follow [24.8–24.10 and 24.12](release-2.4-NEXT.md). Reuse ordinary projects for arrival drafts. Keep each burst as one choice while retaining its contributing originals for Shared and subsequent deliveries. Add loop and bounce to the moving photo controls. Verify the same selection can be changed by hand or by an agent.
+
 ## Left out
 
 Draft manifests, approval states, stale approvals, before and after proofs, separate `shoot` commands and a 300-photo benchmark. The project already saves every choice, and the command line already has carousels, Reels, matching and export.
