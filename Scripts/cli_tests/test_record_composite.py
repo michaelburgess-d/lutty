@@ -2522,6 +2522,7 @@ def composite_regions_cli(cli, root):
     assert created["project"]["hideIgnoredRegions"] is True, created
     assert created["privacySuggestionActive"] is False, created
     assert created["privacyIssues"] == [], created
+    assert created.get("privacyReviewNote"), "Even a clear issue list needs a manual review reminder."
     assert isinstance(created["resolutionWarnings"], list), created
     assert len(created["regions"]) == 3, created["regions"]
 
@@ -2632,6 +2633,7 @@ def composite_regions_cli(cli, root):
     )
     assert off_res["hideIgnoredRegions"] is False and off_res["privacySuggestionActive"] is True, off_res
     assert len(off_res["privacyIssues"]) >= 1, off_res
+    assert off_res["privacyReviewNote"] is None
     uncovered_png = root / "uncovered-frame.png"
     cli.call("composite", "frame", uncovered_png, proj_path, "--time", "3.5", without_workspace=True)
     uncov_img = read_png_pixels(uncovered_png)

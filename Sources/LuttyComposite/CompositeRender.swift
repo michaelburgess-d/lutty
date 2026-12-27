@@ -205,7 +205,7 @@ public enum CompositeRender {
         return (probes, failures)
     }
 
-    /// Refuses a replaced screen while Hide Others is on. It is another recording, drawn after everything is covered, and
+    /// Refuses a replaced screen while Hide Participants is on. It is another recording, drawn after everything is covered, and
     /// nobody has looked for people in it.
     private static func refuseUncheckedReplacements(
         in project: CompositeProject, sourceEdits: [String: CompositeSourceEditOverrides]
@@ -214,8 +214,8 @@ public enum CompositeRender {
         for source in project.sources where source.role.isVisual {
             guard sourceEdits[source.id]?.grade?.pictureReplacements.isEmpty == false else { continue }
             let name = URL(fileURLWithPath: source.path).itemName
-            throw LuttyError.message("“\(name)” has a replaced screen, which Hide Others can’t check for people. "
-                + "Export “\(name)” from Video and use that movie here, or turn off Hide Others.")
+            throw LuttyError.message("“\(name)” has a replaced screen, which Hide Participants can’t check for people. "
+                + "Export “\(name)” from Video and use that movie here, or turn off Hide Participants.")
         }
     }
 

@@ -107,7 +107,7 @@ public struct CompositeSourceRegion: Codable, Equatable, Hashable, Sendable {
 }
 
 /// One ignored region within a parent recording (other participants, UI chrome, name labels)
-/// that Hide Others solidly covers whenever it would otherwise remain visible.
+/// that Hide Participants solidly covers whenever it would otherwise remain visible.
 public struct CompositeIgnoreRegion: Codable, Equatable, Hashable, Identifiable, Sendable {
     public var id: String
     public var sourcePath: String
@@ -2544,5 +2544,14 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
         }
         // FNV-1a 128-bit deterministic UUID from markID so repeated cameraClipMoments() calls are identical.
         return DeterministicFNV1a.uuid(for: markID, seed2: 0x84222325cbf29ce4, salt2: 0x9e)
+    }
+}
+
+extension CompositeProject {
+    /// An empty review queue says nothing about people or labels detection missed.
+    public var privacyReviewNote: String? {
+        guard hideIgnoredRegions else { return nil }
+        return "Hide Participants can miss faces, names and notifications, including on a shared screen. "
+            + "Audio is unchanged. Watch and listen to the entire export before sharing."
     }
 }

@@ -13,7 +13,7 @@ Use the [release demonstrations](roadmaps/v2.4.0.md) in place of the December wo
 | Photographic quality | 24.1, 24.2, 24.5, 24.10 | RAW development, alignment, motion processing and SDR/HDR output. Supply a common renderer for imported and tethered frames. |
 | Capture and mobile | 24.4, 24.6, 24.7 | Sony control, transfers, Snap and paired Live Photo access. Hand off complete capture groups and timing. |
 | Shoot and delivery | 24.3, 24.8, 24.9 | Cull, burst controls, Style & Send, arrival drafts and Shared. Persist all contributing originals and edits. |
-| Recording and protection | 24.11, 24.12 | Chapters, recovery, Automation and end-to-end CLI replay. Check drafts against the same operations used in the app. |
+| Recording and protection | 24.11, 24.12 | Chapters, advanced [Remove Regions](12-remove-regions-NEXT.md), recovery, Automation and end-to-end CLI replay. Check drafts against the same operations used in the app. |
 
 Include the [v2.4 preservation checks](roadmaps/v2.4.0.md#preserve-inputs-for-v250) in these assignments. [Lutty 3D](roadmaps/v2.5.0.md) follows v2.4.
 
@@ -33,7 +33,7 @@ Not in this round: the 30-minute recording check and the camera, drone and phone
 | Stream | Fixes, in order |
 |---|---|
 | **Shoot** | 2 Copy for WhatsApp → 10 order by time taken → 12 Shared list → 14 Reels from whole Moments → 11 WhatsApp video, after the owner has tested the limit |
-| **Recording** | 1 hide learners → 3 frozen screen → 4 remember the class setup → 5 no trouble in class → 6 cut a whole take → chapters for 15 |
+| **Recording** | 3 frozen screen → 4 remember the class setup → 5 no trouble in class → 6 cut a whole take → chapters for 15 |
 | **Collections** | 7 iPhone photos, [Zoom advice](scenarios/investigation.md) in the teaching guide, then tutorials |
 | **Protect** | 9 honest exports → 13 Drafts folder → 15 captions and Course Clip |
 

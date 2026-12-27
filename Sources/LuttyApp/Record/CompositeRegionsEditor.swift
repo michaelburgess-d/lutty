@@ -655,7 +655,7 @@ struct CompositeRegionsSectionContent: View {
                             dismissal: .dismiss { composite.dismissRegionDetectionError() })
             }
 
-            if !composite.privacyIssues.isEmpty {
+            if composite.project.hideIgnoredRegions || !composite.privacyIssues.isEmpty {
                 privacyCheckSection
             }
 
@@ -687,7 +687,7 @@ struct CompositeRegionsSectionContent: View {
                 }
 
                 LuttyDisclosure(
-                    "Hide Others",
+                    "Hide Participants",
                     id: "record.composite.regions.hideOthers",
                     detail: composite.project.hideIgnoredRegions ? "On" : "Off",
                     level: .group
@@ -1097,7 +1097,7 @@ struct CompositeRegionsSectionContent: View {
         }
     }
 
-    // MARK: - Privacy Check & Hide Others
+    // MARK: - Privacy Check & Hide Participants
 
     private var privacyCheckSection: some View {
         CompositePrivacyCheckSection(
@@ -1109,13 +1109,13 @@ struct CompositeRegionsSectionContent: View {
     }
 
     private var hideOthersSection: some View {
-        Toggle("Hide Others", isOn: Binding(
+        Toggle("Hide Participants", isOn: Binding(
             get: { composite.project.hideIgnoredRegions },
             set: { composite.setHideIgnoredRegions($0) }
         ))
         .optionTooltip(
-            "Hide Others",
-            detail: "Covers everything except the shared screen and the camera you confirm as yourself."
+            "Hide Participants",
+            detail: "Covers areas outside the screen and camera regions you approve. Review the result before sharing."
         )
     }
 
@@ -1155,25 +1155,31 @@ struct CompositePrivacyCheckSection: View {
         let isEditing = composite.isEditingRegions
         let hasReviewable = issues.contains { $0.kind == .needsReview || $0.kind == .uncheckedRange }
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                LuttyGroupLabel("Privacy Check", detail: "\(issues.count)")
-                Spacer(minLength: 0)
-                if !isEditing {
-                    if showTurnOnHideOthers,
-                       !composite.project.hideIgnoredRegions,
-                       issues.contains(where: { $0.kind == .visibleRegion }) {
-                        Button("Turn On Hide Others") {
-                            composite.setHideIgnoredRegions(true)
+            if let note = composite.project.privacyReviewNote {
+                LuttyBanner(severity: .warning, message: note,
+                            dismissal: .whileTrue("Shown while Hide Participants is on."))
+            }
+            if !issues.isEmpty {
+                HStack(spacing: 6) {
+                    LuttyGroupLabel("Privacy Check", detail: "\(issues.count)")
+                    Spacer(minLength: 0)
+                    if !isEditing {
+                        if showTurnOnHideOthers,
+                           !composite.project.hideIgnoredRegions,
+                           issues.contains(where: { $0.kind == .visibleRegion }) {
+                            Button("Turn On Hide Participants") {
+                                composite.setHideIgnoredRegions(true)
+                            }
+                            .buttonStyle(LuttyButtonStyle())
+                            .optionTooltip("Turn On Hide Participants", detail: "Covers areas outside the screen and camera regions you approve. Review the result before sharing.")
+                        } else if hasReviewable {
+                            Button("Keep All Covered") {
+                                composite.keepAllPrivacyIssuesCovered()
+                            }
+                            .buttonStyle(LuttyButtonStyle())
+                            .accessibilityIdentifier("lutty.composite.regions.keepAllCovered")
+                            .optionTooltip("Keep All Covered", detail: "Keeps every unchecked part covered. Never shows anything new.")
                         }
-                        .buttonStyle(LuttyButtonStyle())
-                        .optionTooltip("Turn On Hide Others", detail: "Hides everyone except the shared screen and the camera you confirm as yourself.")
-                    } else if hasReviewable {
-                        Button("Keep All Covered") {
-                            composite.keepAllPrivacyIssuesCovered()
-                        }
-                        .buttonStyle(LuttyButtonStyle())
-                        .accessibilityIdentifier("lutty.composite.regions.keepAllCovered")
-                        .optionTooltip("Keep All Covered", detail: "Keeps every unchecked part covered. Never shows anything new.")
                     }
                 }
             }

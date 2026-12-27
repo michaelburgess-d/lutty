@@ -150,8 +150,8 @@ struct CompositeRegionsTests {
         let t7 = try #require(basePlan.frameState(at: CMTime(seconds: 7.0, preferredTimescale: 600)))
         #expect(t7.slotSamples[.camera]?.sourceID == "s2-camera-1")
 
-        // 1. Tidy preset: enables Hide Others, applies silence trim, cleans voice.
-        // Without saved checkedRanges, the honest privacy check still reports the recording as unchecked even with Hide Others on.
+        // 1. Tidy preset: enables Hide Participants, applies silence trim, cleans voice.
+        // Without saved checkedRanges, the honest privacy check still reports the recording as unchecked even with Hide Participants on.
         let tidy = CompositeRegions.applyCleanupPreset(.tidy, to: base, silenceTrim: (start: 1.0, end: 9.0))
         try tidy.validate()
         #expect(tidy.hideIgnoredRegions == true)
@@ -570,7 +570,7 @@ struct CompositeRegionsTests {
         #expect(CompositeRegions.privacyIssues(in: cleanSingleProject).isEmpty)
         #expect(CompositeRegions.exportPrivacyBlocker(for: cleanSingleProject) == nil)
 
-        // With Hide Others off, exportPrivacyBlocker returns nil (exports as before).
+        // With Hide Participants off, exportPrivacyBlocker returns nil (exports as before).
         var hideOff = withMissed.project
         hideOff.hideIgnoredRegions = false
         #expect(CompositeRegions.exportPrivacyBlocker(for: hideOff) == nil)
@@ -630,7 +630,7 @@ struct CompositeRegionsTests {
             slots: [CompositeSlot(id: "focus", role: .focus, frame: .full, shape: .rectangle, fit: .fill, zOrder: 0)]
         )
 
-        // Hide Others covers the bottom-right yellow quadrant solidly when showing full recording
+        // Hide Participants covers the bottom-right yellow quadrant solidly when showing full recording
         var coverProject = CompositeProject(
             id: "fast-cover",
             name: "Cover Ignore",
@@ -690,12 +690,12 @@ struct CompositeRegionsTests {
         let pictureError = await #expect(throws: LuttyError.self) {
             _ = try await CompositeRender.renderFrame(plan: hiddenPlan, at: .zero, sourceEdits: replaced, engine: engine)
         }
-        #expect(pictureError?.localizedDescription.contains("replaced screen, which Hide Others can’t check") == true)
+        #expect(pictureError?.localizedDescription.contains("replaced screen, which Hide Participants can’t check") == true)
         let movieURL = dir.appendingPathComponent("replaced.mp4")
         let movieError = await #expect(throws: LuttyError.self) {
             _ = try await CompositeRender.export(plan: hiddenPlan, to: movieURL, sourceEdits: replaced)
         }
-        #expect(movieError?.localizedDescription.contains("replaced screen, which Hide Others can’t check") == true)
+        #expect(movieError?.localizedDescription.contains("replaced screen, which Hide Participants can’t check") == true)
         #expect(!FileManager.default.fileExists(atPath: movieURL.path))
 
         // Finding 2: A learner's camera floating OVER the shown full-bleed screen stays solidly covered in rendered pixels.

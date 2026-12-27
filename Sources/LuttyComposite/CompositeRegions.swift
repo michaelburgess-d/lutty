@@ -472,9 +472,9 @@ public struct CompositeRegionResolutionWarning: Codable, Equatable, Hashable, Id
 /// One concrete privacy issue found in a Composite project.
 public struct CompositePrivacyIssue: Codable, Equatable, Hashable, Identifiable, Sendable {
     public enum Kind: String, Codable, CaseIterable, Hashable, Sendable {
-        /// Hide Others is on, and a video in the project has no regions yet.
+        /// Hide Participants is on, and a video in the project has no regions yet.
         case missingRegions = "missing-regions"
-        /// Hide Others is off, and a person, name tile, chat or other panel may show.
+        /// Hide Participants is off, and a person, name tile, chat or other panel may show.
         case visibleRegion = "visible-region"
         /// A stretch is not checked yet and is covered until the user chooses what to show or keep covered.
         case needsReview = "needs-review"
@@ -538,7 +538,7 @@ public enum CompositePrivacyReviewAction: String, Codable, CaseIterable, Hashabl
     case keepAllCovered = "keep-all-covered"
 }
 
-/// Export refusal produced when Hide Others is on and unchecked or unsure parts remain in the exported range.
+/// Export refusal produced when Hide Participants is on and unchecked or unsure parts remain in the exported range.
 public struct CompositeExportPrivacyBlocker: Equatable, Hashable, Sendable {
     public let issues: [CompositePrivacyIssue]
     public let firstIssue: CompositePrivacyIssue
@@ -553,7 +553,7 @@ public struct CompositeExportPrivacyBlocker: Equatable, Hashable, Sendable {
     }
 }
 
-/// Thrown by `CompositeRender.export` when Hide Others is on and unchecked or unsure parts remain.
+/// Thrown by `CompositeRender.export` when Hide Participants is on and unchecked or unsure parts remain.
 public struct CompositeExportPrivacyRefusedError: LocalizedError, Equatable, Sendable {
     public let blocker: CompositeExportPrivacyBlocker
 
@@ -569,7 +569,7 @@ public struct CompositeExportPrivacyRefusedError: LocalizedError, Equatable, Sen
 public enum CompositeRegions {
     /// Minimum fraction of the frame required before Lutty trusts a panel as a shared screen without asking.
     public static let minimumConfidentScreenArea: Double = 0.25
-    /// Minimum classification confidence required before Lutty shows a shared screen while Hide Others is on.
+    /// Minimum classification confidence required before Lutty shows a shared screen while Hide Participants is on.
     public static let minimumConfidentScreenConfidence: Double = 0.70
 
     private static let uiChromeKeywords: Set<String> = [
@@ -2124,7 +2124,7 @@ public enum CompositeRegions {
     // MARK: - Default-Deny Allowlist (Single Source of Truth)
 
     /// Returns the rectangles (normalized top-left `0...1`) that may be shown from `sourcePath` at `timeSeconds`
-    /// while Hide Others is on. Everything outside these rectangles is solidly covered.
+    /// while Hide Participants is on. Everything outside these rectangles is solidly covered.
     ///
     /// Rules:
     /// - When `hideIgnoredRegions == false`: returns `[.full]` (unchanged).
@@ -2459,12 +2459,12 @@ public enum CompositeRegions {
     // MARK: - Privacy Check (Honest Issue List)
 
     /// Lists every concrete privacy issue in `project`:
-    /// 1. Videos with no regions while Hide Others is on (`missingRegions`).
+    /// 1. Videos with no regions while Hide Participants is on (`missingRegions`).
     /// 2. Unchecked stretches (`needsReview`), coalescing adjoining unsure/gap stretches into one row with a plain summary.
     /// 3. Parts of a recording nobody looked at (`uncheckedRange`), including unknown recording duration.
-    /// 4. People or panels that may show while Hide Others is off (`visibleRegion`).
+    /// 4. People or panels that may show while Hide Participants is off (`visibleRegion`).
     ///
-    /// Turning on Hide Others never empties this list on its own.
+    /// Turning on Hide Participants never empties this list on its own.
     public static func privacyIssues(
         in project: CompositeProject,
         sourceDurations: [String: Double] = [:],
@@ -2533,12 +2533,12 @@ public enum CompositeRegions {
             || !project.ignoreRegions.isEmpty
             || project.checkedRanges != nil
 
-        // A project of separate files with no regions and Hide Others off has nobody to hide.
+        // A project of separate files with no regions and Hide Participants off has nobody to hide.
         if !project.hideIgnoredRegions && !isRegionalProject {
             return []
         }
 
-        // 1. Hide Others on + a video in the project has no regions -> covered and listed as "Find the regions first".
+        // 1. Hide Participants on + a video in the project has no regions -> covered and listed as "Find the regions first".
         if project.hideIgnoredRegions {
             for canon in recordingOrder {
                 guard let info = recordingsByCanon[canon], !info.hasRegions, !info.isStillOnly else { continue }
@@ -2553,7 +2553,7 @@ public enum CompositeRegions {
             }
         }
 
-        // 2. When Hide Others is OFF on a regional project, warn about people/panels that may show.
+        // 2. When Hide Participants is OFF on a regional project, warn about people/panels that may show.
         if !project.hideIgnoredRegions && isRegionalProject {
             var reportedVisibleIDs: Set<String> = []
             for ignore in project.ignoreRegions where reportedVisibleIDs.insert(ignore.id).inserted {
@@ -2564,7 +2564,7 @@ public enum CompositeRegions {
                     kind: .visibleRegion,
                     startSeconds: max(0, ignore.startSeconds ?? 0),
                     endSeconds: ignore.endSeconds,
-                    message: "Hide Others is off — \(label) may show.",
+                    message: "Hide Participants is off — \(label) may show.",
                     sourcePath: ignore.sourcePath,
                     regionID: ignore.id
                 ))
@@ -2581,7 +2581,7 @@ public enum CompositeRegions {
                     kind: .visibleRegion,
                     startSeconds: max(0, src.region?.startSeconds ?? 0),
                     endSeconds: src.region?.endSeconds,
-                    message: "Hide Others is off — \(name) may show.",
+                    message: "Hide Participants is off — \(name) may show.",
                     sourcePath: src.path,
                     regionID: src.id
                 ))
@@ -2870,7 +2870,7 @@ public enum CompositeRegions {
     /// Single shared export-refusal check used by `CompositeRender.export`, the App (Compose, Export, Quick Export,
     /// Menu Bar), and `lutty-cli` (`composite run`, `project export`).
     ///
-    /// Returns `nil` when Hide Others is off, or when no unchecked/unsure part falls inside the exported recording span.
+    /// Returns `nil` when Hide Participants is off, or when no unchecked/unsure part falls inside the exported recording span.
     public static func exportPrivacyBlocker(
         for project: CompositeProject,
         sourceDurations: [String: Double] = [:],
@@ -2906,7 +2906,7 @@ public enum CompositeRegions {
         guard let first = included.first else { return nil }
         let message: String
         if first.kind == .missingRegions && included.count == 1 {
-            message = "Find the regions first before exporting with Hide Others on."
+            message = "Find the regions first before exporting with Hide Participants on."
         } else {
             let whereText = LuttyTimeFormat.clock(first.startSeconds, rounding: .toNearestOrAwayFromZero)
             message = included.count == 1
@@ -3836,7 +3836,7 @@ public enum CompositeRegions {
         }
     }
 
-    /// Whether `file` on its own would show what Hide Others covers: any movie, and a picture, such as a screenshot of a
+    /// Whether `file` on its own would show what Hide Participants covers: any movie, and a picture, such as a screenshot of a
     /// class, that has regions, hidden areas or checked parts here. Other photos stay usable.
     public static func coversRawFile(_ file: URL, in project: CompositeProject, baseDirectory: URL? = nil) -> Bool {
         guard project.hideIgnoredRegions else { return false }

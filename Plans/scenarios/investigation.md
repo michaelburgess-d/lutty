@@ -4,7 +4,7 @@
 
 **In short:** no scenario passes in full. Most everyday trouble is in getting files in and out, not in the editing.
 
-**Until item 1 is finished, don't share a class recording that Lutty has tidied.** Learners' faces and names can appear full size while Hide Others is on.
+**Update · 27 December.** This investigation records the earlier build. The owner chose assisted editing and a warning for v2.3.0. Item 1 remains a known limitation. See [Remove Regions](../12-remove-regions-NEXT.md) for the advanced v2.4 workflow.
 
 ## 1. The ten scenarios today
 
@@ -29,7 +29,7 @@ Item 1 leads because only it can harm other people. The rest are in order of how
 
 | | What goes wrong | Smallest fix | Size | Who | It worked when |
 |---|---|---|---|---|---|
-| **1** | **Learners are shown with Hide Others on.** Lutty looks at 8 moments, however long the class | Look every 2 seconds and cover everyone but you. Privacy Check now lists uncertain parts and blocks unchecked exports. [One-hour proof or export refusal still required](../roadmaps/v2.3.0.md) | Days | Record | No learner shows in any frame of a one-hour test class |
+| **1** | Participant detection can miss people and labels | Review the result before sharing. [Owner decision](../../DECISIONS.md#7-agents-sharing-and-teaching) supersedes the release hold. | Advanced | Record | Check the warning even after resolving the last question |
 | **2** | **Sending to WhatsApp takes too many steps.** It isn't in the Mac's Share menu | One **Copy for WhatsApp** command that exports and copies. *Started:* a Copy button after exporting, which helps photos but saves nothing for clips | A day | Shoot | Open, start, end, copy, then `⌘V` in the chat |
 | **3** | **The shared screen can freeze for learners** while Lutty says it is ready | Restart it once, then clear it and warn you. *Written, but ignored while you are also recording* | Hours | Record | A stopped screen recovers or warns you within seconds, recording or not |
 | **4** | **The class setup isn't remembered, and the Zoom advice is wrong.** Lutty recommends a setting meant for full-screen video, which can blur code | Remember the screen (*written*) and the last teaching layout. Reverse the advice, also in the new teaching guide | Hours | Record. Collections for the guide | Open, Go On Air: same screen and layout |
@@ -61,7 +61,7 @@ Item 1 leads because only it can harm other people. The rest are in order of how
 2. **Should the Shared list keep a copy of each original?** *Recommend yes,* with its size shown. A Sony RAW is about 35 MB.
 3. **Which photo comes first: the newest, or the five-star ones?** *Recommend the newest.* You have usually just taken it.
 4. **Lutty Snap needs Xcode, your phone plugged in once, and later a paid Apple account (US$99 a year).** *Recommend the first two now,* and paying when the two-week trial starts.
-5. **Hold back tidied class recordings?** *Recommend yes,* until item 1 passes on a real one.
+5. **Hold back tidied class recordings?** Superseded on 27 December by the assisted editing decision.
 6. **Live zoom before the larger cursor in plan 119?** *Recommend yes.* It does more for small code.
 
 ## 4. What only you can settle
@@ -118,7 +118,7 @@ These have been made in both files.
 
 | | Finding | Verdict | Evidence |
 |---|---|---|---|
-| S7-1 | Learners shown with Hide Others on | **Partly right,** still a Blocker | *Run.* At 5:15 in the 12-minute test class, a learner's face and name fill the frame. The app takes 8 samples at any length and drops a layout seen once. Correction: the flag that stayed "false" is only a suggestion to turn Hide Others on, not a safety check. With 120 samples every layout is found, but the learner is still shown. A fuller fix is being written |
+| S7-1 | Learners shown with Hide Others on | Known limitation, release hold removed | *Run.* At 5:15 in the 12-minute test class, a learner's face and name fill the frame. The app takes 8 samples at any length and drops a layout seen once. Correction: the flag that stayed "false" is only a suggestion to turn Hide Others on, not a safety check. With 120 samples every layout is found, but the learner is still shown. A fuller fix is being written |
 | S7-2 | Cutting a break blanks the picture | **Partly right,** still a Blocker | *Run.* Cutting 100 s left 260 s of black in a 620 s video, reported as a success. Correction: the picture comes back later. The rule that causes the black also prevents wrong crops, which could show learners, so it must stay |
 | S8-1 | A cut puts camera and screen out of step | **Confirmed** | *Run.* After a 5 s cut in the camera file, camera second 15 plays beside screen second 10. No warning |
 | S10-2 | Nowhere for drafts to wait | **Confirmed** | *Read.* A project made by the command line isn't in the recent list, and there is no list of drafts |

@@ -705,10 +705,10 @@ public enum CompositeRenderer {
         return cropped
     }
 
-    /// Solid matte color used to cover everything outside allowed rectangles while Hide Others is on.
+    /// Solid matte color used to cover everything outside allowed rectangles while Hide Participants is on.
     private static let privacyCoverColor = CIColor(red: 0.08, green: 0.09, blue: 0.12, alpha: 1.0)
 
-    /// Applies Hide Others protection in parent-frame coordinates before any virtual region crop:
+    /// Applies Hide Participants protection in parent-frame coordinates before any virtual region crop:
     /// the entire frame starts solidly covered, ONLY rectangles in `shownRects` (rounded **inwards**
     /// to whole pixels so no outside pixels leak) are revealed, and every rectangle in `coverRects`
     /// (every disallowed regional source or ignored region covering this time) is solidly covered on top

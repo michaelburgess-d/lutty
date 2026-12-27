@@ -837,7 +837,7 @@ struct CompositePanel: View {
     // MARK: - 4. Titles
 
     /// Visual sources selectable in scene Focus/Content and title-card pickers.
-    /// When Hide Others is on, excludes unconfirmed cameras and unapproved regions while keeping any currently selected ID.
+    /// When Hide Participants is on, excludes unconfirmed cameras and unapproved regions while keeping any currently selected ID.
     private func allowedPickerVisualSources(preserving selectedIDs: [String?]) -> [CompositeSource] {
         let kept = Set(selectedIDs.compactMap { $0 })
         return composite.project.sources.filter { source in

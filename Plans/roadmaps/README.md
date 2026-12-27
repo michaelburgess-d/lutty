@@ -5,7 +5,7 @@ Start with the release checklist. Each later roadmap defines what someone should
 | Release | Scope | Checks |
 |---|---|---|
 | [v2.3.0 · Mac release](v2.3.0.md) | Finish and verify the current build under the feature freeze. | [Before publication](v2.3.0.md#before-publication) |
-| [v2.4.0 · From shutter to finished photograph](v2.4.0.md) | Develop RAW bursts, share from Snap, return to a draft and give students named chapters. | [Six demonstrations](v2.4.0.md#milestone-demonstrations) cover 24.1–24.12. [Preserve capture inputs](v2.4.0.md#preserve-inputs-for-v250) for v2.5.0. |
+| [v2.4.0 · From shutter to finished photograph](v2.4.0.md) | Develop RAW bursts, share from Snap, return to a draft and give students named chapters. [Remove Regions](../12-remove-regions-NEXT.md) is an advanced edit. | [Six demonstrations](v2.4.0.md#milestone-demonstrations) cover 24.1–24.12. [Preserve capture inputs](v2.4.0.md#preserve-inputs-for-v250) for v2.5.0. |
 | [v2.5.0 · Lutty 3D](v2.5.0.md) | Scan an object or room, add Sony detail and export an interactive scene for Three.js. | [Six scenarios](v2.5.0.md#release-scenarios-and-milestones) cover 25.1–25.6. Test the [game route](v2.5.0-spatial-scenes.md#game-acceptance-route) with and without splats. |
 
 For v2.5.0, the [spatial scenes plan](v2.5.0-spatial-scenes.md) describes [Game Environment capture](v2.5.0-spatial-scenes.md#game-environment-capture) and the [Interactive Game, Photorealistic Exploration and Editable Assets presets](v2.5.0-spatial-scenes.md#export-presets).

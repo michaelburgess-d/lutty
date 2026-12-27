@@ -9,6 +9,8 @@
 3. **Review exceptions.** Group suggestions under Sound, Picture and Words. Show questionable joins, unreadable regions and uncertain cuts first. Let the teacher listen across a join, pin a layout, reject a cut or [replace a passage](167-replace-a-passage-NEXT.md). Never silently remove words, student questions or intentional pauses.
 4. **Deliver.** Offer the full lesson first. Optionally include chapters, reviewed captions, a short summary and [individual explanations](121-lesson-to-clips-NEXT.md). Match the lesson theme and preview vertical framing. Show precisely which files will be created. Keep sharing separate.
 
+For an occasional unwanted area in a recording, offer [Remove Regions](12-remove-regions-NEXT.md) under advanced controls. Keep routine teaching captures free of extra review steps.
+
 ## Later improvements on the same draft
 
 - Use [119](119-live-legibility-and-show-keys-NEXT.md) to suggest cuts between presenter, slides and demonstration. Carry [annotations](154-teaching-annotations-NEXT.md) and [cursor edits](155-cursor-paths-NEXT.md) with their source.

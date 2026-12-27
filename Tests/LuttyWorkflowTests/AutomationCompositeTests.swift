@@ -449,7 +449,7 @@ struct AutomationCompositeTests {
 
         // Tidy keeps the silence trims it was given, and showing the other people when that was chosen.
         let tidyWithOverridesStep = AutomationCompositeStep(
-            title: "Apply Tidy Keeping Hide Others Off",
+            title: "Apply Tidy Keeping Hide Participants Off",
             change: .cleanupPreset(
                 .tidy,
                 silenceTrimStart: 1.5,

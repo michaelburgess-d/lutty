@@ -626,7 +626,7 @@ public enum ProjectPackageStore: Sendable {
         removeThumbnail(hiddenBy: project, in: standardizedPackage)
     }
 
-    /// An uncovered picture of the recording doesn't stay in the project once Hide Others is on.
+    /// An uncovered picture of the recording doesn't stay in the project once Hide Participants is on.
     public static func removeThumbnail(hiddenBy project: CompositeProject, in packageURL: URL) {
         guard project.hideIgnoredRegions else { return }
         try? FileManager.default.removeItem(at: packageURL.appending(path: ProjectPackageLayout.thumbnailFileName))

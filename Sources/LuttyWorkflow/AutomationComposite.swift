@@ -578,7 +578,7 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             // The answers were given about one file. Another one, even at the same path, is asked about again.
             let answersHold = !isDifferentFile
                 && fileRevision == CompositeRegions.fileRevision(at: targetRecordingPath, relativeTo: sessionDirURL)
-            // A workflow can turn Hide Others on, never off.
+            // A workflow can turn Hide Participants on, never off.
             let hideIgnoredRegions = project.hideIgnoredRegions || hideIgnoredRegions
 
             let effectiveStretches: [CompositeRegionStretch]

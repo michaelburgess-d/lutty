@@ -573,7 +573,7 @@ private struct CompositeFocusRegionOverlay: View {
     }
 }
 
-/// Says why the preview is black where Hide Others covers a part nobody has checked. It is a view over the preview,
+/// Says why the preview is black where Hide Participants covers a part nobody has checked. It is a view over the preview,
 /// so no export or saved picture has it. Apart from the stage, because it follows the playhead.
 private struct CompositeUncheckedNotice: View {
     let workspace: Workspace

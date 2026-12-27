@@ -197,7 +197,7 @@ package enum PaletteDestination: String, CaseIterable, Sendable {
         case .exportSets: ["multi preset", "export bundle", "poster frame"]
         case .exportSettings: ["output settings", "framing", "fill", "destination", "target size", "dpi", "exif", "gps"]
         case .exportQueue: ["active exports", "export progress", "jobs", "activity"]
-        case .compositeRegions: ["regions", "single recording", "zoom", "teams", "meet", "hide others", "presenter", "clean-up presets", "quick layouts"]
+        case .compositeRegions: ["regions", "single recording", "zoom", "teams", "meet", "hide participants", "hide others", "presenter", "clean-up presets", "quick layouts"]
         case .recordStream: ["stream", "virtual display", "on air", "zoom", "teams", "meet", "slack", "video call", "present", "broadcast", "output display"]
         case .batchApply: ["apply edits", "batch enhance", "apply recipe"]
         case .batchExport: ["export selection", "carousel export", "batch preset"]

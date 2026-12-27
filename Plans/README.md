@@ -64,6 +64,7 @@ NEXT is the active backlog across these stages. Release scope is decided separat
 
 | NEXT | What gets easier |
 |---|---|
+| [12 · Remove Regions](12-remove-regions-NEXT.md) | Advanced v2.4 edit for unwanted parts of the picture, including notifications, panels or faces. |
 | [21 · Clear speech](21-clear-speech-NEXT.md) and [140 · Shot volume](140-volume-for-each-shot-NEXT.md) | Balance voices and existing music automatically, with simple manual correction. |
 | [119 · Legibility and direction](119-live-legibility-and-show-keys-NEXT.md) | Make screen detail readable, stage a layout privately, switch safely and suggest framing after recording. |
 | [124 · Live captions](124-live-transcription-and-live-captions-NEXT.md) | Show live speech and reconcile a saved draft. |
@@ -113,7 +114,6 @@ Archived deferred plans (in git history). Revisit only when the simpler path is 
 
 | Plan | What it is | Why it waits |
 |---|---|---|
-| 12 · Face privacy & redaction | Track and blur faces or regions on export with a review strip | Not needed before core sharing and Hide Others in class recordings settle |
 | 32 · Transitions | Extra transitions and handles at single-clip timeline joins | Current dissolves and hard cuts cover everyday editing |
 | 52 · Still image upscaling | 2×/4× on-device still enlargement for tight crops | Wait until real tight-crop exports show Lanczos isn't enough |
 | 61 · Keyframed adjustments | Animate sliders, style strength, text and audio gain over time | High complexity; simple shot-level controls and Clip Motion cover most needs |

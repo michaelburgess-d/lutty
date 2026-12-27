@@ -12,22 +12,22 @@ All are described in [what to fix first](../Plans/scenarios/investigation.md), w
 
 ## Hiding learners in a class recording · 25 December 2026
 
-- **Only made-up classes were tested,** never a real one with real cameras. Watch the whole export before sharing it.
+- **Hide Participants is an editing aid.** Only simulated classes were tested. Watch and listen before sharing, even with no open questions. See [Remove Regions](../Plans/12-remove-regions-NEXT.md) for the advanced v2.4 work.
 - **Someone who fades in** over more than about 10 seconds can be missed.
 - **Where a lot moves,** such as a film or a moving teacher, Lutty can't tell when someone appears. It asks you to watch that whole part, so if you show it without watching, a learner may show too.
 - **What a shared screen shows** isn't checked once you choose Show Screen. A learner's name or face inside it stays.
 - **Two people without names** who swap places in the same box may be taken for one.
 - **A small name label or notice** that comes and goes over a shared screen in under two seconds can be missed.
-- **The other tabs show the recording itself,** as does a second display. Hide Others covers only what Composite draws. Exporting the recording on its own, saving or copying a frame from it, and sending it to Cloud AI are refused.
-- **The recording itself can still be given away:** dragging it out of Media, Show in Finder, or passing on a project that holds a copy of it. A new project made from it starts with Hide Others off, and the command line covers people only with `--project` or a Composite file.
+- **The other tabs show the recording itself,** as does a second display. Hide Participants covers only what Composite draws. Exporting the recording on its own, saving or copying a frame from it, and sending it to Cloud AI are refused.
+- **The recording itself can still be given away:** dragging it out of Media, Show in Finder, or passing on a project that holds a copy of it. A new project made from it starts with Hide Participants off, and the command line covers people only with `--project` or a Composite file.
 - **Speed or cuts made in Video** can bring back a part that Composite had trimmed. The export then isn't refused for that part's open question, but the part stays covered.
 - **Saving over the recording,** changing its date, or copying it to most USB sticks and memory cards, asks every question again, even when the picture is the same.
-- **Taking back the improved draft's Hide Others** turns it off, even after questions were answered.
-- **A replaced screen** can't be used with Hide Others, because nobody has looked for people in it. Lutty refuses the export and says what to do.
+- **Taking back the improved draft's Hide Participants** turns it off, even after questions were answered.
+- **A replaced screen** can't be used with Hide Participants, because nobody has looked for people in it. Lutty refuses the export and says what to do.
 - **The sound isn't changed,** so learners can still be heard. The recording itself isn't changed either.
 - **A screen of only code** may not be recognised. Add it with Add Section or `--add-section`. Films and moving teachers give more questions, and the teacher's picture can be cropped loosely.
 - **Changing the project's type** to Reel or Photo & Video stops covering people.
-- **Every video in Media is refused** while Hide Others is on in a Composite project, even one the Composite doesn't use. On the command line, one covered file refuses these commands for the whole project.
+- **Every video in Media is refused** while Hide Participants is on in a Composite project, even one the Composite doesn't use. On the command line, one covered file refuses these commands for the whole project.
 - **A blurred title card** can still use a part of the recording that was taken out with Remove Passage or trimmed in Video.
 - **Not seen in the open app yet:** the Privacy Check list with Show Screen and Me.
 

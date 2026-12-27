@@ -1261,7 +1261,7 @@ extension Workspace {
             let job = exportJobs[index]
             // `fillExportFacts` schedules again once the file has been read.
             if job.missingFacts != nil { continue }
-            // Hide Others may have been turned on while it waited.
+            // Hide Participants may have been turned on while it waited.
             let hidden = rawPictureUnavailableReason(for: job.source)
             guard let grade = job.grade, hidden == nil else {
                 // Only a finished row releases its grade; a waiting row without one cannot be rendered.

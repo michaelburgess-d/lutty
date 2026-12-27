@@ -114,8 +114,8 @@ enum ProjectWorkspaceBridge {
               }) else { return }
         throw CLIError.failed(
             "E_PRIVACY_CHECK",
-            "Hide Others is on, and `\(commandID)` uses the recording itself, with nobody covered. "
-                + "Use `composite run`, `composite frame` or `project export`, or turn off Hide Others."
+            "Hide Participants is on, and `\(commandID)` uses the recording itself, with nobody covered. "
+                + "Use `composite run`, `composite frame` or `project export`, or turn off Hide Participants."
         )
     }
 

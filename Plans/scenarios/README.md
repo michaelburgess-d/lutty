@@ -195,7 +195,7 @@ The owner records classes and reuses them.
 
 **Must be true**
 - Breaks, waiting and "can you see my screen?" are proposed as cuts, never cut silently.
-- Learners' faces, names and chat are covered by default, and questions can be left out.
+- Record the teaching desktop, keeping Teams or Zoom elsewhere. If something private appears, use the optional [Remove Regions](../12-remove-regions-NEXT.md) edit. Review speech separately.
 - Speech is clear and level. Code stays sharp.
 - Chapters come from marks made in class, then from topics.
 - Captions spell technical terms correctly: library names, commands, identifiers.
@@ -203,9 +203,9 @@ The owner records classes and reuses them.
 
 **Agents, prepare:** cut list, chapters, captions, summary and suggested clips, each with a time and a reason. **On request:** "make the part about joins a 90-second clip".
 
-**Today:** a meeting recording can be split into regions, tidied, and have other people blurred, but **the blurring is unreliable, so don't share the result yet**. Transcript editing, dialogue levelling and lesson-to-clips are on unmerged branches.
+**Today:** Hide Participants helps with imported meeting recordings. It can miss faces, names and notifications. Watch and listen to the entire result before sharing.
 
-**Biggest gap:** privacy, then cuts, then words. Learners can be shown with Hide Others on. Cutting out a break can leave the picture black. `main` cannot transcribe, so it has no captions or topics.
+**Advanced case:** cover an unwanted area for a specific interval without affecting the rest of the lesson.
 
 ## S8 · A clip for the course
 
@@ -289,7 +289,7 @@ These are core features, so each scenario gets a tutorial of its own and full he
 | S4 | **From a Day Out to a Post** | Bring in both cameras, choose, match, order, carousel, Reel | Cull a Shoot, Match Two Shots |
 | S5 | **One Video from Many Clips** | Find moments, first cut, swap, pin, finish | Make a Reel, Keep the Best Moment |
 | S6 | **Teach on Zoom or Teams** | Setup, a rehearsal off air, going live, the live keys, what to do when something fails | None |
-| S7 | **From Class to Catch-Up Video** | Open a take or a meeting recording, hide learners, review cuts, chapters, captions, clips | None |
+| S7 | **From Class to Catch-Up Video** | Open a take or a meeting recording, review cuts, chapters, captions and clips, optionally cover a region | None |
 | S8 | **Make a Course Clip** | Record, tidy, captions, export into ts-builder, replace one step later | None |
 | S9 | **Fly, Pick, Share** | Settings to choose before flying, connect, pick, colour, steady | Stabilise Handheld Video |
 | S10 | **Let an Agent Prepare It** | What agents may do, a first request, approving and correcting drafts | Record a Workflow |

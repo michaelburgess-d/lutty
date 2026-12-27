@@ -5727,7 +5727,7 @@ final class RecordWorkspace: ObservableObject {
         if composite.project.hideIgnoredRegions, composite.project.sources.contains(where: {
             $0.resolvedURL(relativeTo: composite.baseDirectory).standardizedFileURL.path.hasPrefix(takeFolder)
         }) {
-            reviewError = "Quick Export would show the people Hide Others covers in this take. Export it from Composite instead."
+            reviewError = "Quick Export would show the people Hide Participants covers in this take. Export it from Composite instead."
             return
         }
         let panel = NSSavePanel()

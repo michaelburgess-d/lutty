@@ -856,7 +856,7 @@ final class CompositePlaybackEngine: ObservableObject {
 
     /// The newest small preview of `layout`, made from the currently decoded preview frames preprocessed through
     /// `CompositeRenderer.prepareSourceImage(...)`, so layout tiles in `CompositePanel` show cropped virtual regions
-    /// and Hide Others (Plan 80 line 48 & Plan 81). When that preview is out of date or missing, it queues a new one
+    /// and Hide Participants (Plan 80 line 48 & Plan 81). When that preview is out of date or missing, it queues a new one
     /// and returns what there is. Views that call this from `body` update when the new one arrives.
     func layoutThumbnail(
         for layout: CompositeLayout,
@@ -1184,7 +1184,7 @@ final class CompositePlaybackEngine: ObservableObject {
         let scene = Self.drawnScene(frameState, in: plan)
         if Self.isCrossfading(frameState) || lastDrawnScene != scene || scene.showsAnnotations { return true }
         guard let state = frameState else { return false }
-        // Hide Others allowlist and ignore regions can change across stretch boundaries.
+        // Hide Participants allowlist and ignore regions can change across stretch boundaries.
         if plan.project.hideIgnoredRegions { return true }
 
         var samples = state.slotSamples.values.map { ($0.sourceID, $0.sampleTime.sourceTime) }
@@ -1297,7 +1297,7 @@ final class CompositePlaybackEngine: ObservableObject {
             visualGrade = grade
         }
 
-        // Preprocess virtual source region crop + Hide Others identically to `CompositeRender.renderFrame` / `export`.
+        // Preprocess virtual source region crop + Hide Participants identically to `CompositeRender.renderFrame` / `export`.
         if let source = plan.project.source(forID: sourceID) {
             let timeSeconds = displayedTime.isNumeric ? displayedTime.seconds : -1
             image = CompositeRenderer.prepareSourceImage(
@@ -1400,7 +1400,7 @@ final class CompositePlaybackEngine: ObservableObject {
         }
         guard var raw else { return nil }
         guard let source = plan.project.source(forID: sourceID) else { return nil }
-        // Before the crop and Hide Others, as `fetchVisualImage` does.
+        // Before the crop and Hide Participants, as `fetchVisualImage` does.
         if let replaced = tileReplacement(for: sourceID, at: masterTime, plan: plan),
            var grade = sourceEdits[sourceID]?.effectiveVisualGrade() {
             grade.pictureReplacementSession = pictureReplacements

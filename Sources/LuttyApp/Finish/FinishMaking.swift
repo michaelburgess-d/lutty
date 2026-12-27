@@ -264,7 +264,7 @@ extension FinishScreen {
                                                  details: reason))
     }
 
-    /// Why these files can't be sent: Hide Others covers people in one of them.
+    /// Why these files can't be sent: Hide Participants covers people in one of them.
     private func hiddenReason(in files: [URL]) -> String? {
         files.lazy.compactMap { self.workspace.rawPictureUnavailableReason(for: $0) }.first
     }

@@ -3992,9 +3992,9 @@ final class CompositeWorkspace: ObservableObject {
         }
     }
 
-    /// Toggles Hide Others as an Undoable project edit + Automation step.
+    /// Toggles Hide Participants as an Undoable project edit + Automation step.
     func setHideIgnoredRegions(_ enabled: Bool) {
-        let label = enabled ? "Turn On Hide Others" : "Turn Off Hide Others"
+        let label = enabled ? "Turn On Hide Participants" : "Turn Off Hide Participants"
         let before = project
         commit(label) { proj in
             proj.hideIgnoredRegions = enabled

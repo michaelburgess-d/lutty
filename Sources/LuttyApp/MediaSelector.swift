@@ -905,7 +905,7 @@ private struct MediaSelectorTileThumbnailOverlays: View {
     }
 }
 
-/// A file's thumbnail, or its kind's symbol until one is ready (or when Hide Others suppresses raw frames).
+/// A file's thumbnail, or its kind's symbol until one is ready (or when Hide Participants suppresses raw frames).
 struct MediaSelectorThumbnailImage: View {
     let posters: MediaPosters
     let url: URL

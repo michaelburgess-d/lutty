@@ -158,7 +158,7 @@ struct CompositeExportView: View {
             id: "export.composite.preflight",
             systemImage: "checkmark.shield",
             detail: preflightDetail,
-            revealed: !composite.privacyIssues.isEmpty
+            revealed: composite.project.hideIgnoredRegions || !composite.privacyIssues.isEmpty
         ) {
             preflightSection
         }
@@ -407,6 +407,7 @@ struct CompositeExportView: View {
         if privacyCount > 0 {
             return "\(privacyCount) to check"
         }
+        if composite.project.hideIgnoredRegions { return "Review before sharing" }
         let scenes = composite.project.scenes.count
         return "\(scenes) \(scenes == 1 ? "scene" : "scenes") · \(CompositeWorkspace.shortTime(composite.duration))"
     }
@@ -455,7 +456,7 @@ struct CompositeExportView: View {
                 .accessibilityIdentifier("lutty.export.composite.preflight.planError")
         }
 
-        if !composite.privacyIssues.isEmpty {
+        if composite.project.hideIgnoredRegions || !composite.privacyIssues.isEmpty {
             CompositePrivacyCheckSection(
                 composite: composite,
                 showTurnOnHideOthers: false,

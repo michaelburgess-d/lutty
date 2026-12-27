@@ -166,14 +166,14 @@ enum GenerationCommands {
         })
     }
 
-    /// Hide Others covers people only in what Composite draws, so the recording itself is never sent.
+    /// Hide Participants covers people only in what Composite draws, so the recording itself is never sent.
     private static func refuseHiddenRecordings(in request: GenerationRequest, workspace: String?) throws {
         guard let workspace, let files = request.references?.map(\.file), !files.isEmpty,
               let composite = try WorkspaceLock.loadSnapshot(at: URL(fileURLWithPath: WorkspaceState.path(workspace)))
                 .compositeProject,
               files.contains(where: { CompositeRegions.coversRawFile($0, in: composite) }) else { return }
-        throw CLIError.failed("E_PRIVACY_CHECK", "Hide Others is on, and this would send the recording itself, with nobody "
-            + "covered. Send a picture made with `composite frame`, or turn off Hide Others.")
+        throw CLIError.failed("E_PRIVACY_CHECK", "Hide Participants is on, and this would send the recording itself, with nobody "
+            + "covered. Send a picture made with `composite frame`, or turn off Hide Participants.")
     }
 
     private static func cleanupRequest(_ command: Invocation, workspace: String?,

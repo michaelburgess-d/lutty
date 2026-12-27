@@ -84,7 +84,7 @@ extension Workspace {
     // MARK: Starting
 
     /// Queues what one press of Export made. More than one file becomes a group, so it is reported once.
-    /// Queues nothing, says why in `status` and returns false when Hide Others covers people in one of the files. Every
+    /// Queues nothing, says why in `status` and returns false when Hide Participants covers people in one of the files. Every
     /// export of a file on its own comes through here.
     func queueExportRun(_ pending: [AppExportJob], name: @autoclosure () -> String, clearOneTimeScope: Bool = true) -> Bool {
         if let reason = pending.lazy.compactMap({ self.rawPictureUnavailableReason(for: $0.source) }).first {

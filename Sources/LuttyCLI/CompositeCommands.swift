@@ -1214,6 +1214,7 @@ enum CompositeCommands {
             "hideIgnoredRegions": project.hideIgnoredRegions,
             "privacySuggestionActive": privacyActive,
             "privacyIssues": try json(privacyIssues),
+            "privacyReviewNote": project.privacyReviewNote ?? NSNull(),
             "resolutionWarnings": try json(warnings),
         ]
     }
@@ -1804,6 +1805,7 @@ enum CompositeCommands {
             "hideIgnoredRegions": project.hideIgnoredRegions,
             "privacySuggestionActive": !privacyIssues.isEmpty,
             "privacyIssues": try json(privacyIssues),
+            "privacyReviewNote": project.privacyReviewNote ?? NSNull(),
             "resolutionWarnings": try json(warnings),
             "project": try json(project),
         ]
@@ -2137,6 +2139,7 @@ enum CompositeCommands {
                 "resolutionWarnings": try json(warnings),
                 "privacySuggestionActive": privacyActive,
                 "privacyIssues": try json(privacyIssues),
+                "privacyReviewNote": project.privacyReviewNote ?? NSNull(),
             ]
         }
         return [
@@ -2444,7 +2447,7 @@ enum CompositeCommands {
             }
             if project.hideIgnoredRegions,
                !CompositeRegions.isSourceAllowedWhenHidingOthers(source, in: project, baseDirectory: baseDirectory) {
-                throw CLIError.usage("--background-source '\(id)' is hidden while Hide Others is on.")
+                throw CLIError.usage("--background-source '\(id)' is hidden while Hide Participants is on.")
             }
             return .blurredSource(sourceID: id)
         }
@@ -3009,6 +3012,7 @@ enum CompositeCommands {
             "warnings": timingMismatchWarning.map { [$0] } ?? [],
             "privacySuggestionActive": privacySuggestionActive,
             "privacyIssues": try json(privacyIssues),
+            "privacyReviewNote": plan.project.privacyReviewNote ?? NSNull(),
         ]
         if let workflow = prepared.workflow {
             response["workflow"] = AutomationCommands.describe(workflow)
