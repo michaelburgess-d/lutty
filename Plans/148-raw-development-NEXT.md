@@ -23,6 +23,25 @@ Add qualified corrections to Enhance with a short summary, a before/after crop a
 
 Report colour error, noise, edge detail, ghosting, time, peak memory and preference by scene. Select only treatments with a repeatable advantage. Offer before/after at 100%, opt-in controls and clear eligibility reasons. Apply through the same full-resolution development path in export, CLI, Automation and Batch. Cache by all inputs and profile versions. Verify undo, cancellation, relinking and proof-to-export agreement with [147](147-automatic-colour-NEXT.md).
 
-## DEFER · Multi-frame reconstruction
+## NEXT · One editable photograph from a burst
 
-**Burst development.** Group related frames, choose a reference, align and reject local motion. Offer same-exposure noise averaging and bracketed highlight merging as separate operations. Show ghosting risks and allow reference-only fallback. Preserve every source and create a derived version with source IDs, alignment and settings. Check missing frames and motion before revisiting this alongside focus stacking and panorama stitching.
+Start with α7C II ARWs from a card or folder. The same operations work on tethered files once they arrive. Remote control and a new decoder are independent of the first result.
+
+### Work in order
+
+1. **Recover highlights and shadows.** Start with three tripod exposures at −2, 0 and +2 EV. Match frames by actual exposure time at fixed ISO and aperture, regardless of capture order. Use the normal frame as the starting reference. Take bright detail from shorter exposures and clean shadows from longer ones. Weight by signal quality and exclude clipped channels. Mark detail missing in every frame as unrecoverable.
+2. **Reduce noise.** Align a same-exposure burst (try eight frames), reject outliers and average consistent samples before sharpening. Check shadow noise and fine texture against the sharpest single RAW. No highlight recovery claim for pixels clipped throughout.
+3. **Handheld HDR.** Choose a sharp, well-exposed reference for the subject, preferring a short exposure when movement warrants it. Align camera movement first, then local changes at several scales. Check edges, occlusions, parallax and motion after exposure normalisation. Use the reference alone wherever alignment is uncertain. Show the affected regions and common crop, allow another reference or the original alone.
+4. **Suggest improvements on import and in Cull.** Extend burst grouping with capture times, camera, lens, framing and exposure patterns. Count RAW and JPEG companions once. Offer manual selection when metadata is missing. Reject incompatible sets and explain incomplete brackets, movement or negligible benefit. See [Finish Shoot](149-finish-shoot-NEXT.md).
+5. **Capture on the Sony.** Add the [shooting modes](sony-a7c2/README.md) and [hardware checks](sony-a7c2/camera-checks.md). Keep imported sets usable even when the camera cannot select a drive mode remotely.
+6. **Night and Automatic.** Adapt exposure time and count to light, highlight risk, camera shake and subject motion. Combine short sharp frames with longer exposures only where they add clean detail. Limit total capture time, show progress and keep the best usable original on interruption. Compare against both an equal-exposure burst and one longer exposure.
+7. **Best moment and moving photos.** Reuse the reference picker and motion estimates for [scrubbing, expression selection and long-exposure effects](149-finish-shoot-NEXT.md). Keep timing and audio separate from RAW reconstruction.
+
+### Shared development and proof
+
+- In LuttyCore, measure the existing camera RAW path against an exposure ramp. Lock white balance, lens treatment and colour transforms across frames. Verify linear exposure ratios and retained headroom before merging. If the decoder clips or equalises frames, resolve that before accepting HDR results.
+- Merge in floating-point scene-linear colour before the look, tone curve and sharpening. Tile full-size processing with overlap and bound memory on a 16 GB Mac. Check seams and compare any Metal implementation with a small reference render. Send the same master to [SDR and HDR proofs and exports](147-automatic-colour-NEXT.md).
+- Save a derived version with ordered source IDs, reference, exposures, alignment, motion decisions, crop, settings and algorithm version. Preserve all originals. Reopen and relink deterministically, report missing inputs and never silently rebuild from fewer frames. Cover Undo, Automation, Batch and lutty-cli through the same operation.
+- Use tiny generated exposure ramps, translated texture and a moving edge to catch lost highlights, noise regressions and double images. Compare held-out window portraits, night streets, interiors, foliage and landscapes with the best single RAW at matched brightness. Record benefit, failures, time and peak memory. Check faces, fingers and leaves at 100% and at delivery size. Verify cancellation and preview/export agreement.
+
+References for the experiments include [Sony continuous bracketing](https://helpguide.sony.net/ilc/2360/v1/en/contents/0407_drivemode_cont_bracket.html) and [HDR+ with bracketing](https://research.google/blog/hdr-with-bracketing-on-pixel-phones/).

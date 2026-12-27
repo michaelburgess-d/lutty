@@ -73,6 +73,7 @@ Standing decisions for Lutty. Read this before planning, coordinating or releasi
 
 ## 8. Camera, iPhone and drone
 
+- **Computational photography (2026-12-27).** Put RAW exposure merging, burst noise reduction, handheld HDR and night photography, automatic improvement, Sony capture modes, best moments and moving photos, and HDR still delivery in NEXT. Start with the α7C II in [Plan 148](Plans/148-raw-development-NEXT.md). This sets backlog scope only.
 - **Never make the owner join the camera's own Wi-Fi,** on the phone or the Mac. The camera joins a network the owner already uses: home Wi-Fi, or the iPhone's hotspot when out.
 - **The newest photo comes first (2026-12-25),** ahead of five-star ones, which are one step away.
 - **Lutty reacts when the camera is connected.** A card opens a fast pick, look and send page. Remote control opens a shooting page. Features come before transfer speed.

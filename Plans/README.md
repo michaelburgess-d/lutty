@@ -43,7 +43,7 @@ NEXT is the active backlog across these stages. Release scope is decided separat
 | [144 · Masks and tracking](144-masks-and-portraits-NEXT.md) | Combine gradients and subject regions, detect missing coverage and repair only weak sections. |
 | [153 · Linked looks](153-linked-looks-NEXT.md) | Revise a group without losing individual adjustments. Reuse this for books. |
 | [123 · Snapshots and virtual copies](123-edit-snapshots-and-virtual-copies-NEXT.md) | Compare alternatives and retain approved versions. |
-| [148 · Photographic quality](148-raw-development-NEXT.md) | Improve detail, highlights, lens correction and automatic perspective where results justify it. |
+| [148 · Photographic quality](148-raw-development-NEXT.md) | Improve single RAWs. Combine brackets and bursts for HDR, cleaner shadows and night shots. [Shoot on Sony](sony-a7c2/README.md), [pick a moment](149-finish-shoot-NEXT.md) and [deliver SDR or HDR](147-automatic-colour-NEXT.md). |
 | [145 · Stabilisation](145-stabilisation-NEXT.md) | Reduce shake while retaining deliberate motion. |
 | [146 · Intelligent Reels](146-intelligent-reels-NEXT.md) | Suggest an editable cut, keep pinned choices and deliver it with the other approved formats in Finish Shoot. |
 | [184 · Drone footage](184-drone-footage-NEXT.md) | Plug in the Avata 2, pick a flight and send a clip. [Measured on the real drone](dji-avata-2/hardware-log.md). Colour for flat clips ([185](185-dlog-m-colour-NEXT.md)) and stabilising from flight data ([186](186-flight-stabilisation-NEXT.md)) are deferred, because the owner's clips need neither. |
@@ -113,7 +113,7 @@ Archived deferred plans (in git history). Revisit only when the simpler path is 
 | 182 · Advanced wide-gamut mastering | Second wide-gamut mastering pipeline and destination proofing | Plan 147 owns fixes within the current pipeline; revisit only if visible losses remain |
 | 183 · Stem separation | Split a mixed soundtrack into voice, music and ambience stems | Revisit only if Clearer Speech and separate-track ducking (Plan 21) fall short |
 
-Also out of scope for now: burst reconstruction, stitching, focus stacking, specialist printing, a global catalogue, full mobile editing, professional interchange, direct broadcasting, virtual devices, complex audio routing, hardware controllers, interactive course packages, free-form publishing, print production, film databases, cloud collaboration, plug-ins, distributed rendering and enterprise asset management.
+Also out of scope for now: stitching, focus stacking, specialist printing, a global catalogue, full mobile editing, professional interchange, direct broadcasting, virtual devices, complex audio routing, hardware controllers, interactive course packages, free-form publishing, print production, film databases, cloud collaboration, plug-ins, distributed rendering and enterprise asset management.
 
 Keep full VFX and 3D, general animation or raster authoring, cinema mastering and professional audio workstation features outside this roadmap. Simple instructional graphics and presenter background replacement belong within teaching.
 

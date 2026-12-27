@@ -31,6 +31,13 @@ Sharing one photo or one clip never takes an extra step.
 
 - **Also Send To** adds a second place, such as Instagram and full size. Each place has its own folder with all the files. One place stays one click.
 
+## 5. NEXT · Improve photograph and choose the moment
+
+- On import or in Cull, show the number of related frames and offer **Recover highlights and shadows**, **Reduce noise** or **Choose best moment** when appropriate. Use [Plan 148](148-raw-development-NEXT.md) for eligibility and rendering. Offer the same actions on a manual selection. Explain a weak result and let the photographer keep the original.
+- Compare the proposed photograph with the reference at full size or 100%. **Create photograph** adds an editable version beside the originals. Allow changing the reference and undoing the choice. Send the chosen version once, without adding its source frames to the delivery.
+- Scrub the burst in capture order. Suggest a sharp frame with open eyes and a good expression when faces are present. Let the photographer override it. Keep camera stars and original faces intact. Check groups, blinks, pets and action without faces.
+- Offer a short moving photo with a chosen key still and an aligned long-exposure effect for trails or flowing water. Keep real frame times and any available audio for motion playback. Label preview-only footage and gaps. Test a moving subject against a still background, a silent burst and changing the key photo after reopening.
+
 ## Left out
 
 Draft manifests, approval states, stale approvals, before and after proofs, separate `shoot` commands and a 300-photo benchmark. The project already saves every choice, and the command line already has carousels, Reels, matching and export.

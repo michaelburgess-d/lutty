@@ -34,3 +34,19 @@ Tested on firmware 2.01 over USB 2 (480 Mb/s); require firmware 2.00+ for curren
 - **Focus & movie timing:** In photo mode, touch focus (`D2E4`) moves the box but needs a half-press to focus (wait 250 ms after releasing half-press in AF-S, or the camera replies OK and ignores it). In movie mode `D2E4` is off; move a spot area with `D2DC` (works while recording). `D21D` turns 1 at ~120 ms, but the first frame starts at event `C224 [1]` (~550 ms); clip length steps in 0.48 s increments.
 - **Wireless (FTP) traps:** Over the iPhone Personal Hotspot, a 5.9 MB JPEG lands ~2 s after the shutter (0.5 s transfer); offline shots queue and drain over two connections when the receiver returns. While FTP Function (`D041`) is on, USB card listing is disabled (`D1D4 = 0`). While previews wait (`D215 != 0`), `921F` returns `0x2019` and `9220` returns OK without saving. `921F` returns empty passwords, so always write a single-entry dataset (`count = 1`) in `9220`. USB cannot delete a server entry; overwrite with placeholder host `192.0.2.1` and no password. Interrupted transfers resend with an `_n` suffix even when overwrite is on, and removing the card/battery or connecting USB Mass Storage clears the queue.
 - **Files & metadata:** `AVFoundation` hides the `rtmd` timed-metadata track; Lutty parses the MP4 directly. Clip `mdat` boxes are padded to 64 MiB multiples (a 2.4 s HD clip is 67 MB on disk). S-Log3 clips report unknown transfer, primaries and matrix to `ffprobe` (full-range pixel format); detect S-Log3 from the embedded XML or `rtmd` track. Monitoring 33-point LUTs are embedded in the clip's `meta` box. Clip names are user-configurable, so pair sidecars (`M01`, `S03`, `T01`) by stem, case-insensitively. SteadyShot Standard sensor shift is recorded in `rtmd` and removed during gyro stabilisation; Active/Dynamic Active per-frame crop (`e409`) and OSS lenses are untested, and S&Q clips carry no motion data.
+
+## NEXT · Computational capture on the α7C II
+
+Keep **Single** as the direct path. Add these choices to the shooting page and lutty-cli camera controls. Pass complete originals to [Plan 148](../148-raw-development-NEXT.md) and keep shooting separate from the reversible edit.
+
+| Mode | First capture to prove |
+|---|---|
+| High dynamic range | One native continuous exposure bracket, three RAWs two stops apart |
+| Clean | One continuous burst of eight equal exposures |
+| Night | Short reference exposures plus longer frames as motion and available light allow |
+| Best moment | A timed burst with a scrubber and optional buffered motion around the press |
+| Automatic | Assess clipping, shadow noise and movement, show the chosen sequence and allow an override. Prefer Single when extra frames add little. |
+
+Discover exposure-bracket drive values on the body. The existing focus bracket changes focus. If remote selection is unavailable, explain how to set Continuous Bracket on the camera. Use a held release, confirm each exposure and reconcile complete files after writing finishes. Always release on cancellation and restore only settings Lutty changed that still match its last write.
+
+For moving photos, try a bounded in-memory live-view buffer covering 1.5 seconds either side of the press. Measure shutter blackout and timing. The 1024 × 680 JPEG stream can supply a motion preview only. Use full-resolution stills for selection and merging. Never promise pre-shutter RAWs without hardware evidence. See [camera checks](camera-checks.md).

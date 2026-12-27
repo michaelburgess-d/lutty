@@ -12,3 +12,9 @@
 ## Acceptance
 
 Compare decoded exports with their intended proof at matched size and viewing conditions. Check neutral ramps, saturated colours, skin, mixed SDR titles over HDR and source-matched film frames. Use lossless pixel comparisons where possible and documented codec-specific tolerances elsewhere. Confirm no extra setup for one photo or clip, identical app and CLI treatment, and no unexpected change across save and reopen. Record evidence in [160](160-workflow-benchmarks-NEXT.md).
+
+## NEXT · HDR photographs
+
+Use the [Plan 148](148-raw-development-NEXT.md) floating-point master for both an ordinary SDR photograph and an optional HDR still. Preserve bright detail through editing. Apply the destination tone mapping once. Show the SDR fallback on a display without HDR headroom and allow comparison on an HDR display.
+
+Evaluate HEIF with an HDR gain map for compatible viewers. Verify the decoded SDR base and HDR rendition independently, including colour tags, reference white, highlight detail and skin tones. Compare app and CLI exports with each proof on SDR and HDR displays. Explain unsupported output and offer SDR explicitly. Keep this within the existing colour pipeline.
