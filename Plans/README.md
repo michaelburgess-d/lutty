@@ -1,5 +1,7 @@
 # Lutty roadmap
 
+**First up · [Finish the v2.3.0 Mac release](release-2.3-NEXT.md).** The feature freeze applies to every NEXT plan below.
+
 **23 December 2026 · Three ways to finish something worth sharing.** Open the material, see a useful first result, fix exceptions and choose what to deliver. Keep ordinary edits and direct sharing available throughout.
 
 | Start with | Main action | First useful result |

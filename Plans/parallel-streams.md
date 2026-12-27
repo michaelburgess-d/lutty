@@ -1,5 +1,7 @@
 # Parallel streams · 25 December 2026
 
+**Release freeze · 27 December.** Follow the [v2.3.0 checklist](release-2.3-NEXT.md) first. Only finish and fix release work until the freeze ends. The assignments below describe the backlog.
+
 Four T3 threads each take one part of the [roadmap](README.md) in their own worktree. A coordinator thread assigns work, merges to `main` and watches the machine. Every stream manager and every delegate reads this file and [AGENTS.md](../AGENTS.md) first. Where the two differ, this file wins for these streams.
 
 | Stream | Branch | Work, in order | Owns |

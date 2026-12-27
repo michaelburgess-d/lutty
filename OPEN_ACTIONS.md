@@ -1,6 +1,15 @@
 # Waiting on the owner
 
-Nothing here stops work. Agents carry on with what each row says happens meanwhile. Do them in any order, or not at all. Agents: add a row when something needs the owner, remove it when it is done, and don't ask again in chat.
+The four checks below are needed for the [Mac release](Plans/release-2.3-NEXT.md). Other checks can wait. Agents keep working meanwhile. Add new requests here and don't ask again in chat.
+
+## v2.3.0 Mac release
+
+Record the build and outcome for each check. Keep personal media out of the repository.
+
+- [ ] **WhatsApp** — Copy a photo and a clip in Lutty and paste them into WhatsApp. Check the picture and playback before sending. The size experiment below is separate.
+- [ ] **iPhone** — Import a photo and a clip from the connected phone on the Mac Camera page. Open both and check playback. This needs no Lutty Snap installation.
+- [ ] **Drone** — Import an Avata 2 clip from the drone or its card. Check the preview and playback.
+- [ ] **Replace Voice** — Record a replacement with a real microphone. Listen across both joins in the preview and exported clip.
 
 ## For Lutty Snap on the iPhone
 
