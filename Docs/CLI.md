@@ -518,7 +518,7 @@ These commands run without a workspace or visible app window:
 
 ## Tests
 
-Headless CLI tests do not open Lutty. Full CLI scenarios require the bundled samples, CC0 Sony RAW fixture, and FFmpeg/ffprobe.
+Headless CLI tests do not open Lutty. Full CLI scenarios require the Git LFS samples, including the CC0 Sony RAW fixture, and FFmpeg/ffprobe.
 
 ```sh
 ./Scripts/samples/fetch-samples.sh

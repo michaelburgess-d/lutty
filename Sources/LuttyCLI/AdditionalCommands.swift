@@ -73,16 +73,16 @@ enum AdditionalCommands {
 
     private static func defaultSamplesDirectory() -> URL? {
         let manager = FileManager.default
-        if let bundled = Bundle.main.resourceURL?.appending(path: "Samples"),
-           manager.fileExists(atPath: bundled.path) {
-            return bundled
+        if let binary = Bundle.main.executableURL,
+           let samples = SamplePack.directory(for: binary.deletingLastPathComponent().appending(path: "Lutty.app")) {
+            return samples
         }
         let cwdSamples = URL(fileURLWithPath: manager.currentDirectoryPath).appending(path: "Samples")
         if manager.fileExists(atPath: cwdSamples.appending(path: "Media").path)
             || manager.fileExists(atPath: cwdSamples.appending(path: "Extra").path) {
             return cwdSamples
         }
-        return nil
+        return SamplePack.directory(for: URL(fileURLWithPath: "/Applications/Lutty.app"))
     }
 
     private static func mediaMissingList(state: WorkspaceState) -> [String: Any] {

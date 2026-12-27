@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-ROOT = Path(__file__).resolve().parents[1] / "Samples"
+ROOT = Path(__file__).resolve().parents[2] / "Samples"
 WIDTH, HEIGHT, FPS = 640, 360, 24
 PATCHES = [
     (0.0, 0.0, 0.0), (0.03, 0.03, 0.03), (0.09, 0.09, 0.09),

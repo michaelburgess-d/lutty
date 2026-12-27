@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from .config import DevConfig, resolve_changelog_path
+from .sample_pack import BUNDLE
 from .lock import BuildLock, run_bounded
 
 
@@ -210,6 +211,7 @@ def publish_shared_artifacts(
         "Lutty.app.zip.sha256",
         "lutty-cli",
         "Lutty_CRNNoise.bundle",
+        BUNDLE,
         "CHANGELOG.md",
         "SHA256SUMS.txt",
         "BUILD_INFO.txt",
@@ -268,6 +270,7 @@ def publish_shared_artifacts(
             os.chmod(staged_cli, 0o755)
             cli_sha = sha256_file(staged_cli)
 
+            _copy_entry(app_bundle.parent / BUNDLE, staging_dir / BUNDLE)
             _copy_entry(crnnoise_bundle, staging_dir / "Lutty_CRNNoise.bundle")
             if models_bundle is not None and models_bundle.is_dir():
                 _copy_entry(models_bundle, staging_dir / "Lutty_Models.bundle")
@@ -296,7 +299,7 @@ def publish_shared_artifacts(
                 encoding="utf-8",
             )
 
-            # Atomic swap into target_dir (preserves README-mjb-air.txt and any other existing files)
+            # Atomic swap into target_dir (preserves README-local.txt and any other existing files)
             _atomic_swap_items(staging_dir, target_dir, managed_names)
         finally:
             if staging_dir.exists():

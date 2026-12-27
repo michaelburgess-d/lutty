@@ -1854,10 +1854,10 @@ extension AdditionalCommands {
         let samples: URL?
         if let app = command["app"] {
             let url = URL(fileURLWithPath: WorkspaceState.path(app))
-            guard let resource = Bundle(url: url)?.resourceURL else {
+            guard Bundle(url: url)?.resourceURL != nil else {
                 throw CLIError.failed("E_UI", "Provide a Lutty app bundle.")
             }
-            samples = resource.appending(path: "Samples")
+            samples = SamplePack.directory(for: url)
         } else {
             samples = nil
         }

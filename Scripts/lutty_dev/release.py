@@ -23,6 +23,7 @@ from .config import (
 from .lock import BoundedResult, run_bounded
 from .models import select_bundle_models
 from .profiles import resolve_profile
+from .sample_pack import ARCHIVE
 from .shared import SharedPublishResult, format_sha256sums, publish_shared_artifacts, sha256_file
 from .test import run_cli_tests, run_swift_tests
 from .toolchain import check_required_tools, detect_toolchain, verify_release_toolchain
@@ -76,7 +77,9 @@ def generate_release_notes(tag: str, repo: str, bullets: Sequence[str]) -> str:
             "The installer checks for Apple silicon and macOS 14 or later. "
             "It verifies the archive SHA-256 checksum and requires an executable Lutty file, "
             "the expected bundle identifier, and an app version matching the release tag. "
-            "It signs Lutty ad hoc and verifies the staged signature before installing it in `/Applications`."
+            "It signs Lutty ad hoc and verifies the staged signature before installing it in `/Applications`. "
+            "The optional sample ZIP downloads separately into `/Library/Application Support/Lutty`. "
+            "Unchanged samples are reused. Rerun the installer to retry a failed download."
         ),
         "",
     ])
@@ -349,6 +352,7 @@ class LocalReleaseResult:
             "buildNumber": self.build_number,
             "commit": self.commit,
             "outputDir": str(self.output_dir),
+            "sampleZipPath": str(self.output_dir / ARCHIVE),
             "appPath": str(self.app_path),
             "zipPath": str(self.zip_path),
             "zipSha256Path": str(self.zip_sha256_path),
@@ -482,7 +486,7 @@ def release_local(
         if with_cli and cli_path is not None and sums_path is not None:
             cli_sha = sha256_file(cli_path)
             sums_path.write_text(
-                format_sha256sums([("Lutty.app.zip", zip_sha), ("lutty-cli", cli_sha)]),
+                format_sha256sums([("Lutty.app.zip", zip_sha), ("lutty-cli", cli_sha), (ARCHIVE, sha256_file(output_dir / ARCHIVE))]),
                 encoding="utf-8",
             )
     finally:
@@ -490,6 +494,7 @@ def release_local(
 
     print(f"Local app: {app_path}")
     print(f"Archive  : {zip_path} (sha256: {zip_sha})")
+    print(f"Samples  : {output_dir / ARCHIVE}")
     print(f"Notes    : {notes_path}")
     print(f"Open with: open {app_path}")
 
@@ -546,7 +551,7 @@ def release_shared(
         print(f"[dry-run] Shared publish plan -> {target_dir}:")
         print(f"  Version    : {pre.version} (build {pre.build_number})")
         print(f"  Commit     : {pre.commit}{'-dirty' if pre.dirty else ''} ({pre.branch})")
-        print(f"  Products   : Lutty, lutty-cli, Lutty_CRNNoise.bundle, Lutty_Models.bundle")
+        print(f"  Products   : Lutty, lutty-cli, Lutty_CRNNoise.bundle, Lutty_Models.bundle, Lutty_Samples.bundle")
         print(f"  Models     : {', '.join(bundled_models) if bundled_models else 'none'}")
         for w in pre.warnings:
             print(f"  Warning    : {w}")
@@ -661,7 +666,8 @@ def release_github(
     install_sh = repo_root / "Scripts" / "install.sh"
     if not install_sh.is_file():
         install_sh = repo_root / "install.sh"
-    assets: list[Path] = [local_res.zip_path, local_res.zip_sha256_path, install_sh]
+    assets: list[Path] = [local_res.zip_path, local_res.zip_sha256_path, install_sh,
+                          local_res.output_dir / ARCHIVE, local_res.output_dir / (ARCHIVE + ".sha256")]
     if with_cli and local_res.cli_path is not None and local_res.sha256sums_path is not None:
         assets.extend([local_res.cli_path, local_res.sha256sums_path])
 

@@ -43,7 +43,7 @@ A RAW and the JPEG taken with it are one picture. The RAW is the one shown and e
 
 Media lists reuse capture metadata, including any stored coordinates, from a local analysis cache. Clear the stored records from **Lutty Tools → Empty Analysis Cache**.
 
-**Settings → Models** lists the on-device models: the bundled RNNoise denoiser (2.85 MB), the macOS engines Lutty uses, and the Apple-silicon Core ML models ≤ 100 MB — Smart Masks (SAM 2.1 Small, 93.9 MB) and Depth Effects (Depth Anything V2 Small, 49.8 MB) — which ship bundled inside release builds (`Scripts/fetch-models.sh` + `Scripts/build-app.sh` with `LUTTY_BUNDLE_MODELS=1` by default, or `0` for quick unbundled dev builds) so core features work offline with zero first-use download. Models over 100 MB (and unbundled dev builds) download on demand from pinned HTTPS locations, are checked against SHA-256 and compiled for this Mac, and show progress in the **Jobs** tray where you can cancel and resume cleanly. Your photos, videos and audio never leave this Mac. **Download All**, **Remove** and **Verify Installed** manage user downloads in the store, **Licences & Acknowledgements…** (also in **Lutty Tools → Model Licences…**) shows verbatim SPDX notices, and `lutty-cli models` shares the same store. [CLI model commands](CLI.md#on-device-model-inventory)
+**Settings → Models** lists the on-device models: the bundled RNNoise denoiser (2.85 MB), the macOS engines Lutty uses, and the Apple-silicon Core ML models ≤ 100 MB — Smart Masks (SAM 2.1 Small, 93.9 MB) and Depth Effects (Depth Anything V2 Small, 49.8 MB) — which ship bundled inside release builds (`Scripts/dev build --profile complete`, with `--no-models` for a smaller development build) so core features work offline with zero first-use download. Models over 100 MB (and unbundled dev builds) download on demand from pinned HTTPS locations, are checked against SHA-256 and compiled for this Mac, and show progress in the **Jobs** tray where you can cancel and resume cleanly. Your photos, videos and audio never leave this Mac. **Download All**, **Remove** and **Verify Installed** manage user downloads in the store, **Licences & Acknowledgements…** (also in **Lutty Tools → Model Licences…**) shows verbatim SPDX notices, and `lutty-cli models` shares the same store. [CLI model commands](CLI.md#on-device-model-inventory)
 
 In **Styles › Look**, clicking a Styles Palette tile replaces the whole-frame base look without touching your **Local Masks**, while hover **`+ Stack`** or double-clicking stacks multiple base LUTs inside the inline **Active Looks** list directly below the palette with individual strength sliders, visibility, and reorder controls. Press **`+ Add Mask`** under **Local Masks** to choose **Subject**, **Select Object** (unified hover-preview + click / box / scribble with automatic video tracking), **Brush** (freehand painting with optional **Snap to Edges** plus 1-click **Brush Presets** for `Dodge`, `Burn`, `Sponge +`, `Sponge −`, `Clarity`, `Sharpen`, and `Soften`), **Depth** (Depth Anything V2 Small or embedded camera depth with `Foreground` / `Midground` / `Background` presets, Near–Far sliders, and **Pick on Picture**), or **People & Sky** (person chips + camera auxiliary **Hair**, **Skin**, and **Sky** mattes). Clicking any mask drills into a focused **← Whole Picture / Mask: <Name>** view where a single hybrid mask combines **Selection & Motion** (`Inside | Outside`, `+ Add` / `− Subtract`, `Edges…` popover, `Mask Opposite`, and one **`Follow Motion`** video tracking toggle with inline recovery), **Style on Mask** (the full Styles Palette + Texture scoped to that mask), and **Adjustments on Mask** under one unified **Strength** slider. Smart masks support Undo/Redo, Workflow recording (v11; v16 for depth masks), Portable Recipes (v5; v8 for depth masks), and `lutty-cli mask objects|set|click|correct|track|clear|status|export` plus `lutty-cli style layers add-adjustment --preset` with pixel-identical preview and export rendering.
 
@@ -128,23 +128,27 @@ Each file's own crop, timeline cuts, text and audio edits are kept. With **Apply
 
 ## Command line
 
+From a checkout with Git LFS, run `Scripts/dev build --profile complete` to prepare the app and CLI.
+
 ```sh
-swift run lutty-cli export Samples/Media/Sony-a7IV.ARW /tmp/lutty-photo.jpg --lut Samples/Looks/Warm.cube
-swift run lutty-cli export Samples/Media/SLog3-Cine-MovingChart.mp4 /tmp/lutty-video.mp4 --slog3 --lut Samples/Looks/Cool.cube
+dist/lutty-cli export Samples/Media/Sony-a7IV.ARW /tmp/lutty-photo.jpg --lut Samples/Looks/Warm.cube
+dist/lutty-cli export Samples/Media/SLog3-Cine-MovingChart.mp4 /tmp/lutty-video.mp4 --slog3 --lut Samples/Looks/Cool.cube
 ```
 
 Use `frame` with a JPEG or PNG destination to save a graded frame. The direct `export` command is the legacy JPEG or three-second silent-video path. Use a workspace and `export run --preset` for full-length video with audio and named export settings.
 
 ## Samples
 
-- **Sony a7 IV ARW** — camera-original, 14-bit compressed, CC0, from [raw.pixls.us](https://raw.pixls.us/). The fetch script downloads and verifies the original against the archive's SHA-256.
+The installer downloads the example ZIP once per revision, verifies it and keeps the files under `/Library/Application Support/Lutty`. Rerun the installer if that download was interrupted. With a portable copy, keep `Lutty_Samples.bundle` beside `Lutty.app`. Examples are optional. Projects using them need the matching media available.
+
+- **Sony a7 IV ARW** — camera-original, 14-bit compressed, CC0, from [raw.pixls.us](https://raw.pixls.us/). The internal camera serial field is cleared in the distributed file.
 - **S-Log3 / S-Gamut3.Cine moving chart** — a generated CC0 fixture with 10-bit HEVC, neutral patches, color patches, a luminance ramp, and a moving marker. Its encoded channels follow the [Sony technical summary](https://www.sony.jp/ls-camera/knowledge/pdf/TechnicalSummary_for_S-Gamut3Cine_S-Gamut3_S-Log3_V1_00.pdf). It exercises log grading and video transport.
 - **Additional examples.** The tray includes three CC0 Lavender videos and a CC0 Sony RX100 V RAW still. The 10-bit Lavender log sample is derived from SDR footage. The fifth example adapts Sarah Stierch’s *Pacific Ocean at Arena Cove* under CC BY 4.0 and retains its stereo surf recording. [Sources and license details](../Samples/Extra/README.md)
 - **Warm and Cool** — generated CC0 creative 3D LUTs.
 
-Run `Scripts/samples/fetch-samples.sh` for the optional Sony a7 IV RAW parity fixture. Fetch the photographed ColorChecker and camera-original limited-range Sony clip for local verification with `python3 Scripts/fetch-reference-fixtures.py`. The script verifies their checksums in `.build/reference-fixtures`. The Sony clip comes from FFmpeg’s sample server for local testing only. Compare all five references with `LUTTY_REFERENCE_FIXTURES=Samples/reference-fixtures.json Scripts/test.sh media --filter referenceFixturesMatchViewerAndExport`. The manifest includes each source, licence and checksum.
+Run `git lfs pull` for the [example pack](../Samples/README.md) and test fixtures. Fetch the photographed ColorChecker and camera-original limited-range Sony clip for local verification with `python3 Scripts/samples/fetch-reference-fixtures.py`. The script verifies their checksums in `.build/reference-fixtures`. The Sony clip comes from FFmpeg’s sample server for local testing only. Compare all five references with `LUTTY_REFERENCE_FIXTURES=Samples/reference-fixtures.json Scripts/dev test all --filter referenceFixturesMatchViewerAndExport`. The manifest includes each source, licence and checksum.
 
-Regenerate the chart and LUTs with `python3 Scripts/generate-samples.py`. This requires FFmpeg with libx265. The macOS app ships without FFmpeg. The generated fixtures are dedicated to the public domain under [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/).
+Regenerate the chart and LUTs with `python3 Scripts/samples/generate-samples.py`. This requires FFmpeg with libx265. The macOS app ships without FFmpeg. The generated fixtures are dedicated to the public domain under [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/).
 
 ## CLI integration testing
 

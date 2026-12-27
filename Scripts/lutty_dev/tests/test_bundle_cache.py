@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import plistlib
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -15,7 +16,8 @@ if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 
 from lutty_dev.artwork import compute_artwork_digest, sync_artwork
-from lutty_dev.bundle import render_info_plist, sync_samples
+from lutty_dev.bundle import render_info_plist
+from lutty_dev.sample_pack import ARCHIVE, BUNDLE, build_sample_pack
 from lutty_dev.models import compute_models_stamp, sync_bundled_models
 
 
@@ -121,36 +123,75 @@ class TestArtworkCache(unittest.TestCase):
             self.assertEqual((resources / ".artwork-stamp").read_text(encoding="utf-8").strip(), new_digest)
 
 
-class TestSamplesStamp(unittest.TestCase):
-    def test_samples_stamp_hit_and_invalidation(self) -> None:
-        sample_list = ("Looks/Cool.cube", "Media/clip.mp4")
+class TestSamplePack(unittest.TestCase):
+    def test_repeatable_archive_and_pointer_rejection(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp) / "repo"
-            (root / "Samples" / "Looks").mkdir(parents=True)
-            (root / "Samples" / "Media").mkdir(parents=True)
-            (root / "Samples" / "Looks" / "Cool.cube").write_text("LUT1", encoding="utf-8")
-            (root / "Samples" / "Media" / "clip.mp4").write_bytes(b"MP4DATA")
-            dest = Path(tmp) / "Lutty.app" / "Contents" / "Resources" / "Samples"
+            root = Path(tmp)
+            samples = root / "Samples"
+            samples.mkdir()
+            src = samples / "example.mp4"
+            src.write_bytes(b"MP4DATA")
+            (samples / "private.mp4").write_bytes(b"PRIVATE")
+            output = root / "dist"
+            def build():
+                return build_sample_pack(root, output, (src.name,))
 
-            # Cold sync copies both files
-            s1 = sync_samples(root, dest, sample_files=sample_list)
-            self.assertFalse(s1.cache_hit)
-            self.assertEqual(s1.files_copied, 2)
+            digest = build()
+            copy = output / BUNDLE / "Samples" / src.name
+            self.assertFalse((copy.parent / "private.mp4").exists())
+            os.utime(src, (0, 0))
+            copy.write_bytes(b"damage!")
+            self.assertEqual(build(), digest)
+            self.assertEqual(copy.read_bytes(), b"MP4DATA")
+            src.write_bytes(b"version https://git-lfs.github.com/spec/v1\n")
+            with self.assertRaisesRegex(ValueError, "Git LFS"):
+                build()
+            self.assertEqual(copy.read_bytes(), b"MP4DATA")
+            src.write_bytes(b"changed")
+            self.assertNotEqual(build(), digest)
 
-            # Warm sync hits stamp and copies 0 files
-            s2 = sync_samples(root, dest, sample_files=sample_list)
-            self.assertTrue(s2.cache_hit)
-            self.assertEqual(s2.files_copied, 0)
+    @unittest.skipUnless(sys.platform == "darwin", "macOS installer")
+    def test_install_reuse_offline_and_repair(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "Samples").mkdir()
+            (root / "Samples" / "test.mp4").write_bytes(b"video")
+            digest = build_sample_pack(root, root, ("test.mp4",))
+            resources = root / "app" / "Contents" / "Resources"
+            resources.mkdir(parents=True)
+            (resources / "Samples.sha256").write_text(digest + "\n")
+            (resources / "Samples.files.sha256").write_bytes((root / BUNDLE / "SHA256SUMS.txt").read_bytes())
+            installer = (Path(_SCRIPTS_DIR) / "install.sh").read_text().split("# Bash parses this whole block")[0]
+            script = installer + r'''
+bundle="$PWD/app"
+assets="$PWD"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+umask 077
+download() { cp "$3" "$2"; }
+install_samples "$PWD/Application Support"
+'''
+            def install():
+                return subprocess.run(["/bin/bash", "-c", script], cwd=root, capture_output=True, text=True)
 
-            # Modifying one file invalidates stamp and copies only the 1 changed file
-            clip = root / "Samples" / "Media" / "clip.mp4"
-            clip.write_bytes(b"MP4DATA-UPDATED")
-            st = clip.stat()
-            os.utime(clip, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
-            s3 = sync_samples(root, dest, sample_files=sample_list)
-            self.assertFalse(s3.cache_hit)
-            self.assertEqual(s3.files_copied, 1)
-            self.assertEqual((dest / "Media" / "clip.mp4").read_bytes(), b"MP4DATA-UPDATED")
+            first = install()
+            self.assertEqual(first.returncode, 0, first.stderr)
+            media = root / "Application Support" / digest / "Samples" / "test.mp4"
+            self.assertEqual(media.read_bytes(), b"video")
+            self.assertEqual(media.stat().st_mode & 0o444, 0o444)
+            original = (root / ARCHIVE).read_bytes()
+            (root / ARCHIVE).unlink()
+            self.assertEqual(install().returncode, 0)
+            sums = media.parent.parent / "SHA256SUMS.txt"
+            sums.write_text("bad\n")
+            self.assertNotEqual(install().returncode, 0)
+            media.unlink()
+            (root / ARCHIVE).write_bytes(b"corrupt")
+            self.assertNotEqual(install().returncode, 0)
+            (root / ARCHIVE).write_bytes(original)
+            repaired = install()
+            self.assertEqual(repaired.returncode, 0, repaired.stderr)
+            self.assertEqual(media.read_bytes(), b"video")
 
 
 class TestModelsStamp(unittest.TestCase):

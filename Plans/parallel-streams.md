@@ -1,12 +1,12 @@
 # Parallel streams · 25 December 2026
 
-**Release freeze · 27 December.** Follow the [v2.3.0 checklist](release-2.3-NEXT.md) first. Only finish and fix release work until the freeze ends. The assignments below describe the backlog.
+**Release freeze · 27 December.** Follow the [v2.3.0 checklist](roadmaps/v2.3.0.md) first. Only finish and fix release work until the freeze ends. The assignments below describe the backlog.
 
 Four T3 threads each take one part of the [roadmap](README.md) in their own worktree. A coordinator thread assigns work, merges to `main` and watches the machine. Every stream manager and every delegate reads this file and [AGENTS.md](../AGENTS.md) first. Where the two differ, this file wins for these streams.
 
 ## After v2.3.0 · v2.4.0 assignments
 
-Use the [release demonstrations](release-2.4-NEXT.md) in place of the December work queues. Each stream owns its tests, help and CLI support. Coordinate shared files before editing.
+Use the [release demonstrations](roadmaps/v2.4.0.md) in place of the December work queues. Each stream owns its tests, help and CLI support. Coordinate shared files before editing.
 
 | Stream | Scenarios | Owns |
 |---|---|---|
@@ -15,7 +15,7 @@ Use the [release demonstrations](release-2.4-NEXT.md) in place of the December w
 | Shoot and delivery | 24.3, 24.8, 24.9 | Cull, burst controls, Style & Send, arrival drafts and Shared. Persist all contributing originals and edits. |
 | Recording and protection | 24.11, 24.12 | Chapters, recovery, Automation and end-to-end CLI replay. Check drafts against the same operations used in the app. |
 
-Include the [v2.4 preservation checks](release-2.4-NEXT.md#preserve-inputs-for-v250) in these assignments. [Lutty 3D](release-2.5-NEXT.md) follows v2.4.
+Include the [v2.4 preservation checks](roadmaps/v2.4.0.md#preserve-inputs-for-v250) in these assignments. [Lutty 3D](roadmaps/v2.5.0.md) follows v2.4.
 
 ## Earlier assignments · December backlog only
 
@@ -71,8 +71,8 @@ Don't merge 146 until a Reel can hold several shots from one recording, because 
 - **Manager:** Claude Opus 5.6 medium on claude-100. It reads the code, decides the design, writes briefs, checks diffs, builds and commits. It makes small edits itself when a brief would take longer.
 - **Implementation and research:** `delegate_task` to `antigravity_gemini_200` (gemini-200), model `gemini-4-neon`, `thought_level: high`. If it runs out of quota, use the same model on `antigravity` (gemini-80).
 - **Code review:** the same model at `thought_level: xhigh`, once per milestone, on the whole milestone diff. One round of fixes, then merge.
-- **UI design and UI review:** `delegate_task` to `claudeAgent_claude_mjb`, model `claude-opus-5-6`, `effort: high`. One design brief before building a new surface, against `Docs/UX-CRITERIA.md` and `Docs/DESIGN-GUIDE.md`. Only for new or redesigned screens, one review of real screenshots. **Only the coordinator opens Lutty**, including the hidden `lutty_ui.py` copies, and only on a merged, tested build. It sends you the screenshots. Say in your report which screens you need.
-- **If both Gemini accounts are out of quota, use Claude Opus 5.6 high** (`claudeAgent_claude_mjb`, `claude-opus-5-6`, `effort: high`) for writing and code review, so work never stops (owner, 25 December 2026). Keep it to one writer per stream, plus a review that is holding up a READY, because the managers share that account. Start new work on gemini-200 again as soon as it resets.
+- **UI design and UI review:** `delegate_task` to the configured Claude provider, model `claude-opus-5-6`, `effort: high`. One design brief before building a new surface, against `Docs/UX-CRITERIA.md` and `Docs/DESIGN-GUIDE.md`. Only for new or redesigned screens, one review of real screenshots. **Only the coordinator opens Lutty**, including the hidden `lutty_ui.py` copies, and only on a merged, tested build. It sends you the screenshots. Say in your report which screens you need.
+- **If both Gemini accounts are out of quota, use Claude Opus 5.6 high** (`claude-opus-5-6`, `effort: high`) for writing and code review, so work never stops (owner, 25 December 2026). Keep it to one writer per stream, plus a review that is holding up a READY, because the managers share that account. Start new work on gemini-200 again as soon as it resets.
 
 ## Keep moving
 

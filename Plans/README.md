@@ -1,12 +1,16 @@
-# Lutty roadmap
+# Lutty plans
 
-**First up · [Finish the v2.3.0 Mac release](release-2.3-NEXT.md).** The feature freeze applies to every NEXT plan below.
+## [Release roadmaps](roadmaps/README.md)
 
-**Then · [v2.4.0 — From shutter to finished photograph](release-2.4-NEXT.md).** Twelve approved scenarios and six demonstrations set the release scope.
+**First up · [Finish the v2.3.0 Mac release](roadmaps/v2.3.0.md).** The feature freeze applies to every NEXT plan below.
 
-**Following · [v2.5.0 — Lutty 3D](release-2.5-NEXT.md).** Capture objects and rooms, combine LiDAR and photos, then [export playable scenes](spatial-scenes-NEXT.md). v2.4 preserves the source observations. The remaining NEXT work stays in the backlog.
+**Then · [v2.4.0 — From shutter to finished photograph](roadmaps/v2.4.0.md).** Twelve approved scenarios and six demonstrations set the release scope.
 
-**23 December 2026 · Three ways to finish something worth sharing.** Open the material, see a useful first result, fix exceptions and choose what to deliver. Keep ordinary edits and direct sharing available throughout.
+**Following · [v2.5.0 — Lutty 3D](roadmaps/v2.5.0.md).** Capture objects and rooms, combine LiDAR and photos, then [export playable scenes](roadmaps/v2.5.0-spatial-scenes.md). v2.4 preserves the source observations. The remaining NEXT work stays in the backlog.
+
+## Product workflows
+
+Open the material, see a useful first result, fix exceptions and choose what to deliver. Keep ordinary edits and direct sharing available throughout.
 
 | Start with | Main action | First useful result |
 |---|---|---|
@@ -20,9 +24,11 @@ Photos, Video, Reel, Record, Lessons and Collections are activities. Use context
 
 **In progress:** four [parallel streams](parallel-streams.md), started 25 December 2026.
 
-## What to build first
+## Backlog priorities
 
-1. **Check the recording clocks.** Record one real 30-minute take, as [141](141-edited-sources-and-sync-NEXT.md) sets out. The owner deferred it on 23 December 2026, and it comes next.
+Use the release roadmaps above for scheduling. These longer-term priorities guide the work within each area.
+
+1. **Check the recording clocks.** Record one real 30-minute take, as [141](141-edited-sources-and-sync-NEXT.md) sets out. The owner deferred this check. Drift correction depends on it.
 2. **Protect current work.** Baseline the journeys with [97](97-ui-polish-pass-NEXT.md) and [160](160-workflow-benchmarks-NEXT.md). Fix wrong output, lost edits, recording sync and silent mask failures in [99](99-robustness-performance-and-code-quality-pass-NEXT.md), [141](141-edited-sources-and-sync-NEXT.md) and [144](144-masks-and-portraits-NEXT.md). Begin the Sony and recording hardware checks independently.
 3. **Deliver one complete example per journey.** Use existing culling, Shot Match and Unify for a shoot. Use Composite presets and Clearer Speech for a talk. Use checked Find Frames picks and photos for an ordered collection with a simple PDF proof. Reuse current renderers, preview and CLI operations. None of these first versions requires a new model, an advanced editor or a full indexing pass.
 4. **Remove the most manual work.** Use measured corrections to prioritise the NEXT plans below. Add richer controls only where they help finish the job. Keep the three proposals editable, resumable and useful offline.

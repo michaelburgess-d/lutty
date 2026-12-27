@@ -3,15 +3,8 @@ import Foundation
 
 /// Pure, sendable resolver for missing library media entries (plan 58).
 ///
-/// Shared by the app's startup library loader (`WorkspaceLibrary`), the CLI (`media missing`), and
-/// `WorkspaceLibraryTests` so relocated `.app` bundle samples auto-rebind silently and unmodified stale
-/// unbundled dev fixtures (`Sony-a7IV.ARW`) prune cleanly without alarming users.
+/// The app and CLI use the same index to relink samples after moving or reinstalling a pack.
 public enum MissingMediaResolver {
-    /// Known Lutty developer sample subpaths that are intentionally omitted from packaged `.app` bundles.
-    public static let unbundledDevSampleSubpaths: Set<String> = [
-        "media/sony-a7iv.arw",
-    ]
-
     /// Index of media files present under an active `Samples/` directory (`Samples/Media` and `Samples/Extra`).
     public struct SampleIndex: Sendable, Equatable {
         /// Standardized sample URLs keyed by relative subpath under `Samples/` (e.g. `"Extra/Lavender-Rec709.mp4"`).
@@ -174,8 +167,6 @@ public enum MissingMediaResolver {
     }
 
     public enum PruneReason: String, Sendable, Equatable {
-        /// Stale unmodified developer sample (`Sony-a7IV.ARW`) not bundled in packaged `.app` builds.
-        case unbundledDevSample
         /// Stale unmodified relocated sample whose active bundle path already has a saved record.
         case duplicateRelocatedSample
     }
@@ -229,14 +220,6 @@ public enum MissingMediaResolver {
             return nil
         }
         return candidate
-    }
-
-    /// Returns `true` when `missingPath` refers to an unbundled developer sample (e.g. `Samples/Media/Sony-a7IV.ARW`)
-    /// that is absent from the active `SampleIndex`.
-    public static func isUnbundledDevSample(missingPath: String, in index: SampleIndex) -> Bool {
-        guard let subpath = sampleSubpath(from: missingPath) else { return false }
-        guard unbundledDevSampleSubpaths.contains(subpath.lowercased()) else { return false }
-        return resolveRelocatedSample(missingPath: missingPath, in: index) == nil
     }
 
     /// Returns `true` when a missing file's persisted edit, moments, mark, enhance, and post notes carry no user modifications.
@@ -330,11 +313,7 @@ public enum MissingMediaResolver {
 
         for item in candidates {
             guard let target = item.target else {
-                if isUnbundledDevSample(missingPath: item.entry.path, in: index), item.entry.isUnmodified {
-                    results[item.entry.path] = .prune(reason: .unbundledDevSample)
-                } else {
-                    results[item.entry.path] = .missing
-                }
+                results[item.entry.path] = .missing
                 continue
             }
             if existing.contains(target.path) {

@@ -218,8 +218,8 @@ class TestPackageGraphAndChanged(unittest.TestCase):
         self.graph = parse_package_manifest(self.repo_root)
 
     def test_dynamic_package_swift_parsing(self) -> None:
-        # Must dynamically discover both products and all 22 source targets (CRNNoise + 21 Swift targets)
-        self.assertEqual(set(self.graph.products.keys()), {"Lutty", "lutty-cli"})
+        # Discover the two executables, the shared library and the core source targets.
+        self.assertEqual(set(self.graph.products.keys()), {"Lutty", "lutty-cli", "LuttyCore"})
         expected_modules = {
             "CRNNoise",
             "LuttyFoundation",
@@ -283,7 +283,7 @@ class TestPackageGraphAndChanged(unittest.TestCase):
     def test_changed_package_manifest_affects_everything(self) -> None:
         affected = self.graph.affected_targets(["Package.swift"])
         self.assertTrue(affected.manifest_changed)
-        self.assertEqual(set(affected.affected_products), {"Lutty", "lutty-cli"})
+        self.assertEqual(set(affected.affected_products), set(self.graph.products))
         self.assertIn("LuttyCoreTests", affected.affected_test_targets)
 
     def test_swift_command_maps_native_test_product(self) -> None:

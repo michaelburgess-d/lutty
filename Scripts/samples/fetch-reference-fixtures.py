@@ -54,7 +54,7 @@ def download_original(download):
 
 
 def main():
-    root = Path(__file__).resolve().parents[1]
+    root = Path(__file__).resolve().parents[2]
     manifest = root / "Samples/reference-fixtures.json"
     fixtures = json.loads(manifest.read_text(encoding="utf-8"))["fixtures"]
     for fixture in fixtures:

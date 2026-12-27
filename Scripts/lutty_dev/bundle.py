@@ -25,6 +25,7 @@ from .config import (
 from .lock import BuildLock, wait_for_load
 from .models import sync_bundled_models
 from .profiles import BuildProfile
+from .sample_pack import BUNDLE, MARKER, build_sample_pack
 from .swiftpm import resolve_bin_path, run_swift
 from .toolchain import check_required_tools, detect_toolchain, verify_release_toolchain
 
@@ -32,19 +33,6 @@ from .toolchain import check_required_tools, detect_toolchain, verify_release_to
 SEMVER_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$")
 BUILD_NUMBER_RE = re.compile(r"^[1-9][0-9]*$")
 
-BUNDLED_SAMPLE_FILES: tuple[str, ...] = (
-    "Looks/Cool.cube",
-    "Looks/Warm.cube",
-    "Media/SLog3-Cine-MovingChart.mp4",
-    "Extra/Lavender-Rec709.mp4",
-    "Extra/Lavender-SLog3-Cine-Derived.mp4",
-    "Extra/Lavender-Stereo-Demo.mp4",
-    "Extra/Pacific-Arena-Cove-Stereo.mp4",
-    "Extra/Sony-RX100V-Flower.ARW",
-    "Extra/README.md",
-)
-
-SAMPLES_STAMP_FILENAME = ".samples-stamp"
 RNNOISE_STAMP_FILENAME = ".rnnoise-stamp"
 
 
@@ -122,78 +110,6 @@ def render_info_plist(version: str, build_number: str) -> str:
         "</dict>\n"
         "</plist>\n"
     )
-
-
-@dataclass(frozen=True)
-class SamplesSyncResult:
-    stamp: str
-    cache_hit: bool
-    files_copied: int
-
-
-def compute_samples_stamp(repo_root: Path, sample_files: tuple[str, ...] = BUNDLED_SAMPLE_FILES) -> str:
-    h = hashlib.sha256()
-    for rel in sample_files:
-        src = repo_root / "Samples" / rel
-        if not src.is_file():
-            raise FileNotFoundError(f"Bundled sample file missing: {src}")
-        st = src.stat()
-        h.update(f"{rel}\0{st.st_size}\0{st.st_mtime_ns}\n".encode("utf-8"))
-    return h.hexdigest()
-
-
-def sync_samples(
-    repo_root: Path,
-    dest_samples_dir: Path,
-    *,
-    sample_files: tuple[str, ...] = BUNDLED_SAMPLE_FILES,
-    use_cache: bool = True,
-    write_stamp: bool = True,
-    dry_run: bool = False,
-) -> SamplesSyncResult:
-    """Incrementally sync the 9 bundled `Samples/` files using `.samples-stamp`."""
-    stamp = compute_samples_stamp(repo_root, sample_files)
-    stamp_path = dest_samples_dir / SAMPLES_STAMP_FILENAME
-
-    if use_cache and stamp_path.is_file() and stamp_path.read_text(encoding="utf-8").strip() == stamp:
-        all_match = True
-        for rel in sample_files:
-            src = repo_root / "Samples" / rel
-            dst = dest_samples_dir / rel
-            if not dst.is_file() or dst.stat().st_size != src.stat().st_size:
-                all_match = False
-                break
-        if all_match:
-            return SamplesSyncResult(stamp=stamp, cache_hit=True, files_copied=0)
-
-    if dry_run:
-        return SamplesSyncResult(stamp=stamp, cache_hit=False, files_copied=len(sample_files))
-
-    if not use_cache and dest_samples_dir.exists():
-        shutil.rmtree(dest_samples_dir)
-
-    copied = 0
-    for rel in sample_files:
-        src = repo_root / "Samples" / rel
-        dst = dest_samples_dir / rel
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        src_st = src.stat()
-        if use_cache and dst.is_file():
-            dst_st = dst.stat()
-            if dst_st.st_size == src_st.st_size and dst_st.st_mtime_ns == src_st.st_mtime_ns:
-                continue
-        shutil.copy2(src, dst)
-        os.chmod(dst, 0o644)
-        copied += 1
-
-    if write_stamp:
-        dest_samples_dir.mkdir(parents=True, exist_ok=True)
-        stamp_path.write_text(f"{stamp}\n", encoding="utf-8")
-        os.chmod(stamp_path, 0o644)
-    elif stamp_path.exists():
-        stamp_path.unlink()
-
-    return SamplesSyncResult(stamp=stamp, cache_hit=False, files_copied=copied)
 
 
 def _rnnoise_resources_dir(bundle_dir: Path) -> Path:
@@ -600,13 +516,16 @@ def package_app(
             if stale_cli_models.exists():
                 shutil.rmtree(stale_cli_models)
 
-        # Sync Samples (cached in-place via .samples-stamp)
-        sres = sync_samples(
-            repo_root,
-            resources_dir / "Samples",
-            use_cache=profile.use_cache_stamps,
-            write_stamp=profile.use_cache_stamps,
-        )
+        # Keep only the sample pack identity inside the signed app.
+        old_samples = resources_dir / "Samples"
+        if old_samples.is_dir():
+            shutil.rmtree(old_samples)
+        digest = build_sample_pack(repo_root, out_dir)
+        shutil.copyfile(out_dir / BUNDLE / "SHA256SUMS.txt", resources_dir / "Samples.files.sha256")
+        marker = resources_dir / MARKER
+        samples_hit = marker.is_file() and marker.read_text().strip() == digest
+        if not samples_hit:
+            marker.write_text(digest + "\n")
 
         # Sync SVG Artwork (hash-cached in .build/artwork-cache/<sha256>/ + .artwork-stamp)
         ares = sync_artwork(
@@ -678,7 +597,7 @@ def package_app(
         build_number=resolved_build_number,
         profile=profile.name,
         artwork_cache_hit=ares.bundle_hit or ares.cache_hit,
-        samples_cache_hit=sres.cache_hit,
+        samples_cache_hit=samples_hit,
         models_cache_hit=models_hit,
         reused_binaries=reused_binaries,
         elapsed_seconds=time.monotonic() - start,

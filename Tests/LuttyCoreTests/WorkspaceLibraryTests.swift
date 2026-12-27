@@ -20,6 +20,36 @@ struct WorkspaceLibraryTests {
         try Data([0x00]).write(to: url)
     }
 
+    @Test func unavailablePackKeepsTheRawUntilItCanRelink() throws {
+        let root = try Self.makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let old = root.appending(path: "previous/Samples/Media/Sony-a7IV.ARW").path
+        let entry = MissingMediaResolver.MissingEntry(path: old, bookmarkResolvedURL: nil, isUnmodified: true)
+        let missing = MissingMediaResolver.resolveMissingPaths([entry], index: .init(samplesDirectory: nil), existingRecordPaths: [])
+        #expect(missing[old] == .missing)
+        let app = root.appending(path: "Lutty.app")
+        let digest = String(repeating: "a", count: 64)
+        func mark(_ folder: URL, _ value: String) throws {
+            let file = folder.appending(path: "Samples.sha256")
+            try Self.touch(file)
+            try Data(value.utf8).write(to: file)
+        }
+        try mark(app.appending(path: "Contents/Resources"), digest)
+        let sibling = root.appending(path: "Lutty_Samples.bundle")
+        try mark(sibling, String(repeating: "b", count: 64))
+        try Self.touch(sibling.appending(path: "Samples/Media/Sony-a7IV.ARW"))
+        #expect(SamplePack.directory(for: app, installationRoot: root) == nil)
+        let installed = root.appending(path: digest)
+        try mark(installed, digest)
+        let pack = installed.appending(path: "Samples")
+        let photo = pack.appending(path: "Media/Sony-a7IV.ARW")
+        try Self.touch(photo)
+        let active = try #require(SamplePack.directory(for: app, installationRoot: root))
+        let restored = MissingMediaResolver.resolveMissingPaths(
+            [entry], index: .init(samplesDirectory: active), existingRecordPaths: [])
+        #expect(restored[old] == .relink(to: photo))
+    }
+
     @Test func bookmarkPrecedenceAndMediaKindMismatchRejection() throws {
         let root = try Self.makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: root) }

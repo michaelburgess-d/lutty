@@ -15,11 +15,12 @@ Standing decisions for Lutty. Read this before planning, coordinating or releasi
 - **No backwards compatibility yet (2026-12-22).** Saved projects, settings and command output from earlier versions don't need to keep working.
 - **Tests (2026-12-25).** A time limit on the everyday tier replaces the limit of 720 tests. The rules on which tests are worth writing stay: see `AGENTS.md`.
 - **Undo, Automation and the command line (2026-12-25)** are required for edits to media, timelines and projects, not for settings, camera control, live streaming or exports.
-- **The repository is public.** Pushing finished work to `main` is approved (2026-12-25). Keep out names, places, serial numbers and the owner's own media.
+- **The repository and [release roadmaps](Plans/roadmaps/README.md) are public.** Pushing finished work to `main` is approved (2026-12-25). Keep out names, places, serial numbers and the owner's own media.
 
 ## 2. Releases
 
-- **Releases go to the network share, and to GitHub when the owner asks (2026-12-22).** Use `Scripts/dev release shared --version vX.Y.Z`, which publishes to `~/Shared/lutty` (the SMB share named `Shared`). Never publish to `/Users/Shared/Lutty` or `~mjburgess/Public`. GitHub uses `Scripts/dev release github`. A release runs every command-line scenario.
+- **Samples (2026-12-27).** Store redistributable binary examples and test fixtures in Git LFS. Ship only the [example pack](Samples/README.md) and its credits in a separate verified ZIP. The installer reuses unchanged samples across versions. Keep test-only files, local downloads and personal media out of the pack.
+- **Releases go to the network share, and to GitHub when the owner asks (2026-12-22).** Use `Scripts/dev release shared --version vX.Y.Z`, which publishes to `~/Shared/lutty` (the SMB share named `Shared`). Never publish to `/Users/Shared/Lutty` or another user’s Public folder. GitHub uses `Scripts/dev release github`. A release runs every command-line scenario.
 - **v2.3.0 comes first, with a feature freeze (2026-12-25).** The owner wants a polished Mac release before anything new, iPhone work included. Streams only finish and fix. It needs:
   1. The open merges and agreed fault fixes on `main`.
   2. Hiding learners proven, including on a one-hour class. If it fails, v2.3.0 refuses exports that use Hide Others.
@@ -27,15 +28,13 @@ Standing decisions for Lutty. Read this before planning, coordinating or releasi
   4. The full test suite passing on the exact release commit.
   5. The owner's own checks: pasting into WhatsApp, importing from the iPhone, the drone, and a Replace Voice take with a real microphone.
 
-- **v2.5.0 · Lutty 3D (2026-12-27).** [Capture real spaces and objects](Plans/release-2.5-NEXT.md) for Three.js and similar engines. Deliver a usable textured mesh and independent gameplay geometry. Guide Game Environment capture and offer [three export presets](Plans/spatial-scenes-NEXT.md#export-presets). Default to Interactive Game for this mode. Gaussian splats remain optional. Preserve the observations needed for reconstruction in v2.4.0.
-- **v2.4.0 · From shutter to finished photograph (2026-12-27).** The [twelve release scenarios](Plans/release-2.4-NEXT.md) define the approved scope after v2.3.0 ships. Include Lutty Snap, drafts on arrival, Shared history for clip exports, named chapters and agent-prepared shoots. Follow the [four stream assignments](Plans/parallel-streams.md). A proven Sony wireless limitation need not delay the release.
-- **Toolchain (2026-12-22).** Command Line Tools must match `release_toolchains` in `Scripts/lutty-dev.toml`, now 27.0 or 27.2. `Scripts/dev doctor` checks. Don't upgrade the dev Mac for this: use another linked Mac, such as mac01-mjb.
+- **v2.5.0 · Lutty 3D (2026-12-27).** [Capture real spaces and objects](Plans/roadmaps/v2.5.0.md) for Three.js and similar engines. Deliver a usable textured mesh and independent gameplay geometry. Guide Game Environment capture and offer [three export presets](Plans/roadmaps/v2.5.0-spatial-scenes.md#export-presets). Default to Interactive Game for this mode. Gaussian splats remain optional. Preserve the observations needed for reconstruction in v2.4.0.
+- **v2.4.0 · From shutter to finished photograph (2026-12-27).** The [twelve release scenarios](Plans/roadmaps/v2.4.0.md) define the approved scope after v2.3.0 ships. Include Lutty Snap, drafts on arrival, Shared history for clip exports, named chapters and agent-prepared shoots. Follow the [four stream assignments](Plans/parallel-streams.md). A proven Sony wireless limitation need not delay the release.
+- **Toolchain (2026-12-22).** Command Line Tools must match `release_toolchains` in `Scripts/lutty-dev.toml`, now 27.0 or 27.2. `Scripts/dev doctor` checks. Don't upgrade the dev Mac for this: use another linked Mac.
 
 ## 3. Macs
 
-- **mjb-air** (8 cores, 16 GB, Apple's own command-line tools) runs the four streams. Xcode is installed for Lutty Snap only, and `xcode-select` stays on Command Line Tools.
-- **mac00** (`ssh mac00`, M2 Max, 64 GB) has bash and GNU tools first, through `~/.config/shell/env.sh`. T3 runs there as a system LaunchDaemon. Don't run `t3 service install`. Restart it with `sudo launchctl kickstart -k system/local.t3code.remote`.
-- **mjb.mini** (`ssh mjb.mini`) is the previous dev Mac. Each Mac serves its own `~/Shared`.
+- The 16 GB development Mac uses Command Line Tools for Lutty and Xcode for Snap. Keep `xcode-select` on Command Line Tools. Use the 64 GB M2 Max for larger experiments. Each Mac serves its own `~/Shared`. Keep hostnames and service instructions in ignored `.lutty-machines.local.md` on the relevant machine.
 
 ## 4. Architecture
 

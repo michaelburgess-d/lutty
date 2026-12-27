@@ -71,6 +71,52 @@ end
 RUBY
 }
 
+# The verified app pins its own sample pack. Never replace a previous pack:
+# an interrupted or offline update must leave existing sample projects usable.
+verify_sample_files() (
+    cd -P -- "$1" || exit 1
+    [[ -f SHA256SUMS.txt && ! -L SHA256SUMS.txt && -d Samples && ! -L Samples ]] || exit 1
+    /usr/bin/cmp -s SHA256SUMS.txt "$bundle/Contents/Resources/Samples.files.sha256" || exit 1
+    /usr/bin/shasum -a 256 --check --status SHA256SUMS.txt
+)
+
+install_samples() {
+    local root="$1" expected archive target unpacked identity previous=-
+    expected=$(/bin/cat "$bundle/Contents/Resources/Samples.sha256") || return 1
+    [[ "$expected" =~ ^[0-9a-f]{64}$ ]] || return 1
+    target="$root/$expected"
+    if occupied "$root"; then
+        [[ -d "$root" && ! -L "$root" && $(/usr/bin/stat -f '%u:%Lp' "$root") == "$EUID:755" ]] || return 1
+    else
+        /bin/mkdir -m 755 "$root" || return 1
+    fi
+    if occupied "$target"; then
+        [[ -d "$target" && ! -L "$target" && $(/usr/bin/stat -f '%u:%Lp' "$target") == "$EUID:755" &&
+           -f "$target/Samples.sha256" &&
+           ! -L "$target/Samples.sha256" && $(/bin/cat "$target/Samples.sha256") == "$expected" ]] || return 1
+        if verify_sample_files "$target"; then
+            printf 'Reusing installed Lutty samples.\n'
+            return 0
+        fi
+        previous=$(bundle_identity "$target") || return 1
+    fi
+
+    archive=Lutty-Samples.zip
+    printf 'Downloading Lutty samples…\n'
+    download --output "$work/$archive" "$assets/$archive" || return 1
+    (
+        cd "$work" || exit 1
+        printf '%s  %s\n' "$expected" "$archive" | /usr/bin/shasum -a 256 --check --status
+    ) || { printf 'Sample download failed SHA-256 verification.\n' >&2; return 1; }
+    unpacked="$work/sample-pack"
+    /usr/bin/ditto -x -k "$work/$archive" "$unpacked" || return 1
+    verify_sample_files "$unpacked" || return 1
+    printf '%s\n' "$expected" > "$unpacked/Samples.sha256" || return 1
+    /bin/chmod -R u+rwX,go+rX "$unpacked" || return 1
+    identity=$(bundle_identity "$unpacked") || return 1
+    rename_directory "$unpacked" "$target" "$identity" "$previous"
+}
+
 empty_work_tree() (
     # Verify the inode after changing directory so recursive cleanup stays
     # inside the identified tree even if its name changes during deletion.
@@ -289,6 +335,10 @@ cleanup() {
     /usr/bin/codesign --force --sign - "$bundle"
     /usr/bin/ditto --noacl "$bundle" "$work/Lutty.app"
     /usr/bin/codesign --verify --deep --strict "$work/Lutty.app"
+
+    if ! install_samples "/Library/Application Support/Lutty"; then
+        printf 'Optional samples unavailable. Rerun this installer to retry.\n' >&2
+    fi
 
     previous_id=-
     if occupied "$destination"; then

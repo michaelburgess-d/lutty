@@ -305,6 +305,7 @@ class TestPruneAndSharedStaging(unittest.TestCase):
             app = dist / "Lutty.app"
             (app / "Contents" / "MacOS").mkdir(parents=True)
             (app / "Contents" / "MacOS" / "Lutty").write_bytes(b"APPBIN")
+            (dist / "Lutty_Samples.bundle" / "Samples").mkdir(parents=True)
             cli = dist / "lutty-cli"
             cli.write_bytes(b"CLIBIN")
             os.chmod(cli, 0o755)
@@ -318,7 +319,7 @@ class TestPruneAndSharedStaging(unittest.TestCase):
             shared_dir = base / "Shared" / "lutty"
             shared_dir.mkdir(parents=True)
             # Pre-existing user README must be preserved untouched
-            (shared_dir / "README-mjb-air.txt").write_text("keep me\n", encoding="utf-8")
+            (shared_dir / "README-local.txt").write_text("keep me\n", encoding="utf-8")
 
             cfg = load_config(repo, env={})
             ran_cmds: list[list[str]] = []
@@ -374,13 +375,14 @@ class TestPruneAndSharedStaging(unittest.TestCase):
                 )
 
             self.assertTrue(res.verified)
-            self.assertEqual((shared_dir / "README-mjb-air.txt").read_text(encoding="utf-8"), "keep me\n")
+            self.assertEqual((shared_dir / "README-local.txt").read_text(encoding="utf-8"), "keep me\n")
             for expected in (
                 "Lutty.app",
                 "Lutty.app.zip",
                 "Lutty.app.zip.sha256",
                 "lutty-cli",
                 "Lutty_CRNNoise.bundle",
+                "Lutty_Samples.bundle",
                 "Lutty_Models.bundle",
                 "CHANGELOG.md",
                 "SHA256SUMS.txt",

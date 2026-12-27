@@ -24,14 +24,22 @@ curl -fsSL https://github.com/michaelburgess-d/lutty/releases/latest/download/in
 
 The installer verifies the release archive's SHA-256 checksum, ad-hoc signs the bundle locally, and installs `Lutty.app` into `/Applications`. See [GitHub Releases](https://github.com/michaelburgess-d/lutty/releases) for tagged builds and [release notes](Docs/CHANGELOG.md).
 
+### Examples
+
+Releases with a separate [sample pack](Samples/README.md) download `Lutty-Samples.zip` during installation. The installer verifies the archive against the app, then reuses an intact copy across updates. If the connection drops, the app can still install. Rerun the installer to retry the examples.
+
 ## Build from Source
 
-Requires macOS 14+, Swift 6 (Command Line Tools — no Xcode required), and `rsvg-convert` (`brew install librsvg`).
+Requires macOS 14+, Swift 6 (Command Line Tools — no Xcode required), Git LFS and `rsvg-convert` (`brew install git-lfs librsvg`).
 
 ```sh
-./Scripts/dev build              # Fast default: builds dist/Lutty.app only (~5-6 s incremental)
-open dist/Lutty.app
+git lfs install --local
+git lfs pull
+./Scripts/dev build --profile dev    # Compile the debug app target
+./Scripts/dev build                  # Package dist/Lutty.app and the samples
 ```
+
+Keep `dist/Lutty_Samples.bundle` beside `dist/Lutty.app` for the examples. A source ZIP containing LFS pointers cannot supply the media. Use a Git clone with LFS enabled.
 
 Common developer workflows (configured in [`Scripts/lutty-dev.toml`](Scripts/lutty-dev.toml)):
 
@@ -60,11 +68,23 @@ lutty-cli unify run ~/Desktop/reel.mp4 ~/Movies/trip/*.mov --style beat-sync
 
 See [`Docs/CLI.md`](Docs/CLI.md) for the complete command reference.
 
+## Repository guide
+
+| Directory | Contents |
+|---|---|
+| [Sources](Sources/) and [Tests](Tests/) | Shared Swift packages, Mac app, CLI and tests |
+| [iPhone/LuttySnap](iPhone/LuttySnap/) | iPhone companion and device checks |
+| [Scripts](Scripts/) | Developer commands, installers, release tooling and CLI scenarios |
+| [Samples](Samples/README.md) | Example media and provenance. Binary fixtures use Git LFS. |
+| [Docs](Docs/README.md) | Current behaviour and known issues |
+| [Plans](Plans/README.md) | Feature backlog, [core scenarios](Plans/scenarios/README.md) and [release roadmaps](Plans/roadmaps/README.md) |
+
 ## Documentation
 
 - **[Full User & Feature Guide](Docs/README.md)** — Detailed walkthrough of every tab, project type, and workflow.
 - **[CLI Reference](Docs/CLI.md)** — Full `lutty-cli` command reference, JSON contract, and automation examples.
 - **[Changelog](Docs/CHANGELOG.md)** — Release history and user-facing highlights.
 - **[Architecture & Design](Docs/DESIGN.md)** · **[Design Guide](Docs/DESIGN-GUIDE.md)** — Rendering pipeline, colour management, and UI design system.
-- **[Roadmap & Active Plans](Plans/README.md)** · **[Open Issues](Docs/OPEN_ISSUES.md)** — Upcoming work and known issues.
+- **[Release roadmaps](Plans/roadmaps/README.md)** — [v2.3.0](Plans/roadmaps/v2.3.0.md) · [v2.4.0](Plans/roadmaps/v2.4.0.md) · [v2.5.0](Plans/roadmaps/v2.5.0.md)
+- **[Feature backlog](Plans/README.md)** · **[Open Issues](Docs/OPEN_ISSUES.md)** — Upcoming work and known issues.
 - **[Agent & Contributor Guide](AGENTS.md)** — Build/test rules and repo conventions.

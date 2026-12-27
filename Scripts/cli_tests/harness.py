@@ -353,7 +353,7 @@ def visual(cli, root, app=None):
     if app is None:
         app = (ROOT / "dist/Lutty.app").resolve()
     outputs = {}
-    bundled = app / "Contents/Resources/Samples"
+    bundled = app.parent / "Lutty_Samples.bundle/Samples"
     files = {
         "media": bundled / "Extra/Pacific-Arena-Cove-Stereo.mp4",
         "looks": bundled / "Extra/Sony-RX100V-Flower.ARW",

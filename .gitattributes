@@ -1,1 +1,4 @@
 Docs/commands.md merge=union
+Samples/**/*.ARW filter=lfs diff=lfs merge=lfs -text
+Samples/**/*.mp4 filter=lfs diff=lfs merge=lfs -text
+Samples/**/*.jpg filter=lfs diff=lfs merge=lfs -text

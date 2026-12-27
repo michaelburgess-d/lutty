@@ -188,10 +188,11 @@ def main(argv=None) -> int:
         print(f"Total: {len(selected)} scenarios")
         return 0
 
-    if not PHOTO.is_file() and any(spec.needs_samples for spec in selected):
-        parser.error("Run Scripts/samples/fetch-samples.sh to download and verify the CC0 RAW fixture.")
-    if any(spec.needs_extra_samples for spec in selected) and not (SAMPLES / "Extra").is_dir():
-        parser.error("Run Scripts/fetch-extra-samples.sh to download the extra media fixtures.")
+    if any(spec.needs_samples or spec.needs_extra_samples for spec in selected):
+        from lutty_dev.sample_pack import unavailable_samples
+        missing = unavailable_samples(SAMPLES)
+        if missing:
+            parser.error(f"Missing sample data: {', '.join(missing)}. Run git lfs pull.")
     needs_ffmpeg = any(spec.needs_ffmpeg for spec in selected)
     needs_ffprobe = any(spec.needs_any_ffmpeg_tool for spec in selected)
     if (needs_ffprobe and not shutil.which("ffprobe")) or (needs_ffmpeg and not shutil.which("ffmpeg")):

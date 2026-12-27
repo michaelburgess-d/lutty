@@ -539,14 +539,14 @@ struct MediaPanel: View {
                             detail: examplesDetail,
                             revealed: guidedExample != nil) {
                 if workspace.examples.isEmpty {
-                    Text("Try Lutty with bundled sample photos and videos. Examples stay out of your library until you load them.")
+                    Text("Try Lutty with sample photos and videos. Examples stay out of your library until you load them.")
                         .font(LuttyTheme.secondaryFont)
                         .foregroundStyle(LuttyTheme.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     LuttyIconButton(
                         title: "Load Examples",
                         systemImage: "photo.on.rectangle.angled",
-                        detail: "Load Lutty's bundled sample photos and videos to try editing without opening a folder.",
+                        detail: "Load Lutty's sample photos and videos to try editing without opening a folder.",
                         prominent: true,
                         showsTitle: true
                     ) {

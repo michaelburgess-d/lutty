@@ -40,7 +40,7 @@ Sharing one photo or one clip never takes an extra step.
 
 ## 6. v2.4.0 · Return to the shoot
 
-Follow [24.8–24.10 and 24.12](release-2.4-NEXT.md). Reuse ordinary projects for arrival drafts. Keep each burst as one choice while retaining its contributing originals for Shared and subsequent deliveries. Add loop and bounce to the moving photo controls. Verify the same selection can be changed by hand or by an agent.
+Follow [24.8–24.10 and 24.12](roadmaps/v2.4.0.md). Reuse ordinary projects for arrival drafts. Keep each burst as one choice while retaining its contributing originals for Shared and subsequent deliveries. Add loop and bounce to the moving photo controls. Verify the same selection can be changed by hand or by an agent.
 
 ## Left out
 

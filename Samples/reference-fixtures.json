@@ -1,13 +1,13 @@
 {
-  "about": "Real-media references for ViewerParityTests.referenceFixturesMatchViewerAndExport. Paths are relative to this file. Run Scripts/fetch-samples.sh and python3 Scripts/fetch-reference-fixtures.py before setting LUTTY_REFERENCE_FIXTURES=Samples/reference-fixtures.json.",
+  "about": "Real-media references for ViewerParityTests.referenceFixturesMatchViewerAndExport. Paths are relative to this file. Run Scripts/samples/fetch-samples.sh and python3 Scripts/samples/fetch-reference-fixtures.py before setting LUTTY_REFERENCE_FIXTURES=Samples/reference-fixtures.json.",
   "fixtures": [
     {
       "file": "Media/Sony-a7IV.ARW",
       "licence": "CC0 1.0",
       "source": "raw.pixls.us file 6932, Sony ILCE-7M4, 14-bit compressed, FE 50mm F2.5 G, ISO 250, 1/50 s, f/5.6. Foliage and wall; no colour chart.",
       "origin": "camera-original",
-      "sha256": "73c79fd9fbd73dff89548b611aaedc3c5a7e3412ec190c23881ea8434ff2214c",
-      "fetch": "Not checked in. Run Scripts/fetch-samples.sh, which verifies the archive's SHA-256.",
+      "sha256": "d8202545e7f4400eab7439d88254eef7a447dfab6ccd327894b5dc43e343163b",
+      "fetch": "Git LFS. The internal serial field was cleared before publication.",
       "time": 0.5
     },
     {
@@ -16,7 +16,7 @@
       "source": "raw.pixls.us file 1324, Sony DSC-RX100M5, ISO 125, 1/320 s, f/1.8, by Rolf Meyerhoff. See Samples/Extra/README.md.",
       "origin": "camera-original",
       "sha256": "82a4c49ca797eb67732021be9fb2ed19b4dc1f6d90286167b1fc80f688f21bce",
-      "fetch": "Checked in; Scripts/fetch-extra-samples.sh restores it.",
+      "fetch": "Checked in; Scripts/samples/fetch-extra-samples.sh restores it.",
       "time": 0.5
     },
     {
@@ -34,7 +34,7 @@
       "source": "Greg Zaal, Poly Haven, Rostock Arches color-chart archive (https://polyhaven.com/a/rostock_arches). Original PHB02220.ARW from Sony ILCE-7RM4A, 9504x6336. Photograph of a physical ColorChecker under the scene lighting.",
       "origin": "camera-original",
       "sha256": "99265c41a5f8d90c38acaaa2cc2d346e79969cf7912b24590bea1efd847b857b",
-      "fetch": "Run python3 Scripts/fetch-reference-fixtures.py. Downloads only the compressed ARW member (47 MB).",
+      "fetch": "Run python3 Scripts/samples/fetch-reference-fixtures.py. Downloads only the compressed ARW member (47 MB).",
       "download": {
         "url": "https://dl.polyhaven.org/file/ph-assets/HDRIs/extra/Color%20Charts/rostock_arches.zip",
         "size": 61836288,
@@ -52,7 +52,7 @@
       "source": "Robert Krüger, FFmpeg ticket 5645 (https://trac.ffmpeg.org/ticket/5645). Attribution: https://ffmpeg.org/pipermail/ffmpeg-user/2016-October/034031.html. Sony ILCE-7S, XAVC S MP4, H.264 1920x1080 25p, 8-bit 4:2:0 limited range. The file's primaries, transfer and matrix are unspecified.",
       "origin": "camera-original",
       "sha256": "53bb70a08c1070b762d7914380ecb90881003d34d6add186ba7b539c3c76db10",
-      "fetch": "Run python3 Scripts/fetch-reference-fixtures.py to copy the 62 MB original from FFmpeg's sample server for local testing.",
+      "fetch": "Run python3 Scripts/samples/fetch-reference-fixtures.py to copy the 62 MB original from FFmpeg's sample server for local testing.",
       "download": {
         "url": "https://samples.ffmpeg.org/ffmpeg-bugs/trac/ticket5645/sony_a7s_XAVC_S_1080_25p_10s.MP4",
         "size": 61846133

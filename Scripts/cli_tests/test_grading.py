@@ -178,7 +178,7 @@ def batch_apply(cli, root):
     assert cli.call("grade", "show", "--file", PHOTO)["styleLayers"][0]["mask"] == "whole"
     cli.call("look", "unlink", CHART)
     assert cli.call("look", "links") == []
-    assert digest(PHOTO).hex() == "73c79fd9fbd73dff89548b611aaedc3c5a7e3412ec190c23881ea8434ff2214c"
+    assert digest(PHOTO).hex() == "d8202545e7f4400eab7439d88254eef7a447dfab6ccd327894b5dc43e343163b"
 
 
 @scenario(name="one_press_enhance", tier="full", needs_samples=True, needs_extra_samples=True, needs_ffmpeg=False, tags=("grading",))

@@ -2,7 +2,7 @@
 
 **NEXT.** Establish where the existing `CIRAWFilter` camera rendering and Lutty Scene treatment fall short. Keep Apple's decoder as the control. Choose changes by measured benefit on real photographs.
 
-Apply the [v2.4 preservation checks](release-2.4-NEXT.md#preserve-inputs-for-v250) before merging. Preserve parallax between viewpoints for [spatial reconstruction](spatial-scenes-NEXT.md).
+Apply the [v2.4 preservation checks](roadmaps/v2.4.0.md#preserve-inputs-for-v250) before merging. Preserve parallax between viewpoints for [spatial reconstruction](roadmaps/v2.5.0-spatial-scenes.md).
 
 ## Reference set first
 

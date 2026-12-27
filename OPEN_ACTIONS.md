@@ -1,6 +1,6 @@
 # Waiting on the owner
 
-The four checks below are needed for the [Mac release](Plans/release-2.3-NEXT.md). Other checks can wait. Agents keep working meanwhile. Add new requests here and don't ask again in chat.
+The four checks below are needed for the [Mac release](Plans/roadmaps/v2.3.0.md). Other checks can wait. Agents keep working meanwhile. Add new requests here and don't ask again in chat.
 
 ## v2.3.0 Mac release
 

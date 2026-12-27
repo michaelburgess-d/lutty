@@ -34,7 +34,7 @@ The log clip supports normalization, LUT, playback and export tests on real moti
 
 ## Integrity and reproduction
 
-`Scripts/fetch-extra-samples.sh` restores the original RAW, SDR and log fixtures and verifies upstream bytes before use. Rebuilding those videos requires Python 3 and FFmpeg with libx264 and libx265. These hashes identify the supplied files. Local rebuilds may differ across encoder versions or architectures.
+`Scripts/samples/fetch-extra-samples.sh` restores the original RAW, SDR and log fixtures and verifies upstream bytes before use. Rebuilding those videos requires Python 3 and FFmpeg with libx264 and libx265. These hashes identify the supplied files. Local rebuilds may differ across encoder versions or architectures.
 
 ```text
 24c4a5feff414e7477774eda11c395a701d26d50779c28b099ef99a3baefdcfc  Lavender-Rec709.mp4

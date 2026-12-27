@@ -238,7 +238,7 @@ struct WorkspaceStage: View {
                         LuttyIconButton(
                             title: "Load Examples",
                             systemImage: "sparkles.rectangle.stack",
-                            detail: "Try Lutty with bundled sample photos and videos.",
+                            detail: "Try Lutty with sample photos and videos.",
                             showsTitle: true
                         ) {
                             Task { await workspace.loadExamples() }

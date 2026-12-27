@@ -1182,7 +1182,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
     ]
 
     private static let dayOutToPostSteps: [TutorialStep] = [
-        .init(.init(.tab, "media"), "Open Media (no camera needed)", "Click Media (or press ⌘1) to practise on bundled samples. With a Sony camera, card or iPhone, press ⇧⌘K for Camera instead."),
+        .init(.init(.tab, "media"), "Open Media (no camera needed)", "Click Media (or press ⌘1) to practise on samples. With a Sony camera, card or iPhone, press ⇧⌘K for Camera instead."),
         .init(.init(.cull, "enter"), on: "media", samples: ["Sony-RX100V-Flower", "Lavender-Rec709", "Pacific-Arena-Cove-Stereo"], "Enter Cull", "Press ⌥C (or click Cull in the Media title). Lutty groups bursts and flags blurred shots so you can pick the best quickly."),
         .init(.init(.mark, MediaMark.pick.rawValue), on: "media", "Give five stars", "Press P (or 5) to keep a shot you like, or X to reject it. Cull moves straight to the next one."),
         .init(.init(.tab, "looks"), "Open Styles", "Press ⌘2 (or click Styles) to set the look on one shot first."),
@@ -1327,7 +1327,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
                 if trimmed.isEmpty {
                     problems.append(.init(guide: guideID, step: stepNumber, message: "Step contains an empty sample name."))
                 } else if !knownBundledSamples.contains(trimmed) {
-                    problems.append(.init(guide: guideID, step: stepNumber, message: "Unknown bundled sample '\(sample)'."))
+                    problems.append(.init(guide: guideID, step: stepNumber, message: "Unknown sample '\(sample)'."))
                 }
             }
 

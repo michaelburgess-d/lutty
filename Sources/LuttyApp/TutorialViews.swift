@@ -210,7 +210,7 @@ struct TutorialPanel: View {
                 }
             }
 
-            Text("Tutorials that end with an export write new files to an export folder. The bundled samples are never overwritten.")
+            Text("Tutorials that end with an export write new files to an export folder. The samples are never overwritten.")
                 .font(LuttyTheme.secondaryFont)
                 .foregroundStyle(LuttyTheme.secondary)
                 .fixedSize(horizontal: false, vertical: true)

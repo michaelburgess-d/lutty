@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from .config import DevConfig, detect_native_debug_marker
+from .sample_pack import unavailable_samples
 
 
 RELEASE_UNSET_ENV_VARS = (
@@ -210,17 +211,11 @@ def doctor_report(repo_root: Path, config: DevConfig) -> dict[str, Any]:
 
     # Samples presence
     samples_dir = repo_root / "Samples"
-    expected_samples = (
-        "Looks/Cool.cube",
-        "Looks/Warm.cube",
-        "Media/SLog3-Cine-MovingChart.mp4",
-        "Extra/Sony-RX100V-Flower.ARW",
-    )
-    missing_samples = [s for s in expected_samples if not (samples_dir / s).is_file()]
+    missing_samples = unavailable_samples(samples_dir)
     if not missing_samples:
         add("samples", "ok", f"{samples_dir} present")
     else:
-        add("samples", "warn", f"missing {len(missing_samples)} sample(s): {', '.join(missing_samples)}")
+        add("samples", "warn", f"missing {len(missing_samples)} sample(s): {', '.join(missing_samples)}. Run git lfs pull.")
 
     # .build state & debug backend marker
     build_dir = repo_root / ".build"

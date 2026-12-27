@@ -14,27 +14,27 @@ import LuttyProject
 /// selection and decoding stills and video for the viewer.
 @MainActor
 extension Workspace {
-    /// Directory containing bundled sample media and styles (`--samples` override or `Lutty.app/Contents/Resources/Samples`).
-    var bundledSamplesDirectory: URL? {
+    /// Directory containing installed examples and styles, with an explicit `--samples` override.
+    var samplePackDirectory: URL? {
         let arguments = CommandLine.arguments
         if let index = arguments.firstIndex(of: "--samples"), arguments.indices.contains(index + 1) {
             return URL(fileURLWithPath: arguments[index + 1], isDirectory: true)
         }
-        return Bundle.main.resourceURL?.appending(path: "Samples")
+        return SamplePack.directory(for: Bundle.main.bundleURL)
     }
 
-    /// True when bundled sample media folders exist on disk and can be loaded on demand (`IDEAS #3`).
+    /// True when sample media folders exist on disk and can be loaded on demand (`IDEAS #3`).
     var hasBundledExamples: Bool {
-        guard let samples = bundledSamplesDirectory else { return false }
+        guard let samples = samplePackDirectory else { return false }
         let fm = FileManager.default
         return fm.fileExists(atPath: samples.appending(path: "Media").path)
             || fm.fileExists(atPath: samples.appending(path: "Extra").path)
     }
 
-    /// Initial app launch bootstrap: restores library state and bundled looks, then routes to a project
+    /// Initial app launch bootstrap: restores library state and sample looks, then routes to a project
     /// (`routeStartupProject` in `WorkspaceProject.swift`: `--project`, `--capture-hub`, an automatic
     /// scratch project for capture/CLI/tutorial launches, the opt-in reopen-last-project, or the clean
-    /// Project Hub) without auto-populating bundled sample media on normal interactive launch (`IDEAS #3`).
+    /// Project Hub) without auto-populating sample media on normal interactive launch (`IDEAS #3`).
     /// Explicit capture, CLI, tutorial, `--examples`, and `--samples` launch paths still load examples.
     func loadStartup() async {
         let arguments = CommandLine.arguments
@@ -46,7 +46,7 @@ extension Workspace {
         await performStartup(loadBundledExampleMedia: autoLoadExamples)
     }
 
-    /// Loads bundled sample photos and videos on demand (or runs full startup including examples
+    /// Loads sample photos and videos on demand (or runs full startup including examples
     /// when invoked directly before startup completes, e.g. from tests or scripts) (`IDEAS #3`).
     func loadExamples() async {
         if !loadedExamples {
@@ -94,10 +94,10 @@ extension Workspace {
         return exampleFolders.flatMap { (try? MediaFiles.scan($0, recursive: true)) ?? [] }
     }
 
-    /// Ensures bundled sample media are discovered in `examples` and bundled looks are loaded.
+    /// Ensures sample media are discovered in `examples` and sample looks are loaded.
     func ensureBundledExampleSamplesLoaded() {
         guard examples.isEmpty,
-              let samplesDir = bundledSamplesDirectory,
+              let samplesDir = samplePackDirectory,
               FileManager.default.fileExists(atPath: samplesDir.path) else {
             return
         }
@@ -108,7 +108,7 @@ extension Workspace {
         }
     }
 
-    /// Prepares bundled samples, layout regions, and batch export mode required by `guide`.
+    /// Prepares samples, layout regions, and batch export mode required by `guide`.
     func prepareTutorialLayoutAndSamples(
         for guide: TutorialGuide,
         clearSelectionOnSelectStep: Bool
@@ -162,7 +162,7 @@ extension Workspace {
     }
 
     private func loadBundledExamplesIfNeeded() async {
-        guard let samples = bundledSamplesDirectory,
+        guard let samples = samplePackDirectory,
               FileManager.default.fileExists(atPath: samples.path) else { return }
         let looksDirectory = samples.appending(path: "Looks")
         let hasLooks = FileManager.default.fileExists(atPath: looksDirectory.path)
@@ -192,7 +192,7 @@ extension Workspace {
         captureReceipt = value("--capture-receipt").map { URL(fileURLWithPath: $0) }
         captureContent = value("--capture-content").map { URL(fileURLWithPath: $0) }
         captureTargetTime = value("--capture-time").flatMap(Double.init)
-        let samples = bundledSamplesDirectory
+        let samples = samplePackDirectory
         if captureReceipt == nil {
             let start = LaunchProfile.begin()
             await loadLibrary(samplesDirectory: samples)
@@ -978,7 +978,9 @@ extension Workspace {
         }
         var knownPaths = Set(libraryGlobal.styles.map { LibraryPathKey.normalizedFilePath($0) })
         var stylesChanged = false
-        for style in styles where !style.path.contains("/Contents/Resources/Samples/") {
+        let examplesPrefix = samplePackDirectory.map { $0.standardizedFileURL.path + "/" }
+        for style in styles {
+            if let examplesPrefix, style.standardizedFileURL.path.hasPrefix(examplesPrefix) { continue }
             let styleKey = LibraryPathKey.normalizedFilePath(style.path)
             if knownPaths.insert(styleKey).inserted {
                 libraryGlobal.styles.append(styleKey)

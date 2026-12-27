@@ -142,7 +142,7 @@ extension Workspace {
     /// `destinationURL` the project starts as a scratch package; with one it is created in place.
     /// `folder` becomes the linked folder,
     /// `mediaURLs` are added explicitly, with the media in any further folders among them, and `loadExamples` brings
-    /// in the bundled samples. Returns the new project's ID, or nil when the person cancelled or it couldn't be made.
+    /// in the samples. Returns the new project's ID, or nil when the person cancelled or it couldn't be made.
     @discardableResult
     func createProject(
         kind: ProjectKind,
@@ -1338,8 +1338,8 @@ extension Workspace {
             return URL(fileURLWithPath: linked.absolutePath, isDirectory: true)
                 .deletingLastPathComponent()
         }
-        // Bundled examples live inside the app, which is no place for a project, so they never suggest a folder.
-        let samplesPath = bundledSamplesDirectory?.standardizedFileURL.path
+        // The installed sample pack is read-only and never suggests a project folder.
+        let samplesPath = samplePackDirectory?.standardizedFileURL.path
         if let firstMedia = media.first(where: { url in
             samplesPath.map { !url.standardizedFileURL.path.hasPrefix($0 + "/") } ?? true
         }) {
