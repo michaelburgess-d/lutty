@@ -11,6 +11,27 @@ Implementation notes for the [six release scenarios](release-2.5-NEXT.md). Bench
 5. Bake a complete UV-textured mesh, simplify into mobile and desktop levels of detail, and build separate geometry for collision and visual occlusion. Preserve sharp corners and openings. Identify baked lighting. Do not promise fully relightable materials. Train [Brush](https://github.com/ArthurBrussee/brush) locally on registered views. Restrict splats to static regions and avoid drawing two appearances of the same surface.
 6. Start on the 16 GB Mac for intake and lightweight work, benchmark heavier jobs on the 64 GB M2 Max. Check licences, memory and runtime before distribution. Optional remote GPU work such as gsplat or frontier vision review needs explicit approval for the selected data and cost. Offer local operation. Vision models may suggest labels, coverage gaps and further captures. Validate positions against geometry. Exclude location, serial numbers and private imagery from public metadata by default.
 
+## Game Environment capture
+
+In Snap, choose **Scan → Game Environment**. Show coverage and a resumable checklist. Keep each pass tied to the same room coordinates using stationary landmarks. Keep observations of different door positions and furniture arrangements separate during reconstruction.
+
+1. **Furnished room.** Walk the perimeter and interior. Mark the floor, entrances, player start and objects likely to move. Let local vision suggest interactive objects and missing views. Confirm or correct each suggestion.
+2. **Exposed background.** Where practical, scan the cleared room or move one prop at a time. Prompt for specific gaps, such as “Move the chair and photograph the floor and wall behind it.” Check the old shadow as well as the footprint.
+3. **Individual props.** Capture each movable object separately from overlapping angles, including its back and contact surfaces. Associate the scan with its original placement and stable ID. Check coverage before putting it back.
+4. **Doors.** Capture open and closed positions, the frame, threshold and space behind the door. Record hinge side, pivot and measured clearance. Keep the leaf out of the static wall and splats. Verify its collider follows the leaf and navigation reflects the opening.
+5. **Measurements.** Record a known length for scale and reserve independent checks for the doorway, room and prop dimensions. Show any disagreement before export.
+6. **Lighting.** Record available ambient estimates, exposure, white balance and optional bracketed reference images. Track baked shadows and highlights so the viewer can explain limits on changing lights.
+
+Allow skipping or resuming a pass. Recheck registration after a tracking reset. If coverage is insufficient, identify the affected object, offer a targeted rescan and keep it static until verified. Test both a complete room and a skipped background pass.
+
+## Export presets
+
+Offer the same presets in the app and lutty-cli. Reuse one reconstruction. Show missing inputs, estimated package size and any fallback before export. Switching presets preserves edits, scale, IDs and source observations.
+
+- **Interactive Game** is the default for Game Environment. Use the interactive web package with optimised textured meshes, independent props, collision and navigation surfaces, object IDs and configurable lights. Keep splats off by default and allow them for distant static scenery. Flag baked illumination when changing lights.
+- **Photorealistic Exploration** prioritises high-quality static splats with a complete mesh fallback, invisible collision geometry and named interactive hotspots. Keep captured furnishings fixed. Explain when a scan supports only the mesh tour.
+- **Editable Assets** writes a separate named GLB per selected object with metric dimensions, object-local pivots, simplified topology, material and texture maps and multiple levels of detail. Include a manifest mapping IDs to original placements and detail variants. Verify each object loads independently without the scene viewer or splat runtime.
+
 ## Web package
 
 - **Portable GLB** is a standalone textured mesh usable with [GLTFLoader](https://threejs.org/docs/pages/GLTFLoader.html). Use metres, right-handed Y-up, a documented local origin, stable node IDs, suitable pivots and tested material colours. Include a simple uncompressed compatibility option. Validate in another engine or viewer.

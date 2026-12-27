@@ -14,7 +14,7 @@ Guide several overlapping rings of photos. Show blur and missing coverage while 
 
 > I scan my room with Snap. I can walk through the door, stop at the desk and put a virtual object on it.
 
-Guide a LiDAR walk with tracking and coverage feedback. Keep the detailed scene and simplified collision mesh aligned. Use RoomPlan where available to name walls, openings and furniture. Let me correct a floor, doorway or label. Walk the [game acceptance route](spatial-scenes-NEXT.md#game-acceptance-route) in the exported viewer without any splat renderer. Verify dimensions independently.
+Choose [Game Environment](spatial-scenes-NEXT.md#game-environment-capture) in Snap. Capture the furnished room, exposed background, separate props, door positions, reference lengths and lighting. Guide a LiDAR walk with tracking and coverage feedback. Keep the detailed scene and simplified collision mesh aligned. Use RoomPlan where available to name walls, openings and furniture. Let me correct a floor, doorway or label. Walk the [game acceptance route](spatial-scenes-NEXT.md#game-acceptance-route) in the exported viewer without any splat renderer. Verify dimensions independently.
 
 ### 25.3 · Add detail with the Sony · M3
 
@@ -32,13 +32,23 @@ Train a local Gaussian representation on the M2 Max and export SPZ alongside GLB
 
 > I want a Three.js project where I can walk around, select furniture and move a chair without rebuilding my room.
 
-Export the [web package](spatial-scenes-NEXT.md#web-package) and a runnable example. Include a safe spawn, collision geometry, selectable objects, occlusion and a walkable area. Test the same level in an independent glTF viewer and test interaction in Three.js on desktop and phone. Prove a genuinely separate movable prop using a clean background capture. Flag baked-in objects as static.
+Choose **Interactive Game** by default for Game Environment captures. Export the [web package](spatial-scenes-NEXT.md#web-package) and a runnable example. Include a safe spawn, collision geometry, selectable objects, occlusion and a walkable area. Test the same level in an independent glTF viewer and test interaction in Three.js on desktop and phone. Prove a genuinely separate movable prop using a clean background capture. Flag baked-in objects as static.
 
 ### 25.6 · Ask an agent to prepare the scene · M6
 
 > Use yesterday’s scan and Sony pictures, exclude people, make the furniture selectable and prepare a mobile version.
 
 Through lutty-cli, inventory measurements, choose frames, run local reconstruction, inspect several views, optimise and validate. Return an editable project, export and report of gaps, uncertain measurements and performance. Check for people in textures and splats. If removal leaves an unseen surface, request another capture or mark the hole. No silent completion, uploads or publishing. Check cancellation, resume, relinking, Undo and Automation replay of edits.
+
+## Three export presets
+
+Use the [same capture and object IDs](spatial-scenes-NEXT.md#export-presets) across presets. Demonstrate all three from the study project in M5, then repeat through lutty-cli in M6.
+
+| Preset | What proves it works |
+|---|---|
+| Interactive Game | Walk the level with splats disabled, open the door, move the chair and change the game lighting. Repeat with distant splats enabled. |
+| Photorealistic Exploration | Follow the same route through a high-detail static room. Activate a hotspot, stop at a wall and check the mesh fallback with the splat file missing. |
+| Editable Assets | Import the chair and door individually into a second scene. Check scale, materials, hinge and floor pivots, then switch detail levels without a visible shift. |
 
 ## Release trial
 
