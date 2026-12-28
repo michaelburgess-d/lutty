@@ -1014,6 +1014,96 @@ struct ProjectSafetyTests {
         try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0 != ".copy.lock" }
     }
 
+    @Test func sharedPicksKeepTheirOwnFramesAfterCardRemovalAndRecovery() async throws {
+        try await TempDirectory.withTemporaryDirectory(prefix: "lutty-shared-picks") { dir in
+            let store = SharedHistoryStore(file: dir.appending(path: "state/shared.json"))
+            let card = dir.appending(path: "card")
+            let package = dir.appending(path: "draft.luttyproj")
+            let output = dir.appending(path: "delivery.jpg")
+            try Self.write(Data("finished".utf8), to: output)
+            var refs: [ProjectMediaRef] = []
+            var picks: [URL] = []
+            var bytes: [UUID: Data] = [:]
+            for view in ["left", "right"] {
+                let folder = card.appending(path: view)
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                let pick = folder.appending(path: "pick.tiff")
+                picks.append(pick)
+                let parent = UUID()
+                for name in ["pick.tiff", "1.arw", "2.arw", "3.arw"] {
+                    let url = folder.appending(path: name)
+                    // Identical first exposures may share storage but need distinct project references.
+                    let data = Data((name == "1.arw" ? name : view + name).utf8)
+                    try Self.write(data, to: url)
+                    let ref = ProjectPathResolver.makeMediaRef(
+                        for: url, packageURL: package, id: url == pick ? parent : UUID(),
+                        roleHint: url == pick ? nil : "source-for:" + parent.uuidString
+                    )
+                    refs.append(ref)
+                    bytes[ref.id] = data
+                }
+            }
+            let manifest = ProjectManifest(name: "Draft", kind: .mediaEdit, mediaItems: refs)
+            let draft = try await ProjectPackageStore.create(at: package, manifest: manifest)
+            await draft.libraryStore.checkpointAndClose()
+            let single = try #require(await SharedHistoryStore.recordShareOffMain(
+                store: store, source: picks[0], outputs: [output], edit: .init(strength: 0.4),
+                destinationID: "whatsapp", destinationName: nil, projectID: manifest.id, projectPath: package.path
+            ))
+            #expect(Set(single.sources.compactMap(\.mediaID)) == Set(refs.prefix(4).map(\.id)))
+            let reel = ProjectUnifyState(commit: UnifyCommit(files: picks, options: UnifyOptions()))
+            let saved = try #require(await SharedHistoryStore.recordShareOffMain(
+                store: store, source: picks[0], outputs: [output], edit: .init(strength: 0.4),
+                destinationID: nil, destinationName: nil, projectID: manifest.id, projectPath: package.path,
+                reel: reel, reelInputs: picks.map { SharedReelInput(UnifySource(url: $0)) }, projectMedia: refs
+            ))
+            await SharedOriginalCopies.drainPending(in: store)
+            try FileManager.default.removeItem(at: card)
+            try FileManager.default.removeItem(at: package)
+            let item = try #require(await store.item(id: saved.id))
+            let entries = await store.resolveSources(item)
+            let version = try SharedVersion(item, resolved: entries, restoreDirectory: dir.appending(path: "restore"))
+            #expect(version.restored.count == 8)
+            #expect(version.edits.first?.strength == 0.4)
+            let root = dir.appending(path: "scratch")
+            var scratch = try await ScratchProjectManager.createScratch(kind: .mediaEdit, root: root)
+            var restored = ProjectPathResolver.makeMediaRefs(for: Array(version.media.reversed()), packageURL: scratch.packageURL)
+            version.restoreSourceLinks(in: &restored)
+            scratch.manifest.mediaItems = restored
+            try ProjectPackageStore.saveManifest(scratch.manifest, in: scratch.packageURL)
+            await scratch.libraryStore.checkpointAndClose()
+            let recovery = try #require(ScratchProjectManager.discoverRecoverableScratchProjects(in: root).first)
+            var opened = try await ProjectPackageStore.open(at: recovery.packageURL)
+            let moves = try [refs[0], refs[5]].map { ref in
+                let old = try #require(restored.first { $0.id == ref.id })
+                let from = URL(fileURLWithPath: old.absolutePath)
+                let to = dir.appending(path: "moved-" + from.lastPathComponent)
+                try FileManager.default.moveItem(at: from, to: to)
+                return ProjectRelink.Move(missing: from, replacement: to)
+            }
+            try await ProjectRelink.perform(moves, in: &opened)
+            await opened.libraryStore.checkpointAndClose()
+            let reopened = try await ProjectPackageStore.open(at: recovery.packageURL)
+            for ref in refs {
+                let file = try #require(reopened.resolvedMedia.first { $0.ref.id == ref.id })
+                #expect(file.ref.roleHint == ref.roleHint)
+                let url = try #require(file.resolvedURL)
+                #expect(try Data(contentsOf: url) == bytes[ref.id])
+            }
+            let nextOutput = dir.appending(path: "second.jpg")
+            try Self.write(Data("new version".utf8), to: nextOutput)
+            let second = try #require(await SharedHistoryStore.recordShareOffMain(
+                store: store, source: moves[0].replacement, outputs: [nextOutput], edit: .init(strength: 0.7),
+                destinationID: "instagram", destinationName: nil, projectID: reopened.manifest.id,
+                projectPath: reopened.packageURL.path
+            ))
+            #expect(Set(second.sources.compactMap(\.mediaID)) == Set(refs.prefix(4).map(\.id)))
+            #expect(await store.item(id: single.id)?.edit.strength == 0.4)
+            await reopened.libraryStore.checkpointAndClose()
+            #expect(try Data(contentsOf: output) == Data("finished".utf8))
+        }
+    }
+
     @Test func sharedReelKeepsEveryOriginalAndRepeatedShot() async throws {
         try await TempDirectory.withTemporaryDirectory(prefix: "lutty-shared-reel") { dir in
             let store = SharedHistoryStore(file: dir.appending(path: "state/shared.json"), limit: 1)

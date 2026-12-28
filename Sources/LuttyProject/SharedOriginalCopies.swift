@@ -414,6 +414,7 @@ public enum SharedOriginalCopies: Sendable {
         item: SharedItem,
         copyURL: URL,
         baseDirectoryOverride: URL? = nil,
+        excludingPaths: Set<String> = [],
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) throws -> (url: URL, isDefaultPicturesFolder: Bool) {
         try SharedHistoryStore.validateNotSymlink(at: copyURL.deletingLastPathComponent(), expectDirectory: true)
@@ -456,7 +457,8 @@ public enum SharedOriginalCopies: Sendable {
 
         // Reuse an identical file already restored under this name or any numbered variant (including across gaps).
         for candidateURL in existingVariantURLs(for: desiredName, in: targetFolder) {
-            guard let stat = FileStatIdentity.stat(at: candidateURL),
+            guard !excludingPaths.contains(candidateURL.standardizedFileURL.path),
+                  let stat = FileStatIdentity.stat(at: candidateURL),
                   (stat.mode & S_IFMT) == S_IFREG,
                   stat.size == copySize else {
                 continue

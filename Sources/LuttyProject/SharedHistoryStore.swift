@@ -49,6 +49,9 @@ public struct SharedItem: Codable, Equatable, Identifiable, Sendable {
     public var clipSequence: ClipSequence?
     public var reel: ProjectUnifyState?
     public var moments: ClipMoments?
+    /// Project identities are independent of the receipt IDs used by the copy worker.
+    public var mediaID: UUID?
+    public var sourceForID: UUID?
     public var additionalSources: [SharedItem] = []
     public var sources: [SharedItem] { [self] + additionalSources }
     public var needsCopies: Bool { pendingCopy || additionalSources.contains(where: \.pendingCopy) }
@@ -130,7 +133,7 @@ public struct SharedItem: Codable, Equatable, Identifiable, Sendable {
         case keptCopySize
         case pendingCopy
         case edit
-        case clipSequence, reel, moments, additionalSources
+        case clipSequence, reel, moments, additionalSources, mediaID, sourceForID
     }
 
     public init(from decoder: Decoder) throws {
@@ -158,6 +161,8 @@ public struct SharedItem: Codable, Equatable, Identifiable, Sendable {
         edit = (try container.decodeIfPresent(LibrarySnapshot.Edit.self, forKey: .edit) ?? LibrarySnapshot.Edit()).withoutBookmark()
         reel = try container.decodeIfPresent(ProjectUnifyState.self, forKey: .reel)
         moments = try container.decodeIfPresent(ClipMoments.self, forKey: .moments)
+        mediaID = try container.decodeIfPresent(UUID.self, forKey: .mediaID)
+        sourceForID = try container.decodeIfPresent(UUID.self, forKey: .sourceForID)
         additionalSources = try container.decodeIfPresent([SharedItem].self, forKey: .additionalSources) ?? []
         clipSequence = try container.decodeIfPresent(ClipSequence.self, forKey: .clipSequence)
     }
@@ -191,6 +196,8 @@ public struct SharedItem: Codable, Equatable, Identifiable, Sendable {
         try container.encode(edit.withoutBookmark(), forKey: .edit)
         try container.encodeIfPresent(reel, forKey: .reel)
         try container.encodeIfPresent(moments, forKey: .moments)
+        try container.encodeIfPresent(mediaID, forKey: .mediaID)
+        try container.encodeIfPresent(sourceForID, forKey: .sourceForID)
         if !additionalSources.isEmpty { try container.encode(additionalSources, forKey: .additionalSources) }
         try container.encodeIfPresent(clipSequence, forKey: .clipSequence)
     }
@@ -953,6 +960,7 @@ public actor SharedHistoryStore {
         clipSequence: ClipSequence? = nil,
         reel: ProjectUnifyState? = nil,
         reelInputs: [SharedReelInput] = [],
+        projectMedia: [ProjectMediaRef]? = nil,
         date: Date = Date()
     ) async -> SharedItem? {
         // A virtual copy has no file of its own: the entry keeps the real file, with the copy's edit and which copy it was.
@@ -1014,6 +1022,15 @@ public actor SharedHistoryStore {
                 inputs.append(SharedReelInput(UnifySource(url: url), edit: .init()))
             }
         }
+        let linked = contributingMedia(
+            projectID: projectID, projectPath: projectPath, projectMedia: projectMedia,
+            delivered: [standardizedSource] + inputs.map(\.url)
+        )
+        item.mediaID = linked[canonicalSource]?.id
+        item.sourceForID = linked[canonicalSource]?.developedPictureID
+        for path in linked.keys.sorted() {
+            inputs.append(SharedReelInput(UnifySource(url: URL(fileURLWithPath: path)), edit: .init()))
+        }
         for input in inputs {
             let url = input.url.mediaFile.standardizedFileURL
             let path = LibraryPathKey.normalizedFilePath(url.path)
@@ -1028,6 +1045,8 @@ public actor SharedHistoryStore {
                     && !SharedOriginalCopies.isManagedBySavedProject(source: url),
                 edit: input.edit
             )
+            child.mediaID = linked[path]?.id
+            child.sourceForID = linked[path]?.developedPictureID
             child.moments = input.moments
             item.additionalSources.append(child)
         }

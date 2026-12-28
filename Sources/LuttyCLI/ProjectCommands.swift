@@ -1229,7 +1229,7 @@ enum ProjectCommands {
                     decision: decision,
                     presetID: spec.presetID,
                     projectID: opened.manifest.id,
-                    projectPath: opened.packageURL.path
+                    projectPath: opened.packageURL.path, projectMedia: opened.manifest.mediaItems
                 )
             }
         }
@@ -1319,7 +1319,8 @@ enum ProjectCommands {
             ))
         }
         await SharedCommands.recordReel(inputs, options: commit.options, output: outputURL,
-                                        projectID: opened.manifest.id, projectPath: opened.packageURL.path)
+                                        projectID: opened.manifest.id, projectPath: opened.packageURL.path,
+                                        projectMedia: opened.manifest.mediaItems)
         return [
             "kind": ProjectKind.reel.rawValue,
             "cliKind": ProjectKind.reel.cliName,
