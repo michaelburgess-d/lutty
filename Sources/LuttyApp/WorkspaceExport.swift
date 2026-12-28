@@ -661,7 +661,7 @@ extension Workspace {
             var names = ExportNames(reserving: reservedExportDestinations)
             destination = names.allocate(folder.appending(path: defaultFilename))
         }
-        comp.exportVideo(to: destination)
+        comp.exportVideo(to: destination, includeChapters: compSettings.includeChapterMarkers)
         status = "Exporting composite to \(destination.lastPathComponent)…"
     }
 
@@ -673,8 +673,14 @@ extension Workspace {
         return cleaned.isEmpty ? "Untitled" : cleaned
     }
 
-    /// Formats scene timestamps (`0:00 Intro`) for Composite video descriptions and caption sidecars.
-    func compositeChapterTimestampsText(for project: CompositeProject) -> String {
+    /// Formats chapter timestamps (`0:00 Opening`) from the project's marks in exported time,
+    /// falling back to scene names when the project has no marks.
+    func compositeChapterTimestampsText(for project: CompositeProject, plan: CompositePlan? = nil) -> String {
+        if !project.marks.isEmpty {
+            let resolvedPlan = plan ?? (loadedRecord?.composite.project == project ? loadedRecord?.composite.plan : nil)
+            let chapters = project.exportChapters(for: resolvedPlan)
+            return ExportChapter.formattedList(chapters)
+        }
         let ordered = project.scenes.sorted { $0.startSeconds < $1.startSeconds }
         guard !ordered.isEmpty else { return "" }
         return ordered.enumerated().map { index, scene in

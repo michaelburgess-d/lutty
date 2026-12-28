@@ -17,7 +17,8 @@ public extension CompositeProject {
         streamAudioFlags: [RecordStreamKind: Bool] = [:],
         attachmentDurations: [String: Double] = [:],
         attachmentStillFlags: [String: Bool] = [:],
-        attachmentAudioFlags: [String: Bool] = [:]
+        attachmentAudioFlags: [String: Bool] = [:],
+        preservingMarksFrom existing: CompositeProject? = nil
     ) throws {
         try session.validate()
         let standardizedTakeDir = takeDirectory.standardizedFileURL
@@ -315,12 +316,18 @@ public extension CompositeProject {
             redoMarkers: redoMarkers,
             sourceSessionDirectory: standardizedTakeDir.path
         )
+        if let existing {
+            self = self.preservingMarks(from: existing)
+        }
         try validate()
     }
 
     /// Loads `session.json` from `takeDirectory`, probes actual media durations, stillness, and audio tracks
     /// on disk, and constructs a ready-to-edit `CompositeProject`.
-    static func fromSession(at takeDirectory: URL) async throws -> CompositeProject {
+    static func fromSession(
+        at takeDirectory: URL,
+        preservingMarksFrom existing: CompositeProject? = nil
+    ) async throws -> CompositeProject {
         let session = try RecordSession.load(fromTakeDirectory: takeDirectory)
         let standardizedTakeDir = takeDirectory.standardizedFileURL
 
@@ -365,7 +372,8 @@ public extension CompositeProject {
             streamAudioFlags: streamAudioFlags,
             attachmentDurations: attachmentDurations,
             attachmentStillFlags: attachmentStillFlags,
-            attachmentAudioFlags: attachmentAudioFlags
+            attachmentAudioFlags: attachmentAudioFlags,
+            preservingMarksFrom: existing
         )
     }
 

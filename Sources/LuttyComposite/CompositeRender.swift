@@ -304,6 +304,7 @@ public enum CompositeRender {
         baseDirectory: URL? = nil,
         sourceEdits: [String: CompositeSourceEditOverrides] = [:],
         tokenContext: TextTokenContext? = nil,
+        includeChapters: Bool = true,
         progress: (@Sendable (Double) async -> Void)? = nil
     ) async throws -> CompositionExportResult {
         try Task.checkCancellation()
@@ -406,6 +407,7 @@ public enum CompositeRender {
             delivery: plan.project.output.deliverySettings,
             video: frameRenderer,
             audio: mixer,
+            chapters: includeChapters ? plan.exportChapters : [],
             to: destination,
             engine: engine,
             progress: progress

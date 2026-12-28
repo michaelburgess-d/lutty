@@ -274,6 +274,105 @@ struct CompositeProjectTests {
         // Dragging a bar goes back through the same map.
         #expect(abs(withCut.anchorSeconds(for: .source(sourceID: "scr"), atMasterSeconds: 1.5, clock: clock) - 1) < 1e-6)
         #expect(abs(withCut.anchorSeconds(for: .source(sourceID: "scr"), atMasterSeconds: 5, clock: clock) - 8) < 1e-6)
+
+        // ExportChapter text format & pure chapter derivation from marks (Opening, unnamed numbering,
+        // same-second named-over-unnamed, trim exclusion, old JSON without labels, and session rebuild).
+        let formattedHours = ExportChapter.formattedList([
+            ExportChapter(seconds: 0.9, title: "  Opening \n Line  "),
+            ExportChapter(seconds: 65.8, title: "Part\tTwo"),
+            ExportChapter(seconds: 3665.9, title: "Hour Mark"),
+        ])
+        #expect(formattedHours == "0:00 Opening Line\n1:05 Part Two\n1:01:05 Hour Mark")
+
+        // No marks -> no exported chapters.
+        var noMarksProject = initial
+        noMarksProject.marks = []
+        #expect(noMarksProject.exportChapters().isEmpty)
+
+        // Marks with Opening prepended, same-second collision (named beats unnamed in both orders),
+        // unnamed numbered name ("Chapter 3"), trimmed whitespace/newlines, and out-of-range exclusion after trim.
+        var chapterProject = CompositeProject(
+            id: "chap-1",
+            name: "Lecture",
+            sources: [
+                CompositeSource(
+                    id: "scr",
+                    path: "/scr.mov",
+                    role: .screen,
+                    offsetSeconds: 0,
+                    durationSeconds: 30,
+                    trimStartSeconds: 5,
+                    trimEndSeconds: 20
+                ),
+            ],
+            scenes: [
+                CompositeScene(id: "scene-1", startSeconds: 0, layoutID: "screen", focusSourceID: "scr"),
+            ],
+            marks: [
+                CompositeMark(id: "m-late", timeSeconds: 16.0, label: "Past trimmed end"),
+                CompositeMark(id: "m-at-end", timeSeconds: 15.0, label: "Exact end"),
+                CompositeMark(id: "m-unnamed-3", timeSeconds: 10.4, label: "   \n "),
+                CompositeMark(id: "m-same-unnamed", timeSeconds: 5.1, label: nil),
+                CompositeMark(id: "m-same-named", timeSeconds: 5.8, label: "  Core\nIdea  "),
+                CompositeMark(id: "m-same-named-first", timeSeconds: 12.1, label: "Wrap Up"),
+                CompositeMark(id: "m-same-unnamed-after", timeSeconds: 12.9, label: nil),
+            ]
+        )
+        let chapterPlan = try CompositePlanner.plan(chapterProject)
+        #expect(abs(chapterPlan.duration.seconds - 15.0) < 1e-6)
+        let resolvedChapters = chapterProject.plannedChapters(for: chapterPlan)
+        #expect(resolvedChapters.map(\.title) == ["Opening", "Core Idea", "Chapter 3", "Wrap Up"])
+        #expect(resolvedChapters.map(\.markID) == [nil, "m-same-named", "m-unnamed-3", "m-same-named-first"])
+        #expect(resolvedChapters.map(\.timestamp) == ["0:00", "0:05", "0:10", "0:12"])
+        #expect(resolvedChapters.map(\.seconds) == [0.0, 5.8, 10.4, 12.1])
+        #expect(resolvedChapters[0].isSyntheticOpening)
+        #expect(resolvedChapters[2].isUnnamed)
+        #expect(chapterPlan.exportChapters == chapterProject.exportChapters(for: chapterPlan))
+        #expect(ExportChapter.formattedList(chapterPlan.exportChapters) == "0:00 Opening\n0:05 Core Idea\n0:10 Chapter 3\n0:12 Wrap Up")
+
+        // A mark inside second 0 owns 0:00 (no synthetic Opening) and starts at 0.0.
+        chapterProject = chapterProject.addingMark(CompositeMark(id: "m-zero", timeSeconds: 0.4, label: "Welcome"))
+        let zeroChapters = chapterProject.plannedChapters()
+        #expect(zeroChapters.map(\.title) == ["Welcome", "Core Idea", "Chapter 3", "Wrap Up"])
+        #expect(zeroChapters[0].markID == "m-zero" && zeroChapters[0].seconds == 0.0 && !zeroChapters[0].isSyntheticOpening)
+
+        // Tidy silence trim shifts marks and preserves their names; marks in trimmed-out lead drop.
+        let tidySource = CompositeProject(
+            id: "tidy-1",
+            name: "Tidy Lecture",
+            sources: [CompositeSource(id: "scr", path: "/scr.mov", role: .screen, offsetSeconds: 0, durationSeconds: 20)],
+            scenes: [CompositeScene(id: "scene-1", startSeconds: 0, layoutID: "screen", focusSourceID: "scr")],
+            marks: [
+                CompositeMark(id: "m1", timeSeconds: 1.0, label: "Silence"),
+                CompositeMark(id: "m2", timeSeconds: 6.5, label: "Topic A"),
+            ]
+        )
+        let tidied = CompositeRegions.applyCleanupPreset(.tidy, to: tidySource, silenceTrim: (start: 2.0, end: 12.0))
+        try tidied.validate()
+        #expect(tidied.marks.map(\.id) == ["m2"])
+        #expect(abs(tidied.marks[0].timeSeconds - 4.5) < 1e-6 && tidied.marks[0].label == "Topic A")
+        #expect(tidied.exportChapters().map(\.title) == ["Opening", "Topic A"])
+
+        // Building the session again keeps the person's marks where they were in the recording: renamed, added and
+        // deleted ones, even after a trim and an opening card moved them.
+        var session = tidySource
+        session.sourceSessionDirectory = "/take"
+        session.marks.append(CompositeMark(id: "m3", timeSeconds: 9))
+        let edited = CompositeRegions.applyCleanupPreset(.tidy, to: session, silenceTrim: (start: 2.0, end: 12.0))
+            .insertingTitleCard(CompositeTitleCard(title: "Hello"), at: 0, durationSeconds: 3, sceneID: "card", shiftTimeline: true)
+            .removingMark(id: "m2")
+            .renamingMark(id: "m3", label: "Practice")
+            .addingMark(CompositeMark(id: "m1", timeSeconds: 11, label: "Summary"))
+        let rebuilt = session.preservingMarks(from: edited)
+        #expect(rebuilt.marks.map(\.label) == ["Practice", "Summary"])
+        #expect(rebuilt.marks.map(\.timeSeconds) == [9, 10])
+        // A removed passage moved them too.
+        let cut = try CompositePlanner.removing([4..<6], from: edited)
+        #expect(cut.marks.map(\.timeSeconds) == [8, 9])
+        #expect(session.preservingMarks(from: cut).marks.map(\.timeSeconds) == [9, 10])
+        var otherTake = edited
+        otherTake.sourceSessionDirectory = "/other"
+        #expect(session.preservingMarks(from: otherTake) == session)
     }
     // MARK: Title cards
 

@@ -56,6 +56,14 @@ enum CompositeCommands {
             return try annotationEdit(command)
         case "composite annotation remove":
             return try annotationRemove(command)
+        case "composite chapter list":
+            return try await chapterList(command, workspace: workspace)
+        case "composite chapter add":
+            return try await chapterAdd(command, workspace: workspace)
+        case "composite chapter rename":
+            return try await chapterRename(command, workspace: workspace)
+        case "composite chapter remove":
+            return try await chapterRemove(command, workspace: workspace)
         case "composite new":
             return try await newProject(command)
         case "composite draft":
@@ -1979,8 +1987,9 @@ enum CompositeCommands {
                 throw CLIError.usage("Do not combine --session with manual source options (--camera, --screen, --content, --background, --voice, --music).")
             }
             let sessionDir = URL(fileURLWithPath: WorkspaceState.path(rawSession), isDirectory: true)
+            let existingForSession = force ? try? CompositeProject.load(from: projectURL) : nil
             do {
-                project = try await CompositeProject.fromSession(at: sessionDir)
+                project = try await CompositeProject.fromSession(at: sessionDir, preservingMarksFrom: existingForSession)
             } catch let error as RecordSessionError {
                 switch error {
                 case .ioFailed:
@@ -2755,7 +2764,25 @@ enum CompositeCommands {
             nil
         }
 
-        var historyRecorded = false
+        let historyRecorded = try await saveCompositeEdit(
+            command, label: sceneHistoryLabel(for: action), before: beforeProject, after: project,
+            to: projectURL, workspace: workspace, workspaceLock: workspaceLock, workspaceState: workspaceState
+        )
+
+        var response: [String: Any] = [
+            "path": projectURL.path,
+            "action": action,
+            "project": try json(project),
+        ]
+        if workspace != nil { response["historyRecorded"] = historyRecorded }
+        if let workflowPath { response["workflowPath"] = workflowPath }
+        return response
+    }
+
+    static func saveCompositeEdit(
+        _ command: Invocation, label: String, before beforeProject: CompositeProject, after project: CompositeProject,
+        to projectURL: URL, workspace: String?, workspaceLock: WorkspaceLock? = nil, workspaceState: WorkspaceState? = nil
+    ) async throws -> Bool {
         if let workspace, project != beforeProject {
             let lock: WorkspaceLock
             var state: WorkspaceState
@@ -2774,7 +2801,7 @@ enum CompositeCommands {
                 : nil
             try WorkspaceHistory.recordCompositeProject(
                 command: command.command.id,
-                label: sceneHistoryLabel(for: action),
+                label: label,
                 before: beforeProject,
                 after: project,
                 projectFilePath: projectURL.path,
@@ -2788,19 +2815,10 @@ enum CompositeCommands {
                 try? lock.save(beforeState)
                 throw error
             }
-            historyRecorded = true
-        } else {
-            try saveProject(project, to: projectURL)
+            return true
         }
-
-        var response: [String: Any] = [
-            "path": projectURL.path,
-            "action": action,
-            "project": try json(project),
-        ]
-        if workspace != nil { response["historyRecorded"] = historyRecorded }
-        if let workflowPath { response["workflowPath"] = workflowPath }
-        return response
+        try saveProject(project, to: projectURL)
+        return false
     }
 
     private static func sceneHistoryLabel(for action: String) -> String {
@@ -3007,6 +3025,7 @@ enum CompositeCommands {
             "workspaceApplied": workspace != nil,
             "appliedSourceEdits": prepared.sourceEdits.keys.sorted(),
             "scenes": scenesPayload,
+            "chapters": plan.chapters.map(chapterPayload),
             "audioVoices": audioVoicesPayload,
             "resolutionWarnings": try json(resolutionWarnings),
             "warnings": timingMismatchWarning.map { [$0] } ?? [],
@@ -3137,6 +3156,7 @@ enum CompositeCommands {
             targetURL = outputURL
         }
 
+        let includeChapters = command["no-chapters"] == nil
         let exportResult: CompositionExportResult
         do {
             exportResult = try await CompositeRender.export(
@@ -3144,7 +3164,8 @@ enum CompositeCommands {
                 to: targetURL,
                 baseDirectory: prepared.baseDirectory,
                 sourceEdits: prepared.sourceEdits,
-                tokenContext: makeTokenContext(for: plan.project, baseDirectory: prepared.baseDirectory)
+                tokenContext: makeTokenContext(for: plan.project, baseDirectory: prepared.baseDirectory),
+                includeChapters: includeChapters
             )
             if stageForReplace {
                 try requireNotDirectory(outputURL)
@@ -3336,7 +3357,7 @@ enum CompositeCommands {
         )
     }
 
-    private static func resolveWorkspaceSourceEdits(
+    static func resolveWorkspaceSourceEdits(
         for sources: [CompositeSource],
         baseDirectory: URL,
         sourceDurations: [String: CMTime],

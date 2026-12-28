@@ -1416,6 +1416,7 @@ enum ProjectCommands {
         }
 
         let tokenContext = makeCompositeTokenContext(for: composite, baseDirectory: baseDirectory)
+        let includeChapters = opened.exportConfiguration.composite.includeChapterMarkers
         let exportResult: CompositionExportResult = try await writeFileAtomically(
             to: outputURL,
             fileExtension: containerExt,
@@ -1427,7 +1428,8 @@ enum ProjectCommands {
                     to: targetURL,
                     baseDirectory: baseDirectory,
                     sourceEdits: sourceEdits,
-                    tokenContext: tokenContext
+                    tokenContext: tokenContext,
+                    includeChapters: includeChapters
                 )
             } catch let refused as CompositeExportPrivacyRefusedError {
                 throw CLIError.failed("E_PRIVACY_CHECK", refused.blocker.message)

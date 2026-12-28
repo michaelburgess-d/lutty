@@ -486,7 +486,7 @@ struct CompositeExportView: View {
 
     @ViewBuilder
     private var postNotesSection: some View {
-        let chaptersText = workspace.compositeChapterTimestampsText(for: composite.project)
+        let chaptersText = workspace.compositeChapterTimestampsText(for: composite.project, plan: composite.plan)
         let combinedText = workspace.compositePostNotesExportText(for: composite.project, settings: compositeSettings)
 
         VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
@@ -508,15 +508,15 @@ struct CompositeExportView: View {
                 .accessibilityIdentifier("lutty.export.composite.description")
             }
 
-            Toggle("Include chapter timestamps from scene titles", isOn: Binding(
+            Toggle("Include chapters", isOn: Binding(
                 get: { compositeSettings.includeChapterMarkers },
                 set: { value in
                     workspace.updateActiveProjectExportConfiguration { $0.composite.includeChapterMarkers = value }
                 }
             ))
             .optionTooltip(
-                "Include Chapter Timestamps",
-                detail: "Adds each scene’s start time and title, such as 0:00 Presenter, to the description."
+                "Include Chapters",
+                detail: "Writes your chapter marks into the exported video file and adds chapter timestamps to the description. When there are no marks, the description uses scene names instead."
             )
             .accessibilityIdentifier("lutty.export.composite.includeChapters")
 

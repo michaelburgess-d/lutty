@@ -38,8 +38,9 @@ extension CompositeCommands {
             sourceKind = "session"
             let sessionDir = URL(fileURLWithPath: WorkspaceState.path(rawSession), isDirectory: true)
             baseDirectory = sessionDir
+            let existingForSession = force ? try? CompositeProject.load(from: projectURL) : nil
             do {
-                original = try await CompositeProject.fromSession(at: sessionDir)
+                original = try await CompositeProject.fromSession(at: sessionDir, preservingMarksFrom: existingForSession)
             } catch let error as RecordSessionError {
                 switch error {
                 case .ioFailed:

@@ -376,6 +376,8 @@ public struct CompositePlan: Equatable, Sendable {
     public let sourceDurations: [String: CMTime]
     /// The project's callouts in time order, placed with each recording's cuts and speed changes.
     public let annotations: [CompositePlacedAnnotation]
+    /// Resolved chapters in exported time derived from `project.marks`.
+    public let chapters: [CompositePlannedChapter]
 
     /// The timing of a recording that this project cuts, for `CompositeSourceEditOverrides.gradeTime`. Nil without cuts.
     public func cutMap(forSourceID id: String) -> TimelineTimeMap? {
@@ -413,6 +415,15 @@ public struct CompositePlan: Equatable, Sendable {
         self.ceilingDB = ceilingDB
         self.sourceDurations = sourceDurations
         self.annotations = project.placedAnnotations(clock: clock)
+        self.chapters = CompositeProject.resolvePlannedChapters(
+            marks: project.marks,
+            exportedDurationSeconds: TimelineTimeMath.isTimelineTime(duration) ? duration.seconds : 0
+        )
+    }
+
+    /// Export chapters derived from `project.marks` in exported video time.
+    public var exportChapters: [ExportChapter] {
+        chapters.map(\.exportChapter)
     }
 
     /// Total number of output frames covering `[0, duration)` at `frameRate`.

@@ -11,12 +11,12 @@ import LuttyUnify
 /// One recorded Composite project change stored in a version 12 `AutomationWorkflow`.
 ///
 /// Each step holds one committed Composite setting or scene action (`layout`, `output`, `audio`, `titleCard`,
-/// `layoutStudio`, `partStyle`, `applyRegions`, `cleanupPreset`, `scenes`, `titleCardLength`, `annotations`, `improveDraft`, `turnOffDraft`, or `lessonTheme`) so the App and CLI replay identical deterministic project states.
+/// `layoutStudio`, `partStyle`, `applyRegions`, `cleanupPreset`, `scenes`, `titleCardLength`, `annotations`, `marks`, `improveDraft`, `turnOffDraft`, or `lessonTheme`) so the App and CLI replay identical deterministic project states.
 public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendable {
     /// Whether this step needs a version 20 workflow.
     var changesScenes: Bool {
         switch change {
-        case .scenes, .removePassage, .titleCardLength, .annotations, .improveDraft, .turnOffDraft, .lessonTheme: true
+        case .scenes, .removePassage, .titleCardLength, .annotations, .marks, .improveDraft, .turnOffDraft, .lessonTheme: true
         default: false
         }
     }
@@ -50,6 +50,8 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
         case removePassage(startSeconds: Double, endSeconds: Double)
         /// Every timed teaching annotation as an edit left it.
         case annotations([CompositeAnnotation])
+        /// Every chapter mark as an edit left it.
+        case marks([CompositeMark])
         /// The improved draft of a recording, with what was measured in it. Another recording keeps its own length.
         case improveDraft(CompositeDraftProposal)
         /// The draft's own changes to take back.
@@ -84,6 +86,7 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             case endSeconds
             case openingShiftSeconds
             case annotations
+            case marks
             case draft
             case draftChanges
             case theme
@@ -102,6 +105,7 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             case titleCardLength
             case removePassage
             case annotations
+            case marks
             case improveDraft
             case turnOffDraft
             case lessonTheme
@@ -180,6 +184,8 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
                 )
             case .annotations:
                 self = .annotations(try container.decode([CompositeAnnotation].self, forKey: .annotations))
+            case .marks:
+                self = .marks(try container.decode([CompositeMark].self, forKey: .marks))
             case .improveDraft:
                 self = .improveDraft(try container.decode(CompositeDraftProposal.self, forKey: .draft))
             case .turnOffDraft:
@@ -245,6 +251,9 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             case let .annotations(annotations):
                 try container.encode(Kind.annotations, forKey: .kind)
                 try container.encode(annotations, forKey: .annotations)
+            case let .marks(marks):
+                try container.encode(Kind.marks, forKey: .kind)
+                try container.encode(marks, forKey: .marks)
             case let .improveDraft(proposal):
                 try container.encode(Kind.improveDraft, forKey: .kind)
                 try container.encode(proposal, forKey: .draft)
@@ -411,6 +420,8 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             }
         case let .annotations(annotations):
             try CompositeProject.validateAnnotations(annotations)
+        case let .marks(marks):
+            try CompositeProject.validateMarks(marks)
         case let .improveDraft(proposal):
             if let region = proposal.framing?.region, !CompositeProject.isValidNormalizedRect(region) {
                 throw LuttyError.message("The draft's framing must stay inside the picture.")
@@ -725,6 +736,10 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             // Another project may not have these sources. Its main picture takes their place.
             let main = project.defaultFocusSourceID(at: 0) ?? project.sources.first(where: \.role.isVisual)?.id
             return project.takingAnnotations(annotations) { _ in main }
+        case let .marks(marks):
+            var updated = project
+            updated.marks = marks
+            return updated
 
         case let .improveDraft(proposal):
             return CompositeDraft.apply(proposal, to: project, sourceEdits: sourceEdits)

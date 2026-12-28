@@ -5743,7 +5743,8 @@ final class RecordWorkspace: ObservableObject {
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
-                var project = try await CompositeProject.fromSession(at: directory)
+                var project = try await CompositeProject.fromSession(
+                    at: directory, preservingMarksFrom: self.composite.project)
                 if let customizedLayout, !project.scenes.isEmpty {
                     let isBuiltIn = CompositeLayout.builtIn(id: customizedLayout.id) != nil
                     var matchedAny = false

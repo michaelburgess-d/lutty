@@ -176,6 +176,10 @@ struct CompositePanel: View {
             titlesContent
         }
         if composite.hasContent {
+            LuttyDisclosure("Chapters", id: "record.composite.chapters", systemImage: "bookmark",
+                            detail: chaptersSectionDetail) {
+                CompositeChaptersPanelContent(composite: composite)
+            }
             LuttyDisclosure("Annotations", id: "record.composite.annotations", systemImage: "highlighter",
                             detail: annotationsSectionDetail) {
                 CompositeAnnotationsPanelContent(composite: composite)
@@ -226,6 +230,11 @@ struct CompositePanel: View {
     private var titlesSectionDetail: String {
         let count = composite.project.scenes.filter { $0.titleCard != nil || $0.layoutID == "title-card" }.count
         return count == 0 ? "None" : "\(count) \(count == 1 ? "card" : "cards")"
+    }
+
+    private var chaptersSectionDetail: String {
+        let count = composite.project.marks.count
+        return count == 0 ? "None" : "\(count)"
     }
 
     private var annotationsSectionDetail: String {
