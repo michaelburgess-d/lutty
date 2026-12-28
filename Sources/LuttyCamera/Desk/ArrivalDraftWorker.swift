@@ -240,8 +240,7 @@ public actor ArrivalDraftWorker {
         guard config.cardOn, !isStopped else { return }
         let inSwitchOnWait = cardSeedDeadline.map { ContinuousClock.now < $0 } ?? false
         var currentKeys: Set<String> = []
-        for presence in list {
-            guard case .storage(let volume) = presence.link else { continue }
+        for volume in list.flatMap(\.link.storageVolumes) {
             let key = ArrivalDraftPlanner.cardSourceKey(for: volume, volumeUUID: deps.volumeUUID)
             currentKeys.insert(key)
             guard seenCardKeys.insert(key).inserted else { continue }

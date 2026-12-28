@@ -132,7 +132,7 @@ public enum ArrivalDraftPlanner: Sendable {
 
     /// Returns `true` when `volume` looks like a drone card (folder layout only; never reads USB names).
     public static func looksLikeDroneCard(_ volume: URL) -> Bool {
-        if CardVolumeSource.looksLikeCard(volume) { return false }
+        if let maker = CardMaker.recognise(volume) { return maker.id == .dji }
         let dcim = volume.appending(path: "DCIM", directoryHint: .isDirectory)
         guard let entries = try? FileManager.default.contentsOfDirectory(
             at: dcim, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]

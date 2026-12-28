@@ -205,10 +205,7 @@ enum DraftPrepareCommands {
             return volume
         }
         let found = await CameraHardware.current.watcher.found(within: .seconds(3), grace: .milliseconds(200))
-        let cards = found.compactMap { presence -> URL? in
-            if case .storage(let volume) = presence.link { return volume }
-            return nil
-        }
+        let cards = found.flatMap(\.link.storageVolumes)
         guard !cards.isEmpty else {
             throw CLIError.failed("E_CARD", "No camera card is mounted. Insert a card or pass --card VOLUME.")
         }

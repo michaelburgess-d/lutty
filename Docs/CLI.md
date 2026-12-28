@@ -511,6 +511,18 @@ Drafts are ordinary `.luttyproj` packages in `<Lutty Projects>/Drafts/` (or `$LU
 - `draft discard DRAFT` moves it to the Trash. If it holds media that may be the only copy, it refuses without `--confirm`.
 - `draft undo [PATH]` puts the last kept or discarded draft, or the one at `PATH`, back into `Drafts/`.
 
+### Prepare a photo draft on arrival
+
+The Mac app watches only sources you enable in Camera settings. To prepare one draft manually, preview the selection first.
+
+```sh
+lutty-cli draft prepare --from "$HOME/Pictures/Shoot" --dry-run
+lutty-cli draft prepare --from "$HOME/Pictures/Shoot"
+lutty-cli draft prepare --list
+```
+
+Use a folder path, `card`, `iphone` or `photos` with `--from`. If several volumes are mounted, add `--card VOLUME` to choose one. Lutty selects up to ten new five-star stills, or the newest eligible still when none has five stars. Use `--limit N` to lower the maximum. Each run works on one source. Use `draft prepare --forget ID` to remove an item from the arrival record without deleting the photo or its draft.
+
 ## Tutorials, updates, and generated docs
 
 These commands run without a workspace or visible app window:

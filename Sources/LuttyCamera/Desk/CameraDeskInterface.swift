@@ -11,6 +11,11 @@ public enum CameraLink: Hashable, Sendable {
     case streaming(deviceID: String)
     /// MTP: connected, but Lutty can do nothing useful until another USB mode is chosen.
     case transferOnly
+
+    public var storageVolumes: [URL] {
+        if case let .storage(urls) = self { return urls }
+        return []
+    }
 }
 
 /// What a picture source can do, and the plain words used for it on screen.

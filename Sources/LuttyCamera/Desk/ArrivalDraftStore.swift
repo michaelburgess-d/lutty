@@ -360,9 +360,8 @@ public final class ArrivalDraftStore: Sendable {
         guard (info.mode & S_IFMT) == S_IFREG else { throw POSIXError(.EINVAL) }
         let data = try Data(contentsOf: file)
         if let decoded = try? Self.makeDecoder().decode(Contents.self, from: data), decoded.version == 1 { return decoded }
-        let aside = file.deletingPathExtension().appendingPathExtension("damaged.json")
-        try? FileManager.default.removeItem(at: aside)
-        try? FileManager.default.moveItem(at: file, to: aside)
+        let aside = file.deletingPathExtension().appendingPathExtension("\(UUID().uuidString).damaged.json")
+        try FileManager.default.moveItem(at: file, to: aside)
         LuttyLog.library.error("The arrival drafts record could not be read and was put aside.")
         return Contents()
     }

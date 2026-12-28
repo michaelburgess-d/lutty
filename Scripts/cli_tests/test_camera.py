@@ -591,7 +591,8 @@ def draft_prepare(cli, root):
 
     # 7. Missing remembered look and target still makes a draft, marked not ready, stating what is missing.
     missing_folder = root / "missing-prefs"
-    p_missing = write_card_jpeg(missing_folder / "IMG_3002.JPG", recent_2)
+    # Folder deduplication follows file content across paths. Give each new shot distinct EXIF.
+    p_missing = write_card_jpeg(missing_folder / "IMG_3002.JPG", (now - timedelta(minutes=45)).strftime("%Y:%m:%d %H:%M:%S"))
     originals[p_missing] = hashlib.sha256(p_missing.read_bytes()).hexdigest()
     unready = call_draft("prepare", "--from", str(missing_folder))
     assert unready["created"] is True and unready["ready"] is False, unready
@@ -600,7 +601,7 @@ def draft_prepare(cli, root):
 
     # 8. Two processes at once on the same folder make one draft; Instagram preset sets Fill Frame aspect.
     race_folder = root / "race-folder"
-    p_race = write_card_jpeg(race_folder / "IMG_3003.JPG", recent_2)
+    p_race = write_card_jpeg(race_folder / "IMG_3003.JPG", (now - timedelta(minutes=30)).strftime("%Y:%m:%d %H:%M:%S"))
     originals[p_race] = hashlib.sha256(p_race.read_bytes()).hexdigest()
     race_env = cli.env(base_env())
     cmd = [cli.binary, "--json", "draft", "prepare", "--from", str(race_folder), "--look", "warm", "--target", "instagram-feed"]

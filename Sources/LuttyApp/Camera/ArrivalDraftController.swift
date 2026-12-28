@@ -171,36 +171,38 @@ final class ArrivalDraftController: ObservableObject {
         let services = services, store = store
         let draftsDir = ProjectDraftStore.draftsDirectory(), projectsDir = ProjectDraftStore.defaultProjectsDirectory()
 
+        let createDraft: @Sendable (ArrivalDraftRequest) async throws -> ArrivalCreatedDraft = { request in
+            let defaults = services.defaults
+            let look = ArrivalDraftMaker.resolveLook(explicit: nil, defaults: defaults)
+            let target = ArrivalDraftMaker.resolveTarget(explicit: nil, defaults: defaults)
+            let savedMarks = await services.marks.all()
+            let starredPaths = Set(zip(request.items, request.files).compactMap { item, url -> String? in
+                MediaMark(chosen: savedMarks[item.id], cameraStars: item.rating) == .pick
+                    ? LibraryPathKey.normalizedFilePath(url.standardizedFileURL.path) : nil
+            })
+            let prepared = try await ArrivalDraftMaker.createDraft(
+                sourceTitle: request.source.title, sourcePhrase: request.source.phrase,
+                media: request.files, starredPaths: starredPaths,
+                fiveStarOnly: request.reason == .fiveStars, skippedIncompleteCount: request.skippedGrowingCount,
+                projectID: request.projectID, look: look, target: target, now: request.now, draftsDirectory: draftsDir
+            )
+            return ArrivalCreatedDraft(
+                projectID: prepared.projectID, name: prepared.name, packageURL: prepared.packageURL,
+                asked: prepared.asked, decided: prepared.decided, ready: prepared.ready,
+                look: prepared.look, target: prepared.target, missing: prepared.missing
+            )
+        }
         return ArrivalDraftWorker(dependencies: ArrivalDraftWorker.Dependencies(
             store: store, history: services.history, marks: services.marks,
-            watcher: services.watcher, cardRoll: services.cardRoll, photos: services.photos,
+            watcher: services.watcher, cardRoll: { volume in services.cardRoll([volume]) }, photos: services.photos,
             canOpenFile: { GradeEngine.isStill($0) },
             draftExists: { ArrivalDraftMaker.projectExists(id: $0, draftsDirectory: draftsDir, projectsDirectory: projectsDir) },
-            createDraft: { request in
-                let defaults = services.defaults
-                let look = ArrivalDraftMaker.resolveLook(explicit: nil, defaults: defaults)
-                let target = ArrivalDraftMaker.resolveTarget(explicit: nil, defaults: defaults)
-                let savedMarks = await services.marks.all()
-                let starredPaths = Set(zip(request.items, request.files).compactMap { item, url -> String? in
-                    MediaMark(chosen: savedMarks[item.id], cameraStars: item.rating) == .pick
-                        ? LibraryPathKey.normalizedFilePath(url.standardizedFileURL.path) : nil
-                })
-                let prepared = try await ArrivalDraftMaker.createDraft(
-                    sourceTitle: request.source.title, sourcePhrase: request.source.phrase,
-                    media: request.files, starredPaths: starredPaths,
-                    fiveStarOnly: request.reason == .fiveStars, skippedIncompleteCount: request.skippedGrowingCount,
-                    projectID: request.projectID, look: look, target: target, now: request.now, draftsDirectory: draftsDir
-                )
-                return ArrivalCreatedDraft(
-                    projectID: prepared.projectID, name: prepared.name, packageURL: prepared.packageURL,
-                    asked: prepared.asked, decided: prepared.decided, ready: prepared.ready,
-                    look: prepared.look, target: prepared.target, missing: prepared.missing
-                )
-            },
+            createDraft: createDraft,
             describeError: { FailureText.cameraReason(for: $0, doing: "prepare a draft from \($1.phrase)") },
             startFolderWatch: { folderURL, initialKnown, onChange in
                 let watcher = FolderWatcher(folder: folderURL, includeSubfolders: false, initialKnownURLs: initialKnown) { _ in onChange() }
-                return watcher.start() ? { watcher.stop() } : nil
+                guard watcher.start() else { return nil }
+                return { watcher.stop() }
             },
             onEvent: { [weak self] event in await self?.handleWorkerEvent(event) }
         ))

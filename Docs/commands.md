@@ -185,6 +185,7 @@ Generated from `Command.all` in the `lutty-cli` contract. Run `Scripts/dev docs`
 - `draft discard DRAFT [--confirm]`
 - `draft keep DRAFT`
 - `draft list`
+- `draft prepare [--from card|iphone|photos|FOLDER] [--card VOLUME] [--limit N] [--look LOOK] [--target NAME] [--dry-run] [--list] [--forget ID]`
 - `draft undo [PATH]`
 - `draft update DRAFT [--asked TEXT] [--decided TEXT] [--ready true|false]`
 

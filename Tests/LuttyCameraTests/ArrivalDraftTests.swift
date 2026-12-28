@@ -464,7 +464,10 @@ struct ArrivalDraftTests {
             try card.jpeg("DSC00002.JPG", "2026:12:25 10:00:00")
             let now = try #require(CardFixture.date("2026:12:25 12:00:00"))
             let watcher = StubWatcher()
-            watcher.yield([CameraPresence(id: UUID(), name: "Card", link: .storage(card.root))])
+            // The camera presents both slots together. The new photo is on the second card.
+            let emptyCard = try CardFixture()
+            defer { emptyCard.remove() }
+            watcher.yield([CameraPresence(name: "Camera", link: .storage([emptyCard.root, card.root]))])
 
             let drafted = OSAllocatedUnfairLock(initialState: [[String]]())
             let worker = ArrivalDraftWorker(
@@ -658,6 +661,10 @@ struct ArrivalDraftTests {
             #expect([first.created, second.created].filter { $0 }.count == 1)
 
         case .crashRecoveryOnWorkerStart:
+            // An unreadable record must never displace an earlier recovery copy.
+            let earlier = root.appending(path: "arrival-drafts.damaged.json")
+            try Data("first".utf8).write(to: earlier)
+            try Data("second".utf8).write(to: store.file)
             let savedID = UUID(), abortedID = UUID()
             try store.beginPending(PendingArrivalDraft(
                 projectID: savedID, source: .card, sourceKey: "card:/a",
@@ -667,6 +674,10 @@ struct ArrivalDraftTests {
                 projectID: abortedID, source: .folder, sourceKey: "folder:/b",
                 itemIDs: ["IMG_0001-2"], passedOverIDs: []
             ))
+            let backups = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+                .filter { $0.lastPathComponent.hasSuffix(".damaged.json") }
+            let records = try backups.map { try String(contentsOf: $0, encoding: .utf8) }
+            #expect(records.sorted() == ["first", "second"])
             let worker = ArrivalDraftWorker(
                 dependencies: .init(
                     store: store, history: history, marks: marks, watcher: StubWatcher(),
