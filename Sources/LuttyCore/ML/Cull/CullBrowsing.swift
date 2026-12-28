@@ -106,11 +106,12 @@ public enum CullBrowsing {
     public static func candidates(_ order: [URL], analyses: [URL: CullAnalysis], bursts: [URL: String],
                                   stars: (URL) -> Int, mark: (URL) -> MediaMark) -> [PickCandidate<URL>] {
         order.map { url in
-            let analysis = analyses[url]
+            let analysis = analyses[url], rating = stars(url)
             return PickCandidate(
-                url, mark: mark(url), cameraStars: stars(url), burst: bursts[url],
+                url, mark: mark(url), cameraStars: rating, burst: bursts[url],
                 score: analysis.flatMap { $0.analysisFailed ? nil : $0.compositeScore },
-                isWeak: analysis.map { $0.issues.contains { $0 != .eyesClosed } } ?? false)
+                isWeak: analysis.map { $0.issues.contains { $0 != .eyesClosed } } ?? false,
+                momentScore: bursts[url] == nil ? nil : analysis.map { BestMoment.score($0, stars: rating) })
         }
     }
 

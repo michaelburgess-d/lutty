@@ -8,6 +8,7 @@ public struct ProjectDraftMetadata: Codable, Equatable, Sendable {
     public var asked: String
     public var decided: String
     public var ready: Bool
+    public var finishMakes: [String]?
 
     public init(asked: String, decided: String = "", ready: Bool = false) {
         self.asked = asked; self.decided = decided; self.ready = ready

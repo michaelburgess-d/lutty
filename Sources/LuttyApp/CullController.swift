@@ -557,6 +557,7 @@ final class CullController: ObservableObject {
         markDataChanged()
         if isCullMode { objectWillChange.send() }
         mediaChanged(workspace.pictures)
+        if !groups.isEmpty { regroup(immediate: true) }
     }
 
     private func mediaChanged(_ urls: [URL]) {
@@ -979,13 +980,14 @@ final class CullController: ObservableObject {
         let snapshot = analyses
         let sensitivity = sensitivity
         let cache = featurePrintCache
+        let stars = Dictionary(urls.map { ($0, workspace?.cameraStars(of: $0) ?? 0) }) { first, _ in first }
         groupingRevision &+= 1
         let revision = groupingRevision
         lastRegroup = Date()
         analysesDirtyForGrouping = false
         groupingTask = Task { [weak self] in
             let result = await Task.detached(priority: .userInitiated) {
-                CullGrouper.group(urls: urls, analyses: snapshot, sensitivity: sensitivity, featurePrints: cache)
+                CullGrouper.group(urls: urls, analyses: snapshot, sensitivity: sensitivity, featurePrints: cache, cameraStars: stars)
             }.value
             guard let self, !Task.isCancelled, revision == self.groupingRevision else { return }
             self.groupingTask = nil

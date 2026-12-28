@@ -594,7 +594,7 @@ private struct CameraSettingsControls: View {
                     .tracking(0.8)
                     .padding(.top, 4)
 
-                LuttyRowNote("While Lutty is open, new photos become one waiting draft in Drafts with the look and destination last used on the Camera page.")
+                LuttyRowNote("While Lutty is open, Lutty copies new photos and clips into Drafts, including alternatives and RAW companions. Sources arriving together share a draft with up to ten picks and your last Camera look and destination.")
 
                 LuttySettingToggleRow(
                     key: ArrivalDraftController.SettingKeys.card,
@@ -614,7 +614,7 @@ private struct CameraSettingsControls: View {
                     LuttyBanner(
                         severity: .info,
                         title: "Allow Apple Photos access",
-                        message: "Allow Lutty to read Apple Photos so new photos there become drafts. Your iPhone on a cable still works.",
+                        message: "Allow Lutty to read Apple Photos so new photos and clips there become drafts. Your iPhone on a cable still works.",
                         actionTitle: "Allow Photos",
                         action: { arrivalDrafts.requestPhotosAccess() },
                         dismissal: .whileTrue("Clears once you answer macOS.")
@@ -655,7 +655,7 @@ private struct CameraSettingsControls: View {
                         .buttonStyle(LuttyButtonStyle())
                         .optionTooltip(
                             "Choose Watched Folder",
-                            detail: "Choose a folder Lutty watches for arriving photos when A folder is switched on."
+                            detail: "Choose a folder Lutty watches for arriving photos and clips when A folder is switched on."
                         )
                         .accessibilityIdentifier("lutty.settings.camera.drafts.chooseFolder")
                     LuttySettingRowResetButton(

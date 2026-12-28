@@ -1048,7 +1048,8 @@ public actor CullAnalyzer {
                     rightEyeEAR: eyeEval.rightEAR,
                     eyesClosed: eyeEval.eyesClosed,
                     yawDegrees: yawDegrees,
-                    pitchDegrees: pitchDegrees
+                    pitchDegrees: pitchDegrees,
+                    cornerLift: BestMoment.cornerLift(matchedLandmarks?.landmarks?.outerLips?.pointsInImage(imageSize: imageSize))
                 )
                 return DetectedFaceEntry(
                     face: cullFace,

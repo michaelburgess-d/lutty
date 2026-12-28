@@ -10,8 +10,8 @@ import LuttyProject
 enum DraftPrepareCommands {
     static let commands: [Command] = [
         .init(
-            "draft prepare [--from card|iphone|photos|FOLDER] [--card VOLUME] [--limit N] [--look LOOK] [--target NAME] [--dry-run] [--list] [--forget ID]",
-            0...0, values: ["from", "card", "limit", "look", "target", "forget"], flags: ["dry-run", "list"], nameWords: 2
+            "draft prepare [--from card|iphone|photos|FOLDER] [--card VOLUME] [--shoot] [--with iphone|photos|FOLDER] [--offset SECONDS] [--reel] [--limit N] [--look LOOK] [--target NAME] [--dry-run] [--list] [--forget ID]",
+            0...0, values: ["with", "offset", "from", "card", "limit", "look", "target", "forget"], flags: ["dry-run", "list", "shoot", "reel"], nameWords: 2
         ),
     ]
 
@@ -32,7 +32,7 @@ enum DraftPrepareCommands {
     }
 
     private static func listHandled(_ command: Invocation) throws -> [String: Any] {
-        if let extra = ["from", "card", "limit", "look", "target", "forget"].first(where: { command[$0] != nil }) {
+        if let extra = ["shoot", "with", "offset", "reel", "from", "card", "limit", "look", "target", "forget"].first(where: { command[$0] != nil }) {
             throw CLIError.usage("--list cannot be combined with --\(extra).")
         }
         let store = ArrivalDraftStore.standard
@@ -58,7 +58,7 @@ enum DraftPrepareCommands {
     }
 
     private static func forgetItem(_ rawID: String, command: Invocation) throws -> [String: Any] {
-        if let extra = ["from", "card", "limit", "look", "target", "list"].first(where: { command[$0] != nil }) {
+        if let extra = ["shoot", "with", "offset", "reel", "from", "card", "limit", "look", "target", "list"].first(where: { command[$0] != nil }) {
             throw CLIError.usage("--forget cannot be combined with --\(extra).")
         }
         let id = rawID.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -89,6 +89,15 @@ enum DraftPrepareCommands {
 
         let store = ArrivalDraftStore.standard, now = Date()
         let resolved = try await resolveSource(rawFrom, command: command, store: store, dryRun: dryRun)
+        let offset = try command["offset"].map { try command.integer($0, in: -86400...86400, label: "offset") }
+        var additional: [ArrivalInput] = []
+        if let other = command["with"] {
+            guard !other.isEmpty, other.lowercased() != "card" else { throw CLIError.usage("Use --from card for a card.") }
+            let second = try await resolveSource(other, command: command, store: store, dryRun: dryRun, secondary: true)
+            guard second.sourceKey != resolved.sourceKey else { throw CLIError.usage("Choose two different sources.") }
+            additional.append(ArrivalInput(kind: second.kind, key: second.sourceKey, offsetSeconds: offset ?? 0, scan: second.makeRoll))
+        } else if offset != nil { throw CLIError.usage("--offset adjusts the source specified by --with.") }
+        let reel = command["reel"] != nil
         let draftsDirectory = ProjectDraftStore.draftsDirectory()
         let projectsDirectory = ProjectDraftStore.defaultProjectsDirectory()
         let marksStore = RollMarkStore.standard
@@ -98,9 +107,9 @@ enum DraftPrepareCommands {
             source: resolved.kind, sourceKey: resolved.sourceKey, store: store,
             history: RollHistoryStore.standard, marks: marksStore, limit: limit,
             dryRun: dryRun, now: now,
-            canOpenFile: { GradeEngine.isStill($0) },
+            canOpenFile: { GradeEngine.isStill($0) || GradeEngine.isVideo($0) },
             describeError: { plainFailureReason($0, source: resolved.kind) },
-            makeRoll: resolved.makeRoll,
+            wholeShoot: command["shoot"] != nil || reel, additional: additional, makeRoll: resolved.makeRoll,
             draftExists: {
                 ArrivalDraftMaker.projectExists(id: $0, draftsDirectory: draftsDirectory, projectsDirectory: projectsDirectory)
             },
@@ -110,8 +119,11 @@ enum DraftPrepareCommands {
                         ? LibraryPathKey.normalizedFilePath(url.standardizedFileURL.path) : nil
                 })
                 let prepared = try await ArrivalDraftMaker.createDraft(
-                    sourceTitle: request.source.title, sourcePhrase: request.source.phrase,
+                    sourceTitle: request.sourceTitles.count > 1 ? "Mixed shoot" : request.source.title,
+                    sourcePhrase: request.sourceTitles.count > 1 ? request.sourceTitles.joined(separator: " and ") : request.source.phrase,
                     media: request.files, starredPaths: starredPaths,
+                    companions: request.companions, offsets: request.offsets, ratings: request.items.map(\.rating),
+                    suggestionLimit: request.reason == .shoot ? request.suggestionLimit : nil, reel: reel,
                     fiveStarOnly: request.reason == .fiveStars, skippedIncompleteCount: request.skippedGrowingCount,
                     projectID: request.projectID, look: lookChoice, target: targetChoice, now: request.now,
                     draftsDirectory: draftsDirectory
@@ -139,10 +151,10 @@ enum DraftPrepareCommands {
     }
 
     private static func resolveSource(
-        _ rawFrom: String, command: Invocation, store: ArrivalDraftStore, dryRun: Bool
+        _ rawFrom: String, command: Invocation, store: ArrivalDraftStore, dryRun: Bool, secondary: Bool = false
     ) async throws -> ResolvedSource {
         let lowered = rawFrom.lowercased()
-        if lowered != "card", command["card"] != nil {
+        if !secondary, lowered != "card", command["card"] != nil {
             throw CLIError.usage("--card can only be used with --from card.")
         }
         switch lowered {
@@ -156,7 +168,7 @@ enum DraftPrepareCommands {
         case "iphone":
             return ResolvedSource(
                 kind: .iphone, sourceKey: "iphone",
-                makeRoll: { ArrivalRollScan(roll: try await PhotosCommands.roll(.iphone, kind: .photo)) }
+                makeRoll: { ArrivalRollScan(roll: try await PhotosCommands.roll(.iphone)) }
             )
         case "photos":
             let savedSince = store.photoSince("photos")
@@ -166,13 +178,13 @@ enum DraftPrepareCommands {
                     let sources = CameraHardware.current.photos
                     if dryRun {
                         guard sources.access().canRead else { throw PhotosError.notAllowed }
-                        return ArrivalRollScan(roll: sources.photos(.init(limit: 500, kind: .photo, sinceDate: savedSince)))
+                        return ArrivalRollScan(roll: sources.photos(.init(limit: 500, sinceDate: savedSince)))
                     }
                     if sources.access() == .notAsked {
                         _ = try await PhotosCommands.roll(.photos, limit: 1, kind: .photo)
                     }
                     guard sources.access().canRead else { throw PhotosError.notAllowed }
-                    return ArrivalRollScan(roll: sources.photos(.init(limit: 500, kind: .photo, sinceDate: savedSince)))
+                    return ArrivalRollScan(roll: sources.photos(.init(limit: 500, sinceDate: savedSince)))
                 }
             )
         default:
@@ -221,7 +233,7 @@ enum DraftPrepareCommands {
         var payload: [String: Any] = [
             "source": result.source.rawValue, "sourceKey": result.sourceKey,
             "dryRun": result.dryRun, "created": result.created, "reason": result.plan.reason.rawValue,
-            "chosen": result.plan.chosen.map { ["id": $0.id, "name": $0.name, "taken": $0.taken.description, "rating": $0.rating] as [String: Any] },
+            "chosen": result.plan.chosen.map { ["id": $0.id, "name": $0.name, "taken": $0.taken.description, "rating": $0.rating, "kind": $0.kind.rawValue] as [String: Any] },
             "passedOver": result.plan.passedOver.map(\.id),
             "look": look.cliName ?? NSNull(), "target": target.rawName ?? NSNull(),
         ]
@@ -239,10 +251,13 @@ enum DraftPrepareCommands {
             let desc = ArrivalDraftMaker.describe(
                 sourcePhrase: result.source.phrase, photoCount: result.plan.chosen.count,
                 fiveStarOnly: result.plan.reason == .fiveStars, look: look, target: target,
-                skippedIncompleteCount: result.plan.skippedGrowingCount
+                skippedIncompleteCount: result.plan.skippedGrowingCount, shoot: result.plan.reason == .shoot
             )
             payload["ready"] = desc.ready; payload["missing"] = desc.missing
-            payload["asked"] = desc.asked; payload["decided"] = desc.decided
+            payload["asked"] = desc.asked
+            payload["decided"] = result.plan.reason == .shoot
+                ? "Would copy \(result.plan.chosen.count) captures. Picks and edits are calculated during preparation."
+                : desc.decided
         } else {
             payload["ready"] = false; payload["missing"] = [String]()
             payload["message"] = result.plan.emptyMessage(for: result.source)

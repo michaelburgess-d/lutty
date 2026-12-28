@@ -34,18 +34,21 @@ public struct PickCandidate<ID: Hashable & Sendable>: Sendable {
     public var burst: String?
     /// How good it looks, higher is better. Nil until it is scored.
     public var score: Float?
+    /// When available, a whole-frame comparison that already includes camera stars.
+    public var momentScore: Float?
     /// Blurred, badly exposed or not really a photo.
     public var isWeak: Bool
     /// Already delivered or imported, so it is not asked about again.
     public var isHandled: Bool
 
     public init(_ id: ID, mark: MediaMark = .unmarked, cameraStars: Int = 0, burst: String? = nil, score: Float? = nil,
-                isWeak: Bool = false, isHandled: Bool = false) {
+                isWeak: Bool = false, isHandled: Bool = false, momentScore: Float? = nil) {
         self.id = id
         self.mark = mark
         self.cameraStars = cameraStars
         self.burst = burst
         self.score = score
+        self.momentScore = momentScore
         self.isWeak = isWeak
         self.isHandled = isHandled
     }
@@ -53,7 +56,7 @@ public struct PickCandidate<ID: Hashable & Sendable>: Sendable {
     /// The same picture under another name, such as its place in a list, which is much quicker to look up than a file.
     public func identified<Other>(as other: Other) -> PickCandidate<Other> {
         PickCandidate<Other>(other, mark: mark, cameraStars: cameraStars, burst: burst, score: score, isWeak: isWeak,
-                             isHandled: isHandled)
+                             isHandled: isHandled, momentScore: momentScore)
     }
 }
 
@@ -156,6 +159,7 @@ public enum PickOrder {
     }
 
     private static func isBetter<ID>(_ one: PickCandidate<ID>, than other: PickCandidate<ID>) -> Bool {
+        if let a = one.momentScore, let b = other.momentScore, a != b { return a > b }
         if one.cameraStars != other.cameraStars { return one.cameraStars > other.cameraStars }
         if one.isWeak != other.isWeak { return other.isWeak }
         return (one.score ?? -1) > (other.score ?? -1)

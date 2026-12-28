@@ -8,6 +8,7 @@ import Testing
 @Suite("Arrival drafts", .fastTest, .timeLimit(.minutes(1)))
 struct ArrivalDraftTests {
     enum Case: String, CaseIterable, Sendable, CustomStringConvertible {
+        case mixedShoot
         case sameCardTwiceWithOldFiveStarAndTrimSafety
         case twoCardsSameVolumeName
         case deletedPhotosItemAndUTCTimezoneShift
@@ -40,6 +41,39 @@ struct ArrivalDraftTests {
         let marks = RollMarkStore(file: root.appending(path: "camera-marks.json"))
 
         switch testCase {
+        case .mixedShoot:
+            let shoot = (0..<200).map { i in
+                RollItem(id: "item-\(i)", name: "item-\(i)", kind: i.isMultiple(of: 5) ? .clip : .photo,
+                         taken: CameraClock(milliseconds: UInt64(i * 1000)), rating: i.isMultiple(of: 3) ? 5 : 0)
+            }
+            let full = ArrivalDraftPlanner.plan(items: shoot, marks: [:], handled: [], alreadySent: [], wholeShoot: true)
+            #expect(full.chosen.count == 200 && full.passedOver.isEmpty)
+            #expect(full.chosen.filter { $0.kind == .clip }.count == 40)
+            let photo = RollItem(id: "still", name: "still", kind: .photo, taken: CameraClock(milliseconds: 6000))
+            let clip = RollItem(id: "clip", name: "clip", kind: .clip, taken: CameraClock(milliseconds: 9000))
+            let first = StubRoll(items: [photo], file: root.appending(path: "still.jpg"))
+            let second = StubRoll(items: [clip, photo], file: root.appending(path: "clip.mov"))
+            let other = ArrivalInput(kind: .iphone, key: "iphone", offsetSeconds: -5) { ArrivalRollScan(roll: second) }
+            for pass in 0..<3 {
+                let result = try await ArrivalDraftRunner.prepare(
+                    source: .folder, sourceKey: "folder", store: store, history: history, marks: marks,
+                    limit: 1, dryRun: pass == 0, additional: [other], makeRoll: { ArrivalRollScan(roll: first) },
+                    draftExists: { _ in false }, createDraft: { request in
+                        #expect(request.files.map(\.lastPathComponent) == ["clip.mov", "still.jpg"])
+                        #expect(request.offsets == [-5, 0])
+                        #expect(request.suggestionLimit == 1)
+                        return Self.fakeDraft(for: request, in: root)
+                    })
+                #expect(result.created == (pass == 1))
+                #expect(result.plan.chosen.map(\.id) == (pass == 2 ? [] : ["clip", "still"]))
+                if pass == 0 { #expect(store.snapshot().items.isEmpty) }
+            }
+            let items = store.snapshot().items
+            #expect(items.count == 2)
+            #expect(Set(items.map(\.sourceKey)) == ["folder", "iphone"])
+            #expect(Set(items.compactMap(\.draftID)).count == 1)
+            #expect(store.snapshot().pending.isEmpty)
+
         case .sameCardTwiceWithOldFiveStarAndTrimSafety:
             let tightStore = ArrivalDraftStore(file: root.appending(path: "tight.json"), limit: 2)
             let card = try CardFixture()
@@ -666,10 +700,12 @@ struct ArrivalDraftTests {
             try Data("first".utf8).write(to: earlier)
             try Data("second".utf8).write(to: store.file)
             let savedID = UUID(), abortedID = UUID()
-            try store.beginPending(PendingArrivalDraft(
-                projectID: savedID, source: .card, sourceKey: "card:/a",
-                itemIDs: ["DSC00001-1"], passedOverIDs: ["DSC00002-1"]
-            ))
+            try store.beginPending([
+                PendingArrivalDraft(projectID: savedID, source: .card, sourceKey: "card:/a",
+                                    itemIDs: ["DSC00001-1"], passedOverIDs: ["DSC00002-1"]),
+                PendingArrivalDraft(projectID: savedID, source: .iphone, sourceKey: "iphone",
+                                    itemIDs: ["clip"], passedOverIDs: [])
+            ])
             try store.beginPending(PendingArrivalDraft(
                 projectID: abortedID, source: .folder, sourceKey: "folder:/b",
                 itemIDs: ["IMG_0001-2"], passedOverIDs: []
@@ -688,7 +724,7 @@ struct ArrivalDraftTests {
             )
             await worker.start()
             #expect(store.snapshot().pending.isEmpty)
-            #expect(store.snapshot().handledIDs == ["DSC00001-1", "DSC00002-1"])
+            #expect(store.snapshot().handledIDs == ["DSC00001-1", "DSC00002-1", "clip"])
             await worker.stop()
 
         case .alreadySentPhotoIsNotDrafted:

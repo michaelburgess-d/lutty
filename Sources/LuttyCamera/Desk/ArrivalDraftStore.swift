@@ -228,13 +228,22 @@ public final class ArrivalDraftStore: Sendable {
     }
 
     public func beginPending(_ pending: PendingArrivalDraft) throws {
-        try mutate { c in c.pending.removeAll { $0.projectID == pending.projectID }; c.pending.append(pending) }
+        try beginPending([pending])
+    }
+
+    public func beginPending(_ entries: [PendingArrivalDraft]) throws {
+        let ids = Set(entries.map(\.projectID))
+        try mutate { c in
+            c.pending.removeAll { ids.contains($0.projectID) }
+            c.pending.append(contentsOf: entries)
+        }
     }
 
     public func completePending(projectID: UUID, now: Date = Date()) throws {
         try mutate { c in
-            guard let index = c.pending.firstIndex(where: { $0.projectID == projectID }) else { return }
-            recordCompletion(of: c.pending.remove(at: index), into: &c, now: now)
+            let entries = c.pending.filter { $0.projectID == projectID }
+            c.pending.removeAll { $0.projectID == projectID }
+            for entry in entries { recordCompletion(of: entry, into: &c, now: now) }
         }
     }
 
@@ -255,7 +264,7 @@ public final class ArrivalDraftStore: Sendable {
                 guard checkedIDs.contains(entry.projectID) else { return true }
                 if confirmedIDs.contains(entry.projectID) {
                     recordCompletion(of: entry, into: &c, now: now)
-                    reconciled.append(entry.projectID)
+                    if !reconciled.contains(entry.projectID) { reconciled.append(entry.projectID) }
                 }
                 return false
             }

@@ -6,7 +6,7 @@ import Vision
 /// A burst / near-duplicate stack produced by `CullGrouper`.
 public struct CullGroup: Equatable, Sendable {
     public let id: String
-    /// Members ordered by descending `compositeScore` (best first).
+    /// Members ordered by descending Best Moment score (best first).
     public let members: [URL]
     /// Top-ranked member of the group.
     public let bestURL: URL
@@ -476,7 +476,7 @@ public enum CullGrouper {
         timeWindowSeconds: TimeInterval = defaultTimeWindowSeconds,
         includeSingletons: Bool = false,
         distance: FeatureDistance? = nil,
-        featurePrints: CullFeaturePrintCache? = nil
+        featurePrints: CullFeaturePrintCache? = nil, cameraStars: [URL: Int] = [:]
     ) -> [CullGroup] {
         // Deduplicate, read each analysis once, and partition into dated vs undated.
         var seen: Set<URL> = []
@@ -628,9 +628,13 @@ public enum CullGrouper {
         }
 
         return orderedClusters.enumerated().map { index, entry in
+            var scores: [URL: Float] = [:]
+            for member in entry.urls {
+                scores[member] = analyses[member].map { BestMoment.score($0, stars: cameraStars[member] ?? 0) } ?? -1
+            }
             let sortedMembers = entry.urls.sorted { lhs, rhs in
-                let scoreA = analyses[lhs]?.compositeScore ?? -1
-                let scoreB = analyses[rhs]?.compositeScore ?? -1
+                let scoreA = scores[lhs] ?? -1
+                let scoreB = scores[rhs] ?? -1
                 if scoreA != scoreB { return scoreA > scoreB }
                 let dateA = analyses[lhs]?.captureDate
                 let dateB = analyses[rhs]?.captureDate
@@ -642,11 +646,6 @@ public enum CullGrouper {
                 }
             }
             let best = sortedMembers[0]
-            var scores: [URL: Float] = [:]
-            scores.reserveCapacity(sortedMembers.count)
-            for member in sortedMembers {
-                scores[member] = analyses[member]?.compositeScore ?? 0
-            }
             return CullGroup(
                 id: "group-\(index + 1)",
                 members: sortedMembers,
@@ -1459,6 +1458,7 @@ public enum CullActions {
             let libraryIndex: Int
             let cameraStars: Int
             let quality: Float
+            let momentScore: Float?
             let baseScore: Float
             let captureDate: Date?
             let featurePrintData: Data?
@@ -1484,7 +1484,7 @@ public enum CullActions {
                 url: picture.id,
                 libraryIndex: libraryIndex,
                 cameraStars: stars,
-                quality: quality,
+                quality: quality, momentScore: picture.momentScore,
                 baseScore: suggestBaseScore(compositeScore: quality, cameraStars: stars),
                 captureDate: analysis.captureDate,
                 featurePrintData: analysis.featurePrintData
@@ -1493,7 +1493,9 @@ public enum CullActions {
             if let burst = picture.burst {
                 if let current = burstBest[burst] {
                     let isBetter: Bool
-                    if candidate.cameraStars != current.cameraStars {
+                    if let a = picture.momentScore, let b = current.momentScore, a != b {
+                        isBetter = a > b
+                    } else if candidate.cameraStars != current.cameraStars {
                         isBetter = candidate.cameraStars > current.cameraStars
                     } else if candidate.quality != current.quality {
                         isBetter = candidate.quality > current.quality
