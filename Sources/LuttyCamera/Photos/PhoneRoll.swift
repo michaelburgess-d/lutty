@@ -297,7 +297,7 @@ public final class PhoneRoll: CameraRoll {
             current.savedName = ext.isEmpty ? name : "\(name).\(ext)"
         }
         let item = RollItem(id: RollItem.id(name: name, taken: taken), name: name, kind: .clip, taken: taken,
-                            hasRAW: false, hasJPEG: false, bytes: current.size, canOpen: true)
+                            hasRAW: false, hasJPEG: false, bytes: current.size, canOpen: true, createdAt: pair.anchor.date)
         return (item: item, shot: [current])
     }
 
@@ -315,7 +315,7 @@ public final class PhoneRoll: CameraRoll {
         let hasJPEG = current.kind != .raw
         let canOpen = hasJPEG || shot.contains { $0.isSonyRaw }
         let item = RollItem(id: RollItem.id(name: name, taken: taken), name: name, kind: .photo, taken: taken,
-                            hasRAW: hasRAW, hasJPEG: hasJPEG, bytes: shot.reduce(0) { $0 + $1.size }, canOpen: canOpen)
+                            hasRAW: hasRAW, hasJPEG: hasJPEG, bytes: shot.reduce(0) { $0 + $1.size }, canOpen: canOpen, createdAt: anchor.date)
         return (item: item, shot: shot)
     }
 

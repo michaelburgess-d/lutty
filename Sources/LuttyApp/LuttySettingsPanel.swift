@@ -470,8 +470,13 @@ struct LuttySettingsPanel: View {
         "general.recentFolders.limit",
         ValueScrollChoice.settingKey,
         "appearance.tips.enabled",
+        // Interface › Camera
         "camera.onConnect",
         "camera.importFolder",
+        "camera.drafts.card",
+        "camera.drafts.photos",
+        "camera.drafts.folder.enabled",
+        "camera.drafts.folder.path",
         // Shortcuts › Global Recording Cues
         StopCueChoice.settingKey,
         // Interface › Menu Bar Companion

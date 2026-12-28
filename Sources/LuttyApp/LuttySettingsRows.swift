@@ -655,7 +655,13 @@ struct LuttyRegistrySettingRow: View {
         } else {
             let binding = Binding<Bool>(
                 get: { settings.value(forKey: key)?.boolValue ?? descriptor.defaultValue.boolValue ?? false },
-                set: { _ = try? settings.setValue(.bool($0), forKey: key) }
+                set: { newValue in
+                    if key == ArrivalDraftController.SettingKeys.photos {
+                        workspace.cameraDesk.arrivalDrafts.setPhotosEnabled(newValue)
+                    } else {
+                        _ = try? settings.setValue(.bool(newValue), forKey: key)
+                    }
+                }
             )
             LuttySettingToggleRow(key: key, isOn: binding)
         }

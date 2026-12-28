@@ -1090,7 +1090,9 @@ final class LuttySettings: ObservableObject {
             return value.stringValue ?? ""
         case .optionalString:
             if let text = value.optionalStringValue, !text.isEmpty { return text }
-            return descriptor.key == "export.photosAlbum" ? "None (Recents)" : "Automatic"
+            if descriptor.key == "export.photosAlbum" { return "None (Recents)" }
+            if descriptor.key == "camera.drafts.folder.path" { return "None" }
+            return "Automatic"
         case .stringList:
             let items = value.stringListValue ?? []
             if items.isEmpty { return "None" }
@@ -1162,8 +1164,17 @@ final class LuttySettings: ObservableObject {
             "general.recentFolders.limit",
             ValueScrollChoice.settingKey,
             "appearance.tips.enabled",
+        ])
+    }
+
+    func resetCamera() {
+        _ = try? reset(keys: [
             "camera.onConnect",
             "camera.importFolder",
+            "camera.drafts.card",
+            "camera.drafts.photos",
+            "camera.drafts.folder.enabled",
+            "camera.drafts.folder.path",
         ])
     }
 

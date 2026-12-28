@@ -14,8 +14,10 @@ import stat
 import struct
 import subprocess
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
+from .fixtures import write_jpeg_with_exif
 from .harness import cli_path, scenario
 
 SIMULATED = {"LUTTY_CAMERA": "simulated"}
@@ -436,6 +438,204 @@ def photos_and_iphone(cli, root):
     assert sorted(path.name for path in custom_out.iterdir()) == [
         "IMG_0001 (2).JPG", "IMG_0001.JPG", "IMG_0002.ARW", "IMG_0002.JPG",
     ]
+
+
+@scenario(name="draft-prepare", tier="full", needs_samples=False, needs_ffmpeg=False, tags=("camera", "drafts"))
+def draft_prepare(cli, root):
+    """Plan 192: preparing drafts on arrival from simulated cards, Photos/iPhone, and folders."""
+    projects_dir = root / "projects"
+    drafts_dir = projects_dir / "Drafts"
+    cache_dir = root / "cache"
+    state_dir = root / "state"
+    trash_dir = root / "trash"
+
+    def write_card_jpeg(path, dt_str, stars=None):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write_jpeg_with_exif(path, width=64, height=36, date_original=dt_str, make="SONY", model="ILCE-7CM2")
+        if stars is not None:
+            raw = path.read_bytes()
+            xmp = (
+                b"http://ns.adobe.com/xap/1.0/\x00"
+                + (
+                    '<x:xmpmeta xmlns:x="adobe:ns:meta/">'
+                    '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+                    '<rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/">'
+                    f"<xmp:Rating>{stars}</xmp:Rating>"
+                    "</rdf:Description></rdf:RDF></x:xmpmeta>"
+                ).encode()
+            )
+            segment = b"\xff\xe1" + struct.pack(">H", len(xmp) + 2) + xmp
+            path.write_bytes(raw[:2] + segment + raw[2:])
+        return path
+
+    def base_env(camera_value="simulated-none", photos_access="allowed", extra=None):
+        env = {
+            "LUTTY_PROJECTS_DIR": str(projects_dir),
+            "LUTTY_CACHE_DIR": str(cache_dir),
+            "LUTTY_STATE_DIR": str(state_dir),
+            "LUTTY_TRASH_DIR": str(trash_dir),
+            "LUTTY_CAMERA": camera_value,
+            "LUTTY_PHOTOS": photos_access,
+        }
+        if extra:
+            env.update(extra)
+        return env
+
+    def call_draft(*args, expected=None, camera_value="simulated-none", photos_access="allowed", extra=None):
+        return cli.call(
+            "draft", *args,
+            without_workspace=True,
+            expected=expected,
+            env_overrides=base_env(camera_value=camera_value, photos_access=photos_access, extra=extra),
+        )
+
+    # 1. Settings are registered in `lutty-cli settings` and all start off / null.
+    for key, default_val in [
+        ("camera.drafts.card", False),
+        ("camera.drafts.photos", False),
+        ("camera.drafts.folder.enabled", False),
+        ("camera.drafts.folder.path", None),
+    ]:
+        got = cli.call("settings", "get", key, without_workspace=True, env_overrides=base_env())
+        assert got["value"] == default_val, (key, got)
+
+    # Build a simulated Sony card with one recent 5-star photo, one recent unstarred photo, and one 10-day-old photo.
+    now = datetime.now()
+    recent_1 = (now - timedelta(hours=2)).strftime("%Y:%m:%d %H:%M:%S")
+    recent_2 = (now - timedelta(hours=1)).strftime("%Y:%m:%d %H:%M:%S")
+    old_day = (now - timedelta(days=10)).strftime("%Y:%m:%d %H:%M:%S")
+
+    card = root / "card"
+    (card / "PRIVATE" / "M4ROOT" / "CLIP").mkdir(parents=True, exist_ok=True)
+    p_star = write_card_jpeg(card / "DCIM" / "100MSDCF" / "DSC00001.JPG", recent_1, stars=5)
+    p_plain = write_card_jpeg(card / "DCIM" / "100MSDCF" / "DSC00002.JPG", recent_2)
+    p_old = write_card_jpeg(card / "DCIM" / "100MSDCF" / "DSC00000.JPG", old_day, stars=5)
+    originals = {p: hashlib.sha256(p.read_bytes()).hexdigest() for p in (p_star, p_plain, p_old)}
+
+    # 2. Dry run writes nothing at all (no Drafts folder, no record file).
+    dry = call_draft(
+        "prepare", "--from", "card", "--card", str(card), "--look", "warm", "--target", "whatsapp", "--dry-run",
+        camera_value=f"simulated-storage:{card}",
+    )
+    assert dry["dryRun"] is True and dry["created"] is False and dry["reason"] == "five-stars", dry
+    assert [row["name"] for row in dry["chosen"]] == ["DSC00001"], dry
+    assert not drafts_dir.exists() and not (state_dir / "arrival-drafts.json").exists()
+
+    # 3. Card pulled out before copying two chosen photos leaves no draft and no
+    # hidden staging files; connected again intact makes one complete draft with both photos.
+    pull_card = root / "pull-card"
+    (pull_card / "PRIVATE" / "M4ROOT" / "CLIP").mkdir(parents=True, exist_ok=True)
+    pull_p1 = write_card_jpeg(pull_card / "DCIM" / "100MSDCF" / "DSC00011.JPG", recent_1, stars=5)
+    pull_p2 = write_card_jpeg(pull_card / "DCIM" / "100MSDCF" / "DSC00012.JPG", recent_2, stars=5)
+    originals.update({p: hashlib.sha256(p.read_bytes()).hexdigest() for p in (pull_p1, pull_p2)})
+    call_draft(
+        "prepare", "--from", "card", "--card", str(pull_card), "--look", "warm", "--target", "whatsapp",
+        camera_value=f"simulated-storage:{pull_card}",
+        extra={"LUTTY_TEST_ARRIVAL_PULL_CARD": "1"},
+        expected=("E_IO", 1),
+    )
+    if drafts_dir.exists():
+        assert list(drafts_dir.iterdir()) == [], list(drafts_dir.iterdir())
+    reconnected = call_draft(
+        "prepare", "--from", "card", "--card", str(pull_card), "--look", "warm", "--target", "whatsapp",
+        camera_value=f"simulated-storage:{pull_card}",
+    )
+    assert reconnected["created"] is True and len(reconnected["chosen"]) == 2, reconnected
+
+    # 4. Card with an old 5-star photo + two recent photos: Pass 1 drafts only the recent 5-star photo, and Pass 2
+    # keeps the persisted 7-day floor so the old 5-star photo is never drafted.
+    before_card_count = len(call_draft("list")["drafts"])
+    first = call_draft(
+        "prepare", "--from", "card", "--card", str(card), "--look", "warm", "--target", "whatsapp",
+        camera_value=f"simulated-storage:{card}",
+    )
+    assert first["created"] is True and first["ready"] is True and first["reason"] == "five-stars", first
+    assert [row["name"] for row in first["chosen"]] == ["DSC00001"], first
+    first_pkg = Path(first["draft"]["path"])
+    assert first_pkg.is_dir() and (first_pkg / "draft.json").is_file()
+    draft_json = json.loads((first_pkg / "draft.json").read_text())
+    assert set(draft_json.keys()) == {"asked", "decided", "ready"} and draft_json["ready"] is True, draft_json
+    export_json = json.loads((first_pkg / "export.json").read_text())
+    assert export_json["mediaEdit"]["photoPresetID"] == "whatsapp", export_json
+    assert export_json["mediaEdit"]["aspect"] == "keep" and export_json["mediaEdit"].get("dpi") is None, export_json
+    copied_media = list((first_pkg / "media").glob("*.JPG"))
+    assert len(copied_media) == 1 and hashlib.sha256(copied_media[0].read_bytes()).hexdigest() == originals[p_star]
+
+    second = call_draft(
+        "prepare", "--from", "card", "--card", str(card), "--look", "warm", "--target", "whatsapp",
+        camera_value=f"simulated-storage:{card}",
+    )
+    assert second["created"] is False and second["reason"] == "already-handled", second
+    assert len(call_draft("list")["drafts"]) == before_card_count + 1
+
+    # 5. `--list` and `--forget` inspect and clear handled items.
+    listed = call_draft("prepare", "--list")
+    assert listed["count"] >= 2, listed
+    star_id = first["chosen"][0]["id"]
+    assert call_draft("prepare", "--forget", star_id)["forgotten"] is True
+
+    # 6. A stop after saving the draft and before writing the record makes one draft, not two.
+    crash_folder = root / "crash-folder"
+    p_crash = write_card_jpeg(crash_folder / "IMG_3001.JPG", recent_2)
+    originals[p_crash] = hashlib.sha256(p_crash.read_bytes()).hexdigest()
+    before_crash_count = len(call_draft("list")["drafts"])
+    call_draft(
+        "prepare", "--from", str(crash_folder), "--look", "warm", "--target", "whatsapp",
+        extra={"LUTTY_TEST_ARRIVAL_STOP_BEFORE_RECORD": "1"},
+        expected=("E_OPERATION", 1),
+    )
+    assert len(call_draft("list")["drafts"]) == before_crash_count + 1
+    recovered = call_draft("prepare", "--from", str(crash_folder), "--look", "warm", "--target", "whatsapp")
+    assert recovered["created"] is False and len(recovered.get("reconciledDraftIDs", [])) == 1, recovered
+    assert len(call_draft("list")["drafts"]) == before_crash_count + 1
+
+    # 7. Missing remembered look and target still makes a draft, marked not ready, stating what is missing.
+    missing_folder = root / "missing-prefs"
+    p_missing = write_card_jpeg(missing_folder / "IMG_3002.JPG", recent_2)
+    originals[p_missing] = hashlib.sha256(p_missing.read_bytes()).hexdigest()
+    unready = call_draft("prepare", "--from", str(missing_folder))
+    assert unready["created"] is True and unready["ready"] is False, unready
+    assert set(unready["missing"]) == {"look", "target"}, unready
+    assert "Missing:" in unready["decided"], unready
+
+    # 8. Two processes at once on the same folder make one draft; Instagram preset sets Fill Frame aspect.
+    race_folder = root / "race-folder"
+    p_race = write_card_jpeg(race_folder / "IMG_3003.JPG", recent_2)
+    originals[p_race] = hashlib.sha256(p_race.read_bytes()).hexdigest()
+    race_env = cli.env(base_env())
+    cmd = [cli.binary, "--json", "draft", "prepare", "--from", str(race_folder), "--look", "warm", "--target", "instagram-feed"]
+    proc_a = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=race_env)
+    proc_b = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=race_env)
+    out_a, err_a = proc_a.communicate(timeout=30)
+    out_b, err_b = proc_b.communicate(timeout=30)
+    assert proc_a.returncode == 0 and proc_b.returncode == 0, (out_a, err_a, out_b, err_b)
+    res_a = json.loads(out_a)["result"]
+    res_b = json.loads(out_b)["result"]
+    created_results = [r for r in (res_a, res_b) if r["created"]]
+    assert len(created_results) == 1, (res_a, res_b)
+    ig_export = json.loads((Path(created_results[0]["draft"]["path"]) / "export.json").read_text())
+    assert ig_export["mediaEdit"]["photoPresetID"] == "instagram-feed" and ig_export["mediaEdit"]["aspect"] == "set", ig_export
+
+    # 9. Files that arrived afterwards (e.g. while closed) are found.
+    p_later = write_card_jpeg(race_folder / "IMG_3004.JPG", (now - timedelta(minutes=5)).strftime("%Y:%m:%d %H:%M:%S"))
+    originals[p_later] = hashlib.sha256(p_later.read_bytes()).hexdigest()
+    later = call_draft("prepare", "--from", str(race_folder), "--look", "warm", "--target", "whatsapp")
+    assert later["created"] is True and [row["name"] for row in later["chosen"]] == ["IMG_3004"], later
+
+    # 10. Simulated Apple Photos & iPhone (allowed, refused, and --dry-run not-asked), and drone card refused.
+    call_draft("prepare", "--from", "photos", "--dry-run", photos_access="not-asked", expected=("E_PHOTOS_ACCESS", 1))
+    photos_res = call_draft("prepare", "--from", "photos", "--look", "warm", "--target", "whatsapp")
+    assert photos_res["created"] is True and photos_res["source"] == "photos", photos_res
+    call_draft("prepare", "--from", "photos", photos_access="refused", expected=("E_PHOTOS_ACCESS", 1))
+    call_draft("prepare", "--from", "iphone", photos_access="refused", expected=("E_IPHONE_LOCKED", 1))
+
+    drone_card = root / "drone-card"
+    (drone_card / "DCIM" / "DJI_001").mkdir(parents=True, exist_ok=True)
+    call_draft("prepare", "--from", "card", "--card", str(drone_card), expected=("E_CARD", 1))
+
+    # 11. Every original photo is unchanged byte for byte afterwards.
+    for path, digest_before in originals.items():
+        assert hashlib.sha256(path.read_bytes()).hexdigest() == digest_before, path
 
 
 @scenario(name="dji-drone-card", tier="full", tags=("camera",))

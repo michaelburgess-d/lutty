@@ -28,6 +28,7 @@ public final class ImageCaptureConnector: NSObject, CameraConnector, ICDeviceBro
         var phones: [PhoneLink] = []
         var count = 0
         var watcher: (@Sendable ([FoundCamera]) -> Void)?
+        var phoneWatchers: [UUID: AsyncStream<Bool>.Continuation] = [:]
     }
 
     private let state = OSAllocatedUnfairLock(uncheckedState: State())
@@ -35,7 +36,12 @@ public final class ImageCaptureConnector: NSObject, CameraConnector, ICDeviceBro
     public override init() { super.init() }
 
     deinit {
-        let browser = state.withLockUnchecked { $0.browser }
+        let (browser, phoneWatchers) = state.withLockUnchecked { state -> (ICDeviceBrowser?, [AsyncStream<Bool>.Continuation]) in
+            let watchers = Array(state.phoneWatchers.values)
+            state.phoneWatchers = [:]
+            return (state.browser, watchers)
+        }
+        phoneWatchers.forEach { $0.finish() }
         guard let browser else { return }
         DispatchQueue.main.async { browser.stop() }
     }
@@ -86,9 +92,13 @@ public final class ImageCaptureConnector: NSObject, CameraConnector, ICDeviceBro
             return true
         }
         guard isOurs else {
-            // Nobody is told. Connecting a phone changes nothing until the person asks for its photos.
+            // Connecting a phone never opens a session or notifies the Camera Desk; only explicit phone watchers hear it.
             if Self.isPhone(vendor: Int(camera.usbVendorID), transport: camera.transportType) {
-                state.withLockUnchecked { $0.phones.append(PhoneLink(camera)) }
+                let (watchers, available) = state.withLockUnchecked { state -> ([AsyncStream<Bool>.Continuation], Bool) in
+                    state.phones.append(PhoneLink(camera))
+                    return (Array(state.phoneWatchers.values), !state.phones.isEmpty)
+                }
+                watchers.forEach { $0.yield(available) }
             }
             return
         }
@@ -96,13 +106,14 @@ public final class ImageCaptureConnector: NSObject, CameraConnector, ICDeviceBro
     }
 
     public func deviceBrowser(_ browser: ICDeviceBrowser, didRemove device: ICDevice, moreGoing: Bool) {
-        let gone = state.withLockUnchecked { state in
+        let (gone, watchers, available) = state.withLockUnchecked { state -> ([PhoneLink], [AsyncStream<Bool>.Continuation], Bool) in
             state.devices.removeAll { $0.camera === device }
             let gone = state.phones.filter { $0.isFor(device) }
             state.phones.removeAll { $0.isFor(device) }
-            return gone
+            return (gone, gone.isEmpty ? [] : Array(state.phoneWatchers.values), !state.phones.isEmpty)
         }
         gone.forEach { $0.markGone() }
+        watchers.forEach { $0.yield(available) }
         publish()
     }
 
@@ -129,6 +140,21 @@ public final class ImageCaptureConnector: NSObject, CameraConnector, ICDeviceBro
 
     /// True when an iPhone or iPad is currently connected by USB. Opens no session.
     var hasPhone: Bool { state.withLockUnchecked { !$0.phones.isEmpty } }
+
+    /// Reports whether an iPhone or iPad is connected by USB, starting with the current value. Opens no session.
+    func phoneAvailability() -> AsyncStream<Bool> {
+        let (stream, continuation) = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let id = UUID()
+        continuation.onTermination = { [weak self] _ in
+            self?.state.withLockUnchecked { _ = $0.phoneWatchers.removeValue(forKey: id) }
+        }
+        state.withLockUnchecked { state in
+            state.phoneWatchers[id] = continuation
+            continuation.yield(!state.phones.isEmpty)
+        }
+        startBrowsing()
+        return stream
+    }
 
     /// The connected phone, or an error once `limit` has passed without one. macOS takes a moment to list it.
     func phone(within limit: Duration) async throws -> PhoneLink {
