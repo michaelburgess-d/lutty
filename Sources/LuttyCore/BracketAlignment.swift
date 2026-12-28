@@ -14,6 +14,16 @@ public enum BracketAlignment {
         _ pixels: [SIMD3<Float>], to reference: [SIMD3<Float>],
         width: Int, height: Int, exposureRatio: Float
     ) throws -> (pixels: [SIMD3<Float>], dx: Int, dy: Int, confidence: Float)? {
+        // Moving-photo stacks crop to an integer rectangle.
+        guard let match = try alignBurst(pixels, to: reference, width: width, height: height,
+                                         exposureRatio: exposureRatio, fractional: false) else { return nil }
+        return (match.pixels, Int(match.dx), Int(match.dy), match.confidence)
+    }
+
+    static func alignBurst(
+        _ pixels: [SIMD3<Float>], to reference: [SIMD3<Float>],
+        width: Int, height: Int, exposureRatio: Float, fractional: Bool = true
+    ) throws -> (pixels: [SIMD3<Float>], dx: Float, dy: Float, confidence: Float)? {
         try Task.checkCancellation()
         let (count, overflow) = width.multipliedReportingOverflow(by: height)
         guard !overflow, width >= 6, height >= 6, count == pixels.count,
@@ -23,27 +33,56 @@ public enum BracketAlignment {
         let ry = min(32, height / 6)
         guard let (dx, dy, confidence) = try translation(
             width: width, height: height, exposureRatio: exposureRatio,
-            horizontal: -rx...rx, vertical: -ry...ry,
+            horizontal: -rx...rx, vertical: -ry...ry, fractional: fractional,
             reference: { reference[$0] }, source: { pixels[$0] }
         ) else { return nil }
         if dx == 0 && dy == 0 { return (pixels, dx, dy, confidence) }
 
         var aligned = Array(repeating: SIMD3<Float>(repeating: .nan), count: count)
-        for y in max(0, -dy)..<min(height, height - dy) {
+        let sampler = Sampler(offset: SIMD2(dx, dy), width: width, height: height)
+        for y in sampler.rows {
             try Task.checkCancellation()
-            let start = y * width + max(0, -dx)
-            let source = start + dy * width + dx
-            let length = width - abs(dx)
-            aligned[start..<(start + length)] = pixels[source..<(source + length)]
+            for x in sampler.columns {
+                let p = y * width + x
+                aligned[p] = sampler.sample(p) { pixels[$0] }
+            }
         }
         return (aligned, dx, dy, confidence)
     }
 
+    /// Precompute the bilinear footprint once per frame. Only read taps
+    /// with nonzero weight, including at the last row and column.
+    struct Sampler {
+        let columns, rows: Range<Int>
+        private let start, strideY: Int
+        private let fx, fy: Float
+
+        init(offset: SIMD2<Float>, width: Int, height: Int) {
+            let x = Int(offset.x.rounded(.down)), y = Int(offset.y.rounded(.down))
+            fx = offset.x - Float(x)
+            fy = offset.y - Float(y)
+            start = y * width + x
+            strideY = width
+            columns = max(0, -x)..<min(width, width - Int(offset.x.rounded(.up)))
+            rows = max(0, -y)..<min(height, height - Int(offset.y.rounded(.up)))
+        }
+
+        @inline(__always)
+        func sample(_ index: Int, source: (Int) -> SIMD3<Float>) -> SIMD3<Float> {
+            func row(_ p: Int) -> SIMD3<Float> {
+                let a = source(p)
+                return fx == 0 ? a : a + (source(p + 1) - a) * fx
+            }
+            let a = row(index + start)
+            return fy == 0 ? a : a + (row(index + start + strideY) - a) * fy
+        }
+    }
+
     static func translation(
         width: Int, height: Int, exposureRatio: Float,
-        horizontal: ClosedRange<Int>, vertical: ClosedRange<Int>,
+        horizontal: ClosedRange<Int>, vertical: ClosedRange<Int>, fractional: Bool = true,
         reference: (Int) -> SIMD3<Float>, source: (Int) -> SIMD3<Float>
-    ) throws -> (dx: Int, dy: Int, confidence: Float)? {
+    ) throws -> (dx: Float, dy: Float, confidence: Float)? {
         let rx = max(abs(horizontal.lowerBound), abs(horizontal.upperBound))
         let ry = max(abs(vertical.lowerBound), abs(vertical.upperBound))
         guard width > 2 * rx, height > 2 * ry else { return nil }
@@ -77,19 +116,23 @@ public enum BracketAlignment {
 
         var best = Float.infinity
         var second = Float.infinity
+        let margin = 0.015 * Float(samples.count)
+        var candidates: [(x: Int, y: Int, loss: Float)] = []
         var dx = 0
         var dy = 0
         for j in vertical {
             try Task.checkCancellation()
             for i in horizontal {
+                let cutoff = max(second, best + margin, best / 0.9)
                 let offset = j * width + i
                 var loss: Float = 0
                 for sample in samples {
                     let value = luminance(source(sample.index + offset)) * sourceGain
                     let error = abs(value - sample.signal) * sample.weight
                     loss += error.isFinite ? min(1, error) : 1
-                    if loss >= second { break }
+                    if loss > cutoff { break }
                 }
+                if loss <= cutoff { candidates.append((i, j, loss)) }
                 if loss < best {
                     second = best
                     best = loss
@@ -101,14 +144,53 @@ public enum BracketAlignment {
             }
         }
 
+        var shift = SIMD2(Float(dx), Float(dy))
+        // Half-pixel shifts can tie adjacent integer sites. Refine before
+        // testing separation, but never resolve a repeated pattern by chance.
+        if fractional && best > 0 {
+            guard !candidates.contains(where: {
+                (abs($0.x - dx) > 1 || abs($0.y - dy) > 1)
+                    && ($0.loss - best <= margin || best >= 0.9 * $0.loss)
+            }) else { return nil }
+            let coarse = best
+            for step: Float in [0.5, 0.25, 0.125, 0.0625] {
+                try Task.checkCancellation()
+                let center = shift
+                for j in -1...1 {
+                    for i in -1...1 where i != 0 || j != 0 {
+                        let trial = center + SIMD2(Float(i), Float(j)) * step
+                        guard trial.x >= Float(horizontal.lowerBound), trial.x <= Float(horizontal.upperBound),
+                              trial.y >= Float(vertical.lowerBound), trial.y <= Float(vertical.upperBound) else { continue }
+                        let sampler = Sampler(offset: trial, width: width, height: height)
+                        var loss: Float = 0
+                        for sample in samples {
+                            let value = luminance(sampler.sample(sample.index, source: source)) * sourceGain
+                            let error = abs(value - sample.signal) * sample.weight
+                            loss += error.isFinite ? min(1, error) : 1
+                            if loss >= best { break }
+                        }
+                        if loss < best {
+                            best = loss
+                            shift = trial
+                        }
+                    }
+                }
+            }
+            // Avoid softening an integer match for a marginal noise reduction.
+            if best >= coarse * 0.95 {
+                best = coarse
+                shift = SIMD2(Float(dx), Float(dy))
+            }
+        }
+
         // Require both agreement and a distinct minimum. Confidence measures
         // separation from the runner-up, discounted by residual disagreement.
         let mean = best / Float(samples.count)
-        guard mean < 0.45, second - best > 0.015 * Float(samples.count),
+        guard mean < 0.45, second - best > margin,
               best < 0.9 * second else { return nil }
         let confidence = (1 - mean) * (1 - best / second)
         try Task.checkCancellation()
-        return (dx, dy, confidence)
+        return (shift.x, shift.y, confidence)
     }
 
     private static func luminance(_ rgb: SIMD3<Float>) -> Float {

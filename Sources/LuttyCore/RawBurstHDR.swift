@@ -17,8 +17,8 @@ enum RawBurstHDR {
                 registrations.append(.init(dx: 0, dy: 0, confidence: 1, measuredRatio: 1))
                 continue
             }
-            guard let match = try BracketAlignment.align(images[i], to: images[index], width: width,
-                                                         height: height, exposureRatio: ratios[i]) else {
+            guard let match = try BracketAlignment.alignBurst(images[i], to: images[index], width: width,
+                                                              height: height, exposureRatio: ratios[i]) else {
                 throw LuttyError.message("Cannot align to the selected HDR reference.")
             }
             let measured = try BracketProof.measuredRatio(match.pixels, reference: images[index], expected: ratios[i])

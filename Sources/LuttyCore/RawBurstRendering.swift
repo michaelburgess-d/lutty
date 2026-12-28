@@ -6,7 +6,7 @@ extension RawBurstDevelopment {
     /// Top-first strips share a motion halo on each side. Only the interior
     /// reaches the bitmap, so a motion guard can cross a strip boundary.
     static func render(_ buffers: [[Pixel]], width: Int, height: Int, plan: Plan,
-                       stripRows: Int? = nil) throws -> (CIImage, [SIMD2<Int>]) {
+                       stripRows: Int? = nil) throws -> (CIImage, [SIMD2<Float>]) {
         let (offsets, limits) = try refine(buffers, width: width, height: height, plan: plan)
         guard let space = CGColorSpace(name: CGColorSpace.extendedLinearSRGB) else {
             throw LuttyError.message("Linear sRGB is unavailable.")
@@ -27,13 +27,13 @@ extension RawBurstDevelopment {
                 let rows = bottom - top
                 func strip(_ index: Int) throws -> [RGB] {
                     let frame = buffers[index], shift = offsets[index]
+                    let sampler = BracketAlignment.Sampler(offset: shift, width: width, height: height)
                     var pixels = [RGB](repeating: RGB(repeating: .nan), count: width * rows)
                     for y in top..<bottom {
                         try Task.checkCancellation()
-                        let sy = y + shift.y
-                        guard (0..<height).contains(sy) else { continue }
-                        for x in max(0, -shift.x)..<min(width, width - shift.x) {
-                            let value = rgb(frame[sy * width + x + shift.x])
+                        guard sampler.rows.contains(y) else { continue }
+                        for x in sampler.columns {
+                            let value = sampler.sample(y * width + x) { rgb(frame[$0]) }
                             guard value.x.isFinite, value.y.isFinite, value.z.isFinite else {
                                 throw BracketFusion.Failure.invalidSample
                             }

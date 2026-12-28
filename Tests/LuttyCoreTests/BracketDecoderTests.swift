@@ -1,5 +1,6 @@
 import CoreImage
 import Foundation
+import Foundation
 import ImageIO
 import LuttyTestSupport
 import Testing
@@ -59,6 +60,51 @@ struct BracketDecoderTests {
                                               width: result.width, height: result.height, shortRatio: 0.25, longRatio: 4)
         #expect(proof.short.dx == 0 && proof.short.dy == 0)
         #expect(proof.long.dx == 0 && proof.long.dy == 0)
+    }
+
+    @Test(.fastTest)
+    func fractionalShiftRecoversWindowDetailAcrossStrips() throws {
+        typealias Burst = RawBurstDevelopment
+        let w = 64, h = 36
+        // Only the short exposure resolves the bright stripes. Vary the
+        // spacing below them so the surrounding wall identifies the shift.
+        func scene(_ x: Float, _ y: Float) -> Float {
+            if y < 7 { return 2 + 0.6 * sin(0.8 * x) }
+            let horizontal = sin(0.009 * x * x + 0.13 * y)
+            let vertical = cos(0.021 * y * y - 0.23 * x)
+            return 0.13 + 0.05 * horizontal + 0.05 * vertical
+        }
+        func frame(_ ratio: Float, dx: Float = 0, dy: Float = 0) -> [Burst.Pixel] {
+            (0..<(w * h)).map { i in
+                let level = scene(Float(i % w) - dx, Float(i / w) - dy)
+                let v = Float16(min(1, level * ratio))
+                return Burst.Pixel(v, v, v, 1)
+            }
+        }
+        let frames = [frame(1), frame(0.25, dx: 1.5, dy: -0.25), frame(4)]
+        let decoded = frames.map { $0.map(Burst.rgb) }
+        let proof = try BracketProof.compare(short: decoded[1], reference: decoded[0], long: decoded[2],
+                                             width: w, height: h, shortRatio: 0.25, longRatio: 4)
+        #expect(abs(proof.short.dx - 1.5) <= 0.0625)
+        #expect(abs(proof.short.dy + 0.25) <= 0.0625)
+        let plan = Burst.Plan(reference: 0, ratios: [1, 0.25, 4], offsets: [.zero, SIMD2(0.75, -0.125), .zero],
+                              width: w / 2, height: h / 2)
+        let (master, offsets) = try Burst.render(frames, width: w, height: h, plan: plan, stripRows: 3)
+        let renderer = try BracketDecoder.Renderer()
+        let pixels = try renderer.native(master, width: w, height: h)
+        let comparison = try renderer.native(proof.comparison, width: w * 2, height: h)
+        #expect(abs(offsets[1].x - 1.5) <= 0.0625)
+        #expect(abs(offsets[1].y + 0.25) <= 0.0625)
+        #expect(pixels[0] == frames[0][0])
+        #expect(pixels[3 * w + w - 2] == frames[0][3 * w + w - 2])
+        for y in 2...4 {
+            for x in 2..<(w - 2) {
+                let value = Float(pixels[y * w + x].x)
+                #expect(abs(value - scene(Float(x), Float(y))) < 0.09)
+                let mapped = 1 - 0.25 / value
+                #expect(abs(Float(comparison[y * 2 * w + w + x].x) - mapped) < 0.005)
+            }
+        }
     }
 
     @Test(.fastTest)
