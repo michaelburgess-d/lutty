@@ -289,6 +289,7 @@ struct Command {
               values: ["per-job-usd", "period-usd", "period-days"]),
         .init("generate key-status"),
         .init("timeline list"),
+        .init("timeline covers [JSON] [--track ID] [--from SECONDS]", 0...1, values: ["track", "from"]),
         .init("timeline inspect [--file PATH]", values: ["file"]),
         .init("timeline split SECONDS", 1...1),
         .init("timeline speed ID|INDEX RATE [--pitch keep|varispeed|mute] [--method auto|nearest|blend|optical-flow] [--retime-overlays]", 2...2,

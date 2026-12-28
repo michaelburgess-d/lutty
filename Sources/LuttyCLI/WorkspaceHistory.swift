@@ -620,7 +620,7 @@ struct WorkspaceHistory: Codable {
                  "style layers move", "style layers remove",
                  "mask set", "mask click", "mask correct", "mask track", "mask duplicate-inverted", "mask track-brush", "mask clear": self = .styles
             case "audio set", "audio preset", "audio match", "audio replace set", "audio replace remove": self = .audio
-            case "timeline split", "timeline speed", "timeline volume", "timeline level-dialogue", "timeline ramp", "timeline conform", "timeline freeze",
+            case "timeline covers", "timeline split", "timeline speed", "timeline volume", "timeline level-dialogue", "timeline ramp", "timeline conform", "timeline freeze",
                  "timeline trim", "timeline remove-cut", "timeline close-gap", "timeline delete", "timeline reset",
                  "timeline transition set", "timeline transition clear", "timeline audio-split set",
                  "shots split", "media moments keep-only", "transcript apply":
@@ -1708,6 +1708,7 @@ struct WorkspaceHistory: Codable {
                     guard !overflow else { throw CLIError.failed("E_HISTORY", "Workspace edit history is out of sequence numbers.") }
                     history.sequence = nextSequence
                     let label: String = switch id {
+                    case "timeline covers": "Remove Regions"
                     case "timeline speed": "Set Speed"
                     case "timeline volume": Self.timelineVolumeLabel(for: command)
                     case "timeline level-dialogue": "Level Dialogue"
@@ -1772,6 +1773,7 @@ struct WorkspaceHistory: Codable {
                 guard !overflow else { throw CLIError.failed("E_HISTORY", "Workspace edit history is out of sequence numbers.") }
                 history.sequence = nextSequence
                 let fieldLabel: String? = switch id {
+                case "timeline covers": "Remove Regions"
                 case "timeline volume": Self.timelineVolumeLabel(for: command)
                 case "timeline level-dialogue": "Level Dialogue"
                 case "transcript apply":

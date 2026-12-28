@@ -4,6 +4,8 @@ import Foundation
 import ImageIO
 import LuttyCore
 import LuttyTimeline
+import LuttyWorkflow
+import LuttyComposite
 
 extension WorkspaceOperation {
     mutating func editAudio() async throws -> (Any, WorkspaceState?) {
@@ -156,13 +158,43 @@ extension WorkspaceOperation {
 
     mutating func editTimeline() async throws -> (Any, WorkspaceState?) {
         let video = try state.video()
+        var decision = state.decision(video.path)
+        var timeline = decision.timeline ?? TimelineEdits()
+        let previous = timeline
+        if id == "timeline covers" {
+            if let raw = args.first {
+                do {
+                    timeline.covers = try JSONDecoder().decode([VideoCover].self, from: Data(raw.utf8))
+                    try VideoCover.validate(timeline.covers)
+                } catch {
+                    throw CLIError.usage("Expected an array of covers with id, start, end, style (solid or blur), enabled and points (seconds, x, y, width, height in original top-left fractions).")
+                }
+            }
+            var response: [String: Any] = ["file": video.path]
+            if let target = command["track"] {
+                guard let index = timeline.covers.firstIndex(where: { $0.id == target }) else {
+                    throw CLIError.usage("Unknown cover ID.")
+                }
+                let cover = timeline.covers[index].editable
+                let start = try command["from"].map { try command.number($0, in: cover.start...cover.end, label: "from") }
+                let source = URL(fileURLWithPath: VirtualCopyKey.sourcePath(of: video.path))
+                let result = try await cover.tracked(url: source, from: start ?? cover.start)
+                timeline.covers[index] = VideoCover(result.cover)
+                try VideoCover.validate(timeline.covers)
+                response["reviewFrom"] = result.reviewFrom
+            } else if command["from"] != nil {
+                throw CLIError.usage("--from requires --track ID.")
+            }
+            response["covers"] = try json(timeline.covers)
+            guard timeline != previous else { return (response, nil) }
+            decision.timeline = timeline
+            state.decisions[video.path] = decision
+            return (response, state)
+        }
         let frames = try await VideoFrameTimeline.load(from: video)
         let sourceTime = await frames.durationTime
         let sourceDuration = sourceTime.seconds
         let sourceFPS = await frames.fps
-        var decision = state.decision(video.path)
-        var timeline = decision.timeline ?? TimelineEdits()
-        let previous = timeline
         let before = if timeline.hasRetimeEdits {
             try await frames.retimedSegments(for: timeline)
         } else {

@@ -261,7 +261,7 @@ public enum MissingMediaResolver {
         if let retouchOperations = edit.retouchOperations, !retouchOperations.isEmpty { return false }
         if let layers = edit.styleLayers, !layers.isEmpty { return false }
         if let overlays = edit.textOverlays, !overlays.isEmpty { return false }
-        if let timeline = edit.timeline, timeline.hasEdits { return false }
+        if let timeline = edit.timeline, timeline.hasEdits || !timeline.covers.isEmpty { return false }
         if let shotGrades = edit.shotGrades, !shotGrades.isEmpty { return false }
         if let audio = edit.audio, !audio.isNeutral { return false }
         if let stabilisation = edit.stabilisation, !stabilisation.isDefault { return false }

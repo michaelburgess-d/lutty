@@ -87,6 +87,51 @@ struct VideoFXParityTests {
         return lowest
     }
 
+    @Test func coversFollowSourceFramesAcrossCutsAndAutomation() throws {
+        let engine = GradeEngine()
+        let image = Self.makeSyntheticFrame()
+        let point = VideoCover.Point(seconds: 1, x: 0, y: 0, width: 0.5, height: 0.5)
+        let solid = VideoCover(id: "notice", start: 1, end: 1.5, style: .solid, enabled: true, points: [point])
+        let blur = VideoCover(id: "chat", start: 1.25, end: 1.75, style: .blur, enabled: true, points: [point])
+        var edited = Grade()
+        edited.timeline.covers = [solid, blur]
+        let step = try #require(try AutomationStep.capture(before: Grade(), after: edited, title: "Remove Regions"))
+        let recipe = try AutomationWorkflow(name: "Covers", steps: [step]).prepared(availableStyles: [:])
+        var target = Grade()
+        var disabled = solid
+        disabled.id = "bypassed"
+        disabled.enabled = false
+        disabled.end = 2
+        target.timeline.covers = [disabled]
+        var grade = try recipe.apply(to: target, isVideo: true, sourceDuration: 2)
+        #expect(grade.timeline.covers == [disabled, solid, blur])
+        _ = grade.timeline.split(at: 0.5, sourceDuration: 2)
+        let first = try #require(grade.timeline.segments(sourceDuration: 2).first)
+        try #require(grade.timeline.delete(segmentID: first.id, sourceDuration: 2) == true)
+        let original = Self.renderRGBAf(engine.render(image, with: Grade()), using: engine)
+        for tick in [23, 24, 30, 35, 36, 41, 42] {
+            let time = Double(tick) / 24 - 0.5
+            let seconds = try #require(grade.timeline.sourceTime(at: time, sourceDuration: 2))
+            let sample = CMTime(seconds: seconds, preferredTimescale: 24)
+            let preview = engine.render(image, with: grade, at: time, sourceTime: sample)
+            let export = ProductionExport.render(image, plan: Self.plan, grade: grade, engine: engine,
+                                                 opaque: true, time: time, sourceTime: sample)
+            let pixels = Self.renderRGBAf(preview, using: engine)
+            #expect(Self.maxChannelDiff(pixels, Self.renderRGBAf(export, using: engine)) <= Self.maxAllowedChannelDiff)
+            let inside = (28 * Self.width + 8) * 4
+            let outside = (8 * Self.width + 8) * 4
+            #expect(abs(pixels[outside] - original[outside]) < 0.001)
+            if (24..<36).contains(tick) {
+                #expect(pixels[inside] < 0.01)
+            } else if (36..<42).contains(tick) {
+                #expect(pixels[inside] > 0.1)
+                #expect(Self.maxChannelDiff(pixels, original) > 0.02)
+            } else {
+                #expect(Self.maxChannelDiff(pixels, original) < 0.001)
+            }
+        }
+    }
+
     // MARK: - 1. Transition Preview == Export Parity (All 9 Kinds)
 
     @Test func allNineTransitionsMatchBetweenPreviewAndExport() throws {
