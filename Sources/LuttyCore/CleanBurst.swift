@@ -6,7 +6,8 @@ package enum CleanBurst {
     typealias RGB = SIMD3<Float>
 
     package static func merge(
-        _ frames: [[SIMD3<Float>]], width: Int, height: Int, times: [Double]? = nil
+        _ frames: [[SIMD3<Float>]], width: Int, height: Int, times: [Double]? = nil,
+        referenceIndex: Int? = nil, portrait: Bool = false
     ) throws -> (pixels: [SIMD3<Float>], referenceIndex: Int, motionPixels: Int) {
         try Task.checkCancellation()
         guard (3...8).contains(frames.count), (6...1536).contains(width),
@@ -20,8 +21,13 @@ package enum CleanBurst {
             throw LuttyError.message("Invalid burst exposure times.")
         }
         var best = -Double.infinity
-        var index = 0
-        for i in frames.indices where exposures[i] == shortest {
+        if let referenceIndex {
+            guard frames.indices.contains(referenceIndex), exposures[referenceIndex] == shortest else {
+                throw LuttyError.message("Choose a short exposure for Night.")
+            }
+        }
+        var index = referenceIndex ?? 0
+        for i in frames.indices where referenceIndex == nil && exposures[i] == shortest {
             let score = try sharpness(frames[i], width: width)
             if score > best {
                 best = score
@@ -53,7 +59,7 @@ package enum CleanBurst {
             }
             let limit = tolerance(samples, reference)
             try accumulate(samples, reference: reference, width: width, height: height,
-                           rows: top..<bottom, columns: left..<right, limit: limit,
+                           rows: top..<bottom, columns: left..<right, limit: limit, radius: portrait ? 3 : 1,
                            delta: &delta, moving: &moving)
         }
 
@@ -88,7 +94,7 @@ package enum CleanBurst {
     }
 
     static func accumulate(_ pixels: [RGB], reference: [RGB], width: Int, height: Int,
-                           rows: Range<Int>, columns: Range<Int>, limit: Float,
+                           rows: Range<Int>, columns: Range<Int>, limit: Float, radius: Int = 1,
                            delta: inout [RGB], moving: inout [Bool]) throws {
         for y in rows {
             try Task.checkCancellation()
@@ -98,10 +104,10 @@ package enum CleanBurst {
                 if magnitude(difference) <= limit {
                     delta[p] += difference
                 } else {
-                    // Protect the entire colour sample and a one-pixel
+                    // Protect the entire colour sample and a wider portrait
                     // fringe, including both positions of a moving edge.
-                    for row in max(0, y - 1)...min(height - 1, y + 1) {
-                        for column in max(0, x - 1)...min(width - 1, x + 1) {
+                    for row in max(0, y - radius)...min(height - 1, y + radius) {
+                        for column in max(0, x - radius)...min(width - 1, x + radius) {
                             moving[row * width + column] = true
                         }
                     }

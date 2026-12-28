@@ -55,6 +55,56 @@ struct CleanBurstTests {
         #expect(result.pixels[uncovered] == frames[r][uncovered])
     }
 
+    @Test func replayRelinksOnlyCompleteUnchangedSources() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let card = root.appendingPathComponent("card")
+        let moved = root.appendingPathComponent("moved")
+        try FileManager.default.createDirectory(at: card, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        func frames(_ folder: URL) -> [SonyExposureBracket.Frame] {
+            [0, 1, 2].map { i in
+                .init(url: folder.appendingPathComponent("DSC0100\(i).ARW"), shutterSeconds: i == 2 ? 0.04 : 0.01)
+            }
+        }
+        let originals = frames(card)
+        for (i, frame) in originals.enumerated() {
+            try Data([UInt8(i)]).write(to: frame.url)
+        }
+        let selection = try RawBurstRecipe.resolve(originals, recipe: nil, reference: originals[1].url, portrait: true)
+        let url = root.appendingPathComponent("local.json")
+        try selection.recipe(reference: try #require(selection.index)).save(to: url)
+        #expect(throws: (any Error).self) { try selection.recipe(reference: 0).save(to: url) }
+        try FileManager.default.moveItem(at: card, to: moved)
+        let recipe = try RawBurstRecipe.load(from: url)
+        let files = frames(moved)
+        let replay = try RawBurstRecipe.resolve(files, recipe: recipe, reference: nil, portrait: nil)
+        #expect(replay.index == 1 && replay.portrait)
+        let edited = try RawBurstRecipe.resolve(files, recipe: recipe, reference: files[0].url, portrait: false)
+        #expect(edited.index == 0 && !edited.portrait)
+        #expect(throws: LuttyError.self) {
+            try RawBurstRecipe.resolve(files, recipe: recipe, reference: files[2].url, portrait: nil)
+        }
+        try Data([9]).write(to: files[0].url)
+        #expect(throws: LuttyError.self) {
+            try RawBurstRecipe.resolve(files, recipe: recipe, reference: nil, portrait: nil)
+        }
+    }
+
+    @Test(arguments: [1, 2])
+    func outerHDRReferenceKeepsMotionAndMiddleBrightness(index: Int) throws {
+        let times: [Float] = [1, 0.25, 4]
+        let ratios = times.map { $0 / times[index] }
+        var frames = times.map { Array(repeating: RGB(repeating: 0.125 * $0), count: width * height) }
+        let p = width * 5 + 8
+        frames[index][p] = RGB(repeating: 0.0625 * times[index])
+        frames[0][0] = RGB(repeating: .nan)
+        let result = try RawBurstHDR.merge(frames, index: index, ratios: ratios, width: width, height: height)
+        #expect(result.pixels[0] == RGB(repeating: 0.125))
+        #expect(result.pixels[p] == RGB(repeating: 0.0625))
+        #expect(result.pixels.last == RGB(repeating: 0.125))
+        #expect(result.motion == 9)
+    }
+
     @Test func nightNeedsRepeatedShortFramesAndAnUnbrokenSequence() {
         func capture(_ number: Int, _ seconds: Double) -> MediaGrouping.Item {
             var facts = MediaMetadata()
@@ -91,6 +141,23 @@ struct CleanBurstTests {
                                          times: ratios.map { Double($0) })
         if ratio > 1 { #expect(proof.referenceIndex != 2) }
         frames[1][13 * width + 11] = Burst.Pixel(0.5, 0.2, 0.1, 1)
+        if ratio > 1 {
+            let decoded = frames.map { $0.map(Burst.rgb) }
+            let times = ratios.map { Double($0) }
+            let portrait = try CleanBurst.merge(decoded, width: width, height: height, times: times,
+                                                referenceIndex: 0, portrait: true)
+            #expect(portrait.referenceIndex == 0)
+            #expect(portrait.pixels[9 * width + 10] == decoded[0][9 * width + 10])
+            #expect(throws: LuttyError.self) {
+                try CleanBurst.merge(decoded, width: width, height: height, times: times,
+                                     referenceIndex: 2, portrait: true)
+            }
+            let protected = Burst.Plan(reference: 0, ratios: ratios, offsets: [.zero, .zero, SIMD2(1, 1)],
+                                       width: width / 2, height: height / 2, portrait: true)
+            let (master, _) = try Burst.render(frames, width: width, height: height, plan: protected, stripRows: 6)
+            let samples = try BracketDecoder.Renderer().native(master, width: width, height: height)
+            #expect(samples[9 * width + 10] == frames[0][9 * width + 10])
+        }
         let plan = Burst.Plan(reference: 0, ratios: ratios, offsets: [.zero, .zero, SIMD2(1, 1)],
                               width: width / 2, height: height / 2)
         let (image, offsets) = try Burst.render(frames, width: width, height: height, plan: plan, stripRows: 6)
@@ -136,6 +203,9 @@ struct CleanBurstTests {
         }
         let result = try CleanBurst.merge(frames, width: width, height: height)
         #expect(result.referenceIndex == 1)
+        let manual = try CleanBurst.merge(frames, width: width, height: height, referenceIndex: 0)
+        #expect(manual.referenceIndex == 0)
+        #expect(manual.pixels[12 * width + 7] == frames[0][12 * width + 7])
         #expect(result.motionPixels >= 14 * 14)
         for y in 9...22 {
             let row = (y * width + 4)...(y * width + 17)

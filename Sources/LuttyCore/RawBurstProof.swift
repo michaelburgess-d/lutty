@@ -6,13 +6,18 @@ import LuttyFoundation
 /// folder in the import, even if the current view hides a frame.
 package enum RawBurstProof {
     package struct Result: Sendable {
+        package let recipe: RawBurstRecipe
         package let png: Data
         package let inputs: [SonyExposureBracket.Frame]
         package let reference: URL
         package let motionPixels: Int
         package let hdr: (short: BracketProof.Registration, long: BracketProof.Registration,
                           recovered: Int, clipped: Int)?
-        package var mode: String { hdr != nil ? "HDR" : (Set(inputs.map(\.shutterSeconds)).count == 1 ? "Clean" : "Night") }
+        package var mode: String {
+            if hdr != nil { return "HDR" }
+            if recipe.portrait { return "Night portrait" }
+            return Set(inputs.map(\.shutterSeconds)).count == 1 ? "Clean" : "Night"
+        }
         package var frameCount: Int { inputs.count }
     }
 
@@ -25,7 +30,8 @@ package enum RawBurstProof {
                 SonyExposureBracket.nightBursts(in: items, verifiedCapture: verifiedCapture))
     }
 
-    package static func make(for selected: URL, in files: [URL], verifiedCapture: Bool = false) async throws -> Result {
+    package static func make(for selected: URL, in files: [URL], verifiedCapture: Bool = false,
+                             recipe: RawBurstRecipe? = nil, reference: URL? = nil, portrait: Bool? = nil) async throws -> Result {
         let folder = selected.deletingLastPathComponent()
         let urls = files.filter {
             $0.pathExtension.lowercased() == "arw" && !VirtualCopyKey.isCopy($0.path)
@@ -36,17 +42,23 @@ package enum RawBurstProof {
         try Task.checkCancellation()
         let result: Result
         if let bracket = groups.hdr.first(where: { [$0.short.url, $0.reference.url, $0.long.url].contains(selected) }) {
-            let proof = try BracketProof.develop(bracket)
-            result = Result(png: try encode(proof.comparison), inputs: [bracket.short, bracket.reference, bracket.long],
-                            reference: bracket.reference.url, motionPixels: proof.motion,
+            let frames = [bracket.short, bracket.reference, bracket.long]
+            let choice = try RawBurstRecipe.resolve(frames, recipe: recipe, reference: reference, portrait: portrait)
+            let index = choice.index ?? 1
+            let proof = try RawBurstHDR.proof(frames, index: [1, 0, 2][index])
+            result = Result(recipe: choice.recipe(reference: index), png: try encode(proof.comparison), inputs: frames,
+                            reference: frames[index].url, motionPixels: proof.motion,
                             hdr: (proof.short, proof.long, proof.recovered, proof.clipped))
         } else if let burst = (groups.clean + groups.night).first(where: { $0.contains { $0.url == selected } }) {
+            let choice = try RawBurstRecipe.resolve(burst, recipe: recipe, reference: reference, portrait: portrait)
             let decoded = try BracketDecoder.decode(burst.map(\.url), maxDimension: 1536)
             let merge = try CleanBurst.merge(decoded.frames, width: decoded.width, height: decoded.height,
-                                             times: burst.map(\.shutterSeconds))
+                                             times: burst.map(\.shutterSeconds), referenceIndex: choice.index,
+                                             portrait: choice.portrait)
             let image = try BracketProof.comparisonImage(reference: decoded.frames[merge.referenceIndex],
                                                          merged: merge.pixels, width: decoded.width, height: decoded.height)
-            result = Result(png: try encode(image), inputs: burst, reference: burst[merge.referenceIndex].url,
+            result = Result(recipe: choice.recipe(reference: merge.referenceIndex), png: try encode(image),
+                            inputs: burst, reference: burst[merge.referenceIndex].url,
                             motionPixels: merge.motionPixels, hdr: nil)
         } else {
             throw LuttyError.message("Select a frame from an isolated Sony burst of three bracketed, equal or mixed Night exposures taken within two seconds.")

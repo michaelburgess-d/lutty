@@ -67,7 +67,20 @@ private struct RawProofSheet: View {
     @StateObject private var zoom = BoolBox(false)
     @Environment(\.displayScale) private var displayScale
 
+    private struct Edit: Sendable {
+        let id = UUID()
+        var recipe: RawBurstRecipe?
+        var reference: URL?
+        var portrait: Bool?
+    }
+
+    @StateObject private var edit = ValueBox(Edit())
+    @StateObject private var history = ValueBox<[RawBurstRecipe]>([])
+
     private struct Proof: Sendable {
+        let recipe: RawBurstRecipe
+        let references: [URL]
+        let night: Bool
         let snapshots: [URL: UnifyFileFingerprint]
         let image: CGImage
         let mode: String
@@ -85,6 +98,24 @@ private struct RawProofSheet: View {
             }
             if let proof = proof.value {
                 comparison(proof)
+                HStack {
+                    Menu("Reference") {
+                        ForEach(proof.references, id: \.self) { url in
+                            Button(url.lastPathComponent) { compare(Edit(recipe: proof.recipe, reference: url)) }
+                        }
+                    }
+                    .fixedSize()
+                    if proof.night {
+                        Toggle("Night portrait", isOn: Binding(
+                            get: { proof.recipe.portrait },
+                            set: { compare(Edit(recipe: proof.recipe, portrait: $0)) }
+                        ))
+                        .help("Keep a wider area around movement from the short reference.")
+                    }
+                    Spacer()
+                    Button("Save Recipe…") { saveRecipe(proof.recipe) }
+                }
+                .disabled(destination.value != nil)
             } else if let failure = failure.value {
                 ContentUnavailableView("No RAW comparison", systemImage: "photo.on.rectangle",
                                        description: Text(failure))
@@ -108,6 +139,17 @@ private struct RawProofSheet: View {
                     .accessibilityIdentifier("lutty.cull.rawProof.save")
                 }
                 Spacer()
+                if destination.value == nil, proof.value != nil || failure.value != nil {
+                    Button("Open Recipe…") { openRecipe() }
+                    if !history.value.isEmpty {
+                        Button("Undo") {
+                            if let recipe = history.value.popLast() {
+                                compare(Edit(recipe: recipe), remember: false)
+                            }
+                        }
+                    }
+                    Button("Reset") { compare(Edit()) }
+                }
                 Button(destination.value != nil || (proof.value == nil && failure.value == nil) ? "Cancel" : "Done") { dismiss() }
                     .keyboardShortcut(.cancelAction)
                     .accessibilityIdentifier("lutty.cull.rawProof.close")
@@ -123,22 +165,57 @@ private struct RawProofSheet: View {
             guard let output = destination.value, let proof = proof.value else { return }
             defer { destination.value = nil }
             do {
-                _ = try await BurstDelivery.save(for: selected, in: media, to: output, expected: proof.snapshots)
+                _ = try await BurstDelivery.save(for: selected, in: media, to: output, expected: proof.snapshots,
+                                                 recipe: proof.recipe)
                 status.value = "Saved " + output.lastPathComponent
             } catch {
                 guard !Task.isCancelled else { return }
                 status.value = FailureText.plainReason(for: error)
             }
         }
-        .task {
+        .task(id: edit.value.id) {
             do {
-                let result = try await Self.render(selected: selected, media: media)
+                let result = try await Self.render(selected: selected, media: media, edit: edit.value)
                 try Task.checkCancellation()
                 proof.value = result
             } catch {
                 guard !Task.isCancelled else { return }
                 failure.value = FailureText.plainReason(for: error)
             }
+        }
+    }
+
+    private func compare(_ next: Edit, remember: Bool = true) {
+        if remember, let recipe = proof.value?.recipe { history.value.append(recipe) }
+        proof.value = nil
+        failure.value = nil
+        status.value = nil
+        edit.value = next
+    }
+
+    private func openRecipe() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.json]
+        panel.message = "Select a recipe for this burst. To relink, select a RAW in the moved import first."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            compare(Edit(recipe: try RawBurstRecipe.load(from: url)))
+        } catch {
+            status.value = FailureText.plainReason(for: error)
+        }
+    }
+
+    private func saveRecipe(_ recipe: RawBurstRecipe) {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.json]
+        panel.nameFieldStringValue = selected.deletingPathExtension().lastPathComponent + "-burst.json"
+        panel.message = "Save a new local recipe. Keep all original RAWs to reopen it."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try recipe.save(to: url)
+            status.value = "Saved " + url.lastPathComponent
+        } catch {
+            status.value = FailureText.plainReason(for: error)
         }
     }
 
@@ -182,7 +259,7 @@ private struct RawProofSheet: View {
         }
     }
 
-    private nonisolated static func render(selected: URL, media: [URL]) async throws -> Proof {
+    private nonisolated static func render(selected: URL, media: [URL], edit: Edit) async throws -> Proof {
         let files = VirtualCopyKey.mediaFiles(of: media)
         try Task.checkCancellation()
         var snapshots: [URL: UnifyFileFingerprint] = [:]
@@ -190,7 +267,8 @@ private struct RawProofSheet: View {
             && file.pathExtension.lowercased() == "arw" {
             snapshots[file] = UnifyFileFingerprint.resolved(file)
         }
-        let result = try await RawBurstProof.make(for: selected, in: files)
+        let result = try await RawBurstProof.make(for: selected, in: files, recipe: edit.recipe,
+                                                  reference: edit.reference, portrait: edit.portrait)
         try Task.checkCancellation()
         let options = [kCGImageSourceShouldCacheImmediately: true] as CFDictionary
         guard let source = CGImageSourceCreateWithData(result.png as CFData, nil),
@@ -198,7 +276,11 @@ private struct RawProofSheet: View {
             throw LuttyError.message("The comparison image couldn’t be read.")
         }
         let inputs = Set(result.inputs.map(\.url))
-        return Proof(snapshots: snapshots.filter { inputs.contains($0.key) }, image: image, mode: result.mode, reference: result.reference.lastPathComponent,
+        let shortest = result.inputs.map(\.shutterSeconds).min()
+        let night = result.hdr == nil && result.inputs.contains { $0.shutterSeconds != shortest }
+        let references = result.inputs.filter { !night || $0.shutterSeconds == shortest }.map(\.url)
+        return Proof(recipe: result.recipe, references: references, night: night,
+                     snapshots: snapshots.filter { inputs.contains($0.key) }, image: image, mode: result.mode, reference: result.reference.lastPathComponent,
                      frameCount: result.frameCount, motionPixels: result.motionPixels)
     }
 }

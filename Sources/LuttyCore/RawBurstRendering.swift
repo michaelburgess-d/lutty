@@ -3,7 +3,7 @@ import Foundation
 import LuttyFoundation
 
 extension RawBurstDevelopment {
-    /// Top-first strips share a one-row halo on each side. Only the interior
+    /// Top-first strips share a motion halo on each side. Only the interior
     /// reaches the bitmap, so a motion guard can cross a strip boundary.
     static func render(_ buffers: [[Pixel]], width: Int, height: Int, plan: Plan,
                        stripRows: Int? = nil) throws -> (CIImage, [SIMD2<Int>]) {
@@ -15,13 +15,15 @@ extension RawBurstDevelopment {
         var evidence = CleanBurst.Evidence()
         var changed = 0
         let original = buffers[plan.reference]
+        let hdr = plan.hdr
         let step = stripRows ?? max(1, 262144 / width)
         try data.withUnsafeMutableBytes { (bytes: UnsafeMutableRawBufferPointer) in
             let output = bytes.bindMemory(to: Pixel.self)
             for start in stride(from: 0, to: height, by: step) {
                 try Task.checkCancellation()
                 let end = min(height, start + step)
-                let top = max(0, start - 1), bottom = min(height, end + 1)
+                let radius = plan.portrait ? 3 : 1
+                let top = max(0, start - radius), bottom = min(height, end + radius)
                 let rows = bottom - top
                 func strip(_ index: Int) throws -> [RGB] {
                     let frame = buffers[index], shift = offsets[index]
@@ -43,11 +45,13 @@ extension RawBurstDevelopment {
 
                 let reference = try strip(plan.reference)
                 let merged: [RGB]
-                if plan.hdr {
-                    merged = try BracketFusion.merge(
-                        short: strip(1), reference: reference, long: strip(2), width: width,
-                        height: rows, shortRatio: plan.ratios[1], longRatio: plan.ratios[2]
-                    ).pixels
+                if hdr {
+                    let frames = try buffers.indices.map { i in
+                        if i == plan.reference { return reference }
+                        return try strip(i)
+                    }
+                    merged = try RawBurstHDR.merge(frames, index: plan.reference, ratios: plan.ratios,
+                                                   width: width, height: rows).pixels
                 } else {
                     var delta = [RGB](repeating: .zero, count: reference.count)
                     var moving = [Bool](repeating: false, count: reference.count)
@@ -62,7 +66,7 @@ extension RawBurstDevelopment {
                             }
                         }
                         try CleanBurst.accumulate(pixels, reference: reference, width: width, height: rows,
-                                                  rows: 0..<rows, columns: 0..<width, limit: limits[i],
+                                                  rows: 0..<rows, columns: 0..<width, limit: limits[i], radius: radius,
                                                   delta: &delta, moving: &moving)
                     }
                     let weight = 1 / Float(buffers.count)
@@ -81,13 +85,18 @@ extension RawBurstDevelopment {
                         guard pixel.x.isFinite, pixel.y.isFinite, pixel.z.isFinite else {
                             throw BracketFusion.Failure.invalidSample
                         }
-                        if pixel != original[y * width + x] { changed += 1 }
+                        var source = original[y * width + x]
+                        if hdr && plan.reference != 0 {
+                            let scaled = rgb(source) * plan.ratios[0]
+                            source = Pixel(Float16(scaled.x), Float16(scaled.y), Float16(scaled.z), 1)
+                        }
+                        if pixel != source { changed += 1 }
                         output[y * width + x] = pixel
                     }
                 }
             }
         }
-        guard plan.hdr ? changed > 0 : (changed >= width * height / 20 && evidence.improved) else {
+        guard hdr ? changed > 0 : (changed >= width * height / 20 && evidence.improved) else {
             throw LuttyError.message("No clear improvement in still areas. Use the single RAW.")
         }
         return (CIImage(bitmapData: data, bytesPerRow: width * 8, size: CGSize(width: width, height: height),
