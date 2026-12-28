@@ -244,6 +244,62 @@ struct MediaGroupingTests {
         #expect(try matches(.init()) == paths(items))
     }
 
+    private func sony(_ number: Int, _ shutter: Double, at seconds: Double = 0,
+                      change: (inout MediaMetadata) -> Void = { _ in }) -> MediaGrouping.Item {
+        item("/card/DSC0\(number).ARW", metadata: metadata {
+            $0.captureDate = start.addingTimeInterval(seconds)
+            $0.make = "SONY"
+            $0.model = "ILCE-7CM2"
+            $0.lens = "FE 35mm"
+            $0.pixelSize = .init(width: 64, height: 36)
+            $0.iso = 100
+            $0.aperture = 4
+            $0.focalLength = 35
+            $0.shutterSeconds = shutter
+            change(&$0)
+        })
+    }
+
+    @Test func importedBracketsKeepOriginalsAndChooseReferenceByExposure() throws {
+        let normal = sony(1001, 1 / 125)
+        let dark = sony(1002, 1 / 500)
+        let bright = sony(1003, 1 / 30, at: 1)
+        let jpeg = item("/card/DSC01002.JPG", metadata: dark.metadata)
+        let later = [sony(1004, 1 / 15, at: 7), sony(1005, 1 / 60, at: 7), sony(1006, 1 / 250, at: 7)]
+        let groups = SonyExposureBracket.suggestions(in: later + [bright, jpeg, normal, dark])
+        try #require(groups.count == 2)
+        #expect(groups[0].short.url == dark.url)
+        #expect(groups[0].reference.url == normal.url)
+        #expect(groups[0].long.url == bright.url)
+        #expect(groups[0].long.shutterSeconds == 1.0 / 30)
+        #expect(groups[1].reference.url == later[1].url)
+    }
+
+    @Test func neverExtractABracketFromAnAmbiguousRun() {
+        let pair = [sony(1001, 1 / 500), sony(1002, 1 / 125)]
+        let trio = pair + [sony(1003, 1 / 30)]
+        let runs: [[MediaGrouping.Item]] = [
+            pair, pair + [sony(1004, 1 / 30)], trio + [sony(1004, 1 / 30)],
+            trio + [item("/card/DSC01004.ARW")], trio + trio,
+            pair + [sony(1003, 1 / 30, at: 3)],
+            pair + [sony(1003, 1 / 125)], pair + [sony(1003, 1 / 60)],
+            pair + [item("/other/DSC01003.ARW", metadata: trio[2].metadata)],
+        ]
+        for run in runs {
+            #expect(SonyExposureBracket.suggestions(in: run).isEmpty)
+        }
+        let changes: [(inout MediaMetadata) -> Void] = [
+            { $0.make = "Other" }, { $0.model = "Other" }, { $0.lens = nil },
+            { $0.focalLength = 50 }, { $0.iso = 200 }, { $0.aperture = 5.6 },
+            { $0.pixelSize = .init(width: 36, height: 64) }, { $0.shutterSeconds = .nan },
+            { $0.captureDate = nil }, { $0.shutterSeconds = nil },
+        ]
+        for change in changes {
+            let run = pair + [sony(1003, 1 / 30, change: change)]
+            #expect(SonyExposureBracket.suggestions(in: run).isEmpty)
+        }
+    }
+
     private func metadata(_ set: (inout MediaMetadata) -> Void) -> MediaMetadata {
         var facts = MediaMetadata()
         set(&facts)

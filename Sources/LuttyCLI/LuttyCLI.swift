@@ -568,6 +568,7 @@ struct LuttyCLI {
         "export course",
         "media cull analyze",
         "media cull list",
+        "media cull brackets",
         "media cull groups",
     ]
 

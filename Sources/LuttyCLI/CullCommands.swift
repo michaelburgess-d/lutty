@@ -1,5 +1,6 @@
 import Foundation
 import LuttyCore
+import LuttyFoundation
 
 enum CullCommands {
     /// Resolves any explicit per-file or folder-default `InputProfile` from `WorkspaceState`,
@@ -58,6 +59,8 @@ enum CullCommands {
             return (try await analyze(command, state: state), nil)
         case "media cull list":
             return (try await list(command, state: state), nil)
+        case "media cull brackets":
+            return (try await brackets(state), nil)
         case "media cull groups":
             return (try await groups(command, state: state), nil)
         case "media cull auto-pick":
@@ -200,6 +203,23 @@ enum CullCommands {
             "sort": sortName,
             "count": items.count,
             "items": items,
+        ]
+    }
+
+    private static func brackets(_ state: WorkspaceState) async throws -> [String: Any] {
+        let urls = state.files.filter { !VirtualCopyKey.isCopy($0) && $0.lowercased().hasSuffix(".arw") }
+            .map { URL(fileURLWithPath: $0) }
+        let metadata = try await MediaMetadataReader.readCatalog(urls, readOnly: true)
+        let items = urls.map { MediaGrouping.Item(url: $0, metadata: metadata[$0]) }
+        let suggestions = SonyExposureBracket.suggestions(in: items)
+        func frame(_ source: SonyExposureBracket.Frame) -> [String: Any] {
+            ["file": source.url.path, "shutterSeconds": source.shutterSeconds]
+        }
+        return [
+            "arwCount": urls.count,
+            "brackets": suggestions.map {
+                ["short": frame($0.short), "reference": frame($0.reference), "long": frame($0.long)]
+            },
         ]
     }
 
