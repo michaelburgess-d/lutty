@@ -35,7 +35,7 @@ struct CullRawProofControl: View {
                 LuttyIconButton(
                     title: "Compare RAW Burst…",
                     systemImage: "rectangle.split.2x1",
-                    detail: "Compare a Sony RAW with an HDR merge from different exposures or a Clean merge from equal exposures.",
+                    detail: "Compare a Sony RAW with an HDR, Clean or Night merge.",
                     showsTitle: true
                 ) {
                     request.value = Request(selection: selection, media: workspace.media)

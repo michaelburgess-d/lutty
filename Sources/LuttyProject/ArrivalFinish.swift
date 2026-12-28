@@ -29,7 +29,7 @@ struct ArrivalFinish: Sendable {
                 references.insert(bracket.reference.url)
                 for frame in [bracket.short, bracket.reference, bracket.long] { bursts[frame.url] = key }
             }
-            for burst in sets.clean {
+            for burst in sets.clean + sets.night {
                 guard let key = burst.first?.url.path else { continue }
                 for frame in burst where !references.contains(frame.url) { bursts[frame.url] = key }
             }

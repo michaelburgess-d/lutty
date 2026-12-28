@@ -205,10 +205,10 @@ enum CameraCommands {
             let files = group.originals(in: folder)
             var report: [String: Any] = ["sequence": group.mode.rawValue, "files": files.map(\.path),
                 "manifest": folder.appending(path: "\(group.id).capture.json").path]
-            if [.hdr, .clean].contains(group.mode), let raw = files.first(where: { $0.pathExtension.lowercased() == "arw" }) {
+            if [.hdr, .clean, .night].contains(group.mode), let raw = files.first(where: { $0.pathExtension.lowercased() == "arw" }) {
                 FileHandle.standardError.write(Data("Developing RAW comparison…\n".utf8))
                 do {
-                    let proof = try await RawBurstProof.make(for: raw, in: files)
+                    let proof = try await RawBurstProof.make(for: raw, in: files, verifiedCapture: true)
                     guard proof.frameCount == group.frames.count, proof.mode == group.mode.title else {
                         throw CameraError.card("The exposures did not match the requested group.")
                     }

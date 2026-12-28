@@ -130,7 +130,7 @@ The [build 1402 checks](../Plans/roadmaps/v2.3.0.md#release-checks) used example
 - **Slow or sleeping disks** can pause the Export tab, which looks for its files while drawing.
 - **A queued export of a virtual copy with `{name}` text** uses the new name if the copy is renamed before it renders.
 - **Save Captions stays off** if every word's picture is cut, even when an L cut leaves words audible.
-- **macOS's video decoder can stop for good.** `copyNextSampleBuffer` never returned in `timelineSplitSnapsToFrameBoundariesAndEliminatesSubFrameSlivers` on 26 December, while another job was exporting, and probably also on 25 December. The next run passed. Exports read video the same way with nothing to notice a stop, and Cancel waits for the read to return, so one could wait for ever. Not seen in an export. Add a limit in v2.4. After a test run times out, look for a leftover `swiftpm-testing-helper`: `Scripts/dev` doesn't stop it.
+- **Stalled video decoder resources.** The video reader bounds the caller’s wait and queues cleanup behind the read. A permanently blocked AVFoundation call can still retain its decoder. Production export now times the video read separately from ongoing audio progress. Generated cancellation and timeout tests pass. Check the original intermittent stall on real media. After a test timeout check for a leftover `swiftpm-testing-helper`.
 - **Transcript editing, virtual copies, following moved files and undo between commands** haven't been tried by a person in the app.
 - **Very large photos** are decoded in full to check them, on the shared thread pool.
 - **Reports** are lost when Lutty quits.

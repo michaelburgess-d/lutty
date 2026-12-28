@@ -230,7 +230,8 @@ struct ArrivalDraftTests {
 
             try card.jpeg("PARTIAL.JPG", "2026:12:25 10:01:00", stars: .element(5), in: watchDir)
             try await Self.waitUntil(timeout: .seconds(3)) { state.withLock { $0.drafts.count } == 1 }
-            #expect(state.withLock { $0.drafts.first?.items.map(\.name) } == ["PARTIAL"])
+            #expect(state.withLock { $0.drafts.first?.items.map(\.name) } == ["GOOD", "PARTIAL"])
+            #expect(state.withLock { $0.drafts.first?.items.last?.rating } == 5)
             await worker.stop()
 
             // Permanently truncated file reaches `maxGrowingRetries`, then proceeds with GOOD2 and reports 1 skipped file.
@@ -657,7 +658,10 @@ struct ArrivalDraftTests {
 
             // Folder comes back later -> worker recovers, clears failures, starts watching, and drafts a new photo.
             try FileManager.default.createDirectory(at: missingDir, withIntermediateDirectories: true)
-            try await Self.waitUntil(timeout: .seconds(3)) { state.withLock { $0.watchStarted } }
+            try await Self.waitUntil(timeout: .seconds(3)) {
+                state.withLock { $0.watchStarted } && store.snapshot().activeProblems.isEmpty
+            }
+            #expect(state.withLock { $0.watchStarted })
             #expect(store.snapshot().activeProblems.isEmpty && state.withLock { $0.problemNotices } == 1)
 
             try card.jpeg("RETURNED.JPG", "2026:12:25 10:00:00", in: missingDir)

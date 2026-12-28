@@ -27,7 +27,7 @@ package enum RawBurstDevelopment {
                 && $0.deletingLastPathComponent() == folder
         }
         let originals = urls.map(UnifyFileFingerprint.resolved)
-        let metadata = try await MediaMetadataReader.readCatalog(urls, readOnly: true)
+        let metadata = try await MediaMetadataReader.readCatalog(urls, readOnly: true) { try await MediaMetadataReader.read($0, timeout: .seconds(15)) }
         try Task.checkCancellation()
         let items = urls.map { MediaGrouping.Item(url: $0, metadata: metadata[$0]) }
         func includesSelection(_ frames: [Frame]) -> Bool { frames.contains { $0.url == selected } }

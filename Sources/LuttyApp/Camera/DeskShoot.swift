@@ -394,8 +394,8 @@ final class DeskShoot: ObservableObject {
                     }
                 }
                 chooseFrame(group.frames.firstIndex { $0.stops == 0 } ?? 0)
-                if [.hdr, .clean].contains(group.mode), let raw = files.first(where: { $0.pathExtension.lowercased() == "arw" }) {
-                    let proof = try await RawBurstProof.make(for: raw, in: files)
+                if [.hdr, .clean, .night].contains(group.mode), let raw = files.first(where: { $0.pathExtension.lowercased() == "arw" }) {
+                    let proof = try await RawBurstProof.make(for: raw, in: files, verifiedCapture: true)
                     guard self.session === session, proof.frameCount == group.frames.count, proof.mode == group.mode.title else {
                         throw CameraError.card("The exposures did not match the requested group.")
                     }

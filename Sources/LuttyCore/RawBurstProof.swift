@@ -16,23 +16,23 @@ package enum RawBurstProof {
         package var frameCount: Int { inputs.count }
     }
 
-    package static func groups(in urls: [URL]) async throws
+    package static func groups(in urls: [URL], verifiedCapture: Bool = false) async throws
         -> (hdr: [SonyExposureBracket], clean: [[SonyExposureBracket.Frame]], night: [[SonyExposureBracket.Frame]]) {
-        let metadata = try await MediaMetadataReader.readCatalog(urls, readOnly: true)
+        let metadata = try await MediaMetadataReader.readCatalog(urls, readOnly: true) { try await MediaMetadataReader.read($0, timeout: .seconds(15)) }
         try Task.checkCancellation()
         let items = urls.map { MediaGrouping.Item(url: $0, metadata: metadata[$0]) }
-        return (SonyExposureBracket.suggestions(in: items), SonyExposureBracket.cleanBursts(in: items),
-                SonyExposureBracket.nightBursts(in: items))
+        return (SonyExposureBracket.suggestions(in: items, verifiedCapture: verifiedCapture), SonyExposureBracket.cleanBursts(in: items, verifiedCapture: verifiedCapture),
+                SonyExposureBracket.nightBursts(in: items, verifiedCapture: verifiedCapture))
     }
 
-    package static func make(for selected: URL, in files: [URL]) async throws -> Result {
+    package static func make(for selected: URL, in files: [URL], verifiedCapture: Bool = false) async throws -> Result {
         let folder = selected.deletingLastPathComponent()
         let urls = files.filter {
             $0.pathExtension.lowercased() == "arw" && !VirtualCopyKey.isCopy($0.path)
                 && $0.deletingLastPathComponent() == folder
         }
         let originals = urls.map(UnifyFileFingerprint.resolved)
-        let groups = try await groups(in: urls)
+        let groups = try await groups(in: urls, verifiedCapture: verifiedCapture)
         try Task.checkCancellation()
         let result: Result
         if let bracket = groups.hdr.first(where: { [$0.short.url, $0.reference.url, $0.long.url].contains(selected) }) {
@@ -50,6 +50,9 @@ package enum RawBurstProof {
                             motionPixels: merge.motionPixels, hdr: nil)
         } else {
             throw LuttyError.message("Select a frame from an isolated Sony burst of three bracketed, equal or mixed Night exposures taken within two seconds.")
+        }
+        if verifiedCapture && result.frameCount != urls.count {
+            throw LuttyError.message("The original files do not form one complete capture.")
         }
         try Task.checkCancellation()
         guard urls.map(UnifyFileFingerprint.resolved) == originals,

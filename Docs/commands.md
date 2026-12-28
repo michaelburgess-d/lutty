@@ -55,6 +55,7 @@ Generated from `Command.all` in the `lutty-cli` contract. Run `Scripts/dev docs`
 
 ## camera
 
+- `camera capture DIR --sequence single|hdr|hdr5|clean|night|best-moment|auto`
 - `camera card days [--card VOLUME]`
 - `camera card list [--card VOLUME] [--date YYYY-MM-DD | --from DATE --to DATE] [--kind photo|clip] [--min-rating N] [--protected] [--marked] [--limit N]`
 - `camera card mark pick|5|reject|unmarked|camera NAME... [--card VOLUME] [--date YYYY-MM-DD | --from DATE --to DATE] [--dry-run]`
@@ -133,9 +134,10 @@ Generated from `Command.all` in the `lutty-cli` contract. Run `Scripts/dev docs`
 - `composite annotation remove PROJECT.json ID [--emit-workflow PATH]`
 - `composite audio PROJECT.json [--primary-voice ID] [--music-duck-db DB] [--fade-in SECONDS] [--fade-out SECONDS] [--ceiling-db DB]`
 - `composite chapter add PROJECT.json --time SECONDS [--name TEXT] [--id ID] [--emit-workflow PATH]`
-- `composite chapter list PROJECT.json`
+- `composite chapter list PROJECT.json [--suggest]`
 - `composite chapter remove PROJECT.json ID [--emit-workflow PATH]`
 - `composite chapter rename PROJECT.json ID [NAME] [--name TEXT | --clear-name] [--emit-workflow PATH]`
+- `composite cover set PROJECT.json COVERS.json [--track ID --from SECONDS] [--emit-workflow PATH]`
 - `composite draft PROJECT.json [--session FOLDER | --recording PATH [--samples N]] [--disable CHANGES] [--changes-only] [--emit-workflow PATH] [--force]`
 - `composite frame OUTPUT.png PROJECT.json [--time SECONDS] [--workflow WORKFLOW [--saved] [--library PATH]] [--force]`
 - `composite layout inspect TARGET [--scene ID] [--layout ID] [--aspect landscape|portrait|square]`
@@ -185,7 +187,9 @@ Generated from `Command.all` in the `lutty-cli` contract. Run `Scripts/dev docs`
 - `draft discard DRAFT [--confirm]`
 - `draft keep DRAFT`
 - `draft list`
-- `draft prepare [--from card|iphone|photos|FOLDER] [--card VOLUME] [--limit N] [--look LOOK] [--target NAME] [--dry-run] [--list] [--forget ID]`
+- `draft prepare [--from card|iphone|photos|FOLDER] [--card VOLUME] [--shoot] [--with iphone|photos|FOLDER] [--offset SECONDS] [--reel] [--limit N] [--look LOOK] [--target NAME] [--dry-run] [--list] [--forget ID]`
+- `draft replay DRAFT [--name NAME] [--replace PATH --with PATH] [--warmth VALUE] [--decided TEXT]`
+- `draft shoot NAME --asked TEXT --decided TEXT --pick PATH... [--alternative PATH]... [--source PICK_NUMBER=PATH]... [--warmth VALUE]`
 - `draft undo [PATH]`
 - `draft update DRAFT [--asked TEXT] [--decided TEXT] [--ready true|false]`
 
@@ -313,8 +317,9 @@ Generated from `Command.all` in the `lutty-cli` contract. Run `Scripts/dev docs`
 - `media copy list [--file PATH]`
 - `media copy rename --name NAME --to NEW_NAME [--file PATH]`
 - `media cull analyze [--scope all|filtered|selection] [--force]`
-- `media cull auto-pick [--sensitivity tight|normal|loose] [--overwrite] [--dry-run]`
+- `media cull auto-pick [--sensitivity tight|normal|loose] [--keep FILE] [--overwrite] [--dry-run]`
 - `media cull brackets`
+- `media cull develop MEMBER OUTPUT.tiff|OUTPUT.heic`
 - `media cull groups [--sensitivity tight|normal|loose]`
 - `media cull list [--filter review|unreviewed|picks|all|rejects|best|issues] [--sort pile|quality|group|name]`
 - `media cull proof MEMBER OUTPUT.png`
@@ -374,8 +379,9 @@ Generated from `Command.all` in the `lutty-cli` contract. Run `Scripts/dev docs`
 
 ## photos
 
-- `photos fetch DIR [--from photos|iphone] [--kind photo|clip|any] [--count N] [--since YYYY-MM-DD] [--new] [--id ID]...`
+- `photos fetch DIR [--from photos|iphone] [--kind photo|clip|any] [--count N] [--since YYYY-MM-DD] [--new] [--id ID]... [--manifest]`
 - `photos list [--from photos|iphone] [--kind photo|clip|any] [--count N] [--since YYYY-MM-DD] [--new]`
+- `photos motion MOV [--seconds S --key FILE.png]`
 
 ## picture
 

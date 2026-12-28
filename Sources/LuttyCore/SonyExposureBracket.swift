@@ -14,15 +14,15 @@ public struct SonyExposureBracket: Sendable {
 
     /// Inspect the full import before filtering by marks or visual similarity. An exposure
     /// change can split a visual stack, and a selection can hide an extra exposure.
-    public static func suggestions(in items: [MediaGrouping.Item]) -> [Self] {
-        runs(in: items, count: 3...3).compactMap { bracket($0.frames) }
+    public static func suggestions(in items: [MediaGrouping.Item], verifiedCapture: Bool = false) -> [Self] {
+        runs(in: items, verifiedCapture: verifiedCapture, count: 3...3).compactMap { bracket($0.frames) }
             .sorted { $0.reference.url.path < $1.reference.url.path }
     }
 
     /// Inspect the full import. Keep originals in capture order, using the Sony
     /// counter to resolve ties when the camera only records whole seconds.
-    package static func cleanBursts(in items: [MediaGrouping.Item]) -> [[SonyExposureBracket.Frame]] {
-        runs(in: items, count: 3...8).filter { run in
+    package static func cleanBursts(in items: [MediaGrouping.Item], verifiedCapture: Bool = false) -> [[SonyExposureBracket.Frame]] {
+        runs(in: items, verifiedCapture: verifiedCapture, count: 3...8).filter { run in
             run.frames.dropFirst().allSatisfy { $0.shutterSeconds == run.frames[0].shutterSeconds }
         }.sorted {
             if $0.start != $1.start { return $0.start < $1.start }
@@ -32,8 +32,8 @@ public struct SonyExposureBracket: Sendable {
 
     // Require a repeated short exposure and a distinct, longer exposure.
     // A single pair could simply be an incomplete HDR bracket.
-    static func nightBursts(in items: [MediaGrouping.Item]) -> [[Frame]] {
-        runs(in: items, count: 3...8).compactMap { run in
+    static func nightBursts(in items: [MediaGrouping.Item], verifiedCapture: Bool = false) -> [[Frame]] {
+        runs(in: items, verifiedCapture: verifiedCapture, count: 3...8).compactMap { run in
             let times = Set(run.frames.map(\.shutterSeconds)).sorted()
             guard times.count == 2, (2...8).contains(times[1] / times[0]),
                   run.frames.filter({ $0.shutterSeconds == times[0] }).count >= 2 else { return nil }
@@ -46,7 +46,10 @@ public struct SonyExposureBracket: Sendable {
         let frames: [Frame]
     }
 
-    private static func runs(in items: [MediaGrouping.Item], count: ClosedRange<Int>) -> [Run] {
+    private static func runs(in items: [MediaGrouping.Item], verifiedCapture: Bool, count: ClosedRange<Int>) -> [Run] {
+        // A completed tethered sequence has a verified frame count. Serial
+        // shutter commands can take longer than a continuous card burst.
+        let window: TimeInterval = verifiedCapture ? 120 : 2
         let raws = items.filter {
             $0.url.pathExtension.lowercased() == "arw" && !VirtualCopyKey.isCopy($0.url.path)
         }
@@ -62,9 +65,9 @@ public struct SonyExposureBracket: Sendable {
                 if end < ordered.count {
                     guard let a = ordered[end - 1].metadata?.captureDate,
                           let b = ordered[end].metadata?.captureDate,
-                          abs(b.timeIntervalSince(a)) > 2 else { continue }
+                          abs(b.timeIntervalSince(a)) > window else { continue }
                 }
-                if count.contains(end - start), let run = match(ordered[start..<end]) {
+                if count.contains(end - start), let run = match(ordered[start..<end], window: window) {
                     results.append(run)
                 }
                 start = end
@@ -73,7 +76,7 @@ public struct SonyExposureBracket: Sendable {
         return results
     }
 
-    private static func match(_ run: ArraySlice<MediaGrouping.Item>) -> Run? {
+    private static func match(_ run: ArraySlice<MediaGrouping.Item>, window: TimeInterval) -> Run? {
         guard let first = run.first, let base = first.metadata,
               base.make?.uppercased() == "SONY", let model = base.model, !model.isEmpty,
               let lens = base.lens, !lens.isEmpty, let size = base.pixelSize,
@@ -99,7 +102,7 @@ public struct SonyExposureBracket: Sendable {
                   facts.model == model, facts.lens == lens, facts.pixelSize == size,
                   facts.iso == iso, facts.aperture == aperture, facts.focalLength == focal,
                   facts.utcOffsetSeconds == base.utcOffsetSeconds,
-                  let date = facts.captureDate, date >= previous, date.timeIntervalSince(start) <= 2,
+                  let date = facts.captureDate, date >= previous, date.timeIntervalSince(start) <= window,
                   let seconds = facts.shutterSeconds, seconds.isFinite, seconds > 0 else { return nil }
             frames.append(Frame(url: item.url, shutterSeconds: seconds))
             previous = date

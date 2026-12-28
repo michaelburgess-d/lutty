@@ -87,6 +87,9 @@ struct CleanBurstTests {
                 return Burst.Pixel(Float16(min(1, v.x)), Float16(min(1, v.y)), Float16(min(1, v.z)), 1)
             }
         }
+        let proof = try CleanBurst.merge(frames.map { $0.map(Burst.rgb) }, width: width, height: height,
+                                         times: ratios.map { Double($0) })
+        if ratio > 1 { #expect(proof.referenceIndex != 2) }
         frames[1][13 * width + 11] = Burst.Pixel(0.5, 0.2, 0.1, 1)
         let plan = Burst.Plan(reference: 0, ratios: ratios, offsets: [.zero, .zero, SIMD2(1, 1)],
                               width: width / 2, height: height / 2)

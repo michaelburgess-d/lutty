@@ -288,6 +288,12 @@ struct MediaGroupingTests {
         #expect(SonyExposureBracket.suggestions(in: imported).isEmpty)
     }
 
+    @Test func spacedFramesNeedAnExplicitTetheredSequence() {
+        let frames = (0..<3).map { sony(1200 + $0, 0.01, at: Double($0) * 4) }
+        #expect(SonyExposureBracket.cleanBursts(in: frames).isEmpty)
+        #expect(SonyExposureBracket.cleanBursts(in: frames, verifiedCapture: true).first?.count == 3)
+    }
+
     @Test func neverExtractACleanBurstFromAnAmbiguousRun() {
         let trio = (1001...1003).map { sony($0, 1 / 125) }
         let runs: [[MediaGrouping.Item]] = [

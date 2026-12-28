@@ -33,7 +33,8 @@ package final class VideoSampleReader: @unchecked Sendable {
             guard !state.isAborted else { return }
             do {
                 if let sample = try autoreleasepool(invoking: read) {
-                    result.withLock { $0 = UncheckedBox(sample) }
+                    let boxed = UncheckedBox(sample)
+                    result.withLock { $0 = boxed }
                 }
                 state.trackDidFinish()
             } catch {
