@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -1079,3 +1080,37 @@ def draft_shoot_replay(cli, root):
     relinked = draft("replay", project)
     assert {Path(k).name for k in relinked["sources"]} == {restored.name, photos[11].name}
     assert set(relinked["sources"].values()) == {first["picks"][1]}
+
+    output = root / "recover"
+    output.mkdir()
+    picks[1].unlink()
+    error = draft("replay", project, "--recover-missing", output, expected=("E_MEDIA", 1))
+    assert picks[1].name in error and "recipe" in error and not list(output.iterdir())
+
+    # Generated stand-ins exercise evidence checks before a RAW decoder is needed.
+    merged = root / "sky.tiff"
+    merged.write_bytes(originals[picks[1]])
+    frames = [root / f"DSC0100{i}.ARW" for i in range(3)]
+    for i, frame in enumerate(frames):
+        frame.write_bytes(originals[photos[i]])
+    recipe = root / "burst.json"
+    recipe.write_text(json.dumps({
+        "version": 1, "referenceIndex": 1, "portrait": False,
+        "sources": [{"name": f.name, "seconds": 0.01, "sha256": hashlib.sha256(f.read_bytes()).hexdigest()}
+                    for f in frames],
+    }))
+    links = [v for frame in reversed(frames) for v in ("--source", f"1={frame}")]
+    saved = draft("shoot", "Sky", "--asked", "Clean sky", "--decided", "Sharp middle frame",
+                  "--pick", merged, *links, "--recipe", f"1={recipe}")
+    recipe.unlink()
+    copy = draft("replay", saved["path"], "--recover-missing", output)
+    assert copy["recovered"] == {} and copy["picks"] == saved["picks"]
+    merged.unlink()
+    assert merged.name in draft("replay", copy["path"], expected=("E_MEDIA", 1))
+    frames[0].write_bytes(originals[photos[4]])
+    sentinel = output / merged.name
+    sentinel.write_bytes(b"existing")
+    error = draft("replay", copy["path"], "--recover-missing", output, expected=("E_MEDIA", 1))
+    assert merged.name in error and "do not match the recipe" in error, error
+    assert list(output.iterdir()) == [sentinel] and sentinel.read_bytes() == b"existing"
+    assert not merged.exists() and frames[0].read_bytes() == originals[photos[4]]
