@@ -20,28 +20,27 @@ package enum RawBurstDevelopment {
     typealias RGB = SIMD3<Float>
     typealias Frame = SonyExposureBracket.Frame
 
-    package static func develop(for selected: URL, in files: [URL]) async throws -> Result {
+    package static func develop(for selected: URL, in files: [URL],
+                                recipe: RawBurstRecipe? = nil, reference: URL? = nil, portrait: Bool? = nil) async throws -> Result {
         let folder = selected.deletingLastPathComponent()
         let urls = files.filter {
             $0.pathExtension.lowercased() == "arw" && !VirtualCopyKey.isCopy($0.path)
                 && $0.deletingLastPathComponent() == folder
         }
         let originals = urls.map(UnifyFileFingerprint.resolved)
-        let metadata = try await MediaMetadataReader.readCatalog(urls, readOnly: true) { try await MediaMetadataReader.read($0, timeout: .seconds(15)) }
-        try Task.checkCancellation()
-        let items = urls.map { MediaGrouping.Item(url: $0, metadata: metadata[$0]) }
+        let groups = try await RawBurstProof.groups(in: urls)
         func includesSelection(_ frames: [Frame]) -> Bool { frames.contains { $0.url == selected } }
         let frames: [Frame], mode: String
-        if let hdr = SonyExposureBracket.suggestions(in: items).first(where: {
+        if let hdr = groups.hdr.first(where: {
             includesSelection([$0.short, $0.reference, $0.long])
         }) {
             // Lock white balance to the middle exposure just as in BracketProof.
             frames = [hdr.reference, hdr.short, hdr.long]
             mode = "HDR"
-        } else if let clean = SonyExposureBracket.cleanBursts(in: items).first(where: includesSelection) {
+        } else if let clean = groups.clean.first(where: includesSelection) {
             frames = clean
             mode = "Clean"
-        } else if let night = SonyExposureBracket.nightBursts(in: items).first(where: includesSelection) {
+        } else if let night = groups.night.first(where: includesSelection) {
             frames = night
             mode = "Night"
         } else {
@@ -52,7 +51,12 @@ package enum RawBurstDevelopment {
             throw LuttyError.message("The burst needs distinct, readable originals.")
         }
         let times = frames.map(\.shutterSeconds)
-        let plan = try register(inputs, times: times, hdr: mode == "HDR")
+        let hdr = mode == "HDR"
+        let order = hdr ? [1, 0, 2] : Array(inputs.indices)
+        let choice = try RawBurstRecipe.resolve(order.map { frames[$0] }, recipe: recipe,
+                                                reference: reference, portrait: portrait)
+        let plan = try register(inputs, times: times, hdr: hdr, requested: choice.index.map { order[$0] },
+                                portrait: choice.portrait)
         let renderer = try BracketDecoder.Renderer()
         var settings: BracketDecoder.Settings?
         var size = CGSize.zero
@@ -78,10 +82,9 @@ package enum RawBurstDevelopment {
         guard let settings, urls.map(UnifyFileFingerprint.resolved) == originals else {
             throw LuttyError.message("The burst changed during development. Check the originals and try again.")
         }
-        // Match RawBurstProof's short/middle/long order for persistence.
-        let order = plan.hdr ? [1, 0, 2] : Array(inputs.indices)
         return Result(image: image, reference: inputs[plan.reference], inputs: order.map { inputs[$0] },
-                      mode: mode, offsets: order.map { offsets[$0] }, shutterSeconds: order.map { times[$0] },
+                      mode: choice.portrait ? "Night portrait" : mode, offsets: order.map { offsets[$0] },
+                      shutterSeconds: order.map { times[$0] },
                       orientation: settings.orientation.rawValue)
     }
 
@@ -90,15 +93,17 @@ package enum RawBurstDevelopment {
         let ratios: [Float]
         let offsets: [SIMD2<Int>]
         let width, height: Int
-        var hdr: Bool { ratios.contains { $0 < 1 } }
+        var hdr: Bool { Set(ratios).count == 3 }
+        var portrait = false
     }
 
     // Keep proof buffers out of the native pass. Night always protects a
     // short exposure so a moving person never falls back to the long frame.
-    private static func register(_ inputs: [URL], times: [Double], hdr: Bool) throws -> Plan {
+    private static func register(_ inputs: [URL], times: [Double], hdr: Bool,
+                                 requested: Int?, portrait: Bool) throws -> Plan {
         let (frames, width, height) = try BracketDecoder.decode(inputs, maxDimension: 1536)
-        var index = 0
-        if !hdr {
+        var index = requested ?? 0
+        if !hdr && requested == nil {
             var best = -Double.infinity
             let shortest = times.min()
             for i in frames.indices where times[i] == shortest {
@@ -118,7 +123,8 @@ package enum RawBurstDevelopment {
             }
             offsets[i] = SIMD2(match.dx, match.dy)
         }
-        return Plan(reference: index, ratios: ratios, offsets: offsets, width: width, height: height)
+        return Plan(reference: index, ratios: ratios, offsets: offsets, width: width, height: height,
+                    portrait: portrait)
     }
 
     static func rgb(_ p: Pixel) -> RGB { RGB(Float(p.x), Float(p.y), Float(p.z)) }

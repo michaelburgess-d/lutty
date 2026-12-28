@@ -69,7 +69,10 @@ enum CullCommands {
             }
             try Render.requireNewFile(output)
             do {
-                let result = try await BurstDelivery.save(for: selected, in: rawURLs(state), to: output)
+                let options = try burstOptions(command)
+                let result = try await BurstDelivery.save(for: selected, in: rawURLs(state), to: output,
+                                                          recipe: options.recipe, reference: options.reference,
+                                                          portrait: options.portrait)
                 let receipt: [String: Any] = [
                     "output": output.path, "mode": result.mode, "reference": result.reference.path,
                     "inputs": result.inputs.map(\.path), "orientation": result.orientation,
@@ -79,6 +82,8 @@ enum CullCommands {
                 return (receipt, nil)
             } catch is CancellationError {
                 throw CancellationError()
+            } catch let error as CLIError {
+                throw error
             } catch {
                 throw CLIError.failed("E_MEDIA", error.localizedDescription)
             }
@@ -234,6 +239,16 @@ enum CullCommands {
             .map { URL(fileURLWithPath: $0) }
     }
 
+    private static func burstOptions(_ command: Invocation) throws
+        -> (recipe: RawBurstRecipe?, reference: URL?, portrait: Bool?) {
+        func file(_ path: String) -> URL { URL(fileURLWithPath: WorkspaceState.path(path)) }
+        let portrait = try command["portrait"].map {
+            try command.choice($0, from: ["on", "off"], label: "portrait") == "on"
+        }
+        return (try command["recipe"].map { try RawBurstRecipe.load(from: file($0)) },
+                command["reference"].map(file), portrait)
+    }
+
     private static func bracketProof(_ command: Invocation, state: WorkspaceState) async throws -> [String: Any] {
         let selected = URL(fileURLWithPath: WorkspaceState.path(command.arguments[0]))
         let output = URL(fileURLWithPath: WorkspaceState.path(command.arguments[1]))
@@ -243,9 +258,13 @@ enum CullCommands {
         try Render.requireNewFile(output)
         let proof: RawBurstProof.Result
         do {
-            proof = try await RawBurstProof.make(for: selected, in: rawURLs(state))
+            let options = try burstOptions(command)
+            proof = try await RawBurstProof.make(for: selected, in: rawURLs(state), recipe: options.recipe,
+                                                 reference: options.reference, portrait: options.portrait)
         } catch is CancellationError {
             throw CancellationError()
+        } catch let error as CLIError {
+            throw error
         } catch {
             throw CLIError.failed("E_MEDIA", error.localizedDescription)
         }
@@ -257,6 +276,11 @@ enum CullCommands {
         try proof.png.write(to: staging, options: .withoutOverwriting)
         try folder.recordWritten(staging)
         try Task.checkCancellation()
+        let recipeURL = command["save-recipe"].map { URL(fileURLWithPath: WorkspaceState.path($0)) }
+        if let recipeURL {
+            try Render.requireNewFile(recipeURL)
+            try proof.recipe.save(to: recipeURL)
+        }
         try Render.withNewOutput(output) { try folder.publish(staging, to: output) }
         func alignment(_ match: BracketProof.Registration) -> [String: Any] {
             ["dx": match.dx, "dy": match.dy, "confidence": match.confidence, "measuredRatio": match.measuredRatio]
@@ -266,6 +290,7 @@ enum CullCommands {
             "mode": proof.mode, "reference": proof.reference.path, "motionPixels": proof.motionPixels,
             "inputs": proof.inputs.map { ["file": $0.url.path, "shutterSeconds": $0.shutterSeconds] as [String: Any] },
         ]
+        if let recipeURL { result["recipe"] = recipeURL.path }
         if let hdr = proof.hdr {
             result["short"] = alignment(hdr.short)
             result["long"] = alignment(hdr.long)

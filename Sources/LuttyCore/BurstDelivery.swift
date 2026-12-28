@@ -16,12 +16,14 @@ package enum BurstDelivery {
     }
 
     package static func save(for selected: URL, in files: [URL], to output: URL,
-                             expected: [URL: UnifyFileFingerprint]? = nil) async throws -> Receipt {
+                             expected: [URL: UnifyFileFingerprint]? = nil,
+                             recipe: RawBurstRecipe? = nil, reference: URL? = nil, portrait: Bool? = nil) async throws -> Receipt {
         let originals = VirtualCopyKey.mediaFiles(of: files).filter {
             $0.pathExtension.lowercased() == "arw" && $0.deletingLastPathComponent() == selected.deletingLastPathComponent()
         }
         let before = originals.map(UnifyFileFingerprint.resolved)
-        let development = try await RawBurstDevelopment.develop(for: selected, in: originals)
+        let development = try await RawBurstDevelopment.develop(for: selected, in: originals, recipe: recipe,
+                                                                reference: reference, portrait: portrait)
         let inputs = development.inputs
         let extent = development.image.extent
         try write(development.image, to: output) {
