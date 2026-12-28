@@ -188,8 +188,8 @@ Generated from `Command.all` in the `lutty-cli` contract. Run `Scripts/dev docs`
 - `draft keep DRAFT`
 - `draft list`
 - `draft prepare [--from card|iphone|photos|FOLDER] [--card VOLUME] [--shoot] [--with iphone|photos|FOLDER] [--offset SECONDS] [--reel] [--limit N] [--look LOOK] [--target NAME] [--dry-run] [--list] [--forget ID]`
-- `draft replay DRAFT [--name NAME] [--replace PATH --with PATH] [--warmth VALUE] [--decided TEXT]`
-- `draft shoot NAME --asked TEXT --decided TEXT --pick PATH... [--alternative PATH]... [--source PICK_NUMBER=PATH]... [--warmth VALUE]`
+- `draft replay DRAFT [--recover-missing DIR] [--name NAME] [--replace PATH --with PATH] [--warmth VALUE] [--decided TEXT]`
+- `draft shoot NAME --asked TEXT --decided TEXT --pick PATH... [--alternative PATH]... [--source PICK_NUMBER=PATH]... [--recipe PICK_NUMBER=JSON]... [--warmth VALUE]`
 - `draft undo [PATH]`
 - `draft update DRAFT [--asked TEXT] [--decided TEXT] [--ready true|false]`
 

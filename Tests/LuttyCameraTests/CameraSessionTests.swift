@@ -725,13 +725,14 @@ struct CardPullTests {
                 } throws: { if case CameraError.verification = $0 { true } else { false } }
                 #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
 
-                let (progress, continuation) = AsyncStream<PullProgress>.makeStream()
-                let task = Task { try await session.pull(file, of: content, into: folder) { continuation.yield($0) } }
-                for await step in progress {
-                    #expect(step.bytes < step.total)
-                    break
+                // Cancel the transfer synchronously at its first chunk. A separate
+                // stream consumer may be scheduled after the file is published.
+                let task = Task {
+                    try await session.pull(file, of: content, into: folder) { step in
+                        #expect(step.bytes > 0 && step.bytes < step.total)
+                        withUnsafeCurrentTask { $0?.cancel() }
+                    }
                 }
-                task.cancel()
                 await #expect(throws: CancellationError.self) { try await task.value }
                 #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
             }
