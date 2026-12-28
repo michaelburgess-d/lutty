@@ -76,7 +76,23 @@ struct BracketDecoderTests {
                                               width: w, height: h, shortRatio: 0.25, longRatio: 4)
         #expect(proof.recovered == 6 * w)
         #expect(proof.clipped == 0)
-        let display = try BracketDecoder.Renderer().render(proof.comparison, limit: 2 * w)
+        // A moving pixel on the first row of the second strip must protect
+        // its neighbour in the first. The rest of the sky stays above white.
+        typealias Burst = RawBurstDevelopment
+        var native = [reference, exposure(0.25), exposure(4)].map { frame in
+            frame.map { Burst.Pixel(Float16($0.x), Float16($0.y), Float16($0.z), 1) }
+        }
+        native[1][6 * w + 10] = Burst.Pixel(0.8, 0.8, 0.8, 1)
+        let plan = Burst.Plan(reference: 0, ratios: [1, 0.25, 4], offsets: [.zero, .zero, .zero],
+                              width: w, height: h)
+        let (master, _) = try Burst.render(native, width: w, height: h, plan: plan, stripRows: 6)
+        let renderer = try BracketDecoder.Renderer()
+        let pixels = try renderer.native(master, width: w, height: h)
+        #expect(pixels[0].x == 2)
+        #expect(pixels[5 * w + 10].x == 1)
+        #expect(pixels[5 * w + 12].x == 2)
+        #expect(pixels.last!.x < 0.25)
+        let display = try renderer.render(proof.comparison, limit: 2 * w)
         try #require(display.width == 2 * w && display.height == h)
         #expect(abs(display.pixels[0].x - 0.75) < 0.001)
         #expect(abs(display.pixels[w].x - 0.875) < 0.001)
