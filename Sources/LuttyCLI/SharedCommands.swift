@@ -4,6 +4,7 @@ import os
 import LuttyCore
 import LuttyFoundation
 import LuttyProject
+import LuttyUnify
 
 /// Implements the `shared` CLI commands (`shared list`, `shared show`, `shared open`, `shared remove`)
 /// and records completed CLI exports and camera deliveries into the shared app-global history store.
@@ -42,11 +43,21 @@ enum SharedCommands {
         guard let item = await SharedHistoryStore.shared.item(id: id) else {
             throw CLIError.failed("E_NOT_FOUND", "No shared item matches '\(command.arguments[0])'.")
         }
-        let resolved = await SharedHistoryStore.shared.resolveForOpen(item)
+        let sources = await SharedHistoryStore.shared.resolveSources(item)
+        var resolved = sources[0]
+        resolved.additionalResolvedSources = Array(sources.dropFirst())
         let totalCopyBytes = await SharedHistoryStore.shared.totalCopiesBytes()
         var result = summaryJSON(resolved)
         result["totalCopyBytes"] = totalCopyBytes
         result["edit"] = try json(item.edit.withoutBookmark())
+        if let reel = item.reel { result["reel"] = try json(reel) }
+        if item.reel != nil || !item.additionalSources.isEmpty {
+            result["sources"] = try sources.map { source in
+                var details = summaryJSON(source)
+                details["edit"] = try json(source.item.edit.withoutBookmark())
+                return details
+            }
+        }
         return result
     }
 
@@ -58,29 +69,15 @@ enum SharedCommands {
         guard let item = await SharedHistoryStore.shared.item(id: id) else {
             throw CLIError.failed("E_NOT_FOUND", "No shared item matches '\(command.arguments[0])'.")
         }
-        let resolved = await SharedHistoryStore.shared.resolveForOpen(item)
-        guard resolved.hasOriginalOnThisMac else {
-            throw CLIError.failed("E_MEDIA", "The original for this shared item is not on this Mac.")
+        let entries = await SharedHistoryStore.shared.resolveSources(item)
+        let version: SharedVersion
+        do {
+            version = try SharedVersion(item, resolved: entries)
+        } catch {
+            throw CLIError.failed("E_MEDIA", error.localizedDescription)
         }
-        let originalURL: URL
-        let restoredFromCopy: Bool
-        if let found = resolved.resolvedOriginalURL {
-            originalURL = found
-            restoredFromCopy = false
-        } else if let copyURL = resolved.keptCopyURL {
-            do {
-                let restored = try SharedOriginalCopies.restoreFromKeptCopy(item: item, copyURL: copyURL)
-                originalURL = restored.url
-                restoredFromCopy = true
-            } catch {
-                throw CLIError.failed("E_MEDIA", error.localizedDescription)
-            }
-        } else {
-            let reason = resolved.isOriginalUnmountedVolume
-                ? "The original file is on a drive or card that is not connected."
-                : "The original file could not be found. It may have been moved or deleted."
-            throw CLIError.failed("E_MEDIA", reason)
-        }
+        let originalURL = version.media[0]
+        let restoredFromCopy = version.restored.contains(originalURL)
 
         let packageURL = ProjectWorkspaceBridge.packageURL(for: rawProjectPath)
         let projectName: String = {
@@ -89,39 +86,48 @@ enum SharedCommands {
             if !stem.isEmpty { return stem }
             return originalURL.deletingPathExtension().lastPathComponent
         }()
-        let mediaRefs = ProjectPathResolver.makeMediaRefs(for: [originalURL], packageURL: packageURL)
+        let mediaRefs = ProjectPathResolver.makeMediaRefs(for: version.media, packageURL: packageURL)
         let manifest = ProjectManifest(
             name: projectName.isEmpty ? ProjectKind.mediaEdit.untitledName : projectName,
-            kind: .mediaEdit,
+            kind: version.kind,
             mediaStorageMode: .referenced,
             mediaItems: mediaRefs,
             viewState: item.projectViewState(for: originalURL, selectedMediaID: mediaRefs.first?.id)
         )
 
-        let externalStylePaths = referencedStylePaths(in: item.edit)
-        let editToSave = item.edit.withoutBookmark()
+        let externalStylePaths = version.edits.flatMap { referencedStylePaths(in: $0) }
+        let editToSave = version.edits[0].withoutBookmark()
 
         let opened: OpenedProjectPackage
         do {
             let created = try await ProjectPackageStore.create(
                 at: packageURL,
                 manifest: manifest,
-                exportConfiguration: ProjectExportConfiguration.newProject(.mediaEdit),
+                exportConfiguration: item.versionConfiguration,
                 batchState: ProjectBatchState(),
                 overwrite: false,
                 keepsReplaced: true
             )
             opened = try await ProjectPackageStore.complete(created) { opened in
-                _ = try await ProjectWorkspaceBridge.readNewCameraFacts(of: [originalURL], in: opened.libraryStore)
+                _ = try await ProjectWorkspaceBridge.readNewCameraFacts(of: version.media, in: opened.libraryStore)
                 var batch = LibraryMutationBatch()
-                var storedEdit = editToSave
-                storedEdit.bookmark = SharedHistoryStore.createBookmark(for: originalURL)
-                batch.setEdit(storedEdit, forFilePath: originalURL.path)
+                for (index, url) in version.media.enumerated() {
+                    var storedEdit = version.edits[index]
+                    storedEdit.bookmark = SharedHistoryStore.createBookmark(for: url)
+                    batch.setEdit(storedEdit, forFilePath: url.path)
+                    if let moments = entries[index].item.moments {
+                        batch.setMoments(.init(moments: moments, bookmark: storedEdit.bookmark), forFilePath: url.path)
+                    }
+                }
                 if !externalStylePaths.isEmpty {
                     batch.styles = externalStylePaths
                 }
                 try await opened.libraryStore.saveMutations(batch)
-                if let clipSequence = item.clipSequence {
+                if let reel = version.reel {
+                    try ProjectPackageStore.saveUnifyState(reel, in: opened.packageURL)
+                    opened.unifyState = reel
+                }
+                if let clipSequence = version.sequence {
                     let sequences = ProjectClipSequences(restoring: clipSequence, for: originalURL)
                     try ProjectPackageStore.saveClipSequences(sequences, in: opened.packageURL)
                     opened.clips = sequences
@@ -133,7 +139,7 @@ enum SharedCommands {
         }
         // The project it was shared from needs the old place to relink the file. Until then, the next try finds the
         // file that was just put back.
-        if restoredFromCopy, !resolved.projectMayListOldPlace {
+        if restoredFromCopy, item.reel == nil, !entries[0].projectMayListOldPlace {
             _ = try? await SharedHistoryStore.shared.updateOriginal(id: item.id, url: originalURL)
         }
 
@@ -142,6 +148,8 @@ enum SharedCommands {
             "projectPath": opened.packageURL.path,
             "projectID": opened.manifest.id.uuidString,
             "originalPath": originalURL.path,
+            "sourcePaths": version.media.map(\.path),
+            "restoredPaths": version.restored.map(\.path),
             "restoredFromCopy": restoredFromCopy,
             "clipCount": item.clipSequence?.clips.count ?? NSNull(),
             "edit": try json(editToSave),
@@ -211,7 +219,9 @@ enum SharedCommands {
         let store = SharedHistoryStore.shared
         let last = await store.lastOriginals(removing: id)
         let message: String
-        if id != nil, let only = last.first {
+        if id != nil, last.count > 1 {
+            message = "This may delete the only copies of \(last.count) originals. Pass --confirm to delete them."
+        } else if id != nil, let only = last.first {
             message = "The kept copy of ‘\(only.item.displayName)’ may be the only original left, because the original "
                 + "is gone or isn’t connected. Pass --confirm to delete it."
         } else if !last.isEmpty {
@@ -228,6 +238,19 @@ enum SharedCommands {
     }
 
     // MARK: - Recording Completed CLI Shares
+
+    static func recordReel(_ inputs: [SharedReelInput], options: UnifyOptions, output: URL,
+                           projectID: UUID? = nil, projectPath: String? = nil) async {
+        guard let first = inputs.first else { return }
+        let saved = await SharedHistoryStore.recordShareOffMain(
+            source: first.url, outputs: [output], edit: first.edit,
+            destinationID: options.canvas.rawValue, destinationName: "Reel · " + options.canvas.title,
+            projectID: projectID, projectPath: projectPath,
+            reel: ProjectUnifyState(commit: UnifyCommit(files: inputs.map(\.url), options: options)),
+            reelInputs: inputs
+        )
+        await kickCopyWorker(for: saved)
+    }
 
     /// Records a single completed queued export job (`export run`, `export quick`, `export retry`,
     /// `export batch`, `export split`, `export carousel`) into `SharedHistoryStore`. Never throws.
@@ -312,7 +335,7 @@ enum SharedCommands {
     /// Launches a detached `--shared-copy-worker` in its own session (no paths in `argv`) so copying
     /// never delays or compares large files in the foreground; falls back inline only if spawning fails.
     private static func kickCopyWorker(for saved: SharedItem?) async {
-        guard let saved, saved.pendingCopy else { return }
+        guard let saved, saved.needsCopies else { return }
         if !spawnDetachedCopyWorker() {
             await SharedOriginalCopies.drainPending(in: .shared)
         }
@@ -406,7 +429,8 @@ enum SharedCommands {
             "id": item.id.uuidString,
             "date": item.date.ISO8601Format(),
             "isVideo": item.isVideo,
-            "kind": item.isVideo ? "video" : "photo",
+            "kind": item.reel != nil ? "reel" : (item.isVideo ? "video" : "photo"),
+            "sourceCount": item.sources.count,
             "originalPath": item.originalPath ?? NSNull(),
             "virtualCopyName": item.virtualCopyName ?? NSNull(),
             "resolvedOriginalPath": resolved.resolvedOriginalURL?.path ?? NSNull(),

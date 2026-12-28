@@ -5,6 +5,7 @@ import Foundation
 import ImageIO
 import LuttyCore
 import LuttyFoundation
+import LuttyUnify
 import OSLog
 import UniformTypeIdentifiers
 
@@ -46,6 +47,18 @@ public struct SharedItem: Codable, Equatable, Identifiable, Sendable {
     public var pendingCopy: Bool
     public var edit: LibrarySnapshot.Edit
     public var clipSequence: ClipSequence?
+    public var reel: ProjectUnifyState?
+    public var moments: ClipMoments?
+    public var additionalSources: [SharedItem] = []
+    public var sources: [SharedItem] { [self] + additionalSources }
+    public var needsCopies: Bool { pendingCopy || additionalSources.contains(where: \.pendingCopy) }
+
+    fileprivate mutating func discardCopies() {
+        keptCopyFileName = nil
+        keptCopySize = nil
+        pendingCopy = false
+        for index in additionalSources.indices { additionalSources[index].discardCopies() }
+    }
 
     public init(
         id: UUID = UUID(),
@@ -117,7 +130,7 @@ public struct SharedItem: Codable, Equatable, Identifiable, Sendable {
         case keptCopySize
         case pendingCopy
         case edit
-        case clipSequence
+        case clipSequence, reel, moments, additionalSources
     }
 
     public init(from decoder: Decoder) throws {
@@ -143,6 +156,9 @@ public struct SharedItem: Codable, Equatable, Identifiable, Sendable {
         keptCopySize = try container.decodeIfPresent(Int64.self, forKey: .keptCopySize)
         pendingCopy = try container.decodeIfPresent(Bool.self, forKey: .pendingCopy) ?? false
         edit = (try container.decodeIfPresent(LibrarySnapshot.Edit.self, forKey: .edit) ?? LibrarySnapshot.Edit()).withoutBookmark()
+        reel = try container.decodeIfPresent(ProjectUnifyState.self, forKey: .reel)
+        moments = try container.decodeIfPresent(ClipMoments.self, forKey: .moments)
+        additionalSources = try container.decodeIfPresent([SharedItem].self, forKey: .additionalSources) ?? []
         clipSequence = try container.decodeIfPresent(ClipSequence.self, forKey: .clipSequence)
     }
 
@@ -173,12 +189,16 @@ public struct SharedItem: Codable, Equatable, Identifiable, Sendable {
             try container.encode(true, forKey: .pendingCopy)
         }
         try container.encode(edit.withoutBookmark(), forKey: .edit)
+        try container.encodeIfPresent(reel, forKey: .reel)
+        try container.encodeIfPresent(moments, forKey: .moments)
+        if !additionalSources.isEmpty { try container.encode(additionalSources, forKey: .additionalSources) }
         try container.encodeIfPresent(clipSequence, forKey: .clipSequence)
     }
 
     /// Use the resolved film even when the retained original was restored under a new name.
     public func projectViewState(for film: URL, selectedMediaID: UUID? = nil) -> ProjectViewState {
         var state = ProjectViewState(lastPage: "looks", selectedMediaID: selectedMediaID)
+        if reel != nil { state.lastPage = "unify" }
         guard clipSequence != nil else { return state }
         state.lastPage = "media"
         state.unknownFields["clipsFilmPath"] = .string(CanonicalPath.standardized(film.path))
@@ -189,6 +209,7 @@ public struct SharedItem: Codable, Equatable, Identifiable, Sendable {
 
     /// Plain display name for lists and alerts.
     public var displayName: String {
+        if reel != nil, let output = outputPaths.first { return URL(fileURLWithPath: output).lastPathComponent }
         if let originalPath, !originalPath.isEmpty {
             let name = URL(fileURLWithPath: originalPath).lastPathComponent
             if !name.isEmpty { return name }
@@ -233,9 +254,13 @@ public struct ResolvedSharedItem: Equatable, Identifiable, Sendable {
     /// Size on disk of `keptCopyURL`, or `nil` when no copy is kept.
     public var keptCopyBytes: Int64?
 
-    public var isOriginalAvailable: Bool { resolvedOriginalURL != nil }
-    public var hasKeptCopy: Bool { keptCopyURL != nil }
-    public var canOpen: Bool { resolvedOriginalURL != nil || keptCopyURL != nil }
+    /// Filled for delivery summaries. Individual source resolution stays independent for relink and deletion.
+    public var additionalResolvedSources: [ResolvedSharedItem] = []
+    public var isOriginalAvailable: Bool { resolvedOriginalURL != nil && additionalResolvedSources.allSatisfy(\.isOriginalAvailable) }
+    public var hasKeptCopy: Bool { keptCopyURL != nil || additionalResolvedSources.contains(where: \.hasKeptCopy) }
+    public var canOpen: Bool {
+        (resolvedOriginalURL != nil || keptCopyURL != nil) && additionalResolvedSources.allSatisfy(\.canOpen)
+    }
     /// Whether the project this was shared from is still there, or on a disk that isn't connected. It may list the file at
     /// `originalPath`, which is what lets it relink the file. So only opening that project may change `originalPath`.
     public var projectMayListOldPlace: Bool {
@@ -265,6 +290,20 @@ public struct ResolvedSharedItem: Equatable, Identifiable, Sendable {
         self.thumbnailURL = thumbnailURL
         self.keptCopyURL = keptCopyURL
         self.keptCopyBytes = keptCopyBytes
+    }
+}
+
+private extension Array where Element == SharedItem {
+    var copyNames: Set<String> { Set(flatMap(\.sources).compactMap(\.keptCopyFileName)) }
+
+    func pendingSource(_ id: UUID) -> WritableKeyPath<Self, SharedItem>? {
+        for i in indices {
+            if self[i].id == id, self[i].pendingCopy { return \Self.[i] }
+            if let j = self[i].additionalSources.firstIndex(where: { $0.id == id && $0.pendingCopy }) {
+                return \Self.[i].additionalSources[j]
+            }
+        }
+        return nil
     }
 }
 
@@ -390,20 +429,22 @@ public actor SharedHistoryStore {
     /// Whether `Originals/` holds copies that no entry uses, such as those kept after a damaged list was set aside.
     /// They may be the only originals left, and Clear List and Remove All Copies delete them too.
     public func hasUnlistedCopies() -> Bool {
-        let listed = Set(load().compactMap(\.keptCopyFileName))
+        let listed = load().copyNames
         return Self.copyFiles(in: originalsDirectory, parentDirectory: directory).keys.contains { !listed.contains($0) }
     }
 
     /// The kept copies that are the last original and would be deleted if the entry `id`, or every entry, left the list.
     /// Each copy is returned once, with one of its entries. An original on a disk that isn't connected counts as gone.
     public nonisolated func lastOriginals(removing id: UUID? = nil) async -> [ResolvedSharedItem] {
-        let entriesByCopy = Dictionary(grouping: await load().filter { $0.keptCopyFileName != nil }) {
+        let deliveries = await load()
+        let removingIDs = Set(deliveries.filter { $0.id == id }.flatMap(\.sources).map(\.id))
+        let entriesByCopy = Dictionary(grouping: deliveries.flatMap(\.sources).filter { $0.keptCopyFileName != nil }) {
             $0.keptCopyFileName ?? ""
         }
         var found: [ResolvedSharedItem] = []
         for entries in entriesByCopy.values {
             // Another entry keeps the copy.
-            if let id, entries.map(\.id) != [id] { continue }
+            if id != nil, entries.contains(where: { !removingIDs.contains($0.id) }) { continue }
             var last: ResolvedSharedItem?
             for entry in entries {
                 let resolved = await resolveForOpen(entry)
@@ -422,7 +463,7 @@ public actor SharedHistoryStore {
     public static func totalCopiesBytes(in entries: [ResolvedSharedItem]) -> Int64 {
         var seen: Set<String> = []
         var total: Int64 = 0
-        for entry in entries {
+        for entry in entries.flatMap({ [$0] + $0.additionalResolvedSources }) {
             guard let name = entry.item.keptCopyFileName,
                   isValidGeneratedCopyName(name),
                   let bytes = entry.keptCopyBytes,
@@ -433,7 +474,7 @@ public actor SharedHistoryStore {
     }
 
     public func hasPendingCopies() -> Bool {
-        load().contains(where: \.pendingCopy)
+        load().contains(where: \.needsCopies)
     }
 
     package enum CopyCleanupState: Sendable {
@@ -452,7 +493,7 @@ public actor SharedHistoryStore {
         }
         switch outcome {
         case .loaded(let items):
-            return .healthy(referencedCopies: Set(items.compactMap(\.keptCopyFileName)))
+            return .healthy(referencedCopies: items.copyNames)
         case .missing:
             return .healthy(referencedCopies: [])
         case .corrupt, .unsupportedNewerVersion, .invalidFile:
@@ -546,7 +587,13 @@ public actor SharedHistoryStore {
         let items = load()
         let thumbsDir = thumbnailsDirectory
         let origDir = originalsDirectory
-        return items.map { Self.resolve($0, thumbnailsDirectory: thumbsDir, originalsDirectory: origDir) }
+        return items.map { item in
+            var summary = Self.resolve(item, thumbnailsDirectory: thumbsDir, originalsDirectory: origDir)
+            summary.additionalResolvedSources = item.additionalSources.map {
+                Self.resolve($0, thumbnailsDirectory: thumbsDir, originalsDirectory: origDir)
+            }
+            return summary
+        }
     }
 
     public nonisolated func resolve(_ item: SharedItem) -> ResolvedSharedItem {
@@ -584,6 +631,9 @@ public actor SharedHistoryStore {
                        && existing.destinationID == incomingDest
                        && existing.virtualCopyID == storedItem.virtualCopyID
                        && existing.edit.withoutBookmark() == incomingEdit
+                       && existing.reel == nil && storedItem.reel == nil
+                       && existing.additionalSources.isEmpty && storedItem.additionalSources.isEmpty
+                       && existing.moments == storedItem.moments
                        && existing.clipSequence == incomingClipSequence
                        && Self.isSameVersion(existing, storedItem)
                        && abs(storedItem.date.timeIntervalSince(existing.date)) <= Self.dedupWindowSeconds
@@ -650,11 +700,13 @@ public actor SharedHistoryStore {
     /// The entries over the limit that can go although they have a kept copy, because the original is certainly still
     /// there or the copy isn't. Looking at files takes a moment, so this comes before the list is locked.
     private func entriesToDropAtLimit() -> Set<UUID> {
-        let over = load().dropFirst(limit - 1).filter { $0.keptCopyFileName != nil }
-        return Set(over.filter { item in
-            let resolved = Self.resolve(item, thumbnailsDirectory: thumbnailsDirectory,
-                                        originalsDirectory: originalsDirectory, requiresSameTime: true)
-            return resolved.isOriginalAvailable || !resolved.hasKeptCopy
+        let over = load().dropFirst(limit - 1).filter { !$0.sources.compactMap(\.keptCopyFileName).isEmpty }
+        return Set(over.filter { delivery in
+            delivery.sources.allSatisfy { item in
+                let resolved = Self.resolve(item, thumbnailsDirectory: thumbnailsDirectory,
+                                            originalsDirectory: originalsDirectory, requiresSameTime: true)
+                return resolved.isOriginalAvailable || !resolved.hasKeptCopy
+            }
         }.map(\.id))
     }
 
@@ -744,8 +796,7 @@ public actor SharedHistoryStore {
                         return false
                     }
                     var next = current
-                    guard let index = next.firstIndex(where: { $0.id == entryID }),
-                          next[index].pendingCopy else {
+                    guard let index = next.pendingSource(entryID) else {
                         return false
                     }
                     guard let stagedSize = Self.existingRegularFileSizeNonSymlink(at: stagedTempURL),
@@ -762,9 +813,9 @@ public actor SharedHistoryStore {
                     guard renameRC == 0 else {
                         return false
                     }
-                    next[index].keptCopyFileName = finalFileName
-                    next[index].keptCopySize = stagedSize
-                    next[index].pendingCopy = false
+                    next[keyPath: index].keptCopyFileName = finalFileName
+                    next[keyPath: index].keptCopySize = stagedSize
+                    next[keyPath: index].pendingCopy = false
                     do {
                         try writeDocument(sent: next)
                     } catch {
@@ -773,8 +824,8 @@ public actor SharedHistoryStore {
                         }
                         throw error
                     }
-                    let previousCopies = Set(current.compactMap(\.keptCopyFileName))
-                    let liveCopies = Set(next.compactMap(\.keptCopyFileName))
+                    let previousCopies = current.copyNames
+                    let liveCopies = next.copyNames
                     removeKeptCopiesBestEffort(for: previousCopies.subtracting(liveCopies))
                     return true
                 }
@@ -807,20 +858,19 @@ public actor SharedHistoryStore {
                         return false
                     }
                     var next = current
-                    guard let index = next.firstIndex(where: { $0.id == entryID }),
-                          next[index].pendingCopy else {
+                    guard let index = next.pendingSource(entryID) else {
                         return false
                     }
                     guard let actualSize = Self.existingRegularFileSizeNonSymlink(at: copyURL),
                           actualSize > 0, actualSize == size else {
                         return false
                     }
-                    next[index].keptCopyFileName = fileName
-                    next[index].keptCopySize = actualSize
-                    next[index].pendingCopy = false
+                    next[keyPath: index].keptCopyFileName = fileName
+                    next[keyPath: index].keptCopySize = actualSize
+                    next[keyPath: index].pendingCopy = false
                     try writeDocument(sent: next)
-                    let previousCopies = Set(current.compactMap(\.keptCopyFileName))
-                    let liveCopies = Set(next.compactMap(\.keptCopyFileName))
+                    let previousCopies = current.copyNames
+                    let liveCopies = next.copyNames
                     removeKeptCopiesBestEffort(for: previousCopies.subtracting(liveCopies))
                     return true
                 }
@@ -842,9 +892,8 @@ public actor SharedHistoryStore {
                 Result {
                     guard case .loaded(let current) = Self.readOutcome(from: file) else { return }
                     var next = current
-                    guard let index = next.firstIndex(where: { $0.id == entryID }),
-                          next[index].pendingCopy else { return }
-                    next[index].pendingCopy = false
+                    guard let index = next.pendingSource(entryID) else { return }
+                    next[keyPath: index].pendingCopy = false
                     try writeDocument(sent: next)
                 }
             }
@@ -862,12 +911,8 @@ public actor SharedHistoryStore {
         _ = try performLockedMutation { current in
             var next = current
             if let index = next.firstIndex(where: { $0.id == id }) {
-                if next[index].keptCopyFileName != nil {
-                    next[index].keptCopyFileName = nil
-                    next[index].keptCopySize = nil
-                    hadCopy = true
-                }
-                next[index].pendingCopy = false
+                if next[index].sources.contains(where: { $0.keptCopyFileName != nil }) { hadCopy = true }
+                next[index].discardCopies()
             }
             return (next, [], nil)
         }
@@ -883,12 +928,8 @@ public actor SharedHistoryStore {
         _ = try performLockedMutation(clearAllCopies: true) { current in
             var next = current
             for index in next.indices {
-                if next[index].keptCopyFileName != nil {
-                    next[index].keptCopyFileName = nil
-                    next[index].keptCopySize = nil
-                    clearedCount += 1
-                }
-                next[index].pendingCopy = false
+                if next[index].sources.contains(where: { $0.keptCopyFileName != nil }) { clearedCount += 1 }
+                next[index].discardCopies()
             }
             return (next, [], nil)
         }
@@ -910,6 +951,8 @@ public actor SharedHistoryStore {
         projectID: UUID? = nil,
         projectPath: String? = nil,
         clipSequence: ClipSequence? = nil,
+        reel: ProjectUnifyState? = nil,
+        reelInputs: [SharedReelInput] = [],
         date: Date = Date()
     ) async -> SharedItem? {
         // A virtual copy has no file of its own: the entry keeps the real file, with the copy's edit and which copy it was.
@@ -936,7 +979,7 @@ public actor SharedHistoryStore {
             && !SharedOriginalCopies.isManagedBySavedProject(source: standardizedSource)
             && !store.isInsideOriginalsDirectory(standardizedSource)
 
-        let item = SharedItem(
+        var item = SharedItem(
             date: date,
             isVideo: isVideo,
             originalPath: canonicalSource,
@@ -957,6 +1000,37 @@ public actor SharedHistoryStore {
             edit: edit.withoutBookmark(),
             clipSequence: normalizedClipSequence
         )
+        item.reel = reel
+        item.moments = reelInputs.first?.moments
+        var seen = Set([canonicalSource])
+        // Keep replacement footage and the Shot Match reference without adding them to the storyboard.
+        var inputs = Array(reelInputs.dropFirst())
+        for grade in [edit] + inputs.map(\.edit) {
+            var paths = grade.pictureReplacements?.map(\.sourcePath) ?? []
+            if let reference = grade.shotMatch?.reference.path { paths.append(reference) }
+            for path in paths where path.hasPrefix("/") {
+                let url = URL(fileURLWithPath: path).mediaFile
+                guard GradeEngine.isStill(url) || GradeEngine.isVideo(url) else { continue }
+                inputs.append(SharedReelInput(UnifySource(url: url), edit: .init()))
+            }
+        }
+        for input in inputs {
+            let url = input.url.mediaFile.standardizedFileURL
+            let path = LibraryPathKey.normalizedFilePath(url.path)
+            guard seen.insert(path).inserted else { continue }
+            let identity = regularFileStat(at: url)
+            var child = SharedItem(
+                date: date, isVideo: GradeEngine.isVideo(url), originalPath: path,
+                originalBookmark: createBookmark(for: url), originalFileSize: identity?.size,
+                originalModifiedSeconds: identity?.mtimeSeconds, originalModifiedNanoseconds: identity?.mtimeNanoseconds,
+                originalFileNumber: identity?.inode, outputPaths: canonicalOutputs,
+                pendingCopy: (identity?.size ?? 0) > 0 && !store.isInsideOriginalsDirectory(url)
+                    && !SharedOriginalCopies.isManagedBySavedProject(source: url),
+                edit: input.edit
+            )
+            child.moments = input.moments
+            item.additionalSources.append(child)
+        }
         do {
             return try await store.record(item, thumbnailJPEG: thumbnailJPEG)
         } catch {
@@ -1000,6 +1074,7 @@ public actor SharedHistoryStore {
             stabilisation: grade.stabilisation.isDefault ? nil : grade.stabilisation.clamped,
             clipMotion: grade.clipMotion.isNeutral ? nil : grade.clipMotion,
             videoFX: grade.videoFX.isEmpty ? nil : grade.videoFX,
+            pictureReplacements: grade.pictureReplacements.isEmpty ? nil : grade.pictureReplacements,
             reelCover: grade.reelCover
         )
     }
@@ -1070,7 +1145,6 @@ public actor SharedHistoryStore {
     ) -> ResolvedSharedItem {
         let resolvedOriginalsDir = originalsDirectory
             ?? thumbnailsDirectory.deletingLastPathComponent().appending(path: "Originals", directoryHint: .isDirectory)
-        let outputKeys = Set(item.outputPaths.map { LibraryPathKey.normalizedFilePath($0) })
 
         func isUsableOriginal(_ candidate: URL) -> Bool {
             let standardized = candidate.standardizedFileURL
@@ -1078,8 +1152,7 @@ public actor SharedHistoryStore {
             guard isExistingRegularFile(at: standardized) else { return false }
             guard !isURL(standardized, insideDirectory: resolvedOriginalsDir) else { return false }
             guard !isReplacedByCopy(standardized, of: item, in: resolvedOriginalsDir) else { return false }
-            let key = LibraryPathKey.normalizedFilePath(standardized.path)
-            guard !outputKeys.contains(key) else { return false }
+            guard !isFinishedCopy(standardized, of: item) else { return false }
             return switch comparison(of: standardized, with: item) {
             case .same: true
             case .newTime: !requiresSameTime
@@ -1132,7 +1205,6 @@ public actor SharedHistoryStore {
     ) async -> ResolvedSharedItem {
         let resolvedOriginalsDir = originalsDirectory
             ?? thumbnailsDirectory.deletingLastPathComponent().appending(path: "Originals", directoryHint: .isDirectory)
-        let outputKeys = Set(item.outputPaths.map { LibraryPathKey.normalizedFilePath($0) })
 
         func matchesOriginalIdentity(_ candidate: URL) async -> Bool {
             let standardized = candidate.standardizedFileURL
@@ -1140,8 +1212,7 @@ public actor SharedHistoryStore {
             guard isExistingRegularFile(at: standardized) else { return false }
             guard !isURL(standardized, insideDirectory: resolvedOriginalsDir) else { return false }
             guard !isReplacedByCopy(standardized, of: item, in: resolvedOriginalsDir) else { return false }
-            let key = LibraryPathKey.normalizedFilePath(standardized.path)
-            guard !outputKeys.contains(key) else { return false }
+            guard !isFinishedCopy(standardized, of: item) else { return false }
             switch comparison(of: standardized, with: item) {
             case .same: break
             case .different: return false
@@ -1149,6 +1220,8 @@ public actor SharedHistoryStore {
                 if let copy = keptCopy(of: item, in: resolvedOriginalsDir) {
                     return SharedOriginalCopies.haveSameContents(copy.url, standardized)
                 }
+                // A different file can have the same byte count. Require an explicit relink.
+                return false
             }
             if let expectedDate = item.captureDate {
                 let metadata = try? await MediaMetadataReader.read(standardized, timeout: .seconds(2))
@@ -1244,7 +1317,9 @@ public actor SharedHistoryStore {
               (try? validateNotSymlink(at: originalsDirectory.deletingLastPathComponent(), expectDirectory: true)) != nil,
               (try? validateNotSymlink(at: originalsDirectory, expectDirectory: true)) != nil else { return nil }
         let candidate = originalsDirectory.appending(path: fileName)
-        guard let size = existingRegularFileSizeNonSymlink(at: candidate), size > 0 else { return nil }
+        guard !isFinishedCopy(candidate, of: item),
+              let size = existingRegularFileSizeNonSymlink(at: candidate), size > 0,
+              item.keptCopySize.map({ $0 == size }) ?? true else { return nil }
         return (candidate, size)
     }
 
@@ -1301,7 +1376,12 @@ public actor SharedHistoryStore {
     /// True if `candidate` matches one of `item`'s finished exported files (never allowed as the original).
     public static func isFinishedCopy(_ candidate: URL, of item: SharedItem) -> Bool {
         let key = LibraryPathKey.normalizedFilePath(candidate.standardizedFileURL.path)
-        return item.outputPaths.contains { LibraryPathKey.normalizedFilePath($0) == key }
+        return item.outputPaths.contains { path in
+            if LibraryPathKey.normalizedFilePath(path) == key { return true }
+            let output = URL(fileURLWithPath: path)
+            guard let a = regularFileStat(at: candidate), let b = regularFileStat(at: output) else { return false }
+            return a.device == b.device && a.inode == b.inode
+        }
     }
 
     public static func createBookmark(for url: URL) -> Data? {
@@ -1494,10 +1574,12 @@ public actor SharedHistoryStore {
                     var removedIDs = outcome.removedIDs
                     if let droppable, next.count > limit {
                         var kept = Array(next.prefix(limit))
-                        var copies = Set(kept.compactMap(\.keptCopyFileName))
+                        var copies = kept.copyNames
                         for item in next.dropFirst(limit) {
                             // Its copy may be the only original left, and no newer entry keeps it.
-                            if let copy = item.keptCopyFileName, !droppable.contains(item.id), copies.insert(copy).inserted {
+                            let names = Set(item.sources.compactMap(\.keptCopyFileName))
+                            if !droppable.contains(item.id), !names.isSubset(of: copies) {
+                                copies.formUnion(names)
                                 kept.append(item)
                             } else {
                                 removedIDs.append(item.id)
@@ -1511,8 +1593,8 @@ public actor SharedHistoryStore {
                     } else {
                         removeThumbnailsBestEffort(for: removedIDs)
                     }
-                    let previousCopies = Set(current.compactMap(\.keptCopyFileName))
-                    let liveCopies = Set(next.compactMap(\.keptCopyFileName))
+                    let previousCopies = current.copyNames
+                    let liveCopies = next.copyNames
                     if clearAllCopies {
                         removeAllKeptCopiesBestEffort()
                     } else {
@@ -1562,7 +1644,7 @@ public actor SharedHistoryStore {
             attributes: [.posixPermissions: 0o700]
         )
         let encoder = Self.makeEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         let document = DiskDocument(version: Self.currentVersion, sent: sent)
         var data = try encoder.encode(document)
         data.append(0x0A)

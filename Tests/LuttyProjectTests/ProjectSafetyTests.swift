@@ -6,6 +6,7 @@ import LuttyCore
 import LuttyFoundation
 import LuttyProject
 import LuttyTestSupport
+import LuttyUnify
 import Testing
 
 /// Closing, trashing and reopening projects: nothing a person made is ever removed for good without asking.
@@ -1011,6 +1012,93 @@ struct ProjectSafetyTests {
 
     private static func files(in folder: URL) throws -> [String] {
         try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0 != ".copy.lock" }
+    }
+
+    @Test func sharedReelKeepsEveryOriginalAndRepeatedShot() async throws {
+        try await TempDirectory.withTemporaryDirectory(prefix: "lutty-shared-reel") { dir in
+            let store = SharedHistoryStore(file: dir.appending(path: "state/shared.json"), limit: 1)
+            let first = dir.appending(path: "first.jpg")
+            let second = dir.appending(path: "second.mov")
+            let output = dir.appending(path: "delivered.mp4")
+            try Self.write(Data("photo".utf8), to: first)
+            try Self.write(Data("source".utf8), to: second)
+            try Self.write(Data("result".utf8), to: output)
+            let files = [first, second, second]
+            var options = UnifyOptions()
+            options.canvas = .portrait1080
+            options.shotIDs = options.resolvedShotIDs(for: files)
+            let lastID = try #require(options.shotIDs?.last)
+            options.shots[lastID] = UnifyShotSettings(sourceStart: 0.4, duration: 0.3)
+            let reel = ProjectUnifyState(commit: UnifyCommit(files: files, options: options))
+            let match = ShotMatchLayer(reference: ShotMatchReference(path: second.path))
+            let inputs = files.map { url in
+                SharedReelInput(UnifySource(url: url), edit: .init(
+                    strength: url == first ? 0.25 : 0.75, shotMatch: url == first ? match : nil
+                ))
+            }
+            let saved = try #require(await SharedHistoryStore.recordShareOffMain(
+                store: store, source: first, outputs: [output], edit: inputs[0].edit,
+                destinationID: options.canvas.rawValue, destinationName: "Reel", reel: reel, reelInputs: inputs
+            ))
+            await SharedOriginalCopies.drainPending(in: store)
+            let item = try #require(await store.item(id: saved.id))
+            #expect(item.sources.count == 2)
+            #expect(!item.needsCopies)
+            #expect(await store.totalCopiesBytes() == 11)
+            #expect(await store.hasUnlistedCopies() == false)
+            try FileManager.default.removeItem(at: second)
+            // Only the second file is missing. Pruning must still keep the delivery.
+            try await Self.share(first, in: store)
+            #expect(await store.item(id: saved.id) != nil)
+            #expect(await store.lastOriginals(removing: saved.id).map(\.id) == item.additionalSources.map(\.id))
+            let entries = await store.resolveSources(item)
+            let version = try SharedVersion(item, resolved: entries, restoreDirectory: dir.appending(path: "restore"))
+            let restored = try #require(version.restored.first)
+            #expect(try Data(contentsOf: restored) == Data("source".utf8))
+            #expect(version.reel?.commit.files.map(\.path) == [first.path, restored.path, restored.path])
+            #expect(version.reel?.commit.options.shots[lastID]?.sourceStart == 0.4)
+            #expect(version.edits.map(\.strength) == [0.25, 0.75])
+            #expect(version.edits[0].shotMatch?.reference.path == restored.path)
+            #expect(await store.item(id: saved.id)?.reel == reel)
+            #expect(try Data(contentsOf: output) == Data("result".utf8))
+            let copy = try #require(entries.last?.keptCopyURL)
+            try Data([1]).write(to: copy)
+            let missing = await store.resolveSources(item)
+            #expect(throws: LuttyError.self) { try SharedVersion(item, resolved: missing) }
+            let alias = dir.appending(path: "fake-original.mov")
+            try FileManager.default.linkItem(at: output, to: alias)
+            #expect(throws: LuttyError.self) {
+                try SharedVersion(item, resolved: missing, replacements: [item.additionalSources[0].id: alias])
+            }
+            #expect(try await store.removeCopy(id: saved.id))
+            #expect(await store.totalCopiesBytes() == 0)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func sharedFilmRelinksWithoutChangingDeliveredEdit(sequence: Bool) async throws {
+        try await TempDirectory.withTemporaryDirectory(prefix: "lutty-shared-film") { dir in
+            let store = SharedHistoryStore(file: dir.appending(path: "state/shared.json"))
+            let film = dir.appending(path: "missing.mov")
+            let moved = dir.appending(path: "found.mov")
+            try Self.write(Data("film".utf8), to: moved)
+            let cuts = ClipSequence(path: film.path, clips: [SequenceClip(start: 0.1, end: 0.8)])
+            let item = try await store.record(SharedItem(
+                isVideo: true, originalPath: film.path, originalFileSize: 4,
+                edit: .init(strength: 0.6), clipSequence: sequence ? cuts : nil
+            ))
+            let entries = await store.resolveSources(item)
+            #expect(throws: LuttyError.self) { try SharedVersion(item, resolved: entries) }
+            let version = try SharedVersion(item, resolved: entries, replacements: [item.id: moved])
+            #expect(version.media == [moved])
+            #expect(version.sequence?.path == (sequence ? moved.path : nil))
+            #expect(version.sequence?.clips == (sequence ? cuts.clips : nil))
+            var changed = version.edits[0]
+            changed.strength = 0.2
+            #expect(changed != item.edit)
+            #expect(await store.item(id: item.id)?.edit.strength == 0.6)
+            #expect(await store.item(id: item.id)?.clipSequence == (sequence ? cuts : nil))
+        }
     }
 
     @Test func eachVersionOfASharedOriginalKeepsItsOwnCopy() async throws {

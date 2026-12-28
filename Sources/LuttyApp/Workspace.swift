@@ -171,6 +171,9 @@ final class Workspace: ObservableObject {
     private(set) lazy var unify: UnifyWorkspace = {
         unifyLoaded = true
         let model = UnifyWorkspace(jobs: jobs)
+        model.onSharedReel = { [weak self] sources, options, output in
+            self?.recordSharedReel(sources, options: options, output: output)
+        }
         model.grades = { [weak self] files in self?.unifyGrades(for: files) ?? [] }
         model.clipMoments = { [weak self] url in self?.clipMoments(for: url) ?? ClipMoments() }
         model.editForMeEvidence = { [weak self] files in await self?.unifyEditForMeEvidence(for: files) ?? [:] }

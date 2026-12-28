@@ -280,6 +280,7 @@ final class UnifyWorkspace: ObservableObject {
     var plan: UnifyPlan? { prepared?.plan }
     let player = AVPlayer()
 
+    var onSharedReel: (([UnifySource], UnifyOptions, URL) -> Void)?
     /// Supplies each file's current grade and a fingerprint that changes with its saved edits.
     var grades: (([URL]) -> [(grade: Grade, fingerprint: Data)])?
     /// Supplies the saved Moments the project already has for a clip.
@@ -3033,8 +3034,8 @@ final class UnifyWorkspace: ObservableObject {
                 self.scheduleIdlePreview()
             }
             let outcome: UnifyExportOutcome
+            let prepared: Prepared
             do {
-                let prepared: Prepared
                 if let current = self.prepared, current.signature == snapshot.signature {
                     prepared = current
                 } else {
@@ -3098,6 +3099,7 @@ final class UnifyWorkspace: ObservableObject {
             // A movie saved under another name is still a finished export: say where it went and why.
             let summary = Self.summary(outcome.result)
             let saved = outcome.result.url.standardizedFileURL
+            self.onSharedReel?(prepared.sources, prepared.options, saved)
             let byteSize: Int64? = outcome.result.fileSize > 0
                 ? outcome.result.fileSize
                 : (try? saved.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init)
