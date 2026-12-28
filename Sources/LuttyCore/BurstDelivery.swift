@@ -9,7 +9,7 @@ package enum BurstDelivery {
         package let mode: String
         package let reference: URL
         package let inputs: [URL]
-        package let offsets: [SIMD2<Int>]
+        package let offsets: [SIMD2<Float>]
         package let shutterSeconds: [Double]
         package let orientation: UInt32
         package let width, height: Int

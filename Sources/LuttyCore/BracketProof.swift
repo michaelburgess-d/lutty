@@ -5,7 +5,7 @@ import LuttyFoundation
 /// An SDR comparison for inspection, never a replacement for the RAWs.
 package struct BracketProof {
     package struct Registration: Sendable {
-        package let dx, dy: Int
+        package let dx, dy: Float
         package let confidence: Float
         package let measuredRatio: Float
     }
@@ -26,8 +26,8 @@ package struct BracketProof {
     static func compare(short: [SIMD3<Float>], reference: [SIMD3<Float>], long: [SIMD3<Float>],
                         width: Int, height: Int, shortRatio: Float, longRatio: Float) throws -> Self {
         func register(_ pixels: [SIMD3<Float>], ratio: Float) throws -> ([SIMD3<Float>], Registration) {
-            guard let match = try BracketAlignment.align(pixels, to: reference, width: width,
-                                                         height: height, exposureRatio: ratio) else {
+            guard let match = try BracketAlignment.alignBurst(pixels, to: reference, width: width,
+                                                              height: height, exposureRatio: ratio) else {
                 throw LuttyError.message("No reliable alignment at the recorded exposure. Use the single RAW.")
             }
             let measured = try measuredRatio(match.pixels, reference: reference, expected: ratio)

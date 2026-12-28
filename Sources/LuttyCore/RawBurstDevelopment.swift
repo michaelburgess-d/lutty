@@ -11,7 +11,7 @@ package enum RawBurstDevelopment {
         package let inputs: [URL]
         package let mode: String
         /// Source sampling offsets in upright pixels, from the top left.
-        package let offsets: [SIMD2<Int>]
+        package let offsets: [SIMD2<Float>]
         package let shutterSeconds: [Double]
         package let orientation: UInt32
     }
@@ -91,7 +91,7 @@ package enum RawBurstDevelopment {
     struct Plan {
         let reference: Int
         let ratios: [Float]
-        let offsets: [SIMD2<Int>]
+        let offsets: [SIMD2<Float>]
         let width, height: Int
         var hdr: Bool { Set(ratios).count == 3 }
         var portrait = false
@@ -115,10 +115,10 @@ package enum RawBurstDevelopment {
             }
         }
         let ratios = times.map { Float($0 / times[index]) }
-        var offsets = [SIMD2<Int>](repeating: .zero, count: inputs.count)
+        var offsets = [SIMD2<Float>](repeating: .zero, count: inputs.count)
         for i in frames.indices where i != index {
-            guard let match = try BracketAlignment.align(frames[i], to: frames[index], width: width,
-                                                         height: height, exposureRatio: ratios[i]) else {
+            guard let match = try BracketAlignment.alignBurst(frames[i], to: frames[index], width: width,
+                                                              height: height, exposureRatio: ratios[i]) else {
                 throw LuttyError.message("Cannot align frame \(i + 1). Use the single RAW.")
             }
             offsets[i] = SIMD2(match.dx, match.dy)
@@ -132,11 +132,11 @@ package enum RawBurstDevelopment {
     /// Refine the proof translation on native samples. Use a single noise
     /// threshold per frame, independent of how the picture is tiled.
     static func refine(_ buffers: [[Pixel]], width: Int, height: Int, plan: Plan) throws
-        -> (offsets: [SIMD2<Int>], limits: [Float]) {
+        -> (offsets: [SIMD2<Float>], limits: [Float]) {
         let reference = buffers[plan.reference]
         var offsets = plan.offsets
         var limits = [Float](repeating: 0, count: buffers.count)
-        func search(_ offset: Int, _ full: Int, _ proof: Int) -> ClosedRange<Int> {
+        func search(_ offset: Float, _ full: Int, _ proof: Int) -> ClosedRange<Int> {
             let scale = Double(full) / Double(proof)
             let center = Int((Double(offset) * scale).rounded())
             let radius = Int(scale.rounded(.up))
@@ -153,11 +153,11 @@ package enum RawBurstDevelopment {
                 throw LuttyError.message("Full-size alignment is uncertain for frame \(i + 1). Use the single RAW.")
             }
             offsets[i] = SIMD2(shift.dx, shift.dy)
+            let sampler = BracketAlignment.Sampler(offset: offsets[i], width: width, height: height)
             var a: [RGB] = [], b: [RGB] = []
             for p in stride(from: 0, to: reference.count, by: max(1, reference.count / 8192)) {
-                let x = p % width + shift.dx, y = p / width + shift.dy
-                guard (0..<width).contains(x), (0..<height).contains(y) else { continue }
-                a.append(rgb(frame[y * width + x]))
+                guard sampler.columns.contains(p % width), sampler.rows.contains(p / width) else { continue }
+                a.append(sampler.sample(p) { rgb(frame[$0]) })
                 b.append(rgb(reference[p]))
             }
             if ratio != 1 {

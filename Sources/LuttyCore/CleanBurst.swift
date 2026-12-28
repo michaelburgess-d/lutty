@@ -43,15 +43,16 @@ package enum CleanBurst {
         var left = 0, right = width, top = 0, bottom = height
         for i in frames.indices where i != index {
             let ratio = Float(exposures[i] / shortest)
-            guard let match = try BracketAlignment.align(
+            guard let match = try BracketAlignment.alignBurst(
                 frames[i], to: reference, width: width, height: height, exposureRatio: ratio
             ) else {
                 throw LuttyError.message("Could not align frame \(i + 1). Use the single RAW.")
             }
-            left = max(left, -match.dx)
-            right = min(right, width - match.dx)
-            top = max(top, -match.dy)
-            bottom = min(bottom, height - match.dy)
+            let sampler = BracketAlignment.Sampler(offset: SIMD2(match.dx, match.dy), width: width, height: height)
+            left = max(left, sampler.columns.lowerBound)
+            right = min(right, sampler.columns.upperBound)
+            top = max(top, sampler.rows.lowerBound)
+            bottom = min(bottom, sampler.rows.upperBound)
             var samples = match.pixels
             if ratio > 1 {
                 _ = try BracketProof.measuredRatio(samples, reference: reference, expected: ratio)
