@@ -29,6 +29,8 @@ enum ClipCommands {
 
     /// The project as it was read. Slow media work runs after the lock is released.
     private struct Snapshot {
+        var projectID: UUID
+        var projectPath: String
         var state: WorkspaceState
         var sequences: ProjectClipSequences
         var media: Set<String>
@@ -119,8 +121,13 @@ enum ClipCommands {
         try await ProjectWorkspaceBridge.withLockedProject(at: project, exclusive: false) { opened in
             try ProjectWorkspaceBridge.validateCommandKind(c.command.id, in: opened)
             let state = try await ProjectWorkspaceBridge.hydrateWorkspaceState(from: opened).state
-            return Snapshot(state: state, sequences: opened.clips ?? ProjectClipSequences(),
-                            media: projectMediaPaths(in: opened))
+            return Snapshot(
+                projectID: opened.manifest.id,
+                projectPath: opened.packageURL.path,
+                state: state,
+                sequences: opened.clips ?? ProjectClipSequences(),
+                media: projectMediaPaths(in: opened)
+            )
         }
     }
 
@@ -498,7 +505,17 @@ enum ClipCommands {
             ]
         }
 
-        let result = try await ClipExport.run(sequence, grade: filmGrade, to: folder, options: options, progress: nil)
+        let decision = snapshot.state.decision(film.path)
+        let projectID = snapshot.projectID, projectPath = snapshot.projectPath
+        let result = try await ClipExport.run(
+            sequence, grade: filmGrade, to: folder, options: options,
+            onSaved: { [sequence] outputs in
+                await SharedCommands.recordProjectExport(
+                    source: film, outputs: outputs, decision: decision, presetID: preset,
+                    projectID: projectID, projectPath: projectPath, clipSequence: sequence
+                )
+            }
+        )
         return [
             "file": film.path,
             "folder": folder.path,

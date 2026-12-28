@@ -95,7 +95,7 @@ enum SharedCommands {
             kind: .mediaEdit,
             mediaStorageMode: .referenced,
             mediaItems: mediaRefs,
-            viewState: ProjectViewState(lastPage: "looks", selectedMediaID: mediaRefs.first?.id)
+            viewState: item.projectViewState(for: originalURL, selectedMediaID: mediaRefs.first?.id)
         )
 
         let externalStylePaths = referencedStylePaths(in: item.edit)
@@ -121,6 +121,11 @@ enum SharedCommands {
                     batch.styles = externalStylePaths
                 }
                 try await opened.libraryStore.saveMutations(batch)
+                if let clipSequence = item.clipSequence {
+                    let sequences = ProjectClipSequences(restoring: clipSequence, for: originalURL)
+                    try ProjectPackageStore.saveClipSequences(sequences, in: opened.packageURL)
+                    opened.clips = sequences
+                }
             }
             await opened.libraryStore.checkpointAndClose()
         } catch {
@@ -138,6 +143,7 @@ enum SharedCommands {
             "projectID": opened.manifest.id.uuidString,
             "originalPath": originalURL.path,
             "restoredFromCopy": restoredFromCopy,
+            "clipCount": item.clipSequence?.clips.count ?? NSNull(),
             "edit": try json(editToSave),
         ]
     }
@@ -244,14 +250,15 @@ enum SharedCommands {
         await kickCopyWorker(for: saved)
     }
 
-    /// Records a completed `project export` Photo & Video output into `SharedHistoryStore`. Never throws.
+    /// Records finished `project export` or `clips export` videos and photos into `SharedHistoryStore`. Never throws.
     static func recordProjectExport(
         source: URL,
         outputs: [URL],
         decision: Decision,
         presetID: String,
         projectID: UUID,
-        projectPath: String
+        projectPath: String,
+        clipSequence: ClipSequence? = nil
     ) async {
         guard !outputs.isEmpty else { return }
         let presetTitle = (try? Preset.named(presetID))?.title ?? presetID
@@ -264,7 +271,8 @@ enum SharedCommands {
             destinationID: presetID,
             destinationName: presetTitle,
             projectID: projectID,
-            projectPath: projectPath
+            projectPath: projectPath,
+            clipSequence: clipSequence
         )
         await kickCopyWorker(for: saved)
     }
@@ -416,6 +424,7 @@ enum SharedCommands {
             "hasKeptCopy": resolved.hasKeptCopy,
             "keptCopyPath": resolved.keptCopyURL?.path ?? NSNull(),
             "keptCopyBytes": resolved.keptCopyBytes ?? NSNull(),
+            "clipCount": item.clipSequence?.clips.count ?? NSNull(),
         ]
     }
 }

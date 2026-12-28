@@ -28,7 +28,8 @@ extension Workspace {
         destinationID: String?,
         destinationName: String?,
         projectID: UUID?,
-        projectPath: String?
+        projectPath: String?,
+        clipSequence: ClipSequence? = nil
     ) {
         guard !isCaptureSession else { return }
         let normalizedEdit = edit.withoutBookmark()
@@ -41,7 +42,8 @@ extension Workspace {
                 destinationID: destinationID,
                 destinationName: destinationName,
                 projectID: projectID,
-                projectPath: projectPath
+                projectPath: projectPath,
+                clipSequence: clipSequence
             )
             guard let saved else { return }
             await MainActor.run {
@@ -258,6 +260,7 @@ extension Workspace {
     /// - Checks size first and then capture date when both are known; if the file at the old path isn't the
     ///   original, tries the bookmark, then the kept copy (putting it back into Pictures ▸ Lutty), then reports
     ///   missing and offers Relink (never accepting a finished copy or a kept copy in Originals/).
+    /// - Opens a Clip Sequence independently so its exported cuts never replace later work.
     /// - If its project still exists with the same ID, opens that project, waits for folder-backed media to
     ///   finish loading, selects the file (or shows the JPEG beside its RAW if the edit was made on the JPEG),
     ///   and puts the shared edit back as one undo step if it changed. A moved or restored original is relinked
@@ -324,6 +327,13 @@ extension Workspace {
         }
         let isNewOriginal = oldURL != nil || fresh.resolvedOriginalURL == nil
 
+        // A film has only one sequence per project. Leave the current cuts and their history alone.
+        if item.clipSequence != nil {
+            if isNewOriginal, !fresh.projectMayListOldPlace { rememberSharedOriginal(originalURL, of: item) }
+            await openSharedItemInNewProject(item, originalURL: originalURL, notice: restoredNotice)
+            return nil
+        }
+
         // The recorded project has to exist still AND have the same project ID.
         var isOpen = item.projectID != nil && activeProject?.id == item.projectID
         if !isOpen, let projectURL = fresh.resolvedProjectURL,
@@ -338,7 +348,7 @@ extension Workspace {
         guard isOpen else {
             // Its own project may be back later, and needs the old place to relink the file.
             if isNewOriginal, !fresh.projectMayListOldPlace { rememberSharedOriginal(originalURL, of: item) }
-            await openSharedItemInNewProject(originalURL: originalURL, edit: item.edit, notice: restoredNotice)
+            await openSharedItemInNewProject(item, originalURL: originalURL, notice: restoredNotice)
             return nil
         }
         return SharedItemInProject(
@@ -466,10 +476,9 @@ extension Workspace {
 
     /// Runs inside the transition, so nobody can edit the file before its shared edit is there: this isn't undoable.
     private func openSharedItemInNewProject(
-        originalURL: URL,
-        edit: LibrarySnapshot.Edit,
-        notice: String? = nil
+        _ item: SharedItem, originalURL: URL, notice: String?
     ) async {
+        let edit = item.edit
         guard await createProject(kind: .mediaEdit, mediaURLs: [originalURL]) != nil else {
             return
         }
@@ -486,6 +495,15 @@ extension Workspace {
         }
 
         _ = restoreSharedEdit(edit.withoutBookmark(), onto: originalURL, recordUndo: false)
+        if let clipSequence = item.clipSequence {
+            page = .media
+            clips.loadFromProject(
+                ProjectClipSequences(restoring: clipSequence, for: originalURL),
+                viewState: item.projectViewState(for: originalURL),
+                projectKind: activeProject?.kind ?? .mediaEdit
+            )
+            scheduleProjectSidecarSave()
+        }
         if let notice {
             status = notice
             lastCommandNotice = notice
