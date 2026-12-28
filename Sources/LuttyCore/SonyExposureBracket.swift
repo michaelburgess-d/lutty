@@ -15,10 +15,31 @@ public struct SonyExposureBracket: Sendable {
     /// Inspect the full import before filtering by marks or visual similarity. An exposure
     /// change can split a visual stack, and a selection can hide an extra exposure.
     public static func suggestions(in items: [MediaGrouping.Item]) -> [Self] {
+        runs(in: items, count: 3...3).compactMap { bracket($0.frames) }
+            .sorted { $0.reference.url.path < $1.reference.url.path }
+    }
+
+    /// Inspect the full import. Keep originals in capture order, using the Sony
+    /// counter to resolve ties when the camera only records whole seconds.
+    package static func cleanBursts(in items: [MediaGrouping.Item]) -> [[SonyExposureBracket.Frame]] {
+        runs(in: items, count: 3...8).filter { run in
+            run.frames.dropFirst().allSatisfy { $0.shutterSeconds == run.frames[0].shutterSeconds }
+        }.sorted {
+            if $0.start != $1.start { return $0.start < $1.start }
+            return $0.frames[0].url.path < $1.frames[0].url.path
+        }.map(\.frames)
+    }
+
+    private struct Run {
+        let start: Date
+        let frames: [Frame]
+    }
+
+    private static func runs(in items: [MediaGrouping.Item], count: ClosedRange<Int>) -> [Run] {
         let raws = items.filter {
             $0.url.pathExtension.lowercased() == "arw" && !VirtualCopyKey.isCopy($0.url.path)
         }
-        var results: [Self] = []
+        var results: [Run] = []
         for folder in Dictionary(grouping: raws, by: { $0.url.deletingLastPathComponent() }).values {
             // Whole-second EXIF times can tie. Keep every nearby RAW in the run, even
             // one missing settings, so a longer burst never yields a plausible subset.
@@ -32,15 +53,17 @@ public struct SonyExposureBracket: Sendable {
                           let b = ordered[end].metadata?.captureDate,
                           abs(b.timeIntervalSince(a)) > 2 else { continue }
                 }
-                if let bracket = match(ordered[start..<end]) { results.append(bracket) }
+                if count.contains(end - start), let run = match(ordered[start..<end]) {
+                    results.append(run)
+                }
                 start = end
             }
         }
-        return results.sorted { $0.reference.url.path < $1.reference.url.path }
+        return results
     }
 
-    private static func match(_ run: ArraySlice<MediaGrouping.Item>) -> Self? {
-        guard run.count == 3, let first = run.first, let base = first.metadata,
+    private static func match(_ run: ArraySlice<MediaGrouping.Item>) -> Run? {
+        guard let first = run.first, let base = first.metadata,
               base.make?.uppercased() == "SONY", let model = base.model, !model.isEmpty,
               let lens = base.lens, !lens.isEmpty, let size = base.pixelSize,
               size.width > 0, size.height > 0, let start = base.captureDate,
@@ -71,7 +94,11 @@ public struct SonyExposureBracket: Sendable {
             previous = date
         }
 
-        frames.sort { $0.shutterSeconds < $1.shutterSeconds }
+        return Run(start: start, frames: frames)
+    }
+
+    private static func bracket(_ input: [Frame]) -> Self? {
+        let frames = input.sorted { $0.shutterSeconds < $1.shutterSeconds }
         // Nominal shutter speeds round, e.g. 1/500, 1/125, 1/30.
         for (a, b) in zip(frames, frames.dropFirst()) {
             guard abs(log2(b.shutterSeconds / a.shutterSeconds) - 2) <= 0.12 else { return nil }

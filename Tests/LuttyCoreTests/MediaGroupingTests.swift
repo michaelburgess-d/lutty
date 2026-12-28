@@ -1,4 +1,5 @@
 import Foundation
+import LuttyFoundation
 import LuttyTestSupport
 import Testing
 @testable import LuttyCore
@@ -273,6 +274,36 @@ struct MediaGroupingTests {
         #expect(groups[0].long.url == bright.url)
         #expect(groups[0].long.shutterSeconds == 1.0 / 30)
         #expect(groups[1].reference.url == later[1].url)
+    }
+
+    @Test func cleanBurstsKeepCaptureOrderAndCountOnlyOriginals() {
+        let eight = (1001...1008).map { sony($0, 1 / 125, at: $0 < 1005 ? 0 : 1) }
+        let later = (1101...1103).map { sony($0, 1 / 60, at: 4) }
+        let jpeg = item("/card/DSC01002.JPG", metadata: eight[1].metadata)
+        let copy = item(VirtualCopyKey.path(copying: eight[1].url.path, id: UUID()), metadata: eight[1].metadata)
+        let earlier = (1201...1203).map { sony($0, 1 / 60, at: -5) }
+        let imported = later + [copy, jpeg] + Array(eight.reversed()) + earlier
+        let bursts = SonyExposureBracket.cleanBursts(in: imported)
+        #expect(bursts.map { $0.map(\.url) } == [earlier.map(\.url), eight.map(\.url), later.map(\.url)])
+        #expect(SonyExposureBracket.suggestions(in: imported).isEmpty)
+    }
+
+    @Test func neverExtractACleanBurstFromAnAmbiguousRun() {
+        let trio = (1001...1003).map { sony($0, 1 / 125) }
+        let runs: [[MediaGrouping.Item]] = [
+            Array(trio.prefix(2)), trio + [trio[2]],
+            trio + [sony(1005, 1 / 125)],
+            trio + [sony(1004, 1 / 126)],
+            trio + [sony(1004, 1 / 125) { $0.iso = 200 }],
+            trio + [sony(1004, 1 / 125) { $0.lens = nil }],
+            trio + [item("/card/DSC01004.ARW")],
+            trio + [sony(1004, 1 / 125, at: -1)],
+            trio + [sony(1004, 1 / 125, at: 2), sony(1005, 1 / 125, at: 3)],
+            (1001...1009).map { sony($0, 1 / 125) },
+        ]
+        for run in runs {
+            #expect(SonyExposureBracket.cleanBursts(in: run).isEmpty)
+        }
     }
 
     @Test func neverExtractABracketFromAnAmbiguousRun() {
