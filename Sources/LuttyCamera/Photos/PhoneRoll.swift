@@ -79,6 +79,7 @@ public final class PhoneRoll: CameraRoll {
         var original: PhoneFile?
         var edited: PhoneFile?
         var raw: PhoneFile?
+        var motion: PhoneFile?
 
         var anchor: PhoneFile? { original ?? raw ?? edited }
         var current: PhoneFile? { edited ?? original ?? raw }
@@ -95,7 +96,7 @@ public final class PhoneRoll: CameraRoll {
 
     /// Puts the files of one shot together as one pure pass over plain file metadata.
     /// When in doubt, keeps both pictures rather than dropping one.
-    /// The short clip of a Live Photo belongs to its still, and is left out only when paired by group ID or capture time.
+    /// The short clip of a Live Photo belongs to its still, when the group or capture time identifies one still.
     static func shots(_ files: [PhoneFile]) -> [(item: RollItem, shot: [PhoneFile])] {
         let kept = files.filter { file in !recordings.contains(where: { file.baseStem.hasPrefix($0) }) }
         guard !kept.isEmpty else { return [] }
@@ -200,16 +201,26 @@ public final class PhoneRoll: CameraRoll {
                     clusters.append(StillCluster(edited: file))
                 }
             }
-            ungroupedStills += clusters
-
-            // A movie is only a Live Photo sidecar when it matches a still's capture time; unrelated clips stay.
-            let standaloneMovies = movies.filter { movie in
-                let matchesLocal = clusters.contains { abs($0.date.timeIntervalSince(movie.date)) <= pairGap }
-                let matchesGrouped = groupedStills.contains {
-                    $0.stemKey == key && abs($0.date.timeIntervalSince(movie.date)) <= pairGap
+            // Only a unique match may take a clip out of the standalone movie list.
+            var standaloneMovies: [PhoneFile] = []
+            for pair in pairMovies(movies, allowSinglePair: false) {
+                func matches(_ cluster: StillCluster) -> Bool {
+                    if let a = cluster.anchor?.groupID, let b = pair.anchor.groupID, a != b { return false }
+                    return abs(cluster.date.timeIntervalSince(pair.anchor.date)) <= pairGap
                 }
-                return !matchesLocal && !matchesGrouped
+                let local = clusters.indices.filter { matches(clusters[$0]) }
+                let grouped = groupedStills.indices.filter {
+                    groupedStills[$0].stemKey == key && matches(groupedStills[$0])
+                }
+                if local.count == 1, grouped.isEmpty, let i = local.first, clusters[i].motion == nil {
+                    clusters[i].motion = pair.current
+                } else if grouped.count == 1, local.isEmpty, let i = grouped.first, groupedStills[i].motion == nil {
+                    groupedStills[i].motion = pair.current
+                } else {
+                    standaloneMovies.append(pair.current)
+                }
             }
+            ungroupedStills += clusters
             let originalMovies = standaloneMovies.filter { !$0.isEdited }
             let editedMovies = standaloneMovies.filter { $0.isEdited }
             if originalMovies.isEmpty, editedMovies.count == 1, let edit = editedMovies.first,
@@ -247,7 +258,6 @@ public final class PhoneRoll: CameraRoll {
         guard !stills.isEmpty else {
             return ([], pairMovies(movies, allowSinglePair: true))
         }
-        // In an explicit group with a still, the paired movie is a Live Photo clip and stays out.
         var clusters: [StillCluster] = []
         let unedited = stills.filter { !$0.isEdited && $0.kind != .raw }
         let raws = stills.filter { $0.kind == .raw }
@@ -269,7 +279,12 @@ public final class PhoneRoll: CameraRoll {
                 clusters.append(StillCluster(edited: file))
             }
         }
-        return (clusters, [])
+        let pairs = pairMovies(movies, allowSinglePair: true)
+        if clusters.count == 1, pairs.count == 1 {
+            clusters[0].motion = pairs[0].current
+            return (clusters, [])
+        }
+        return (clusters, pairs)
     }
 
     private static func pairMovies(_ movies: [PhoneFile], allowSinglePair: Bool) -> [MoviePair] {
@@ -310,12 +325,17 @@ public final class PhoneRoll: CameraRoll {
         }
         var shot = [current]
         if let raw = cluster.raw, current.kind != .raw { shot.append(raw) }
+        if var motion = cluster.motion {
+            motion.savedName = name + "." + (motion.savedName as NSString).pathExtension
+            shot.append(motion)
+        }
         let taken = CameraClock(photoDate: anchor.date)
         let hasRAW = cluster.raw != nil
         let hasJPEG = current.kind != .raw
         let canOpen = hasJPEG || shot.contains { $0.isSonyRaw }
-        let item = RollItem(id: RollItem.id(name: name, taken: taken), name: name, kind: .photo, taken: taken,
+        var item = RollItem(id: RollItem.id(name: name, taken: taken), name: name, kind: .photo, taken: taken,
                             hasRAW: hasRAW, hasJPEG: hasJPEG, bytes: shot.reduce(0) { $0 + $1.size }, canOpen: canOpen, createdAt: anchor.date)
+        item.hasMotion = cluster.motion != nil
         return (item: item, shot: shot)
     }
 
@@ -324,10 +344,10 @@ public final class PhoneRoll: CameraRoll {
         case .quick:
             return RollFile.quick.choose(from: files, kind: { $0.kind })
         case .best:
-            // Prefer Sony ARW when present, else HEIC/JPEG, else movie, else other RAW.
+            // Prefer Sony ARW when present, else HEIC/JPEG, else other RAW, else movie.
             if let arw = files.first(where: { $0.isSonyRaw }) { return [arw] }
             if let still = files.first(where: { $0.kind == .jpeg || $0.kind == .heif }) { return [still] }
-            if let movie = files.first(where: { $0.kind == .movie }) { return [movie] }
+            if let raw = files.first(where: { $0.kind == .raw }) { return [raw] }
             return files.first.map { [$0] } ?? []
         case .all:
             return files.filter { $0.kind.isMedia }

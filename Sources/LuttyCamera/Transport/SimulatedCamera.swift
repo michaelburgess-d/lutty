@@ -531,7 +531,7 @@ public actor SimulatedCamera {
         }
         let settings: [PTPProperty] = [
             choice(CameraSetting.iso.code, .u32, 0xFF_FFFF, [0xFF_FFFF, 0x1000_0032, 100, 200, 400, 800, 1600, 3200]),
-            choice(CameraSetting.shutter.code, .u32, 0x1_0064, [0x12C_000A, 0x4_000A, 0x1_0019, 0x1_0032, 0x1_0064, 0x1_00C8]),
+            choice(CameraSetting.shutter.code, .u32, 0x1_0064, [0x12C_000A, 0x4_000A, 0x1_0019, 0x1_0032, 0x1_0064, 0x1_00C8, 0x1_0190]),
             choice(CameraSetting.aperture.code, .u16, 180, [180, 200, 280, 400, 560, 800]),
             choice(CameraSetting.exposureCompensation.code, .i16, 0, [1000, 700, 300, 0, 0xFED4, 0xFD44, 0xFC18]),
             choice(CameraSetting.whiteBalance.code, .u16, 2, [2, 4, 0x8011, 0x8010, 6, 0x8012]),

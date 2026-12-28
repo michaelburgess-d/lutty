@@ -410,6 +410,10 @@ struct CameraRollTests {
         // Another roll object knows the item too, as after a reconnect.
         let copied = try await VolumeRoll(volume: card.root).copy(item, .all, into: folder) { value in fractions.withLock { $0.append(value) } }
         #expect(Set(copied.map(\.lastPathComponent)) == ["DSC00001 (2).JPG", "DSC00001.ARW"])
+        let observation = try await CaptureManifest.imported(item, files: copied)
+        #expect(observation.frames.first?.files == copied.map(\.lastPathComponent))
+        #expect(observation.frames.first?.motion == nil)
+        #expect(observation.missing.contains("tracking") && observation.missing.contains("motion"))
         #expect(try Data(contentsOf: folder.appending(path: "DSC00001.JPG")) == Data("mine".utf8))
         #expect(try Data(contentsOf: folder.appending(path: "DSC00001 (2).JPG")) == Data(contentsOf: photo))
         #expect(try Data(contentsOf: folder.appending(path: "DSC00001.ARW")) == Data(contentsOf: raw))
@@ -561,7 +565,7 @@ struct CameraRollTests {
         ])
         #expect(editedHeic.count == 2)
         #expect(editedHeic.map(\.item.name) == ["IMG_1003", "IMG_1002"])
-        #expect(editedHeic.map { $0.shot.map(\.savedName) } == [["IMG_1003.JPG"], ["IMG_1002.JPG"]])
+        #expect(editedHeic.map { $0.shot.map(\.savedName) } == [["IMG_1003.JPG", "IMG_1003.MOV"], ["IMG_1002.JPG"]])
         #expect(editedHeic.allSatisfy { $0.shot[0].isEdited && $0.item.kind == .photo })
 
         // 3. Two edits called FullSizeRender.jpg each save under their original photo's name.
@@ -575,7 +579,7 @@ struct CameraRollTests {
         #expect(fullSizeRenders.map(\.item.name) == ["IMG_1004", "IMG_1005"])
         #expect(fullSizeRenders.map { $0.shot.map(\.savedName) } == [["IMG_1004.jpg"], ["IMG_1005.jpg"]])
 
-        // 4. Live Photo with an ID on one half only keeps the still and leaves out the short .MOV clip.
+        // 4. Live Photo with an ID on one half only keeps both files under the still.
         let halfIDLive = PhoneRoll.shots([
             try phoneFile(name: "IMG_1006.HEIC", size: 4_000, offset: 50, groupID: "half-1"),
             try phoneFile(name: "IMG_1006.MOV", size: 5_000, offset: 50.5),
@@ -584,7 +588,15 @@ struct CameraRollTests {
         ])
         #expect(halfIDLive.count == 2)
         #expect(halfIDLive.map(\.item.name) == ["IMG_1006", "IMG_1007"])
-        #expect(halfIDLive.allSatisfy { $0.item.kind == .photo && $0.shot.count == 1 })
+        #expect(halfIDLive.allSatisfy { $0.item.kind == .photo && $0.item.hasMotion && $0.shot.map(\.kind) == [.heif, .movie] })
+
+        let unrelated = PhoneRoll.shots([
+            try phoneFile(name: "IMG_1008.HEIC", size: 4_000, offset: 60),
+            try phoneFile(name: "IMG_1008.MOV", size: 5_000, offset: 70),
+            try phoneFile(name: "IMG_1009.HEIC", size: 4_000, offset: 80, groupID: "different-a"),
+            try phoneFile(name: "IMG_1009.MOV", size: 5_000, offset: 80, groupID: "different-b"),
+        ])
+        #expect(unrelated.count == 4 && unrelated.allSatisfy { !$0.item.hasMotion })
 
         // 5. Two different photos with the same name in different folders stay separate.
         let separateFolders = PhoneRoll.shots([

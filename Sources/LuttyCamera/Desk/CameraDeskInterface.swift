@@ -120,6 +120,7 @@ public struct RollItem: Identifiable, Equatable, Sendable {
     public var hasShotMarks: Bool
     public var hasRAW: Bool
     public var hasJPEG: Bool
+    public var hasMotion = false
     public var isSLog3: Bool
     public var bytes: UInt64
     /// Clip length in seconds when read from the file header without opening AVFoundation.

@@ -89,6 +89,7 @@ final class CameraDesk: ObservableObject {
 
     unowned let workspace: Workspace
     let services: CameraDeskServices
+    @Published var motionReview: RollItem?
     let shoot = DeskShoot()
     let receiver: DeskReceiver
     let handover = DeskHandover()
@@ -1639,6 +1640,16 @@ final class CameraDesk: ObservableObject {
     func stopCopyingOriginals() {
         if work.isRunning, (activeDestination ?? primaryDestination).takesOriginals { stopWork() }
         handover.stop()
+    }
+
+    func motionFiles(_ item: RollItem) async throws -> [URL] {
+        guard let source = sources.originals(item.id) else { throw CameraError.closed }
+        return try await source.files(item, .all) { _ in }
+    }
+
+    func burstPreview(_ item: RollItem) async throws -> Data {
+        guard let source = sources.quick(item.id) else { throw CameraError.closed }
+        return try await source.preview(item, .screen, .now)
     }
 
     func job(for item: RollItem) -> DeskDelivery.Job? {

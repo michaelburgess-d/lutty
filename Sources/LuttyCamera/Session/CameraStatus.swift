@@ -147,6 +147,10 @@ struct SettingsJournal: Equatable, Sendable {
         return seen.filter { $0 == current } + seen.filter { $0 != current }
     }
 
+    mutating func forget(_ code: UInt16, in context: Context) {
+        entries.removeAll { $0.code == code && $0.context == context }
+    }
+
     mutating func forget(_ code: UInt16) {
         modes[code] = nil
         entries.removeAll { $0.code == code }

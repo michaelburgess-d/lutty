@@ -1,5 +1,6 @@
 import Foundation
 import LuttyCamera
+import LuttyCore
 import LuttyFoundation
 import os
 
@@ -19,6 +20,8 @@ enum CameraCommands {
         .init("camera set NAME VALUE [--mode photo|movie]", 2...2, values: common + ["mode"]),
         .init("camera live [DIR] [--frames N | --seconds S] \(changes)", 0...1,
               values: common + ["frames", "seconds", "mode", "set"], repeatable: ["set"]),
+        .init("camera capture DIR --sequence single|hdr|hdr5|clean|night|best-moment|auto", 1...1,
+              values: common + ["sequence"]),
         .init("camera shoot [DIR] [--count N | --burst S | --watch S] [--originals none|raw|jpeg|all] [--save-proofs] [--no-focus] \(changes)",
               0...1, values: common + ["count", "burst", "watch", "originals", "mode", "set"],
               flags: ["save-proofs", "no-focus"], repeatable: ["set"]),
@@ -56,6 +59,7 @@ enum CameraCommands {
         case "camera settings": return try await settings(command)
         case "camera set": return try await set(command)
         case "camera live": return try await live(command)
+        case "camera capture": return try await capture(command)
         case "camera shoot": return try await shoot(command)
         case "camera record": return try await record(command)
         case "camera focus": return try await focus(command)
@@ -187,6 +191,36 @@ enum CameraCommands {
     }
 
     // MARK: Shooting
+
+    private static func capture(_ c: Invocation) async throws -> Any {
+        guard let sequence = SonySequence(rawValue: c["sequence"] ?? "") else {
+            throw CLIError.usage("Choose --sequence single, hdr, hdr5, clean, night, best-moment or auto.")
+        }
+        let folder = url(c.arguments[0])
+        try makeFolder(folder)
+        return try await withCamera(c) { session, _ in
+            let group = try await session.photograph(sequence, into: folder) { message in
+                FileHandle.standardError.write(Data((message + "\n").utf8))
+            }
+            let files = group.originals(in: folder)
+            var report: [String: Any] = ["sequence": group.mode.rawValue, "files": files.map(\.path),
+                "manifest": folder.appending(path: "\(group.id).capture.json").path]
+            if [.hdr, .clean].contains(group.mode), let raw = files.first(where: { $0.pathExtension.lowercased() == "arw" }) {
+                FileHandle.standardError.write(Data("Developing RAW comparison…\n".utf8))
+                do {
+                    let proof = try await RawBurstProof.make(for: raw, in: files)
+                    guard proof.frameCount == group.frames.count, proof.mode == group.mode.title else {
+                        throw CameraError.card("The exposures did not match the requested group.")
+                    }
+                    report["comparison"] = try save(proof.png, to: folder, named: "\(group.id).png")
+                } catch {
+                    try Task.checkCancellation()
+                    report["keptOriginals"] = error.localizedDescription
+                }
+            }
+            return Report(report)
+        }
+    }
 
     private static func shoot(_ c: Invocation) async throws -> Any {
         guard ["count", "burst", "watch"].filter({ c[$0] != nil }).count <= 1 else {
@@ -969,6 +1003,10 @@ enum CameraCommands {
           X and Y run from 0 to 1 from the top left. The camera keeps the point off the edges.
 
         5. Take photos
+          lutty-cli camera capture ./photos --sequence hdr
+          Use Single drive, M, fixed ISO and RAW. HDR steps the shutter ±2 stops.
+          HDR and Clean try a RAW comparison. hdr5, night and best-moment keep the group for review.
+          Auto takes Clean at ISO 1600 or higher in manual RAW, otherwise one shot.
           lutty-cli camera shoot ./photos
           lutty-cli camera shoot ./photos --count 3 --originals raw --save-proofs
           lutty-cli camera shoot ./photos --burst 1.5 --set drive=continuous-hi
@@ -1027,7 +1065,9 @@ enum CameraCommands {
           It works with the camera in Remote Shoot mode, in Mass Storage mode, and with a
           card in a reader. --card names a volume or folder when there are several.
           --from photos takes the photo from Apple Photos, and --from iphone from an
-          iPhone on a cable. photos list and photos fetch show and copy them unfinished.
+          iPhone on a cable. photos list marks paired motion. photos fetch DIR --manifest
+          copies the pair and records timing. photos motion MOV --seconds 1 --key still.png
+          saves a frame at the requested offset and reports its actual presentation time.
           --target whatsapp (default, 1600 px), whatsapp-hd (4096), instagram-feed (4:5),
           instagram-story (9:16) or full-size. Nothing is enlarged. Instagram crops follow
           the face or subject, unless the recipe has a crop of its own.

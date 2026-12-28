@@ -12,7 +12,29 @@ struct ShootView: View {
     var body: some View {
         VStack(spacing: 0) {
             stage.frame(maxWidth: .infinity, maxHeight: .infinity)
-            exposure
+            if !shoot.isVideo {
+                HStack {
+                    LuttyPicker("Capture", selection: $shoot.sequence,
+                                choices: SonySequence.allCases.map { LuttyChoice($0, $0.title) }, showsTitle: true)
+                        .disabled(shoot.isTaking)
+                    if let text = shoot.sequenceProgress {
+                        Text(text)
+                        Button("Cancel", action: shoot.cancelGroup)
+                    } else {
+                        if shoot.groupIDs.count > 1 {
+                            LuttyPicker("Deliver frame", selection: Binding(get: { shoot.groupIndex }, set: shoot.chooseFrame),
+                                        choices: shoot.groupIDs.indices.map { LuttyChoice($0, "\($0 + 1) of \(shoot.groupIDs.count)") },
+                                        showsTitle: true)
+                        } else {
+                            Text(shoot.sequence.setup).foregroundStyle(.secondary)
+                        }
+                        if let folder = shoot.groupFolder {
+                            Button("Show Originals") { NSWorkspace.shared.open(folder) }
+                        }
+                    }
+                }.font(.callout)
+            }
+            exposure.disabled(shoot.sequenceProgress != nil)
             if shoot.isVideo { video }
             DeskLookRow(desk: desk, photo: shoot.lookPhoto).padding(.top, 8)
             DeskBar(desk: desk, handover: desk.handover, hasTarget: shoot.latest != nil) { latest }
@@ -26,7 +48,12 @@ struct ShootView: View {
         ZStack {
             DeskLiveView(feed: live, mark: shoot.focusMark) { shoot.focus(x: $0, y: $1) }
                 .opacity(live.isFlowing || desk.connection == .reconnecting ? 1 : 0.35)
-            if let proof = shoot.proof {
+            if let comparison = shoot.comparison {
+                VStack {
+                    Image(nsImage: comparison).resizable().scaledToFit()
+                    Button("Back to Live View") { shoot.comparison = nil }
+                }.background(.black)
+            } else if let proof = shoot.proof {
                 Image(decorative: proof, scale: 2).resizable().aspectRatio(contentMode: .fit)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(LuttyTheme.canvas)
