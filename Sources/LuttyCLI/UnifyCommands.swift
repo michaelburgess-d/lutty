@@ -5,6 +5,7 @@ import Foundation
 import LuttyCore
 import LuttyFoundation
 import LuttyUnify
+import LuttyProject
 import LuttyWorkflow
 
 /// `unify styles|plan|frame|run`: package ordered photos and videos into one finished movie.
@@ -87,6 +88,16 @@ enum UnifyCommands {
         let cameraClocks: CameraClocks
         /// Each source's saved decision, and the imported styles they resolve against.
         private let decisions: [Decision]
+        func sharedInput(for source: UnifySource) -> SharedReelInput {
+            let grade = source.grade
+            let edit = SharedHistoryStore.libraryEdit(
+                from: grade,
+                lookToken: grade.layerStyles.first { $0.value.id == grade.look?.id }?.key,
+                technicalToken: grade.layerStyles.first { $0.value.id == grade.technicalLook?.id }?.key
+            )
+            return SharedReelInput(source, edit: edit)
+        }
+
         private let library: [URL]
         private let moments: [ClipMoments]
         private let enhanceDeclines: [Set<EnhanceStep>]
@@ -641,6 +652,9 @@ enum UnifyCommands {
             throw CLIError.failed("E_EXISTS", "Output already exists at \(output.path).")
         } catch {
             throw CLIError.failed("E_UNIFY", error.localizedDescription)
+        }
+        if !options.draft {
+            await SharedCommands.recordReel(sources.map { input.sharedInput(for: $0) }, options: options, output: output)
         }
         var result = try await inspect(output)
         result["inputs"] = sources.map(\.url.path)

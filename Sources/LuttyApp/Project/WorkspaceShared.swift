@@ -3,6 +3,7 @@ import Foundation
 import LuttyCore
 import LuttyFoundation
 import LuttyProject
+import LuttyUnify
 import UniformTypeIdentifiers
 
 /// App-global Shared list actions on `Workspace`: recording finished shares off the main actor,
@@ -16,8 +17,16 @@ extension Workspace {
     private static let removingAllSharedCopies = "remove all kept copies"
     private static let clearingSharedItems = "clear the Shared list"
 
-    private struct ManifestIDHeader: Decodable {
-        let id: UUID
+    func recordSharedReel(_ sources: [UnifySource], options: UnifyOptions, output: URL) {
+        guard let first = sources.first else { return }
+        let inputs = sources.map { SharedReelInput($0, edit: libraryEdit($0.grade, bookmark: nil)) }
+        recordSharedExport(
+            source: first.url, outputs: [output], edit: inputs[0].edit,
+            destinationID: options.canvas.rawValue, destinationName: "Reel · " + options.canvas.title,
+            projectID: activeProject?.id, projectPath: activeProject?.packageURL.path,
+            reel: ProjectUnifyState(commit: UnifyCommit(files: sources.map(\.url), options: options)),
+            reelInputs: inputs
+        )
     }
 
     /// Records a finished share off the main actor so it never delays or fails the export.
@@ -29,7 +38,9 @@ extension Workspace {
         destinationName: String?,
         projectID: UUID?,
         projectPath: String?,
-        clipSequence: ClipSequence? = nil
+        clipSequence: ClipSequence? = nil,
+        reel: ProjectUnifyState? = nil,
+        reelInputs: [SharedReelInput] = []
     ) {
         guard !isCaptureSession else { return }
         let normalizedEdit = edit.withoutBookmark()
@@ -43,13 +54,13 @@ extension Workspace {
                 destinationName: destinationName,
                 projectID: projectID,
                 projectPath: projectPath,
-                clipSequence: clipSequence
+                clipSequence: clipSequence, reel: reel, reelInputs: reelInputs
             )
             guard let saved else { return }
             await MainActor.run {
                 NotificationCenter.default.post(name: .luttySharedHistoryDidChange, object: nil)
             }
-            if saved.pendingCopy {
+            if saved.needsCopies {
                 await SharedOriginalCopyDrainer.shared.kick(store: .shared) {
                     Task { @MainActor in
                         NotificationCenter.default.post(name: .luttySharedHistoryDidChange, object: nil)
@@ -88,9 +99,15 @@ extension Workspace {
         Task { @MainActor [weak self] in
             guard let self else { return }
             let last = await Task.detached(priority: .userInitiated) {
-                await SharedHistoryStore.shared.lastOriginals(removing: id).first
+                await SharedHistoryStore.shared.lastOriginals(removing: id)
             }.value
-            if let last {
+            if last.count > 1 {
+                guard confirmSharedRemoval(
+                    "Remove this delivery and its kept copies?",
+                    detail: "This may delete the only remaining copies of \(last.count) originals.",
+                    button: "Remove and Delete Copies"
+                ) else { return }
+            } else if let last = last.first {
                 let name = last.item.displayName
                 guard confirmSharedRemoval(
                     "Remove ‘\(name)’ from Shared and delete its kept copy?",
@@ -118,14 +135,24 @@ extension Workspace {
             guard let self else { return }
             let fresh = await Task.detached(priority: .userInitiated) { () async -> ResolvedSharedItem? in
                 guard let current = await SharedHistoryStore.shared.item(id: itemID) else { return nil }
-                return await SharedHistoryStore.shared.resolveForOpen(current)
+                let sources = await SharedHistoryStore.shared.resolveSources(current)
+                var summary = sources[0]
+                summary.additionalResolvedSources = Array(sources.dropFirst())
+                return summary
             }.value
             guard let fresh, fresh.hasKeptCopy else {
                 await refreshProjectHubState()
                 return
             }
             let item = fresh.item
-            if !fresh.isOriginalAvailable {
+            if !item.additionalSources.isEmpty {
+                let last = await SharedHistoryStore.shared.lastOriginals(removing: itemID)
+                if !last.isEmpty, !confirmSharedRemoval(
+                    "Remove all kept copies for this delivery?",
+                    detail: "This may delete the only remaining copies of \(last.count) originals.",
+                    button: "Remove Copies"
+                ) { return }
+            } else if !fresh.isOriginalAvailable {
                 let kind = item.isVideo ? "clip" : "photo"
                 guard confirmSharedRemoval(
                     "Remove the kept copy of ‘\(item.displayName)’?",
@@ -156,7 +183,7 @@ extension Workspace {
                 let rawItems = await SharedHistoryStore.shared.load()
                 var resolved: [ResolvedSharedItem] = []
                 resolved.reserveCapacity(rawItems.count)
-                for item in rawItems {
+                for item in rawItems.flatMap(\.sources) {
                     resolved.append(await SharedHistoryStore.shared.resolveForOpen(item))
                 }
                 let totalBytes = await SharedHistoryStore.shared.totalCopiesBytes()
@@ -240,276 +267,65 @@ extension Workspace {
         }
     }
 
-    /// A shared item whose project is open, waiting for its file and its edit to be put back there.
-    private struct SharedItemInProject {
-        var item: SharedItem
-        var originalURL: URL
-        /// Where the original was when it was shared, if it is somewhere else now (moved, restored from copy, or relinked).
-        var oldURL: URL?
-        /// The Shared list doesn't have `originalURL` yet: it was moved, restored from its kept copy, or chosen via Relink.
-        var isNewOriginal: Bool
-        /// Says that the original was put back from its kept copy, why, and where it is.
-        var restoredNotice: String?
-        /// The project this belongs in. Nothing more is done once another one is open.
-        var mountID: UUID
-    }
-
-    /// Reopens a shared item with its edit. Finding the original and opening its project is one project transition.
-    /// The file and its edit go back into that project afterwards, because nothing can be relinked during a transition.
-    ///
-    /// - Checks size first and then capture date when both are known; if the file at the old path isn't the
-    ///   original, tries the bookmark, then the kept copy (putting it back into Pictures ▸ Lutty), then reports
-    ///   missing and offers Relink (never accepting a finished copy or a kept copy in Originals/).
-    /// - Opens a Clip Sequence independently so its exported cuts never replace later work.
-    /// - If its project still exists with the same ID, opens that project, waits for folder-backed media to
-    ///   finish loading, selects the file (or shows the JPEG beside its RAW if the edit was made on the JPEG),
-    ///   and puts the shared edit back as one undo step if it changed. A moved or restored original is relinked
-    ///   first, as its own undo step. If that is refused, says why and changes nothing.
-    /// - Read-only projects are never mutated: selects the file and says the shared edit can't be put back.
-    /// - Otherwise makes a new project like a dropped photo with the file and its shared edit.
+    /// A delivery is a snapshot. Opening it never writes over later edits in the source project.
     func openSharedItem(_ resolved: ResolvedSharedItem) async {
         guard !projectSession.isTransitioning else { return }
-        var opened: SharedItemInProject?
         await withProjectTransition {
-            opened = await self.openProjectOfSharedItem(resolved)
-        }
-        if let opened { await restoreSharedItem(opened) }
-    }
-
-    /// Opens the project `resolved` was shared from. Returns nil when there is nothing left to do: a new project was made
-    /// for the file, the person cancelled, or a problem was shown.
-    private func openProjectOfSharedItem(_ resolved: ResolvedSharedItem) async -> SharedItemInProject? {
-        let itemID = resolved.item.id
-        let fallbackItem = resolved.item
-        let fresh = await Task.detached(priority: .userInitiated) { () async -> ResolvedSharedItem in
-            let current = await SharedHistoryStore.shared.item(id: itemID) ?? fallbackItem
-            return await SharedHistoryStore.shared.resolveForOpen(current)
-        }.value
-        let item = fresh.item
-
-        guard fresh.hasOriginalOnThisMac else {
-            presentSharedMessage(
-                "This original isn’t on this Mac.",
-                doing: Self.openingSharedItem
-            )
-            return nil
-        }
-
-        let originalURL: URL
-        var restoredNotice: String?
-        if let found = fresh.resolvedOriginalURL {
-            originalURL = found
-        } else if let copyURL = fresh.keptCopyURL {
+            let store = SharedHistoryStore.shared
+            guard let item = await store.item(id: resolved.id) else { return }
+            let entries = await store.resolveSources(item)
+            var replacements: [UUID: URL] = [:]
+            for entry in entries where !entry.canOpen {
+                guard let url = self.promptRelinkSharedOriginal(
+                    item: entry.item, isUnmountedVolume: entry.isOriginalUnmountedVolume
+                ) else { return }
+                replacements[entry.id] = url
+            }
             do {
-                let restored = try await Task.detached(priority: .userInitiated) {
-                    try SharedOriginalCopies.restoreFromKeptCopy(item: item, copyURL: copyURL)
+                let version = try await Task.detached(priority: .userInitiated) { [replacements] in
+                    try SharedVersion(item, resolved: entries, replacements: replacements)
                 }.value
-                originalURL = restored.url
-                let folder = restored.isDefaultPicturesFolder
-                    ? "Pictures ▸ Lutty"
-                    : restored.url.deletingLastPathComponent().deletingLastPathComponent().lastPathComponent
-                restoredNotice = "The original \(Self.originalProblem(fresh)), so Lutty put its copy, "
-                    + "‘\(restored.url.lastPathComponent)’, in \(folder)."
-            } catch {
-                presentSharedError(error, doing: Self.openingSharedItem)
-                return nil
-            }
-        } else {
-            guard let chosen = promptRelinkSharedOriginal(item: item, isUnmountedVolume: fresh.isOriginalUnmountedVolume) else {
-                return nil
-            }
-            originalURL = chosen
-        }
-        var oldURL: URL?
-        if let oldPath = item.originalPath,
-           LibraryPathKey.normalizedFilePath(oldPath) != LibraryPathKey.normalizedFilePath(originalURL.path) {
-            oldURL = URL(fileURLWithPath: oldPath).standardizedFileURL
-        }
-        let isNewOriginal = oldURL != nil || fresh.resolvedOriginalURL == nil
-
-        // A film has only one sequence per project. Leave the current cuts and their history alone.
-        if item.clipSequence != nil {
-            if isNewOriginal, !fresh.projectMayListOldPlace { rememberSharedOriginal(originalURL, of: item) }
-            await openSharedItemInNewProject(item, originalURL: originalURL, notice: restoredNotice)
-            return nil
-        }
-
-        // The recorded project has to exist still AND have the same project ID.
-        var isOpen = item.projectID != nil && activeProject?.id == item.projectID
-        if !isOpen, let projectURL = fresh.resolvedProjectURL,
-           await Self.projectPackageMatchesID(at: projectURL, expectedID: item.projectID) {
-            await openProject(at: projectURL)
-            guard activeProject?.packageURL == projectURL.standardizedFileURL else {
-                // User cancelled closing unsaved work, or opening failed.
-                return nil
-            }
-            isOpen = item.projectID == nil || activeProject?.id == item.projectID
-        }
-        guard isOpen else {
-            // Its own project may be back later, and needs the old place to relink the file.
-            if isNewOriginal, !fresh.projectMayListOldPlace { rememberSharedOriginal(originalURL, of: item) }
-            await openSharedItemInNewProject(item, originalURL: originalURL, notice: restoredNotice)
-            return nil
-        }
-        return SharedItemInProject(
-            item: item,
-            originalURL: originalURL,
-            oldURL: oldURL,
-            isNewOriginal: isNewOriginal,
-            restoredNotice: restoredNotice,
-            mountID: projectSession.mountID
-        )
-    }
-
-    /// Selects the file of a shared item in its open project and puts its edit back. Stops without a word when another
-    /// project is opened meanwhile.
-    private func restoreSharedItem(_ opened: SharedItemInProject) async {
-        let originalURL = opened.originalURL
-        let edit = opened.item.edit
-        func isStillOpen() -> Bool { projectSession.mountID == opened.mountID }
-
-        // Wait until a folder-backed project has finished listing its files before touching selection or media.
-        guard isStillOpen() else { return }
-        await projectSession.waitForInitialMediaLoad()
-        guard isStillOpen() else { return }
-
-        if activeProject?.isReadOnly == true {
-            let copy = opened.item.virtualCopyID.map { Self.virtualCopy($0, of: originalURL) }
-            handleReadOnlySharedOpen(originalURL: copy.flatMap { media.contains($0) ? $0 : nil } ?? originalURL,
-                                     edit: edit, notice: opened.restoredNotice)
-            return
-        }
-
-        // Other project types don't show virtual copies, and the file itself has its own edit.
-        guard opened.item.virtualCopyID == nil || activeProject?.kind == .mediaEdit else {
-            presentSharedMessage(
-                Self.sentence("This virtual copy only opens in a Photo & Video project. Change this project’s type back, "
-                              + "then open the copy again.", then: opened.restoredNotice),
-                doing: Self.openingSharedItem)
-            return
-        }
-
-        if let oldURL = opened.oldURL, isMissing(oldURL) {
-            let result = await relinkFiles([.init(missing: oldURL, replacement: originalURL)])
-            guard isStillOpen() else { return }
-            // The project may have found the file by itself meanwhile. While it is still missing, adding the original
-            // would list it twice. With no refusal, `relinkFiles` has reported the failure.
-            guard !isMissing(oldURL) else {
-                if let reason = result.refusals.first ?? (saveEnabled ? nil : "This project can’t be changed now.") {
-                    presentSharedMessage(Self.sentence(reason, then: opened.restoredNotice), doing: Self.openingSharedItem)
+                guard !Task.isCancelled, await self.createProject(kind: version.kind, mediaURLs: version.media) != nil else { return }
+                guard version.media.allSatisfy({ self.media.contains($0) }) else {
+                    self.presentSharedMessage("Some originals could not be loaded.", doing: Self.openingSharedItem)
+                    return
                 }
-                return
+                for (index, url) in version.media.enumerated() {
+                    let edit = version.edits[index]
+                    await self.ensureReferencedStylesLoaded(for: edit)
+                    _ = self.restoreSharedEdit(edit, onto: url, recordUndo: false)
+                    if let moments = entries[index].item.moments { self.saveMoments(moments, for: url) }
+                }
+                let configuration = item.versionConfiguration
+                self.applyProjectExportConfigurationToWorkspace(configuration)
+                self.updateActiveProjectExportConfiguration { $0 = configuration }
+                self.select(version.media[0])
+                if let reel = version.reel {
+                    self.unify.loadFromProject(reel)
+                } else if let film = version.media.first {
+                    if let sequence = version.sequence {
+                        self.page = .media
+                        self.clips.loadFromProject(
+                            ProjectClipSequences(restoring: sequence, for: film),
+                            viewState: item.projectViewState(for: film), projectKind: .mediaEdit
+                        )
+                    }
+                    if !entries[0].projectMayListOldPlace, item.normalizedOriginalPath != film.path {
+                        _ = try? await store.updateOriginal(id: item.id, url: film)
+                    }
+                }
+                self.scheduleProjectSidecarSave()
+                if let restored = version.restored.first {
+                    let notice = "Restored originals to " + restored.deletingLastPathComponent().path
+                    self.status = notice
+                    self.lastCommandNotice = notice
+                }
+                self.succeeded(doing: Self.openingSharedItem)
+                self.projectSession.clearError(doing: Self.openingSharedItem)
+            } catch {
+                self.presentSharedError(error, doing: Self.openingSharedItem)
             }
         }
-        // Only now: after a refusal, the old place is what lets the next try relink instead of adding the file.
-        if opened.isNewOriginal { rememberSharedOriginal(originalURL, of: opened.item) }
-
-        await ensureReferencedStylesLoaded(for: edit)
-        guard isStillOpen() else { return }
-
-        if !media.contains(originalURL) {
-            await addAndWait([originalURL], preservingOrder: true)
-            guard isStillOpen() else { return }
-        }
-        guard media.contains(originalURL) else {
-            presentSharedMessage(
-                Self.sentence("Lutty couldn’t open ‘\(originalURL.itemName)’ in this project.",
-                              then: opened.restoredNotice),
-                doing: Self.openingSharedItem
-            )
-            return
-        }
-
-        // The edit of a virtual copy goes back to that copy, never over the edit the file itself has.
-        var target = originalURL
-        if let id = opened.item.virtualCopyID {
-            target = Self.virtualCopy(id, of: originalURL)
-            guard media.contains(target) else {
-                remakeSharedVirtualCopy(of: originalURL, for: opened)
-                return
-            }
-        }
-        let outcome = restoreSharedEdit(edit.withoutBookmark(), onto: target, recordUndo: true)
-        if outcome.changed {
-            let editNotice = "This is the edit you shared. Undo brings back the later one."
-            let notice = opened.restoredNotice.map { "\($0) \(editNotice)" } ?? editNotice
-            status = notice
-            lastCommandNotice = notice
-        } else if let restoredNotice = opened.restoredNotice {
-            status = restoredNotice
-            lastCommandNotice = restoredNotice
-        }
-        succeeded(doing: Self.openingSharedItem)
-        projectSession.clearError(doing: Self.openingSharedItem)
-    }
-
-    private static func virtualCopy(_ id: UUID, of file: URL) -> URL {
-        URL(fileURLWithPath: VirtualCopyKey.path(copying: LibraryPathKey.normalizedFilePath(file.path), id: id))
-    }
-
-    /// The virtual copy that was shared has been deleted, so its edit opens as a new copy, under its old name if that is free.
-    private func remakeSharedVirtualCopy(of originalURL: URL, for opened: SharedItemInProject) {
-        let name = opened.item.virtualCopyName ?? "Shared"
-        let isFree = !virtualCopies(of: originalURL).contains {
-            virtualCopyName(of: $0)?.localizedCaseInsensitiveCompare(name) == .orderedSame
-        }
-        if let problem = createVirtualCopy(of: originalURL, named: isFree ? name : nil,
-                                           from: EditSnapshot(name: name, edit: opened.item.edit)) {
-            presentSharedMessage(Self.sentence(problem, then: opened.restoredNotice), doing: Self.openingSharedItem)
-            return
-        }
-        if let notice = opened.restoredNotice {
-            status = "\(notice) \(status)"
-            lastCommandNotice = status
-        }
-        succeeded(doing: Self.openingSharedItem)
-        projectSession.clearError(doing: Self.openingSharedItem)
-    }
-
-    /// Saves where the original of a shared item is now, and shows it in the Shared list.
-    private func rememberSharedOriginal(_ originalURL: URL, of item: SharedItem) {
-        Task { @MainActor [weak self] in
-            _ = try? await SharedHistoryStore.shared.updateOriginal(id: item.id, url: originalURL)
-            await self?.refreshProjectHubState()
-        }
-    }
-
-    /// Runs inside the transition, so nobody can edit the file before its shared edit is there: this isn't undoable.
-    private func openSharedItemInNewProject(
-        _ item: SharedItem, originalURL: URL, notice: String?
-    ) async {
-        let edit = item.edit
-        guard await createProject(kind: .mediaEdit, mediaURLs: [originalURL]) != nil else {
-            return
-        }
-        await ensureReferencedStylesLoaded(for: edit)
-        if !media.contains(originalURL) {
-            await addAndWait([originalURL], preservingOrder: true)
-        }
-        guard media.contains(originalURL) else {
-            presentSharedMessage(
-                Self.sentence("Lutty couldn’t open ‘\(originalURL.itemName)’.", then: notice),
-                doing: Self.openingSharedItem
-            )
-            return
-        }
-
-        _ = restoreSharedEdit(edit.withoutBookmark(), onto: originalURL, recordUndo: false)
-        if let clipSequence = item.clipSequence {
-            page = .media
-            clips.loadFromProject(
-                ProjectClipSequences(restoring: clipSequence, for: originalURL),
-                viewState: item.projectViewState(for: originalURL),
-                projectKind: activeProject?.kind ?? .mediaEdit
-            )
-            scheduleProjectSidecarSave()
-        }
-        if let notice {
-            status = notice
-            lastCommandNotice = notice
-        }
-        succeeded(doing: Self.openingSharedItem)
-        projectSession.clearError(doing: Self.openingSharedItem)
     }
 
     /// Selects `originalURL` and restores `edit` onto it. When `originalURL` is a JPEG hidden behind its RAW,
@@ -542,38 +358,6 @@ extension Workspace {
         )
     }
 
-    private func handleReadOnlySharedOpen(
-        originalURL: URL,
-        edit: LibrarySnapshot.Edit,
-        notice: String? = nil
-    ) {
-        guard media.contains(originalURL) else {
-            presentSharedMessage(
-                Self.sentence("This project is read-only, so ‘\(originalURL.itemName)’ couldn’t be added to it.",
-                              then: notice),
-                doing: Self.openingSharedItem
-            )
-            return
-        }
-        select(originalURL)
-        let before = resolvedGrade(for: originalURL)
-        var next = savedGrade(edit.withoutBookmark(), for: originalURL)
-        next.layerStyles = importedLayerStyles
-        next.timeline.rippleDelete = before.timeline.rippleDelete
-        next.lookLink = LinkedLooks.linkAfterRestoring(next, over: before)
-        if EditHistoryChange(media: originalURL, before: before, after: next).inferredScope != nil {
-            let readOnlyMessage = "This project is read-only, so the shared edit can’t be put back."
-            let combined = notice.map { "\($0) \(readOnlyMessage)" } ?? readOnlyMessage
-            status = combined
-            lastCommandNotice = combined
-        } else if let notice {
-            status = notice
-            lastCommandNotice = notice
-        }
-        succeeded(doing: Self.openingSharedItem)
-        projectSession.clearError(doing: Self.openingSharedItem)
-    }
-
     // MARK: - Helpers
 
     private static let unlistedCopiesWarning =
@@ -587,10 +371,6 @@ extension Workspace {
         return "has changed"
     }
 
-    private static func sentence(_ text: String, then notice: String?) -> String {
-        notice.map { "\(text) \($0)" } ?? text
-    }
-
     private func confirmSharedRemoval(_ question: String, detail: String, button: String) -> Bool {
         let alert = NSAlert()
         alert.alertStyle = .warning
@@ -599,18 +379,6 @@ extension Workspace {
         alert.addButton(withTitle: button)
         alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
         return alert.runModal() == .alertFirstButtonReturn
-    }
-
-    private static func projectPackageMatchesID(at packageURL: URL, expectedID: UUID?) async -> Bool {
-        guard let expectedID else { return true }
-        return await Task.detached(priority: .userInitiated) {
-            let manifestURL = packageURL.appending(path: ProjectPackageLayout.manifestFileName)
-            guard let data = try? Data(contentsOf: manifestURL),
-                  let header = try? JSONDecoder().decode(ManifestIDHeader.self, from: data) else {
-                return false
-            }
-            return header.id == expectedID
-        }.value
     }
 
     private func promptRelinkSharedOriginal(item: SharedItem, isUnmountedVolume: Bool) -> URL? {

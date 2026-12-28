@@ -180,7 +180,7 @@ public enum SharedOriginalCopies: Sendable {
             }
 
             // Whoever added an entry after the last read may have found the lock held, so look again now that it isn't.
-            let left = await store.load().filter(\.pendingCopy).map(\.id)
+            let left = await store.load().flatMap(\.sources).filter(\.pendingCopy).map(\.id)
             if waiting.isSuperset(of: left) { return .finished }
         }
     }
@@ -205,7 +205,7 @@ public enum SharedOriginalCopies: Sendable {
         await cleanupOriginals(in: store)
 
         while true {
-            let entries = await store.load()
+            let entries = await store.load().flatMap(\.sources)
             var pending: [SharedItem] = []
             for entry in entries where entry.pendingCopy && !waiting.contains(entry.id) { pending.append(entry) }
             guard !pending.isEmpty else { return }
@@ -249,7 +249,8 @@ public enum SharedOriginalCopies: Sendable {
         }
         let sourceURL = URL(fileURLWithPath: rawPath).mediaFile.standardizedFileURL
         if isManagedBySavedProject(source: sourceURL, scratchRoot: scratchRoot)
-            || store.isInsideOriginalsDirectory(sourceURL) {
+            || store.isInsideOriginalsDirectory(sourceURL)
+            || SharedHistoryStore.isFinishedCopy(sourceURL, of: entry) {
             try await store.clearPendingCopy(entryID: entry.id)
             return .settled
         }
@@ -295,7 +296,7 @@ public enum SharedOriginalCopies: Sendable {
                 if try await store.attachExistingKeptCopy(entryID: entry.id, fileName: fileName, size: sourceSize) {
                     return .copied
                 }
-                guard await store.item(id: entry.id)?.pendingCopy == true else { return .settled }
+                guard await store.load().flatMap(\.sources).contains(where: { $0.id == entry.id && $0.pendingCopy }) else { return .settled }
             }
         }
 
@@ -338,7 +339,7 @@ public enum SharedOriginalCopies: Sendable {
         )
         if attached { return .copied }
         // Its entry or copy was removed meanwhile, or the file couldn't be put in place.
-        return await store.item(id: entry.id)?.pendingCopy == true ? .waiting : .settled
+        return await store.load().flatMap(\.sources).contains { $0.id == entry.id && $0.pendingCopy } ? .waiting : .settled
     }
 
     /// Cleans up stale `.shared-copy-*.tmp` files under `.copy.lock`, and deletes unreferenced
@@ -429,7 +430,8 @@ public enum SharedOriginalCopies: Sendable {
         var copyStat = Darwin.stat()
         guard Darwin.fstat(copyFD, &copyStat) == 0,
               (copyStat.st_mode & S_IFMT) == S_IFREG,
-              copyStat.st_size > 0 else {
+              copyStat.st_size > 0,
+              item.keptCopySize.map({ $0 == Int64(copyStat.st_size) }) ?? true else {
             throw LuttyError.message("The kept copy could not be read.")
         }
         let copySize = Int64(copyStat.st_size)

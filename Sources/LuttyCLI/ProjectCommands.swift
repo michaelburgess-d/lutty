@@ -1313,6 +1313,13 @@ enum ProjectCommands {
             }
         }
 
+        let inputs = sources.map { source in
+            SharedReelInput(source, edit: ProjectWorkspaceBridge.libraryEdit(
+                from: state.decision(source.url.path), preserving: nil
+            ))
+        }
+        await SharedCommands.recordReel(inputs, options: commit.options, output: outputURL,
+                                        projectID: opened.manifest.id, projectPath: opened.packageURL.path)
         return [
             "kind": ProjectKind.reel.rawValue,
             "cliKind": ProjectKind.reel.cliName,
