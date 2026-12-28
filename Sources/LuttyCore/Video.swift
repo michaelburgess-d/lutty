@@ -124,12 +124,14 @@ public extension GradeEngine {
             let time = CMTime(seconds: seconds, preferredTimescale: 60_000)
             reader.timeRange = CMTimeRange(start: time, duration: .positiveInfinity)
         }
-        guard reader.startReading(),
-              let sample = output.copyNextSampleBuffer(),
-              let pixels = sample.imageBuffer else {
-            throw reader.error ?? LuttyError.message("Could not decode the first video frame.")
+        guard reader.startReading() else {
+            throw reader.error ?? LuttyError.message("Could not start video decoding.")
         }
-        reader.cancelReading()
+        let samples = VideoSampleReader(reader: reader, output: output)
+        defer { samples.stop() }
+        guard let sample = try await samples.next()?.value, let pixels = sample.imageBuffer else {
+            throw LuttyError.message("Could not decode the first video frame.")
+        }
         return (geometry.present(pixels, using: self, input: input), sample.presentationTimeStamp.seconds, hasHDRTransfer)
     }
 
@@ -276,7 +278,8 @@ public extension GradeEngine {
         writer.add(writerInput)
         try folder.requireUnused(staging)
         let beforeStart = try folder.writerEntries()
-        defer { if reader.status == .reading { reader.cancelReading() } }
+        let samples = VideoSampleReader(reader: reader, output: output)
+        defer { samples.stop() }
         guard reader.startReading(), writer.startWriting() else {
             throw reader.error ?? writer.error ?? LuttyError.message("Could not start video export.")
         }
@@ -285,7 +288,7 @@ public extension GradeEngine {
         onActivity?("video encoding")
         var start: CMTime?
         var frameIndex = 0
-        while let sample = output.copyNextSampleBuffer(), let pixels = sample.imageBuffer {
+        while let sample = try await samples.next()?.value, let pixels = sample.imageBuffer {
             try Task.checkCancellation()
             onActivity?("video encoding")
             let pts = sample.presentationTimeStamp
@@ -316,7 +319,6 @@ public extension GradeEngine {
                 throw writer.error ?? LuttyError.message("Could not write a video frame.")
             }
         }
-        if let error = reader.error { throw error }
         guard start != nil else { throw LuttyError.message("No video frames were decoded.") }
         try Task.checkCancellation()
         guard folder.holdsRecordedFile(staging) else { throw ExportPublication.error(ESTALE, at: staging) }

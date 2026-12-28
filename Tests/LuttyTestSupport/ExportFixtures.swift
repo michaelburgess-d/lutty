@@ -82,10 +82,11 @@ public func frameTimes(of asset: AVAsset) async throws -> [CMTime] {
     frames.alwaysCopiesSampleData = false
     reader.add(frames)
     try #require(reader.startReading())
+    let samples = VideoSampleReader(reader: reader, output: frames)
+    defer { samples.stop() }
     var times: [CMTime] = []
-    while let sample = frames.copyNextSampleBuffer() {
+    while let sample = try await samples.next()?.value {
         if sample.imageBuffer != nil { times.append(sample.presentationTimeStamp) }
     }
-    if let error = reader.error { throw error }
     return times
 }
