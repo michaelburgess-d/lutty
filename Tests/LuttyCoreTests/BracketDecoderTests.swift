@@ -1,5 +1,6 @@
 import CoreImage
 import Foundation
+import ImageIO
 import LuttyTestSupport
 import Testing
 @testable import LuttyCore
@@ -92,5 +93,30 @@ struct BracketDecoderTests {
         #expect(throws: (any Error).self) {
             try BracketProof.measuredRatio(reference, reference: reference, expected: 0.25)
         }
+    }
+
+    @Test(arguments: ["tiff", "heic"])
+    func deliveryKeepsHighlightsAndChecksSourcesBeforePublish(ext: String) throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("result." + ext)
+        let space = try #require(CGColorSpace(name: CGColorSpace.extendedLinearSRGB))
+        let white = try #require(CGColor(colorSpace: space, components: [2, 2, 2, 1]))
+        let patch = CIImage(color: CIColor(cgColor: white)).cropped(to: CGRect(x: 0, y: 0, width: 64, height: 64))
+            .settingProperties([kCGImagePropertyTIFFDictionary as String: [kCGImagePropertyTIFFArtist as String: "private"]])
+        #expect(throws: CancellationError.self) {
+            try BurstDelivery.write(patch, to: url) { throw CancellationError() }
+        }
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+        try BurstDelivery.write(patch, to: url) {}
+        let saved = try #require(CIImage(contentsOf: url))
+        let result = try BracketDecoder.Renderer().render(saved, limit: 64)
+        let level = try #require(result.pixels.first).x
+        #expect(abs(level - (ext == "heic" ? 2 : 0.875)) < 0.06)
+        #expect(!String(describing: saved.properties).contains("private"))
+        let original = try Data(contentsOf: url)
+        #expect(throws: (any Error).self) { try BurstDelivery.write(patch, to: url) {} }
+        #expect(try Data(contentsOf: url) == original)
     }
 }
