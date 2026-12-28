@@ -17,6 +17,13 @@ def digest(file):
     return checksum.digest()
 
 
+def merged_pixels(file):
+    return subprocess.check_output([
+        "ffmpeg", "-v", "error", "-i", file, "-vf", "crop=iw/2:ih:iw/2:0",
+        "-frames:v", "1", "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1",
+    ], timeout=30)
+
+
 def trial(cli, member, output):
     def originals():
         return {p.name: digest(p) for p in member.parent.iterdir() if p.suffix.lower() == ".arw" and p.is_file()}
@@ -48,6 +55,10 @@ def trial(cli, member, output):
                 enhanced[key] != proof[key] for key in ("mode", "reference", "inputs", "motionPixels")
             ):
                 raise RuntimeError("Enhancing the reference changed the burst comparison.")
+            merged = merged_pixels(output / "proof.png")
+            if not merged or merged != merged_pixels(output / "enhanced.png"):
+                raise RuntimeError("Enhancing the single RAW changed pixels in the merge.")
+            report["mergedPixelsUnchanged"] = True
             sources = [item["file"] for item in proof["inputs"]]
             for ext in ("tiff", "heic"):
                 result = run(ext, "media", "cull", "develop", member, output / ("merge." + ext))

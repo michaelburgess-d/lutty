@@ -1,5 +1,6 @@
 import CoreImage
 import Foundation
+import ImageIO
 import LuttyFoundation
 
 /// One read-only pipeline for the Cull sheet and CLI. Always inspect the full
@@ -78,7 +79,7 @@ package enum RawBurstProof {
     // Replace only the left half. Enhance starts with a fresh grade and
     // cannot alter the development recipe or the pixels on the right.
     private static func encode(_ comparison: CIImage, enhanced: URL?) async throws -> Data {
-        let image: CIImage
+        let replacement: CIImage?
         if let enhanced {
             let engine = GradeEngine()
             var grade = Grade()
@@ -96,13 +97,38 @@ package enum RawBurstProof {
             let aligned = still.transformed(by: .init(translationX: -bounds.minX, y: -bounds.minY))
                 .clampedToExtent().transformed(by: .init(scaleX: box.width / bounds.width, y: box.height / bounds.height))
                 .cropped(to: box)
-            image = aligned.composited(over: comparison).withoutFileDetails
+            replacement = aligned
         } else {
-            image = comparison
+            replacement = nil
         }
         try Task.checkCancellation()
-        guard let png = SharedCIContexts.working.pngRepresentation(of: image, format: .RGBA8, colorSpace: GradeEngine.sRGB)
-        else { throw LuttyError.message("Could not render the RAW comparison.") }
-        return png
+        // Quantise the proof independently. Compositing in the floating-point CI
+        // graph changes rounding on the untouched side on some GPUs.
+        let space = GradeEngine.sRGB
+        let bounds = comparison.extent
+        guard let canvas = CGContext(data: nil, width: Int(bounds.width), height: Int(bounds.height),
+                                     bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                                     bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
+            throw LuttyError.message("Could not allocate the RAW comparison.")
+        }
+        canvas.setBlendMode(.copy)
+        for layer in [comparison, replacement].compactMap({ $0 }) {
+            try Task.checkCancellation()
+            guard let pixels = SharedCIContexts.working.createCGImage(layer, from: layer.extent,
+                                                                      format: .RGBA8, colorSpace: space) else {
+                throw LuttyError.message("Could not render the RAW comparison.")
+            }
+            canvas.draw(pixels, in: layer.extent)
+        }
+        let png = NSMutableData()
+        guard let image = canvas.makeImage(),
+              let destination = CGImageDestinationCreateWithData(png, "public.png" as CFString, 1, nil) else {
+            throw LuttyError.message("Could not prepare the RAW comparison.")
+        }
+        CGImageDestinationAddImage(destination, image, nil)
+        guard CGImageDestinationFinalize(destination) else {
+            throw LuttyError.message("Could not encode the RAW comparison.")
+        }
+        return png as Data
     }
 }
