@@ -427,11 +427,12 @@ public enum TranscriptAnalyzer {
         force: Bool = false,
         allowAuthorizationPrompt: Bool = false,
         cache: AnalysisCache? = .shared,
+        allowVoiceRecording: Bool = false,
         onProgress: (@Sendable (Double, String) -> Void)? = nil
     ) async throws -> TranscriptAnalysisResult {
         try Task.checkCancellation()
         let mediaURL = url.mediaFile
-        guard GradeEngine.isVideo(mediaURL) else {
+        guard allowVoiceRecording || GradeEngine.isVideo(mediaURL) else {
             throw LuttyError.message("Transcript editing requires a video clip.")
         }
         guard let fingerprint = SourceFingerprint(mediaURL) else {
@@ -477,7 +478,7 @@ public enum TranscriptAnalyzer {
         }
 
         onProgress?(0.05, "Preparing audio")
-        let asset = try await MediaFormats.prepareVideoAsset(mediaURL, preciseTiming: true)
+        let asset = try await transcriptAsset(mediaURL)
         let duration = try await asset.load(.duration)
         guard TimelineTimeMath.isTimelineTime(duration), duration > .zero else {
             throw LuttyError.message("Video duration is unavailable.")
@@ -1109,7 +1110,7 @@ public enum TranscriptAnalyzer {
         }
 
         onProgress?(0.1, "Preparing audio")
-        let asset = try await MediaFormats.prepareVideoAsset(mediaURL, preciseTiming: true)
+        let asset = try await transcriptAsset(mediaURL)
         let duration = try await asset.load(.duration)
         guard TimelineTimeMath.isTimelineTime(duration), duration > .zero else {
             throw LuttyError.message("Video duration is unavailable.")
@@ -1183,6 +1184,13 @@ public enum TranscriptAnalyzer {
     #endif
 
     // MARK: - Track Selection & Artifact Cache
+
+    private static func transcriptAsset(_ url: URL) async throws -> AVURLAsset {
+        if GradeEngine.isVideo(url) {
+            return try await MediaFormats.prepareVideoAsset(url, preciseTiming: true)
+        }
+        return AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+    }
 
     private static func selectPrimaryAudioTrack(in asset: AVAsset) async throws -> AVAssetTrack? {
         let inspected = try await AudioTrackSelection.inspect(asset: asset)

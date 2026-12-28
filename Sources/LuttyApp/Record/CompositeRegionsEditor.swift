@@ -644,6 +644,9 @@ struct CompositeRegionsSectionContent: View {
     var body: some View {
         let hasRegions = composite.isEditingRegions || composite.hasSingleRecordingRegions
         VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
+            if !composite.isEditingRegions && !composite.isDetectingRegions {
+                CompositeCoverPanel(composite: composite)
+            }
             primaryActionRow
 
             if composite.isDetectingRegions {

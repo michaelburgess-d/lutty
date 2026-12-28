@@ -3656,6 +3656,7 @@ public enum CompositeRegions {
 
         var updated = project
         updated.sources = unrelatedSources + newRecordingSources
+        updated.retainCovers(from: project, baseDirectory: baseDirectory)
         updated.ignoreRegions = unrelatedIgnores + newRecordingIgnores
         updated.regionStretches = unrelatedStretchStates + newRecordingStretchStates
         updated.hideIgnoredRegions = effectiveHide

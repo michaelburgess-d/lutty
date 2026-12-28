@@ -10,6 +10,14 @@ extension CompositeCommands {
 
     static func chapterList(_ command: Invocation, workspace: String?) async throws -> [String: Any] {
         let (project, url) = try loadProject(at: command.arguments[0])
+        if command["suggest"] != nil {
+            let plan = try await chapterPlan(for: project, projectURL: url, workspace: workspace)
+            let suggestions = try await plan.suggestedChapters(
+                baseDirectory: effectiveBaseDirectory(for: project, projectURL: url), allowAuthorizationPrompt: false)
+            return ["path": url.path, "chapters": plan.chapters.map(chapterPayload),
+                    "suggestions": try json(suggestions), "count": plan.chapters.count,
+                    "text": ExportChapter.formattedList(plan.exportChapters)]
+        }
         let planned = try await resolvePlannedChapters(for: project, projectURL: url, workspace: workspace)
         let items = planned.map(chapterPayload)
         return [
@@ -136,6 +144,16 @@ extension CompositeCommands {
         workspace: String?
     ) async throws -> [CompositePlannedChapter] {
         guard !project.marks.isEmpty else { return [] }
+        do {
+            return try await chapterPlan(for: project, projectURL: projectURL, workspace: workspace).chapters
+        } catch is CompositeProjectError {
+            return project.plannedChapters()
+        }
+    }
+
+    private static func chapterPlan(
+        for project: CompositeProject, projectURL: URL, workspace: String?
+    ) async throws -> CompositePlan {
         var sourceDurations: [String: CMTime] = [:]
         var sourceEdits: [String: CompositeSourceEditOverrides] = [:]
         if !project.sources.isEmpty {
@@ -153,10 +171,7 @@ extension CompositeCommands {
                     for: project.sources, baseDirectory: baseDir, sourceDurations: sourceDurations, state: state)
             }
         }
-        if let plan = try? CompositePlanner.plan(project, sourceDurations: sourceDurations, sourceEdits: sourceEdits) {
-            return plan.chapters
-        }
-        return project.plannedChapters()
+        return try CompositePlanner.plan(project, sourceDurations: sourceDurations, sourceEdits: sourceEdits)
     }
 
     static func chapterPayload(_ chapter: CompositePlannedChapter) -> [String: Any] {

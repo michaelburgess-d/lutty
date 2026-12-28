@@ -37,6 +37,14 @@ struct AutomationCompositeTests {
     @Test func replayIsDeterministicAndSanitizesMissingSourceReferences() throws {
         let base = Self.sampleProject()
 
+        // A cover must never silently move to another recording on replay.
+        let cover = CompositeCover(sourceID: "camera", start: 2, end: 5, rect: .full)
+        let covering = try Self.saved([AutomationCompositeStep(title: "Remove Regions", change: .covers([cover]))])
+        #expect(try covering.applyingComposite(to: base).covers == [cover])
+        #expect(throws: (any Error).self) {
+            try covering.applyingComposite(to: base.removingSource(id: "camera"))
+        }
+
         // A callout made on a recording this project doesn't have goes on its main picture.
         let main = try #require(base.defaultFocusSourceID(at: 0))
         let callout = CompositeAnnotation.makeDefault(

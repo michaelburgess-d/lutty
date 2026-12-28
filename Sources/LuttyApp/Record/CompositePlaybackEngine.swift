@@ -1185,7 +1185,7 @@ final class CompositePlaybackEngine: ObservableObject {
         if Self.isCrossfading(frameState) || lastDrawnScene != scene || scene.showsAnnotations { return true }
         guard let state = frameState else { return false }
         // Hide Participants allowlist and ignore regions can change across stretch boundaries.
-        if plan.project.hideIgnoredRegions { return true }
+        if plan.project.hideIgnoredRegions || !plan.project.covers.isEmpty { return true }
 
         var samples = state.slotSamples.values.map { ($0.sourceID, $0.sampleTime.sourceTime) }
         if case let .blurredSource(id) = state.scene.titleCard?.background {
@@ -1727,6 +1727,7 @@ final class CompositePlaybackEngine: ObservableObject {
         var hasher = Hasher()
         hasher.combine(project.hideIgnoredRegions)
         hasher.combine(project.ignoreRegions)
+        hasher.combine(project.covers)
         for source in project.sources {
             hasher.combine(source.id)
             hasher.combine(source.region)

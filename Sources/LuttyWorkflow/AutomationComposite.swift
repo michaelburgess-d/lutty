@@ -16,7 +16,7 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
     /// Whether this step needs a version 20 workflow.
     var changesScenes: Bool {
         switch change {
-        case .scenes, .removePassage, .titleCardLength, .annotations, .marks, .improveDraft, .turnOffDraft, .lessonTheme: true
+        case .scenes, .removePassage, .titleCardLength, .annotations, .covers, .marks, .improveDraft, .turnOffDraft, .lessonTheme: true
         default: false
         }
     }
@@ -50,6 +50,7 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
         case removePassage(startSeconds: Double, endSeconds: Double)
         /// Every timed teaching annotation as an edit left it.
         case annotations([CompositeAnnotation])
+        case covers([CompositeCover])
         /// Every chapter mark as an edit left it.
         case marks([CompositeMark])
         /// The improved draft of a recording, with what was measured in it. Another recording keeps its own length.
@@ -86,6 +87,7 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             case endSeconds
             case openingShiftSeconds
             case annotations
+            case covers
             case marks
             case draft
             case draftChanges
@@ -105,6 +107,7 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             case titleCardLength
             case removePassage
             case annotations
+            case covers
             case marks
             case improveDraft
             case turnOffDraft
@@ -184,6 +187,8 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
                 )
             case .annotations:
                 self = .annotations(try container.decode([CompositeAnnotation].self, forKey: .annotations))
+            case .covers:
+                self = .covers(try container.decode([CompositeCover].self, forKey: .covers))
             case .marks:
                 self = .marks(try container.decode([CompositeMark].self, forKey: .marks))
             case .improveDraft:
@@ -251,6 +256,9 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             case let .annotations(annotations):
                 try container.encode(Kind.annotations, forKey: .kind)
                 try container.encode(annotations, forKey: .annotations)
+            case let .covers(covers):
+                try container.encode(Kind.covers, forKey: .kind)
+                try container.encode(covers, forKey: .covers)
             case let .marks(marks):
                 try container.encode(Kind.marks, forKey: .kind)
                 try container.encode(marks, forKey: .marks)
@@ -420,6 +428,8 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             }
         case let .annotations(annotations):
             try CompositeProject.validateAnnotations(annotations)
+        case let .covers(covers):
+            try CompositeCover.validate(covers)
         case let .marks(marks):
             try CompositeProject.validateMarks(marks)
         case let .improveDraft(proposal):
@@ -627,6 +637,7 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             rebuilt.id = project.id
             rebuilt.customLayouts = project.customLayouts
             rebuilt.marks = project.marks
+            rebuilt.retainCovers(from: project, baseDirectory: sessionDirURL)
             rebuilt.redoMarkers = project.redoMarkers
             rebuilt.sourceSessionDirectory = project.sourceSessionDirectory
             // The recording keeps its trims and removed passages, and its scenes their place, as in the app.
@@ -736,6 +747,11 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             // Another project may not have these sources. Its main picture takes their place.
             let main = project.defaultFocusSourceID(at: 0) ?? project.sources.first(where: \.role.isVisual)?.id
             return project.takingAnnotations(annotations) { _ in main }
+        case let .covers(covers):
+            try CompositeCover.validate(covers, sources: project.sources)
+            var updated = project
+            updated.covers = covers
+            return updated
         case let .marks(marks):
             var updated = project
             updated.marks = marks

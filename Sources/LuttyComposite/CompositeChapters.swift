@@ -271,3 +271,86 @@ public extension CompositeProject {
             .map(\.element)
     }
 }
+
+/// A proposal only. Accepting it uses the ordinary Add or Rename Chapter edit.
+public struct CompositeChapterSuggestion: Encodable, Identifiable, Sendable {
+    public let seconds: Double
+    public let title: String
+    public let markID: String?
+    public var id: String { markID.map { "mark-\($0)" } ?? "speech-\(seconds)" }
+}
+
+public extension CompositePlan {
+    func suggestedChapters(baseDirectory: URL?, allowAuthorizationPrompt: Bool) async throws -> [CompositeChapterSuggestion] {
+        guard let voice = audioVoices.first(where: { $0.isPrimaryVoice && $0.baseGain > 0 }),
+              let source = project.source(forID: voice.sourceID) else {
+            throw LuttyError.message("Select an audible primary voice first.")
+        }
+        let url = source.resolvedURL(relativeTo: baseDirectory)
+        let document: TranscriptDocument
+        if let cached = TranscriptAnalyzer.cachedDocument(for: url) {
+            document = cached
+        } else {
+            document = try await TranscriptAnalyzer.analyze(
+                url: url, allowAuthorizationPrompt: allowAuthorizationPrompt,
+                allowVoiceRecording: true, onProgress: nil
+            ).document
+        }
+        try Task.checkCancellation()
+        return suggestedChapters(document: document, sourceID: source.id)
+    }
+
+    func suggestedChapters(document: TranscriptDocument, sourceID: String) -> [CompositeChapterSuggestion] {
+        guard let timeline = clock.source(for: SourceSlotID(sourceID)) else { return [] }
+        struct Word {
+            let start: Double
+            let end: Double
+            let text: String
+            var endsSentence: Bool { text.last.map { ".!?。？！".contains($0) } ?? false }
+        }
+        let words = TranscriptEditor.projectTokens(document: document, segments: timeline.timeMap.segments)
+            .compactMap { token -> Word? in
+                guard let range = token.editedRange, !token.isFiller, token.token.precision != .unresolved,
+                      let text = ExportChapter.cleanedTitle(token.token.text) else { return nil }
+                let start = (timeline.masterOffset + range.start.cmTime).seconds
+                let end = (timeline.masterOffset + range.end.cmTime).seconds
+                guard start >= 0, start < duration.seconds, end > start else { return nil }
+                return Word(start: start, end: end, text: text)
+            }.sorted { $0.start < $1.start }
+        var proposals: [CompositeChapterSuggestion] = []
+        func propose(at index: Int, mark: CompositePlannedChapter? = nil) {
+            var phrase = [String]()
+            for i in index..<min(words.count, index + 9) {
+                if i > index && words[i].start - words[i - 1].end >= 1.5 { break }
+                phrase.append(words[i].text)
+                if words[i].endsSentence { break }
+            }
+            let title = String(phrase.joined(separator: " ").prefix(72))
+                .trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ".,:;")))
+            guard !title.isEmpty else { return }
+            proposals.append(.init(seconds: mark?.seconds ?? words[index].start, title: title, markID: mark?.markID))
+        }
+
+        let marks = chapters.filter { !$0.isSyntheticOpening }
+        var cursor = 0
+        for mark in marks where mark.isUnnamed {
+            while cursor < words.count && words[cursor].end <= mark.seconds { cursor += 1 }
+            if cursor < words.count && words[cursor].start < mark.seconds + 10 {
+                propose(at: cursor, mark: mark)
+            }
+        }
+        var last = -Double.infinity
+        for i in words.indices {
+            let time = words[i].start
+            let elapsed = time - last
+            guard elapsed >= 15, !marks.contains(where: { abs($0.seconds - time) < 10 }) else { continue }
+            if i > 0 {
+                let pause = time - words[i - 1].end
+                guard pause >= 2 || (words[i - 1].endsSentence && (pause >= 0.8 || elapsed >= 120)) else { continue }
+            }
+            propose(at: i)
+            last = time
+        }
+        return proposals.sorted { $0.seconds < $1.seconds }
+    }
+}

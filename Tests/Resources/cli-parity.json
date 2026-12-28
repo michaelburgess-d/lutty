@@ -6410,6 +6410,7 @@
         "composite annotation add",
         "composite annotation edit",
         "composite annotation remove",
+        "composite cover set",
         "composite chapter list",
         "composite chapter add",
         "composite chapter rename",

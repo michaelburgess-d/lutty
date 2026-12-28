@@ -696,9 +696,13 @@ final class CompositeWorkspace: ObservableObject {
 
     /// Adds a chapter mark at the current playhead without changing any layout or scene.
     func addChapterAtPlayhead() {
-        let clamped = duration > 0 ? min(max(0, currentTime), max(0, duration - 1e-3)) : max(0, currentTime)
+        addChapter(at: currentTime, name: nil)
+    }
+
+    func addChapter(at seconds: Double, name: String?) {
+        let clamped = duration > 0 ? min(max(0, seconds), max(0, duration - 1e-3)) : max(0, seconds)
         let id = project.nextMarkID()
-        let mark = CompositeMark(id: id, timeSeconds: clamped, label: nil)
+        let mark = CompositeMark(id: id, timeSeconds: clamped, label: name)
         commitMarks("Add Chapter") { proj in
             proj = proj.addingMark(mark)
         }

@@ -374,6 +374,7 @@ enum LuttySectionRegistry {
         .section("record.composite.sources", .page(.record)),
         .section("record.composite.scene", .page(.record)),
         .section("record.composite.regions", .page(.record)),
+        .group("record.composite.regions.covers", .page(.record)),
         .group("record.composite.regions.presets", .page(.record)),
         .group("record.composite.regions.warnings", .page(.record)),
         .group("record.composite.regions.hideOthers", .page(.record)),

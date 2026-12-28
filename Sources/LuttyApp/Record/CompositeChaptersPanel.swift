@@ -8,6 +8,13 @@ import SwiftUI
 struct CompositeChaptersPanelContent: View {
     @ObservedObject var composite: CompositeWorkspace
 
+    @StateObject private var ui = Review()
+    @MainActor private final class Review: ObservableObject {
+        @Published var suggestions: [CompositeChapterSuggestion] = []
+        @Published var notice: String?
+        @Published var task: Task<Void, Never>?
+    }
+
     var body: some View {
         let planned = composite.plannedChapters
         let plannedByMarkID: [String: CompositePlannedChapter] = Dictionary(
@@ -41,6 +48,58 @@ struct CompositeChaptersPanelContent: View {
             }
             .luttyDisabled(reason: addDisabledReason, title: "Add Chapter")
             .accessibilityIdentifier("lutty.composite.chapters.add")
+
+            Button(ui.task == nil ? "Suggest from Transcript" : "Cancel Suggestions") {
+                if let task = ui.task {
+                    task.cancel()
+                    return
+                }
+                guard let plan = composite.plan else { return }
+                let directory = composite.baseDirectory
+                ui.notice = nil
+                ui.suggestions = []
+                ui.task = Task {
+                    defer { ui.task = nil }
+                    do {
+                        let result = try await plan.suggestedChapters(
+                            baseDirectory: directory, allowAuthorizationPrompt: true)
+                        guard !Task.isCancelled, plan == composite.plan else { return }
+                        ui.suggestions = result
+                        ui.notice = result.isEmpty ? "No new chapter names found." : "Review these excerpts before adding them."
+                    } catch {
+                        if !Task.isCancelled { ui.notice = FailureText.plainReason(for: error) }
+                    }
+                }
+            }
+            .disabled(ui.task == nil && composite.plan == nil)
+            .help("Uses the primary voice transcript or transcribes it on this Mac.")
+            .onDisappear { ui.task?.cancel() }
+            .onChange(of: composite.plan?.clock) { _, _ in
+                ui.suggestions = []
+                ui.notice = nil
+            }
+            if let notice = ui.notice { LuttyRowNote(notice) }
+            ForEach(ui.suggestions) { suggestion in
+                HStack {
+                    Button(ExportChapter.formatTimestamp(suggestion.seconds)) {
+                        composite.seekToChapter(seconds: suggestion.seconds)
+                    }
+                    Text(suggestion.title).lineLimit(2)
+                    Spacer()
+                    Button(suggestion.markID == nil ? "Add" : "Name") {
+                        if let id = suggestion.markID {
+                            composite.renameChapter(id: id, to: suggestion.title)
+                        } else {
+                            composite.addChapter(at: suggestion.seconds, name: suggestion.title)
+                        }
+                        ui.suggestions.removeAll { $0.id == suggestion.id }
+                    }
+                    .disabled(sortedMarks.contains { mark in
+                        if let id = suggestion.markID { return mark.id == id && ExportChapter.cleanedTitle(mark.label) != nil }
+                        return ExportChapter.wholeSeconds(mark.timeSeconds) == ExportChapter.wholeSeconds(suggestion.seconds)
+                    })
+                }
+            }
 
             if sortedMarks.isEmpty {
                 LuttyRowNote("Marks pressed while recording appear here. Add a chapter at the playhead to name sections of the exported video.")

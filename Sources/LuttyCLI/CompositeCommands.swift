@@ -46,6 +46,8 @@ enum CompositeCommands {
             return try await regionsDetect(command)
         case "composite regions list":
             return try await regionsList(command)
+        case "composite cover set":
+            return try await setCovers(command, workspace: workspace)
         case "composite regions set":
             return try await regionsSet(command)
         case "composite annotation list":
@@ -1219,6 +1221,7 @@ enum CompositeCommands {
         return [
             "path": projectURL.path,
             "regions": regionEntries,
+            "covers": try json(project.covers),
             "hideIgnoredRegions": project.hideIgnoredRegions,
             "privacySuggestionActive": privacyActive,
             "privacyIssues": try json(privacyIssues),
@@ -1810,6 +1813,7 @@ enum CompositeCommands {
             "path": projectURL.path,
             "regionID": regionID,
             "regions": regionEntries,
+            "covers": try json(project.covers),
             "hideIgnoredRegions": project.hideIgnoredRegions,
             "privacySuggestionActive": !privacyIssues.isEmpty,
             "privacyIssues": try json(privacyIssues),
@@ -2145,6 +2149,7 @@ enum CompositeCommands {
                 "path": projectURL.path,
                 "project": try json(project),
                 "regions": regionEntries,
+                "covers": try json(project.covers),
                 "resolutionWarnings": try json(warnings),
                 "privacySuggestionActive": privacyActive,
                 "privacyIssues": try json(privacyIssues),
