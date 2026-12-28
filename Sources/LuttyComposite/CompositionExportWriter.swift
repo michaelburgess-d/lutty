@@ -117,9 +117,17 @@ public enum CompositionExportPipeline {
         let frameIndex: Int
     }
 
-    /// Exports a rendered video composition and optional mixed audio stream atomically to `destination`.
-    /// Pass the `engine` the frames are composed with to share its context. Frames only overlap on the GPU when that
-    /// context comes from `GradeEngine.overlappedContext()`.
+    private struct PreparedChapter: Sendable {
+        let start: CMTime
+        let duration: CMTime
+        let title: String
+    }
+
+    private static let chapterTimescale: CMTimeScale = 600
+
+    /// Exports a rendered video composition, optional mixed audio stream, and optional chapter track
+    /// atomically to `destination`. Pass the `engine` the frames are composed with to share its context.
+    /// Frames only overlap on the GPU when that context comes from `GradeEngine.overlappedContext()`.
     public static func export(
         duration: CMTime,
         frameRate: FrameRate,
@@ -127,6 +135,7 @@ public enum CompositionExportPipeline {
         delivery: CompositionDeliverySettings = CompositionDeliverySettings(),
         video: any CompositionFrameRenderer,
         audio: (any CompositionAudioProvider)? = nil,
+        chapters: [ExportChapter] = [],
         to destination: URL,
         engine: GradeEngine? = nil,
         progress: (@Sendable (Double) async -> Void)? = nil
@@ -201,20 +210,49 @@ public enum CompositionExportPipeline {
             audioInput = input
         }
 
+        let preparedChapters: [PreparedChapter]
+        var chapterInput: AVAssetWriterInput?
+        var chapterFormatBox: UncheckedBox<CMTextFormatDescription>?
+        preparedChapters = Self.prepareChapterSamples(chapters, duration: duration)
+        if !preparedChapters.isEmpty {
+            let format = try Self.makeChapterTextFormatDescription()
+            let input = AVAssetWriterInput(mediaType: .text, outputSettings: nil, sourceFormatHint: format)
+            input.expectsMediaDataInRealTime = false
+            input.marksOutputTrackAsEnabled = false
+            input.mediaTimeScale = Self.chapterTimescale
+            input.mediaDataLocation = .beforeMainMediaDataNotInterleaved
+            guard writer.canAdd(input) else {
+                throw LuttyError.message("This export format cannot carry a chapter track.")
+            }
+            writer.add(input)
+            let associationType = AVAssetTrack.AssociationType.chapterList.rawValue
+            guard videoInput.canAddTrackAssociation(withTrackOf: input, type: associationType) else {
+                throw LuttyError.message("This export format cannot link chapters to the video track.")
+            }
+            videoInput.addTrackAssociation(withTrackOf: input, type: associationType)
+            chapterInput = input
+            chapterFormatBox = UncheckedBox(format)
+        }
+
         let videoBuffer = BoundedSampleQueue<QueuedVideoFrame>(capacity: 2)
         let audioBuffer: BoundedSampleQueue<CMSampleBuffer>? = audioInput != nil
             ? BoundedSampleQueue<CMSampleBuffer>(capacity: 8)
             : nil
+        let chapterBuffer: BoundedSampleQueue<CMSampleBuffer>? = chapterInput != nil
+            ? BoundedSampleQueue<CMSampleBuffer>(capacity: 8)
+            : nil
         let videoWriterQueue = DispatchQueue(label: "lutty.composition.video.writer", qos: .userInitiated)
         let audioWriterQueue = DispatchQueue(label: "lutty.composition.audio.writer", qos: .userInitiated)
+        let chapterWriterQueue = DispatchQueue(label: "lutty.composition.chapter.writer", qos: .userInitiated)
         let finalizationQueue = DispatchQueue(label: "lutty.composition.finalize", qos: .utility)
 
         let mixerForAbort = audio as? CompositionAudioMixer
-        let trackCount = 1 + (audioInput != nil ? 1 : 0)
+        let trackCount = 1 + (audioInput != nil ? 1 : 0) + (chapterInput != nil ? 1 : 0)
         let pumpState = ExportPumpState(trackCount: trackCount) {
             mixerForAbort?.cancel()
             videoBuffer.close()
             audioBuffer?.close()
+            chapterBuffer?.close()
         }
 
         try Task.checkCancellation()
@@ -307,6 +345,38 @@ public enum CompositionExportPipeline {
             }
         }
 
+        var chapterPump: ExportTrackPump<CMSampleBuffer>?
+        if let chapterInput, let chapterBuffer, let chapterFormatBox {
+            let nextChapterIndex = OSAllocatedUnfairLock(initialState: 0)
+            chapterPump = ExportTrackPump(
+                label: "composition.chapter",
+                writerQueue: chapterWriterQueue,
+                buffer: chapterBuffer,
+                input: chapterInput,
+                state: pumpState,
+                requiresSamples: false,
+                read: {
+                    guard !pumpState.isAborted else { return nil }
+                    let idx = nextChapterIndex.withLock { current -> Int in
+                        let value = current
+                        current += 1
+                        return value
+                    }
+                    guard idx < preparedChapters.count else { return nil }
+                    return try Self.makeChapterSampleBuffer(
+                        preparedChapters[idx],
+                        formatDescription: chapterFormatBox.value
+                    )
+                }
+            ) { [weak writer] sample, _ in
+                guard let writer else { throw CancellationError() }
+                guard chapterInput.append(sample) else {
+                    throw writer.error ?? LuttyError.message("Could not write chapter markers.")
+                }
+                return nil
+            }
+        }
+
         let progressTask = progress.map { report in
             Task {
                 var lastFraction = -1.0
@@ -325,7 +395,8 @@ public enum CompositionExportPipeline {
 
         videoPump.start()
         audioPump?.start()
-        defer { withExtendedLifetime((videoPump, audioPump)) {} }
+        chapterPump?.start()
+        defer { withExtendedLifetime((videoPump, audioPump, chapterPump)) {} }
 
         try await pumpState.wait(timeout: delivery.stallTimeout, phase: "encoding")
         await progressTask?.value
@@ -675,5 +746,161 @@ public enum CompositionExportPipeline {
             cachedFormat = description
             return description
         }
+    }
+
+    // MARK: Chapter Track Packaging (3GPP tx3g)
+
+    /// Converts `[ExportChapter]` into contiguous, gap-free chapter spans covering `[0, duration)`, or none when no
+    /// chapter falls inside it.
+    private static func prepareChapterSamples(_ chapters: [ExportChapter], duration: CMTime) -> [PreparedChapter] {
+        let totalSeconds = duration.seconds
+        guard totalSeconds.isFinite, totalSeconds > 0,
+              let endTicks = Int64(exactly: (totalSeconds * Double(chapterTimescale)).rounded(.up)), endTicks > 0
+        else { return [] }
+        let ordered = chapters
+            .filter { $0.seconds.isFinite && $0.seconds >= -1e-9 && $0.seconds < totalSeconds - 1e-9 }
+            .sorted { $0.seconds < $1.seconds }
+        guard let first = ordered.first else { return [] }
+
+        var entries: [(ticks: Int64, title: String)] = []
+        if ExportChapter.wholeSeconds(first.seconds) > 0 {
+            entries.append((0, "Opening"))
+        }
+        for chapter in ordered {
+            // Every chapter needs at least one tick before the end, or players drop it.
+            // Stay in the listed second. Rounding 1.9999 up could erase a chapter at 2.0.
+            let ticks = entries.isEmpty
+                ? 0 : min(endTicks - 1, Int64((max(0, chapter.seconds) * Double(chapterTimescale)).rounded(.down)))
+            if let last = entries.last, ticks <= last.ticks { continue }
+            entries.append((ticks, ExportChapter.singleLineTitle(chapter.title)))
+        }
+        return entries.indices.map { index in
+            let start = CMTime(value: entries[index].ticks, timescale: chapterTimescale)
+            let end = index + 1 < entries.count
+                ? CMTime(value: entries[index + 1].ticks, timescale: chapterTimescale) : duration
+            return PreparedChapter(start: start, duration: end - start, title: entries[index].title)
+        }
+    }
+
+    /// Creates a 3GPP Timed Text (`tx3g`) `CMTextFormatDescription` accepted by `AVAssetWriter`
+    /// for disabled `.chapterList` text tracks in both `.mp4` and `.mov` containers.
+    private static func makeChapterTextFormatDescription() throws -> CMTextFormatDescription {
+        // ISO/IEC 14496-12 / 3GPP TS 26.245 TextSampleEntry ('tx3g', 68 bytes) with 'ftab' ("Helvetica").
+        let atom: [UInt8] = [
+            // SampleEntry header (16 bytes): size = 68, type = 'tx3g', reserved(6), data_reference_index = 1
+            0x00, 0x00, 0x00, 0x44,
+            0x74, 0x78, 0x33, 0x67,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x01,
+            // TextSampleEntry (18 bytes): displayFlags(4), hJust(1), vJust(1), bgRGBA(4), defaultTextBox(8)
+            0x00, 0x00, 0x00, 0x00,
+            0x00,
+            0x00,
+            0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            // StyleRecord (12 bytes): startChar(2), endChar(2), fontID=1(2), face(1), fontSize=12(1), fgRGBA(4)
+            0x00, 0x00,
+            0x00, 0x00,
+            0x00, 0x01,
+            0x00,
+            0x0C,
+            0xFF, 0xFF, 0xFF, 0xFF,
+            // FontTableBox ('ftab', 22 bytes): size=22, type='ftab', count=1, fontID=1, nameLen=9, "Helvetica"
+            0x00, 0x00, 0x00, 0x16,
+            0x66, 0x74, 0x61, 0x62,
+            0x00, 0x01,
+            0x00, 0x01,
+            0x09,
+            0x48, 0x65, 0x6C, 0x76, 0x65, 0x74, 0x69, 0x63, 0x61,
+        ]
+
+        var formatDescription: CMTextFormatDescription?
+        let status: OSStatus = atom.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else {
+                return kCMFormatDescriptionError_InvalidParameter
+            }
+            return CMTextFormatDescriptionCreateFromBigEndianTextDescriptionData(
+                allocator: kCFAllocatorDefault,
+                bigEndianTextDescriptionData: base,
+                size: raw.count,
+                flavor: nil,
+                mediaType: kCMMediaType_Text,
+                formatDescriptionOut: &formatDescription
+            )
+        }
+        guard status == noErr, let formatDescription else {
+            throw LuttyError.message("Could not configure the chapter track format for export.")
+        }
+        return formatDescription
+    }
+
+    /// Packages one `tx3g` chapter title sample (`2-byte big-endian UTF-8 byte length` + `UTF-8 bytes`).
+    private static func makeChapterSampleBuffer(
+        _ chapter: PreparedChapter,
+        formatDescription: CMTextFormatDescription
+    ) throws -> CMSampleBuffer {
+        var utf8 = Array(chapter.title.utf8)
+        if utf8.count > Int(UInt16.max) {
+            // Cut between characters, not inside one.
+            var end = Int(UInt16.max)
+            while end > 0, utf8[end] & 0xC0 == 0x80 { end -= 1 }
+            utf8.removeSubrange(end...)
+        }
+        let length = UInt16(utf8.count)
+        var payload = Data(capacity: 2 + utf8.count)
+        payload.append(UInt8(length >> 8))
+        payload.append(UInt8(length & 0xFF))
+        payload.append(contentsOf: utf8)
+
+        let byteCount = payload.count
+        var block: CMBlockBuffer?
+        guard CMBlockBufferCreateWithMemoryBlock(
+            allocator: kCFAllocatorDefault,
+            memoryBlock: nil,
+            blockLength: byteCount,
+            blockAllocator: kCFAllocatorDefault,
+            customBlockSource: nil,
+            offsetToData: 0,
+            dataLength: byteCount,
+            flags: kCMBlockBufferAssureMemoryNowFlag,
+            blockBufferOut: &block
+        ) == kCMBlockBufferNoErr, let block else {
+            throw LuttyError.message("Could not allocate a chapter sample buffer.")
+        }
+
+        let copyStatus = payload.withUnsafeBytes { raw in
+            CMBlockBufferReplaceDataBytes(
+                with: raw.baseAddress!,
+                blockBuffer: block,
+                offsetIntoDestination: 0,
+                dataLength: byteCount
+            )
+        }
+        guard copyStatus == kCMBlockBufferNoErr else {
+            throw LuttyError.message("Could not copy chapter title bytes.")
+        }
+
+        var timing = CMSampleTimingInfo(
+            duration: chapter.duration,
+            presentationTimeStamp: chapter.start,
+            decodeTimeStamp: .invalid
+        )
+        var sampleSize = byteCount
+        var sampleBuffer: CMSampleBuffer?
+        let status = CMSampleBufferCreateReady(
+            allocator: kCFAllocatorDefault,
+            dataBuffer: block,
+            formatDescription: formatDescription,
+            sampleCount: 1,
+            sampleTimingEntryCount: 1,
+            sampleTimingArray: &timing,
+            sampleSizeEntryCount: 1,
+            sampleSizeArray: &sampleSize,
+            sampleBufferOut: &sampleBuffer
+        )
+        guard status == noErr, let sampleBuffer else {
+            throw LuttyError.message("Could not create a chapter sample buffer.")
+        }
+        return sampleBuffer
     }
 }

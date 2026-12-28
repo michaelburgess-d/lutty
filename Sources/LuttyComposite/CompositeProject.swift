@@ -1250,18 +1250,7 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
         }
 
         // Marks & Redo markers
-        var markIDs: Set<String> = []
-        for mark in marks {
-            guard !mark.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                throw CompositeProjectError.validationFailed("CompositeMark id must not be empty.")
-            }
-            guard markIDs.insert(mark.id).inserted else {
-                throw CompositeProjectError.validationFailed("Duplicate CompositeMark id '\(mark.id)'.")
-            }
-            guard mark.timeSeconds.isFinite, mark.timeSeconds >= 0 else {
-                throw CompositeProjectError.validationFailed("CompositeMark '\(mark.id)' timeSeconds must be finite and non-negative.")
-            }
-        }
+        try Self.validateMarks(marks)
 
         var redoIDs: Set<String> = []
         for redo in redoMarkers {

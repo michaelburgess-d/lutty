@@ -3191,6 +3191,7 @@ public enum CompositeRegions {
                         .filter(\.isFinite)
                         .min() ?? 0
 
+                    let trimsBefore = updated.sources.map(\.trimStartSeconds)
                     for idx in updated.sources.indices where !updated.sources[idx].isStillImage {
                         let dur = updated.sources[idx].durationSeconds
                         if let s = validStart, (dur == nil || s < dur!) {
@@ -3205,7 +3206,7 @@ public enum CompositeRegions {
                         }
                     }
 
-                    if let validStart {
+                    if let validStart, updated.sources.map(\.trimStartSeconds) != trimsBefore {
                         // Footage already removed doesn't move anything when the trim passes over it.
                         let removed = referenceSources.first?.removedSeconds(
                             from: min(previousTrimStart, validStart), to: max(previousTrimStart, validStart)) ?? 0
@@ -3230,6 +3231,16 @@ public enum CompositeRegions {
                                 moved.startSeconds = max(baseOffset, 0, annotation.startSeconds - delta)
                                 moved.endSeconds = annotation.endSeconds - delta
                                 return moved.endSeconds > moved.startSeconds + eps ? moved : nil
+                            }
+
+                            // Chapter marks move with the trimmed recording; ones in the trimmed-out lead are dropped.
+                            updated.marks = updated.marks.compactMap { mark in
+                                guard mark.timeSeconds >= baseOffset - eps else { return mark }
+                                let shifted = mark.timeSeconds - delta
+                                guard shifted >= baseOffset - eps else { return nil }
+                                var moved = mark
+                                moved.timeSeconds = max(0, baseOffset, shifted)
+                                return moved
                             }
 
                             updated.scenes = droppingCollapsedLeadingScenes(updated.scenes)

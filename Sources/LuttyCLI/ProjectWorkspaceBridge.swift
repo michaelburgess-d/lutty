@@ -84,7 +84,7 @@ enum ProjectWorkspaceBridge {
     /// Composite commands that leave a project as it is, so they need no lock.
     static let readOnlyCompositeCommands: Set<String> = [
         "composite plan", "composite frame", "composite run", "composite layout inspect",
-        "composite regions detect", "composite regions list",
+        "composite regions detect", "composite regions list", "composite chapter list",
         "composite theme save",
     ]
 

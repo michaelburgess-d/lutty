@@ -665,12 +665,14 @@ struct CompositeTimeline: View {
             // Mark ticks
             ForEach(composite.project.marks) { mark in
                 let x = CGFloat(NLETimelineGeometry.x(forTime: mark.timeSeconds, pixelsPerSecond: pixelsPerSecond))
+                let markName = ExportChapter.cleanedTitle(mark.label)
                 Rectangle()
                     .fill(LuttyTheme.marker)
                     .frame(width: 2, height: 10)
                     .offset(x: min(max(0, x), max(0, contentWidth - 2)), y: -9)
                     .accessibilityElement()
-                    .accessibilityLabel("Mark at \(LuttyTimeFormat.tenths(mark.timeSeconds))")
+                    .accessibilityLabel(markName.map { "\($0) at \(LuttyTimeFormat.tenths(mark.timeSeconds))" }
+                        ?? "Mark at \(LuttyTimeFormat.tenths(mark.timeSeconds))")
             }
 
             // Redo markers

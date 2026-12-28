@@ -311,6 +311,8 @@ final class CompositeWorkspace: ObservableObject {
     private var redoLabelStack: [String] = []
     /// The edit that just went into history, while more of the same can still join it.
     private var lastJoinedEdit: (key: String, at: TimeInterval)?
+    /// The chapter mark whose name field currently has focus, so typing one title stays a single Undo step.
+    private var editingChapterMarkID: String?
     /// The title card words being typed on the picture.
     @Published private(set) var titleTyping: TitleTyping?
     /// Those words as they are drawn while they are typed, once they have changed.
@@ -347,6 +349,8 @@ final class CompositeWorkspace: ObservableObject {
 
     /// Bridges per-file saved grades/timelines/audio edits from `Workspace` into Composite preview & export.
     var sourceEditsProvider: (([CompositeSource]) -> [String: CompositeSourceEditOverrides])?
+    /// Reads whether the active project's export setting includes chapters in the exported video file.
+    var includeChaptersProvider: (() -> Bool)?
     /// Notifies `Workspace` to persist `CompositeProject` into the open project.
     var onProjectChanged: ((CompositeProject) -> Void)?
     /// Saves lengths and sound details read from the files themselves. Nobody changed anything, so opening a project
@@ -638,7 +642,8 @@ final class CompositeWorkspace: ObservableObject {
         setCompareOriginal(false)
 
         let now = ProcessInfo.processInfo.systemUptime
-        let isRecent = titleTyping != nil || now - (lastJoinedEdit?.at ?? 0) < 1
+        let joinsChapterTyping = editingChapterMarkID.map { key == "chapterName.\($0)" } ?? false
+        let isRecent = titleTyping != nil || joinsChapterTyping || now - (lastJoinedEdit?.at ?? 0) < 1
         let joins = key != nil && lastJoinedEdit?.key == key && isRecent && history.canUndo
         if !joins {
             recordHistorySnapshot(currentHistorySnapshot, title: label)
@@ -676,6 +681,74 @@ final class CompositeWorkspace: ObservableObject {
         emitAutomationStep(label, change: .annotations(project.annotations), id: recordedEditID)
     }
 
+    /// Commits a change to chapter marks, recording one Undo step and one `.marks` Automation step.
+    func commitMarks(_ label: String, joining key: String? = nil, _ mutate: (inout CompositeProject) -> Void) {
+        let before = project
+        commit(label, joining: key, mutate)
+        guard project != before else { return }
+        emitAutomationStep(label, change: .marks(project.marks), id: recordedEditID)
+    }
+
+    /// Resolved chapters in exported time derived from `project.marks`.
+    var plannedChapters: [CompositePlannedChapter] {
+        plan?.chapters ?? project.plannedChapters()
+    }
+
+    /// Adds a chapter mark at the current playhead without changing any layout or scene.
+    func addChapterAtPlayhead() {
+        let clamped = duration > 0 ? min(max(0, currentTime), max(0, duration - 1e-3)) : max(0, currentTime)
+        let id = project.nextMarkID()
+        let mark = CompositeMark(id: id, timeSeconds: clamped, label: nil)
+        commitMarks("Add Chapter") { proj in
+            proj = proj.addingMark(mark)
+        }
+        LuttySectionRegistry.open("record.composite.chapters")
+    }
+
+    /// Marks the chapter name field as active so typing one name stays a single Undo and Automation step.
+    func beginEditingChapterName(id: String) {
+        editingChapterMarkID = id
+    }
+
+    /// Ends the chapter name typing session so a later edit creates a fresh Undo step.
+    func endEditingChapterName(id: String) {
+        if editingChapterMarkID == id {
+            // What was typed or pasted is kept on one line, as part of the same step.
+            if let label = project.mark(forID: id)?.label, ExportChapter.cleanedTitle(label) != label {
+                renameChapter(id: id, to: ExportChapter.cleanedTitle(label) ?? "")
+            }
+            editingChapterMarkID = nil
+        }
+        if lastJoinedEdit?.key == "chapterName.\(id)" {
+            lastJoinedEdit = nil
+        }
+    }
+
+    /// Renames one chapter mark in place without touching layouts or scenes.
+    func renameChapter(id: String, to name: String) {
+        guard project.mark(forID: id) != nil else { return }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolved: String? = trimmed.isEmpty ? nil : name
+        commitMarks("Rename Chapter", joining: "chapterName.\(id)") { proj in
+            proj = proj.renamingMark(id: id, label: resolved)
+        }
+    }
+
+    /// Removes one chapter mark without touching layouts or scenes.
+    func deleteChapter(id: String) {
+        guard project.mark(forID: id) != nil else { return }
+        endEditingChapterName(id: id)
+        commitMarks("Delete Chapter") { proj in
+            proj = proj.removingMark(id: id)
+        }
+    }
+
+    /// Moves the playhead to a chapter mark's timestamp.
+    func seekToChapter(seconds: Double) {
+        let clamped = duration > 0 ? min(max(0, seconds), max(0, duration - 1e-3)) : max(0, seconds)
+        seek(to: clamped)
+    }
+
     /// Applies a transient live preview project state during an annotation drag without recording Undo or persistence.
     func applyPreviewedAnnotationProject(_ previewProject: CompositeProject) {
         setCompareOriginal(false)
@@ -690,7 +763,7 @@ final class CompositeWorkspace: ObservableObject {
 
     /// Whether a drag, a title being typed or a region being drawn hasn't finished its Undo step yet.
     var isMidEdit: Bool {
-        titleTyping != nil || isEditingRegions || isEditingFocusRegion || annotationDragBaselineProject != nil
+        titleTyping != nil || editingChapterMarkID != nil || isEditingRegions || isEditingFocusRegion || annotationDragBaselineProject != nil
             || offsetDragBaselineProject != nil || studioDragBaselineProject != nil
     }
 
@@ -739,6 +812,7 @@ final class CompositeWorkspace: ObservableObject {
         undoLabelStack.removeAll()
         redoLabelStack.removeAll()
         lastJoinedEdit = nil
+        editingChapterMarkID = nil
         syncHistoryFlags()
     }
 
@@ -1173,7 +1247,7 @@ final class CompositeWorkspace: ObservableObject {
         notice = nil
         exportError = nil
         do {
-            var loaded = try await CompositeProject.fromSession(at: takeDirectory)
+            var loaded = try await CompositeProject.fromSession(at: takeDirectory, preservingMarksFrom: project)
             if let preferredLayout, !loaded.scenes.isEmpty {
                 var matchedAny = false
                 for idx in loaded.scenes.indices where loaded.scenes[idx].layoutID == preferredLayout.id {
@@ -1224,6 +1298,8 @@ final class CompositeWorkspace: ObservableObject {
         cancelRegionEditing()
         resetDraftReviewState()
         annotationDragBaselineProject = nil
+        editingChapterMarkID = nil
+        lastJoinedEdit = nil
         pause()
         passageMarkStart = nil
         loadedProjectDirectory = nil
@@ -2799,7 +2875,8 @@ final class CompositeWorkspace: ObservableObject {
         to destination: URL,
         planOverride: CompositePlan? = nil,
         titleOverride: String? = nil,
-        baseDirectoryOverride: URL? = nil
+        baseDirectoryOverride: URL? = nil,
+        includeChapters: Bool? = nil
     ) {
         guard !isExporting else { return }
         setCompareOriginal(false)
@@ -2820,6 +2897,7 @@ final class CompositeWorkspace: ObservableObject {
         let jobTitle = titleOverride ?? "Export \(targetPlan.project.name)"
         let edits = sourceEditsProvider?(targetPlan.project.sources) ?? [:]
         let context = tokenContext
+        let writesChapters = includeChapters ?? includeChaptersProvider?() ?? true
 
         exportGeneration &+= 1
         let generation = exportGeneration
@@ -2841,6 +2919,7 @@ final class CompositeWorkspace: ObservableObject {
                     baseDirectory: effectiveBase,
                     sourceEdits: edits,
                     tokenContext: context,
+                    includeChapters: writesChapters,
                     progress: { [weak self] fraction in
                         await MainActor.run {
                             jobs.updateFraction(
@@ -2951,12 +3030,14 @@ final class CompositeWorkspace: ObservableObject {
                     let retryPlan = planOverride
                     let retryTitle = titleOverride
                     let retryBase = baseDirectoryOverride
+                    let retryChapters = writesChapters
                     let retry: () -> Void = { [weak self] in
                         self?.exportVideo(
                             to: retryDestination,
                             planOverride: retryPlan,
                             titleOverride: retryTitle,
-                            baseDirectoryOverride: retryBase
+                            baseDirectoryOverride: retryBase,
+                            includeChapters: retryChapters
                         )
                     }
                     self.retryLastExport = retry

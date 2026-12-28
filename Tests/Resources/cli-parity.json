@@ -4644,7 +4644,10 @@
         "composite regions set",
         "composite annotation add",
         "composite annotation edit",
-        "composite annotation remove"
+        "composite annotation remove",
+        "composite chapter add",
+        "composite chapter rename",
+        "composite chapter remove"
       ],
       "status": "covered",
       "history": "n/a",
@@ -6406,7 +6409,11 @@
         "composite annotation list",
         "composite annotation add",
         "composite annotation edit",
-        "composite annotation remove"
+        "composite annotation remove",
+        "composite chapter list",
+        "composite chapter add",
+        "composite chapter rename",
+        "composite chapter remove"
       ],
       "status": "covered",
       "history": "n/a",

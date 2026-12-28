@@ -18,6 +18,9 @@ extension Workspace {
             guard let self else { return [:] }
             return self.compositeSourceEdits(for: sources, composite: composite)
         }
+        composite.includeChaptersProvider = { [weak self] in
+            self?.activeProject?.exportConfiguration.composite.includeChapterMarkers ?? true
+        }
         composite.timelineControls = CompositeTimelineControls(
             state: compositeNLETimelineState,
             toggleSnapping: { [weak self] in self?.toggleTimelineSnapping() }

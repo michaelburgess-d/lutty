@@ -2335,6 +2335,134 @@ def composite_cli(cli, root):
     )
     assert stored_logo_path.name in wf_img_err, wf_img_err
 
+    # 14. composite chapter add / rename / list / remove + MP4 chapter track read back with ffprobe
+    assert shutil.which("ffprobe"), "ffprobe is required to verify exported chapter tracks."
+
+    def read_chapters(video_path):
+        out = subprocess.run(
+            ["ffprobe", "-v", "error", "-print_format", "json", "-show_chapters", str(video_path)],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=30,
+        ).stdout
+        return json.loads(out).get("chapters", [])
+
+    chapter_clip = root / "chapters-src.mp4"
+    make_video(chapter_clip, "0x336699", duration=3.0, with_audio=True)
+    chap_proj = root / "chapters.composite.json"
+    cli.call(
+        "composite", "new", chap_proj,
+        "--screen", chapter_clip,
+        "--layout", "screen",
+        "--width", "64",
+        "--height", "36",
+        "--fps", "24",
+        "--name", "Class Chapters",
+        without_workspace=True,
+    )
+    chap_clean_proj = root / "chapters-clean.composite.json"
+    clean = json.loads(chap_proj.read_text())
+    clean["output"]["container"] = "mov"
+    chap_clean_proj.write_text(json.dumps(clean))
+
+    chap_wf = root / "chapters-wf.json"
+    added_ch1 = cli.call(
+        "composite", "chapter", "add", chap_proj,
+        "--time", "1.0",
+        "--id", "mark-1",
+        "--emit-workflow", chap_wf,
+        without_workspace=True,
+    )
+    assert added_ch1["id"] == "mark-1", added_ch1
+    cli.call(
+        "composite", "chapter", "add", chap_proj,
+        "--time", "2.0",
+        "--id", "mark-2",
+        without_workspace=True,
+    )
+    renamed_ch1 = cli.call(
+        "composite", "chapter", "rename", chap_proj, "mark-1",
+        "--name", "Main Idea",
+        "--emit-workflow", chap_wf,
+    )
+    assert renamed_ch1["historyRecorded"] is True, renamed_ch1
+    cli.call("history", "undo")
+    assert json.loads(chap_proj.read_text())["marks"][0].get("label") is None
+    cli.call("history", "redo")
+    assert renamed_ch1["mark"]["label"] == "Main Idea", renamed_ch1
+
+    listed_ch = cli.call("composite", "chapter", "list", chap_proj, without_workspace=True)
+    assert listed_ch["count"] == 3, listed_ch
+    assert [(c["id"], c["timestamp"], c["title"]) for c in listed_ch["chapters"]] == [
+        (None, "0:00", "Opening"),
+        ("mark-1", "0:01", "Main Idea"),
+        ("mark-2", "0:02", "Chapter 3"),
+    ], listed_ch
+    assert abs(listed_ch["chapters"][1]["seconds"] - 1.0) < 1e-6, listed_ch
+    assert abs(listed_ch["chapters"][2]["seconds"] - 2.0) < 1e-6, listed_ch
+
+    chap_wf_val = cli.call("automation", "validate", chap_wf, without_workspace=True)
+    assert chap_wf_val["version"] == 20 and len(chap_wf_val["compositeSteps"]) == 2, chap_wf_val
+
+    chap_mp4 = root / "chapters-out.mp4"
+    cli.call("composite", "run", chap_mp4, chap_proj, without_workspace=True)
+    probed_chapters = read_chapters(chap_mp4)
+    assert len(probed_chapters) == 3, probed_chapters
+    assert [c["tags"]["title"] for c in probed_chapters] == ["Opening", "Main Idea", "Chapter 3"], probed_chapters
+    assert abs(float(probed_chapters[0]["start_time"]) - 0.0) < 0.05, probed_chapters
+    assert abs(float(probed_chapters[1]["start_time"]) - 1.0) < 0.05, probed_chapters
+    assert abs(float(probed_chapters[2]["start_time"]) - 2.0) < 0.05, probed_chapters
+    assert abs(float(probed_chapters[2]["end_time"]) - 3.0) < 0.1, probed_chapters
+
+    # Replaying the emitted chapter workflow on the untouched project writes the same chapters, in a MOV too.
+    replayed_chap_mp4 = root / "chapters-replayed.mov"
+    cli.call("composite", "run", replayed_chap_mp4, chap_clean_proj, "--workflow", chap_wf, without_workspace=True)
+    replayed_chapters = read_chapters(replayed_chap_mp4)
+    assert [c["tags"]["title"] for c in replayed_chapters] == ["Opening", "Main Idea", "Chapter 3"], replayed_chapters
+
+    # Turning chapters off via --no-chapters writes no chapters into the file.
+    no_chap_mp4 = root / "chapters-disabled.mp4"
+    cli.call("composite", "run", no_chap_mp4, chap_proj, "--no-chapters", without_workspace=True)
+    assert read_chapters(no_chap_mp4) == [], read_chapters(no_chap_mp4)
+
+    # A failed workflow write must leave the saved chapter names intact.
+    bad_workflow = root / "invalid-chapter-workflow.json"
+    bad_workflow.write_text("invalid")
+    before_failed_rename = chap_proj.read_bytes()
+    cli.call("composite", "chapter", "rename", chap_proj, "mark-2", "--name", "Lost",
+             "--emit-workflow", bad_workflow, expected=("E_AUTOMATION", 1))
+    assert chap_proj.read_bytes() == before_failed_rename
+
+    # Cut through the first mark and check the later one against both the website list and the movie.
+    cli.call("composite", "chapter", "rename", chap_proj, "mark-2", "--name", "Discussion")
+    cli.call("composite", "scene", chap_proj, "--action", "remove-range", "--start", "0.75", "--end", "1.25")
+    cut_list = cli.call("composite", "chapter", "list", chap_proj)
+    assert cut_list["text"] == "0:00 Opening\n0:01 Discussion", cut_list
+    cut_movie = root / "chapters-cut.mp4"
+    cli.call("composite", "run", cut_movie, chap_proj, without_workspace=True)
+    cut_chapters = read_chapters(cut_movie)
+    assert [c["tags"]["title"] for c in cut_chapters] == ["Opening", "Discussion"], cut_chapters
+    assert abs(float(cut_chapters[1]["start_time"]) - 1.5) < 0.05, cut_chapters
+    cli.call("history", "undo")
+
+    # Removing all marks also writes no chapters into the file.
+    cli.call("composite", "chapter", "remove", chap_proj, "mark-1", without_workspace=True)
+    cli.call("composite", "chapter", "remove", chap_proj, "mark-2", without_workspace=True)
+    empty_list = cli.call("composite", "chapter", "list", chap_proj, without_workspace=True)
+    assert empty_list["count"] == 0 and empty_list["chapters"] == [], empty_list
+    removed_chap_mp4 = root / "chapters-removed.mp4"
+    cli.call("composite", "run", removed_chap_mp4, chap_proj, without_workspace=True)
+    assert read_chapters(removed_chap_mp4) == [], read_chapters(removed_chap_mp4)
+
+    # Invalid chapter CLI usage fails cleanly with E_USAGE.
+    for bad in (
+        ("add", chap_proj),
+        ("rename", chap_proj, "missing-id", "--name", "Nope"),
+        ("remove", chap_proj, "missing-id"),
+    ):
+        cli.call("composite", "chapter", *bad, without_workspace=True, expected=("E_USAGE", 2))
+
 
 @scenario(name="composite_regions_cli", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("composite",))
 def composite_regions_cli(cli, root):
