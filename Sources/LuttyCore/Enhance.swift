@@ -157,7 +157,7 @@ public enum Enhance {
         /// Known in-camera stabilisation for `source`, when already read.
         public var cameraStabilisation: CameraStabilisation?
 
-        public init(steps: [EnhanceStep] = EnhanceStep.allCases,
+        public init(steps: [EnhanceStep] = EnhanceStep.allCases.filter { $0 != .perspective },
                     declined: Set<EnhanceStep> = [],
                     automaticLoudnessTarget: AudioEdits.LoudnessTarget = .podcast,
                     styleAutoMethod: StyleAutoMethod = .standard,
@@ -186,6 +186,7 @@ public enum Enhance {
     public struct Analyzers: Sendable {
         public var estimateStyleControls: @Sendable (URL, Grade, StyleAutoMethod) async throws -> StyleAutoEstimate
         public var photoNoiseReduction: @Sendable (URL, Grade) async throws -> Double = { _, _ in 0 }
+        var perspective: @Sendable (URL, Grade) async throws -> PictureGeometry? = { _, _ in nil }
         var faceMedian: @Sendable (URL, Grade) async throws -> Double? = { _, _ in nil }
         public var rawExposureCheck: @Sendable (URL, Grade) async throws -> ExposureCheck = { _, _ in ExposureCheck() }
         public var frameAdvice: @Sendable (URL, Grade, AutoFrameMode) async throws -> FrameAdvice
@@ -261,6 +262,11 @@ public enum Enhance {
                 let still = try stills.open(source, lensCorrection: grade.geometry.rawLensCorrection,
                                             input: grade.input.supported(for: source), engine: engine)
                 return try engine.enhanceNoiseReduction(in: still)
+            }
+            analyzers.perspective = { source, grade in
+                let still = try stills.open(source, lensCorrection: grade.geometry.rawLensCorrection,
+                                            input: .display, engine: engine)
+                return try engine.enhancePerspective(in: still, focalLength35: PictureMetadata.focalLength35(for: source))
             }
             analyzers.faceMedian = { source, grade in
                 try await engine.enhanceFaceMedian(source: source, grade: grade, stills: stills)
@@ -349,6 +355,7 @@ public enum Enhance {
         case .vibrance: "lifts muted colours gently"
         case .denoise: "reduces visible photo noise before sharpening"
         case .clarity: "adds subtle local contrast and crispness"
+        case .perspective: "straightens converging vertical lines in photos"
         case .level: "straightens tilted horizons without auto-framing"
         case .audio: "normalises loudness to the export target"
         case .audioClean: "reduces background noise and low rumble"
@@ -372,6 +379,8 @@ public enum Enhance {
             "reduces visible photo noise before sharpening"
         case .clarity:
             "adds gentle adaptive clarity and detail"
+        case .perspective:
+            "straightens converging vertical lines with a small edge crop"
         case .level:
             "straightens tilted horizons with minimal edge crop"
         case .audio:
@@ -397,7 +406,7 @@ public enum Enhance {
             case .tone: controls.formUnion(StyleAutoControl.tone)
             case .whiteBalance: controls.formUnion(StyleAutoControl.temperature)
             case .vibrance: controls.insert(.vibrance)
-            case .denoise, .clarity, .level, .audio, .audioClean, .stabilise: break
+            case .denoise, .clarity, .level, .perspective, .audio, .audioClean, .stabilise: break
             }
         }
         return controls
@@ -474,6 +483,11 @@ public enum Enhance {
             if let itemBias = proposal.itemBias { placedItemBias = itemBias }
             guard outcome.state == .applied else {
                 outcomes.append(outcome)
+                continue
+            }
+            // Both fits measured the unedited source. Never combine independent warps.
+            if step == .perspective, after.geometry.straighten != grade.geometry.straighten {
+                outcomes.append(.init(step, .ok, "Kept the horizon correction."))
                 continue
             }
             guard let change = step.transferringChanges(from: grade, to: proposal.grade, into: after) else {
@@ -636,7 +650,7 @@ public enum Enhance {
                                 unbiasedPicture: raw, estimatedControls: stepControls, itemBias: placement.itemBias)
             case .clarity:
                 return proposeClarity(from: estimate, grade: grade)
-            case .denoise, .level, .audio, .audioClean, .stabilise:
+            case .denoise, .level, .perspective, .audio, .audioClean, .stabilise:
                 return Proposal(grade: grade, outcome: .init(step, .ok, noChangeSummary(for: step)))
             }
         }
@@ -697,6 +711,16 @@ public enum Enhance {
                 }
                 next.picture.noiseReduction = amount
                 return Proposal(grade: next, outcome: .init(step, .applied, "Reduced photo noise before sharpening."))
+
+            case .perspective:
+                let correction = try await analyzers.perspective(source, grade)
+                try Task.checkCancellation()
+                guard let correction else {
+                    return Proposal(grade: grade, outcome: .init(step, .ok, noChangeSummary(for: step)))
+                }
+                next.geometry.vertical = correction.vertical
+                next.geometry.focalLength35 = correction.focalLength35
+                return Proposal(grade: next, outcome: .init(step, .applied, "Straightened converging vertical lines."))
 
             case .level:
                 // Horizon levelling only — compositional auto-framing is never run by Enhance.
@@ -767,6 +791,7 @@ public enum Enhance {
         case .vibrance: "Colour vibrance already looks balanced."
         case .denoise: "No clear evidence of noise in smooth areas."
         case .clarity: "Clarity and detail already look crisp."
+        case .perspective: "No clear convergence of vertical lines."
         case .level: "Horizon already looks level."
         case .audio: "Loudness already matches the target."
         case .audioClean: "Audio clean-up is already configured."
@@ -827,6 +852,14 @@ public enum Enhance {
         case .clarity:
             if hasManualClarity(grade.picture) {
                 return .init(step, .ok, "Kept your clarity and detail edits.")
+            }
+        case .perspective:
+            guard GradeEngine.isStill(source) else {
+                return .init(step, .unavailable, "Vertical perspective is available for photos.")
+            }
+            guard grade.geometry.isSpatialIdentity, grade.crop == .original, grade.cropRectangle == nil,
+                  grade.effectiveCropRatio == nil else {
+                return .init(step, .ok, "Kept your framing edits.")
             }
         case .level:
             if grade.cropRectangle.map(CropGeometry.isValid) == true ||
@@ -890,7 +923,7 @@ public enum Enhance {
                 before.input.supported(for: source) == current.input.supported(for: source) &&
                 before.picture.definition == current.picture.definition &&
                 before.picture.sharpness == current.picture.sharpness
-        case .level:
+        case .level, .perspective:
             return before.crop == current.crop && before.cropRectangle == current.cropRectangle &&
                 before.effectiveCropRatio == current.effectiveCropRatio && before.geometry == current.geometry &&
                 (!video || (before.timeline == timeline && before.input == current.input &&
@@ -959,6 +992,9 @@ private extension EnhanceStep {
         case .clarity:
             transfer("picture.definition", \.picture.definition)
             transfer("picture.sharpness", \.picture.sharpness)
+        case .perspective:
+            transfer("geometry.vertical", \.geometry.vertical)
+            transfer("geometry.focalLength35", \.geometry.focalLength35)
         case .level:
             transfer("geometry.straighten", \.geometry.straighten)
             transfer("cropRectangle", \.cropRectangle)

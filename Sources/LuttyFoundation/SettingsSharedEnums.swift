@@ -8,6 +8,7 @@ public enum EnhanceStep: String, CaseIterable, Codable, Sendable {
     case denoise
     case clarity
     case level
+    case perspective
     case audio
     case audioClean
     case stabilise
@@ -29,7 +30,7 @@ public enum EnhanceStep: String, CaseIterable, Codable, Sendable {
     public var isVideoOnly: Bool {
         switch self {
         case .audio, .audioClean, .stabilise: true
-        case .tone, .whiteBalance, .vibrance, .denoise, .clarity, .level: false
+        case .tone, .whiteBalance, .vibrance, .denoise, .clarity, .level, .perspective: false
         }
     }
 
@@ -37,13 +38,13 @@ public enum EnhanceStep: String, CaseIterable, Codable, Sendable {
     public var usesStyleAutoEstimate: Bool {
         switch self {
         case .tone, .whiteBalance, .vibrance, .clarity: true
-        case .denoise, .level, .audio, .audioClean, .stabilise: false
+        case .denoise, .level, .perspective, .audio, .audioClean, .stabilise: false
         }
     }
 
     /// Steps applicable to the given media kind, in canonical execution order.
     public static func offered(forVideo video: Bool) -> [EnhanceStep] {
-        allCases.filter { video ? $0 != .denoise : !$0.isVideoOnly }
+        allCases.filter { video ? $0 != .denoise && $0 != .perspective : !$0.isVideoOnly }
     }
 
     /// Canonical British English step title.
@@ -55,6 +56,7 @@ public enum EnhanceStep: String, CaseIterable, Codable, Sendable {
         case .denoise: "Photo Noise Reduction"
         case .clarity: "Clarity & Detail"
         case .level: "Level Horizon"
+        case .perspective: "Vertical Perspective"
         case .audio: "Loudness"
         case .audioClean: "Audio Clean-Up"
         case .stabilise: "Stabilise Video"
@@ -80,6 +82,8 @@ public enum EnhanceStep: String, CaseIterable, Codable, Sendable {
             ["picture.definition", "picture.sharpness"]
         case .level:
             ["geometry.straighten", "cropRectangle"]
+        case .perspective:
+            ["geometry.vertical", "geometry.focalLength35"]
         case .audio:
             ["audio.normalizeLoudness"]
         case .audioClean:
@@ -102,6 +106,7 @@ public enum EnhanceStep: String, CaseIterable, Codable, Sendable {
         case "vibrance": return [.vibrance]
         case "denoise": return [.denoise]
         case "clarity": return [.clarity]
+        case "perspective": return [.perspective]
         case "level", "horizon": return [.level]
         case "audio", "loudness": return [.audio]
         case "audioclean", "audio-clean": return [.audioClean]

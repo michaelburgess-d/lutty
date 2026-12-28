@@ -720,6 +720,49 @@ private func composedCrop(points: [(point: CGPoint, weight: Double)], heads: [CG
     return best
 }
 
+extension GradeEngine {
+    /// Enhance uses the same upright sample and line fits as Auto Frame, without
+    /// trimming borders or choosing a composition. Only trust long, separated edges.
+    func enhancePerspective(in image: CIImage, focalLength35: Double?) throws -> PictureGeometry? {
+        try Task.checkCancellation()
+        guard let sample = FramingSample(image: image, context: context),
+              min(sample.width, sample.height) >= 80, !sample.hasGaps else { return nil }
+        let field = sample.edges().vertical
+        let lines = field.scan(findBorders: true)
+        try Task.checkCancellation()
+        let focal = focalLength35 ?? PictureGeometry.defaultFocalLength35
+        let pixels = focal / 43.2666 * hypot(Double(sample.width), Double(sample.height))
+
+        // A line x cos(t) + y sin(t) = rho crosses the centre axis at
+        // y = rho / sin(t). PictureFraming sends that point to infinity
+        // when tan(vertical) = focalPixels / y.
+        func correction(_ candidates: [(tilt: Double, rho: Double, rising: Bool)]) -> Double? {
+            var estimates = [Double]()
+            for candidate in candidates {
+                let line = field.refined(candidate)
+                guard abs(line.rho) >= Double(sample.width) * 0.16 else { continue }
+                let support = field.coverage(tilt: line.tilt, rho: line.rho, rising: line.rising)
+                guard support.whole >= 0.65, support.middle >= 0.8 else { continue }
+                guard abs(line.tilt) >= 1 else { return nil }
+                estimates.append(atan(pixels * sin(line.tilt * .pi / 180) / line.rho) * 180 / .pi)
+            }
+            guard let first = estimates.first, estimates.allSatisfy({ abs($0 - first) <= 1.5 }) else { return nil }
+            return estimates.reduce(0, +) / Double(estimates.count)
+        }
+        guard let left = correction(lines.low), let right = correction(lines.high),
+              left * right > 0, abs(left - right) <= 1.5 else { return nil }
+        let angle = ((left + right) * 2).rounded() / 4
+        // Bound both the slider and the projective change at the top and bottom
+        // of the frame, especially with a wide lens.
+        guard (2.0...12.0).contains(abs(angle)),
+              abs(tan(angle * .pi / 180)) * Double(sample.height) / (2 * pixels) <= 0.08 else { return nil }
+        var geometry = PictureGeometry()
+        geometry.vertical = angle
+        geometry.focalLength35 = focal
+        return geometry
+    }
+}
+
 public extension GradeEngine {
     func suggestFrame(for image: CIImage, grade: Grade, mode: AutoFrameMode = .auto) -> FrameSuggestion? {
         frameAdvice(for: image, grade: grade, mode: mode).suggestion
