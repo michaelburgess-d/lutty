@@ -2,6 +2,12 @@
 
 This file lists what is still open. Delivered work is in [CHANGELOG.md](CHANGELOG.md).
 
+## v2.4 trials · 28 December 2026
+
+- [The ten scenario checks](../Plans/roadmaps/v2.4.0.md#implementation-checks--28-december-2026) distinguish generated trials from real camera, display and player checks. Keep the originals until you have reviewed the result.
+- **RAW comparisons** use a reduced SDR preview. At 100% each preview pixel occupies one display pixel. Inspect the exported file for fine detail. In one Clean trial switching on Enhance for the single frame changed 43 colour channel values on the merged side by one 8-bit step. The development recipe is independent of the switch.
+- **Draft replay** needs the developed file as well as the contributing RAWs. If the file is missing, develop it again from the saved recipe before replaying the draft.
+
 ## Serious faults found by the scenario investigation · 25 December 2026
 
 All are described in [what to fix first](../Plans/scenarios/investigation.md), with the evidence. Each line goes when its fix reaches `main`.

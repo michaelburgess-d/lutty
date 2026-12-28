@@ -2434,6 +2434,13 @@ def composite_cli(cli, root):
              "--emit-workflow", bad_workflow, expected=("E_AUTOMATION", 1))
     assert chap_proj.read_bytes() == before_failed_rename
 
+    # The cover and the second chapter refer to the same original time.
+    covers = root / "notice.json"
+    covers.write_text(json.dumps([{
+        "id": "notice", "sourceID": "screen", "start": 2, "end": 2.5, "style": "solid", "enabled": True,
+        "points": [{"seconds": 2, "rect": {"x": 0.25, "y": 0.25, "width": 0.5, "height": 0.5}}],
+    }]))
+    cli.call("composite", "cover", "set", chap_proj, covers, without_workspace=True)
     # Cut through the first mark and check the later one against both the website list and the movie.
     cli.call("composite", "chapter", "rename", chap_proj, "mark-2", "--name", "Discussion")
     cli.call("composite", "scene", chap_proj, "--action", "remove-range", "--start", "0.75", "--end", "1.25")
@@ -2444,6 +2451,13 @@ def composite_cli(cli, root):
     cut_chapters = read_chapters(cut_movie)
     assert [c["tags"]["title"] for c in cut_chapters] == ["Opening", "Discussion"], cut_chapters
     assert abs(float(cut_chapters[1]["start_time"]) - 1.5) < 0.05, cut_chapters
+    frames = subprocess.check_output([
+        "ffmpeg", "-v", "error", "-i", str(cut_movie), "-vf", "crop=4:4", "-pix_fmt", "rgb24",
+        "-f", "rawvideo", "pipe:1",
+    ], timeout=30)
+    # At 24 fps the cut shifts [2, 2.5) to frames 36 through 47 inclusive.
+    covered = [i for i in range(len(frames) // 48) if max(frames[i * 48:(i + 1) * 48]) < 20]
+    assert covered == list(range(36, 48)), covered
     cli.call("history", "undo")
 
     # Removing all marks also writes no chapters into the file.

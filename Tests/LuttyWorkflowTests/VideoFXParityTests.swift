@@ -118,8 +118,9 @@ struct VideoFXParityTests {
                                                  opaque: true, time: time, sourceTime: sample)
             let pixels = Self.renderRGBAf(preview, using: engine)
             #expect(Self.maxChannelDiff(pixels, Self.renderRGBAf(export, using: engine)) <= Self.maxAllowedChannelDiff)
-            let inside = (28 * Self.width + 8) * 4
-            let outside = (8 * Self.width + 8) * 4
+            // CIContext writes the top scanline first in this bitmap.
+            let inside = (8 * Self.width + 8) * 4
+            let outside = (28 * Self.width + 8) * 4
             #expect(abs(pixels[outside] - original[outside]) < 0.001)
             if (24..<36).contains(tick) {
                 #expect(pixels[inside] < 0.01)

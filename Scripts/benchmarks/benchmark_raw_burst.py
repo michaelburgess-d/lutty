@@ -43,6 +43,11 @@ def trial(cli, member, output):
         try:
             proof = run("proof", "media", "cull", "proof", member, output / "proof.png")
             report.update(mode=proof["mode"], frames=len(proof["inputs"]), motionPixels=proof["motionPixels"])
+            enhanced = run("enhanced", "media", "cull", "proof", member, output / "enhanced.png", "--enhanced")
+            if enhanced["left"] != "enhanced" or enhanced["right"] != "merged" or any(
+                enhanced[key] != proof[key] for key in ("mode", "reference", "inputs", "motionPixels")
+            ):
+                raise RuntimeError("Enhancing the reference changed the burst comparison.")
             sources = [item["file"] for item in proof["inputs"]]
             for ext in ("tiff", "heic"):
                 result = run(ext, "media", "cull", "develop", member, output / ("merge." + ext))

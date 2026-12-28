@@ -31,7 +31,8 @@ package enum RawBurstProof {
     }
 
     package static func make(for selected: URL, in files: [URL], verifiedCapture: Bool = false,
-                             recipe: RawBurstRecipe? = nil, reference: URL? = nil, portrait: Bool? = nil) async throws -> Result {
+                             recipe: RawBurstRecipe? = nil, reference: URL? = nil, portrait: Bool? = nil,
+                             enhanced: Bool = false) async throws -> Result {
         let folder = selected.deletingLastPathComponent()
         let urls = files.filter {
             $0.pathExtension.lowercased() == "arw" && !VirtualCopyKey.isCopy($0.path)
@@ -46,7 +47,7 @@ package enum RawBurstProof {
             let choice = try RawBurstRecipe.resolve(frames, recipe: recipe, reference: reference, portrait: portrait)
             let index = choice.index ?? 1
             let proof = try RawBurstHDR.proof(frames, index: [1, 0, 2][index])
-            result = Result(recipe: choice.recipe(reference: index), png: try encode(proof.comparison), inputs: frames,
+            result = Result(recipe: choice.recipe(reference: index), png: try await encode(proof.comparison, enhanced: enhanced ? frames[index].url : nil), inputs: frames,
                             reference: frames[index].url, motionPixels: proof.motion,
                             hdr: (proof.short, proof.long, proof.recovered, proof.clipped))
         } else if let burst = (groups.clean + groups.night).first(where: { $0.contains { $0.url == selected } }) {
@@ -57,7 +58,7 @@ package enum RawBurstProof {
                                              portrait: choice.portrait)
             let image = try BracketProof.comparisonImage(reference: decoded.frames[merge.referenceIndex],
                                                          merged: merge.pixels, width: decoded.width, height: decoded.height)
-            result = Result(recipe: choice.recipe(reference: merge.referenceIndex), png: try encode(image),
+            result = Result(recipe: choice.recipe(reference: merge.referenceIndex), png: try await encode(image, enhanced: enhanced ? burst[merge.referenceIndex].url : nil),
                             inputs: burst, reference: burst[merge.referenceIndex].url,
                             motionPixels: merge.motionPixels, hdr: nil)
         } else {
@@ -74,7 +75,31 @@ package enum RawBurstProof {
         return result
     }
 
-    private static func encode(_ image: CIImage) throws -> Data {
+    // Replace only the left half. Enhance starts with a fresh grade and
+    // cannot alter the development recipe or the pixels on the right.
+    private static func encode(_ comparison: CIImage, enhanced: URL?) async throws -> Data {
+        let image: CIImage
+        if let enhanced {
+            let engine = GradeEngine()
+            var grade = Grade()
+            grade.input = .cameraRaw
+            let adjustment = try await Enhance.run(grade, source: enhanced,
+                options: .init(steps: EnhanceStep.defaultStillSteps + [.denoise]), analyzers: .live(engine: engine))
+            let still = try await engine.gradedImage(source: enhanced, grade: adjustment.after,
+                                                     editedTime: nil, stills: HeldStills())
+            let box = CGRect(x: 0, y: 0, width: comparison.extent.width / 2, height: comparison.extent.height)
+            let bounds = still.extent
+            guard !bounds.isEmpty, !bounds.isInfinite,
+                  abs(bounds.width / bounds.height - box.width / box.height) < 0.01 else {
+                throw LuttyError.message("The enhanced RAW and burst have different framing.")
+            }
+            let aligned = still.transformed(by: .init(translationX: -bounds.minX, y: -bounds.minY))
+                .clampedToExtent().transformed(by: .init(scaleX: box.width / bounds.width, y: box.height / bounds.height))
+                .cropped(to: box)
+            image = aligned.composited(over: comparison).withoutFileDetails
+        } else {
+            image = comparison
+        }
         try Task.checkCancellation()
         guard let png = SharedCIContexts.working.pngRepresentation(of: image, format: .RGBA8, colorSpace: GradeEngine.sRGB)
         else { throw LuttyError.message("Could not render the RAW comparison.") }

@@ -260,7 +260,8 @@ enum CullCommands {
         do {
             let options = try burstOptions(command)
             proof = try await RawBurstProof.make(for: selected, in: rawURLs(state), recipe: options.recipe,
-                                                 reference: options.reference, portrait: options.portrait)
+                                                 reference: options.reference, portrait: options.portrait,
+                                                 enhanced: command["enhanced"] != nil)
         } catch is CancellationError {
             throw CancellationError()
         } catch let error as CLIError {
@@ -286,7 +287,7 @@ enum CullCommands {
             ["dx": match.dx, "dy": match.dy, "confidence": match.confidence, "measuredRatio": match.measuredRatio]
         }
         var result: [String: Any] = [
-            "output": output.path, "left": "reference", "right": "merged",
+            "output": output.path, "left": command["enhanced"] == nil ? "reference" : "enhanced", "right": "merged",
             "mode": proof.mode, "reference": proof.reference.path, "motionPixels": proof.motionPixels,
             "inputs": proof.inputs.map { ["file": $0.url.path, "shutterSeconds": $0.shutterSeconds] as [String: Any] },
         ]

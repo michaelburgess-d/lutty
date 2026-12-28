@@ -22,6 +22,15 @@ struct CullRawProofControl: View {
         let media: [URL]
     }
 
+    @StateObject private var suggested = ValueBox<[URL: String]>([:])
+
+    private struct CatalogKey: Hashable {
+        let project: UUID
+        let revision: Int
+        let catalog: Int
+        let folder: URL
+    }
+
     private var selection: Selection? {
         guard let project = workspace.activeProject, project.kind == .mediaEdit,
               !workspace.projectSession.isTransitioning, !workspace.isCaptureSession,
@@ -32,8 +41,11 @@ struct CullRawProofControl: View {
     var body: some View {
         Group {
             if let selection {
+                let key = CatalogKey(project: selection.project, revision: selection.revision,
+                                     catalog: workspace.mediaCatalog.revision,
+                                     folder: selection.url.mediaFile.deletingLastPathComponent())
                 LuttyIconButton(
-                    title: "Compare RAW Burst…",
+                    title: suggested.value[selection.url.mediaFile] ?? "Compare RAW Burst…",
                     systemImage: "rectangle.split.2x1",
                     detail: "Compare a Sony RAW with an HDR, Clean or Night merge.",
                     showsTitle: true
@@ -41,6 +53,16 @@ struct CullRawProofControl: View {
                     request.value = Request(selection: selection, media: workspace.media)
                 }
                 .accessibilityIdentifier("lutty.cull.rawProof")
+                .task(id: key) {
+                    suggested.value = [:]
+                    let items = VirtualCopyKey.mediaFiles(of: workspace.media).compactMap { url -> MediaGrouping.Item? in
+                        guard url.pathExtension.lowercased() == "arw",
+                              url.deletingLastPathComponent() == key.folder else { return nil }
+                        return MediaGrouping.Item(url: url, metadata: workspace.mediaCatalog.metadata(for: url))
+                    }
+                    let titles = await Self.suggestions(items)
+                    if !Task.isCancelled { suggested.value = titles }
+                }
                 .sheet(item: $request.value) { item in
                     if item.selection == self.selection {
                         RawProofSheet(selected: item.selection.url.mediaFile, media: item.media)
@@ -52,6 +74,21 @@ struct CullRawProofControl: View {
         // Relinking and new imports can change the group even if the selected path stays the same.
         // Dismissing the sheet also cancels its structured task.
         .onChange(of: selection) { request.value = nil }
+    }
+
+    // Only use catalog facts here. Re-read the files when the editor asks for a comparison.
+    private nonisolated static func suggestions(_ items: [MediaGrouping.Item]) async -> [URL: String] {
+        var titles: [URL: String] = [:]
+        for hdr in SonyExposureBracket.suggestions(in: items) {
+            for frame in [hdr.short, hdr.reference, hdr.long] { titles[frame.url] = "Compare HDR · 3 frames…" }
+        }
+        for group in SonyExposureBracket.cleanBursts(in: items) {
+            for frame in group { titles[frame.url] = "Compare Clean · \(group.count) frames…" }
+        }
+        for group in SonyExposureBracket.nightBursts(in: items) {
+            for frame in group { titles[frame.url] = "Compare Night · \(group.count) frames…" }
+        }
+        return titles
     }
 }
 
@@ -72,6 +109,7 @@ private struct RawProofSheet: View {
         var recipe: RawBurstRecipe?
         var reference: URL?
         var portrait: Bool?
+        var enhanced = false
     }
 
     @StateObject private var edit = ValueBox(Edit())
@@ -95,20 +133,28 @@ private struct RawProofSheet: View {
                 Text("RAW Burst Comparison").font(.headline)
                 Spacer()
                 Text("Experimental SDR preview").foregroundStyle(.secondary)
+                if let proof = proof.value {
+                    Toggle("Enhance single RAW", isOn: Binding(
+                        get: { edit.value.enhanced },
+                        set: { compare(Edit(recipe: proof.recipe, enhanced: $0), remember: false) }
+                    ))
+                    .disabled(destination.value != nil)
+                    .accessibilityIdentifier("lutty.cull.rawProof.enhanced")
+                }
             }
             if let proof = proof.value {
                 comparison(proof)
                 HStack {
                     Menu("Reference") {
                         ForEach(proof.references, id: \.self) { url in
-                            Button(url.lastPathComponent) { compare(Edit(recipe: proof.recipe, reference: url)) }
+                            Button(url.lastPathComponent) { compare(Edit(recipe: proof.recipe, reference: url, enhanced: edit.value.enhanced)) }
                         }
                     }
                     .fixedSize()
                     if proof.night {
                         Toggle("Night portrait", isOn: Binding(
                             get: { proof.recipe.portrait },
-                            set: { compare(Edit(recipe: proof.recipe, portrait: $0)) }
+                            set: { compare(Edit(recipe: proof.recipe, portrait: $0, enhanced: edit.value.enhanced)) }
                         ))
                         .help("Keep a wider area around movement from the short reference.")
                     }
@@ -160,7 +206,7 @@ private struct RawProofSheet: View {
                 .textSelection(.enabled)
         }
         .padding(20)
-        .frame(minWidth: 600, idealWidth: 940, minHeight: 380, idealHeight: 540)
+        .frame(minWidth: 740, idealWidth: 940, minHeight: 380, idealHeight: 540)
         .task(id: destination.value) {
             guard let output = destination.value, let proof = proof.value else { return }
             defer { destination.value = nil }
@@ -233,7 +279,7 @@ private struct RawProofSheet: View {
     private func comparison(_ proof: Proof) -> some View {
         VStack(spacing: 8) {
             HStack(spacing: 0) {
-                Text("Reference · \(proof.reference)").lineLimit(1).truncationMode(.middle)
+                Text((edit.value.enhanced ? "Enhanced · " : "Reference · ") + proof.reference).lineLimit(1).truncationMode(.middle)
                     .frame(maxWidth: .infinity)
                 Text("\(proof.mode) merge · \(proof.frameCount) frames")
                     .frame(maxWidth: .infinity)
@@ -268,7 +314,7 @@ private struct RawProofSheet: View {
             snapshots[file] = UnifyFileFingerprint.resolved(file)
         }
         let result = try await RawBurstProof.make(for: selected, in: files, recipe: edit.recipe,
-                                                  reference: edit.reference, portrait: edit.portrait)
+                                                  reference: edit.reference, portrait: edit.portrait, enhanced: edit.enhanced)
         try Task.checkCancellation()
         let options = [kCGImageSourceShouldCacheImmediately: true] as CFDictionary
         guard let source = CGImageSourceCreateWithData(result.png as CFData, nil),

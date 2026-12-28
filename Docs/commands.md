@@ -134,7 +134,7 @@ Generated from `Command.all` in the `lutty-cli` contract. Run `Scripts/dev docs`
 - `composite annotation remove PROJECT.json ID [--emit-workflow PATH]`
 - `composite audio PROJECT.json [--primary-voice ID] [--music-duck-db DB] [--fade-in SECONDS] [--fade-out SECONDS] [--ceiling-db DB]`
 - `composite chapter add PROJECT.json --time SECONDS [--name TEXT] [--id ID] [--emit-workflow PATH]`
-- `composite chapter list PROJECT.json [--suggest]`
+- `composite chapter list PROJECT.json [--suggest] [--captions FILE.vtt]`
 - `composite chapter remove PROJECT.json ID [--emit-workflow PATH]`
 - `composite chapter rename PROJECT.json ID [NAME] [--name TEXT | --clear-name] [--emit-workflow PATH]`
 - `composite cover set PROJECT.json COVERS.json [--track ID --from SECONDS] [--emit-workflow PATH]`
@@ -319,10 +319,10 @@ Generated from `Command.all` in the `lutty-cli` contract. Run `Scripts/dev docs`
 - `media cull analyze [--scope all|filtered|selection] [--force]`
 - `media cull auto-pick [--sensitivity tight|normal|loose] [--keep FILE] [--overwrite] [--dry-run]`
 - `media cull brackets`
-- `media cull develop MEMBER OUTPUT.tiff|OUTPUT.heic`
+- `media cull develop MEMBER OUTPUT.tiff|OUTPUT.heic [--recipe FILE.json] [--reference FILE] [--portrait on|off]`
 - `media cull groups [--sensitivity tight|normal|loose]`
 - `media cull list [--filter review|unreviewed|picks|all|rejects|best|issues] [--sort pile|quality|group|name]`
-- `media cull proof MEMBER OUTPUT.png`
+- `media cull proof MEMBER OUTPUT.png [--enhanced] [--recipe FILE.json] [--reference FILE] [--portrait on|off] [--save-recipe FILE.json]`
 - `media cull reject-flagged [--blurry] [--utility] [--eyes-closed] [--exposure] [--overwrite] [--dry-run]`
 - `media cull suggest [--count N] [--sensitivity tight|normal|loose] [--dry-run]`
 - `media drop PATH...`
@@ -381,7 +381,7 @@ Generated from `Command.all` in the `lutty-cli` contract. Run `Scripts/dev docs`
 
 - `photos fetch DIR [--from photos|iphone] [--kind photo|clip|any] [--count N] [--since YYYY-MM-DD] [--new] [--id ID]... [--manifest]`
 - `photos list [--from photos|iphone] [--kind photo|clip|any] [--count N] [--since YYYY-MM-DD] [--new]`
-- `photos motion MOV [--seconds S --key FILE.png]`
+- `photos motion MOV|PHOTO... [--id ID]... [--seconds S | --frame N] [--playback once|loop|bounce] [--key FILE.png | --long-exposure FILE.png]`
 
 ## picture
 
@@ -528,6 +528,7 @@ Generated from `Command.all` in the `lutty-cli` contract. Run `Scripts/dev docs`
 - `timeline audio-split set SECTION_OR_CUT_INDEX SECONDS`
 - `timeline close-gap ID|INDEX [--retime-overlays]`
 - `timeline conform --fps off|23.976|24|25|29.97|30 [--retime-overlays]`
+- `timeline covers [JSON] [--track ID] [--from SECONDS]`
 - `timeline delete ID [--keep-gap]`
 - `timeline freeze SECONDS [--duration SECONDS] [--retime-overlays]`
 - `timeline inspect [--file PATH]`
