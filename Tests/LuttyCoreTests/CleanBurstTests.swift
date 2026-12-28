@@ -77,6 +77,11 @@ struct CleanBurstTests {
         try FileManager.default.moveItem(at: card, to: moved)
         let recipe = try RawBurstRecipe.load(from: url)
         let files = frames(moved)
+        let links = files.map(\.url)
+        try recipe.verifyDraftSources(Array(links.reversed()))
+        #expect(throws: LuttyError.self) { try recipe.verifyDraftSources(Array(links.dropLast())) }
+        #expect(throws: LuttyError.self) { try recipe.verifyDraftSources(links + [url]) }
+        #expect(throws: LuttyError.self) { try recipe.verifyDraftSources([links[0], links[1], links[1]]) }
         let replay = try RawBurstRecipe.resolve(files, recipe: recipe, reference: nil, portrait: nil)
         #expect(replay.index == 1 && replay.portrait)
         let edited = try RawBurstRecipe.resolve(files, recipe: recipe, reference: files[0].url, portrait: false)
@@ -85,6 +90,7 @@ struct CleanBurstTests {
             try RawBurstRecipe.resolve(files, recipe: recipe, reference: files[2].url, portrait: nil)
         }
         try Data([9]).write(to: files[0].url)
+        #expect(throws: LuttyError.self) { try recipe.verifyDraftSources(links) }
         #expect(throws: LuttyError.self) {
             try RawBurstRecipe.resolve(files, recipe: recipe, reference: nil, portrait: nil)
         }

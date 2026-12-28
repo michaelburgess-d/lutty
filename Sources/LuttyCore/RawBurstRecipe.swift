@@ -3,7 +3,7 @@ import Foundation
 import LuttyFoundation
 
 /// Local, non-destructive instructions. Never follow a path supplied by JSON.
-package struct RawBurstRecipe: Codable, Sendable {
+package struct RawBurstRecipe: Codable, Equatable, Sendable {
     struct Source: Codable, Equatable, Sendable {
         let name: String
         let seconds: Double
@@ -28,6 +28,24 @@ package struct RawBurstRecipe: Codable, Sendable {
             throw LuttyError.message("Invalid or unsupported RAW burst recipe.")
         }
         return recipe
+    }
+
+    /// Draft links are unordered. Never turn a recipe name into a path.
+    /// Development independently checks actual shutter times, ordering and hashes.
+    package func verifyDraftSources(_ urls: [URL]) throws {
+        guard version == 1, (3...8).contains(sources.count), sources.indices.contains(referenceIndex),
+              urls.count == sources.count, Set(urls.map(\.lastPathComponent)).count == urls.count,
+              Set(urls.map { $0.deletingLastPathComponent() }).count == 1,
+              urls.allSatisfy({ $0.pathExtension.lowercased() == "arw" && !VirtualCopyKey.isCopy($0.path) }) else {
+            throw LuttyError.message("Expected a complete recipe and its 3–8 distinct Sony RAWs in one folder.")
+        }
+        let frames = try sources.map { source in
+            guard let url = urls.first(where: { $0.lastPathComponent == source.name }) else {
+                throw LuttyError.message("Missing contributing RAW: " + source.name)
+            }
+            return SonyExposureBracket.Frame(url: url, shutterSeconds: source.seconds)
+        }
+        _ = try Self.resolve(frames, recipe: self, reference: nil, portrait: nil)
     }
 
     package func save(to url: URL) throws {

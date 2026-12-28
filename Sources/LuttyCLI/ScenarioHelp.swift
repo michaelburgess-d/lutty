@@ -502,6 +502,9 @@ enum ScenarioHelp {
           lutty-cli draft replay Evening --replace merged.tiff --with city.jpg --warmth 0.2
           Replay reads saved picks and edits into a new draft for review. Warmth sets a value from -1 to 1.
           Use draft replay Evening alone to repeat the saved edit. Keep originals and developed files available.
+          For recovery, save the proof with --save-recipe burst.json, develop with --recipe burst.json,
+          then add --recipe 1=burst.json to draft shoot with all contributing --source entries.
+          draft replay Evening --recover-missing DIR rebuilds missing TIFF or HEIC merges in an existing folder.
           Agents never upload, send, post or delete originals.
         """,
         commands: [

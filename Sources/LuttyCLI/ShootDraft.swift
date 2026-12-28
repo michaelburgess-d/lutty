@@ -14,12 +14,15 @@ struct ShootDraft: Sendable {
     var alternatives: [String]
     // Original frame -> developed still. Project IDs keep the association across relinks.
     var sources: [String: String] = [:]
+    var recipes: [String: RawBurstRecipe] = [:]
+    var missing: [String] = []
+    var recovered: [String: String] = [:]
     var library = LibrarySnapshot()
 
     static func run(_ command: Invocation) async throws -> [String: Any] {
         var draft: Self
         if command.command.id == "draft replay" {
-            draft = try await load(command.arguments[0])
+            draft = try await load(command.arguments[0], recovering: command["recover-missing"] != nil)
             draft.name = command["name"] ?? draft.name + " Replay"
             if let reason = command["decided"] { draft.metadata.decided = reason }
             if command["replace"] != nil || command["with"] != nil {
@@ -44,6 +47,23 @@ struct ShootDraft: Sendable {
                     throw CLIError.usage("Use --source PICK_NUMBER=PATH once per contributing frame, starting at pick 1.")
                 }
             }
+            for raw in command.values("recipe") {
+                let pair = raw.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+                guard pair.count == 2, let slot = Int(pair[0]), (1...picks.count).contains(slot),
+                      !pair[1].isEmpty, draft.recipes[picks[slot - 1]] == nil else {
+                    throw CLIError.usage("Use --recipe PICK_NUMBER=JSON once per developed pick.")
+                }
+                let pick = picks[slot - 1]
+                do {
+                    let recipe = try RawBurstRecipe.load(from: URL(fileURLWithPath: path(String(pair[1]))))
+                    _ = try draft.verifiedSources(for: pick, recipe: recipe)
+                    draft.recipes[pick] = recipe
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    throw CLIError.failed("E_MEDIA", "Cannot attach recipe for \(pick). \(error.localizedDescription)")
+                }
+            }
         }
         guard [draft.name, draft.metadata.asked, draft.metadata.decided].allSatisfy({
             !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -52,24 +72,37 @@ struct ShootDraft: Sendable {
         if let value = command["warmth"] {
             try draft.setWarmth(command.number(value, in: -1...1, label: "warmth"))
         }
+        if let folder = command["recover-missing"], !draft.missing.isEmpty {
+            try await draft.recover(in: URL(fileURLWithPath: path(folder), isDirectory: true))
+        }
         return try await draft.publish()
     }
 
-    private static func path(_ raw: String) -> String {
+    static func path(_ raw: String) -> String {
         LibraryPathKey.normalizedFilePath(WorkspaceState.path(raw))
     }
 
-    private static func load(_ target: String) async throws -> Self {
+    private static func load(_ target: String, recovering: Bool) async throws -> Self {
         let url = try ProjectDraftStore.resolveDraftURL(target)
         return try await ProjectWorkspaceBridge.withLockedProject(at: url.path, exclusive: false) { opened in
             guard opened.manifest.kind == .mediaEdit, opened.manifest.mediaStorageMode == .referenced else {
                 throw CLIError.usage("Replay requires a referenced photo draft.")
             }
             let media = opened.resolvedMedia
-            let missing = media.filter { $0.resolvedURL == nil }.map { $0.ref.absolutePath }
-            try requireInputs(missing)
+            let missing = media.filter { $0.resolvedURL == nil }.map { path($0.updatedRef.absolutePath) }
+            if !recovering { try requireInputs(missing) }
+            var metadata = try ProjectDraftStore.readMetadata(in: url)
+            var recipes: [String: RawBurstRecipe] = [:]
             var paths: [UUID: String] = [:]
-            for item in media { paths[item.ref.id] = item.resolvedURL.map { path($0.path) } }
+            for item in media {
+                let file = path(item.resolvedURL?.path ?? item.updatedRef.absolutePath)
+                paths[item.ref.id] = file
+                recipes[file] = metadata.burstRecipes?[item.ref.id.uuidString]
+            }
+            guard Set(paths.values).count == media.count else {
+                throw CLIError.failed("E_MEDIA", "Relink each draft input to a distinct file before replay.")
+            }
+            metadata.burstRecipes = nil
             let picks = try await ProjectCommands.resolveScopedURLs(scope: "picked", in: opened).map { path($0.path) }
             guard !picks.isEmpty else { throw CLIError.usage("The draft has no picks to replay.") }
             let selected = Set(picks)
@@ -86,13 +119,13 @@ struct ShootDraft: Sendable {
                     alternatives.append(file)
                 }
             }
-            return Self(name: opened.manifest.name, metadata: try ProjectDraftStore.readMetadata(in: url),
-                        picks: picks, alternatives: alternatives, sources: sources,
+            return Self(name: opened.manifest.name, metadata: metadata,
+                        picks: picks, alternatives: alternatives, sources: sources, recipes: recipes, missing: missing,
                         library: try await opened.libraryStore.loadSnapshot())
         }
     }
 
-    private static func requireInputs(_ missing: [String]) throws {
+    static func requireInputs(_ missing: [String]) throws {
         if !missing.isEmpty {
             throw CLIError.failed("E_MEDIA", "Missing or unreadable draft inputs: " + missing.joined(separator: ", "))
         }
@@ -138,8 +171,10 @@ struct ShootDraft: Sendable {
                 upsertFolderDefaults: snapshot.defaults, styles: snapshot.styles,
                 profileGridOrder: [CameraClocks.finishOrderKey: self.picks]
             )
+            batch = try ProjectPathRemap(files: self.recovered).updated(batch)
+            let previous = Dictionary(uniqueKeysWithValues: self.recovered.map { ($0.value, $0.key) })
             for file in files {
-                let other: MediaMark = snapshot.marks?[file] == .reject ? .reject : .unmarked
+                let other: MediaMark = snapshot.marks?[previous[file] ?? file] == .reject ? .reject : .unmarked
                 batch.setMark(selected.contains(file) ? .pick : other, forFilePath: file)
             }
             try await opened.libraryStore.saveMutations(batch)
@@ -151,12 +186,22 @@ struct ShootDraft: Sendable {
                     guard let id = ids[parent] else { throw CLIError.failed("E_MEDIA", "Missing developed picture: \(parent).") }
                     refs[i].roleHint = Self.sourcePrefix + id.uuidString
                 }
+                if !self.recipes.isEmpty {
+                    var stored = self.metadata
+                    var byID: [String: RawBurstRecipe] = [:]
+                    for (file, recipe) in self.recipes {
+                        guard let id = ids[file] else { throw CLIError.failed("E_MEDIA", "Missing recipe target: \(file).") }
+                        byID[id.uuidString] = recipe
+                    }
+                    stored.burstRecipes = byID
+                    try ProjectDraftStore.writeMetadata(stored, in: opened.packageURL)
+                }
                 opened.manifest.mediaItems = refs
                 try ProjectPackageStore.saveManifest(opened.manifest, in: opened.packageURL)
             }
         }
         return ["name": name, "path": package.path, "asked": metadata.asked, "decided": metadata.decided,
                 "ready": metadata.ready, "picks": picks, "alternatives": alternatives, "sources": sources,
-                "replayCommand": ["draft", "replay", package.path]]
+                "recovered": recovered, "replayCommand": ["draft", "replay", package.path]]
     }
 }

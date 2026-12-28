@@ -9,6 +9,8 @@ public struct ProjectDraftMetadata: Codable, Equatable, Sendable {
     public var decided: String
     public var ready: Bool
     public var finishMakes: [String]?
+    /// Keyed by developed media ID, independent of pick order and relinks.
+    package var burstRecipes: [String: RawBurstRecipe]?
 
     public init(asked: String, decided: String = "", ready: Bool = false) {
         self.asked = asked; self.decided = decided; self.ready = ready
