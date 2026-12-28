@@ -1544,7 +1544,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
         timeline = after.timeline.automationChange(from: before.timeline, resetCuts: resetCuts)
         self.leavesTimedItems = timeline != nil && leavesTimedItems ? true : nil
         // A timeline change moves the target's own timed items, so what only moved here isn't recorded.
-        let movesTimedItems = timeline != nil && !leavesTimedItems
+        let movesTimedItems = timeline != nil && timeline?.changesOnlyCovers != true && !leavesTimedItems
         let retouchOnlyMoved = movesTimedItems
             && Self.onlyMoved(before.retouch, after.retouch, isTimed: { $0.isTimed },
                               untimed: { $0.start = nil; $0.end = nil })
@@ -1818,8 +1818,8 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
                 parts.append("Text Overlays")
             }
         }
-        if timeline != nil {
-            parts.append("Timeline")
+        if let timeline {
+            parts.append(timeline.changesOnlyCovers ? "Remove Regions" : "Timeline")
         }
         if retouch != nil || retouchOperations != nil {
             parts.append("Retouch")
@@ -2172,7 +2172,9 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
             }
             grade.textOverlays = overlays
         }
-        if let timeline {
+        if let timeline, timeline.changesOnlyCovers {
+            try grade.timeline.applyAutomationChange(timeline, sourceDuration: sourceDuration)
+        } else if let timeline {
             let previousTimeline = grade.timeline
             try grade.timeline.applyAutomationChange(timeline, sourceDuration: sourceDuration)
             if timeline.resetsCuts {

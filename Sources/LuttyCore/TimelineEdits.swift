@@ -368,7 +368,7 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case sections, rippleDelete, conformedFrameRate, transitions
+        case sections, rippleDelete, conformedFrameRate, transitions, covers
     }
 
     private static let firstSectionID = UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
@@ -385,6 +385,7 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
     public var rippleDelete = true
     public var conformedFrameRate: FrameRate?
     public var transitions: [TimelineTransition] = []
+    public var covers: [VideoCover] = []
 
     public init() {}
 
@@ -393,6 +394,8 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
         sections = try fields.decode([Section].self, forKey: .sections)
         rippleDelete = try fields.decode(Bool.self, forKey: .rippleDelete)
         conformedFrameRate = try? fields.decodeIfPresent(FrameRate.self, forKey: .conformedFrameRate)
+        covers = try fields.decodeIfPresent([VideoCover].self, forKey: .covers) ?? []
+        try VideoCover.validate(covers)
         transitions = (try? fields.decodeIfPresent([TimelineTransition].self, forKey: .transitions)) ?? []
         var ids = Set(sections.map(\.id))
         var owners: Set<UUID> = []
@@ -416,6 +419,7 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
         try fields.encode(sections, forKey: .sections)
         try fields.encode(rippleDelete, forKey: .rippleDelete)
         try fields.encodeIfPresent(conformedFrameRate, forKey: .conformedFrameRate)
+        if !covers.isEmpty { try fields.encode(covers, forKey: .covers) }
         if !transitions.isEmpty {
             try fields.encode(transitions, forKey: .transitions)
         }
@@ -1954,11 +1958,14 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
         fileprivate let dispositions: [DispositionChange]
         fileprivate let retime: RetimeEdits?
         fileprivate let transitionChanges: [TransitionChange]?
+        fileprivate let updatedCovers: [VideoCover]?
+        fileprivate let removedCoverIDs: [String]?
         fileprivate let levelChanges: [LevelChange]?
 
         fileprivate init(reset: Bool, rippleDelete: Bool?, addedBoundaries: [Double], removedBoundaries: [Double],
                          dispositions: [DispositionChange], retime: RetimeEdits?,
                          transitionChanges: [TransitionChange]? = nil,
+                         updatedCovers: [VideoCover]?, removedCoverIDs: [String]?,
                          levelChanges: [LevelChange]? = nil) {
             self.reset = reset
             self.rippleDelete = rippleDelete
@@ -1967,6 +1974,8 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
             self.dispositions = dispositions
             self.retime = retime
             self.transitionChanges = transitionChanges
+            self.updatedCovers = updatedCovers
+            self.removedCoverIDs = removedCoverIDs
             self.levelChanges = levelChanges
         }
 
@@ -1984,9 +1993,16 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
             usesExactTimes || usesTransitions || usesShotVolumes || !addedBoundaries.isEmpty || !removedBoundaries.isEmpty || !dispositions.isEmpty
         }
 
-        fileprivate var isEmpty: Bool { !reset && rippleDelete == nil && !requiresSourceDuration }
+        package var changesOnlyCovers: Bool {
+            !reset && rippleDelete == nil && !requiresSourceDuration && (updatedCovers != nil || removedCoverIDs != nil)
+        }
+
+        fileprivate var isEmpty: Bool {
+            !reset && rippleDelete == nil && !requiresSourceDuration && updatedCovers == nil && removedCoverIDs == nil
+        }
 
         package func validate() throws {
+            if let updatedCovers { try VideoCover.validate(updatedCovers) }
             let boundaries = addedBoundaries + removedBoundaries + dispositions.map(\.start)
             guard boundaries.count <= 4_096,
                   boundaries.allSatisfy({ $0.isFinite && $0 >= 0 }),
@@ -2205,10 +2221,15 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
             return .init(start: .init(section.time()), end: end.map { .init($0) }, gainDB: section.gainDB)
         }
 
+        let updated = covers.filter { !original.covers.contains($0) }
+        let retained = Set(covers.map(\.id))
+        let removedIDs = original.covers.map(\.id).filter { !retained.contains($0) }
         let patch = AutomationChange(reset: resetsCuts, rippleDelete: original.rippleDelete != rippleDelete ? rippleDelete : nil,
                                      addedBoundaries: added, removedBoundaries: removed, dispositions: dispositions,
                                      retime: retime,
                                      transitionChanges: recordedTransitionChanges.isEmpty ? nil : recordedTransitionChanges,
+                                     updatedCovers: updated.isEmpty ? nil : updated,
+                                     removedCoverIDs: removedIDs.isEmpty ? nil : removedIDs,
                                      levelChanges: recordedLevelChanges.isEmpty ? nil : recordedLevelChanges)
         return patch.isEmpty ? nil : patch
     }
@@ -2217,6 +2238,15 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
         if change.usesExactTimes || change.usesTransitions || change.usesShotVolumes { try change.validate() }
         var next = self
         if change.reset { next.reset() }
+        if let ids = change.removedCoverIDs { next.covers.removeAll { ids.contains($0.id) } }
+        if let updates = change.updatedCovers {
+            try VideoCover.validate(updates)
+            for cover in updates {
+                if let index = next.covers.firstIndex(where: { $0.id == cover.id }) {
+                    next.covers[index] = cover
+                } else { next.covers.append(cover) }
+            }
+        }
         if let ripple = change.rippleDelete { next.rippleDelete = ripple }
         if change.requiresSourceDuration {
             guard let sourceDuration, sourceDuration.isFinite, sourceDuration > 0 else {

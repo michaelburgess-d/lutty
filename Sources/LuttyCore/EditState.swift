@@ -146,7 +146,7 @@ public enum EditState {
             || !grade.clipMotion.isNeutral
             || grade.videoFX.contains(where: \.enabled)
             || !grade.textOverlays.isEmpty
-            || grade.timeline.hasEdits
+            || grade.timeline.hasEdits || !grade.timeline.covers.isEmpty
             || !grade.audio.isNeutral
             || !grade.pictureReplacements.isEmpty
             || grade.reelCover != nil

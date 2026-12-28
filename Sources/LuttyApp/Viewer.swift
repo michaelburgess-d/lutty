@@ -946,6 +946,14 @@ final class Renderer: NSObject, MTKViewDelegate {
         } else {
             nil
         }
+        let transitionSamples: [TimelineTimeSample] = activeTransition.map { payload in
+            let timeline = workspace.grade.timeline
+            let duration = workspace.sourceDurationTime
+            let segments = workspace.timelineSegments
+            let spans = timeline.resolvedTransitions(segments: segments, sourceDuration: duration)
+            let map = TimelineTimeMap(segments: segments, sourceDuration: duration, transitions: spans)
+            return map.samples(atEditedTime: TimelineEdits.roundedTime(payload.editedTime))
+        } ?? []
         let transitionKey: String? = activeTransition.map { payload in
             let quantizedProgress = Int((payload.progress * 1000.0).rounded())
             return "\(payload.incomingSectionID.uuidString)|\(payload.transition.kind.rawValue)|\(payload.transition.direction.rawValue)|\(quantizedProgress)"
@@ -1410,6 +1418,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                         display = Self.renderStageImage(
                             frame: effectiveFrame,
                             transition: activeTransition,
+                            transitionSamples: transitionSamples,
                             videoGeometry: transitionGeometry,
                             orientation: transitionOrientation,
                             clipDuration: clipDuration,
@@ -1494,6 +1503,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private nonisolated static func renderStageImage(
         frame: ViewerRenderFrame,
         transition: TransitionFramePayload?,
+        transitionSamples: [TimelineTimeSample],
         videoGeometry: VideoFrameGeometry?,
         orientation: CGAffineTransform,
         clipDuration: Double?,
@@ -1511,8 +1521,8 @@ final class Renderer: NSObject, MTKViewDelegate {
                 incoming: incomingImage,
                 outgoingOwner: payload.outgoingSectionID,
                 incomingOwner: payload.incomingSectionID,
-                outgoingSourceTime: frame.sourceTime,
-                incomingSourceTime: frame.sourceTime,
+                outgoingSourceTime: transitionSamples.first { $0.segmentID == payload.outgoingSectionID }?.sourceTime ?? frame.sourceTime,
+                incomingSourceTime: transitionSamples.first { $0.segmentID == payload.incomingSectionID }?.sourceTime ?? frame.sourceTime,
                 transition: payload.transition,
                 progress: payload.progress,
                 with: frame.grade,

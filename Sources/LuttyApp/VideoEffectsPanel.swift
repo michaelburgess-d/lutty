@@ -52,6 +52,7 @@ struct VideoEffectsPanel: View {
             // section-inventory: header
             EditingScopeLine(workspace: workspace)
             videoFXSection
+            VideoCoverPanel(workspace: workspace)
             clipMotionSection
             StabilisationControls(workspace: workspace)
             frameProcessingSection

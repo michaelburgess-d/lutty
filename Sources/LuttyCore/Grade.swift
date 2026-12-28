@@ -324,7 +324,7 @@ public struct Grade: Sendable {
             || videoFX.contains(where: \.enabled)
             || textOverlays.hasAnimation
             || styleLayers.contains(where: { $0.enabled && $0.isTimeRanged })
-            || timeline.hasTransitions
+            || timeline.hasTransitions || timeline.covers.contains(where: \.enabled)
             || !pictureReplacements.isEmpty
             || (picture.depth?.blur.keyframes.isEmpty == false)
     }
@@ -784,7 +784,8 @@ public struct GradeEngine: Sendable {
             effectiveGrade.stabilisationSolution = nil
             isReplacedFrame = true
         } else {
-            effectiveSource = sourceImage
+            effectiveSource = VideoCover.applying(sourceGrade.timeline.covers, to: sourceImage,
+                                                  at: sourceTime?.seconds ?? time ?? 0)
             isReplacedFrame = false
         }
         let stage = renderPreStyleStage(

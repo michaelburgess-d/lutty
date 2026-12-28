@@ -255,6 +255,7 @@ enum LuttySectionRegistry {
 
     private static let videoEffects: [LuttySectionEntry] = [
         .section("video.fx", .page(.videoEffects)),
+        .section("video.covers", .page(.videoEffects)),
         .section("video.motion", .page(.videoEffects)),
         .section("picture.stabilisation", .page(.videoEffects)),
         .group("picture.stabilisation.advanced", .page(.videoEffects)),

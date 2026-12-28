@@ -1232,6 +1232,7 @@ enum ProjectWorkspaceBridge {
     static func isReadOnlyForProject(_ command: Invocation) -> Bool {
         if LuttyCLI.isReadOnlySnapshot(command) { return true }
         let id = command.command.id
+        if id == "timeline covers", command.arguments.isEmpty, command["track"] == nil { return true }
         let batchExport = id == "export batch" || id == "automation run"
         if id == "automation dry-run" || (id == "export carousel" && command["dry-run"] != nil) {
             return true
