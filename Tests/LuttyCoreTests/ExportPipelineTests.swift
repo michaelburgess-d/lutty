@@ -251,6 +251,50 @@ import Testing
         #expect(sound.samples.allSatisfy { abs($0) < 0.2 }, "The deleted sound can still be heard.")
     }
 
+    @Test(.fastTest) func audioProgressCannotHideBlockedVideoRead() {
+        let state = ExportPumpState(trackCount: 2, onAbort: {})
+        let stall = LuttyError.message("Decoder stalled")
+        state.readVideo(startingAt: SuspendingClock.now - .seconds(60)) {
+            state.recordProgress()
+            #expect(state.fail(stall, ifIdleFor: .seconds(45)))
+        }
+        #expect(state.isAborted)
+    }
+
+    @Test(.fastTest, arguments: [false, true])
+    func blockedVideoReadReturnsBeforeDecoderCleanup(cancel: Bool) async throws {
+        let (started, didStart) = AsyncStream<Void>.makeStream()
+        let (cleaned, didClean) = AsyncStream<Bool>.makeStream()
+        let release = DispatchSemaphore(value: 0)
+        let returned = OSAllocatedUnfairLock(initialState: false)
+        let samples = VideoSampleReader(read: {
+            didStart.yield(())
+            release.wait()
+            returned.withLock { $0 = true }
+            return nil
+        }, cleanup: {
+            didClean.yield(returned.withLock { $0 })
+            didClean.finish()
+        })
+        let worker = Task {
+            defer { samples.stop() }
+            _ = try await samples.next(timeout: cancel ? .seconds(600) : .milliseconds(250))
+        }
+        if cancel {
+            for await _ in started { break }
+            worker.cancel()
+            await #expect(throws: CancellationError.self) { try await worker.value }
+        } else {
+            let error = await #expect(throws: LuttyError.self) { try await worker.value }
+            #expect(error?.localizedDescription.contains("decoding video") == true)
+        }
+        #expect(!returned.withLock { $0 })
+        release.signal()
+        var cleanups: [Bool] = []
+        for await afterRead in cleaned { cleanups.append(afterRead) }
+        #expect(cleanups == [true])
+    }
+
     @Test(.fastTest) func exportPumpWatchdogFailsCleanlyOnStall() async throws {
         let aborted = OSAllocatedUnfairLock(initialState: false)
         let pumpState = ExportPumpState(trackCount: 2) {

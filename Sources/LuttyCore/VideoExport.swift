@@ -698,7 +698,7 @@ struct ExportVideoSource {
 
         let videoPump = ExportTrackPump(
             label: "video", writerQueue: videoWriterQueue, buffer: videoBuffer, input: pictureInput, state: pumpState,
-            requiresSamples: true, read: readFrame, onReaderExit: videoReader.stopReading
+            requiresSamples: true, read: { try pumpState.readVideo(readFrame) }, onReaderExit: videoReader.stopReading
         ) { [weak writer] sample, frameIndex in
             guard writer != nil else { throw CancellationError() }
             try append(sample.pixels, previousTime: sample.previousTime,
@@ -2004,6 +2004,7 @@ package final class ExportPumpState: @unchecked Sendable {
         var completed = false
         /// Time asleep doesn't count, or an export would fail when the Mac wakes.
         var lastActivity: SuspendingClock.Instant = .now
+        var videoReadStarted: SuspendingClock.Instant?
         var latestFraction: Double = -1
         var continuation: CheckedContinuation<Void, Error>?
     }
@@ -2020,6 +2021,14 @@ package final class ExportPumpState: @unchecked Sendable {
 
     package var isAborted: Bool {
         lock.withLock { $0.failure != nil }
+    }
+
+    /// Audio can keep making progress while the video decoder is stuck. Only time
+    /// the read itself, excluding backpressure while the decoded frame queue is full.
+    func readVideo<T>(startingAt start: SuspendingClock.Instant = .now, _ read: () throws -> T) rethrows -> T {
+        lock.withLock { $0.videoReadStarted = start }
+        defer { lock.withLock { $0.videoReadStarted = nil } }
+        return try read()
     }
 
     package func recordProgress(fraction: Double? = nil) {
@@ -2056,8 +2065,10 @@ package final class ExportPumpState: @unchecked Sendable {
     @discardableResult
     package func fail(_ error: Error, ifIdleFor timeout: Duration? = nil) -> Bool {
         let (shouldAbort, cont): (Bool, CheckedContinuation<Void, Error>?) = lock.withLock { data in
-            guard !data.completed, timeout.map({ SuspendingClock.now - data.lastActivity >= $0 }) ?? true else {
-                return (false, nil)
+            guard !data.completed else { return (false, nil) }
+            if let timeout {
+                let since = min(data.lastActivity, data.videoReadStarted ?? data.lastActivity)
+                guard SuspendingClock.now - since >= timeout else { return (false, nil) }
             }
             data.failure = error
             data.completed = true
