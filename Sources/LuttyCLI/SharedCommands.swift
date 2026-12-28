@@ -86,7 +86,8 @@ enum SharedCommands {
             if !stem.isEmpty { return stem }
             return originalURL.deletingPathExtension().lastPathComponent
         }()
-        let mediaRefs = ProjectPathResolver.makeMediaRefs(for: version.media, packageURL: packageURL)
+        var mediaRefs = ProjectPathResolver.makeMediaRefs(for: version.media, packageURL: packageURL)
+        version.restoreSourceLinks(in: &mediaRefs)
         let manifest = ProjectManifest(
             name: projectName.isEmpty ? ProjectKind.mediaEdit.untitledName : projectName,
             kind: version.kind,
@@ -240,14 +241,15 @@ enum SharedCommands {
     // MARK: - Recording Completed CLI Shares
 
     static func recordReel(_ inputs: [SharedReelInput], options: UnifyOptions, output: URL,
-                           projectID: UUID? = nil, projectPath: String? = nil) async {
+                           projectID: UUID? = nil, projectPath: String? = nil,
+                           projectMedia: [ProjectMediaRef]? = nil) async {
         guard let first = inputs.first else { return }
         let saved = await SharedHistoryStore.recordShareOffMain(
             source: first.url, outputs: [output], edit: first.edit,
             destinationID: options.canvas.rawValue, destinationName: "Reel · " + options.canvas.title,
             projectID: projectID, projectPath: projectPath,
             reel: ProjectUnifyState(commit: UnifyCommit(files: inputs.map(\.url), options: options)),
-            reelInputs: inputs
+            reelInputs: inputs, projectMedia: projectMedia
         )
         await kickCopyWorker(for: saved)
     }
@@ -281,6 +283,7 @@ enum SharedCommands {
         presetID: String,
         projectID: UUID,
         projectPath: String,
+        projectMedia: [ProjectMediaRef]? = nil,
         clipSequence: ClipSequence? = nil
     ) async {
         guard !outputs.isEmpty else { return }
@@ -295,7 +298,7 @@ enum SharedCommands {
             destinationName: presetTitle,
             projectID: projectID,
             projectPath: projectPath,
-            clipSequence: clipSequence
+            clipSequence: clipSequence, projectMedia: projectMedia
         )
         await kickCopyWorker(for: saved)
     }
@@ -431,6 +434,8 @@ enum SharedCommands {
             "isVideo": item.isVideo,
             "kind": item.reel != nil ? "reel" : (item.isVideo ? "video" : "photo"),
             "sourceCount": item.sources.count,
+            "mediaID": item.mediaID?.uuidString ?? NSNull(),
+            "sourceForID": item.sourceForID?.uuidString ?? NSNull(),
             "originalPath": item.originalPath ?? NSNull(),
             "virtualCopyName": item.virtualCopyName ?? NSNull(),
             "resolvedOriginalPath": resolved.resolvedOriginalURL?.path ?? NSNull(),

@@ -1016,8 +1016,9 @@ enum ProjectWorkspaceBridge {
             if id == "unify styles" {
                 return try await UnifyCommands.run(command, workspace: nil)
             }
-            return try await runWithTempWorkspace(projectPath: projectPath, commandID: id, mutating: false) { tempPath in
-                try await UnifyCommands.run(command, workspace: tempPath)
+            return try await runWithTempWorkspace(projectPath: projectPath, commandID: id, mutating: false) { tempPath, manifest in
+                try await UnifyCommands.run(command, workspace: tempPath, project: manifest,
+                                            projectPath: packageURL(for: projectPath).path)
             }
         }
         if id.hasPrefix("composite ") {
@@ -1026,7 +1027,7 @@ enum ProjectWorkspaceBridge {
                 return try await CompositeCommands.run(command, workspace: nil)
             }
             let mutating = !readOnlyCompositeCommands.contains(id)
-            return try await runWithTempWorkspace(projectPath: projectPath, commandID: id, mutating: mutating) { tempPath in
+            return try await runWithTempWorkspace(projectPath: projectPath, commandID: id, mutating: mutating) { tempPath, _ in
                 try await CompositeCommands.run(command, workspace: tempPath)
             }
         }
@@ -1034,13 +1035,13 @@ enum ProjectWorkspaceBridge {
             if id == "stream sizes" || id == "stream help" {
                 return try StreamCommands.run(command, workspace: nil)
             }
-            return try await runWithTempWorkspace(projectPath: projectPath, commandID: id, mutating: false) { tempPath in
+            return try await runWithTempWorkspace(projectPath: projectPath, commandID: id, mutating: false) { tempPath, _ in
                 try StreamCommands.run(command, workspace: tempPath)
             }
         }
         if id.hasPrefix("record ") {
             if id == "record attach" {
-                return try await runWithTempWorkspace(projectPath: projectPath, commandID: id, mutating: true) { tempPath in
+                return try await runWithTempWorkspace(projectPath: projectPath, commandID: id, mutating: true) { tempPath, _ in
                     try await RecordCommands.run(command, workspace: tempPath)
                 }
             }
@@ -1051,7 +1052,7 @@ enum ProjectWorkspaceBridge {
         }
         if id.hasPrefix("generate ") {
             let mutating = id == "generate download" && command["import"] != nil
-            return try await runWithTempWorkspace(projectPath: projectPath, commandID: id, mutating: mutating) { tempPath in
+            return try await runWithTempWorkspace(projectPath: projectPath, commandID: id, mutating: mutating) { tempPath, _ in
                 try await GenerationCommands.run(command, workspace: tempPath)
             }
         }
@@ -1261,7 +1262,7 @@ enum ProjectWorkspaceBridge {
         projectPath: String,
         commandID: String,
         mutating: Bool,
-        _ body: (String) async throws -> T
+        _ body: (String, ProjectManifest) async throws -> T
     ) async throws -> T {
         let tempDir = FileManager.default.temporaryDirectory
             .appending(path: "lutty-project-bridge-\(UUID().uuidString)", directoryHint: .isDirectory)
@@ -1270,21 +1271,21 @@ enum ProjectWorkspaceBridge {
         let tempWorkspace = tempDir.appending(path: "workspace.json")
 
         if !mutating {
-            let state: WorkspaceState = try await withLockedProject(
+            let (state, manifest) = try await withLockedProject(
                 at: projectPath, exclusive: false, lastSavedIfOpen: true
             ) { opened in
                 try validateCommandKind(commandID, in: opened)
-                return try await hydrateWorkspaceState(from: opened).state
+                return (try await hydrateWorkspaceState(from: opened).state, opened.manifest)
             }
             try WorkspaceLock(tempWorkspace.path).save(state)
-            return try await body(tempWorkspace.path)
+            return try await body(tempWorkspace.path, manifest)
         }
 
         return try await withLockedProject(at: projectPath, exclusive: true) { opened in
             try validateCommandKind(commandID, in: opened)
             let (before, snapshot, loadedHistory) = try await hydrateWorkspaceState(from: opened, includeHistory: true)
             try WorkspaceLock(tempWorkspace.path).save(before)
-            let result = try await body(tempWorkspace.path)
+            let result = try await body(tempWorkspace.path, opened.manifest)
             let after = try WorkspaceLock.loadSnapshot(at: tempWorkspace)
             let didPersist = try await persistWorkspaceState(after, previous: before, previousSnapshot: snapshot, into: &opened)
             if didPersist {

@@ -13,13 +13,14 @@ import LuttyWorkflow
 enum UnifyCommands {
     static let styleChoices = UnifyStyle.allCases.map(\.rawValue).joined(separator: "|")
 
-    static func run(_ command: Invocation, workspace: String?) async throws -> Any {
+    static func run(_ command: Invocation, workspace: String?, project: ProjectManifest? = nil,
+                    projectPath: String? = nil) async throws -> Any {
         if command.command.id == "unify styles" { return try styles() }
         if command.command.id == "unify recipe" { return try await recipe(command, input: Input(command, workspace: workspace)) }
         if command.command.id == "unify run" {
             return try await withRunSignals {
                 let input = try await Input(command, workspace: workspace).applyingWorkflowGrades()
-                return try await input.reportingWorkflow(in: render(command, input: input))
+                return try await input.reportingWorkflow(in: render(command, input: input, project: project, projectPath: projectPath))
             }
         }
         let input = try await Input(command, workspace: workspace).applyingWorkflowGrades()
@@ -627,7 +628,8 @@ enum UnifyCommands {
         return result
     }
 
-    static func render(_ command: Invocation, input: Input) async throws -> [String: Any] {
+    static func render(_ command: Invocation, input: Input, project: ProjectManifest? = nil,
+                       projectPath: String? = nil) async throws -> [String: Any] {
         let output = URL(fileURLWithPath: WorkspaceState.path(command.arguments[0]))
         guard output.pathExtension.lowercased() == "mp4" else {
             throw CLIError.usage("Unify videos are written as .mp4 files.")
@@ -654,7 +656,10 @@ enum UnifyCommands {
             throw CLIError.failed("E_UNIFY", error.localizedDescription)
         }
         if !options.draft {
-            await SharedCommands.recordReel(sources.map { input.sharedInput(for: $0) }, options: options, output: output)
+            await SharedCommands.recordReel(
+                sources.map { input.sharedInput(for: $0) }, options: options, output: output,
+                projectID: project?.id, projectPath: projectPath, projectMedia: project?.mediaItems
+            )
         }
         var result = try await inspect(output)
         result["inputs"] = sources.map(\.url.path)

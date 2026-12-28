@@ -44,6 +44,7 @@ extension Workspace {
     ) {
         guard !isCaptureSession else { return }
         let normalizedEdit = edit.withoutBookmark()
+        let refs = activeProject?.id == projectID ? activeProject?.manifest.mediaItems : nil
         Task.detached(priority: .utility) {
             let saved = await SharedHistoryStore.recordShareOffMain(
                 store: .shared,
@@ -54,7 +55,7 @@ extension Workspace {
                 destinationName: destinationName,
                 projectID: projectID,
                 projectPath: projectPath,
-                clipSequence: clipSequence, reel: reel, reelInputs: reelInputs
+                clipSequence: clipSequence, reel: reel, reelInputs: reelInputs, projectMedia: refs
             )
             guard let saved else { return }
             await MainActor.run {
@@ -314,7 +315,11 @@ extension Workspace {
                         _ = try? await store.updateOriginal(id: item.id, url: film)
                     }
                 }
-                self.scheduleProjectSidecarSave()
+                if item.sources.contains(where: { $0.sourceForID != nil }) {
+                    try self.saveSharedSourceLinks(version)
+                } else {
+                    self.scheduleProjectSidecarSave()
+                }
                 if let restored = version.restored.first {
                     let notice = "Restored originals to " + restored.deletingLastPathComponent().path
                     self.status = notice

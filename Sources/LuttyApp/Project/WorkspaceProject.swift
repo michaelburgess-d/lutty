@@ -2216,6 +2216,14 @@ extension Workspace {
         }
     }
 
+    /// Save the new scratch project's source identities before it can be recovered or exported again.
+    func saveSharedSourceLinks(_ version: SharedVersion) throws {
+        projectSession.markUserMutation()
+        syncManifestFromWorkspace(sharedVersion: version)
+        syncProjectExportConfigurationFromWorkspace()
+        try persistProjectSidecarsNow()
+    }
+
     /// Writes the manifest, export configuration, and the active kind's sidecar immediately.
     /// Callers sync the manifest and export configuration from workspace state first.
     private func persistProjectSidecarsNow() throws {
@@ -2328,7 +2336,7 @@ extension Workspace {
 
     /// Folds live workspace state (linked folder, media list, view state) back into the manifest,
     /// preserving stable media IDs by normalised path.
-    private func syncManifestFromWorkspace() {
+    private func syncManifestFromWorkspace(sharedVersion: SharedVersion? = nil) {
         guard var project = projectSession.activeProject else { return }
         var manifest = project.manifest
         manifest.modifiedAt = Date()
@@ -2344,7 +2352,7 @@ extension Workspace {
         let unresolved = projectSession.unresolvedMedia
         let missing = Set(missingFiles.map { LibraryPathKey.normalizedFilePath($0.path) })
         let individual = Set(individuallyAddedFiles.map { LibraryPathKey.normalizedFilePath($0.path) })
-        let items = UnresolvedProjectMedia.list(
+        var items = UnresolvedProjectMedia.list(
             existing: manifest.mediaItems,
             present: media.filter { !VirtualCopyKey.isCopy($0.path) },
             isKept: { unresolved.keeps($0) || missing.contains($0) },
@@ -2359,6 +2367,7 @@ extension Workspace {
             ref.addedIndividually = true
             return ref
         }
+        sharedVersion?.restoreSourceLinks(in: &items)
         manifest.mediaItems = items
         manifest.removedMedia = RemovedProjectMedia.list(removedMedia.map {
             RemovedProjectMedia(path: $0.path, addedIndividually: individuallyAddedFiles.contains($0))

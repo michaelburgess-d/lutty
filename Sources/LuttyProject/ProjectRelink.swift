@@ -171,6 +171,13 @@ extension ProjectManifest {
             $0.id != kept.id && LibraryPathKey.normalizedFilePath($0.absolutePath) == target
         }.map(\.id))
         mediaItems.removeAll { doubles.contains($0.id) }
+        if !doubles.isEmpty {
+            for i in mediaItems.indices {
+                if let parent = mediaItems[i].developedPictureID, doubles.contains(parent) {
+                    mediaItems[i].developedPictureID = kept.id
+                }
+            }
+        }
         if let selected = viewState.selectedMediaID, doubles.contains(selected) { viewState.selectedMediaID = kept.id }
         removedMedia.removeAll { $0.path == target }
     }
