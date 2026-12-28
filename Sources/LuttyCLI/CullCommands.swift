@@ -114,7 +114,7 @@ enum CullCommands {
             force: force,
             inputProfileForURL: inputProfileResolver(for: urls, state: state)
         )
-        let burstGroups = CullGrouper.group(urls: urls, analyses: analyses, sensitivity: .normal)
+        let burstGroups = CullGrouper.group(urls: urls, analyses: analyses, sensitivity: .normal, cameraStars: ratings(urls, state))
         let groupMap = groupLookup(from: burstGroups)
 
         let items: [[String: Any]] = urls.map { url in
@@ -168,7 +168,7 @@ enum CullCommands {
             force: false,
             inputProfileForURL: inputProfileResolver(for: urls, state: state)
         )
-        let burstGroups = CullGrouper.group(urls: urls, analyses: analyses, sensitivity: .normal)
+        let burstGroups = CullGrouper.group(urls: urls, analyses: analyses, sensitivity: .normal, cameraStars: ratings(urls, state))
         let groupMap = groupLookup(from: burstGroups)
         let rows = CullBrowsing.rows(filter, of: candidates(urls, analyses: analyses, groups: burstGroups, state: state),
                                      analyses: analyses, membership: CullBrowsing.membership(burstGroups))
@@ -291,6 +291,11 @@ enum CullCommands {
         ]
     }
 
+    private static func ratings(_ urls: [URL], _ state: WorkspaceState) -> [URL: Int] {
+        let stars = state.cameraStars
+        return Dictionary(urls.map { ($0, stars[$0.path] ?? 0) }) { first, _ in first }
+    }
+
     private static func groups(_ command: Invocation, state: WorkspaceState) async throws -> [String: Any] {
         let sensitivity = try parseSensitivity(command["sensitivity"])
         let urls = state.pictures.map { URL(fileURLWithPath: $0) }
@@ -300,7 +305,7 @@ enum CullCommands {
             force: false,
             inputProfileForURL: inputProfileResolver(for: urls, state: state)
         )
-        let burstGroups = CullGrouper.group(urls: urls, analyses: analyses, sensitivity: sensitivity)
+        let burstGroups = CullGrouper.group(urls: urls, analyses: analyses, sensitivity: sensitivity, cameraStars: ratings(urls, state))
 
         let groupEntries: [[String: Any]] = burstGroups.map { group in
             let members: [[String: Any]] = group.members.map { url in
@@ -317,6 +322,8 @@ enum CullCommands {
             return [
                 "id": group.id,
                 "best": group.bestURL.path,
+                "captureOrder": BestMoment.captureOrder(group, analyses: analyses).map(\.path),
+                "reason": BestMoment.reason(analyses[group.bestURL] ?? .failed(), stars: state.cameraStars[group.bestURL.path] ?? 0),
                 "members": members,
             ]
         }
@@ -342,10 +349,20 @@ enum CullCommands {
             force: false,
             inputProfileForURL: inputProfileResolver(for: urls, state: state)
         )
-        let burstGroups = CullGrouper.group(urls: urls, analyses: analyses, sensitivity: sensitivity)
+        let burstGroups = CullGrouper.group(urls: urls, analyses: analyses, sensitivity: sensitivity, cameraStars: ratings(urls, state))
 
-        let changes = CullActions.autoPickChanges(candidates(urls, analyses: analyses, groups: burstGroups, state: state),
-                                                  overwrite: overwrite)
+        let changes: [URL: MediaMark]
+        if let path = command["keep"] {
+            guard !overwrite else { throw CLIError.usage("Choose --keep FILE or --overwrite.") }
+            let url = URL(fileURLWithPath: WorkspaceState.path(path))
+            guard let group = burstGroups.first(where: { $0.members.contains(url) }) else {
+                throw CLIError.usage("Choose a frame listed by media cull groups.")
+            }
+            changes = BestMoment.keep(url, in: group) { state.mark(for: $0.path) }
+        } else {
+            changes = CullActions.autoPickChanges(candidates(urls, analyses: analyses, groups: burstGroups, state: state),
+                                                   overwrite: overwrite)
+        }
 
         let sortedChanges = changes.keys.sorted { $0.path < $1.path }
         let changeEntries: [[String: Any]] = sortedChanges.compactMap { url in
@@ -392,7 +409,7 @@ enum CullCommands {
             force: false,
             inputProfileForURL: inputProfileResolver(for: urls, state: state)
         )
-        let burstGroups = CullGrouper.group(urls: urls, analyses: analyses, sensitivity: sensitivity)
+        let burstGroups = CullGrouper.group(urls: urls, analyses: analyses, sensitivity: sensitivity, cameraStars: ratings(urls, state))
         let photoCandidates = candidates(urls, analyses: analyses, groups: burstGroups, state: state)
         let existingPickCount = photoCandidates.count { $0.mark == .pick && MediaFormats.isStill($0.id) }
         let changes = CullActions.suggestChanges(photoCandidates, analyses: analyses, count: count)

@@ -126,6 +126,8 @@ public actor ArrivalDraftWorker {
     private var growingRetries: [String: Int] = [:]
     private var queue: [ArrivalWorkerSource] = []
     private var activeJob: (id: UUID, source: ArrivalWorkerSource, task: Task<Void, Never>)?
+    private var retryAlone = Set<ArrivalWorkerSource>()
+    private var activeOthers: [ArrivalWorkerSource] = []
     private var requeueActiveOnCancel = false
 
     public init(dependencies: Dependencies, timing: Timing = Timing()) { self.deps = dependencies; self.timing = timing }
@@ -459,6 +461,7 @@ public actor ArrivalDraftWorker {
     private func cancelWork(matching predicate: (ArrivalWorkerSource) -> Bool) {
         for (source, entry) in debounceTasks where predicate(source) { entry.task.cancel(); debounceTasks.removeValue(forKey: source) }
         queue.removeAll(where: predicate)
+        if activeOthers.contains(where: predicate) { requeueActiveOnCancel = true; activeJob?.task.cancel() }
         if let active = activeJob, predicate(active.source) { requeueActiveOnCancel = false; active.task.cancel() }
     }
 
@@ -466,6 +469,11 @@ public actor ArrivalDraftWorker {
         guard !isStopped, !isPaused, activeJob == nil, !queue.isEmpty else { return }
         let next = queue.removeFirst()
         guard isSourceEnabled(next) else { kickQueue(); return }
+        // Include sources still settling in the same arrival window. Keep their own
+        // events queued so a disconnect or a later file always gets another scan.
+        activeOthers = retryAlone.remove(next) == nil
+            ? (queue + Array(debounceTasks.keys)).filter { $0 != next && isSourceEnabled($0) }
+            : []
         let jobID = UUID()
         requeueActiveOnCancel = false
         activeJob = (id: jobID, source: next, task: Task(priority: .utility) { [weak self] in
@@ -483,7 +491,7 @@ public actor ArrivalDraftWorker {
 
     private func runJob(id: UUID, source: ArrivalWorkerSource) async {
         let key = Self.sourceKey(for: source, volumeUUID: deps.volumeUUID)
-        let outcome = await Self.execute(source, sourceKey: key, retriesSoFar: growingRetries[key] ?? 0, deps: deps, timing: timing)
+        let outcome = await Self.execute(source, others: activeOthers, sourceKey: key, retriesSoFar: growingRetries[key] ?? 0, deps: deps, timing: timing)
         await finishJob(id: id, source: source, outcome: outcome)
     }
 
@@ -496,22 +504,21 @@ public actor ArrivalDraftWorker {
         }
     }
 
-    private nonisolated static func execute(
-        _ source: ArrivalWorkerSource, sourceKey: String, retriesSoFar: Int, deps: Dependencies, timing: Timing
-    ) async -> JobOutcome {
-        let now = deps.now(), sinceDate: Date?, makeRoll: @Sendable () async throws -> ArrivalRollScan
+    private nonisolated static func input(_ source: ArrivalWorkerSource, deps: Dependencies, timing: Timing) -> ArrivalInput? {
+        let sourceKey = Self.sourceKey(for: source, volumeUUID: deps.volumeUUID)
+        let sinceDate: Date?, makeRoll: @Sendable () async throws -> ArrivalRollScan
         switch source {
         case .card(let volume):
-            guard !ArrivalDraftPlanner.looksLikeDroneCard(volume) else { return .nothing(sourceKey: sourceKey) }
+            guard !ArrivalDraftPlanner.looksLikeDroneCard(volume) else { return nil }
             sinceDate = nil; makeRoll = { ArrivalRollScan(roll: deps.cardRoll(volume)) }
         case .iphone:
-            guard let saved = deps.store.photoSince("iphone") else { return .nothing(sourceKey: sourceKey) }
+            guard let saved = deps.store.photoSince("iphone") else { return nil }
             sinceDate = saved; makeRoll = { ArrivalRollScan(roll: deps.photos.iPhone()) }
         case .photos:
-            guard deps.photos.access().canRead, let saved = deps.store.photoSince("photos") else { return .nothing(sourceKey: sourceKey) }
-            sinceDate = saved; makeRoll = { ArrivalRollScan(roll: deps.photos.photos(.init(limit: 500, kind: .photo, sinceDate: saved))) }
+            guard deps.photos.access().canRead, let saved = deps.store.photoSince("photos") else { return nil }
+            sinceDate = saved; makeRoll = { ArrivalRollScan(roll: deps.photos.photos(.init(limit: 500, sinceDate: saved))) }
         case .folder(let folderURL):
-            guard deps.store.isFolderInitialised(sourceKey) else { return .nothing(sourceKey: sourceKey) }
+            guard deps.store.isFolderInitialised(sourceKey) else { return nil }
             sinceDate = nil
             makeRoll = {
                 let roll = try await FolderArrivalRoll.scan(folder: folderURL, settleInterval: timing.settleInterval)
@@ -519,14 +526,23 @@ public actor ArrivalDraftWorker {
             }
         }
 
+        return ArrivalInput(kind: source.kind, key: sourceKey, since: sinceDate, scan: makeRoll)
+    }
+
+    private nonisolated static func execute(
+        _ source: ArrivalWorkerSource, others: [ArrivalWorkerSource], sourceKey: String, retriesSoFar: Int, deps: Dependencies, timing: Timing
+    ) async -> JobOutcome {
+        guard let first = input(source, deps: deps, timing: timing) else { return .nothing(sourceKey: sourceKey) }
+        let additional = others.compactMap { input($0, deps: deps, timing: timing) }
+        let now = deps.now()
         let ignoreGrowing = retriesSoFar >= timing.maxGrowingRetries
         let wasNotified = deps.store.snapshot().sourceFailures[sourceKey]?.reportedNotice ?? false
         do {
             let result = try await ArrivalDraftRunner.prepare(
                 source: source.kind, sourceKey: sourceKey, store: deps.store, history: deps.history, marks: deps.marks,
-                sinceDate: sinceDate, ignoreGrowing: ignoreGrowing, dryRun: false, now: now,
+                sinceDate: first.since, ignoreGrowing: ignoreGrowing, dryRun: false, now: now,
                 canOpenFile: deps.canOpenFile, describeError: { deps.describeError($0, source.kind) },
-                makeRoll: makeRoll, draftExists: deps.draftExists, createDraft: deps.createDraft
+                wholeShoot: true, additional: additional, makeRoll: first.scan, draftExists: deps.draftExists, createDraft: deps.createDraft
             )
             if let draft = result.draft, result.created { return .created(draft, sourceKey: sourceKey) }
             if result.plan.reason == .growing { return .growing(sourceKey: sourceKey, exhausted: ignoreGrowing) }
@@ -543,6 +559,13 @@ public actor ArrivalDraftWorker {
 
     private func finishJob(id: UUID, source: ArrivalWorkerSource, outcome: JobOutcome) async {
         guard activeJob?.id == id else { return }
+        if case .failed = outcome, !activeOthers.isEmpty, !isStopped, isSourceEnabled(source) {
+            // A locked phone must not strand a readable card until its next insertion.
+            retryAlone.insert(source)
+            queue.removeAll { $0 == source }
+            queue.insert(source, at: 0)
+        }
+        activeOthers = []
         let shouldRequeue = requeueActiveOnCancel
         requeueActiveOnCancel = false; activeJob = nil
 

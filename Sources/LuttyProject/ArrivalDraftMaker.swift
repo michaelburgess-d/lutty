@@ -183,9 +183,9 @@ public enum ArrivalDraftMaker: Sendable {
 
     public static func describe(
         sourcePhrase: String, photoCount: Int, fiveStarOnly: Bool,
-        look: ArrivalLookChoice, target: ArrivalTargetChoice, skippedIncompleteCount: Int = 0
+        look: ArrivalLookChoice, target: ArrivalTargetChoice, skippedIncompleteCount: Int = 0, shoot: Bool = false
     ) -> (asked: String, decided: String, ready: Bool, missing: [String]) {
-        let noun = photoCount == 1 ? "photo" : "photos"
+        let noun = shoot ? (photoCount == 1 ? "capture" : "captures") : (photoCount == 1 ? "photo" : "photos")
         let asked = "\(photoCount) new \(fiveStarOnly ? "five-star " : "")\(noun) from \(sourcePhrase)"
 
         var missingFields: [String] = [], missingReasons: [String] = []
@@ -246,14 +246,21 @@ public enum ArrivalDraftMaker: Sendable {
     /// `edits.sqlite`, and the destination saved in `export.json`.
     public static func createDraft(
         sourceTitle: String, sourcePhrase: String, media: [URL], starredPaths: Set<String> = [],
+        companions: [URL] = [], offsets: [Int] = [], ratings: [Int] = [], suggestionLimit: Int? = nil, reel: Bool = false,
         fiveStarOnly: Bool, skippedIncompleteCount: Int = 0, projectID: UUID,
         look: ArrivalLookChoice, target: ArrivalTargetChoice, now: Date = Date(),
         draftsDirectory: URL = ProjectDraftStore.draftsDirectory()
     ) async throws -> PreparedArrivalDraft {
         let name = makeDraftName(sourceTitle: sourceTitle, now: now)
-        let description = describe(
+        let primary = media.map(\.standardizedFileURL)
+        let finish: ArrivalFinish
+        if let suggestionLimit {
+            finish = try await ArrivalFinish.prepare(primary, offsets: offsets, ratings: ratings, starred: starredPaths,
+                limit: suggestionLimit, target: target, reel: reel)
+        } else { finish = ArrivalFinish() }
+        var description = describe(
             sourcePhrase: sourcePhrase, photoCount: media.count, fiveStarOnly: fiveStarOnly,
-            look: look, target: target, skippedIncompleteCount: skippedIncompleteCount
+            look: look, target: target, skippedIncompleteCount: skippedIncompleteCount, shoot: suggestionLimit != nil
         )
         var exportConfiguration = ProjectExportConfiguration.newProject(.mediaEdit)
         if case .preset(let presetID, _, _, let fillsFrame) = target {
@@ -263,14 +270,21 @@ public enum ArrivalDraftMaker: Sendable {
             exportConfiguration.mediaEdit.dpi = nil
         }
 
-        let standardizedMedia = media.map(\.standardizedFileURL)
-        let metadata = ProjectDraftMetadata(asked: description.asked, decided: description.decided, ready: description.ready)
+        let standardizedMedia = primary + companions.map(\.standardizedFileURL)
+        if suggestionLimit != nil {
+            description.decided += " Kept \(companions.count) companion files. " + finish.explanation
+        }
+        var metadata = ProjectDraftMetadata(asked: description.asked, decided: description.decided, ready: description.ready)
 
+        metadata.finishMakes = finish.makes
+        let order = finish.picks.map { LibraryPathKey.normalizedFilePath($0.path) }
+        let originals = Set(primary)
+        let picked = suggestionLimit == nil ? starredPaths : Set(order)
         let packageURL = try await ProjectDraftStore.create(
             name: name, media: standardizedMedia, metadata: metadata, projectID: projectID,
             copiesMedia: true, exportConfiguration: exportConfiguration, draftsDirectory: draftsDirectory
         ) { opened in
-            var upsertEdits: [String: LibrarySnapshot.Edit] = [:]
+            var upsertEdits = finish.edits
             var upsertMarks: [String: MediaMark] = [:]
             var styles: [String]?
 
@@ -288,9 +302,11 @@ public enum ArrivalDraftMaker: Sendable {
 
             for url in standardizedMedia {
                 let key = LibraryPathKey.normalizedFilePath(url.path)
-                if starredPaths.contains(key) { upsertMarks[key] = .pick }
-                if let styleLayer {
-                    var edit = LibrarySnapshot.Edit()
+                if picked.contains(key) { upsertMarks[key] = .pick }
+                else if suggestionLimit != nil { upsertMarks[key] = .unmarked }
+                // An edited JPEG would stop being hidden behind its RAW in PicturePairs.
+                if let styleLayer, originals.contains(url) {
+                    var edit = upsertEdits[key] ?? LibrarySnapshot.Edit()
                     edit.input = PreviewMedia.defaultInput(for: url, inherited: nil).rawValue
                     edit.styleLayers = [styleLayer]
                     upsertEdits[key] = edit
@@ -298,7 +314,9 @@ public enum ArrivalDraftMaker: Sendable {
             }
             if !upsertEdits.isEmpty || !upsertMarks.isEmpty || styles != nil {
                 try await opened.libraryStore.saveMutations(LibraryMutationBatch(
-                    upsertEdits: upsertEdits, upsertMarks: upsertMarks, styles: styles
+                    upsertEdits: upsertEdits, upsertMarks: upsertMarks, styles: styles,
+                    profileGridOrder: order.isEmpty ? nil : .some([CameraClocks.finishOrderKey: order]),
+                    cameraClocks: finish.clocks.isEmpty ? nil : .some(finish.clocks.stored)
                 ))
             }
 

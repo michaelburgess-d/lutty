@@ -38,6 +38,34 @@ struct BatchCullingTests {
         )
     }
 
+    @Test func bestMomentComparesTheWholeGroupAndKeepsCaptureOrder() throws {
+        let files = (0..<3).map { URL(fileURLWithPath: "/group/\($0).jpg") }
+        let analyses = Dictionary(uniqueKeysWithValues: files.enumerated().map { i, file in
+            let faces = (0..<2).map { person in
+                CullFace(boundingBox: CGRect(x: 0.2 + Double(person) * 0.4, y: 0.4, width: 0.2, height: 0.2),
+                         leftEyeEAR: 0.3, rightEyeEAR: 0.3, eyesClosed: i == person,
+                         yawDegrees: 0, pitchDegrees: 0, cornerLift: 0.6)
+            }
+            return (file, CullAnalysis(sharpnessScore: 0.8, faceSharpnessScore: 0.8, isBlurry: false,
+                clippedHighlights: 0, crushedShadows: 0, meanLuminance: 0.5, isOverexposed: false, isUnderexposed: false,
+                faces: faces, compositeScore: i == 2 ? 0.75 : 0.9, featurePrintData: Data([UInt8(i)]),
+                captureDate: Date(timeIntervalSince1970: Double(i))))
+        })
+        let groups = CullGrouper.group(urls: files, analyses: analyses, distance: { _, _ in 0.1 }, cameraStars: [files[0]: 4])
+        let group = try #require(groups.first)
+        #expect(group.bestURL == files[2])
+        #expect(BestMoment.captureOrder(group, analyses: analyses) == files)
+        let pictures = CullBrowsing.candidates(files, analyses: analyses, bursts: CullBrowsing.burstKeys(groups),
+            stars: { $0 == files[0] ? 4 : 0 }, mark: { _ in .unmarked })
+        #expect(CullActions.autoPickChanges(pictures) == [files[2]: .pick])
+        let changes = BestMoment.keep(files[1], in: group) { $0 == files[2] ? .pick : .unmarked }
+        #expect(changes == [files[2]: .unmarked, files[1]: .pick])
+        let motion = Self.makeSyntheticAnalysis(tag: "blur", score: 0.9, captureDate: nil, issues: (true, false, false))
+        let action = Self.makeSyntheticAnalysis(tag: "sharp", score: 0.7, captureDate: nil)
+        #expect(BestMoment.score(action, stars: 0) > BestMoment.score(motion, stars: 4))
+        #expect(BestMoment.score(action, stars: 2) > BestMoment.score(action, stars: 0))
+    }
+
     @Test func grouperClustersPairsExcludesOutlierAndCapsDiameter() {
         let baseDate = Date(timeIntervalSince1970: 1_700_000_000)
         let a1 = URL(fileURLWithPath: "/shoot/a1.jpg")

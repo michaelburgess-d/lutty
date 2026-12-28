@@ -3,7 +3,7 @@ import Foundation
 import LuttyFoundation
 
 public enum ArrivalSelectionReason: String, Codable, Equatable, Sendable {
-    case fiveStars = "five-stars", newest, alreadyHandled = "already-handled", alreadySent = "already-sent", noPhotos = "no-photos", tooOld = "too-old", growing
+    case shoot, fiveStars = "five-stars", newest, alreadyHandled = "already-handled", alreadySent = "already-sent", noPhotos = "no-photos", tooOld = "too-old", growing
 }
 
 public struct ArrivalPlan: Equatable, Sendable {
@@ -38,7 +38,7 @@ public struct ArrivalPlan: Equatable, Sendable {
         case .alreadySent: "Every new photo from \(source.phrase) was already sent."
         case .alreadyHandled: "Every photo from \(source.phrase) has already been handled."
         case .noPhotos: "No usable photos were found in \(source.phrase)."
-        case .fiveStars, .newest: ""
+        case .shoot, .fiveStars, .newest: ""
         }
     }
 }
@@ -78,15 +78,16 @@ public enum ArrivalDraftPlanner: Sendable {
         "folder:\(folder.resolvingSymlinksInPath().standardizedFileURL.path)"
     }
 
-    /// Chooses the newest five-star photos (up to `limit`, at most 10), or the newest photo when none has five stars.
+    /// A whole shoot keeps all eligible captures for later ranking. Quick preparation takes
+    /// only the newest five-star photos, or one recent photo when none has five stars.
     public static func plan(
         items: [RollItem], marks: [RollItem.ID: MediaMark],
         handled: Set<RollItem.ID>, alreadySent: Set<RollItem.ID>,
         limit: Int = maximumPhotosPerDraft,
         sinceDate: Date? = nil, firstCardCutoff: CameraClock? = nil, cardEvictedThrough: CameraClock? = nil,
-        growingCount: Int = 0, ignoreGrowing: Bool = false
+        growingCount: Int = 0, ignoreGrowing: Bool = false, wholeShoot: Bool = false
     ) -> ArrivalPlan {
-        let photos = items.filter { $0.kind == .photo }
+        let photos = wholeShoot ? items : items.filter { $0.kind == .photo }
         var usable: [RollItem] = [], oldPassedOver: [RollItem] = []
         var sawHandled = false, skippedSent = 0, skippedUnsupported = 0, skippedOld = 0
 
@@ -120,11 +121,11 @@ public enum ArrivalDraftPlanner: Sendable {
 
         let maxCount = max(1, min(maximumPhotosPerDraft, limit))
         let starred = usable.filter { MediaMark(chosen: marks[$0.id], cameraStars: $0.rating) == .pick }
-        let chosen = starred.isEmpty ? [usable[0]] : Array(starred.prefix(maxCount))
+        let chosen = wholeShoot ? usable : starred.isEmpty ? [usable[0]] : Array(starred.prefix(maxCount))
         let chosenIDs = Set(chosen.map(\.id))
         return ArrivalPlan(
             chosen: chosen, passedOver: usable.filter { !chosenIDs.contains($0.id) } + oldPassedOver,
-            reason: starred.isEmpty ? .newest : .fiveStars,
+            reason: wholeShoot ? .shoot : starred.isEmpty ? .newest : .fiveStars,
             skippedGrowingCount: growingCount, skippedUnsupportedCount: skippedUnsupported,
             skippedAlreadySentCount: skippedSent, skippedTooOldCount: skippedOld
         )
@@ -150,7 +151,7 @@ public struct FolderSettledScan: Equatable, Sendable {
     public init(settled: [URL], growing: [URL]) { self.settled = settled; self.growing = growing }
 }
 
-/// Scans a local folder for still photos, pairing RAW+JPEG like `ReceivedRoll`, computing content fingerprints
+/// Scans a local folder for photos and clips, pairing RAW+JPEG like `ReceivedRoll`, computing content fingerprints
 /// on demand off the main actor, and skipping files still being written. Never writes to the folder.
 public final class FolderArrivalRoll: CameraRoll {
     private struct Shot: Sendable {
@@ -158,7 +159,7 @@ public final class FolderArrivalRoll: CameraRoll {
         var files: [(url: URL, kind: CardFile.Kind)]
     }
 
-    private static let photoExtensions: Set<String> = ["jpg", "jpeg", "hif", "heif", "heic", "arw", "png", "tif", "tiff"]
+    private static let mediaExtensions: Set<String> = ["mov", "mp4", "m4v", "jpg", "jpeg", "hif", "heif", "heic", "arw", "png", "tif", "tiff"]
     private static let fingerprintEdgeBytes = 64 * 1024
 
     public let folder: URL
@@ -260,7 +261,7 @@ public final class FolderArrivalRoll: CameraRoll {
         ).map(\.standardizedFileURL).sorted { $0.path < $1.path }
 
         let firstPass: [(URL, FileStatIdentity)] = children.compactMap { url in
-            guard photoExtensions.contains(url.pathExtension.lowercased()),
+            guard mediaExtensions.contains(url.pathExtension.lowercased()),
                   let info = FileStatIdentity.stat(at: url), (info.mode & S_IFMT) == S_IFREG else { return nil }
             return (url, info)
         }
@@ -289,10 +290,11 @@ public final class FolderArrivalRoll: CameraRoll {
         guard let info = FileStatIdentity.stat(at: url), (info.mode & S_IFMT) == S_IFREG else { return nil }
         let stem = url.deletingPathExtension().lastPathComponent
         let taken = CameraClock(fileDate: Date(timeIntervalSince1970: Double(info.mtimeSeconds) + Double(info.mtimeNanoseconds) / 1e9))
+        let clip = ["mov", "mp4", "m4v"].contains(url.pathExtension.lowercased())
         return (RollItem(
-            id: RollItem.id(name: stem, taken: taken), name: stem, kind: .photo, taken: taken,
-            hasRAW: false, hasJPEG: true, bytes: UInt64(max(0, info.size)), canOpen: true
-        ), .jpeg)
+            id: RollItem.id(name: stem, taken: taken), name: stem, kind: clip ? .clip : .photo, taken: taken,
+            hasRAW: false, hasJPEG: !clip, bytes: UInt64(max(0, info.size)), canOpen: true
+        ), clip ? .movie : .jpeg)
     }
 
     private func chosenFiles(_ item: RollItem, _ which: RollFile) throws -> [(url: URL, kind: CardFile.Kind)] {
@@ -351,6 +353,10 @@ public struct ArrivalDraftRequest: Sendable {
     public var sourceKey: String
     public var items: [RollItem]
     public var files: [URL]
+    public var companions: [URL] = []
+    public var offsets: [Int] = []
+    public var sourceTitles: [String] = []
+    public var suggestionLimit = ArrivalDraftPlanner.maximumPhotosPerDraft
     public var projectID: UUID
     public var reason: ArrivalSelectionReason
     public var skippedGrowingCount: Int
@@ -430,10 +436,24 @@ public enum ArrivalDraftRunner: Sendable {
         ignoreGrowing: Bool = false, dryRun: Bool = false, now: Date = Date(),
         canOpenFile: @escaping @Sendable (URL) -> Bool = { _ in true },
         describeError: @escaping @Sendable (any Error) -> String = { $0.localizedDescription },
+        wholeShoot: Bool = false, additional: [ArrivalInput] = [],
         makeRoll: @escaping @Sendable () async throws -> ArrivalRollScan,
         draftExists: @escaping @Sendable (UUID) async -> Bool,
         createDraft: @escaping @Sendable (ArrivalDraftRequest) async throws -> ArrivalCreatedDraft
     ) async throws -> ArrivalPrepareResult {
+        if wholeShoot || !additional.isEmpty {
+            let first = ArrivalInput(kind: source, key: sourceKey, since: sinceDate, scan: makeRoll)
+            do {
+                return try await prepareShoot([first] + additional, store: store, history: history, marks: marks,
+                    limit: limit, cutoff: firstCardCutoff, ignoreGrowing: ignoreGrowing, dryRun: dryRun, now: now,
+                    canOpenFile: canOpenFile, draftExists: draftExists, createDraft: createDraft)
+            } catch {
+                if !dryRun {
+                    recordFailure(error, source: source, sourceKey: sourceKey, store: store, describeError: describeError, now: now)
+                }
+                throw error
+            }
+        }
         if dryRun {
             let scan = try await makeRoll(), items = try await listAll(from: scan.roll), snap = store.snapshot()
             let cardCutoff = (source == .card && !snap.seenCards.contains(sourceKey))
@@ -539,11 +559,11 @@ public enum ArrivalDraftRunner: Sendable {
         }
     }
 
-    private static func buildPlan(
+    static func buildPlan(
         items: [RollItem], roll: any CameraRoll, snapshot: ArrivalRecordSnapshot,
         history: any RollHistory, marks: any RollMarks, limit: Int,
         sinceDate: Date?, firstCardCutoff: CameraClock?, cardEvictedThrough: CameraClock?,
-        growingCount: Int, ignoreGrowing: Bool
+        growingCount: Int, ignoreGrowing: Bool, wholeShoot: Bool = false
     ) async -> ArrivalPlan {
         let savedMarks = await marks.all()
         let alreadySent = Set(items.map(\.id)).subtracting(await history.isNew(items))
@@ -559,7 +579,7 @@ public enum ArrivalDraftRunner: Sendable {
         return ArrivalDraftPlanner.plan(
             items: items, marks: savedMarks, handled: handled, alreadySent: alreadySent,
             limit: limit, sinceDate: sinceDate, firstCardCutoff: firstCardCutoff,
-            cardEvictedThrough: cardEvictedThrough, growingCount: growingCount, ignoreGrowing: ignoreGrowing
+            cardEvictedThrough: cardEvictedThrough, growingCount: growingCount, ignoreGrowing: ignoreGrowing, wholeShoot: wholeShoot
         )
     }
 

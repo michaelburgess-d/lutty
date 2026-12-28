@@ -51,6 +51,30 @@ private struct CullOverlayContent: View {
                             .strokeBorder(LuttyTheme.divider, lineWidth: 1)
                     }
                     .frame(maxWidth: .infinity, alignment: .trailing)
+                    if let group, let best = cull.analyses[group.bestURL] {
+                        let frames = BestMoment.captureOrder(group, analyses: cull.analyses)
+                        if frames.count > 1, let index = frames.firstIndex(of: current) {
+                            HStack {
+                                Button("Best Moment") { workspace.chooseMedia(group.bestURL, modifiers: []) }
+                                    .help(BestMoment.reason(best, stars: workspace.cameraStars(of: group.bestURL)))
+                                Slider(value: Binding(get: { Double(index) }, set: { value in
+                                    workspace.chooseMedia(frames[Int(value.rounded())], modifiers: [])
+                                }), in: 0...Double(frames.count - 1), step: 1)
+                                .accessibilityLabel("Burst in capture order")
+                                Text("\(index + 1) / \(frames.count)").monospacedDigit()
+                                Button("Keep This Frame") {
+                                    let changes = BestMoment.keep(current, in: group) { workspace.workflow.mark(for: $0) }
+                                    if workspace.applyMarkChanges(changes, label: "Choose Best Moment") {
+                                        workspace.reportWorkflowStatus("Kept this frame. Press ⌘Z to undo.")
+                                    }
+                                }
+                                .help("Replace the picks in this burst. The camera ratings and originals stay untouched.")
+                                .disabled(!workspace.libraryMarksLoaded)
+                            }
+                            .padding(6)
+                            .background(LuttyTheme.panel, in: RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius))
+                        }
+                    }
                     Spacer(minLength: 0)
                     HStack {
                         Spacer(minLength: 0)

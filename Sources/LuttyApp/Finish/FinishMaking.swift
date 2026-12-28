@@ -110,7 +110,8 @@ extension FinishScreen {
     }
 
     func readMakes() {
-        makes = FinishMakes(saved: defaults?.stringArray(forKey: Self.makesKey))
+        let draft = workspace.activeProjectRepresentedURL.flatMap { try? ProjectDraftStore.readMetadata(in: $0) }
+        makes = FinishMakes(saved: draft?.finishMakes ?? defaults?.stringArray(forKey: Self.makesKey))
         slideFrame = defaults?.string(forKey: Self.slideKey).flatMap(CarouselFrame.init(rawValue:)) ?? .feed4x5
         reelStyle = defaults?.string(forKey: Self.reelStyleKey).flatMap(UnifyStyle.init(rawValue:)) ?? .slideshow
         reelShape = defaults?.string(forKey: Self.reelShapeKey).flatMap(UnifyCanvas.init(rawValue:)) ?? .portrait1080

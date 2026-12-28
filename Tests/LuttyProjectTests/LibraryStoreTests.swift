@@ -12,6 +12,20 @@ import Testing
 
 @Suite(.fastTest, .timeLimit(.minutes(1)))
 struct LibraryStoreTests {
+    @Test func arrivalPicksOneBracketMemberAndKeepsTheClipInCaptureOrder() {
+        let files = ["short.arw", "clip.mov", "middle.arw", "long.arw"].map { URL(fileURLWithPath: "/shoot/" + $0) }
+        let a = CullAnalysis(sharpnessScore: 0.9, isBlurry: false, clippedHighlights: 0, crushedShadows: 0,
+                             meanLuminance: 0.5, isOverexposed: false, isUnderexposed: false, compositeScore: 0.9)
+        let analyses = Dictionary(uniqueKeysWithValues: files.map { ($0, a) })
+        let bursts = [files[0]: "hdr", files[2]: "hdr", files[3]: "hdr"]
+        let picks = ArrivalFinish.select(files, analyses: analyses, stars: [:], starred: [], bursts: bursts,
+                                         references: [files[2]], limit: 2)
+        #expect(picks == [files[1], files[2]])
+        let override = ArrivalFinish.select(files, analyses: analyses, stars: [:], starred: [files[0].path],
+                                            bursts: bursts, references: [files[2]], limit: 2)
+        #expect(override == [files[0], files[1]])
+    }
+
     // MARK: - Opening
 
     @Test func freshDatabaseUsesWALApplicationIDPermissionsAndRejectsSymlinks() async throws {

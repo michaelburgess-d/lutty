@@ -40,6 +40,7 @@ public struct CullFace: Codable, Equatable, Sendable {
     public let eyesClosed: Bool
     public let yawDegrees: Float?
     public let pitchDegrees: Float?
+    public let cornerLift: Float?
 
     public init(
         boundingBox: CGRect,
@@ -48,7 +49,7 @@ public struct CullFace: Codable, Equatable, Sendable {
         rightEyeEAR: Float? = nil,
         eyesClosed: Bool = false,
         yawDegrees: Float? = nil,
-        pitchDegrees: Float? = nil
+        pitchDegrees: Float? = nil, cornerLift: Float? = nil
     ) {
         self.boundingBox = boundingBox
         self.captureQuality = captureQuality
@@ -57,10 +58,11 @@ public struct CullFace: Codable, Equatable, Sendable {
         self.eyesClosed = eyesClosed
         self.yawDegrees = yawDegrees
         self.pitchDegrees = pitchDegrees
+        self.cornerLift = cornerLift
     }
 
     private enum CodingKeys: String, CodingKey {
-        case boundingBox, captureQuality, leftEyeEAR, rightEyeEAR, eyesClosed, yawDegrees, pitchDegrees
+        case boundingBox, captureQuality, leftEyeEAR, rightEyeEAR, eyesClosed, yawDegrees, pitchDegrees, cornerLift
     }
 
     public init(from decoder: Decoder) throws {
@@ -71,6 +73,7 @@ public struct CullFace: Codable, Equatable, Sendable {
         rightEyeEAR = try container.decodeIfPresent(Float.self, forKey: .rightEyeEAR)
         eyesClosed = try container.decode(Bool.self, forKey: .eyesClosed)
         yawDegrees = try container.decodeIfPresent(Float.self, forKey: .yawDegrees)
+        cornerLift = try container.decodeIfPresent(Float.self, forKey: .cornerLift)
         pitchDegrees = try container.decodeIfPresent(Float.self, forKey: .pitchDegrees)
     }
 
@@ -92,7 +95,7 @@ public struct CullFace: Codable, Equatable, Sendable {
 
 /// Cached, per-asset quality and feature-print analysis produced by `CullAnalyzer`.
 public struct CullAnalysis: Codable, Equatable, Sendable {
-    public static let currentVersion = 4
+    public static let currentVersion = 5
 
     public let version: Int
     /// Neural aesthetics score in `[-1, 1]` on macOS 15+, or `nil` on macOS 14 / fallback.

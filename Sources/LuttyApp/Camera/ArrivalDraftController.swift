@@ -181,8 +181,11 @@ final class ArrivalDraftController: ObservableObject {
                     ? LibraryPathKey.normalizedFilePath(url.standardizedFileURL.path) : nil
             })
             let prepared = try await ArrivalDraftMaker.createDraft(
-                sourceTitle: request.source.title, sourcePhrase: request.source.phrase,
+                sourceTitle: request.sourceTitles.count > 1 ? "Mixed shoot" : request.source.title,
+                sourcePhrase: request.sourceTitles.count > 1 ? request.sourceTitles.joined(separator: " and ") : request.source.phrase,
                 media: request.files, starredPaths: starredPaths,
+                companions: request.companions, offsets: request.offsets, ratings: request.items.map(\.rating),
+                suggestionLimit: request.reason == .shoot ? request.suggestionLimit : nil, reel: false,
                 fiveStarOnly: request.reason == .fiveStars, skippedIncompleteCount: request.skippedGrowingCount,
                 projectID: request.projectID, look: look, target: target, now: request.now, draftsDirectory: draftsDir
             )
@@ -195,7 +198,7 @@ final class ArrivalDraftController: ObservableObject {
         return ArrivalDraftWorker(dependencies: ArrivalDraftWorker.Dependencies(
             store: store, history: services.history, marks: services.marks,
             watcher: services.watcher, cardRoll: { volume in services.cardRoll([volume]) }, photos: services.photos,
-            canOpenFile: { GradeEngine.isStill($0) },
+            canOpenFile: { GradeEngine.isStill($0) || GradeEngine.isVideo($0) },
             draftExists: { ArrivalDraftMaker.projectExists(id: $0, draftsDirectory: draftsDir, projectsDirectory: projectsDir) },
             createDraft: createDraft,
             describeError: { FailureText.cameraReason(for: $0, doing: "prepare a draft from \($1.phrase)") },
