@@ -20,6 +20,7 @@ struct CullInspectorControls: View {
         }
         suggestTen(summary)
         bestOfBursts
+        CullRawProofControl(workspace: workspace)
         rejectBad
         LuttyDisclosure("Options", id: "media.cull.options", level: .group) { options }
         TutorialStartLink(guide: .dayOutToPost, workspace: workspace)
