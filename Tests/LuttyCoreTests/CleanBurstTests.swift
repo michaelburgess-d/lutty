@@ -1,3 +1,4 @@
+import Foundation
 import LuttyFoundation
 import LuttyTestSupport
 import Testing
@@ -52,6 +53,65 @@ struct CleanBurstTests {
         #expect(result.motionPixels == 0)
         let uncovered = r == 0 ? width - 1 : 0
         #expect(result.pixels[uncovered] == frames[r][uncovered])
+    }
+
+    @Test func nightNeedsRepeatedShortFramesAndAnUnbrokenSequence() {
+        func capture(_ number: Int, _ seconds: Double) -> MediaGrouping.Item {
+            var facts = MediaMetadata()
+            facts.captureDate = Date(timeIntervalSinceReferenceDate: 100)
+            facts.make = "SONY"
+            facts.model = "ILCE-7CM2"
+            facts.lens = "35mm"
+            facts.pixelSize = .init(width: 64, height: 36)
+            facts.iso = 800
+            facts.aperture = 4
+            facts.focalLength = 35
+            facts.shutterSeconds = seconds
+            return MediaGrouping.Item(url: URL(fileURLWithPath: "/card/DSC0\(number).ARW"), metadata: facts)
+        }
+        let a = capture(1001, 1 / 125), b = capture(1002, 1 / 125), c = capture(1003, 1 / 30)
+        let groups = SonyExposureBracket.nightBursts(in: [c, a, b])
+        #expect(groups.map { $0.map(\.url) } == [[a.url, b.url, c.url]])
+        #expect(SonyExposureBracket.nightBursts(in: [b, c]).isEmpty)
+        #expect(SonyExposureBracket.nightBursts(in: [a, b, capture(1004, 1 / 30)]).isEmpty)
+        #expect(SonyExposureBracket.nightBursts(in: [a, b, c, capture(1004, 1 / 500)]).isEmpty)
+    }
+
+    @Test(arguments: [Float(1), Float(4)])
+    func nativeCleanAndNightRefineShiftAndProtectMovement(ratio: Float) throws {
+        typealias Burst = RawBurstDevelopment
+        let ratios: [Float] = [1, 1, ratio]
+        var frames = ratios.indices.map { i in
+            frame(i, dx: i, dy: i).map { sample -> Burst.Pixel in
+                let v = sample * ratios[i]
+                return Burst.Pixel(Float16(min(1, v.x)), Float16(min(1, v.y)), Float16(min(1, v.z)), 1)
+            }
+        }
+        frames[1][13 * width + 11] = Burst.Pixel(0.5, 0.2, 0.1, 1)
+        let plan = Burst.Plan(reference: 0, ratios: ratios, offsets: [.zero, .zero, SIMD2(1, 1)],
+                              width: width / 2, height: height / 2)
+        let (image, offsets) = try Burst.render(frames, width: width, height: height, plan: plan, stripRows: 6)
+        #expect(offsets == [.zero, SIMD2(1, 1), SIMD2(2, 2)])
+        let pixels = try BracketDecoder.Renderer().native(image, width: width, height: height)
+        #expect(pixels[11 * width + 10] == frames[0][11 * width + 10])
+        #expect(pixels[12 * width + 10] == frames[0][12 * width + 10])
+        #expect(pixels.last == frames[0].last)
+        func error(_ samples: [Burst.Pixel]) -> Float {
+            var total: Float = 0
+            for y in 1..<30 {
+                for x in 1..<20 {
+                    let noise = Float(samples[y * width + x].x) - 0.04
+                    total += noise * noise
+                }
+            }
+            return total
+        }
+        #expect(error(pixels) < 0.6 * error(frames[0]))
+        #expect(throws: (any Error).self) {
+            try Burst.render(Array(repeating: frames[0], count: 3), width: width, height: height,
+                             plan: Burst.Plan(reference: 0, ratios: ratios, offsets: [.zero, .zero, .zero],
+                                              width: width, height: height))
+        }
     }
 
     @Test func keepsSharpReferenceAtBothPositionsOfAColourEdge() throws {

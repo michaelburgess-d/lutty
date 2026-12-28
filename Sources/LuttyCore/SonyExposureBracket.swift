@@ -30,6 +30,17 @@ public struct SonyExposureBracket: Sendable {
         }.map(\.frames)
     }
 
+    // Require a repeated short exposure and a distinct, longer exposure.
+    // A single pair could simply be an incomplete HDR bracket.
+    static func nightBursts(in items: [MediaGrouping.Item]) -> [[Frame]] {
+        runs(in: items, count: 3...8).compactMap { run in
+            let times = Set(run.frames.map(\.shutterSeconds)).sorted()
+            guard times.count == 2, (2...8).contains(times[1] / times[0]),
+                  run.frames.filter({ $0.shutterSeconds == times[0] }).count >= 2 else { return nil }
+            return run.frames
+        }
+    }
+
     private struct Run {
         let start: Date
         let frames: [Frame]

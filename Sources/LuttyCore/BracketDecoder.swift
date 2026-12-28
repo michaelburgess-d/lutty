@@ -29,30 +29,7 @@ public enum BracketDecoder {
         func frame(_ url: URL, matching reference: Settings? = nil) throws -> (Settings, [SIMD3<Float>]) {
             try autoreleasepool {
                 try Task.checkCancellation()
-                guard url.isFileURL, let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-                      let identifier = CGImageSourceGetType(source) as String?,
-                      UTType(identifier)?.conforms(to: .rawImage) == true,
-                      let raw = CIRAWFilter(imageURL: url) else {
-                    throw LuttyError.message("macOS could not open a bracket frame as RAW.")
-                }
-                let settings = reference ?? Settings(size: raw.nativeSize, orientation: raw.orientation,
-                                                     white: raw.neutralChromaticity)
-                let size = settings.size
-                guard size.width.isFinite, size.height.isFinite, min(size.width, size.height) >= 1,
-                      size.width * size.height <= 100_000_000,
-                      (0...1).contains(settings.white.x), (0...1).contains(settings.white.y),
-                      settings.white.y > 0 else {
-                    throw LuttyError.message("Unsupported RAW dimensions or white balance.")
-                }
-                guard raw.nativeSize == size, raw.orientation == settings.orientation else {
-                    throw LuttyError.message("Bracket frames must have matching dimensions and orientation.")
-                }
-                configure(raw, white: settings.white)
-                raw.scaleFactor = Float(min(1, CGFloat(limit) / max(size.width, size.height)))
-                try Task.checkCancellation()
-                guard let image = raw.outputImage else {
-                    throw LuttyError.message("macOS could not develop a bracket frame.")
-                }
+                let (settings, image) = try open(url, matching: reference, limit: limit)
                 let result = try renderer.render(image, limit: limit)
                 var actual = settings
                 actual.proof = CGSize(width: result.width, height: result.height)
@@ -71,7 +48,35 @@ public enum BracketDecoder {
         return (frames, Int(settings.proof.width), Int(settings.proof.height))
     }
 
-    private struct Settings {
+    static func open(_ url: URL, matching reference: Settings?, limit: Int? = nil) throws -> (Settings, CIImage) {
+        guard url.isFileURL, let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let identifier = CGImageSourceGetType(source) as String?,
+              UTType(identifier)?.conforms(to: .rawImage) == true,
+              let raw = CIRAWFilter(imageURL: url) else {
+            throw LuttyError.message("macOS could not open a bracket frame as RAW.")
+        }
+        let settings = reference ?? Settings(size: raw.nativeSize, orientation: raw.orientation,
+                                             white: raw.neutralChromaticity)
+        let size = settings.size
+        guard size.width.isFinite, size.height.isFinite, min(size.width, size.height) >= 1,
+              size.width * size.height <= 100_000_000,
+              (0...1).contains(settings.white.x), (0...1).contains(settings.white.y),
+              settings.white.y > 0 else {
+            throw LuttyError.message("Unsupported RAW dimensions or white balance.")
+        }
+        guard raw.nativeSize == size, raw.orientation == settings.orientation else {
+            throw LuttyError.message("Bracket frames must have matching dimensions and orientation.")
+        }
+        configure(raw, white: settings.white)
+        raw.scaleFactor = limit.map { Float(min(1, CGFloat($0) / max(size.width, size.height))) } ?? 1
+        try Task.checkCancellation()
+        guard let image = raw.outputImage else {
+            throw LuttyError.message("macOS could not develop a bracket frame.")
+        }
+        return (settings, image)
+    }
+
+    struct Settings {
         let size: CGSize
         let orientation: CGImagePropertyOrientation
         let white: CGPoint
@@ -110,6 +115,20 @@ public enum BracketDecoder {
             space = linear
             context = CIContext(options: [.workingColorSpace: linear, .workingFormat: CIFormat.RGBAf.rawValue,
                                           .cacheIntermediates: false])
+        }
+
+        func native(_ image: CIImage, width: Int, height: Int) throws -> [SIMD4<Float16>] {
+            var rgba = [SIMD4<Float16>](repeating: .zero, count: width * height)
+            try rgba.withUnsafeMutableBytes { buffer in
+                let destination = CIRenderDestination(bitmapData: buffer.baseAddress!, width: width, height: height,
+                                                      bytesPerRow: width * 8, format: .RGBAh)
+                destination.colorSpace = space
+                destination.isFlipped = true
+                let task = try context.startTask(toRender: image, from: image.extent, to: destination, at: .zero)
+                _ = try task.waitUntilCompleted()
+            }
+            try Task.checkCancellation()
+            return rgba
         }
 
         func render(_ image: CIImage, limit: Int) throws -> (pixels: [SIMD3<Float>], width: Int, height: Int) {

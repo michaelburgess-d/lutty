@@ -3,7 +3,7 @@ import LuttyFoundation
 /// Equal-exposure, linear sRGB proof. The caller locks development settings
 /// across the burst. All frames must register and agree at each blended site.
 package enum CleanBurst {
-    private typealias RGB = SIMD3<Float>
+    typealias RGB = SIMD3<Float>
 
     package static func merge(
         _ frames: [[SIMD3<Float>]], width: Int, height: Int
@@ -41,24 +41,9 @@ package enum CleanBurst {
             top = max(top, -match.dy)
             bottom = min(bottom, height - match.dy)
             let limit = tolerance(match.pixels, reference)
-            for y in top..<bottom {
-                try Task.checkCancellation()
-                for x in left..<right {
-                    let p = y * width + x
-                    let difference = match.pixels[p] - reference[p]
-                    if magnitude(difference) <= limit {
-                        delta[p] += difference
-                    } else {
-                        // Protect the entire colour sample and a one-pixel
-                        // fringe, including both positions of a moving edge.
-                        for row in max(0, y - 1)...min(height - 1, y + 1) {
-                            for column in max(0, x - 1)...min(width - 1, x + 1) {
-                                moving[row * width + column] = true
-                            }
-                        }
-                    }
-                }
-            }
+            try accumulate(match.pixels, reference: reference, width: width, height: height,
+                           rows: top..<bottom, columns: left..<right, limit: limit,
+                           delta: &delta, moving: &moving)
         }
 
         var motion = 0, changed = 0
@@ -91,32 +76,64 @@ package enum CleanBurst {
         return (delta, index, motion)
     }
 
+    static func accumulate(_ pixels: [RGB], reference: [RGB], width: Int, height: Int,
+                           rows: Range<Int>, columns: Range<Int>, limit: Float,
+                           delta: inout [RGB], moving: inout [Bool]) throws {
+        for y in rows {
+            try Task.checkCancellation()
+            for x in columns {
+                let p = y * width + x
+                let difference = pixels[p] - reference[p]
+                if magnitude(difference) <= limit {
+                    delta[p] += difference
+                } else {
+                    // Protect the entire colour sample and a one-pixel
+                    // fringe, including both positions of a moving edge.
+                    for row in max(0, y - 1)...min(height - 1, y + 1) {
+                        for column in max(0, x - 1)...min(width - 1, x + 1) {
+                            moving[row * width + column] = true
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // Require enough smooth patches to demonstrate less local variation.
     // Ignore strong edges and unchanged areas (motion or uncovered borders).
     private static func improvesQuietAreas(_ reference: [RGB], _ result: [RGB], width: Int) -> Bool {
-        var before = 0.0, after = 0.0
-        var patches = 0
-        let step = max(1, reference.count / 16384)
-        for i in stride(from: width + 1, to: reference.count, by: step) {
-            guard !i.isMultiple(of: width), result[i] != reference[i] else { continue }
-            let a = reference[i], b = result[i]
-            let dx = a - reference[i - 1], dy = a - reference[i - width]
-            guard magnitude(dx) < 0.02, magnitude(dy) < 0.02 else { continue }
-            let mx = b - result[i - 1], my = b - result[i - width]
-            before += Double((dx * dx + dy * dy).sum())
-            after += Double((mx * mx + my * my).sum())
-            patches += 1
-        }
-        return patches >= 64 && after < 0.98 * before
+        var evidence = Evidence()
+        evidence.sample(reference, result, width: width)
+        return evidence.improved
     }
 
-    private static func magnitude(_ v: RGB) -> Float {
+    struct Evidence {
+        var before = 0.0, after = 0.0
+        var patches = 0
+        var improved: Bool { patches >= 64 && after < 0.98 * before }
+
+        mutating func sample(_ reference: [RGB], _ result: [RGB], width: Int) {
+            let step = max(1, reference.count / 16384)
+            for i in stride(from: width + 1, to: reference.count, by: step) {
+                guard !i.isMultiple(of: width), result[i] != reference[i] else { continue }
+                let a = reference[i], b = result[i]
+                let dx = a - reference[i - 1], dy = a - reference[i - width]
+                guard magnitude(dx) < 0.02, magnitude(dy) < 0.02 else { continue }
+                let mx = b - result[i - 1], my = b - result[i - width]
+                before += Double((dx * dx + dy * dy).sum())
+                after += Double((mx * mx + my * my).sum())
+                patches += 1
+            }
+        }
+    }
+
+    static func magnitude(_ v: RGB) -> Float {
         max(abs(v.x), abs(v.y), abs(v.z))
     }
 
     // Median pairwise discrepancy resists a minority of moving pixels.
     // Cap its influence so widespread movement cannot license a large blend.
-    private static func tolerance(_ aligned: [RGB], _ reference: [RGB]) -> Float {
+    static func tolerance(_ aligned: [RGB], _ reference: [RGB]) -> Float {
         var samples: [Float] = []
         for p in stride(from: 0, to: reference.count, by: max(1, reference.count / 8192)) {
             if aligned[p].x.isFinite { samples.append(magnitude(aligned[p] - reference[p])) }
@@ -127,7 +144,7 @@ package enum CleanBurst {
 
     // Measure coherent horizontal and vertical edges in 2x2 cells. Averaging
     // across each edge and discounting weak gradients reduces noise bias.
-    private static func sharpness(_ pixels: [RGB], width: Int) throws -> Double {
+    static func sharpness(_ pixels: [RGB], width: Int) throws -> Double {
         func light(_ p: RGB) -> Float {
             min(1, max(0, p.x * 0.25 + p.y * 0.5 + p.z * 0.25))
         }
