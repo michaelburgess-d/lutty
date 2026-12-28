@@ -66,6 +66,25 @@ public enum TranscriptFile: String, Sendable {
         }
     }
 
+    /// Retain the same cut, speed and overlap rules as single-clip captions,
+    /// then place the surviving words on the lesson clock.
+    package static func lessonCaptions(_ document: TranscriptDocument, map: TimelineTimeMap,
+                                       offset: CMTime, duration: CMTime) throws -> String {
+        let plan = try RetimedAudioPlan(
+            segments: map.segments, trackRange: CMTimeRange(start: .zero, end: document.sourceDuration.cmTime),
+            sampleRate: 48_000, transitions: map.transitions)
+        let shift = Int((offset.seconds * 1_000).rounded())
+        let end = Int((duration.seconds * 1_000).rounded(.down))
+        let words = try heardWords(document, plan: plan).compactMap { word -> Word? in
+            let start = word.start + shift
+            let stop = word.end + shift
+            guard start >= 0, start < end, stop <= end else { return nil }
+            return Word(text: word.text, spaced: word.spaced, start: start, end: stop)
+        }
+        guard !words.isEmpty else { throw LuttyError.message("No transcribed speech remains in this lesson.") }
+        return webVTT(cues(words, videoEnd: end))
+    }
+
     package static func requireCurrent(_ document: TranscriptDocument, for source: URL) throws {
         guard FileManager.default.fileExists(atPath: source.mediaFile.path) else {
             throw LuttyError.message("This video is missing. It may have been moved, renamed or deleted.")

@@ -484,6 +484,10 @@ extension CompositePlannerTests {
             languageProvenance: "fixture", engine: "fixture", modelVersion: "1", hasAudio: true,
             tokens: [word(0, "Introduction"), word(250, "Private"), word(320, "Painting"),
                      word(320.3, "shadows."), word(350, "Highlights")], audioActivity: nil)
+        let captions = try plan.lessonCaptions(document: transcript, sourceID: source.id)
+        #expect(!captions.contains("Private"))
+        #expect(captions.contains("00:00:22.000") && captions.contains("Painting shadows."))
+        #expect(captions.contains("00:00:52.000") && captions.contains("Highlights"))
         let proposals = plan.suggestedChapters(document: transcript, sourceID: source.id)
         #expect(proposals.map(\.title) == ["Painting shadows", "Highlights"])
         #expect(proposals.map(\.seconds) == [22, 52])

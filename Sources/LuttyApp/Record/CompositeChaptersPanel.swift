@@ -2,6 +2,7 @@ import LuttyComposite
 import LuttyCore
 import LuttyFoundation
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Inspector section content (`record.composite.chapters`) for adding, naming, jumping to, and deleting
 /// chapter marks in exported time order.
@@ -12,7 +13,35 @@ struct CompositeChaptersPanelContent: View {
     @MainActor private final class Review: ObservableObject {
         @Published var suggestions: [CompositeChapterSuggestion] = []
         @Published var notice: String?
+        @Published var saving = false
         @Published var task: Task<Void, Never>?
+    }
+
+    private func saveCaptions() {
+        guard let plan = composite.plan, ui.task == nil else { return }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "Lesson.vtt"
+        panel.allowedContentTypes = [UTType(filenameExtension: "vtt") ?? .plainText]
+        panel.message = "Choose a new file for the edited primary voice captions."
+        guard panel.runModal() == .OK, let output = panel.url else { return }
+        let directory = composite.baseDirectory
+        ui.notice = nil
+        ui.saving = true
+        ui.task = Task {
+            defer { ui.saving = false; ui.task = nil }
+            do {
+                let text = try await plan.lessonCaptions(baseDirectory: directory, allowAuthorizationPrompt: true)
+                try Task.checkCancellation()
+                guard plan == composite.plan else {
+                    ui.notice = "The lesson changed. Prepare captions again."
+                    return
+                }
+                try TranscriptFile.save(text, to: output, replacing: false)
+                ui.notice = "Saved \(output.lastPathComponent). Review the words before sharing."
+            } catch {
+                if !Task.isCancelled { ui.notice = FailureText.plainReason(for: error) }
+            }
+        }
     }
 
     var body: some View {
@@ -49,7 +78,7 @@ struct CompositeChaptersPanelContent: View {
             .luttyDisabled(reason: addDisabledReason, title: "Add Chapter")
             .accessibilityIdentifier("lutty.composite.chapters.add")
 
-            Button(ui.task == nil ? "Suggest from Transcript" : "Cancel Suggestions") {
+            Button(ui.task == nil ? "Suggest from Transcript" : "Cancel") {
                 if let task = ui.task {
                     task.cancel()
                     return
@@ -78,6 +107,10 @@ struct CompositeChaptersPanelContent: View {
                 ui.suggestions = []
                 ui.notice = nil
             }
+            Button(ui.saving ? "Preparing Captions…" : "Save Captions…") { saveCaptions() }
+                .disabled(ui.task != nil || composite.plan == nil)
+                .help("Write the primary voice as WebVTT, timed to the edited lesson. Check the words before sharing.")
+                .accessibilityIdentifier("lutty.composite.chapters.captions")
             if let notice = ui.notice { LuttyRowNote(notice) }
             ForEach(ui.suggestions) { suggestion in
                 HStack {

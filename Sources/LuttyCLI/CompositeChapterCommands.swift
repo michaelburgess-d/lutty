@@ -10,13 +10,24 @@ extension CompositeCommands {
 
     static func chapterList(_ command: Invocation, workspace: String?) async throws -> [String: Any] {
         let (project, url) = try loadProject(at: command.arguments[0])
-        if command["suggest"] != nil {
+        if command["suggest"] != nil || command["captions"] != nil {
             let plan = try await chapterPlan(for: project, projectURL: url, workspace: workspace)
-            let suggestions = try await plan.suggestedChapters(
-                baseDirectory: effectiveBaseDirectory(for: project, projectURL: url), allowAuthorizationPrompt: false)
-            return ["path": url.path, "chapters": plan.chapters.map(chapterPayload),
-                    "suggestions": try json(suggestions), "count": plan.chapters.count,
-                    "text": ExportChapter.formattedList(plan.exportChapters)]
+            let base = effectiveBaseDirectory(for: project, projectURL: url)
+            var result: [String: Any] = ["path": url.path, "chapters": plan.chapters.map(chapterPayload),
+                                         "count": plan.chapters.count, "text": ExportChapter.formattedList(plan.exportChapters)]
+            if command["suggest"] != nil {
+                result["suggestions"] = try json(await plan.suggestedChapters(baseDirectory: base, allowAuthorizationPrompt: false))
+            }
+            if let file = command["captions"] {
+                let output = URL(fileURLWithPath: WorkspaceState.path(file))
+                guard output.pathExtension.lowercased() == "vtt" else { throw CLIError.usage("Choose a new .vtt file.") }
+                try Render.requireNewFile(output)
+                let text = try await plan.lessonCaptions(baseDirectory: base, allowAuthorizationPrompt: false)
+                try Task.checkCancellation()
+                try TranscriptFile.save(text, to: output, replacing: false)
+                result["captions"] = output.path
+            }
+            return result
         }
         let planned = try await resolvePlannedChapters(for: project, projectURL: url, workspace: workspace)
         let items = planned.map(chapterPayload)

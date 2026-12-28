@@ -282,9 +282,32 @@ public struct CompositeChapterSuggestion: Encodable, Identifiable, Sendable {
 
 public extension CompositePlan {
     func suggestedChapters(baseDirectory: URL?, allowAuthorizationPrompt: Bool) async throws -> [CompositeChapterSuggestion] {
+        let (document, sourceID) = try await primaryTranscript(baseDirectory, prompt: allowAuthorizationPrompt)
+        return suggestedChapters(document: document, sourceID: sourceID)
+    }
+
+    func lessonCaptions(baseDirectory: URL?, allowAuthorizationPrompt: Bool) async throws -> String {
+        let (document, sourceID) = try await primaryTranscript(baseDirectory, prompt: allowAuthorizationPrompt)
+        return try lessonCaptions(document: document, sourceID: sourceID)
+    }
+
+    func lessonCaptions(document: TranscriptDocument, sourceID: String) throws -> String {
+        guard let timeline = clock.source(for: SourceSlotID(sourceID)) else {
+            throw LuttyError.message("The recording is missing from the lesson timeline.")
+        }
+        return try TranscriptFile.lessonCaptions(document, map: timeline.timeMap,
+                                                 offset: timeline.masterOffset, duration: duration)
+    }
+
+    private func primaryTranscript(_ baseDirectory: URL?, prompt: Bool) async throws -> (TranscriptDocument, String) {
         guard let voice = audioVoices.first(where: { $0.isPrimaryVoice && $0.baseGain > 0 }),
               let source = project.source(forID: voice.sourceID) else {
             throw LuttyError.message("Select an audible primary voice first.")
+        }
+        try TranscriptFile.requireSound(voice.audioEdits)
+        guard voice.audioEdits.voiceReplacements.isEmpty, !voice.audioEdits.leftMuted, !voice.audioEdits.rightMuted,
+              !voice.gainEnvelope.keyframes.contains(where: { $0.gain == 0 }) else {
+            throw LuttyError.message("The voice has been replaced or muted in part. Transcribe the exported lesson to use the finished sound.")
         }
         let url = source.resolvedURL(relativeTo: baseDirectory)
         let document: TranscriptDocument
@@ -292,12 +315,13 @@ public extension CompositePlan {
             document = cached
         } else {
             document = try await TranscriptAnalyzer.analyze(
-                url: url, allowAuthorizationPrompt: allowAuthorizationPrompt,
+                url: url, allowAuthorizationPrompt: prompt,
                 allowVoiceRecording: true, onProgress: nil
             ).document
         }
         try Task.checkCancellation()
-        return suggestedChapters(document: document, sourceID: source.id)
+        try TranscriptFile.requireCurrent(document, for: url)
+        return (document, source.id)
     }
 
     func suggestedChapters(document: TranscriptDocument, sourceID: String) -> [CompositeChapterSuggestion] {
