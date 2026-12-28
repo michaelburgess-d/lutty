@@ -5,6 +5,7 @@ public enum EnhanceStep: String, CaseIterable, Codable, Sendable {
     case tone
     case whiteBalance
     case vibrance
+    case denoise
     case clarity
     case level
     case audio
@@ -28,7 +29,7 @@ public enum EnhanceStep: String, CaseIterable, Codable, Sendable {
     public var isVideoOnly: Bool {
         switch self {
         case .audio, .audioClean, .stabilise: true
-        case .tone, .whiteBalance, .vibrance, .clarity, .level: false
+        case .tone, .whiteBalance, .vibrance, .denoise, .clarity, .level: false
         }
     }
 
@@ -36,13 +37,13 @@ public enum EnhanceStep: String, CaseIterable, Codable, Sendable {
     public var usesStyleAutoEstimate: Bool {
         switch self {
         case .tone, .whiteBalance, .vibrance, .clarity: true
-        case .level, .audio, .audioClean, .stabilise: false
+        case .denoise, .level, .audio, .audioClean, .stabilise: false
         }
     }
 
     /// Steps applicable to the given media kind, in canonical execution order.
     public static func offered(forVideo video: Bool) -> [EnhanceStep] {
-        allCases.filter { video || !$0.isVideoOnly }
+        allCases.filter { video ? $0 != .denoise : !$0.isVideoOnly }
     }
 
     /// Canonical British English step title.
@@ -51,6 +52,7 @@ public enum EnhanceStep: String, CaseIterable, Codable, Sendable {
         case .tone: "Tone & Exposure"
         case .whiteBalance: "White Balance"
         case .vibrance: "Vibrance"
+        case .denoise: "Photo Noise Reduction"
         case .clarity: "Clarity & Detail"
         case .level: "Level Horizon"
         case .audio: "Loudness"
@@ -72,6 +74,8 @@ public enum EnhanceStep: String, CaseIterable, Codable, Sendable {
             ["picture.warmth", "picture.tint"]
         case .vibrance:
             ["picture.vibrance"]
+        case .denoise:
+            ["picture.noiseReduction"]
         case .clarity:
             ["picture.definition", "picture.sharpness"]
         case .level:
@@ -96,6 +100,7 @@ public enum EnhanceStep: String, CaseIterable, Codable, Sendable {
         case "tone": return [.tone]
         case "whitebalance", "white-balance", "wb": return [.whiteBalance]
         case "vibrance": return [.vibrance]
+        case "denoise": return [.denoise]
         case "clarity": return [.clarity]
         case "level", "horizon": return [.level]
         case "audio", "loudness": return [.audio]

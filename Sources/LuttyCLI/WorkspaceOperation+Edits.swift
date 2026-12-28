@@ -126,7 +126,7 @@ extension WorkspaceOperation {
             for token in tokens {
                 guard let expanded = EnhanceStep.expandToken(token) else {
                     throw CLIError.usage(
-                        "Choose Enhance steps from tone, whiteBalance, vibrance, clarity, level, audio, audioClean and stabilise."
+                        "Choose Enhance steps from tone, whiteBalance, vibrance, denoise, clarity, level, audio, audioClean and stabilise."
                     )
                 }
                 parsed.append(contentsOf: expanded)
@@ -246,6 +246,10 @@ extension WorkspaceOperation {
                 case .vibrance:
                     var picture = decision.picture ?? PictureAdjustments()
                     picture.vibrance = result.after.picture.vibrance
+                    decision.picture = picture.isIdentity ? nil : picture
+                case .denoise:
+                    var picture = decision.picture ?? PictureAdjustments()
+                    picture.noiseReduction = result.after.picture.noiseReduction
                     decision.picture = picture.isIdentity ? nil : picture
                 case .clarity:
                     var picture = decision.picture ?? PictureAdjustments()

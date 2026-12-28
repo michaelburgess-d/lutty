@@ -185,6 +185,9 @@ public enum Enhance {
 
     public struct Analyzers: Sendable {
         public var estimateStyleControls: @Sendable (URL, Grade, StyleAutoMethod) async throws -> StyleAutoEstimate
+        public var photoNoiseReduction: @Sendable (URL, Grade) async throws -> Double = { _, _ in 0 }
+        var faceMedian: @Sendable (URL, Grade) async throws -> Double? = { _, _ in nil }
+        public var rawExposureCheck: @Sendable (URL, Grade) async throws -> ExposureCheck = { _, _ in ExposureCheck() }
         public var frameAdvice: @Sendable (URL, Grade, AutoFrameMode) async throws -> FrameAdvice
         public var measureLoudness: @Sendable (URL, TimelineEdits, AudioEdits) async throws -> LoudnessMeasurement
         public var hasAudioTrack: @Sendable (URL, TimelineEdits) async throws -> Bool
@@ -215,7 +218,7 @@ public enum Enhance {
 
         public static func live(engine: GradeEngine) -> Self {
             let stills = HeldStills()
-            return Self(
+            var analyzers = Self(
                 estimateStyleControls: { source, grade, method in
                     try await engine.estimateStyleControls(source: source, grade: grade, method: method, stills: stills)
                 },
@@ -254,6 +257,18 @@ public enum Enhance {
                     return !tracks.isEmpty
                 }
             )
+            analyzers.photoNoiseReduction = { source, grade in
+                let still = try stills.open(source, lensCorrection: grade.geometry.rawLensCorrection,
+                                            input: grade.input.supported(for: source), engine: engine)
+                return try engine.enhanceNoiseReduction(in: still)
+            }
+            analyzers.faceMedian = { source, grade in
+                try await engine.enhanceFaceMedian(source: source, grade: grade, stills: stills)
+            }
+            analyzers.rawExposureCheck = { source, grade in
+                try await engine.checkExposure(source: source, grade: grade, stills: stills)
+            }
+            return analyzers
         }
     }
 
@@ -288,7 +303,7 @@ public enum Enhance {
         known: [EnhanceOutcome] = []
     ) -> [PlanLine] {
         let baseOffered = offered ?? offeredSteps(video: video)
-        let offeredSet = Set(baseOffered.filter { video || !$0.isVideoOnly })
+        let offeredSet = Set(baseOffered).intersection(offeredSteps(video: video))
         let chosenSet = Set(chosen)
         let knownByStep = Dictionary(known.map { ($0.step, $0) }, uniquingKeysWith: { first, _ in first })
         let orderedSteps = EnhanceStep.allCases.filter { offeredSet.contains($0) }
@@ -332,6 +347,7 @@ public enum Enhance {
         case .tone: "balances exposure, contrast, highlights and shadows"
         case .whiteBalance: "neutralises colour casts"
         case .vibrance: "lifts muted colours gently"
+        case .denoise: "reduces visible photo noise before sharpening"
         case .clarity: "adds subtle local contrast and crispness"
         case .level: "straightens tilted horizons without auto-framing"
         case .audio: "normalises loudness to the export target"
@@ -352,6 +368,8 @@ public enum Enhance {
             "neutralises colour casts with Warmth and Tint"
         case .vibrance:
             "lifts muted colours without oversaturating skin tones"
+        case .denoise:
+            "reduces visible photo noise before sharpening"
         case .clarity:
             "adds gentle adaptive clarity and detail"
         case .level:
@@ -379,7 +397,7 @@ public enum Enhance {
             case .tone: controls.formUnion(StyleAutoControl.tone)
             case .whiteBalance: controls.formUnion(StyleAutoControl.temperature)
             case .vibrance: controls.insert(.vibrance)
-            case .clarity, .level, .audio, .audioClean, .stabilise: break
+            case .denoise, .clarity, .level, .audio, .audioClean, .stabilise: break
             }
         }
         return controls
@@ -471,6 +489,22 @@ public enum Enhance {
             }
         }
         after.autoBias = placedItemBias
+        // Check the combined SDR result, including Personal Auto. A display-white sample
+        // alone cannot tell us whether a darker development would reveal detail.
+        if source.pathExtension.lowercased() == "arw", estimatedSteps.contains(.tone),
+           let index = outcomes.firstIndex(where: { $0.step == .tone }) {
+            let tone = outcomes[index]
+            let note: String
+            do {
+                let check = try await analyzers.rawExposureCheck(source, after)
+                note = check.side == nil ? "" : " In the SDR preview, " + check.summary.prefix(1).lowercased() + String(check.summary.dropFirst())
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                note = " Couldn’t check for lost detail."
+            }
+            outcomes[index] = .init(.tone, tone.state, tone.summary + note, changed: tone.changed)
+        }
         try Task.checkCancellation()
         let finalUnbiased: PictureAdjustments?
         if unbiasedSteps.isEmpty {
@@ -541,8 +575,17 @@ public enum Enhance {
     ) async throws -> [Proposal] {
         try Task.checkCancellation()
         let estimate: StyleAutoEstimate
+        let liftedFace: Bool
         do {
-            estimate = try await analyzers.estimateStyleControls(source, grade, options.styleAutoMethod)
+            let base = try await analyzers.estimateStyleControls(source, grade, options.styleAutoMethod)
+            if source.pathExtension.lowercased() == "arw", steps.contains(.tone),
+               base.controls.contains(.shadows), base.measurement.brightest >= 0.85,
+               let median = try? await analyzers.faceMedian(source, grade) {
+                estimate = base.enhancingBacklitFace(median: median)
+            } else {
+                estimate = base
+            }
+            liftedFace = estimate.adjustments.shadows > base.adjustments.shadows
         } catch is CancellationError {
             throw CancellationError()
         } catch {
@@ -565,7 +608,9 @@ public enum Enhance {
                     return Proposal(grade: grade, outcome: .init(.tone, .ok, "Tone and exposure already look balanced."),
                                     unbiasedPicture: raw, estimatedControls: stepControls, itemBias: placement.itemBias)
                 }
-                return Proposal(grade: next, outcome: .init(.tone, .applied, "Balanced tone and exposure."),
+                let summary = liftedFace && next.picture.shadows > 0
+                    ? "Lifted shadows for a backlit face." : "Balanced tone and exposure."
+                return Proposal(grade: next, outcome: .init(.tone, .applied, summary),
                                 unbiasedPicture: raw, estimatedControls: stepControls, itemBias: placement.itemBias)
             case .whiteBalance:
                 let stepControls = StyleAutoControl.temperature.intersection(estimate.controls)
@@ -591,7 +636,7 @@ public enum Enhance {
                                 unbiasedPicture: raw, estimatedControls: stepControls, itemBias: placement.itemBias)
             case .clarity:
                 return proposeClarity(from: estimate, grade: grade)
-            case .level, .audio, .audioClean, .stabilise:
+            case .denoise, .level, .audio, .audioClean, .stabilise:
                 return Proposal(grade: grade, outcome: .init(step, .ok, noChangeSummary(for: step)))
             }
         }
@@ -645,6 +690,14 @@ public enum Enhance {
         var next = grade
         do {
             switch step {
+            case .denoise:
+                let amount = try await analyzers.photoNoiseReduction(source, grade)
+                guard amount > 0 else {
+                    return Proposal(grade: grade, outcome: .init(step, .ok, noChangeSummary(for: step)))
+                }
+                next.picture.noiseReduction = amount
+                return Proposal(grade: next, outcome: .init(step, .applied, "Reduced photo noise before sharpening."))
+
             case .level:
                 // Horizon levelling only — compositional auto-framing is never run by Enhance.
                 let advice = try await analyzers.frameAdvice(source, grade, .level)
@@ -712,6 +765,7 @@ public enum Enhance {
         case .tone: "Tone and exposure already look balanced."
         case .whiteBalance: "White balance already looks neutral."
         case .vibrance: "Colour vibrance already looks balanced."
+        case .denoise: "No clear evidence of noise in smooth areas."
         case .clarity: "Clarity and detail already look crisp."
         case .level: "Horizon already looks level."
         case .audio: "Loudness already matches the target."
@@ -762,6 +816,13 @@ public enum Enhance {
         case .vibrance:
             if hasManualVibrance(grade.picture) {
                 return .init(step, .ok, "Kept your colour saturation edits.")
+            }
+        case .denoise:
+            guard GradeEngine.isStill(source) else {
+                return .init(step, .unavailable, "Photo noise reduction is available for still images.")
+            }
+            if grade.picture.noiseReduction != 0 {
+                return .init(step, .ok, "Kept your noise reduction.")
             }
         case .clarity:
             if hasManualClarity(grade.picture) {
@@ -820,6 +881,10 @@ public enum Enhance {
                 before.input.supported(for: source) == current.input.supported(for: source) &&
                 before.picture.vibrance == current.picture.vibrance &&
                 before.picture.saturation == current.picture.saturation
+        case .denoise:
+            return before.picture.noiseReduction == current.picture.noiseReduction &&
+                before.geometry.rawLensCorrection == current.geometry.rawLensCorrection &&
+                before.input.supported(for: source) == current.input.supported(for: source)
         case .clarity:
             return before.autoMode == current.autoMode &&
                 before.input.supported(for: source) == current.input.supported(for: source) &&
@@ -889,6 +954,8 @@ private extension EnhanceStep {
             transfer("picture.tint", \.picture.tint)
         case .vibrance:
             transfer("picture.vibrance", \.picture.vibrance)
+        case .denoise:
+            transfer("picture.noiseReduction", \.picture.noiseReduction)
         case .clarity:
             transfer("picture.definition", \.picture.definition)
             transfer("picture.sharpness", \.picture.sharpness)

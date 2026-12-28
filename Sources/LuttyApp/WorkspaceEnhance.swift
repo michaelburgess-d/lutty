@@ -14,7 +14,7 @@ extension EnhanceStep {
     /// The tab and control that own the setting, opened by the chip's arrow.
     var barPage: Page {
         switch self {
-        case .tone, .whiteBalance, .vibrance, .clarity: .looks
+        case .tone, .whiteBalance, .vibrance, .denoise, .clarity: .looks
         case .level: .picture
         case .stabilise: .videoEffects
         case .audio, .audioClean: .audio
@@ -26,7 +26,7 @@ extension EnhanceStep {
         case .tone: "Light in Styles"
         case .whiteBalance: "Colour in Styles"
         case .vibrance: "Colour in Styles"
-        case .clarity: "Detail in Styles"
+        case .denoise, .clarity: "Detail in Styles"
         case .level: "Crop & Framing in Styles › Frame"
         case .audio: "Loudness in Video › Audio"
         case .audioClean: "Cleanup in Video › Audio"
@@ -36,7 +36,7 @@ extension EnhanceStep {
 
     var editScope: EditScope {
         switch self {
-        case .tone, .whiteBalance, .vibrance, .clarity: .styles
+        case .tone, .whiteBalance, .vibrance, .denoise, .clarity: .styles
         case .level: .picture
         case .stabilise: .timeline
         case .audio, .audioClean: .audio
@@ -119,6 +119,8 @@ struct EnhanceField {
             [
                 .of("picture.vibrance", \.picture.vibrance),
             ]
+        case .denoise:
+            [.of("picture.noiseReduction", \.picture.noiseReduction)]
         case .clarity:
             [
                 .of("picture.definition", \.picture.definition),
@@ -595,7 +597,7 @@ extension Workspace {
         case .whiteBalance, .vibrance:
             LuttySectionRegistry.open("styles.controls")
             LuttySectionRegistry.open("styles.controls.color")
-        case .clarity:
+        case .denoise, .clarity:
             LuttySectionRegistry.open("styles.controls")
             LuttySectionRegistry.open("styles.controls.detail")
         case .level:

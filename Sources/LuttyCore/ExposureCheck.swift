@@ -174,6 +174,10 @@ extension Grade {
 extension GradeEngine {
     /// Looks for lost detail in a photo, or in the frame at `editedTime` of a clip (its middle without one). Changes nothing.
     public func checkExposure(source: URL, grade: Grade, editedTime: Double? = nil) async throws -> ExposureCheck {
+        try await checkExposure(source: source, grade: grade, editedTime: editedTime, stills: HeldStills())
+    }
+
+    func checkExposure(source: URL, grade: Grade, editedTime: Double? = nil, stills: HeldStills) async throws -> ExposureCheck {
         var check = ExposureCheck()
         let prepared: Grade, image: CIImage
         var owner: UUID?, sourceTime: CMTime?
@@ -196,7 +200,7 @@ extension GradeEngine {
             prepared = try await preparedGrade(for: source, with: grade)
             let lensCorrection = prepared.geometry.rawLensCorrection
             if Self.isRAW(source) {
-                image = try hold(openStill(source, preview: true, lensCorrection: lensCorrection, input: prepared.input))
+                image = try stills.open(source, lensCorrection: lensCorrection, input: prepared.input, engine: self)
             } else {
                 image = try openDecodedStill(source, lensCorrection: lensCorrection, input: prepared.input)
                 let profile = image.properties[kCGImagePropertyProfileName as String] as? String
