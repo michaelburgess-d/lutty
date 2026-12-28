@@ -11,11 +11,13 @@ extension EnhanceStep {
     /// The chip and menu name. Prefixed so it cannot collide with members LuttyCore may add.
     var barTitle: String { displayName }
 
+    var changesFraming: Bool { self == .level || self == .perspective }
+
     /// The tab and control that own the setting, opened by the chip's arrow.
     var barPage: Page {
         switch self {
         case .tone, .whiteBalance, .vibrance, .denoise, .clarity: .looks
-        case .level: .picture
+        case .level, .perspective: .picture
         case .stabilise: .videoEffects
         case .audio, .audioClean: .audio
         }
@@ -27,6 +29,7 @@ extension EnhanceStep {
         case .whiteBalance: "Colour in Styles"
         case .vibrance: "Colour in Styles"
         case .denoise, .clarity: "Detail in Styles"
+        case .perspective: "Perspective in Styles › Frame"
         case .level: "Crop & Framing in Styles › Frame"
         case .audio: "Loudness in Video › Audio"
         case .audioClean: "Cleanup in Video › Audio"
@@ -37,7 +40,7 @@ extension EnhanceStep {
     var editScope: EditScope {
         switch self {
         case .tone, .whiteBalance, .vibrance, .denoise, .clarity: .styles
-        case .level: .picture
+        case .level, .perspective: .picture
         case .stabilise: .timeline
         case .audio, .audioClean: .audio
         }
@@ -126,6 +129,11 @@ struct EnhanceField {
                 .of("picture.definition", \.picture.definition),
                 .of("picture.sharpness", \.picture.sharpness),
             ]
+        case .perspective:
+            [
+                .of("geometry.vertical", \.geometry.vertical),
+                .of("geometry.focalLength35", \.geometry.focalLength35),
+            ]
         case .level:
             [
                 .of("geometry.straighten", \.geometry.straighten),
@@ -147,6 +155,10 @@ struct EnhanceField {
                 .of("stabilisation.strength", \.stabilisation.strength),
             ]
         }
+    }
+
+    static func framingChanges(from before: Grade, to after: Grade) -> [EnhanceField] {
+        changed(for: .level, from: before, to: after) + changed(for: .perspective, from: before, to: after)
     }
 
     static func changed(for step: EnhanceStep, from before: Grade, to after: Grade) -> [EnhanceField] {
@@ -253,7 +265,7 @@ extension Workspace {
         guard !declined.isEmpty else { return }
         let allowed = declined.filter { step in
             let touched = !EnhanceField.changed(for: step, from: old, to: new).isEmpty
-                || (step == .level && (old.geometry != new.geometry || old.cropRectangle != new.cropRectangle))
+                || (step.changesFraming && (old.geometry != new.geometry || old.cropRectangle != new.cropRectangle))
                 || (step == .vibrance && old.picture.saturation != new.picture.saturation)
                 || (step == .audio && old.audio != new.audio)
             return touched && !Self.enhanceEngaged(step, in: old, asset: asset) &&
@@ -287,6 +299,12 @@ extension Workspace {
         guard let names = receipt.fields[chip.step], !names.isEmpty,
               let before = receipt.before[chip.step], let after = receipt.after[chip.step] else {
             return chip.state == .applied ? .edited : chip.state
+        }
+        if chip.step == .perspective, grade.geometry != after.geometry && grade.geometry != before.geometry {
+            return .edited
+        }
+        if chip.step == .perspective, grade.crop != before.crop || grade.cropRectangle != before.cropRectangle {
+            return .edited
         }
         let fields = EnhanceField.candidates(for: chip.step).filter { names.contains($0.name) }
         if !fields.contains(where: { $0.differs(grade, after) }) { return .applied }
@@ -334,9 +352,9 @@ extension Workspace {
         }
         let savedDeclines = enhanceDeclined(for: asset)
         var declined = savedDeclines
-        // An open crop draft with changes is the user's work in progress; Enhance leaves the horizon alone.
-        let keptDraft = steps.contains(.level) && pictureDraftInProgress
-        if keptDraft { declined.insert(.level) }
+        // An open crop draft with changes is the user's work in progress; Enhance leaves framing alone.
+        let keptDraft = steps.contains(where: \.changesFraming) && pictureDraftInProgress
+        if keptDraft { declined.formUnion([.level, .perspective]) }
         let start = grade
         let target = previewLoudnessTarget
         let styleMethod = LuttySettings.shared.styleAutoMethod
@@ -393,10 +411,10 @@ extension Workspace {
         var next = applying.grade
         let outcomes = applying.outcomes
         let skippedNewerInputs = outcomes.count < result.outcomes.count
-        // A crop draft changed while the analysis ran is kept, and the level result is declined.
-        let levelFields = EnhanceField.changed(for: .level, from: current, to: next)
-        let keepDraft = keptDraft || (!levelFields.isEmpty && pictureDraftInProgress)
-        if keepDraft { for field in levelFields { field.copy(&next, current) } }
+        // A crop draft changed while the analysis ran is kept, and the framing result is declined.
+        let framingFields = EnhanceField.framingChanges(from: current, to: next)
+        let keepDraft = keptDraft || (!framingFields.isEmpty && pictureDraftInProgress)
+        if keepDraft { for field in framingFields { field.copy(&next, current) } }
         if next.input == current.input, next.autoMode == current.autoMode,
            next.technicalLook?.id == current.technicalLook?.id {
             next.autoAdjustment = current.autoAdjustment
@@ -426,7 +444,7 @@ extension Workspace {
             default: continue // Unavailable steps are hidden.
             }
             var summary = outcome.summary
-            if outcome.step == .level, keepDraft {
+            if outcome.step.changesFraming, keepDraft {
                 state = .kept
                 summary = "Kept your crop draft"
             }
@@ -458,21 +476,21 @@ extension Workspace {
             } else if !receipt.chips.contains(where: { steps.contains($0.step) }) {
                 reportEnhance(outcomes.first?.summary ?? "Enhance has nothing that applies to this file.", asset: asset)
             } else if receipt.chips.contains(where: { $0.state == .kept }) {
-                reportEnhance("Kept your crop draft. Apply or cancel it, then use Enhance to level the horizon.", asset: asset)
+                reportEnhance("Kept your crop draft. Apply or cancel it, then run Enhance again.", asset: asset)
             } else {
                 reportEnhance("Enhance left the current settings in place.", asset: asset)
             }
             return
         }
         let recorded = outcomes.filter { outcome in
-            (outcome.state == .applied || outcome.state == .ok) && (outcome.step != .level || !keepDraft)
+            (outcome.state == .applied || outcome.state == .ok) && (!outcome.step.changesFraming || !keepDraft)
         }.map(\.step)
         let recording: EnhanceRecording = if single, let step = applied.first?.step ?? steps.first {
             .toggle(step, enabled: true)
         } else {
             .run(recorded, target)
         }
-        commitEnhanceEdit(label, scope: scope, grade: next, touchesFrame: !keepDraft && !levelFields.isEmpty,
+        commitEnhanceEdit(label, scope: scope, grade: next, touchesFrame: !keepDraft && !framingFields.isEmpty,
                           recording: recording)
         recordEnhancePersonalAutoBaseline(
             result: result,
@@ -524,7 +542,7 @@ extension Workspace {
             reportEnhance("The file changed on disk. \(ShortcutAction.enhance.pressed("enhance it again"))", asset: asset)
             return
         }
-        if step == .level, pictureDraftInProgress {
+        if step.changesFraming, pictureDraftInProgress {
             reportEnhance("Apply or cancel the crop draft first.", notice: false)
             return
         }
@@ -549,7 +567,7 @@ extension Workspace {
             }
             next.autoBias = next.autoBias?.removing(added)
             commitEnhanceEdit("Enhance \(step.barTitle) Off", scope: step.editScope, grade: next,
-                              touchesFrame: step == .level, recording: .toggle(step, enabled: false))
+                              touchesFrame: step.changesFraming, recording: .toggle(step, enabled: false))
             personalAutoEnhanceStepSwitched(step, asset: asset, picture: grade.picture)
             // Saved after the edit, so the commit hook cannot read the restored values as a hand edit.
             saveEnhanceDeclined([step], to: true, for: asset)
@@ -566,7 +584,7 @@ extension Workspace {
                     next.autoBias = next.autoBias?.addingMissing(from: restored) ?? restored
                 }
                 commitEnhanceEdit("Enhance \(step.barTitle) On", scope: step.editScope, grade: next,
-                                  touchesFrame: step == .level, recording: .toggle(step, enabled: true))
+                                  touchesFrame: step.changesFraming, recording: .toggle(step, enabled: true))
                 personalAutoEnhanceStepSwitched(step, asset: asset, picture: grade.picture)
                 reportEnhance("\(step.barTitle) switched on.", notice: false)
                 if asset == tutorials.run?.source { tutorials.perform(.enhanceResult) }
@@ -600,6 +618,8 @@ extension Workspace {
         case .denoise, .clarity:
             LuttySectionRegistry.open("styles.controls")
             LuttySectionRegistry.open("styles.controls.detail")
+        case .perspective:
+            LuttySectionRegistry.open("picture.perspective")
         case .level:
             LuttySectionRegistry.open("picture.crop")
         case .audio:

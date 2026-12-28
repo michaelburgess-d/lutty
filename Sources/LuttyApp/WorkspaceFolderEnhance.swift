@@ -327,7 +327,7 @@ extension Workspace {
             }
 
             guard EditHistoryChange(media: url, before: current, after: next).inferredScope != nil else { continue }
-            if url == selection, cropEditing, !EnhanceField.changed(for: .level, from: current, to: next).isEmpty {
+            if url == selection, cropEditing, !EnhanceField.framingChanges(from: current, to: next).isEmpty {
                 reopenCrop = true
             }
             changes.append(EditHistoryChange(media: url, before: current, after: next))

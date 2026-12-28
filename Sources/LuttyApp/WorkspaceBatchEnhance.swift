@@ -241,7 +241,7 @@ extension Workspace {
             // The current file's crop draft is the user's work in progress, even if it was opened during the run.
             let keepFraming = target.keepFraming || (url == selection && pictureDraftInProgress)
             if keepFraming {
-                for field in EnhanceField.changed(for: .level, from: current, to: next) { field.copy(&next, current) }
+                for field in EnhanceField.framingChanges(from: current, to: next) { field.copy(&next, current) }
             }
             let change = EditHistoryChange(media: url, before: current, after: next)
             guard change.inferredScope != nil else {
@@ -256,7 +256,7 @@ extension Workspace {
             }
             if outcomes.count < result.outcomes.count { keptNewer += 1 }
             if url == selection, cropEditing, !keepFraming,
-               !EnhanceField.changed(for: .level, from: current, to: next).isEmpty {
+               !EnhanceField.framingChanges(from: current, to: next).isEmpty {
                 reopenCrop = true
             }
             changes.append(change)
@@ -264,7 +264,7 @@ extension Workspace {
             enhanceBaselines.append((url: url, result: result, outcomes: outcomes, grade: next))
             if automation.recordingAsset == url {
                 let steps = outcomes.filter {
-                    ($0.state == .applied || $0.state == .ok) && ($0.step != .level || !keepFraming)
+                    ($0.state == .applied || $0.state == .ok) && (!$0.step.changesFraming || !keepFraming)
                 }.map(\.step)
                 if !steps.isEmpty { recording = .run(steps, target.loudnessTarget) }
             }
@@ -275,7 +275,7 @@ extension Workspace {
                 let fields = EnhanceField.changed(for: outcome.step, from: current, to: next)
                 var chip = EnhanceChip(step: outcome.step, state: outcome.state == .off ? .off : .ok,
                                        summary: outcome.summary)
-                if outcome.step == .level, keepFraming {
+                if outcome.step.changesFraming, keepFraming {
                     chip.state = .kept
                     chip.summary = "Kept your crop draft"
                 } else if !fields.isEmpty {
@@ -803,7 +803,7 @@ private enum BatchEnhanceAnalysis {
             return .unavailable(target.url, "unreadable")
         }
         var declined = target.declined
-        if target.keepFraming { declined.insert(.level) }
+        if target.keepFraming { declined.formUnion([.level, .perspective]) }
         do {
             let autoBias = await Workspace.resolveAutoBias(
                 for: target.url,

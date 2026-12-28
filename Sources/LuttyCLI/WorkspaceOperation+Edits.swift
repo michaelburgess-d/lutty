@@ -126,7 +126,7 @@ extension WorkspaceOperation {
             for token in tokens {
                 guard let expanded = EnhanceStep.expandToken(token) else {
                     throw CLIError.usage(
-                        "Choose Enhance steps from tone, whiteBalance, vibrance, denoise, clarity, level, audio, audioClean and stabilise."
+                        "Choose Enhance steps from tone, whiteBalance, vibrance, denoise, clarity, level, perspective, audio, audioClean and stabilise."
                     )
                 }
                 parsed.append(contentsOf: expanded)
@@ -256,6 +256,8 @@ extension WorkspaceOperation {
                     picture.definition = result.after.picture.definition
                     picture.sharpness = result.after.picture.sharpness
                     decision.picture = picture.isIdentity ? nil : picture
+                case .perspective:
+                    decision.geometry = result.after.geometry
                 case .level:
                     decision.crop = result.after.crop == .original ? "free" : result.after.crop.rawValue
                     decision.rectangle = result.after.cropRectangle.map { [$0.minX, $0.minY, $0.width, $0.height] }

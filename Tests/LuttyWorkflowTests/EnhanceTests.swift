@@ -1,3 +1,4 @@
+import CoreImage
 import Foundation
 import os
 import LuttyTestSupport
@@ -70,6 +71,51 @@ struct EnhanceTests {
             return false
         }
     )
+
+    @Test func verticalPerspectiveRequiresAgreementAndPreservesFraming() async throws {
+        let engine = GradeEngine()
+        let bounds = CGRect(x: 0, y: 0, width: 240, height: 160)
+        func facade(left: CGFloat, right: CGFloat) -> CIImage {
+            CIImage(color: .white).cropped(to: bounds)
+                .applyingFilter("CIPerspectiveTransform", parameters: [
+                    "inputBottomLeft": CIVector(x: 40, y: 0), "inputBottomRight": CIVector(x: 200, y: 0),
+                    "inputTopLeft": CIVector(x: 40 + left, y: 160), "inputTopRight": CIVector(x: 200 + right, y: 160),
+                ])
+                .composited(over: CIImage(color: .black).cropped(to: bounds)).cropped(to: bounds)
+        }
+        for (left, right) in [(0, 0), (8, 8), (0, -8), (8, -2)] {
+            let result = try engine.enhancePerspective(in: facade(left: CGFloat(left), right: CGFloat(right)),
+                                                       focalLength35: nil)
+            #expect(result == nil)
+        }
+        let suggestion = try engine.enhancePerspective(in: facade(left: 8, right: -8), focalLength35: 35)
+        let geometry = try #require(suggestion)
+        let framing = PictureFraming(source: bounds, geometry: geometry)
+        let bottom = framing.normalizedPoint(forSource: CGPoint(x: 40.0 / 240, y: 0))
+        let top = framing.normalizedPoint(forSource: CGPoint(x: 48.0 / 240, y: 1))
+        #expect(abs(top.x - bottom.x) < 0.005)
+        var analyzers = Self.analyzers()
+        analyzers.perspective = { _, _ in geometry }
+        let options = Enhance.Options(steps: [.perspective])
+        let result = try await Enhance.run(Grade(), source: Self.still, options: options, analyzers: analyzers)
+        #expect(result.after.geometry == geometry)
+        #expect(result.after.cropRectangle == nil)
+        var current = result.after
+        current.picture.exposure = 0.25
+        let restored = try #require(result.reverting(.perspective, in: current))
+        #expect(restored.geometry == PictureGeometry() && restored.picture.exposure == 0.25)
+        current.geometry.vertical += 1
+        #expect(result.reverting(.perspective, in: current) == nil)
+        var cropped = Grade()
+        cropped.crop = .square
+        #expect(result.applying(to: cropped).outcomes.isEmpty)
+        let step = try AutomationStep.enhanceStep(steps: [.perspective])
+        let replay = try AutomationWorkflow(name: "Verticals", steps: [step])
+            .prepared(availableStyles: [:], enhanceAnalyzers: analyzers)
+        let fresh = try await replay.apply(to: Grade(), source: Self.still)
+        let kept = try await replay.apply(to: cropped, source: Self.still)
+        #expect(fresh.geometry == geometry && kept.geometry == cropped.geometry)
+    }
 
     @Test func rawNoiseAndExposureRemainIndependent() async throws {
         let ramp = (0..<256).map { 60 + $0 % 16 }

@@ -333,6 +333,8 @@ struct EnhanceSettings: View {
             "Checks smooth areas for noise and gently reduces it before sharpening. Keeps manual noise reduction."
         case .clarity:
             "Adds gentle adaptive local contrast and crispness. Off by default; skipped when you edit definition or sharpness by hand."
+        case .perspective:
+            "Straightens converging verticals in photos when both sides agree. May trim the edges. Off by default."
         case .level:
             "Straightens a tilted horizon with minimal inscribed edge crop (never auto-frames). Off by default."
         case .audio:

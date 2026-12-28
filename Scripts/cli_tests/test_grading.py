@@ -276,6 +276,24 @@ def one_press_enhance(cli, root):
     cli.call("edit", "enhance", "--file", moved, "--on", "level")
     assert str(moved) not in cli.call("workspace", "status").get("enhanceByFile", {})
 
+    facade = root / "facade.png"
+
+    def facade_pixel(x, y):
+        width = 72 + (y + 0.5) / 20
+        coverage = min(1, max(0, width + 0.5 - abs(x - 119.5)))
+        return (round(255 * coverage),) * 3
+
+    write_png(facade, 240, 160, facade_pixel)
+    cli.call("media", "add", facade)
+    baseline = digest(cli.workspace)
+    args = ("edit", "enhance", "--file", facade, "--steps", "perspective")
+    proposal = cli.call(*args, "--dry-run")["results"][0]
+    assert digest(cli.workspace) == baseline
+    assert proposal["steps"][0]["state"] == "applied", proposal
+    geometry = proposal["decision"]["geometry"]
+    assert 5 < geometry["vertical"] < 9
+    cli.call(*args)
+    assert json.loads(cli.workspace.read_text())["state"]["decisions"][str(facade)]["geometry"] == geometry
 
     folder = root / "enhance-on-open"
     folder.mkdir()

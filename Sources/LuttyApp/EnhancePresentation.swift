@@ -212,6 +212,7 @@ struct EnhancePresentation {
             case .vibrance: "Vibrance"
             case .denoise: "Noise reduced"
             case .clarity: "Clarity & Detail"
+            case .perspective: "Verticals straightened"
             case .level: "Horizon levelled"
             case .audio: "Loudness normalised"
             case .audioClean: "Audio cleaned"
