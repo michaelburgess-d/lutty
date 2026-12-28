@@ -3017,6 +3017,7 @@ def composite_regions_cli(cli, root):
     raw = root / "raw"
     raw.mkdir()
     refused = {
+        "media cull proof": [clip, raw / "proof.png"],
         "export frame": [raw / "a.png"], "export run": [raw], "export split": [raw], "export carousel": [raw],
         "export batch": [raw], "export preview": [raw / "a.mp4"], "export course": [raw, "--id", "a", "--title", "A"],
         "automation run": ["Any", raw], "media poster": [raw / "a.png"], "look preview": ["Any", raw / "a.png"],

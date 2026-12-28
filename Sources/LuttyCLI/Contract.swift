@@ -87,6 +87,7 @@ struct Command {
         .init("media cull list [--filter review|unreviewed|picks|all|rejects|best|issues] [--sort pile|quality|group|name]",
               values: ["filter", "sort"], nameWords: 3),
         .init("media cull brackets", nameWords: 3),
+        .init("media cull proof REFERENCE OUTPUT.png", 2...2, nameWords: 3),
         .init("media cull groups [--sensitivity tight|normal|loose]", values: ["sensitivity"], nameWords: 3),
         .init("media cull auto-pick [--sensitivity tight|normal|loose] [--overwrite] [--dry-run]",
               values: ["sensitivity"], flags: ["overwrite", "dry-run"], nameWords: 3),

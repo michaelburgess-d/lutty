@@ -97,6 +97,7 @@ enum ProjectWorkspaceBridge {
 
     /// Commands that make a picture or movie straight from a recording, with nobody covered.
     private static let rawPictureCommands: Set<String> = [
+        "media cull proof",
         "export run", "export quick", "export split", "export carousel", "export batch", "export frame", "export preview",
         "automation run", "automation preview", "media poster", "look preview", "look compare", "look thumbnails",
         "view render", "frames extract", "transport scrub", "export course", "mask export", "depth export",

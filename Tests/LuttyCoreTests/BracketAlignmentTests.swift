@@ -28,7 +28,7 @@ struct BracketAlignmentTests {
                 frame[(y + dy) * width + x + dx] = SIMD3(min(1, rgb.x), min(1, rgb.y), min(1, rgb.z))
             }
         }
-        let result = try #require(BracketAlignment.align(
+        let result = try #require(try BracketAlignment.align(
             frame, to: reference, width: width, height: height, exposureRatio: ratio
         ))
         #expect(result.dx == dx)

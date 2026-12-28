@@ -317,6 +317,7 @@ Generated from `Command.all` in the `lutty-cli` contract. Run `Scripts/dev docs`
 - `media cull brackets`
 - `media cull groups [--sensitivity tight|normal|loose]`
 - `media cull list [--filter review|unreviewed|picks|all|rejects|best|issues] [--sort pile|quality|group|name]`
+- `media cull proof REFERENCE OUTPUT.png`
 - `media cull reject-flagged [--blurry] [--utility] [--eyes-closed] [--exposure] [--overwrite] [--dry-run]`
 - `media cull suggest [--count N] [--sensitivity tight|normal|loose] [--dry-run]`
 - `media drop PATH...`

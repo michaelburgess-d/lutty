@@ -31,8 +31,7 @@ struct BracketDecoderTests {
 
     @Test(.tags(.media), .mediaTest)
     func sameSonyRAWDevelopsConsistentlyInAllSlots() throws {
-        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent()
+        let url = repositoryRoot
             .appending(path: "Samples/Media/Sony-a7IV.ARW")
         let bytes = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
         try #require(bytes > 1_000_000, "Fetch the Sony RAW sample with Git LFS.")
@@ -45,6 +44,53 @@ struct BracketDecoderTests {
             #expect(zip(frame, result.reference).allSatisfy { a, b in
                 abs(a.x - b.x) < 0.001 && abs(a.y - b.y) < 0.001 && abs(a.z - b.z) < 0.001
             })
+        }
+        // A single real RAW with simulated shutter changes exercises registration
+        // on natural texture. It cannot establish camera exposure response.
+        let scene = result.reference
+        func scaled(_ scale: Float) -> [SIMD3<Float>] {
+            scene.map { p in
+                let v = p * scale
+                return SIMD3(min(1, v.x), min(1, v.y), min(1, v.z))
+            }
+        }
+        let proof = try BracketProof.compare(short: scaled(0.25), reference: scaled(1), long: scaled(4),
+                                              width: result.width, height: result.height, shortRatio: 0.25, longRatio: 4)
+        #expect(proof.short.dx == 0 && proof.short.dy == 0)
+        #expect(proof.long.dx == 0 && proof.long.dy == 0)
+    }
+
+    @Test(.fastTest)
+    func proofMapsReferenceAndRecoveredHighlightsWithTheSameShoulder() throws {
+        let w = 64, h = 36
+        let scene: [SIMD3<Float>] = (0..<(w * h)).map { i in
+            let x = i % w, y = i / w
+            let level: Float = y < 6 ? 2 : 0.04 + Float((x * 73 + y * 47 + x * y * 13) % 251) / 1600
+            return SIMD3(repeating: level)
+        }
+        func exposure(_ ratio: Float) -> [SIMD3<Float>] {
+            scene.map { SIMD3(repeating: min(1, $0.x * ratio)) }
+        }
+        let reference = exposure(1)
+        let proof = try BracketProof.compare(short: exposure(0.25), reference: reference, long: exposure(4),
+                                              width: w, height: h, shortRatio: 0.25, longRatio: 4)
+        #expect(proof.recovered == 6 * w)
+        #expect(proof.clipped == 0)
+        let display = try BracketDecoder.Renderer().render(proof.comparison, limit: 2 * w)
+        try #require(display.width == 2 * w && display.height == h)
+        #expect(abs(display.pixels[0].x - 0.75) < 0.001)
+        #expect(abs(display.pixels[w].x - 0.875) < 0.001)
+        #expect(abs(display.pixels[2 * w * h - 1].x - scene[w * h - 1].x) < 0.001)
+        // Round-trip through the CLI's 8-bit sRGB delivery format. A single
+        // shared curve should still leave the recovered patch visibly brighter.
+        let png = try #require(SharedCIContexts.working.pngRepresentation(
+            of: proof.comparison, format: .RGBA8, colorSpace: GradeEngine.sRGB))
+        let output = try #require(CIImage(data: png))
+        let saved = try BracketDecoder.Renderer().render(output, limit: 2 * w)
+        try #require(saved.width == display.width && saved.height == display.height)
+        #expect(zip(saved.pixels, display.pixels).allSatisfy { abs($0.x - $1.x) < 0.01 })
+        #expect(throws: (any Error).self) {
+            try BracketProof.measuredRatio(reference, reference: reference, expected: 0.25)
         }
     }
 }

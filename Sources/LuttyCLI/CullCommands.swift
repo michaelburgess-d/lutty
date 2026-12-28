@@ -61,6 +61,8 @@ enum CullCommands {
             return (try await list(command, state: state), nil)
         case "media cull brackets":
             return (try await brackets(state), nil)
+        case "media cull proof":
+            return (try await bracketProof(command, state: state), nil)
         case "media cull groups":
             return (try await groups(command, state: state), nil)
         case "media cull auto-pick":
@@ -206,18 +208,64 @@ enum CullCommands {
         ]
     }
 
-    private static func brackets(_ state: WorkspaceState) async throws -> [String: Any] {
-        let urls = state.files.filter { !VirtualCopyKey.isCopy($0) && $0.lowercased().hasSuffix(".arw") }
+    private static func rawURLs(_ state: WorkspaceState) -> [URL] {
+        state.files.filter { !VirtualCopyKey.isCopy($0) && $0.lowercased().hasSuffix(".arw") }
             .map { URL(fileURLWithPath: $0) }
+    }
+
+    private static func suggestions(_ urls: [URL]) async throws -> [SonyExposureBracket] {
         let metadata = try await MediaMetadataReader.readCatalog(urls, readOnly: true)
-        let items = urls.map { MediaGrouping.Item(url: $0, metadata: metadata[$0]) }
-        let suggestions = SonyExposureBracket.suggestions(in: items)
+        return SonyExposureBracket.suggestions(in: urls.map { MediaGrouping.Item(url: $0, metadata: metadata[$0]) })
+    }
+
+    private static func bracketProof(_ command: Invocation, state: WorkspaceState) async throws -> [String: Any] {
+        let reference = WorkspaceState.path(command.arguments[0])
+        let output = URL(fileURLWithPath: WorkspaceState.path(command.arguments[1]))
+        guard output.pathExtension.lowercased() == "png" else {
+            throw CLIError.usage("Choose a new .png path for the comparison.")
+        }
+        try Render.requireNewFile(output)
+        let folder = URL(fileURLWithPath: reference).deletingLastPathComponent()
+        let urls = rawURLs(state).filter { $0.deletingLastPathComponent() == folder }
+        let originals = urls.map { UnifyFileFingerprint.resolved($0) }
+        guard let bracket = try await suggestions(urls).first(where: { $0.reference.url.path == reference }) else {
+            throw CLIError.failed("E_MEDIA", "Choose the reference path from media cull brackets.")
+        }
+        let frames = [bracket.short, bracket.reference, bracket.long]
+        let proof: BracketProof
+        do {
+            proof = try BracketProof.develop(bracket)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw CLIError.failed("E_MEDIA", error.localizedDescription)
+        }
+        try Task.checkCancellation()
+        guard urls.map({ UnifyFileFingerprint.resolved($0) }) == originals,
+              Set(frames.compactMap { UnifyFileFingerprint.resolved($0.url) }).count == 3 else {
+            throw CLIError.failed("E_MEDIA", "The bracket needs three distinct, unchanged originals.")
+        }
+        try Render().write(proof.comparison, to: output.path)
+        func alignment(_ match: BracketProof.Registration) -> [String: Any] {
+            ["dx": match.dx, "dy": match.dy, "confidence": match.confidence, "measuredRatio": match.measuredRatio]
+        }
+        return [
+            "output": output.path, "left": "reference", "right": "merged",
+            "inputs": frames.map { ["file": $0.url.path, "shutterSeconds": $0.shutterSeconds] as [String: Any] },
+            "short": alignment(proof.short), "long": alignment(proof.long),
+            "recoveredPixels": proof.recovered, "clippedPixels": proof.clipped, "motionPixels": proof.motion,
+        ]
+    }
+
+    private static func brackets(_ state: WorkspaceState) async throws -> [String: Any] {
+        let urls = rawURLs(state)
+        let groups = try await suggestions(urls)
         func frame(_ source: SonyExposureBracket.Frame) -> [String: Any] {
             ["file": source.url.path, "shutterSeconds": source.shutterSeconds]
         }
         return [
             "arwCount": urls.count,
-            "brackets": suggestions.map {
+            "brackets": groups.map {
                 ["short": frame($0.short), "reference": frame($0.reference), "long": frame($0.long)]
             },
         ]

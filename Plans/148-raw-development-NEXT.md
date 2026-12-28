@@ -29,6 +29,12 @@ Report colour error, noise, edge detail, ghosting, time, peak memory and prefere
 
 Start with α7C II ARWs from a card or folder. The same operations work on tethered files once they arrive. Remote control and a new decoder are independent of the first result.
 
+### First comparison · 28 December 2026
+
+Use `media cull brackets` and [`media cull proof`](../Docs/CLI.md#culling-a-shoot) on a separate import. The proof uses native RAW decoding, locks white balance to the middle exposure and checks brightness ratios after alignment. Each input is limited to 1536 pixels on its longest edge. Registration searches whole-pixel translations up to 32 proof pixels, or a sixth of the corresponding dimension if smaller. The two halves share an SDR display curve. Reported clipping uses a nominal linear white threshold and can differ from sensor clipping.
+
+Next, run a real stationary bracket and a handheld repeat with a moving subject. Verify that the expected offsets and ratios agree with measured values and inspect colour edges, shadow detail and remaining double images. Keep the proof experimental until real camera results justify the thresholds. Subpixel alignment, parallax, full-resolution tiling, persistent versions and HDR delivery remain open.
+
 ### Work in order
 
 1. **Recover highlights and shadows.** Start with three tripod exposures at −2, 0 and +2 EV. Match frames by actual exposure time at fixed ISO and aperture, regardless of capture order. Use the normal frame as the starting reference. Take bright detail from shorter exposures and clean shadows from longer ones. Weight by signal quality and exclude clipped channels. Mark detail missing in every frame as unrecoverable.

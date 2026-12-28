@@ -88,7 +88,6 @@ public enum BracketDecoder {
         if raw.isLuminanceNoiseReductionSupported { raw.luminanceNoiseReductionAmount = 0 }
         if raw.isColorNoiseReductionSupported { raw.colorNoiseReductionAmount = 0 }
         if raw.isMoireReductionSupported { raw.moireReductionAmount = 0 }
-        if raw.isDespeckleSupported { raw.despeckleAmount = 0 }
     }
 
     struct Renderer {
