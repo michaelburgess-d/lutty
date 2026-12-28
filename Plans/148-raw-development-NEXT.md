@@ -35,6 +35,8 @@ Use `media cull brackets` and [`media cull proof`](../Docs/CLI.md#culling-a-shoo
 
 For Clean, the same proof command locks white balance to the first capture, selects a sharp reference by edge strength and averages consistent linear samples. Moving edges and uncovered borders stay on the reference. Check that a reduction in local variation preserves fine texture on genuine eight-frame bursts. Measure performance at high ISO and compare the selected reference with a manual choice.
 
+For a repeatable local trial, run `python3 Scripts/benchmarks/benchmark_raw_burst.py /card/DSC01001.ARW /private/output` with a member of a complete import and a new output directory. Pass `--cli` to choose a tested binary. Keep the outputs private. The trial times the proof, TIFF and HEIC, checks source and reference agreement, compares original hashes and verifies the workspace. Judge image quality separately on the intended displays.
+
 Next, run a real stationary bracket and a handheld repeat with a moving subject. Verify that the expected offsets and ratios agree with measured values and inspect colour edges, shadow detail and remaining double images. Keep the proof experimental until real camera results justify the thresholds. Subpixel alignment, parallax, full-resolution tiling, persistent versions and HDR delivery remain open.
 
 ### Work in order

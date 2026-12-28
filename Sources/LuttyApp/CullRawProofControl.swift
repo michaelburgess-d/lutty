@@ -1,4 +1,6 @@
+import AppKit
 import ImageIO
+import UniformTypeIdentifiers
 import LuttyCore
 import LuttyFoundation
 import LuttyProject
@@ -60,7 +62,13 @@ private struct RawProofSheet: View {
     @StateObject private var proof = ValueBox<Proof?>(nil)
     @StateObject private var failure = ValueBox<String?>(nil)
 
+    @StateObject private var destination = ValueBox<URL?>(nil)
+    @StateObject private var status = ValueBox<String?>(nil)
+    @StateObject private var zoom = BoolBox(false)
+    @Environment(\.displayScale) private var displayScale
+
     private struct Proof: Sendable {
+        let snapshots: [URL: UnifyFileFingerprint]
         let image: CGImage
         let mode: String
         let reference: String
@@ -86,16 +94,42 @@ private struct RawProofSheet: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             HStack {
-                Text("Originals and edits stay unchanged. Nothing is saved.")
-                    .foregroundStyle(.secondary)
+                if destination.value != nil {
+                    ProgressView().controlSize(.small)
+                    Text("Developing full resolution…")
+                } else if proof.value != nil {
+                    Button(zoom.value ? "Fit" : "100% Proof") { zoom.value.toggle() }
+                        .accessibilityIdentifier("lutty.cull.rawProof.zoom")
+                    Menu("Save Full Resolution…") {
+                        Button("SDR · 16-bit TIFF…") { choose(.tiff) }
+                        Button("HDR · 10-bit HEIC…") { choose(.heic) }
+                    }
+                    .fixedSize()
+                    .accessibilityIdentifier("lutty.cull.rawProof.save")
+                }
                 Spacer()
-                Button(proof.value == nil && failure.value == nil ? "Cancel" : "Done") { dismiss() }
+                Button(destination.value != nil || (proof.value == nil && failure.value == nil) ? "Cancel" : "Done") { dismiss() }
                     .keyboardShortcut(.cancelAction)
                     .accessibilityIdentifier("lutty.cull.rawProof.close")
             }
+            Text(status.value ?? "Originals and edits stay unchanged. Save a new file to edit separately.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
         }
         .padding(20)
         .frame(minWidth: 600, idealWidth: 940, minHeight: 380, idealHeight: 540)
+        .task(id: destination.value) {
+            guard let output = destination.value, let proof = proof.value else { return }
+            defer { destination.value = nil }
+            do {
+                _ = try await BurstDelivery.save(for: selected, in: media, to: output, expected: proof.snapshots)
+                status.value = "Saved " + output.lastPathComponent
+            } catch {
+                guard !Task.isCancelled else { return }
+                status.value = FailureText.plainReason(for: error)
+            }
+        }
         .task {
             do {
                 let result = try await Self.render(selected: selected, media: media)
@@ -108,6 +142,17 @@ private struct RawProofSheet: View {
         }
     }
 
+    private func choose(_ type: UTType) {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [type]
+        panel.nameFieldStringValue = selected.deletingPathExtension().lastPathComponent
+            + "-" + (proof.value?.mode ?? "Burst") + (type == .heic ? ".heic" : ".tiff")
+        panel.message = "Choose a new file. Existing files cannot be replaced."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        status.value = nil
+        destination.value = url
+    }
+
     private func comparison(_ proof: Proof) -> some View {
         VStack(spacing: 8) {
             HStack(spacing: 0) {
@@ -117,12 +162,20 @@ private struct RawProofSheet: View {
                     .frame(maxWidth: .infinity)
             }
             .font(.body.weight(.medium))
-            Image(proof.image, scale: 1, label: Text("Reference on the left, \(proof.mode) merge on the right"))
-                .resizable()
-                .scaledToFit()
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(.black)
-                .accessibilityIdentifier("lutty.cull.rawProof.comparison")
+            Group {
+                if zoom.value {
+                    ScrollView([.horizontal, .vertical]) {
+                        Image(proof.image, scale: displayScale, label: Text("Actual proof pixels"))
+                    }
+                } else {
+                    Image(proof.image, scale: 1, label: Text("Reference on the left, \(proof.mode) merge on the right"))
+                        .resizable()
+                        .scaledToFit()
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(.black)
+            .accessibilityIdentifier("lutty.cull.rawProof.comparison")
             Text("Kept \(proof.motionPixels) reference pixels to guard against possible movement")
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -132,6 +185,11 @@ private struct RawProofSheet: View {
     private nonisolated static func render(selected: URL, media: [URL]) async throws -> Proof {
         let files = VirtualCopyKey.mediaFiles(of: media)
         try Task.checkCancellation()
+        var snapshots: [URL: UnifyFileFingerprint] = [:]
+        for file in files where file.deletingLastPathComponent() == selected.deletingLastPathComponent()
+            && file.pathExtension.lowercased() == "arw" {
+            snapshots[file] = UnifyFileFingerprint.resolved(file)
+        }
         let result = try await RawBurstProof.make(for: selected, in: files)
         try Task.checkCancellation()
         let options = [kCGImageSourceShouldCacheImmediately: true] as CFDictionary
@@ -139,7 +197,8 @@ private struct RawProofSheet: View {
               let image = CGImageSourceCreateImageAtIndex(source, 0, options) else {
             throw LuttyError.message("The comparison image couldn’t be read.")
         }
-        return Proof(image: image, mode: result.mode, reference: result.reference.lastPathComponent,
+        let inputs = Set(result.inputs.map(\.url))
+        return Proof(snapshots: snapshots.filter { inputs.contains($0.key) }, image: image, mode: result.mode, reference: result.reference.lastPathComponent,
                      frameCount: result.frameCount, motionPixels: result.motionPixels)
     }
 }

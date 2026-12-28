@@ -61,6 +61,27 @@ enum CullCommands {
             return (try await list(command, state: state), nil)
         case "media cull brackets":
             return (try await brackets(state), nil)
+        case "media cull develop":
+            let selected = URL(fileURLWithPath: WorkspaceState.path(command.arguments[0]))
+            let output = URL(fileURLWithPath: WorkspaceState.path(command.arguments[1]))
+            guard ["tiff", "tif", "heic"].contains(output.pathExtension.lowercased()) else {
+                throw CLIError.usage("Choose a new .tiff or .heic file.")
+            }
+            try Render.requireNewFile(output)
+            do {
+                let result = try await BurstDelivery.save(for: selected, in: rawURLs(state), to: output)
+                let receipt: [String: Any] = [
+                    "output": output.path, "mode": result.mode, "reference": result.reference.path,
+                    "inputs": result.inputs.map(\.path), "orientation": result.orientation,
+                    "offsets": result.offsets.map { [$0.x, $0.y] }, "shutterSeconds": result.shutterSeconds,
+                    "width": result.width, "height": result.height,
+                ]
+                return (receipt, nil)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                throw CLIError.failed("E_MEDIA", error.localizedDescription)
+            }
         case "media cull proof":
             return (try await bracketProof(command, state: state), nil)
         case "media cull groups":
@@ -262,6 +283,7 @@ enum CullCommands {
         }
         return [
             "arwCount": urls.count,
+            "nightBursts": groups.night.map { $0.map(frame) },
             "cleanBursts": groups.clean.map { $0.map(frame) },
             "brackets": groups.hdr.map {
                 ["short": frame($0.short), "reference": frame($0.reference), "long": frame($0.long)]

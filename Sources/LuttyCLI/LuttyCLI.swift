@@ -576,6 +576,7 @@ struct LuttyCLI {
         "media cull list",
         "media cull brackets",
         "media cull proof",
+        "media cull develop",
         "media cull groups",
     ]
 

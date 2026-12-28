@@ -6,7 +6,7 @@ package enum CleanBurst {
     typealias RGB = SIMD3<Float>
 
     package static func merge(
-        _ frames: [[SIMD3<Float>]], width: Int, height: Int
+        _ frames: [[SIMD3<Float>]], width: Int, height: Int, times: [Double]? = nil
     ) throws -> (pixels: [SIMD3<Float>], referenceIndex: Int, motionPixels: Int) {
         try Task.checkCancellation()
         guard (3...8).contains(frames.count), (6...1536).contains(width),
@@ -14,9 +14,14 @@ package enum CleanBurst {
             throw LuttyError.message("Clean needs 3–8 matching frames up to 1536 pixels per side.")
         }
 
+        let exposures = times ?? Array(repeating: 1, count: frames.count)
+        guard exposures.count == frames.count, let shortest = exposures.min(), shortest > 0,
+              exposures.allSatisfy({ $0.isFinite && $0 <= shortest * 8 }) else {
+            throw LuttyError.message("Invalid burst exposure times.")
+        }
         var best = -Double.infinity
         var index = 0
-        for i in frames.indices {
+        for i in frames.indices where exposures[i] == shortest {
             let score = try sharpness(frames[i], width: width)
             if score > best {
                 best = score
@@ -31,17 +36,23 @@ package enum CleanBurst {
         var moving = [Bool](repeating: false, count: reference.count)
         var left = 0, right = width, top = 0, bottom = height
         for i in frames.indices where i != index {
+            let ratio = Float(exposures[i] / shortest)
             guard let match = try BracketAlignment.align(
-                frames[i], to: reference, width: width, height: height, exposureRatio: 1
+                frames[i], to: reference, width: width, height: height, exposureRatio: ratio
             ) else {
-                throw LuttyError.message("Clean could not align frame \(i + 1). Use the single RAW.")
+                throw LuttyError.message("Could not align frame \(i + 1). Use the single RAW.")
             }
             left = max(left, -match.dx)
             right = min(right, width - match.dx)
             top = max(top, -match.dy)
             bottom = min(bottom, height - match.dy)
-            let limit = tolerance(match.pixels, reference)
-            try accumulate(match.pixels, reference: reference, width: width, height: height,
+            var samples = match.pixels
+            if ratio > 1 {
+                _ = try BracketProof.measuredRatio(samples, reference: reference, expected: ratio)
+                samples = samples.map { $0.max() >= 0.95 ? RGB(repeating: .nan) : $0 / ratio }
+            }
+            let limit = tolerance(samples, reference)
+            try accumulate(samples, reference: reference, width: width, height: height,
                            rows: top..<bottom, columns: left..<right, limit: limit,
                            delta: &delta, moving: &moving)
         }
@@ -71,7 +82,7 @@ package enum CleanBurst {
         }
         guard changed >= reference.count / 20,
               improvesQuietAreas(reference, delta, width: width) else {
-            throw LuttyError.message("Clean found no clear noise reduction in still areas. Use the single RAW.")
+            throw LuttyError.message("Found no clear noise reduction in still areas. Use the single RAW.")
         }
         return (delta, index, motion)
     }
