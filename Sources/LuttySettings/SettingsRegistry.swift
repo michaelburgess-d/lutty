@@ -139,7 +139,7 @@ public enum SettingsRegistry {
             title: "Enhance steps for photos",
             summary: "Automatic corrections that one-press Enhance runs on still images.",
             searchTerms: ["enhance", "photos", "stills", "auto", "tone", "exposure", "white balance", "vibrance", "clarity", "detail", "level", "horizon"],
-            kind: .stringList(allowedValues: ["tone", "whiteBalance", "vibrance", "clarity", "level"], maxItems: 5),
+            kind: .stringList(allowedValues: ["tone", "whiteBalance", "vibrance", "denoise", "clarity", "level"], maxItems: 6),
             defaultValue: .stringList(["tone", "whiteBalance", "vibrance"]),
             flags: [.appliesToNewEdits],
             legacyStorage: .userDefaults("LuttyEnhanceStepsStill"),

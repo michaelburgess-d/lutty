@@ -71,6 +71,59 @@ struct EnhanceTests {
         }
     )
 
+    @Test func rawNoiseAndExposureRemainIndependent() async throws {
+        let ramp = (0..<256).map { 60 + $0 % 16 }
+        #expect(GradeEngine.enhanceNoiseSigma(ramp) == 0)
+        let edge = (0..<256).map { $0 % 16 < 8 ? 20 : 180 }
+        #expect(GradeEngine.enhanceNoiseSigma(edge) == nil)
+        var seed: UInt32 = 42
+        let noisy = ramp.map { value in
+            seed = seed &* 1664525 &+ 1013904223
+            return value + Int(seed >> 28) - 8
+        }
+        let sigma = try #require(GradeEngine.enhanceNoiseSigma(noisy))
+        #expect(sigma >= 3)
+
+        let raw = URL(fileURLWithPath: "/window.ARW")
+        var analyzers = Self.analyzers()
+        analyzers.estimateStyleControls = { _, _, method in
+            let base = Self.sampleEstimate(method: method)
+            var light = base.measurement
+            light.brightest = 0.95
+            light.median = 0.15
+            let estimate = StyleAutoEstimate(method: method, controls: base.controls, adjustments: base.adjustments,
+                                             notes: [], measurement: light)
+            #expect(estimate.enhancingBacklitFace(median: 0.15) == estimate)
+            #expect(estimate.enhancingBacklitFace(median: 0) == estimate)
+            return estimate
+        }
+        analyzers.faceMedian = { _, _ in 0.015 }
+        analyzers.photoNoiseReduction = { _, _ in 0.24 }
+        analyzers.rawExposureCheck = { _, grade in
+            #expect(grade.picture.noiseReduction == 0.24)
+            #expect(grade.picture.shadows > 0.18 && grade.picture.exposure == 0.35)
+            var check = ExposureCheck()
+            check.side = .bright
+            check.lostBeforeEdit = true
+            check.brightArea = 0.12
+            check.noFixReason = "The sliders can’t bring it back."
+            return check
+        }
+        let result = try await Enhance.run(Grade(), source: raw, options: .init(steps: [.tone, .denoise, .clarity]),
+                                           analyzers: analyzers)
+        let tone = try #require(result.outcomes.first { $0.step == .tone })
+        #expect(tone.summary.contains("12%"))
+        #expect(tone.summary.contains("can’t bring it back"))
+        var manual = try #require(result.reverting(.denoise, in: result.after))
+        #expect(manual.picture.noiseReduction == 0)
+        #expect(manual.picture.shadows > 0.18 && manual.picture.sharpness > 0)
+        manual.picture.noiseReduction = 0.6
+        #expect(result.reverting(.denoise, in: manual) == nil)
+        #expect(result.applying(to: manual).grade.picture.noiseReduction == 0.6)
+        let rerun = try await Enhance.run(manual, source: raw, options: .init(steps: [.denoise]), analyzers: analyzers)
+        #expect(rerun.after.picture.noiseReduction == 0.6)
+    }
+
     @Test func combinesAllDisjointStepsInOrderWithSingleStyleEstimatePass() async throws {
         var grade = Grade()
         grade.crop = .custom
@@ -117,8 +170,8 @@ struct EnhanceTests {
 
         // StyleControlsAuto must run ONCE across tone, whiteBalance, vibrance and clarity.
         #expect(styleCalls.withLock { $0 } == 1)
-        #expect(result.outcomes.map(\.step) == EnhanceStep.allCases)
-        #expect(result.outcomes.map(\.state) == Array(repeating: EnhanceOutcome.State.applied, count: EnhanceStep.allCases.count))
+        #expect(result.outcomes.map(\.step) == EnhanceStep.offered(forVideo: true))
+        #expect(result.outcomes.map(\.state) == Array(repeating: EnhanceOutcome.State.applied, count: EnhanceStep.offered(forVideo: true).count))
         #expect(result.outcomes.first(where: { $0.step == .level })?.frameMode == .level)
 
         // Verify every step's disjoint changed fields and preserved unrelated edits.

@@ -210,6 +210,7 @@ struct EnhancePresentation {
             case .tone: "Tone & Exposure"
             case .whiteBalance: "White Balance"
             case .vibrance: "Vibrance"
+            case .denoise: "Noise reduced"
             case .clarity: "Clarity & Detail"
             case .level: "Horizon levelled"
             case .audio: "Loudness normalised"

@@ -329,6 +329,8 @@ struct EnhanceSettings: View {
             "Neutralises colour casts using Warmth and Tint. Skipped when you edit white balance by hand."
         case .vibrance:
             "Lifts muted colours while keeping skin tones natural. Skipped when you edit vibrance or saturation by hand."
+        case .denoise:
+            "Checks smooth areas for noise and gently reduces it before sharpening. Keeps manual noise reduction."
         case .clarity:
             "Adds gentle adaptive local contrast and crispness. Off by default; skipped when you edit definition or sharpness by hand."
         case .level:
@@ -397,7 +399,7 @@ private struct EnhanceStepRow: View {
         switch chip?.state {
         case .applied where chip?.summary.isEmpty == false: text = chip?.summary ?? ""
         case .applied: text = "Applied"
-        case .ok: text = "Nothing to fix"
+        case .ok: text = chip?.summary ?? "Nothing to fix"
         case .off: text = "Off for this file"
         case .edited: text = "Changed since Enhance"
         case .kept: text = "Your crop draft was kept. Apply or cancel it, then press Enhance again."
