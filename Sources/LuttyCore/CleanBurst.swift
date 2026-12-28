@@ -91,7 +91,7 @@ package enum CleanBurst {
         return (delta, index, motion)
     }
 
-    // When smooth patches exist, also require less local variation there.
+    // Require enough smooth patches to demonstrate less local variation.
     // Ignore strong edges and unchanged areas (motion or uncovered borders).
     private static func improvesQuietAreas(_ reference: [RGB], _ result: [RGB], width: Int) -> Bool {
         var before = 0.0, after = 0.0
@@ -107,7 +107,7 @@ package enum CleanBurst {
             after += Double((mx * mx + my * my).sum())
             patches += 1
         }
-        return patches < 64 || after < 0.98 * before
+        return patches >= 64 && after < 0.98 * before
     }
 
     private static func magnitude(_ v: RGB) -> Float {

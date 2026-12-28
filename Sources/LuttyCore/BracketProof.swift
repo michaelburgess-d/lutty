@@ -4,7 +4,7 @@ import LuttyFoundation
 
 /// An SDR comparison for inspection, never a replacement for the RAWs.
 package struct BracketProof {
-    package struct Registration {
+    package struct Registration: Sendable {
         package let dx, dy: Int
         package let confidence: Float
         package let measuredRatio: Float
@@ -60,7 +60,7 @@ package struct BracketProof {
 
     // Both halves use the same shoulder above 0.5, scaled by peak channel
     // to keep colour ratios intact. The float master stays unclamped.
-    private static func comparisonImage(reference: [SIMD3<Float>], merged: [SIMD3<Float>],
+    static func comparisonImage(reference: [SIMD3<Float>], merged: [SIMD3<Float>],
                                         width: Int, height: Int) throws -> CIImage {
         guard let space = CGColorSpace(name: CGColorSpace.extendedLinearSRGB) else {
             throw LuttyError.message("Linear sRGB is unavailable.")

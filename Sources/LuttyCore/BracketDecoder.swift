@@ -12,12 +12,19 @@ import UniformTypeIdentifiers
 public enum BracketDecoder {
     public static func decode(short: URL, reference: URL, long: URL, maxDimension: Int) throws
         -> (short: [SIMD3<Float>], reference: [SIMD3<Float>], long: [SIMD3<Float>], width: Int, height: Int) {
+        let result = try decode([reference, short, long], maxDimension: maxDimension)
+        return (result.frames[1], result.frames[0], result.frames[2], result.width, result.height)
+    }
+
+    static func decode(_ urls: [URL], maxDimension: Int) throws
+        -> (frames: [[SIMD3<Float>]], width: Int, height: Int) {
+        guard (3...8).contains(urls.count) else { throw LuttyError.message("Expected 3–8 RAWs.") }
         try Task.checkCancellation()
         guard maxDimension > 0 else { throw LuttyError.message("Choose a positive RAW proof size.") }
         let renderer = try Renderer()
         let limit = min(maxDimension, 1536)
 
-        // Release each RAW graph before opening the next. Only the three RGB
+        // Release each RAW graph before opening the next. Only the RGB
         // arrays and one RGBA scratch buffer need proof-sized storage.
         func frame(_ url: URL, matching reference: Settings? = nil) throws -> (Settings, [SIMD3<Float>]) {
             try autoreleasepool {
@@ -56,10 +63,12 @@ public enum BracketDecoder {
             }
         }
 
-        let (settings, middle) = try frame(reference)
-        let (_, dark) = try frame(short, matching: settings)
-        let (_, bright) = try frame(long, matching: settings)
-        return (dark, middle, bright, Int(settings.proof.width), Int(settings.proof.height))
+        let (settings, first) = try frame(urls[0])
+        var frames = [first]
+        for url in urls.dropFirst() {
+            frames.append(try frame(url, matching: settings).1)
+        }
+        return (frames, Int(settings.proof.width), Int(settings.proof.height))
     }
 
     private struct Settings {

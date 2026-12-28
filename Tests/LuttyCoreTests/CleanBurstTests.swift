@@ -89,7 +89,15 @@ struct CleanBurstTests {
         let clean = a.indices.map { scene($0 % width, $0 / width) }
         var noisy = clean
         for i in noisy.indices where i % width < 20 { noisy[i] = a[i] }
+        // A textured target with no quiet patches offers no evidence that
+        // averaging is removing noise rather than softening detail.
+        let texture = [a, b, frame(2)].map { pixels in
+            pixels.enumerated().map { i, pixel in
+                pixel + RGB(repeating: (i % width + i / width).isMultiple(of: 2) ? 0.4 : 0)
+            }
+        }
         let failures: [[[RGB]]] = [
+            texture,
             [a, b], Array(repeating: a, count: 9), [a, b, []],
             [a, b, invalid], [a, b, Array(a.reversed())], [a, a, a], [clean, noisy, noisy]
         ]

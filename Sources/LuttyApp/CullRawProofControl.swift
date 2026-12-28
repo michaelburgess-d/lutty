@@ -123,7 +123,7 @@ private struct RawProofSheet: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(.black)
                 .accessibilityIdentifier("lutty.cull.rawProof.comparison")
-            Text("Motion detected in \(proof.motionPixels) proof pixels")
+            Text("Kept \(proof.motionPixels) reference pixels to guard against possible movement")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }

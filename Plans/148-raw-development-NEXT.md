@@ -33,6 +33,8 @@ Start with α7C II ARWs from a card or folder. The same operations work on tethe
 
 Use `media cull brackets` and [`media cull proof`](../Docs/CLI.md#culling-a-shoot) on a separate import. The proof uses native RAW decoding, locks white balance to the middle exposure and checks brightness ratios after alignment. Each input is limited to 1536 pixels on its longest edge. Registration searches whole-pixel translations up to 32 proof pixels, or a sixth of the corresponding dimension if smaller. The two halves share an SDR display curve. Reported clipping uses a nominal linear white threshold and can differ from sensor clipping.
 
+For Clean, the same proof command locks white balance to the first capture, selects a sharp reference by edge strength and averages consistent linear samples. Moving edges and uncovered borders stay on the reference. Check that a reduction in local variation preserves fine texture on genuine eight-frame bursts. Measure performance at high ISO and compare the selected reference with a manual choice.
+
 Next, run a real stationary bracket and a handheld repeat with a moving subject. Verify that the expected offsets and ratios agree with measured values and inspect colour edges, shadow detail and remaining double images. Keep the proof experimental until real camera results justify the thresholds. Subpixel alignment, parallax, full-resolution tiling, persistent versions and HDR delivery remain open.
 
 ### Work in order

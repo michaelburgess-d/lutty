@@ -213,59 +213,57 @@ enum CullCommands {
             .map { URL(fileURLWithPath: $0) }
     }
 
-    private static func suggestions(_ urls: [URL]) async throws -> [SonyExposureBracket] {
-        let metadata = try await MediaMetadataReader.readCatalog(urls, readOnly: true)
-        return SonyExposureBracket.suggestions(in: urls.map { MediaGrouping.Item(url: $0, metadata: metadata[$0]) })
-    }
-
     private static func bracketProof(_ command: Invocation, state: WorkspaceState) async throws -> [String: Any] {
-        let reference = WorkspaceState.path(command.arguments[0])
+        let selected = URL(fileURLWithPath: WorkspaceState.path(command.arguments[0]))
         let output = URL(fileURLWithPath: WorkspaceState.path(command.arguments[1]))
         guard output.pathExtension.lowercased() == "png" else {
             throw CLIError.usage("Choose a new .png path for the comparison.")
         }
         try Render.requireNewFile(output)
-        let folder = URL(fileURLWithPath: reference).deletingLastPathComponent()
-        let urls = rawURLs(state).filter { $0.deletingLastPathComponent() == folder }
-        let originals = urls.map { UnifyFileFingerprint.resolved($0) }
-        guard let bracket = try await suggestions(urls).first(where: { $0.reference.url.path == reference }) else {
-            throw CLIError.failed("E_MEDIA", "Choose the reference path from media cull brackets.")
-        }
-        let frames = [bracket.short, bracket.reference, bracket.long]
-        let proof: BracketProof
+        let proof: RawBurstProof.Result
         do {
-            proof = try BracketProof.develop(bracket)
+            proof = try await RawBurstProof.make(for: selected, in: rawURLs(state))
         } catch is CancellationError {
             throw CancellationError()
         } catch {
             throw CLIError.failed("E_MEDIA", error.localizedDescription)
         }
         try Task.checkCancellation()
-        guard urls.map({ UnifyFileFingerprint.resolved($0) }) == originals,
-              Set(frames.compactMap { UnifyFileFingerprint.resolved($0.url) }).count == 3 else {
-            throw CLIError.failed("E_MEDIA", "The bracket needs three distinct, unchanged originals.")
-        }
-        try Render().write(proof.comparison, to: output.path)
+        let folder = try ExportStaging(beside: output)
+        defer { folder.finish() }
+        let staging = folder.url.appending(path: "proof.png")
+        try folder.requireUnused(staging)
+        try proof.png.write(to: staging, options: .withoutOverwriting)
+        try folder.recordWritten(staging)
+        try Task.checkCancellation()
+        try Render.withNewOutput(output) { try folder.publish(staging, to: output) }
         func alignment(_ match: BracketProof.Registration) -> [String: Any] {
             ["dx": match.dx, "dy": match.dy, "confidence": match.confidence, "measuredRatio": match.measuredRatio]
         }
-        return [
+        var result: [String: Any] = [
             "output": output.path, "left": "reference", "right": "merged",
-            "inputs": frames.map { ["file": $0.url.path, "shutterSeconds": $0.shutterSeconds] as [String: Any] },
-            "short": alignment(proof.short), "long": alignment(proof.long),
-            "recoveredPixels": proof.recovered, "clippedPixels": proof.clipped, "motionPixels": proof.motion,
+            "mode": proof.mode, "reference": proof.reference.path, "motionPixels": proof.motionPixels,
+            "inputs": proof.inputs.map { ["file": $0.url.path, "shutterSeconds": $0.shutterSeconds] as [String: Any] },
         ]
+        if let hdr = proof.hdr {
+            result["short"] = alignment(hdr.short)
+            result["long"] = alignment(hdr.long)
+            result["recoveredPixels"] = hdr.recovered
+            result["clippedPixels"] = hdr.clipped
+        }
+        return result
     }
 
     private static func brackets(_ state: WorkspaceState) async throws -> [String: Any] {
         let urls = rawURLs(state)
-        let groups = try await suggestions(urls)
+        let groups = try await RawBurstProof.groups(in: urls)
         func frame(_ source: SonyExposureBracket.Frame) -> [String: Any] {
             ["file": source.url.path, "shutterSeconds": source.shutterSeconds]
         }
         return [
             "arwCount": urls.count,
-            "brackets": groups.map {
+            "cleanBursts": groups.clean.map { $0.map(frame) },
+            "brackets": groups.hdr.map {
                 ["short": frame($0.short), "reference": frame($0.reference), "long": frame($0.long)]
             },
         ]
