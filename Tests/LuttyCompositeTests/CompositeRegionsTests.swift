@@ -1567,3 +1567,36 @@ private extension CompositeRegionSampleObservation {
         return copy
     }
 }
+
+extension CompositeRegionsTests {
+    @Test func movingCoverFollowsOriginalFramesAcrossCutWithoutChangingSoundOrReview() throws {
+        let source = CompositeSource(id: "screen", path: "/lesson.mov", role: .screen, durationSeconds: 12,
+                                     hasAudio: true, removedRanges: [.init(startSeconds: 2, endSeconds: 5)])
+        var project = CompositeProject(sources: [source])
+        let before = try CompositePlanner.plan(project)
+        var cover = CompositeCover(sourceID: source.id, start: 6, end: 9,
+                                   rect: .init(x: 0, y: 0, width: 0.25, height: 0.5))
+        cover.place(.init(x: 0.5, y: 0, width: 0.25, height: 0.5), at: 8)
+        project.covers = [cover]
+        let reopened = try CompositeProject.decodeJSON(project.encodeJSON())
+        let plan = try CompositePlanner.plan(reopened)
+        #expect(plan.audioVoices == before.audioVoices)
+        #expect(!plan.project.hideIgnoredRegions)
+        let engine = GradeEngine()
+        let canvas = CGRect(x: 0, y: 0, width: 64, height: 36)
+        let white = CIImage(color: CIColor.white).cropped(to: canvas)
+        func pixels(at seconds: Double) throws -> RenderedPixels {
+            let sample = try #require(plan.clock.sampleTime(for: "screen", at: TimelineEdits.roundedTime(seconds)))
+            let image = CompositeRenderer.prepareSourceImage(white, source: source, in: plan.project, at: sample.sourceTime.seconds)
+            return RenderedPixels(image, canvas: canvas, engine: engine)
+        }
+        #expect(try pixels(at: 2.99)[0.1, 0.2].r > 240)
+        #expect(try pixels(at: 3)[0.1, 0.2].r < 10)
+        let middle = try pixels(at: 4)
+        #expect(middle[0.35, 0.2].r < 10)
+        #expect(middle[0.1, 0.2].r > 240)
+        #expect(middle[0.35, 0.8].r > 240)
+        #expect(try pixels(at: 5.99)[0.6, 0.2].r < 10)
+        #expect(try pixels(at: 6)[0.6, 0.2].r > 240)
+    }
+}

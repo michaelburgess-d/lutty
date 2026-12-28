@@ -808,6 +808,8 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
     public var redoMarkers: [CompositeRedoMarker]
     /// Optional Capture take directory path when imported from a Record session.
     public var sourceSessionDirectory: String?
+    /// Independent source-timed edits, including inside an approved shared screen.
+    public var covers: [CompositeCover] = []
     /// Ignored regions marked inside single-recording sources (other participants, UI chrome, labels).
     public var ignoreRegions: [CompositeIgnoreRegion]
     /// When `true`, everything outside confirmed regions and inside ignored regions is solidly covered.
@@ -871,6 +873,7 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
         case marks
         case redoMarkers
         case sourceSessionDirectory
+        case covers
         case ignoreRegions
         case hideIgnoredRegions
         case checkedRanges
@@ -892,6 +895,7 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
         self.marks = try container.decodeIfPresent([CompositeMark].self, forKey: .marks) ?? []
         self.redoMarkers = try container.decodeIfPresent([CompositeRedoMarker].self, forKey: .redoMarkers) ?? []
         self.sourceSessionDirectory = try container.decodeIfPresent(String.self, forKey: .sourceSessionDirectory)
+        covers = try container.decodeIfPresent([CompositeCover].self, forKey: .covers) ?? []
         self.ignoreRegions = try container.decodeIfPresent([CompositeIgnoreRegion].self, forKey: .ignoreRegions) ?? []
         self.hideIgnoredRegions = try container.decodeIfPresent(Bool.self, forKey: .hideIgnoredRegions) ?? false
         self.checkedRanges = try container.decodeIfPresent([CompositeRecordingCheckedRanges].self, forKey: .checkedRanges)
@@ -913,6 +917,7 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
         try container.encode(marks, forKey: .marks)
         try container.encode(redoMarkers, forKey: .redoMarkers)
         try container.encodeIfPresent(sourceSessionDirectory, forKey: .sourceSessionDirectory)
+        if !covers.isEmpty { try container.encode(covers, forKey: .covers) }
         if !ignoreRegions.isEmpty {
             try container.encode(ignoreRegions, forKey: .ignoreRegions)
         }
@@ -1337,6 +1342,7 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
             }
         }
         // Timed teaching annotations
+        try CompositeCover.validate(covers, sources: sources)
         try Self.validateAnnotations(annotations, validSourceIDs: sourceIDs)
     }
 
@@ -1429,6 +1435,7 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
         var copy = self
         let removedSource = copy.sources.first(where: { $0.id == id })
         copy.sources.removeAll { $0.id == id }
+        copy.retainCovers(from: self, baseDirectory: baseDirectory)
         for index in copy.sources.indices {
             if copy.sources[index].audioDuplicateOfSourceID == id {
                 copy.sources[index].audioDuplicateOfSourceID = nil

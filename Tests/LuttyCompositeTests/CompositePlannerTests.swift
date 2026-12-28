@@ -463,3 +463,32 @@ struct CompositePlannerTests {
         #expect(CompositeSourceEditOverrides.from(grade: neutral).effectiveVisualGrade() == nil)
     }
 }
+
+extension CompositePlannerTests {
+    @Test func transcriptChaptersUseSurvivingSpeechAndPreserveAuthoredNames() throws {
+        let source = CompositeSource(id: "screen", path: "/lesson.mov", role: .screen, offsetSeconds: 2,
+                                     durationSeconds: 400, hasAudio: true,
+                                     removedRanges: [.init(startSeconds: 10, endSeconds: 310)])
+        let project = CompositeProject(sources: [source], marks: [
+            CompositeMark(id: "intro", timeSeconds: 2, label: "Welcome"),
+            CompositeMark(id: "demo", timeSeconds: 22),
+        ])
+        let plan = try CompositePlanner.plan(project)
+        func word(_ time: Double, _ text: String) -> TranscriptToken {
+            let range = TimelineEdits.roundedTime(time)..<TimelineEdits.roundedTime(time + 0.25)
+            return TranscriptToken(id: text, text: text, sourceRange: TranscriptTimeRange(range))
+        }
+        let transcript = TranscriptDocument(
+            sourceFingerprintDigest: "test", audioTrackID: nil,
+            sourceDuration: RationalTimestamp(TimelineEdits.roundedTime(400)), language: "en",
+            languageProvenance: "fixture", engine: "fixture", modelVersion: "1", hasAudio: true,
+            tokens: [word(0, "Introduction"), word(250, "Private"), word(320, "Painting"),
+                     word(320.3, "shadows."), word(350, "Highlights")], audioActivity: nil)
+        let proposals = plan.suggestedChapters(document: transcript, sourceID: source.id)
+        #expect(proposals.map(\.title) == ["Painting shadows", "Highlights"])
+        #expect(proposals.map(\.seconds) == [22, 52])
+        #expect(proposals.first?.markID == "demo")
+        #expect(proposals.last?.markID == nil)
+        #expect(plan.chapters.contains { $0.title == "Welcome" })
+    }
+}

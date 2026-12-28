@@ -794,6 +794,7 @@ public enum CompositeRenderer {
                 )
             }
         }
+        redacted = project.covering(redacted, source: source, seconds: frameStart ?? timeSeconds, baseDirectory: baseDirectory)
         return cropToSourceRegion(redacted, region: source.region)
     }
 
