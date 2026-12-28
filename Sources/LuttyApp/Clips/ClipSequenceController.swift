@@ -1042,7 +1042,12 @@ final class ClipSequenceController: ObservableObject {
         let exportFilm = filmURL.standardizedFileURL
         let initialSequence = activeSequence
         let requestedCaptions = initialSequence.captions
-        let options = ClipExportOptions(preset: presetID)
+        let exportPresetID = presetID
+        let exportPresetTitle = selectedPresetTitle
+        let recordHistory = !workspace.isCaptureSession
+        let projectID = workspace.activeProject?.id
+        let projectPath = workspace.activeProject?.packageURL.path
+        let options = ClipExportOptions(preset: exportPresetID)
         let plannedFileTotal = plannedClips.isEmpty ? includedClips.count * initialSequence.shapes.count : plannedClips.count
         let project = projectGeneration, filmGen = filmGeneration
         exportError = nil; lastExportCompletion = nil; exportedCount = 0; exportTotal = plannedFileTotal
@@ -1085,10 +1090,25 @@ final class ClipSequenceController: ObservableObject {
                     grade = self?.preparedGrade(for: exportFilm) ?? workspace.resolvedGrade(for: exportFilm)
                 }
 
+                let edit = workspace.libraryEdit(grade, bookmark: nil)
                 let progress: @Sendable (Int, Int, Double) async -> Void = { [weak self] done, count, fraction in
                     await self?.exportProgressed(done, of: count, fraction: fraction, job: jobID, project: project)
                 }
-                let result = try await ClipExport.run(sequence, grade: grade, to: folder, options: options, progress: progress)
+                let result = try await ClipExport.run(
+                    sequence,
+                    grade: grade,
+                    to: folder,
+                    options: options,
+                    progress: progress,
+                    onSaved: { [sequence] outputs in
+                        guard recordHistory else { return }
+                        await workspace.recordSharedExport(
+                            source: exportFilm, outputs: outputs, edit: edit,
+                            destinationID: exportPresetID, destinationName: exportPresetTitle,
+                            projectID: projectID, projectPath: projectPath, clipSequence: sequence
+                        )
+                    }
+                )
                 try Task.checkCancellation()
                 guard let self, self.projectGeneration == project else {
                     workspace.jobs.finish(jobID, state: .cancelled, detail: "Cancelled")

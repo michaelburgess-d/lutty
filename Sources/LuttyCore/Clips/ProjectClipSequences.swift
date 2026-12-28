@@ -20,6 +20,13 @@ public struct ProjectClipSequences: Codable, Equatable, Sendable {
 
     public init() {}
 
+    /// Start an independent project at the exported cuts, without the source project's undo history.
+    public init(restoring sequence: ClipSequence, for film: URL) {
+        var restored = sequence
+        restored.path = CanonicalPath.standardized(film.path)
+        items = [restored]
+    }
+
     public var files: [URL] {
         var seen = Set<String>()
         return items.compactMap { item in

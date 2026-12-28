@@ -45,6 +45,7 @@ public struct SharedItem: Codable, Equatable, Identifiable, Sendable {
     /// True when the background drainer should still make or attach a kept copy for this entry.
     public var pendingCopy: Bool
     public var edit: LibrarySnapshot.Edit
+    public var clipSequence: ClipSequence?
 
     public init(
         id: UUID = UUID(),
@@ -67,7 +68,8 @@ public struct SharedItem: Codable, Equatable, Identifiable, Sendable {
         keptCopyFileName: String? = nil,
         keptCopySize: Int64? = nil,
         pendingCopy: Bool = false,
-        edit: LibrarySnapshot.Edit = LibrarySnapshot.Edit()
+        edit: LibrarySnapshot.Edit = LibrarySnapshot.Edit(),
+        clipSequence: ClipSequence? = nil
     ) {
         self.id = id
         self.date = date
@@ -90,6 +92,7 @@ public struct SharedItem: Codable, Equatable, Identifiable, Sendable {
         self.keptCopySize = keptCopySize
         self.pendingCopy = pendingCopy
         self.edit = edit.withoutBookmark()
+        self.clipSequence = clipSequence
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -114,6 +117,7 @@ public struct SharedItem: Codable, Equatable, Identifiable, Sendable {
         case keptCopySize
         case pendingCopy
         case edit
+        case clipSequence
     }
 
     public init(from decoder: Decoder) throws {
@@ -139,6 +143,7 @@ public struct SharedItem: Codable, Equatable, Identifiable, Sendable {
         keptCopySize = try container.decodeIfPresent(Int64.self, forKey: .keptCopySize)
         pendingCopy = try container.decodeIfPresent(Bool.self, forKey: .pendingCopy) ?? false
         edit = (try container.decodeIfPresent(LibrarySnapshot.Edit.self, forKey: .edit) ?? LibrarySnapshot.Edit()).withoutBookmark()
+        clipSequence = try container.decodeIfPresent(ClipSequence.self, forKey: .clipSequence)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -168,6 +173,18 @@ public struct SharedItem: Codable, Equatable, Identifiable, Sendable {
             try container.encode(true, forKey: .pendingCopy)
         }
         try container.encode(edit.withoutBookmark(), forKey: .edit)
+        try container.encodeIfPresent(clipSequence, forKey: .clipSequence)
+    }
+
+    /// Use the resolved film even when the retained original was restored under a new name.
+    public func projectViewState(for film: URL, selectedMediaID: UUID? = nil) -> ProjectViewState {
+        var state = ProjectViewState(lastPage: "looks", selectedMediaID: selectedMediaID)
+        guard clipSequence != nil else { return state }
+        state.lastPage = "media"
+        state.unknownFields["clipsFilmPath"] = .string(CanonicalPath.standardized(film.path))
+        state.unknownFields["clipsOpen"] = .bool(true)
+        if let destinationID { state.unknownFields["clipsPresetID"] = .string(destinationID) }
+        return state
     }
 
     /// Plain display name for lists and alerts.
@@ -543,8 +560,8 @@ public actor SharedHistoryStore {
 
     // MARK: - Mutating
 
-    /// Records a newly shared item, deduplicating within 60 seconds for the same file, edit and destination
-    /// while preserving all finished output paths. A file that has changed since is another original, so it gets its own
+    /// Records a newly shared item, deduplicating within 60 seconds for the same file, edit, destination
+    /// and clip sequence while preserving all finished output paths. A file that has changed since is another original, so it gets its own
     /// entry and copy. Keeps the newest `limit` entries, and any older one whose kept copy may be the only original left.
     /// Writes/removes thumbnails under the store lock.
     @discardableResult
@@ -554,6 +571,7 @@ public actor SharedHistoryStore {
         let incomingOriginal = storedItem.normalizedOriginalPath
         let incomingEdit = storedItem.edit
         let incomingDest = storedItem.destinationID
+        let incomingClipSequence = storedItem.clipSequence
 
         var chosenItem = storedItem
         let droppable = entriesToDropAtLimit()
@@ -566,6 +584,7 @@ public actor SharedHistoryStore {
                        && existing.destinationID == incomingDest
                        && existing.virtualCopyID == storedItem.virtualCopyID
                        && existing.edit.withoutBookmark() == incomingEdit
+                       && existing.clipSequence == incomingClipSequence
                        && Self.isSameVersion(existing, storedItem)
                        && abs(storedItem.date.timeIntervalSince(existing.date)) <= Self.dedupWindowSeconds
                }) {
@@ -655,6 +674,7 @@ public actor SharedHistoryStore {
             var next = current
             if let index = next.firstIndex(where: { $0.id == id }) {
                 next[index].originalPath = canonicalPath
+                next[index].clipSequence?.path = canonicalPath
                 if let bookmark { next[index].originalBookmark = bookmark }
                 if let fileSize { next[index].originalFileSize = fileSize }
                 if let statInfo {
@@ -889,6 +909,7 @@ public actor SharedHistoryStore {
         destinationName: String?,
         projectID: UUID? = nil,
         projectPath: String? = nil,
+        clipSequence: ClipSequence? = nil,
         date: Date = Date()
     ) async -> SharedItem? {
         // A virtual copy has no file of its own: the entry keeps the real file, with the copy's edit and which copy it was.
@@ -899,6 +920,8 @@ public actor SharedHistoryStore {
         let canonicalSource = LibraryPathKey.normalizedFilePath(standardizedSource.path)
         let canonicalOutputs = standardizedOutputs.map { LibraryPathKey.normalizedFilePath($0.path) }
         let canonicalProject = projectPath.map { LibraryPathKey.normalizedFolderPath($0) }
+        var normalizedClipSequence = clipSequence
+        normalizedClipSequence?.path = canonicalSource
 
         let bookmark = createBookmark(for: standardizedSource)
         let statInfo = regularFileStat(at: standardizedSource)
@@ -931,7 +954,8 @@ public actor SharedHistoryStore {
             virtualCopyID: virtualCopyID,
             virtualCopyName: virtualCopyID.map { _ in VirtualCopyNames.name(of: source.path) },
             pendingCopy: needsCopy,
-            edit: edit.withoutBookmark()
+            edit: edit.withoutBookmark(),
+            clipSequence: normalizedClipSequence
         )
         do {
             return try await store.record(item, thumbnailJPEG: thumbnailJPEG)

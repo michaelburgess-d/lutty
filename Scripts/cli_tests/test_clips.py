@@ -6,6 +6,7 @@ import json
 import math
 from pathlib import Path
 import subprocess
+import time
 import wave
 
 from .harness import cli_path, ffprobe_movie, scenario
@@ -328,13 +329,31 @@ def clips(cli, root):
     assert call("options", film)["shapes"] == ["original", "9x16"]
 
     # Two shapes + captions: 2 files per clip with right dimensions, planned == exported, relative trimmed .srt.
+    # Also verify Shared list recording: dry run adds nothing, multi-shape export adds one entry immediately with
+    # only the saved videos (no .srt), gets one kept copy, and `shared open` restores the clip sequence.
+    def wait_shared(env, expected_count: int, *, timeout: float = 60.0):
+        deadline = time.monotonic() + timeout
+        last = None
+        while True:
+            last = cli.call("shared", "list", without_workspace=True, env_overrides=env)
+            assert last["count"] == expected_count, last
+            if all(item["hasKeptCopy"] for item in last["items"]):
+                return last
+            if time.monotonic() >= deadline:
+                raise AssertionError(f"Timed out waiting for {expected_count} shared entries with copies: {last}")
+            time.sleep(0.05)
+
+    shared_state = root / "shared-state"
+    shared_env = {"LUTTY_STATE_DIR": str(shared_state)}
+
     multi_dir = root / "exports-multi"
     multi_dir.mkdir()
     existing_srt = multi_dir / "01 - Intro (original).srt"
     existing_srt.write_text("keep existing captions\n", encoding="utf-8")
 
-    multi_plan = call("export", film, multi_dir, "--preset", "original", "--dry-run")
+    multi_plan = call("export", film, multi_dir, "--preset", "original", "--dry-run", env_overrides=shared_env)
     assert multi_plan["dryRun"] is True and multi_plan["count"] == 4, multi_plan
+    assert cli.call("shared", "list", without_workspace=True, env_overrides=shared_env)["count"] == 0
     multi_planned_names = [c["filename"] for c in multi_plan["clips"]]
     assert len(set(multi_planned_names)) == 4, multi_planned_names
     assert "01 - Intro (original).mp4" not in multi_planned_names, multi_planned_names
@@ -345,11 +364,51 @@ def clips(cli, root):
     for row in clip2_plan_rows:
         assert "captionsFile" not in row and row.get("captionsNote"), row
 
-    multi_exported = call("export", film, multi_dir, "--preset", "original")
+    expected_sequence = call("show", film)
+
+    def check_reopened(package, source):
+        sequence = _pcall(cli, package, "clips", "show", source, env_overrides=shared_env)
+        assert sequence["exists"] and sequence["file"] == cli_path(source), sequence
+        assert sequence["undo"] is None and sequence["redo"] is None, sequence
+        for key in ("clips", "split", "rules", "shapes", "captions", "namePattern", "titleCard", "titleStyle"):
+            assert sequence[key] == expected_sequence[key], (key, sequence)
+
+    multi_exported = call("export", film, multi_dir, "--preset", "original", env_overrides=shared_env)
     assert multi_exported["dryRun"] is False and multi_exported["count"] == 4 and multi_exported["failed"] == [], multi_exported
     multi_exported_names = [c["filename"] for c in multi_exported["saved"]]
     assert multi_exported_names == multi_planned_names, (multi_exported_names, multi_planned_names)
     assert existing_srt.read_text(encoding="utf-8") == "keep existing captions\n"
+
+    first_shared = cli.call("shared", "list", without_workspace=True, env_overrides=shared_env)
+    assert first_shared["count"] == 1 and len(first_shared["items"]) == 1, first_shared
+    shared_entry = first_shared["items"][0]
+    multi_shared_id = shared_entry["id"]
+    expected_video_paths = [row["file"] for row in multi_exported["saved"]]
+    assert shared_entry["outputPaths"] == expected_video_paths, shared_entry
+    assert all(not path.endswith(".srt") for path in shared_entry["outputPaths"]), shared_entry
+    assert shared_entry["destinationID"] == "original" and shared_entry["destinationName"] == "Original", shared_entry
+    assert shared_entry["projectPath"] == cli_path(project) and shared_entry["projectID"] is not None, shared_entry
+    assert shared_entry["clipCount"] == expected_sequence["count"], shared_entry
+
+    listed_with_copy = wait_shared(shared_env, 1)
+    assert listed_with_copy["totalCopyBytes"] == film.stat().st_size, listed_with_copy
+    copied_entry = listed_with_copy["items"][0]
+    assert copied_entry["hasKeptCopy"] is True and Path(copied_entry["keptCopyPath"]).is_file(), copied_entry
+
+    shown_shared = cli.call("shared", "show", multi_shared_id, without_workspace=True, env_overrides=shared_env)
+    assert shown_shared["clipCount"] == expected_sequence["count"], shown_shared
+
+    reopened_proj = root / "reopened-clips.luttyproj"
+    opened_shared = cli.call(
+        "shared", "open", multi_shared_id, "--project", reopened_proj,
+        without_workspace=True, env_overrides=shared_env,
+    )
+    assert opened_shared["restoredFromCopy"] is False and opened_shared["clipCount"] == expected_sequence["count"], opened_shared
+    check_reopened(reopened_proj, film)
+    first_sequence = (reopened_proj / "clips.json").read_bytes()
+    # Excluded clip titles and the sequence itself belong only in the local project/history.
+    for summary in (shared_entry, shown_shared, opened_shared):
+        assert "Pause" not in json.dumps(summary) and "clipSequence" not in summary
 
     expected_srt = (
         "1\n"
@@ -478,13 +537,29 @@ def clips(cli, root):
     _pcall(cli, project, "text", "remove", title_id)
     _pcall(cli, project, "timeline", "reset")
 
-    # A sub-frame clip gets a row problem without blocking ready clips.
+    # A sub-frame clip gets a row problem without blocking ready clips, and the partial run still records one Shared entry.
     call("add", film, "--start", "3.00", "--end", "3.01", "--title", "Tiny")
     tiny_plan = call("export", film, gap_dir, "--preset", "original", "--shape", "original", "--captions", "off", "--dry-run")
     tiny_rows = [c for c in tiny_plan["clips"] if c["title"] == "Tiny"]
     other_rows = [c for c in tiny_plan["clips"] if c["title"] != "Tiny"]
     assert len(tiny_rows) == 1 and "problem" in tiny_rows[0] and "frame" in tiny_rows[0]["problem"].lower(), tiny_rows
     assert len(other_rows) == 2 and all("problem" not in c for c in other_rows), other_rows
+
+    partial_fail_dir = root / "exports-partial-fail"
+    partial_fail_dir.mkdir()
+    partial_fail = call(
+        "export", film, partial_fail_dir,
+        "--preset", "original", "--shape", "original", "--captions", "off",
+        env_overrides=shared_env,
+    )
+    assert partial_fail["count"] == 2 and len(partial_fail["failed"]) == 1, partial_fail
+    assert partial_fail["failed"][0]["title"] == "Tiny", partial_fail["failed"]
+    after_partial = wait_shared(shared_env, 2)
+    assert after_partial["totalCopyBytes"] == film.stat().st_size, after_partial
+    partial_entry = after_partial["items"][0]
+    assert partial_entry["id"] != multi_shared_id, after_partial
+    assert partial_entry["outputPaths"] == [row["file"] for row in partial_fail["saved"]], partial_entry
+    assert partial_entry["clipCount"] == 4, partial_entry
 
     # A non-empty sequence blocks removing the film, whereas an empty sequence does not,
     # and removing the film purges its empty sequence and undo/redo history.
@@ -498,6 +573,27 @@ def clips(cli, root):
     saved_clips = json.loads((project / "clips.json").read_text())
     assert saved_clips["schemaVersion"] == 1
     assert saved_clips["items"] == [] and saved_clips["undoSteps"] == [] and saved_clips["redoSteps"] == [], saved_clips
+
+    # Deleting the film and running `shared open` restores it from its kept copy and updates the clip sequence's path.
+    original_bytes = film.read_bytes()
+    first_delivery = Path(expected_video_paths[0])
+    delivered_bytes = first_delivery.read_bytes()
+    film.unlink()
+    restored_proj = root / "restored-clips.luttyproj"
+    opened_from_copy = cli.call(
+        "shared", "open", multi_shared_id, "--project", restored_proj,
+        without_workspace=True, env_overrides=shared_env,
+    )
+    assert opened_from_copy["restoredFromCopy"] is True and opened_from_copy["clipCount"] == expected_sequence["count"], opened_from_copy
+    restored_film = Path(opened_from_copy["originalPath"])
+    assert restored_film.is_file() and restored_film.resolve() != film.resolve(), opened_from_copy
+    assert restored_film.read_bytes() == original_bytes
+    assert (shared_state / "Restored").resolve() in restored_film.resolve().parents
+    assert restored_film.resolve() != Path(copied_entry["keptCopyPath"]).resolve()
+    check_reopened(restored_proj, restored_film)
+    _pcall(cli, restored_proj, "clips", "set", restored_film, 1, "--title", "Second version", env_overrides=shared_env)
+    assert (reopened_proj / "clips.json").read_bytes() == first_sequence
+    assert first_delivery.read_bytes() == delivered_bytes
 
     _check_titles_and_cards(cli, root)
 

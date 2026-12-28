@@ -231,7 +231,25 @@ public enum ClipExport {
 
     /// One file that fails doesn't stop the rest. Cancelling keeps finished files and leaves no partial file.
     public static func run(_ sequence: ClipSequence, grade: Grade, to folder: URL, options: ClipExportOptions,
-                           progress: (@Sendable (_ done: Int, _ total: Int, _ fraction: Double) async -> Void)? = nil) async throws -> ClipExportResult {
+                           progress: (@Sendable (_ done: Int, _ total: Int, _ fraction: Double) async -> Void)? = nil,
+                           onSaved: (@Sendable ([URL]) async -> Void)? = nil) async throws -> ClipExportResult {
+        // Report verified videos once per batch, including those finished before cancellation.
+        var outputs: [URL] = []
+        let result: ClipExportResult
+        do {
+            result = try await exportBatch(sequence, grade: grade, to: folder, options: options,
+                                           progress: progress, outputs: &outputs)
+        } catch {
+            if !outputs.isEmpty { await onSaved?(outputs) }
+            throw error
+        }
+        if !outputs.isEmpty { await onSaved?(outputs) }
+        return result
+    }
+
+    private static func exportBatch(_ sequence: ClipSequence, grade: Grade, to folder: URL, options: ClipExportOptions,
+                                    progress: (@Sendable (Int, Int, Double) async -> Void)?,
+                                    outputs: inout [URL]) async throws -> ClipExportResult {
         try Task.checkCancellation()
         let batch = try await prepare(sequence, grade: grade, to: folder, options: options)
         let prepared = batch.items
@@ -320,6 +338,7 @@ public enum ClipExport {
                     clipReference: itemReference,
                     progress: forwardProgress
                 )
+                outputs.append(item.planned.file)
                 var completed = item.planned
                 if let captionsURL = item.planned.captionsFile, let srtText = item.srtText {
                     do {
