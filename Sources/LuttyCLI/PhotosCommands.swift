@@ -1,10 +1,11 @@
 import CoreMedia
 import Darwin
 import Foundation
+import ImageIO
 import LuttyCamera
 import LuttyCore
 
-/// `photos …`: the newest photos and clips from Apple Photos, or from an iPhone on a cable. It only lists and copies.
+/// `photos …`: the newest photos and clips from Apple Photos, or from an iPhone on a cable. Motion review also accepts local originals.
 enum PhotosCommands {
     enum Source: String, CaseIterable, Sendable {
         case photos, iphone
@@ -17,7 +18,8 @@ enum PhotosCommands {
     private static let values = ["from", "kind", "count", "since"]
 
     static let commands: [Command] = [
-        .init("photos motion MOV [--seconds S --key FILE.png]", 1...1, values: ["seconds", "key"]),
+        .init("photos motion MOV|PHOTO... [--id ID]... [--seconds S | --frame N] [--playback once|loop|bounce] [--key FILE.png | --long-exposure FILE.png]",
+              1...60, values: ["id", "seconds", "frame", "playback", "key", "long-exposure"], repeatable: ["id"]),
         .init("photos list \(options)", values: values, flags: ["new"]),
         .init("photos fetch DIR \(options) [--id ID]... [--manifest]", 1...1, values: values + ["id"], flags: ["new", "manifest"], repeatable: ["id"]),
     ]
@@ -34,22 +36,77 @@ enum PhotosCommands {
     }
 
     private static func motion(_ c: Invocation) async throws -> Any {
-        let clip = try await MovingPhoto(movie: CameraCommands.url(c.arguments[0]))
-        var row: [String: Any] = ["start": clip.start.value, "startScale": clip.start.timescale,
-            "duration": clip.duration.value, "timeScale": clip.duration.timescale,
-            "seconds": clip.duration.seconds, "audio": clip.hasAudio, "fps": clip.nominalRate]
-        if c["seconds"] != nil || c["key"] != nil {
-            guard let path = c["key"], let text = c["seconds"], path.lowercased().hasSuffix(".png") else {
-                throw CLIError.usage("Give both --seconds S and --key FILE.png.")
-            }
-            let seconds = try c.number(text, in: 0...clip.duration.seconds, label: "seconds")
-            let key = try await clip.key(at: seconds)
-            let file = CameraCommands.url(path)
-            try key.png.write(to: file, options: .withoutOverwriting)
-            row["key"] = file.path
-            row["presentationTime"] = key.time.value
-            row["presentationScale"] = key.time.timescale
+        let files = c.arguments.map { CameraCommands.url($0) }
+        let burst = files.count > 1
+        let ids = c.values("id")
+        guard ids.isEmpty || (ids.count == files.count && Set(ids).count == ids.count) else {
+            throw CLIError.usage("Supply one distinct roll --id per file, in capture order.")
         }
+        let store = MotionSelection.Store(ids: ids.isEmpty ? files.map(\.standardizedFileURL.path) : ids)
+        var choice = try store.read()
+        let original = choice
+        if let mode = c["playback"] {
+            guard let playback = MotionSelection.Playback(rawValue: mode) else {
+                throw CLIError.usage("Choose once, loop or bounce.")
+            }
+            choice.playback = playback
+        }
+        let output = c["long-exposure"] ?? c["key"]
+        guard output?.lowercased().hasSuffix(".png") != false, c["long-exposure"] == nil || c["key"] == nil else {
+            throw CLIError.usage("Choose one new PNG for --key or --long-exposure.")
+        }
+        var row: [String: Any] = ["playback": choice.playback.rawValue]
+        let exposure: MotionExposure.Result?
+        if burst {
+            guard c["seconds"] == nil, c["key"] == nil else {
+                throw CLIError.usage("Supply burst photos in capture order and choose --frame N (starting at 1).")
+            }
+            guard Set(files.map { $0.standardizedFileURL.resolvingSymlinksInPath() }).count == files.count,
+                  files.allSatisfy({ CGImageSourceCreateWithURL($0 as CFURL, nil) != nil }) else {
+                throw CLIError.usage("Choose distinct, readable photos in capture order.")
+            }
+            if let frame = c["frame"] { choice.frame = try c.integer(frame, in: 1...files.count, label: "frame") - 1 }
+            let index = choice.frame ?? 0
+            guard files.indices.contains(index) else { throw CLIError.usage("Choose a new --frame for this burst.") }
+            row["frame"] = index + 1
+            row["original"] = files[index].path
+            row["audio"] = false
+            row["frames"] = files.count
+            exposure = c["long-exposure"] == nil ? nil : try await MotionExposure.burst(files, key: index)
+        } else {
+            guard c["frame"] == nil else { throw CLIError.usage("Use --seconds for a movie.") }
+            let clip = try await MovingPhoto(movie: files[0])
+            row["start"] = clip.start.value
+            row["startScale"] = clip.start.timescale
+            row["duration"] = clip.duration.value
+            row["timeScale"] = clip.duration.timescale
+            row["seconds"] = clip.duration.seconds
+            row["audio"] = clip.hasAudio
+            row["fps"] = clip.nominalRate
+            if c["seconds"] != nil || c["key"] != nil {
+                let seconds = try c["seconds"].map { try c.number($0, in: 0...clip.duration.seconds, label: "seconds") }
+                    ?? choice.seconds ?? 0
+                let key = try await clip.key(at: seconds)
+                choice.seconds = (key.time - clip.start).seconds
+                if let path = c["key"] {
+                    let file = CameraCommands.url(path)
+                    try key.png.write(to: file, options: .withoutOverwriting)
+                    row["key"] = file.path
+                }
+                row["presentationTime"] = key.time.value
+                row["presentationScale"] = key.time.timescale
+            }
+            row["keySeconds"] = choice.seconds ?? 0
+            exposure = c["long-exposure"] == nil ? nil : try await MotionExposure.movie(
+                clip.url, start: clip.start, duration: clip.duration, seconds: choice.seconds ?? 0)
+        }
+        if let exposure, let path = c["long-exposure"] {
+            let file = CameraCommands.url(path)
+            try exposure.png.write(to: file, options: .withoutOverwriting)
+            row["longExposure"] = file.path
+            row["samples"] = exposure.frames
+        }
+        if choice != original { try store.save(choice) }
         return row
     }
 
