@@ -725,6 +725,9 @@ extension Workspace {
         if key.hasPrefix("general.") {
             return (.interface, "settings.interface.general")
         }
+        if key.hasPrefix("camera.") {
+            return (.interface, "settings.interface.camera")
+        }
         if key.hasPrefix("record.menuBar.") {
             return (.interface, "settings.interface.menuBar")
         }

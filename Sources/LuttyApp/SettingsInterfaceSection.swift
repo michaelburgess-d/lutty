@@ -1,5 +1,9 @@
+import AppKit
+import LuttyCamera
 import LuttyCore
+import LuttyDesignSystem
 import LuttyRecord
+import LuttySettings
 import SwiftUI
 import LuttyUnify
 
@@ -20,8 +24,14 @@ struct SettingsInterfaceSection: View {
         "general.recentFolders.limit",
         ValueScrollChoice.settingKey,
         "appearance.tips.enabled",
+    ]
+    private static let cameraKeys = [
         "camera.onConnect",
         "camera.importFolder",
+        ArrivalDraftController.SettingKeys.card,
+        ArrivalDraftController.SettingKeys.photos,
+        ArrivalDraftController.SettingKeys.folderEnabled,
+        ArrivalDraftController.SettingKeys.folderPath,
     ]
     private static let menuBarKeys = [
         "record.menuBar.enabled",
@@ -61,6 +71,7 @@ struct SettingsInterfaceSection: View {
     var body: some View {
         let appearanceOverrides = settings.overriddenCount(forKeys: Self.appearanceKeys)
         let generalOverrides = settings.overriddenCount(forKeys: Self.generalKeys)
+        let cameraOverrides = settings.overriddenCount(forKeys: Self.cameraKeys)
         let menuBarOverrides = settings.overriddenCount(forKeys: Self.menuBarKeys)
         let tooltipOverrides = settings.overriddenCount(forKeys: Self.tooltipKeys)
         let layoutOverrides = settings.overriddenCount(forKeys: Self.layoutKeys)
@@ -93,6 +104,18 @@ struct SettingsInterfaceSection: View {
                          disabled: generalOverrides == 0) {
                 onRequestSectionReset("General", generalOverrides) {
                     settings.resetGeneral()
+                }
+            }
+
+            LuttyDisclosure("Camera", id: "settings.interface.camera", systemImage: "camera",
+                            detail: LuttySettingsPanel.disclosureDetail(cameraSummary, overrides: cameraOverrides)) {
+                CameraSettingsControls(arrivalDrafts: workspace.cameraDesk.arrivalDrafts)
+            }
+            .resetAction(title: "Reset Camera",
+                         detail: "Restore default camera connection, import folder, and draft preparation settings.",
+                         disabled: cameraOverrides == 0) {
+                onRequestSectionReset("Camera", cameraOverrides) {
+                    settings.resetCamera()
                 }
             }
 
@@ -173,13 +196,20 @@ struct SettingsInterfaceSection: View {
                 title: "Show tips in the status bar"
             )
             .accessibilityIdentifier("lutty.settings.general.timelyTips")
-            ForEach(["camera.onConnect", "camera.importFolder"], id: \.self) { key in
-                if let descriptor = SettingsRegistry.descriptor(for: key) {
-                    LuttyRegistrySettingRow(descriptor: descriptor)
-                        .accessibilityIdentifier("lutty.settings.\(key)")
-                }
-            }
         }
+    }
+
+    private var cameraSummary: String {
+        let store = SettingsStore.shared
+        let enabledCount = [
+            store.bool(for: ArrivalDraftController.SettingKeys.card),
+            store.bool(for: ArrivalDraftController.SettingKeys.photos),
+            store.bool(for: ArrivalDraftController.SettingKeys.folderEnabled),
+        ].filter { $0 }.count
+        if enabledCount == 0 {
+            return "Prepare drafts off"
+        }
+        return enabledCount == 1 ? "1 draft source on" : "\(enabledCount) draft sources on"
     }
 
     private var menuBarAfterCaptureChoices: [LuttyChoice<String>] {
@@ -522,6 +552,164 @@ struct SettingsInterfaceSection: View {
                 .padding(7)
                 .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.badgeCornerRadius) }
                 .optionTooltip("Tooltip Preview", detail: "This uses the current timing and appearance.")
+        }
+    }
+}
+
+/// Controls inside Settings › Camera: camera connection, import folder, and Prepare Drafts sources.
+private struct CameraSettingsControls: View {
+    @ObservedObject var arrivalDrafts: ArrivalDraftController
+    @ObservedObject private var settings = LuttySettings.shared
+    @EnvironmentObject private var workspace: Workspace
+
+    var body: some View {
+        let cardOn = Binding<Bool>(
+            get: { settings.value(forKey: ArrivalDraftController.SettingKeys.card)?.boolValue ?? false },
+            set: { _ = try? settings.setValue(.bool($0), forKey: ArrivalDraftController.SettingKeys.card) }
+        )
+        let photosOn = Binding<Bool>(
+            get: { settings.value(forKey: ArrivalDraftController.SettingKeys.photos)?.boolValue ?? false },
+            set: { arrivalDrafts.setPhotosEnabled($0) }
+        )
+        let folderOn = Binding<Bool>(
+            get: { settings.value(forKey: ArrivalDraftController.SettingKeys.folderEnabled)?.boolValue ?? false },
+            set: { _ = try? settings.setValue(.bool($0), forKey: ArrivalDraftController.SettingKeys.folderEnabled) }
+        )
+        let folderPath = settings.value(forKey: ArrivalDraftController.SettingKeys.folderPath)?.optionalStringValue
+        let folderOverridden = settings.isOverridden(ArrivalDraftController.SettingKeys.folderPath)
+
+        VStack(alignment: .leading, spacing: LuttyTheme.controlSpacing) {
+            ForEach(["camera.onConnect", "camera.importFolder"], id: \.self) { key in
+                if let descriptor = SettingsRegistry.descriptor(for: key) {
+                    LuttyRegistrySettingRow(descriptor: descriptor)
+                        .accessibilityIdentifier("lutty.settings.\(key)")
+                }
+            }
+
+            VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
+                Text("Prepare Drafts")
+                    .font(LuttyTheme.eyebrowFont)
+                    .foregroundStyle(LuttyTheme.muted)
+                    .textCase(.uppercase)
+                    .tracking(0.8)
+                    .padding(.top, 4)
+
+                LuttyRowNote("While Lutty is open, new photos become one waiting draft in Drafts with the look and destination last used on the Camera page.")
+
+                LuttySettingToggleRow(
+                    key: ArrivalDraftController.SettingKeys.card,
+                    isOn: cardOn,
+                    title: "Camera cards"
+                )
+                .accessibilityIdentifier("lutty.settings.camera.drafts.card")
+
+                LuttySettingToggleRow(
+                    key: ArrivalDraftController.SettingKeys.photos,
+                    isOn: photosOn,
+                    title: "iPhone and Photos"
+                )
+                .accessibilityIdentifier("lutty.settings.camera.drafts.photos")
+
+                if photosOn.wrappedValue, arrivalDrafts.photosAccess == .notAsked {
+                    LuttyBanner(
+                        severity: .info,
+                        title: "Allow Apple Photos access",
+                        message: "Allow Lutty to read Apple Photos so new photos there become drafts. Your iPhone on a cable still works.",
+                        actionTitle: "Allow Photos",
+                        action: { arrivalDrafts.requestPhotosAccess() },
+                        dismissal: .whileTrue("Clears once you answer macOS.")
+                    )
+                    .accessibilityIdentifier("lutty.settings.camera.drafts.photosAllow")
+                } else if photosOn.wrappedValue, arrivalDrafts.photosAccess == .refused {
+                    LuttyBanner(
+                        severity: .warning,
+                        title: "Apple Photos access is off",
+                        message: "Allow Lutty in System Settings › Privacy & Security › Photos to prepare drafts from Apple Photos. Your iPhone on a cable still works.",
+                        actionTitle: "System Settings",
+                        action: { workspace.cameraDesk.openPhotosSettings() },
+                        dismissal: .whileTrue("Clears when Apple Photos access is allowed.")
+                    )
+                    .accessibilityIdentifier("lutty.settings.camera.drafts.photosPermission")
+                }
+
+                LuttySettingToggleRow(
+                    key: ArrivalDraftController.SettingKeys.folderEnabled,
+                    isOn: folderOn,
+                    title: "A folder"
+                )
+                .accessibilityIdentifier("lutty.settings.camera.drafts.folderEnabled")
+
+                HStack(alignment: .center, spacing: 6) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Watched folder")
+                            .font(LuttyTheme.bodyFont)
+                            .foregroundStyle(LuttyTheme.primary)
+                        Text(folderDisplayLabel(folderPath))
+                            .font(LuttyTheme.captionFont)
+                            .foregroundStyle(LuttyTheme.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    Spacer(minLength: 4)
+                    Button("Choose…", action: chooseWatchFolder)
+                        .buttonStyle(LuttyButtonStyle())
+                        .optionTooltip(
+                            "Choose Watched Folder",
+                            detail: "Choose a folder Lutty watches for arriving photos when A folder is switched on."
+                        )
+                        .accessibilityIdentifier("lutty.settings.camera.drafts.chooseFolder")
+                    LuttySettingRowResetButton(
+                        title: "Watched folder",
+                        isOverridden: folderOverridden,
+                        defaultLabel: "None"
+                    ) {
+                        _ = try? settings.reset(key: ArrivalDraftController.SettingKeys.folderPath)
+                    }
+                }
+                .paletteSettingTarget(ArrivalDraftController.SettingKeys.folderPath)
+
+                let visibleProblems = arrivalDrafts.sourceProblems.filter { problem in
+                    switch problem.source {
+                    case .card: cardOn.wrappedValue
+                    case .iphone, .photos: photosOn.wrappedValue
+                    case .folder: folderOn.wrappedValue
+                    }
+                }
+                ForEach(visibleProblems) { problem in
+                    LuttyBanner(
+                        severity: .warning,
+                        title: "Couldn’t prepare from \(problem.source.title)",
+                        message: problem.lastReason,
+                        dismissal: .whileTrue("Clears once \(problem.source.phrase) succeeds.")
+                    )
+                    .accessibilityIdentifier("lutty.settings.camera.drafts.problem.\(problem.source.rawValue)")
+                }
+            }
+        }
+    }
+
+    private func folderDisplayLabel(_ path: String?) -> String {
+        guard let path, !path.isEmpty else { return "None chosen" }
+        return (path as NSString).abbreviatingWithTildeInPath
+    }
+
+    private func chooseWatchFolder() {
+        let panel = NSOpenPanel()
+        panel.title = "Choose Folder to Watch"
+        panel.prompt = "Choose"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = true
+        if let existing = settings.value(forKey: ArrivalDraftController.SettingKeys.folderPath)?.optionalStringValue,
+           !existing.isEmpty {
+            let expanded = (existing as NSString).expandingTildeInPath
+            panel.directoryURL = URL(fileURLWithPath: expanded, isDirectory: true)
+        }
+        guard panel.runModal() == .OK, let chosen = panel.url?.standardizedFileURL else { return }
+        _ = try? settings.setValue(.string(chosen.path), forKey: ArrivalDraftController.SettingKeys.folderPath)
+        if settings.value(forKey: ArrivalDraftController.SettingKeys.folderEnabled)?.boolValue != true {
+            _ = try? settings.setValue(.bool(true), forKey: ArrivalDraftController.SettingKeys.folderEnabled)
         }
     }
 }

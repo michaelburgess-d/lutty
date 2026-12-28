@@ -45,6 +45,7 @@ public final class PhotosRoll: CameraRoll {
     private let limit: Int
     private let kind: RollItem.Kind?
     private let since: CameraClock?
+    private let sinceDate: Date?
     private let cache: RollFileCache
     /// The local identifier of each item.
     private let index = OSAllocatedUnfairLock(initialState: RollIndex<String>())
@@ -52,10 +53,11 @@ public final class PhotosRoll: CameraRoll {
     private let previews = PreviewMemory()
 
     /// `PhotosAccess` must be allowed before `items()` is read. It never asks by itself.
-    public init(limit: Int = 500, kind: RollItem.Kind? = nil, since: CameraClock? = nil, cache: RollFileCache = .standard) {
+    public init(limit: Int = 500, kind: RollItem.Kind? = nil, since: CameraClock? = nil, sinceDate: Date? = nil, cache: RollFileCache = .standard) {
         self.limit = limit
         self.kind = kind
         self.since = since
+        self.sinceDate = sinceDate
         self.cache = cache
     }
 
@@ -84,6 +86,9 @@ public final class PhotosRoll: CameraRoll {
             predicates.append(NSPredicate(format: "mediaType == %d OR mediaType == %d",
                                           PHAssetMediaType.image.rawValue, PHAssetMediaType.video.rawValue))
         }
+        if let sinceDate {
+            predicates.append(NSPredicate(format: "creationDate >= %@", sinceDate as NSDate))
+        }
         if let since {
             // Leave a 1-day margin in the SQLite query for DST / zone boundaries; exact check follows in Swift.
             let approxSeconds = Double(since.milliseconds) / 1000 - Double(TimeZone.current.secondsFromGMT()) - 86_400
@@ -110,6 +115,7 @@ public final class PhotosRoll: CameraRoll {
         while place < assets.count, count < limit, !isStopped() {
             autoreleasepool {
                 let asset = assets.object(at: place)
+                if let sinceDate, (asset.creationDate ?? asset.modificationDate ?? .distantPast) < sinceDate { return }
                 if let since, let created = asset.creationDate, CameraClock(photoDate: created) < since { return }
                 guard let item = Self.item(asset) else { return }
                 if let since, item.taken < since { return }
@@ -134,12 +140,13 @@ public final class PhotosRoll: CameraRoll {
         let chosen = mediaResources(resources, isClip: isClip)
         guard !chosen.isEmpty else { return nil }
         let name = title(resources, chosen: chosen, isClip: isClip) ?? "Photo"
-        let taken = CameraClock(photoDate: asset.creationDate ?? asset.modificationDate ?? .distantPast)
+        let createdDate = asset.creationDate ?? asset.modificationDate
+        let taken = CameraClock(photoDate: createdDate ?? .distantPast)
         let hasRAW = !isClip && chosen.contains(where: isRAW)
         let hasJPEG = !isClip && chosen.contains { !isRAW($0) }
         let canOpen = isClip || hasJPEG || chosen.contains(where: isSonyRaw)
         return RollItem(id: RollItem.id(name: name, taken: taken), name: name, kind: isClip ? .clip : .photo, taken: taken,
-                        hasRAW: hasRAW, hasJPEG: hasJPEG, canOpen: canOpen)
+                        hasRAW: hasRAW, hasJPEG: hasJPEG, canOpen: canOpen, createdAt: createdDate)
     }
 
     private static func isRAW(_ resource: PHAssetResource) -> Bool {

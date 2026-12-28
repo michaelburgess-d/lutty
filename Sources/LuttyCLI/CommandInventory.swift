@@ -268,6 +268,7 @@ enum CommandInventory {
             return readOnlyProjectCommands.contains(id) ? .none : .edits
         }
         if id.hasPrefix("draft ") {
+            if id == "draft prepare" { return .depends }
             return id == "draft list" ? .none : .edits
         }
         if id.hasPrefix("collection ") {

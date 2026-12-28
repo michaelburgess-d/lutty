@@ -92,6 +92,7 @@ final class CameraDesk: ObservableObject {
     let shoot = DeskShoot()
     let receiver: DeskReceiver
     let handover = DeskHandover()
+    let arrivalDrafts: ArrivalDraftController
     let tiles = DeskTileStore()
     let lookTiles = StyleThumbnailRenderer()
 
@@ -198,6 +199,7 @@ final class CameraDesk: ObservableObject {
         self.workspace = workspace
         self.services = services
         receiver = DeskReceiver(services.receiving)
+        arrivalDrafts = ArrivalDraftController(workspace: workspace, services: services)
         Self.loaded = self
         shoot.desk = self
         receiver.desk = self
@@ -238,7 +240,10 @@ final class CameraDesk: ObservableObject {
         // Going somewhere else from a menu leaves the desk, so nothing changes unseen underneath it.
         workspace.$page.dropFirst().removeDuplicates()
             .sink { [weak self] _ in MainActor.assumeIsolated { self?.leave() } }.store(in: &observers)
-        if Self.isNormalLaunch { watch() }
+        if Self.isNormalLaunch && !workspace.isCaptureSession {
+            watch()
+            arrivalDrafts.start()
+        }
     }
 
     /// Capture, command-line, tutorial and project launches never open the desk or show the notice.

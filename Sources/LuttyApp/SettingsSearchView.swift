@@ -276,6 +276,7 @@ struct SettingsSearchView: View {
         switch disclosureID {
         case "settings.ui.appearance": "Appearance"
         case "settings.interface.general": "General"
+        case "settings.interface.camera": "Camera"
         case "settings.interface.menuBar": "Menu Bar Companion"
         case "settings.ui.tooltips": "Tooltips"
         case "settings.ui.layout": "Workspace Layout"

@@ -68,11 +68,14 @@ public struct PhotosQuery: Sendable {
     public var limit: Int
     public var kind: RollItem.Kind?
     public var since: CameraClock?
+    /// Real UTC floor compared against each asset's own creation date (immune to timezone/DST shifts).
+    public var sinceDate: Date?
 
-    public init(limit: Int = 500, kind: RollItem.Kind? = nil, since: CameraClock? = nil) {
+    public init(limit: Int = 500, kind: RollItem.Kind? = nil, since: CameraClock? = nil, sinceDate: Date? = nil) {
         self.limit = limit
         self.kind = kind
         self.since = since
+        self.sinceDate = sinceDate
     }
 }
 
@@ -85,11 +88,35 @@ public struct PhotoSources: Sendable {
     public var iPhone: @Sendable () -> any CameraRoll
     /// True when an iPhone is connected by USB right now. Never opens a session.
     public var isPhoneAvailable: @Sendable () -> Bool
+    /// Fires when Apple Photos changes. Registers with Photos only when permission has already been granted.
+    public var photosChanges: @Sendable () -> AsyncStream<Void>
+    /// Fires when an iPhone connects or disconnects on USB, starting with the current state. Opens no session.
+    public var phoneConnections: @Sendable () -> AsyncStream<Bool>
+
+    public init(
+        access: @escaping @Sendable () -> PhotosAccess,
+        requestAccess: @escaping @Sendable () async -> PhotosAccess,
+        photos: @escaping @Sendable (PhotosQuery) -> any CameraRoll,
+        iPhone: @escaping @Sendable () -> any CameraRoll,
+        isPhoneAvailable: @escaping @Sendable () -> Bool,
+        photosChanges: @escaping @Sendable () -> AsyncStream<Void> = { AsyncStream { $0.finish() } },
+        phoneConnections: @escaping @Sendable () -> AsyncStream<Bool> = { AsyncStream { $0.finish() } }
+    ) {
+        self.access = access
+        self.requestAccess = requestAccess
+        self.photos = photos
+        self.iPhone = iPhone
+        self.isPhoneAvailable = isPhoneAvailable
+        self.photosChanges = photosChanges
+        self.phoneConnections = phoneConnections
+    }
 
     static let real = PhotoSources(access: { PhotosAccess.current() }, requestAccess: { await PhotosAccess.request() },
-                                   photos: { PhotosRoll(limit: $0.limit, kind: $0.kind, since: $0.since) },
+                                   photos: { PhotosRoll(limit: $0.limit, kind: $0.kind, since: $0.since, sinceDate: $0.sinceDate) },
                                    iPhone: { PhoneRoll() },
-                                   isPhoneAvailable: { ImageCaptureConnector.shared.hasPhone })
+                                   isPhoneAvailable: { ImageCaptureConnector.shared.hasPhone },
+                                   photosChanges: { PhotosLibraryChangeObserver.stream() },
+                                   phoneConnections: { ImageCaptureConnector.shared.phoneAvailability() })
 
     /// One made-up roll for both. The oldest photo is only in iCloud. With `.refused`, Photos may not be read and the
     /// iPhone is locked.
@@ -100,7 +127,13 @@ public struct PhotoSources: Sendable {
             requestAccess: { access },
             photos: { PretendPhotosRoll(stock(), query: $0, problem: isBlocked ? .notAllowed : nil, hasCloud: true) },
             iPhone: { PretendPhotosRoll(stock(), query: .init(limit: .max), problem: access == .refused ? .phoneLocked : nil) },
-            isPhoneAvailable: { access != .refused }
+            isPhoneAvailable: { access != .refused },
+            photosChanges: { AsyncStream { _ in } },
+            phoneConnections: {
+                AsyncStream { continuation in
+                    continuation.yield(access != .refused)
+                }
+            }
         )
     }
 
@@ -158,6 +191,7 @@ final class PretendPhotosRoll: CameraRoll {
         let filtered = full.items.filter { item in
             if let kind = query.kind, item.kind != kind { return false }
             if let since = query.since, item.taken < since { return false }
+            if let sinceDate = query.sinceDate, let created = item.createdAt, created < sinceDate { return false }
             return true
         }
         listed = Array(filtered.prefix(query.limit))
@@ -212,5 +246,33 @@ final class PretendPhotosRoll: CameraRoll {
         var copies: [URL] = []
         for file in try await files(item, which, progress: progress) { copies.append(try await VerifiedCopy.keep(file, into: folder)) }
         return copies
+    }
+}
+
+/// Bridges `PHPhotoLibraryChangeObserver` to an `AsyncStream`. Registers only when permission is already granted.
+private final class PhotosLibraryChangeObserver: NSObject, PHPhotoLibraryChangeObserver, @unchecked Sendable {
+    private let continuation: AsyncStream<Void>.Continuation
+
+    private init(_ continuation: AsyncStream<Void>.Continuation) {
+        self.continuation = continuation
+        super.init()
+    }
+
+    static func stream() -> AsyncStream<Void> {
+        AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
+            guard PhotosAccess.current().canRead else {
+                continuation.finish()
+                return
+            }
+            let observer = PhotosLibraryChangeObserver(continuation)
+            PHPhotoLibrary.shared().register(observer)
+            continuation.onTermination = { _ in
+                PHPhotoLibrary.shared().unregisterChangeObserver(observer)
+            }
+        }
+    }
+
+    func photoLibraryDidChange(_ changeInstance: PHChange) {
+        continuation.yield(())
     }
 }

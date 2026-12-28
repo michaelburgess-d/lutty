@@ -468,6 +468,7 @@ enum LuttySectionRegistry {
             .section("settings.keys.recordCues", .settings(.shortcuts)),
             .section("settings.ui.appearance", .settings(.interface)),
             .section("settings.interface.general", .settings(.interface)),
+            .section("settings.interface.camera", .settings(.interface)),
             .section("settings.interface.menuBar", .settings(.interface)),
             .section("settings.ui.tooltips", .settings(.interface)),
             .section("settings.ui.layout", .settings(.interface)),

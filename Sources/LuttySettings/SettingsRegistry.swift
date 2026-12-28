@@ -72,6 +72,50 @@ public enum SettingsRegistry {
             defaultValue: .null,
             affectsRendering: false
         ),
+        SettingDescriptor(
+            key: "camera.drafts.card",
+            section: .general,
+            order: 46,
+            title: "Prepare drafts from camera cards",
+            summary: "When a camera card is connected while Lutty is open, prepare one draft in Drafts from its newest five-star photos (or its newest photo).",
+            searchTerms: ["camera", "card", "draft", "drafts", "prepare", "arrive", "arrival", "sd"],
+            kind: .bool,
+            defaultValue: .bool(false),
+            affectsRendering: false
+        ),
+        SettingDescriptor(
+            key: "camera.drafts.photos",
+            section: .general,
+            order: 47,
+            title: "Prepare drafts from iPhone and Photos",
+            summary: "When new photos arrive from your iPhone or Apple Photos while Lutty is open, prepare one draft in Drafts.",
+            searchTerms: ["camera", "iphone", "photos", "apple photos", "draft", "drafts", "prepare", "arrive", "arrival"],
+            kind: .bool,
+            defaultValue: .bool(false),
+            affectsRendering: false
+        ),
+        SettingDescriptor(
+            key: "camera.drafts.folder.enabled",
+            section: .general,
+            order: 48,
+            title: "Prepare drafts from a folder",
+            summary: "Watch the chosen folder while Lutty is open and prepare one draft in Drafts when new photos arrive.",
+            searchTerms: ["camera", "folder", "watch", "airdrop", "draft", "drafts", "prepare", "arrive", "arrival"],
+            kind: .bool,
+            defaultValue: .bool(false),
+            affectsRendering: false
+        ),
+        SettingDescriptor(
+            key: "camera.drafts.folder.path",
+            section: .general,
+            order: 49,
+            title: "Drafts watch folder",
+            summary: "The folder Lutty watches for new photos when preparing drafts from a folder is switched on.",
+            searchTerms: ["camera", "folder", "watch", "path", "draft", "drafts", "prepare"],
+            kind: .optionalString(maxBytes: 4096),
+            defaultValue: .null,
+            affectsRendering: false
+        ),
 
         // MARK: - Media
         SettingDescriptor(
