@@ -8,7 +8,7 @@ import UniformTypeIdentifiers
 
 /// The newest photos and clips in Apple Photos, each as it looks there now. It only ever reads.
 ///
-/// An edited photo is its edited version and a Live Photo is its still. Screenshots, screen recordings and hidden items
+/// An edited photo is its edited version and a Live Photo keeps its motion with the still. Screenshots, screen recordings and hidden items
 /// are left out. What is only in iCloud shows its small picture, and is downloaded once its file is asked for.
 public final class PhotosRoll: CameraRoll {
     /// One downloadable file belonging to an item (a RAW+JPEG pair has two).
@@ -145,8 +145,15 @@ public final class PhotosRoll: CameraRoll {
         let hasRAW = !isClip && chosen.contains(where: isRAW)
         let hasJPEG = !isClip && chosen.contains { !isRAW($0) }
         let canOpen = isClip || hasJPEG || chosen.contains(where: isSonyRaw)
-        return RollItem(id: RollItem.id(name: name, taken: taken), name: name, kind: isClip ? .clip : .photo, taken: taken,
+        var item = RollItem(id: RollItem.id(name: name, taken: taken), name: name, kind: isClip ? .clip : .photo, taken: taken,
                         hasRAW: hasRAW, hasJPEG: hasJPEG, canOpen: canOpen, createdAt: createdDate)
+        item.hasMotion = motion(asset, resources) != nil
+        return item
+    }
+
+    private static func motion(_ asset: PHAsset, _ resources: [PHAssetResource]) -> PHAssetResource? {
+        guard asset.mediaSubtypes.contains(.photoLive) else { return nil }
+        return resources.first { $0.type == .fullSizePairedVideo } ?? resources.first { $0.type == .pairedVideo }
     }
 
     private static func isRAW(_ resource: PHAssetResource) -> Bool {
@@ -192,12 +199,13 @@ public final class PhotosRoll: CameraRoll {
     }
 
     private static func choose(_ which: RollFile, from entries: [Entry]) -> [Entry] {
+        let stills = entries.filter { $0.resource.type != .pairedVideo && $0.resource.type != .fullSizePairedVideo }
         switch which {
         case .quick:
-            return (entries.first { !$0.isRAW } ?? entries.first).map { [$0] } ?? []
+            return (stills.first { !$0.isRAW } ?? stills.first).map { [$0] } ?? []
         case .best:
             // Prefer Sony ARW when present, else rendered/HEIC/JPEG, else any remaining entry.
-            return (entries.first { $0.isSonyRaw } ?? entries.first { !$0.isRAW } ?? entries.first).map { [$0] } ?? []
+            return (stills.first { $0.isSonyRaw } ?? stills.first { !$0.isRAW } ?? stills.first).map { [$0] } ?? []
         case .all:
             return entries
         }
@@ -224,7 +232,7 @@ public final class PhotosRoll: CameraRoll {
             let chosen = Self.mediaResources(resources, isClip: isClip)
             guard !chosen.isEmpty else { throw PhotosError.unreadable(item.name) }
             let exportClip = Self.needsVideoExport(asset, resources: resources)
-            let entries: [Entry] = chosen.map { resource in
+            var entries: [Entry] = chosen.map { resource in
                 let raw = !isClip && Self.isRAW(resource)
                 let sonyRaw = raw && Self.isSonyRaw(resource)
                 let known = (resource.originalFilename as NSString).pathExtension
@@ -237,6 +245,9 @@ public final class PhotosRoll: CameraRoll {
                     suffix = UTType(resource.uniformTypeIdentifier)?.preferredFilenameExtension ?? (isClip ? "mov" : "jpg")
                 }
                 return Entry(resource: resource, fileName: "\(item.name).\(suffix)", isRAW: raw, isSonyRaw: sonyRaw)
+            }
+            if let movie = Self.motion(asset, resources) {
+                entries.append(Entry(resource: movie, fileName: "\(item.name).MOV", isRAW: false, isSonyRaw: false))
             }
             let version = Int((asset.modificationDate ?? .distantPast).timeIntervalSince1970 * 1000)
             return Found(asset: asset, entries: entries, title: item.name, key: "\(asset.localIdentifier)-\(version)",

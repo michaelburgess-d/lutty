@@ -18,6 +18,7 @@ struct DeskShot: Identifiable {
     /// The full file, once it has been copied from the card.
     var file: URL?
     var failure: String?
+    var originals: [URL] = []
 }
 
 /// The Shoot side of the desk: exposure, focus, shutter, proofs and video. Live view frames never pass through here.
@@ -48,6 +49,12 @@ final class DeskShoot: ObservableObject {
     /// What the look tiles show: the scene in front of the camera, then each new photo.
     @Published private(set) var lookPhoto: StyleThumbnailRenderer.Photo?
     @Published private(set) var isTaking = false
+    @Published var sequence = SonySequence.single
+    @Published private(set) var sequenceProgress: String?
+    @Published var comparison: NSImage?
+    @Published var groupFolder: URL?
+    private var sequenceTask: Task<Void, Never>?
+    private var shotOffset = 0
     private var waitingPhotos = 0
     @Published private(set) var isBusyWithVideo = false
     @Published private(set) var isSendingLook = false
@@ -71,7 +78,25 @@ final class DeskShoot: ObservableObject {
     private var lockTasks: [CameraSetting: Task<Void, Never>] = [:]
     private let finisher = DeskPictures()
 
-    var latest: DeskShot? { shots.last }
+    @Published private(set) var groupIDs: [Int] = []
+    @Published private(set) var groupIndex = 0
+    var latest: DeskShot? {
+        if groupIDs.indices.contains(groupIndex) { return shots.last { $0.id == groupIDs[groupIndex] } }
+        return shots.last
+    }
+
+    func chooseFrame(_ index: Int) {
+        guard groupIDs.indices.contains(index) else { return }
+        groupIndex = index
+        comparison = nil
+        proofTask?.cancel()
+        proof = latest?.proof
+        if let data = latest?.proofData { showLooks(on: data) }
+        proofTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(3))
+            if !Task.isCancelled { self?.proof = nil }
+        }
+    }
     var isRecording: Bool { status?.isRecording == true }
     var isVideo: Bool { status?.mode?.kind == .movie }
 
@@ -85,6 +110,8 @@ final class DeskShoot: ObservableObject {
 
     /// Stops waiting for new photos, for work the camera refuses meanwhile.
     func pauseCapture() async {
+        sequenceTask?.cancel()
+        await sequenceTask?.value
         isCapturePaused = true
         retryTask?.cancel()
         captureTask?.cancel()
@@ -131,6 +158,13 @@ final class DeskShoot: ObservableObject {
     }
 
     func end() {
+        sequenceTask?.cancel()
+        sequenceTask = nil
+        sequenceProgress = nil
+        comparison = nil
+        groupFolder = nil
+        shotOffset = 0
+        groupIDs = []
         live.stop()
         for task in [captureTask, retryTask, proofTask, markTask, messageTask] { task?.cancel() }
         captureTask = nil
@@ -227,7 +261,7 @@ final class DeskShoot: ObservableObject {
     func setLog(_ isOn: Bool) { set(.log, to: isOn ? "on" : "off") }
 
     private func change(_ work: @escaping @MainActor (CameraSession) async throws -> Void) {
-        guard let session else { return }
+        guard let session, sequenceTask == nil else { return }
         Task { [weak self] in
             do {
                 try await work(session)
@@ -265,6 +299,12 @@ final class DeskShoot: ObservableObject {
 
     func takePhoto() {
         guard let session else { return }
+        guard sequenceTask == nil else { return }
+        comparison = nil
+        if sequence != .single, !isVideo, !isTaking, !isRecording {
+            takeGroup(session, sequence)
+            return
+        }
         // Every press is a photo. One that comes while the camera is busy with the last waits its turn.
         guard !isTaking else {
             waitingPhotos += 1
@@ -294,7 +334,89 @@ final class DeskShoot: ObservableObject {
         }
     }
 
+    func cancelGroup() { sequenceTask?.cancel() }
+
+    private func takeGroup(_ session: CameraSession, _ mode: SonySequence) {
+        isTaking = true
+        sequenceProgress = "Finishing previous transfers…"
+        comparison = nil
+        groupFolder = nil
+        groupIDs = []
+        isCapturePaused = true
+        retryTask?.cancel()
+        sequenceTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if self.session === session {
+                    shotOffset = shots.last?.id ?? 0
+                    sequenceTask = nil
+                    sequenceProgress = nil
+                    isTaking = false
+                    resumeCapture()
+                }
+            }
+            do {
+                if let previous = captureTask {
+                    do { _ = try await session.finishCapture() }
+                    catch {
+                        previous.cancel()
+                        await session.stopCapture()
+                        await previous.value
+                        if self.session === session { captureTask = nil }
+                        throw error
+                    }
+                    await previous.value
+                }
+                try Task.checkCancellation()
+                let folder = try DeskOutbox(root: URL.picturesDirectory.appending(path: "Lutty Captures")).makeFolder()
+                let group = try await session.photograph(mode, into: folder) { [weak self] text in
+                    await self?.showProgress(text, for: session)
+                }
+                guard self.session === session else { return }
+                groupFolder = folder
+                let files = group.originals(in: folder)
+                sequenceProgress = "Developing \(group.frames.count) pictures…"
+                for frame in group.frames {
+                    try Task.checkCancellation()
+                    guard let name = frame.files.first(where: { !$0.lowercased().hasSuffix(".arw") }) ?? frame.files.first else { continue }
+                    let url = folder.appending(path: name)
+                    let image = try? await MovingPhoto.preview(url)
+                    guard self.session === session else { return }
+                    let id = (shots.last?.id ?? 0) + 1
+                    shots.append(DeskShot(id: id, name: name, file: url, originals: frame.files.map { folder.appending(path: $0) }))
+                    groupIDs.append(id)
+                    if let image, let recipe = desk?.recipe {
+                        showLooks(on: image)
+                        let finished = try? await finisher.finish(image, recipe)
+                        guard self.session === session else { return }
+                        shots[shots.count - 1].proof = finished
+                        shots[shots.count - 1].proofData = image
+                    }
+                }
+                chooseFrame(group.frames.firstIndex { $0.stops == 0 } ?? 0)
+                if [.hdr, .clean].contains(group.mode), let raw = files.first(where: { $0.pathExtension.lowercased() == "arw" }) {
+                    let proof = try await RawBurstProof.make(for: raw, in: files)
+                    guard self.session === session, proof.frameCount == group.frames.count, proof.mode == group.mode.title else {
+                        throw CameraError.card("The exposures did not match the requested group.")
+                    }
+                    comparison = NSImage(data: proof.png)
+                }
+                message = .info("\(group.mode.title) · \(group.frames.count) captured. Delivery uses the selected original.")
+            } catch {
+                guard self.session === session else { return }
+                if error is CancellationError { message = .info("Stopped. Check the card for pictures already taken.") }
+                else { message = .problem(FailureText.cameraReason(for: error, doing: "capture the group")) }
+            }
+        }
+    }
+
+    private func showProgress(_ text: String, for camera: CameraSession) {
+        if session === camera { sequenceProgress = text }
+    }
+
     private func captured(_ event: CaptureEvent) async {
+        groupIDs = []
+        comparison = nil
         switch event {
         case .proof(let shot, let jpeg):
             let data = await services?.demo?.picture() ?? jpeg
@@ -317,8 +439,8 @@ final class DeskShoot: ObservableObject {
     }
 
     private func note(_ shot: CapturedShot, _ change: (inout DeskShot) -> Void) {
-        let index = shots.lastIndex { $0.id == shot.id } ?? shots.endIndex
-        if index == shots.endIndex { shots.append(DeskShot(id: shot.id, name: shot.name)) }
+        let index = shots.lastIndex { $0.id == shot.id + shotOffset } ?? shots.endIndex
+        if index == shots.endIndex { shots.append(DeskShot(id: shot.id + shotOffset, name: shot.name)) }
         shots[index].name = shot.name
         // The pretend camera's own shots are not among the pictures the desk shows for its card.
         if services?.demo == nil { shots[index].item = shot.item ?? shots[index].item }
@@ -328,12 +450,13 @@ final class DeskShoot: ObservableObject {
     /// The latest shot, for the main button. Its file may still be on the way, so the job waits for it.
     func jobs() -> [DeskDelivery.Job] {
         guard let shot = latest, let desk else { return [] }
-        let id = shot.id
+        let id = shot.id, originals = shot.originals
         let quick: DeskDelivery.Fetch = { [weak self] _ in [try await self?.file(of: id) ?? { throw CameraError.closed }()] }
         if shot.isClip, let item = shot.item { return desk.job(for: item).map { [$0] } ?? [] }
         // The camera names a shot with its extension at times and without it at others.
         let stem = (shot.name as NSString).deletingPathExtension
         return [DeskDelivery.Job(id: shot.item?.id, name: stem, recipe: desk.recipe, taken: shot.item?.taken, quick: quick, copy: { [weak self, weak desk] folder, progress in
+            if !originals.isEmpty { return try DeskShoot.copy(originals, into: folder) }
             let files = try await quick { _ in }
             // By now the card lists the shot, with the RAW beside the JPEG.
             if let item = await self?.item(of: id), let all = try await desk?.copy(shot: item, into: folder, progress: progress) { return all }
@@ -382,7 +505,7 @@ final class DeskShoot: ObservableObject {
     // MARK: Video
 
     func toggleRecording() {
-        guard let session, !isBusyWithVideo else { return }
+        guard let session, sequenceTask == nil, !isBusyWithVideo else { return }
         isBusyWithVideo = true
         let isRecording = isRecording, isVideo = isVideo
         let doing = isRecording ? "stop recording on the camera" : "start recording on the camera"

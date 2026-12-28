@@ -1,3 +1,4 @@
+import CoreMedia
 import Darwin
 import Foundation
 import LuttyCamera
@@ -16,18 +17,40 @@ enum PhotosCommands {
     private static let values = ["from", "kind", "count", "since"]
 
     static let commands: [Command] = [
+        .init("photos motion MOV [--seconds S --key FILE.png]", 1...1, values: ["seconds", "key"]),
         .init("photos list \(options)", values: values, flags: ["new"]),
-        .init("photos fetch DIR \(options) [--id ID]...", 1...1, values: values + ["id"], flags: ["new"], repeatable: ["id"]),
+        .init("photos fetch DIR \(options) [--id ID]... [--manifest]", 1...1, values: values + ["id"], flags: ["new", "manifest"], repeatable: ["id"]),
     ]
 
     static func run(_ command: Invocation) async throws -> Any {
         do {
             switch command.command.id {
+            case "photos motion": return try await motion(command)
             case "photos list": return try await list(command)
             case "photos fetch": return try await fetch(command)
             default: throw CLIError.usage("Unknown photos command. Use photos list or photos fetch.")
             }
         } catch { throw CameraCommands.failure(error) }
+    }
+
+    private static func motion(_ c: Invocation) async throws -> Any {
+        let clip = try await MovingPhoto(movie: CameraCommands.url(c.arguments[0]))
+        var row: [String: Any] = ["start": clip.start.value, "startScale": clip.start.timescale,
+            "duration": clip.duration.value, "timeScale": clip.duration.timescale,
+            "seconds": clip.duration.seconds, "audio": clip.hasAudio, "fps": clip.nominalRate]
+        if c["seconds"] != nil || c["key"] != nil {
+            guard let path = c["key"], let text = c["seconds"], path.lowercased().hasSuffix(".png") else {
+                throw CLIError.usage("Give both --seconds S and --key FILE.png.")
+            }
+            let seconds = try c.number(text, in: 0...clip.duration.seconds, label: "seconds")
+            let key = try await clip.key(at: seconds)
+            let file = CameraCommands.url(path)
+            try key.png.write(to: file, options: .withoutOverwriting)
+            row["key"] = file.path
+            row["presentationTime"] = key.time.value
+            row["presentationScale"] = key.time.timescale
+        }
+        return row
     }
 
     static func source(_ name: String, _ c: Invocation) throws -> Source {
@@ -129,6 +152,7 @@ enum PhotosCommands {
 
     private static func row(_ item: RollItem) -> [String: Any] {
         var row: [String: Any] = ["id": item.id, "name": item.name, "kind": item.kind.rawValue, "taken": item.taken.description]
+        if item.hasMotion { row["livePhoto"] = true }
         if item.hasRAW { row["raw"] = true }
         // Photos does not say how large a file is.
         if item.bytes > 0 { row["bytes"] = item.bytes }
@@ -186,6 +210,7 @@ enum PhotosCommands {
             throw CLIError.failed("E_NO_PHOTO", "Nothing \(choice.source.words.place) matches\(choice.onlyNew ? " that is still new" : "").")
         }
         var rows: [[String: Any]] = []
+        var views: [CaptureManifest.Viewpoint] = []
         for item in items {
             let start = ContinuousClock.now, isInCloud = await roll.needsDownload(item)
             let files: [URL]
@@ -197,12 +222,15 @@ enum PhotosCommands {
             // Lutty's own list of what was dealt with, for --new. Nothing changes in Photos or on the iPhone.
             await RollHistoryStore.standard.markHandled([item.id])
             var row = row(item)
+            if c["manifest"] != nil { views.append(try await CaptureManifest.imported(item, files: files)) }
             row["files"] = files.map(\.path)
             row["downloaded"] = isInCloud
             row["seconds"] = CameraCommands.round(CameraCommands.seconds(.now - start), 2)
             rows.append(row)
         }
-        return ["from": choice.source.rawValue, "items": rows, "count": rows.count] as [String: Any]
+        var result: [String: Any] = ["from": choice.source.rawValue, "items": rows, "count": rows.count]
+        if !views.isEmpty { result["manifest"] = try CaptureManifest(viewpoints: views).save(in: folder).path }
+        return result
     }
 }
 

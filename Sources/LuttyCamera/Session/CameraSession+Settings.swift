@@ -58,11 +58,14 @@ extension CameraSession {
     }
 
     /// Writes one property and waits until the camera reports the new value. An OK on its own proves nothing.
-    func write(_ code: UInt16, _ value: UInt64, remember: Bool = true) async throws {
+    func write(_ code: UInt16, _ value: UInt64, remember: Bool = true, expecting: UInt64? = nil) async throws {
         let title = Self.title(code)
         guard try await wait(timing.settle, until: { properties[code]?.isWritable == true }),
               let property = properties[code], let width = property.type.width, let original = property.current.raw else {
             throw CameraError.unavailable(title, CameraSetting.byCode[code]?.hint ?? "Its mode may not allow it.")
+        }
+        if let expecting, original != expecting {
+            throw CameraError.unsupported("The camera changed \(title) while waiting. Its new value was left alone.")
         }
         guard original != value else { return }
         guard property.allows(value) else {

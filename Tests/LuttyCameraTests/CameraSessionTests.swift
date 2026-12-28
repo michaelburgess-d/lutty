@@ -457,6 +457,62 @@ struct CameraSessionTests {
 
 @Suite(.fastTest, .timeLimit(.minutes(1)))
 struct CameraCaptureTests {
+    @Test("A tethered bracket keeps every companion and restores shutter speed", arguments: [SonySequence.hdr, .hdr5])
+    func bracket(_ mode: SonySequence) async throws {
+        try await TempDirectory.withTemporaryDirectory { folder in
+            try await withSession(camera: SimulatedCamera(fileSize: 4096)) { session, camera in
+                try await session.set(.iso, to: "200")
+                let group = try await session.photograph(mode, into: folder)
+                let stops: [Double] = mode == .hdr ? [-2, 0, 2] : [-2, -1, 0, 1, 2]
+                #expect(group.frames.compactMap(\.stops) == stops)
+                #expect(Set(group.frames.map(\.id)).count == stops.count)
+                #expect(group.originals(in: folder).count == stops.count * 2)
+                #expect(group.originals(in: folder).allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
+                #expect(await camera.value(.shutter) == 0x1_0064)
+            }
+        }
+    }
+
+    @Test("A dial change interrupts HDR and survives cleanup")
+    func changedShutter() async throws {
+        try await TempDirectory.withTemporaryDirectory { folder in
+            try await withSession(camera: SimulatedCamera(fileSize: 4096)) { session, camera in
+                try await session.set(.iso, to: "200")
+                await #expect(throws: CameraError.self) {
+                    _ = try await session.photograph(.hdr, into: folder) { text in
+                        if text == "Taking 2 of 3…" { await camera.turnDial(.shutter, to: 0x1_0032) }
+                    }
+                }
+                #expect(await camera.value(.shutter) == 0x1_0032)
+                #expect(await camera.contents.count == 1)
+            }
+        }
+    }
+
+    @Test("Cancelling between exposures puts the temporary shutter speed back and stops the group")
+    func cancelBracket() async throws {
+        try await TempDirectory.withTemporaryDirectory { folder in
+            try await withSession(camera: SimulatedCamera(fileSize: 4096)) { session, camera in
+                try await session.set(.iso, to: "200")
+                let task = Task {
+                    try await session.photograph(.hdr, into: folder) { text in
+                        if text == "Taking 2 of 3…" { withUnsafeCurrentTask { $0?.cancel() } }
+                    }
+                }
+                await #expect(throws: CancellationError.self) { _ = try await task.value }
+                #expect(await camera.value(.shutter) == 0x1_0064)
+                #expect(await session.shutterIsDown == false)
+                #expect(await camera.contents.count == 1)
+                #expect(try !FileManager.default.contentsOfDirectory(atPath: folder.path).contains { $0.hasSuffix(".capture.json") })
+            }
+        }
+    }
+
+    @Test("A burst preserves irregular intervals and gaps, with a fallback for tied clocks")
+    func intervals() {
+        #expect(MovingPhoto.intervals([1000, 1000, 1100, 3000]) == [0.125, 0.1, 1.9])
+    }
+
     private struct Collected {
         var proofs: [String] = [], listed: [String] = [], originals: [URL] = [], failures: [CameraError] = []
     }

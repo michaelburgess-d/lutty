@@ -16,8 +16,12 @@ struct PickView: View {
         } else {
             VStack(spacing: 0) {
                 topNote
+                if let item = desk.current, item.hasMotion || isInBurst {
+                    Button(item.hasMotion ? "Play Live Photo…" : "Play Burst…") { desk.motionReview = item }
+                }
                 stage.frame(maxWidth: .infinity, maxHeight: .infinity)
                 DeskFilmstrip(desk: desk)
+                    .sheet(item: $desk.motionReview) { item in MotionReview(desk: desk, item: item) }
                 DeskLookRow(desk: desk, photo: desk.lookPhoto).padding(.top, 8)
                 DeskBar(desk: desk, handover: desk.handover) {
                     let count = desk.selection.range.count
