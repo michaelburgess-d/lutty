@@ -132,6 +132,10 @@ Generated from `Command.all` in the `lutty-cli` contract. Run `Scripts/dev docs`
 - `composite annotation list PROJECT.json`
 - `composite annotation remove PROJECT.json ID [--emit-workflow PATH]`
 - `composite audio PROJECT.json [--primary-voice ID] [--music-duck-db DB] [--fade-in SECONDS] [--fade-out SECONDS] [--ceiling-db DB]`
+- `composite chapter add PROJECT.json --time SECONDS [--name TEXT] [--id ID] [--emit-workflow PATH]`
+- `composite chapter list PROJECT.json`
+- `composite chapter remove PROJECT.json ID [--emit-workflow PATH]`
+- `composite chapter rename PROJECT.json ID [NAME] [--name TEXT | --clear-name] [--emit-workflow PATH]`
 - `composite draft PROJECT.json [--session FOLDER | --recording PATH [--samples N]] [--disable CHANGES] [--changes-only] [--emit-workflow PATH] [--force]`
 - `composite frame OUTPUT.png PROJECT.json [--time SECONDS] [--workflow WORKFLOW [--saved] [--library PATH]] [--force]`
 - `composite layout inspect TARGET [--scene ID] [--layout ID] [--aspect landscape|portrait|square]`
@@ -148,7 +152,7 @@ Generated from `Command.all` in the `lutty-cli` contract. Run `Scripts/dev docs`
 - `composite regions detect RECORDING [--samples N] [--out PATH] [--force]`
 - `composite regions list PROJECT.json`
 - `composite regions set PROJECT.json [ID] [--x X --y Y --width W --height H] [--role screen|camera|content|ignore] [--start S --end S] [--clear-time-range] [--presenter true|false] [--label TEXT] [--hide-others cover|off] [--preset tidy|presenter|screen-only|talking-head] [--review keep-covered|show-screen|keep-all-covered] [--remove] [--add-section [--recording PATH]] [--emit-workflow PATH]`
-- `composite run OUTPUT.mp4 PROJECT.json [--workflow WORKFLOW [--saved] [--library PATH]] [--force]`
+- `composite run OUTPUT.mp4 PROJECT.json [--workflow WORKFLOW [--saved] [--library PATH]] [--no-chapters] [--force]`
 - `composite scene PROJECT.json --action add|update|set|remove|cut|focus|title-card|cut-redo|remove-range [--id ID] [--time SECONDS] [--duration SECONDS] [--start SECONDS --end SECONDS] [--layout ID] [--focus ID] [--secondary ID | --content ID] [--focus-region X,Y,W,H|clear] [--name NAME] [--transition cut|crossfade] [--transition-seconds SECONDS] [--title TEXT] [--subtitle TEXT] [--speaker TEXT] [--date TEXT] [--background-hex HEX [--background-bottom-hex HEX] | --background-image PATH | --background-source ID] [--ripple] [--redo-id ID] [--emit-workflow PATH]`
 - `composite source PROJECT.json --action add|update|remove [--id ID] [--path PATH] [--role ROLE] [--label LABEL] [--offset SECONDS] [--gain GAIN] [--mute true|false] [--input-profile PROFILE]`
 - `composite sources add-selection [PROJECT.json] [--project PROJECT.json] [--fit-layout]`
@@ -309,6 +313,7 @@ Generated from `Command.all` in the `lutty-cli` contract. Run `Scripts/dev docs`
 - `media copy rename --name NAME --to NEW_NAME [--file PATH]`
 - `media cull analyze [--scope all|filtered|selection] [--force]`
 - `media cull auto-pick [--sensitivity tight|normal|loose] [--overwrite] [--dry-run]`
+- `media cull brackets`
 - `media cull groups [--sensitivity tight|normal|loose]`
 - `media cull list [--filter review|unreviewed|picks|all|rejects|best|issues] [--sort pile|quality|group|name]`
 - `media cull reject-flagged [--blurry] [--utility] [--eyes-closed] [--exposure] [--overwrite] [--dry-run]`

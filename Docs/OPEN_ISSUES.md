@@ -60,7 +60,7 @@ The [build 1402 checks](../Plans/roadmaps/v2.3.0.md#release-checks) used example
 - **Suggest Ten** hasn't been tried on a real shoot of about 200 photos.
 - **Check Exposure** can count vivid colours in a RAW as lost.
 - **Shared list:** when another file has its old place, a moved original is found only if it was shared after 25 December 2026 and is still on the same disk.
-- **Clip Sequences** exports aren't added to the Shared list, so their film gets no kept copy.
+- **Clip Sequences** in Shared can reopen the retained film and its sequence. External subtitle files and other supporting assets still need to be kept separately.
 - **No kept copy** is made when the card is already gone as the share is recorded, or for an original that was relinked without one. A file changed before its first copy loses the earlier version.
 - **Undo after reopening a relinked item** leaves the list on the new place. A Relink choice isn't remembered if the project's drive is away.
 - **A photo shared from the system's temporary folder** counts as the original while it exists.
