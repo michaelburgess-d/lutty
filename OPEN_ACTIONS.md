@@ -11,7 +11,7 @@ Record the build and outcome for each check. Keep personal media out of the repo
 - [ ] **Drone** — Import an Avata 2 clip from the drone or its card. Check the preview and playback.
 - [ ] **Replace Voice** — Record a replacement with a real microphone. Listen across both joins in the preview and exported clip.
 
-## For Lutty Snap on the iPhone
+## For Lutty Snap on the iPhone · v2.5.0
 
 | Do | Takes | Then | Meanwhile |
 |---|---|---|---|

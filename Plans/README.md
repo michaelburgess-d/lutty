@@ -4,9 +4,9 @@
 
 **Released · [v2.3.0 for Mac](roadmaps/v2.3.0.md).** Published on GitHub on 27 December 2026.
 
-**Next · [v2.4.0 — From shutter to finished photograph](roadmaps/v2.4.0.md).** Twelve approved scenarios and six demonstrations set the release scope.
+**Next · [v2.4.0 — From shutter to finished photograph](roadmaps/v2.4.0.md).** Ten approved scenarios and six demonstrations set the release scope.
 
-**Following · [v2.5.0 — Lutty 3D](roadmaps/v2.5.0.md).** Capture objects and rooms, combine LiDAR and photos, then [export playable scenes](roadmaps/v2.5.0-spatial-scenes.md). v2.4 preserves the source observations. The remaining NEXT work stays in the backlog.
+**Following · [v2.5.0 — Lutty 3D and Lutty Snap](roadmaps/v2.5.0.md).** Share iPhone and starred Sony pictures from Snap. Capture objects and rooms, combine LiDAR and photos, then [export playable scenes](roadmaps/v2.5.0-spatial-scenes.md). v2.4 preserves the source observations. The remaining NEXT work stays in the backlog.
 
 ## Product workflows
 
@@ -49,7 +49,7 @@ NEXT is the active backlog across these stages. Release scope is decided separat
 
 | NEXT | What gets easier |
 |---|---|
-| [Sony camera checks](sony-a7c2/camera-checks.md) and [Lutty Snap](sony-a7c2/iphone-app.md) | Share a starred or recent picture with a remembered look. Prove camera-to-phone transfer over the owner's hotspot first. |
+| [Sony camera checks](sony-a7c2/camera-checks.md) and [v2.5.0 Lutty Snap](sony-a7c2/iphone-app.md) | Share a starred or recent picture with a remembered look. Prove camera-to-phone transfer over the owner's hotspot first. |
 | [92 · Personal Auto](92-personal-auto-NEXT.md) | Reuse approved preferences by camera, light and subject. |
 | [151 · Selective colour](151-selective-colour-NEXT.md) | Pick a colour, use three sliders, optionally refine the tone curve. |
 | [144 · Masks and tracking](144-masks-and-portraits-NEXT.md) | Combine gradients and subject regions, detect missing coverage and repair only weak sections. |
@@ -75,7 +75,7 @@ NEXT is the active backlog across these stages. Release scope is decided separat
 | [121 · Lessons to clips](121-lesson-to-clips-NEXT.md) | Publish chapters, individual explanations and vertical excerpts. |
 | [166 · Instant replay](166-instant-replay-NEXT.md) | Save a recent explanation while an explicit rolling capture is active. |
 | [187 · Goggles live view](187-goggles-live-view-NEXT.md) | Show the pilot's view from Goggles 3 beside a camera and voice. Experimental, with a hardware test first. |
-| [190 · Lutty Snap for iPhone photos and clips](190-lutty-snap-iphone-NEXT.md) | Style, trim and share what the iPhone just took, without a Mac. Starts with a test that Lutty's renderer runs on the phone. |
+| [190 · v2.5.0 Lutty Snap for iPhone photos and clips](190-lutty-snap-iphone-NEXT.md) | Style, trim and share what the iPhone just took, without a Mac. Starts with a test that Lutty's renderer runs on the phone. |
 | [191 · iPhone and Photos to the Mac](191-iphone-to-mac-NEXT.md) | Pick, style and send the newest iPhone photos on the Camera page. Built; checks on a real iPhone and Photos library are left. |
 
 ## Film and photographic collections

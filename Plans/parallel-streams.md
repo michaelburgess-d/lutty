@@ -11,11 +11,11 @@ Use the [release demonstrations](roadmaps/v2.4.0.md) in place of the December wo
 | Stream | Scenarios | Owns |
 |---|---|---|
 | Photographic quality | 24.1, 24.2, 24.5, 24.10 | RAW development, alignment, motion processing and SDR/HDR output. Supply a common renderer for imported and tethered frames. |
-| Capture and mobile | 24.4, 24.6, 24.7 | Sony control, transfers, Snap and paired Live Photo access. Hand off complete capture groups and timing. |
+| Capture and Mac import | 24.4, 24.10 | Sony control, transfers and paired Live Photo access on Mac. Hand off complete capture groups and timing. |
 | Shoot and delivery | 24.3, 24.8, 24.9 | Cull, burst controls, Style & Send, arrival drafts and Shared. Persist all contributing originals and edits. |
 | Recording and protection | 24.11, 24.12 | Chapters, advanced [Remove Regions](12-remove-regions-NEXT.md), recovery, Automation and end-to-end CLI replay. Check drafts against the same operations used in the app. |
 
-Include the [v2.4 preservation checks](roadmaps/v2.4.0.md#preserve-inputs-for-v250) in these assignments. [Lutty 3D](roadmaps/v2.5.0.md) follows v2.4.
+Include the [v2.4 preservation checks](roadmaps/v2.4.0.md#preserve-inputs-for-v250) in these assignments. [Lutty 3D](roadmaps/v2.5.0.md) and Lutty Snap follow v2.4.
 
 ## Earlier assignments · December backlog only
 

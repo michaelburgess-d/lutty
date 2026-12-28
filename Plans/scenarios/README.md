@@ -4,7 +4,7 @@
 
 These are the jobs Lutty has to do extremely well for its owner. They refine its core capabilities. **They don't exclude anything:** other features stay, and can still be added. Use them to plan, audit and review the core work. [UX-CRITERIA.md](../../Docs/UX-CRITERIA.md) covers how any screen must behave. This file covers which whole jobs matter, and how fast they must be.
 
-Use S1–S10 for continuing workflows. The [release roadmaps](../roadmaps/README.md) define separate checks for [v2.4.0 photography, sharing and teaching (24.1–24.12)](../roadmaps/v2.4.0.md) and [v2.5.0 spatial capture and export (25.1–25.6)](../roadmaps/v2.5.0.md#release-scenarios-and-milestones).
+Use S1–S10 for continuing workflows. The [release roadmaps](../roadmaps/README.md) define separate checks for [v2.4.0 photography, sharing and teaching (24.1–24.5 and 24.8–24.12)](../roadmaps/v2.4.0.md) and [v2.5.0 spatial capture, export and Snap (25.1–25.8)](../roadmaps/v2.5.0.md#release-scenarios-and-milestones).
 
 ## The owner
 

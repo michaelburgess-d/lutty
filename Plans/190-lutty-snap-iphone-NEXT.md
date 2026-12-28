@@ -1,8 +1,8 @@
 # 190 · Lutty Snap for iPhone photos and clips
 
-**NEXT. Written, not yet on a phone.** Style, trim and share what the iPhone just took, without a Mac. This is the first part of Lutty Snap (owner, 25 December 2026) and serves [S1, S2 and S3](scenarios/README.md). Photos sent by the Sony come later and have [their own plan](sony-a7c2/iphone-app.md).
+**v2.5.0. Written, not yet on a phone.** Style, trim and share what the iPhone just took, without a Mac. This is the first part of Lutty Snap (owner, 25 December 2026) and serves [S1, S2 and S3](scenarios/README.md). Photos sent by the Sony come later and have [their own plan](sony-a7c2/iphone-app.md).
 
-For [v2.4 M4](roadmaps/v2.4.0.md#preserve-inputs-for-v250), check spatial observation capture separately from quick sharing. [Scan mode](roadmaps/v2.5.0-spatial-scenes.md) belongs to v2.5.
+For [v2.5](roadmaps/v2.5.0.md#share-while-away-from-the-mac), check spatial observation capture separately from quick sharing. [Scan mode](roadmaps/v2.5.0-spatial-scenes.md) belongs to v2.5.
 
 ## What the owner does
 
@@ -57,7 +57,7 @@ The earlier plan was to bake looks into `.cube` files on the Mac. That doesn't w
 
 - **Full access to Photos is needed.** With limited access, iOS shows an app only the items the owner chose, so the newest one would be missing. Snap explains this once, before iOS asks. If the owner refuses, All Photos still works.
 - Ask for the **current** version, so Portrait blur and edits made in Photos are kept.
-- A Live Photo shares its key still by default. For [v2.4.0 scenarios 24.6 and 24.10](roadmaps/v2.4.0.md), offer playback and choosing a different key frame without changing the original or adding a step to quick sharing.
+- A Live Photo shares its key still by default. For [v2.5.0 scenario 25.7](roadmaps/v2.5.0.md#share-while-away-from-the-mac), offer playback and choosing a different key frame without changing the original or adding a step to quick sharing.
 - Something that is only in iCloud shows its small version at once, and downloads with progress. The strip never downloads by itself.
 - Snap never changes or deletes an original. iOS would also ask for permission each time, which would spoil the send.
 

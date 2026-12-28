@@ -1,6 +1,6 @@
 # Lutty Snap: the iPhone app (plan only)
 
-Nothing here is built. The owner approved the app, and this release ships only its plan.
+Sony transfer is [v2.5.0 scenario 25.8](../roadmaps/v2.5.0.md#share-while-away-from-the-mac). Verify it on the actual phone and camera.
 
 **Wider scope (owner, 25 December 2026):** the app also styles, trims and shares photos and clips taken on the iPhone itself, and that part comes first. It needs no camera connection, so the gate below holds up only the Sony part. The rest of this plan still describes the Sony part. See [S1 to S3](../scenarios/README.md).
 
