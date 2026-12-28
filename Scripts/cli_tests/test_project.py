@@ -1026,3 +1026,56 @@ def drafts_lifecycle(cli, root):
 
     # Originals outside packages are unchanged byte-for-byte.
     assert photo_a.read_bytes() == orig_a_bytes and photo_b.read_bytes() == orig_b_bytes
+
+
+@scenario(tags=("project", "drafts", "automation"))
+def draft_shoot_replay(cli, root):
+    """A local agent can change one slide without losing the edit or the contributing frames."""
+    env = {"LUTTY_PROJECTS_DIR": str(root / "projects"), "LUTTY_CACHE_DIR": str(root / "cache"),
+           "LUTTY_STATE_DIR": str(root / "state")}
+
+    def draft(*args, expected=None):
+        return cli.call("draft", *args, without_workspace=True, env_overrides=env, expected=expected)
+
+    photos = [root / f"shot {i}.png" for i in range(13)]
+    for i, photo in enumerate(photos):
+        tiny_png(photo, width=64, height=36, rgb=(30 + 10 * i, 80, 120))
+    originals = {photo: photo.read_bytes() for photo in photos}
+    picks = photos[:8][::-1]
+    options = [v for p in picks for v in ("--pick", p)] + [v for p in photos[8:11] for v in ("--alternative", p)]
+    first = draft("shoot", "Night", "--asked", "Eight pictures", "--decided", "Sharpest city views",
+                  *options, "--source", f"2={photos[11]}", "--source", f"2={photos[12]}")
+    assert not first["ready"] and len(first["alternatives"]) == 3
+    assert [Path(p).name for p in first["picks"]] == [p.name for p in picks]
+    project = Path(first["path"])
+    _pcall(cli, project, "picture", "set", '{"exposure":0.4}', env_overrides=env)
+    changed = draft("replay", project, "--replace", picks[1], "--with", photos[9], "--warmth", "0.25")
+    expected = first["picks"].copy()
+    expected[1] = first["alternatives"][1]
+    assert changed["picks"] == expected and changed["sources"] == first["sources"]
+    again = draft("replay", changed["path"])
+    assert again["picks"] == expected and again["sources"] == changed["sources"]
+    assert len({first["path"], changed["path"], again["path"]}) == 3
+    for result in (first, again):
+        def read(*args):
+            return _pcall(cli, result["path"], *args, env_overrides=env)
+
+        marked = read("media", "list", "--mark", "pick")["items"]
+        assert {item["name"] for item in marked} == {Path(p).name for p in result["picks"]}
+        picture = read("picture", "show", "--file", picks[0])["picture"]
+        assert picture["exposure"] == 0.4 and picture.get("warmth", 0) == (0 if result is first else 0.25)
+        rows = {Path(r["absolutePath"]).name: r for r in read("project", "media", "status")["items"]}
+        for frame in photos[11:]:
+            assert rows[frame.name]["roleHint"] == "source-for:" + rows[picks[1].name]["id"]
+    draft("replay", project, "--replace", picks[1], "--with", picks[0], expected=("E_USAGE", 2))
+    draft("replay", project, "--send", expected=("E_USAGE", 2))
+    assert all(p.read_bytes() == data for p, data in originals.items())
+    photos[-1].unlink()
+    error = draft("replay", project, expected=("E_MEDIA", 1))
+    assert photos[-1].name in error and len(draft("list")["drafts"]) == 3
+    restored = root / "recovered.png"
+    restored.write_bytes(originals[photos[-1]])
+    _pcall(cli, project, "project", "media", "relink", photos[-1], restored, env_overrides=env)
+    relinked = draft("replay", project)
+    assert {Path(k).name for k in relinked["sources"]} == {restored.name, photos[11].name}
+    assert set(relinked["sources"].values()) == {first["picks"][1]}

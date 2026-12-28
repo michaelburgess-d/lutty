@@ -493,7 +493,16 @@ enum ScenarioHelp {
             lutty-cli --project ./DayOutReel.luttyproj unify run ./post/day-out.mp4 --scope all --style highlights
           WhatsApp copy of one file: lutty-cli --project ./DayOut.luttyproj export run ./share --preset whatsapp --scope current --copy
           In the app, click Style N Photos in Cull for Style & Send (M Match Light, ⌥←/⌥→ reorder, 1/2/3 turn Files, Carousel and Reel on or off, ↩ Export).
-          Agents never delete originals, empty cards or post on your behalf.
+
+        Agent hand-off
+          Inspect media cull proof MEMBER proof.png before using media cull develop MEMBER merged.tiff.
+          Keep the full-size result on disk. Repeat --pick in slide order, --alternative for other choices,
+          and --source N=PATH for every original contributing to slide N (starting at 1).
+          lutty-cli draft shoot Evening --asked "Night carousel" --decided "Clean sky and sharp faces" --pick merged.tiff --source 1=a.ARW --source 1=b.ARW --alternative city.jpg
+          lutty-cli draft replay Evening --replace merged.tiff --with city.jpg --warmth 0.2
+          Replay reads saved picks and edits into a new draft for review. Warmth sets a value from -1 to 1.
+          Use draft replay Evening alone to repeat the saved edit. Keep originals and developed files available.
+          Agents never upload, send, post or delete originals.
         """,
         commands: [
             "lutty-cli camera detect",
@@ -506,6 +515,8 @@ enum ScenarioHelp {
             "lutty-cli --project ./DayOut.luttyproj media select ./day-out/DSC00012.ARW",
             "lutty-cli --project ./DayOut.luttyproj look select warm",
             "lutty-cli --project ./DayOut.luttyproj grade match apply --reference ./day-out/DSC00012.ARW --scope picked",
+            "lutty-cli draft shoot Evening --asked Carousel --decided Sharp --pick merged.tiff --source 1=a.ARW --source 1=b.ARW --alternative city.jpg",
+            "lutty-cli draft replay Evening --replace merged.tiff --with city.jpg --warmth 0.2",
             "lutty-cli --project ./DayOut.luttyproj export carousel ./post --scope picked --frame 4:5 --number-prefix on",
         ]
     )
