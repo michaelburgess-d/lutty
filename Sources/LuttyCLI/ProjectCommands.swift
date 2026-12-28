@@ -878,7 +878,7 @@ enum ProjectCommands {
         }.filter { seen.insert($0.path).inserted }
     }
 
-    private static func resolveScopedURLs(
+    static func resolveScopedURLs(
         scope: String,
         in opened: OpenedProjectPackage
     ) async throws -> [URL] {

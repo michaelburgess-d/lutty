@@ -11,6 +11,11 @@ enum DraftCommands {
             1...1, values: ["kind", "asked", "decided", "ready", "folder", "media", "media-mode"],
             repeatable: ["media"], nameWords: 2
         ),
+        .init("draft shoot NAME --asked TEXT --decided TEXT --pick PATH... [--alternative PATH]... [--source PICK_NUMBER=PATH]... [--warmth VALUE]",
+              1...1, values: ["asked", "decided", "pick", "alternative", "source", "warmth"],
+              repeatable: ["pick", "alternative", "source"], nameWords: 2),
+        .init("draft replay DRAFT [--name NAME] [--replace PATH --with PATH] [--warmth VALUE] [--decided TEXT]",
+              1...1, values: ["name", "replace", "with", "warmth", "decided"], nameWords: 2),
         .init("draft list", 0...0, nameWords: 2),
         .init("draft update DRAFT [--asked TEXT] [--decided TEXT] [--ready true|false]",
               1...1, values: ["asked", "decided", "ready"], nameWords: 2),
@@ -23,6 +28,7 @@ enum DraftCommands {
         do {
             switch command.command.id {
             case "draft create": return try await create(command)
+            case "draft shoot", "draft replay": return try await ShootDraft.run(command)
             case "draft list": return try await list()
             case "draft update": return try await update(command)
             case "draft keep": return try await keep(command)

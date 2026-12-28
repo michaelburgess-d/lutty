@@ -128,7 +128,7 @@ from .test_media import (
     media_preview_layout,
     media_versions,
 )
-from .test_project import drafts_lifecycle, project_lifecycle, project_relink_folder
+from .test_project import draft_shoot_replay, drafts_lifecycle, project_lifecycle, project_relink_folder
 from .test_record_composite import (
     composite_cli,
     composite_regions_cli,
@@ -159,7 +159,7 @@ PROTOTYPE = [
     photo_export_presets, cull, camera_stars, record_cli, record_tray_integration, composite_cli, composite_regions_cli,
     record_layout_studio_cli, stream_cli, models_store, text_tokens, smart_masks, depth_effects, settings,
     instagram_workflow, instagram_carousel, instagram_grid_cover_notes, adjustment_brushes, updates_cli,
-    media_missing, stabilization, retouch_brushes, nle_timeline, project_lifecycle, project_relink_folder, drafts_lifecycle,
+    media_missing, stabilization, retouch_brushes, nle_timeline, project_lifecycle, project_relink_folder, drafts_lifecycle, draft_shoot_replay,
 ]
 
 __all__ = [
