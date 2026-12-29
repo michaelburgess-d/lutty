@@ -108,6 +108,18 @@ struct SpatialExportTests {
         }
     }
 
+    @Test func importPackagedTexture() throws {
+        try TempDirectory.withTemporaryDirectory { folder in
+            let model = folder.appending(path: "private.usdz")
+            try Self.fixture().write(to: model)
+            let glb = folder.appending(path: "public.glb")
+            let report = try MeshStudio.process(model, to: glb)
+            #expect(report.before.units == "metres")
+            #expect(report.after.textures == 1 && report.after.longestTextureEdge == 16)
+            #expect(try Data(contentsOf: glb).range(of: Data("PrivateMarker".utf8)) == nil)
+        }
+    }
+
     private static func fixture() throws -> Data {
         let scene = """
         #usda 1.0
