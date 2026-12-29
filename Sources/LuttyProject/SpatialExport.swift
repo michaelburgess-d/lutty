@@ -73,13 +73,22 @@ struct SpatialMesh {
     var points: [SIMD3<Float>] = []
     var normals: [Float] = []
     var uv: [Float] = []
-    var surfaces: [(indices: [UInt32], jpeg: Data)] = []
+    struct Surface {
+        var indices: [UInt32]
+        var image = Data()
+        var colour: [Float] = [1, 1, 1, 1]
+    }
+    var surfaces: [Surface] = []
+    var warnings = Set<String>()
 
-    init(_ mesh: MDLMesh, rotation: simd_quatf) throws {
+    init() {}
+
+    init(_ mesh: MDLMesh, rotation: simd_quatf, importing: Bool = false) throws {
         let count = mesh.vertexCount
+        let coordinates = mesh.vertexAttributeData(forAttributeNamed: MDLVertexAttributeTextureCoordinate, as: .float2)
         guard count >= 3, count < Int(UInt32.max),
               let positions = mesh.vertexAttributeData(forAttributeNamed: MDLVertexAttributePosition, as: .float3),
-              let coordinates = mesh.vertexAttributeData(forAttributeNamed: MDLVertexAttributeTextureCoordinate, as: .float2),
+              importing || coordinates != nil,
               let groups = mesh.submeshes as? [MDLSubmesh], !groups.isEmpty else {
             throw LuttyError.message("A mesh is missing positions, texture coordinates or faces.")
         }
@@ -105,7 +114,7 @@ struct SpatialMesh {
             if i.isMultiple(of: 16384) { try Task.checkCancellation() }
             let p = try positions.vector(i)
             let point = rotation.act((world * SIMD4<Float>(p, 1)).xyz)
-            let st = try coordinates.vector(i, pair: true)
+            let st = try coordinates?.vector(i, pair: true) ?? .zero
             guard point.finite, st.finite else { throw LuttyError.message("Invalid mesh coordinates.") }
             points.append(point)
             // USD's texture origin is bottom left, glTF's is top left.
@@ -145,20 +154,30 @@ struct SpatialMesh {
             if linear.determinant < 0 {
                 for i in Swift.stride(from: 0, to: indices.count, by: 3) { indices.swapAt(i, i + 1) }
             }
-            guard let texture = group.material?.properties(with: .baseColor)
-                .compactMap({ $0.textureSamplerValue?.texture }).first else {
+            let properties = group.material?.properties(with: .baseColor) ?? []
+            var surface = Surface(indices: indices)
+            if let texture = properties.compactMap({ $0.textureSamplerValue?.texture }).first,
+               let image = texture.imageFromTexture()?.takeUnretainedValue(), coordinates != nil {
+                surface.image = try Self.encode(image, limit: importing ? nil : 4096, quality: 0.92)
+            } else if importing {
+                if let diffuse = properties.first(where: { $0.type == .float3 }) {
+                    let rgb = diffuse.float3Value
+                    surface.colour = [rgb.x, rgb.y, rgb.z, 1]
+                } else {
+                    warnings.insert("Missing or unreadable base colour or UVs. Using white where unavailable.")
+                }
+            } else {
                 throw LuttyError.message("The USDZ is missing a base colour texture.")
             }
-            surfaces.append((indices, try Self.jpeg(texture)))
+            surfaces.append(surface)
         }
     }
 
-    // Draw only pixels into a fresh sRGB bitmap. Never copy source image properties or asset names.
-    private static func jpeg(_ texture: MDLTexture) throws -> Data {
+    // Redraw pixels to remove source metadata. Use lossless PNG for the archive.
+    static func encode(_ image: CGImage, limit: Int?, quality: Double) throws -> Data {
         let failure = LuttyError.message("Could not read or encode the base colour texture.")
-        guard let image = texture.imageFromTexture()?.takeUnretainedValue(),
-              image.width > 0, image.height > 0, let space = CGColorSpace(name: CGColorSpace.sRGB) else { throw failure }
-        let scale = min(1, 4096 / Double(max(image.width, image.height)))
+        guard image.width > 0, image.height > 0, image.width <= 100_000_000 / image.height, let space = CGColorSpace(name: CGColorSpace.sRGB) else { throw failure }
+        let scale = min(1, Double(limit ?? max(image.width, image.height)) / Double(max(image.width, image.height)))
         let w = max(1, Int(Double(image.width) * scale)), h = max(1, Int(Double(image.height) * scale))
         guard let context = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
                                       space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { throw failure }
@@ -166,8 +185,8 @@ struct SpatialMesh {
         context.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
         let data = NSMutableData()
         guard let bitmap = context.makeImage(),
-              let writer = CGImageDestinationCreateWithData(data, "public.jpeg" as CFString, 1, nil) else { throw failure }
-        CGImageDestinationAddImage(writer, bitmap, [kCGImageDestinationLossyCompressionQuality: 0.92] as CFDictionary)
+              let writer = CGImageDestinationCreateWithData(data, (limit == nil ? "public.png" : "public.jpeg") as CFString, 1, nil) else { throw failure }
+        CGImageDestinationAddImage(writer, bitmap, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
         guard CGImageDestinationFinalize(writer) else { throw failure }
         return data as Data
     }

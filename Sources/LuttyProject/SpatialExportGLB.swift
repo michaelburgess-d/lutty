@@ -10,6 +10,7 @@ struct SpatialGLB {
     private var binary = Data()
     private var views = [JSON]()
     private var accessors = [JSON]()
+    private var materials = [JSON]()
     private var images = [JSON]()
     private var primitives = [JSON]()
 
@@ -31,6 +32,15 @@ struct SpatialGLB {
             try glb.add(part, pivot: pivot, scale: scale)
         }
         return try glb.file(widthMetres: widthMetres)
+    }
+
+    static func converted(_ parts: [SpatialMesh], metres: Bool, width: Float, pivot: String) throws -> Data {
+        var glb = Self()
+        for part in parts {
+            try Task.checkCancellation()
+            try glb.add(part, pivot: .zero, scale: 1)
+        }
+        return try glb.file(widthMetres: metres && width > 0 ? Double(width) : nil, pivot: pivot, metres: metres)
     }
 
     private struct Bounds {
@@ -62,11 +72,16 @@ struct SpatialGLB {
         if !part.normals.isEmpty { attributes["NORMAL"] = attribute(part.normals, dimensions: 3) }
         for surface in part.surfaces {
             let indices = surface.indices.withUnsafeBytes { append($0) }
-            primitives.append(["attributes": attributes, "indices": accessors.count, "material": images.count])
+            primitives.append(["attributes": attributes, "indices": accessors.count, "material": materials.count])
             accessors.append(["bufferView": indices, "componentType": 5125,
                               "type": "SCALAR", "count": surface.indices.count])
-            let image = surface.jpeg.withUnsafeBytes { append($0) }
-            images.append(["bufferView": image, "mimeType": "image/jpeg"])
+            var pbr: JSON = ["baseColorFactor": surface.colour, "metallicFactor": 0, "roughnessFactor": 1]
+            if !surface.image.isEmpty {
+                pbr["baseColorTexture"] = ["index": images.count]
+                let image = surface.image.withUnsafeBytes { append($0) }
+                images.append(["bufferView": image, "mimeType": surface.image.first == 137 ? "image/png" : "image/jpeg"])
+            }
+            materials.append(["pbrMetallicRoughness": pbr, "doubleSided": true])
         }
     }
 
@@ -84,21 +99,21 @@ struct SpatialGLB {
         return views.count - 1
     }
 
-    private func file(widthMetres: Double?) throws -> Data {
-        var extras: JSON = ["units": widthMetres == nil ? "unknown" : "metres",
-                            "orientation": "right-handed, Y up, Z toward viewer", "pivot": "bottom centre"]
+    private func file(widthMetres: Double?, pivot: String = "bottom centre", metres: Bool = false) throws -> Data {
+        var extras: JSON = ["units": widthMetres == nil && !metres ? "unknown" : "metres",
+                            "orientation": "right-handed, Y up, Z toward viewer", "pivot": pivot]
         extras["widthMetres"] = widthMetres
-        let materials: [JSON] = images.indices.map { index in
-            let pbr: JSON = ["baseColorTexture": ["index": index], "metallicFactor": 0, "roughnessFactor": 1]
-            return ["pbrMetallicRoughness": pbr, "doubleSided": true]
-        }
-        let root: JSON = [
+        var root: JSON = [
             "asset": ["version": "2.0", "extras": extras] as JSON,
             "scene": 0, "scenes": [["nodes": [0]]], "nodes": [["mesh": 0]],
             "meshes": [["primitives": primitives]], "materials": materials,
             "textures": images.indices.map { ["source": $0] }, "images": images,
             "accessors": accessors, "bufferViews": views, "buffers": [["byteLength": binary.count]]
         ]
+        if images.isEmpty {
+            root.removeValue(forKey: "textures")
+            root.removeValue(forKey: "images")
+        }
         var json = try JSONSerialization.data(withJSONObject: root, options: .sortedKeys)
         while json.count % 4 != 0 { json.append(0x20) }
         let length = 28 + json.count + binary.count
