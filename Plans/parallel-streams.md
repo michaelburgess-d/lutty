@@ -1,6 +1,6 @@
 # Parallel streams · 25 December 2026
 
-**27 December 2026.** [v2.3.0 shipped on GitHub](roadmaps/v2.3.0.md). The v2.4.0 assignments below are next.
+**29 December 2026.** [v2.3.0 shipped on GitHub](roadmaps/v2.3.0.md). The v2.4.0 assignments below are next.
 
 Four T3 threads each take one part of the [roadmap](README.md) in their own worktree. A coordinator thread assigns work, merges to `main` and watches the machine. Every stream manager and every delegate reads this file and [AGENTS.md](../AGENTS.md) first. Where the two differ, this file wins for these streams.
 
@@ -10,12 +10,12 @@ Use the [release demonstrations](roadmaps/v2.4.0.md) in place of the December wo
 
 | Stream | Scenarios | Owns |
 |---|---|---|
-| Photographic quality | 24.1, 24.2, 24.5, 24.10 | RAW development, alignment, motion processing and SDR/HDR output. Supply a common renderer for imported and tethered frames. |
-| Capture and Mac import | 24.4, 24.10 | Sony control, transfers and paired Live Photo access on Mac. Hand off complete capture groups and timing. |
-| Shoot and delivery | 24.3, 24.8, 24.9 | Cull, burst controls, Style & Send, arrival drafts and Shared. Persist all contributing originals and edits. |
-| Recording and protection | 24.11, 24.12 | Chapters, advanced [Remove Regions](12-remove-regions-NEXT.md), recovery, Automation and end-to-end CLI replay. Check drafts against the same operations used in the app. |
+| Photographic quality | 24.1, 24.2, 24.5, 24.10, 24.15 | Local object reconstruction. RAW development, alignment, motion processing and SDR/HDR output. Supply a common renderer for imported and tethered frames. |
+| Capture and Mac import | 24.4, 24.10, 24.13 | Spatial sessions and simulated camera acceptance. Sony control, transfers and paired Live Photo access on Mac. Hand off complete capture groups and timing. |
+| Shoot and delivery | 24.3, 24.8, 24.9, 24.14, 24.16 | Coverage, masks, GLB and orbit viewer. Cull, burst controls, Style & Send, arrival drafts and Shared. Persist all contributing originals and edits. |
+| Recording and protection | 24.11, 24.12, 24.17, 24.18 | Spatial CLI, privacy and experimental game presets. Chapters, advanced [Remove Regions](12-remove-regions-NEXT.md), recovery, Automation and end-to-end CLI replay. Check drafts against the same operations used in the app. |
 
-Include the [v2.4 preservation checks](roadmaps/v2.4.0.md#preserve-inputs-for-v250) in these assignments. [Lutty 3D](roadmaps/v2.5.0.md) and Lutty Snap follow v2.4.
+Include the [v2.4 preservation checks](roadmaps/v2.4.0.md#preserve-inputs-for-v250) in these assignments. [Live spatial capture and Lutty Snap](roadmaps/v2.5.0.md) follow the Mac foundations.
 
 ## Earlier assignments · December backlog only
 

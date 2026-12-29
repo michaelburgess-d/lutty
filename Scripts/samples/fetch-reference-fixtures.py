@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Fetch the originals used by the opt-in viewer parity test."""
+"""Fetch opt-in viewer parity or spatial development fixtures."""
 
+import argparse
 import hashlib
 from http.client import HTTPException
 import json
@@ -55,7 +56,10 @@ def download_original(download):
 
 def main():
     root = Path(__file__).resolve().parents[2]
-    manifest = root / "Samples/reference-fixtures.json"
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--spatial", action="store_true", help="Fetch only the open spatial set (about 87 MB)")
+    args = parser.parse_args()
+    manifest = root / "Samples" / ("spatial-fixtures.json" if args.spatial else "reference-fixtures.json")
     fixtures = json.loads(manifest.read_text(encoding="utf-8"))["fixtures"]
     for fixture in fixtures:
         if "download" not in fixture:

@@ -1,0 +1,293 @@
+{
+  "about": "Opt-in developer fixtures only. See Spatial.md for sources, authors, licences and limitations.",
+  "fixtures": [
+    {
+      "file": "../.build/spatial-fixtures/dice/01.JPG",
+      "sha256": "a93a749cb078629a3ea100c67671f31f8eb9ee84251104c87ba494b23f2585e9",
+      "download": {
+        "size": 2297400,
+        "url": "https://gitlab.com/photogrammetry-test-sets/dice-turntable-strong-lights-heavily-textured-w-watercolors/-/raw/78e0a887ba5263da66910fb4f4da0d9763e9177a/01.JPG"
+      }
+    },
+    {
+      "file": "../.build/spatial-fixtures/dice/02.JPG",
+      "sha256": "03eacdcd17cadbcc78bddaa94f0a0f48eb2a117196ec1703e3d6c094a638f8ce",
+      "download": {
+        "size": 2389469,
+        "url": "https://gitlab.com/photogrammetry-test-sets/dice-turntable-strong-lights-heavily-textured-w-watercolors/-/raw/78e0a887ba5263da66910fb4f4da0d9763e9177a/02.JPG"
+      }
+    },
+    {
+      "file": "../.build/spatial-fixtures/dice/03.JPG",
+      "sha256": "cdb6021e61cfa221b9bc37e740d4a29710399d06151944956916fc3cc5fcb2b8",
+      "download": {
+        "size": 2417633,
+        "url": "https://gitlab.com/photogrammetry-test-sets/dice-turntable-strong-lights-heavily-textured-w-watercolors/-/raw/78e0a887ba5263da66910fb4f4da0d9763e9177a/03.JPG"
+      }
+    },
+    {
+      "file": "../.build/spatial-fixtures/dice/04.JPG",
+      "sha256": "2457a06234fd7d3ac36fa329133650eab5bf72f3b5d03b6d92a53ce11df24a69",
+      "download": {
+        "size": 2304854,
+        "url": "https://gitlab.com/photogrammetry-test-sets/dice-turntable-strong-lights-heavily-textured-w-watercolors/-/raw/78e0a887ba5263da66910fb4f4da0d9763e9177a/04.JPG"
+      }
+    },
+    {
+      "file": "../.build/spatial-fixtures/dice/05.JPG",
+      "sha256": "fb19a32b876a7d2c2fb41ba67c18f64e190860c97f39e80e0acb5479af911b80",
+      "download": {
+        "size": 2293044,
+        "url": "https://gitlab.com/photogrammetry-test-sets/dice-turntable-strong-lights-heavily-textured-w-watercolors/-/raw/78e0a887ba5263da66910fb4f4da0d9763e9177a/05.JPG"
+      }
+    },
+    {
+      "file": "../.build/spatial-fixtures/dice/06.JPG",
+      "sha256": "ca0f31f6be8761b20bc8199975c732ff75cb3d5aa59cf4e797a91211db9a42dd",
+      "download": {
+        "size": 2355397,
+        "url": "https://gitlab.com/photogrammetry-test-sets/dice-turntable-strong-lights-heavily-textured-w-watercolors/-/raw/78e0a887ba5263da66910fb4f4da0d9763e9177a/06.JPG"
+      }
+    },
+    {
+      "file": "../.build/spatial-fixtures/dice/07.JPG",
+      "sha256": "2cc2b864f30d650bd2a5e07e4aae09ef6365bdf5ad45b7157dce0e2b84619b16",
+      "download": {
+        "size": 2372606,
+        "url": "https://gitlab.com/photogrammetry-test-sets/dice-turntable-strong-lights-heavily-textured-w-watercolors/-/raw/78e0a887ba5263da66910fb4f4da0d9763e9177a/07.JPG"
+      }
+    },
+    {
+      "file": "../.build/spatial-fixtures/dice/08.JPG",
+      "sha256": "cab04dd0835023b4d4b5c5d2d55117d2d3748f0613d041c838c05a976b021fd9",
+      "download": {
+        "size": 2417498,
+        "url": "https://gitlab.com/photogrammetry-test-sets/dice-turntable-strong-lights-heavily-textured-w-watercolors/-/raw/78e0a887ba5263da66910fb4f4da0d9763e9177a/08.JPG"
+      }
+    },
+    {
+      "file": "../.build/spatial-fixtures/dice/09.JPG",
+      "sha256": "cc328c3e27fe15104bfdeb556db9723cdcc19bd99061c9db9e440e7f2b942755",
+      "download": {
+        "size": 2284617,
+        "url": "https://gitlab.com/photogrammetry-test-sets/dice-turntable-strong-lights-heavily-textured-w-watercolors/-/raw/78e0a887ba5263da66910fb4f4da0d9763e9177a/09.JPG"
+      }
+    },
+    {
+      "file": "../.build/spatial-fixtures/dice/10.JPG",
+      "sha256": "6d9a78887aa24c01ace737062bd696d1b29446a5173433b5ea17ac5fdf8aa381",
+      "download": {
+        "size": 2395655,
+        "url": "https://gitlab.com/photogrammetry-test-sets/dice-turntable-strong-lights-heavily-textured-w-watercolors/-/raw/78e0a887ba5263da66910fb4f4da0d9763e9177a/10.JPG"
+      }
+    },
+    {
+      "file": "../.build/spatial-fixtures/dice/11.JPG",
+      "sha256": "8da2dcbcce852dcf0f8c6502d45d9f5987cd33eb491cea1bbfdeb49f4ae822ae",
+      "download": {
+        "size": 2390807,
+        "url": "https://gitlab.com/photogrammetry-test-sets/dice-turntable-strong-lights-heavily-textured-w-watercolors/-/raw/78e0a887ba5263da66910fb4f4da0d9763e9177a/11.JPG"
+      }
+    },
+    {
+      "file": "../.build/spatial-fixtures/dice/12.JPG",
+      "sha256": "1d8d65dd2aae6cd2de3541a76dace9be74afa78bfdff83f9821ed7b1d9caf340",
+      "download": {
+        "size": 2300351,
+        "url": "https://gitlab.com/photogrammetry-test-sets/dice-turntable-strong-lights-heavily-textured-w-watercolors/-/raw/78e0a887ba5263da66910fb4f4da0d9763e9177a/12.JPG"
+      }
+    },
+    {
+      "file": "../.build/spatial-fixtures/dice/13.JPG",
+      "sha256": "efb8cda456f93ed917c1ceb5c7e2cb0e1e292c0ae31d6e00423b4604e06d5a62",
+      "download": {
+        "size": 2275274,
+        "url": "https://gitlab.com/photogrammetry-test-sets/dice-turntable-strong-lights-heavily-textured-w-watercolors/-/raw/78e0a887ba5263da66910fb4f4da0d9763e9177a/13.JPG"
+      }
+    },
+    {
+      "file": "../.build/spatial-fixtures/dice/14.JPG",
+      "sha256": "1d882669f4b977663d58cfc14a1c3c3c6b115f683155cf4221f7d9cbc3ed1270",
+      "download": {
+        "size": 2332334,
+        "url": "https://gitlab.com/photogrammetry-test-sets/dice-turntable-strong-lights-heavily-textured-w-watercolors/-/raw/78e0a887ba5263da66910fb4f4da0d9763e9177a/14.JPG"
+      }
+    },
+    {
+      "file": "../.build/spatial-fixtures/dice/15.JPG",
+      "sha256": "45397b12acc547f45d331ac612c56f84a8075b83392df36be3e3cd37bf2731b0",
+      "download": {
+        "size": 2380101,
+        "url": "https://gitlab.com/photogrammetry-test-sets/dice-turntable-strong-lights-heavily-textured-w-watercolors/-/raw/78e0a887ba5263da66910fb4f4da0d9763e9177a/15.JPG"
+      }
+    },
+    {
+      "file": "../.build/spatial-fixtures/dice/16.JPG",
+      "sha256": "9ee680f0475bef681760c57e1ecefa82a467176e6c02f6c98a7b68e5a7307e2a",
+      "download": {
+        "size": 2327284,
+        "url": "https://gitlab.com/photogrammetry-test-sets/dice-turntable-strong-lights-heavily-textured-w-watercolors/-/raw/78e0a887ba5263da66910fb4f4da0d9763e9177a/16.JPG"
+      }
+    },
+    {
+      "file": "../.build/spatial-fixtures/dice/17.JPG",
+      "sha256": "184a58da9c9e177fdb0ccf381abc4c087aa762ae87b1bdc04bcbcddd7ce47587",
+      "download": {
+        "size": 2366459,
+        "url": "https://gitlab.com/photogrammetry-test-sets/dice-turntable-strong-lights-heavily-textured-w-watercolors/-/raw/78e0a887ba5263da66910fb4f4da0d9763e9177a/17.JPG"
+      }
+    },
+    {
+      "file": "../.build/spatial-fixtures/dice/18.JPG",
+      "sha256": "ad576f67ca55764a7986b5c58b161d5fd1bb133ebf729b6824a1a883abf4fb79",
+      "download": {
+        "size": 2345922,
+        "url": "https://gitlab.com/photogrammetry-test-sets/dice-turntable-strong-lights-heavily-textured-w-watercolors/-/raw/78e0a887ba5263da66910fb4f4da0d9763e9177a/18.JPG"
+      }
+    },
+    {
+      "file": "../.build/spatial-fixtures/dice/19.JPG",
+      "sha256": "1d6f77cd48c1a823946e264398097a1a21d65010b0d34416f45348f5253ae541",
+      "download": {
+        "size": 2439009,
+        "url": "https://gitlab.com/photogrammetry-test-sets/dice-turntable-strong-lights-heavily-textured-w-watercolors/-/raw/78e0a887ba5263da66910fb4f4da0d9763e9177a/19.JPG"
+      }
+    },
+    {
+      "file": "../.build/spatial-fixtures/dice/20.JPG",
+      "sha256": "5dfadcc8f597f922b9ec7a2375a1e7025fe720221d3122c2161c34970a464bb0",
+      "download": {
+        "size": 2400822,
+        "url": "https://gitlab.com/photogrammetry-test-sets/dice-turntable-strong-lights-heavily-textured-w-watercolors/-/raw/78e0a887ba5263da66910fb4f4da0d9763e9177a/20.JPG"
+      }
+    },
+    {
+      "file": "../.build/spatial-fixtures/dice/21.JPG",
+      "sha256": "d524b1a8d6eb5953fe75943762fcc00e4595f9c2a49665cc1e109dfec1a312f4",
+      "download": {
+        "size": 2336901,
+        "url": "https://gitlab.com/photogrammetry-test-sets/dice-turntable-strong-lights-heavily-textured-w-watercolors/-/raw/78e0a887ba5263da66910fb4f4da0d9763e9177a/21.JPG"
+      }
+    },
+    {
+      "file": "../.build/spatial-fixtures/dice/22.JPG",
+      "sha256": "e199395b54cc1dbe57ea545dc7923668063cd755cf1281ac60a127c06f466987",
+      "download": {
+        "size": 2423508,
+        "url": "https://gitlab.com/photogrammetry-test-sets/dice-turntable-strong-lights-heavily-textured-w-watercolors/-/raw/78e0a887ba5263da66910fb4f4da0d9763e9177a/22.JPG"
+      }
+    },
+    {
+      "file": "../.build/spatial-fixtures/dice/23.JPG",
+      "sha256": "4e2888dc1384918ffd07b71773eb4808d1ffa9caf27c50aa0e0d043e62089195",
+      "download": {
+        "size": 2421479,
+        "url": "https://gitlab.com/photogrammetry-test-sets/dice-turntable-strong-lights-heavily-textured-w-watercolors/-/raw/78e0a887ba5263da66910fb4f4da0d9763e9177a/23.JPG"
+      }
+    },
+    {
+      "file": "../.build/spatial-fixtures/dice/24.JPG",
+      "sha256": "db46febc21b5b70f5258695e01dcfca283a44c9990cc5ced1b8cdb92ed1fc941",
+      "download": {
+        "size": 2407648,
+        "url": "https://gitlab.com/photogrammetry-test-sets/dice-turntable-strong-lights-heavily-textured-w-watercolors/-/raw/78e0a887ba5263da66910fb4f4da0d9763e9177a/24.JPG"
+      }
+    },
+    {
+      "file": "../.build/spatial-fixtures/dice/25.JPG",
+      "sha256": "d06429a5360f6cfeac3c77adcce289b071f30f2dbf8f1d06d9c8495161231edf",
+      "download": {
+        "size": 2365288,
+        "url": "https://gitlab.com/photogrammetry-test-sets/dice-turntable-strong-lights-heavily-textured-w-watercolors/-/raw/78e0a887ba5263da66910fb4f4da0d9763e9177a/25.JPG"
+      }
+    },
+    {
+      "file": "../.build/spatial-fixtures/dice/26.JPG",
+      "sha256": "7dd6101d2812e8c1ed92763109a65c85beb83f1f681a7427420fb684a9c6339f",
+      "download": {
+        "size": 2378953,
+        "url": "https://gitlab.com/photogrammetry-test-sets/dice-turntable-strong-lights-heavily-textured-w-watercolors/-/raw/78e0a887ba5263da66910fb4f4da0d9763e9177a/26.JPG"
+      }
+    },
+    {
+      "file": "../.build/spatial-fixtures/dice/27.JPG",
+      "sha256": "72dfd2c3383049f20b19ac1dbb0c0405bcfe7698d6473c133066a69436eae1bd",
+      "download": {
+        "size": 2404463,
+        "url": "https://gitlab.com/photogrammetry-test-sets/dice-turntable-strong-lights-heavily-textured-w-watercolors/-/raw/78e0a887ba5263da66910fb4f4da0d9763e9177a/27.JPG"
+      }
+    },
+    {
+      "file": "../.build/spatial-fixtures/dice/28.JPG",
+      "sha256": "b3e8ac0377d45023b594dac97c179d3b74a1ff524705a8cbd0ae9622204efade",
+      "download": {
+        "size": 2410734,
+        "url": "https://gitlab.com/photogrammetry-test-sets/dice-turntable-strong-lights-heavily-textured-w-watercolors/-/raw/78e0a887ba5263da66910fb4f4da0d9763e9177a/28.JPG"
+      }
+    },
+    {
+      "file": "../.build/spatial-fixtures/dice/29.JPG",
+      "sha256": "addcc35060b9ee7da89de1c438dfc1425440902e27045a8647ce8cf0ca06c530",
+      "download": {
+        "size": 2358751,
+        "url": "https://gitlab.com/photogrammetry-test-sets/dice-turntable-strong-lights-heavily-textured-w-watercolors/-/raw/78e0a887ba5263da66910fb4f4da0d9763e9177a/29.JPG"
+      }
+    },
+    {
+      "file": "../.build/spatial-fixtures/dice/30.JPG",
+      "sha256": "a4c444ef90b1b513098c5bd821881ad76a661d4eaf0e1bfeade509bc0f06e4b1",
+      "download": {
+        "size": 2292952,
+        "url": "https://gitlab.com/photogrammetry-test-sets/dice-turntable-strong-lights-heavily-textured-w-watercolors/-/raw/78e0a887ba5263da66910fb4f4da0d9763e9177a/30.JPG"
+      }
+    },
+    {
+      "file": "../.build/spatial-fixtures/dice/31.JPG",
+      "sha256": "7045f59cfae0669c3076defc186a42641e8904b79b3cf2d7801e639f1845c244",
+      "download": {
+        "size": 2468647,
+        "url": "https://gitlab.com/photogrammetry-test-sets/dice-turntable-strong-lights-heavily-textured-w-watercolors/-/raw/78e0a887ba5263da66910fb4f4da0d9763e9177a/31.JPG"
+      }
+    },
+    {
+      "file": "../.build/spatial-fixtures/dice/32.JPG",
+      "sha256": "904cc9344ce81809c53f73660a2cfdff8e6c980c0ca3e94f7433ae3883236a04",
+      "download": {
+        "size": 2405809,
+        "url": "https://gitlab.com/photogrammetry-test-sets/dice-turntable-strong-lights-heavily-textured-w-watercolors/-/raw/78e0a887ba5263da66910fb4f4da0d9763e9177a/32.JPG"
+      }
+    },
+    {
+      "file": "../.build/spatial-fixtures/dice/33.JPG",
+      "sha256": "c102ee0d82b17ec5718289acbb26cb2d52372b614fffa66f46fef2e1b3398970",
+      "download": {
+        "size": 2453882,
+        "url": "https://gitlab.com/photogrammetry-test-sets/dice-turntable-strong-lights-heavily-textured-w-watercolors/-/raw/78e0a887ba5263da66910fb4f4da0d9763e9177a/33.JPG"
+      }
+    },
+    {
+      "file": "../.build/spatial-fixtures/WaterBottle.glb",
+      "sha256": "b337e526fd6a162013c2984aeec163f5fbb4f717252724dfc3f3458bd51df94b",
+      "download": {
+        "size": 8966700,
+        "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/6927e3f720516e33929f0361d564a2c075f4b3d2/Models/WaterBottle/glTF-Binary/WaterBottle.glb"
+      }
+    },
+    {
+      "file": "../.build/spatial-fixtures/brooks/ept.json",
+      "sha256": "811ad38e3e2d43cf0dd74f9df734f92e41789ccc8b4e6e7df0ff179114c3ad37",
+      "download": {
+        "size": 2426,
+        "url": "https://s3-us-west-2.amazonaws.com/usgs-lidar-public/AK_BrooksCamp_2012/ept.json"
+      }
+    },
+    {
+      "file": "../.build/spatial-fixtures/brooks/ept-data/0-0-0-0.laz",
+      "sha256": "bda94e290319eb03f2cccc35edb52da2f739d971d424d4c2bf09d6a4250471c2",
+      "download": {
+        "size": 243245,
+        "url": "https://s3-us-west-2.amazonaws.com/usgs-lidar-public/AK_BrooksCamp_2012/ept-data/0-0-0-0.laz"
+      }
+    }
+  ]
+}

@@ -7,3 +7,5 @@ Open Media and choose the examples to practise. Export to a folder you own. The 
 - **Extra** includes a Sony RX100 V flower photograph, three Lavender clips and Sarah Stierch’s Pacific Ocean at Arena Cove with stereo surf. See the [credits, modifications and licences](Extra/README.md), including CC BY 4.0 for Arena Cove.
 
 In a source checkout, install Git LFS and run `git lfs pull` to fetch the media. The installer pack contains only the examples above and these notices. Developer test fixtures and local verification downloads are separate.
+
+For Mac photogrammetry and Three.js work, see the [optional spatial fixtures](Spatial.md). They are excluded from the installer.

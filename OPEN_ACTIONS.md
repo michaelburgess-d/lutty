@@ -11,6 +11,13 @@ Record the build and outcome for each check. Keep personal media out of the repo
 - [ ] **Drone** — Import an Avata 2 clip from the drone or its card. Check the preview and playback.
 - [ ] **Replace Voice** — Record a replacement with a real microphone. Listen across both joins in the preview and exported clip.
 
+## v2.4.0 Sony follow-up
+
+Deferred on 29 December 2026. These checks do not gate v2.4.0.
+
+- [ ] Test the [physical α7C II](Plans/sony-a7c2/camera-checks.md) for one-press capture, focus, dial settings, disconnection, cancellation, restoration and verified transfers.
+- [ ] Compare real brackets, moving people and night bursts against single RAW, Sony JPEG and phone results in the [field trial](Plans/roadmaps/v2.4.0.md#release-trial).
+
 ## For Lutty Snap on the iPhone · v2.5.0
 
 | Do | Takes | Then | Meanwhile |

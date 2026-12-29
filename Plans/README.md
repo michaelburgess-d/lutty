@@ -4,9 +4,9 @@
 
 **Released · [v2.3.0 for Mac](roadmaps/v2.3.0.md).** Published on GitHub on 27 December 2026.
 
-**Next · [v2.4.0 — From shutter to finished photograph](roadmaps/v2.4.0.md).** Ten approved scenarios and six demonstrations set the release scope.
+**Next · [v2.4.0 — Computational Photography & Lutty 3D Foundations](roadmaps/v2.4.0.md).** Sixteen scenarios and nine demonstrations include Mac photogrammetry, Three.js delivery and an experimental game export.
 
-**Following · [v2.5.0 — Lutty 3D and Lutty Snap](roadmaps/v2.5.0.md).** Share iPhone and starred Sony pictures from Snap. Capture objects and rooms, combine LiDAR and photos, then [export playable scenes](roadmaps/v2.5.0-spatial-scenes.md). v2.4 preserves the source observations. The remaining NEXT work stays in the backlog.
+**Following · [v2.5.0 — Lutty Snap & Spatial Capture](roadmaps/v2.5.0.md).** Share iPhone and starred Sony pictures from Snap. Capture objects and rooms, combine LiDAR and photos, then [export playable scenes](roadmaps/v2.5.0-spatial-scenes.md). Build on the v2.4 Mac object workflow. The remaining NEXT work stays in the backlog.
 
 ## Product workflows
 
