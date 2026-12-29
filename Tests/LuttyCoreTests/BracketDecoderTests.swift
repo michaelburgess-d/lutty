@@ -1,6 +1,5 @@
 import CoreImage
 import Foundation
-import Foundation
 import ImageIO
 import LuttyTestSupport
 import Testing
@@ -8,6 +7,34 @@ import Testing
 
 @Suite(.timeLimit(.minutes(1)))
 struct BracketDecoderTests {
+    private static let bursts = repositoryRoot.appending(path: ".build/burst-fixtures")
+
+    // An independent handheld exposure is a noisy comparison, not ground truth.
+    // Align it once to the same reference and compare both on identical support.
+    @Test(.tags(.media), .mediaTest,
+          .enabled(if: FileManager.default.fileExists(atPath: bursts.appending(path: "0006_20160727_200154_366").path),
+                   "Run Scripts/samples/fetch-reference-fixtures.py --bursts for the HDR+ trial"),
+          arguments: ["0006_20160727_200154_366", "33TJ_20150606_224837_294"])
+    func cleanPredictsHeldOutExposure(id: String) throws {
+        let files = (0..<4).map { Self.bursts.appending(path: "\(id)/payload_N00\($0).dng") }
+        let (frames, width, height) = try BracketDecoder.decode(files, maxDimension: 512)
+        let merged = try CleanBurst.merge(Array(frames.prefix(3)), width: width, height: height)
+        let single = frames[merged.referenceIndex]
+        let held = try #require(try BracketAlignment.alignBurst(frames[3], to: single,
+            width: width, height: height, exposureRatio: 1))
+        var before = 0.0, after = 0.0, samples = 0
+        for i in single.indices where held.pixels[i].x.isFinite {
+            let a = single[i] - held.pixels[i]
+            let b = merged.pixels[i] - held.pixels[i]
+            before += Double((a * a).sum())
+            after += Double((b * b).sum())
+            samples += 1
+        }
+        print("HDR+ \(id) reference \(merged.referenceIndex), motion \(merged.motionPixels), MSE ratio \(after / before)")
+        #expect(samples > single.count * 3 / 4)
+        #expect(after < before)
+    }
+
     @Test(.fastTest)
     func linearRampKeepsStopsAndReadsFromTopLeft() throws {
         let space = try #require(CGColorSpace(name: CGColorSpace.extendedLinearSRGB))

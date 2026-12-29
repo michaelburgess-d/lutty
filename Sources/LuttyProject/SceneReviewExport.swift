@@ -11,8 +11,10 @@ extension SceneReview {
     }
 
     /// Only newly rendered pixels, in selection order. No source paths, IDs, EXIF or review notes.
-    public static func handoff(_ session: SpatialSession, selected: [UUID], consent: Bool, to output: URL) async throws {
-        guard consent, (1...16).contains(selected.count), Set(selected).count == selected.count else {
+    public static func handoff(_ session: SpatialSession, selected: [UUID], consent: Bool,
+                               displayedPreview: CGImage? = nil, to output: URL) async throws {
+        guard consent, displayedPreview == nil || selected.count == 1,
+              (1...16).contains(selected.count), Set(selected).count == selected.count else {
             throw ProjectError.ioFailed("Choose 1–16 distinct views and confirm consent to export visible content.")
         }
         var previews = [Data]()
@@ -23,7 +25,7 @@ extension SceneReview {
                 throw ProjectError.ioFailed("Choose only included views from this session.")
             }
             previews.append(try autoreleasepool {
-                guard let source = image(view),
+                guard let source = displayedPreview ?? image(view),
                       let context = CGContext(data: nil, width: source.width, height: source.height, bitsPerComponent: 8,
                                               bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
                                               bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else {

@@ -316,6 +316,26 @@ struct CompositePlannerTests {
         let scrMatchingCut = try cutEdit(keeping: [0..<4, 7..<19], duration: dur19)
         #expect(CompositePlanner.videoTimingMismatchWarning(for: take, sourceEdits: ["cam": camCut, "scr": scrMatchingCut]) == nil)
 
+        // A Record import only refuses shifts during simultaneous playback. A
+        // shorter tail, a change in loudness or matching offset cuts are safe.
+        let recording = CompositeProject(
+            sources: [
+                CompositeSource(id: "camera", path: "/cam.mov", role: .camera, durationSeconds: 20),
+                CompositeSource(id: "screen", path: "/scr.mov", role: .screen, offsetSeconds: 1, durationSeconds: 19),
+            ],
+            scenes: [CompositeScene(id: "s", startSeconds: 0, layoutID: "presenter",
+                                    focusSourceID: "screen", cameraSourceID: "camera")],
+            sourceSessionDirectory: "/take"
+        )
+        func checkSync(_ edits: [String: CompositeSourceEditOverrides]) throws {
+            let plan = try CompositePlanner.plan(recording, sourceEdits: edits)
+            try CompositePlanner.requireRecordedSync(plan, sourceEdits: edits)
+        }
+        try checkSync(["camera": nonTimingOverride])
+        try checkSync(["camera": cutEdit(keeping: [0..<15], duration: dur20)])
+        try checkSync(["camera": camCut, "screen": scrMatchingCut])
+        #expect(throws: (any Error).self) { try checkSync(["camera": camCut]) }
+
         // Same native timestamps (5..<8) on Screen with +1 s offset means master 6..<9, which is out of step -> warns.
         let scrOffsetWrongCut = try cutEdit(keeping: [0..<5, 8..<19], duration: dur19)
         #expect(CompositePlanner.videoTimingMismatchWarning(for: take, sourceEdits: ["cam": camCut, "scr": scrOffsetWrongCut]) == warning)

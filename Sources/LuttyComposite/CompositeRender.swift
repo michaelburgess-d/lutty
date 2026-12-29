@@ -312,6 +312,7 @@ public enum CompositeRender {
         if let blocker = CompositeRegions.exportPrivacyBlocker(for: plan, baseDirectory: effectiveBase) {
             throw CompositeExportPrivacyRefusedError(blocker: blocker)
         }
+        try CompositePlanner.requireRecordedSync(plan, sourceEdits: sourceEdits)
         try refuseUncheckedReplacements(in: plan.project, sourceEdits: sourceEdits)
         let engine = GradeEngine(context: GradeEngine.overlappedContext())
 

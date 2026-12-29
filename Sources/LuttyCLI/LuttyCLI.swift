@@ -893,17 +893,9 @@ struct LuttyCLI {
                     var grade = try decision.grade(library: libraryURLs)
                     grade.textTokenContext = recipe?.tokenContext
                     let coverDest = ReelCover.coverDestination(for: URL(fileURLWithPath: job.output))
-                    let exported = try await ReelCover.exportCover(
-                        from: sourceURL,
-                        grade: grade,
-                        to: coverDest,
-                        preset: recipe?.preset ?? "instagram-reel",
-                        aspect: recipe?.aspect ?? "keep",
-                        includeLocation: (recipe?.location ?? "omit") == "include",
-                        settings: recipe?.settings ?? [:]
-                    )
-                    coverPaths.append(exported.destination.path)
-                    coverWarnings.append(contentsOf: exported.warnings)
+                    let warnings = try await ExportQueue.exportCover(for: job, grade: grade, to: coverDest)
+                    coverPaths.append(coverDest.path)
+                    coverWarnings.append(contentsOf: warnings)
                 }
                 if coverPaths.count == 1 {
                     complete["coverOutput"] = coverPaths[0]

@@ -18,6 +18,7 @@ extension CompositePlanner {
         sourceEdits: [String: CompositeSourceEditOverrides] = [:]
     ) throws -> CompositeProject {
         let before = try plan(project, sourceDurations: sourceDurations, sourceEdits: sourceEdits)
+        try requireRecordedSync(before, sourceEdits: sourceEdits)
         let holes = merged(ranges.compactMap { range in
             guard range.lowerBound.isFinite, range.upperBound.isFinite else { return nil }
             let start = max(0, range.lowerBound), end = min(before.duration.seconds, range.upperBound)
@@ -111,6 +112,38 @@ extension CompositePlanner {
         return nil
     }
 
+    /// A Record session gives these three streams a shared clock. Only refuse
+    /// actual drift in the part they play together. A shorter tail, a separately
+    /// timed attachment or independent clips in a manual layout are legitimate.
+    static func requireRecordedSync(
+        _ plan: CompositePlan, sourceEdits: [String: CompositeSourceEditOverrides]
+    ) throws {
+        guard let directory = plan.project.sourceSessionDirectory,
+              !directory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !sourceEdits.isEmpty else { return }
+        // These IDs belong to the capture streams in CompositeProject+Session.
+        let recordings = plan.project.sources.filter {
+            $0.isTakeRecording && ["camera", "screen", "voice"].contains($0.id)
+        }
+        let maps = recordings.map { source -> TimelineTimeMap? in
+            if let edited = videoTimeMap(for: source, sourceDurations: plan.sourceDurations, sourceEdits: sourceEdits) {
+                return edited
+            }
+            guard let duration = plan.sourceDurations[source.id], duration > .zero else { return nil }
+            return TimelineEdits().timeMap(sourceDuration: duration)
+        }
+        for i in recordings.indices {
+            guard let a = maps[i] else { continue }
+            for j in recordings.indices where j > i {
+                guard let b = maps[j] else { continue }
+                if !timingMapsMatch(recordings[i], mapA: a, recordings[j], mapB: b, overlapOnly: true) {
+                    let names = recordingNames(for: recordings)
+                    throw LuttyError.message("\(names[i]) and \(names[j]) play different parts of this take. Undo the individual timing edits in Video, then use Remove Passage in Composite.")
+                }
+            }
+        }
+    }
+
     private static func videoTimeMap(
         for source: CompositeSource,
         sourceDurations: [String: CMTime],
@@ -150,7 +183,7 @@ extension CompositePlanner {
 
     private static func timingMapsMatch(
         _ a: CompositeSource, mapA: TimelineTimeMap?,
-        _ b: CompositeSource, mapB: TimelineTimeMap?
+        _ b: CompositeSource, mapB: TimelineTimeMap?, overlapOnly: Bool = false
     ) -> Bool {
         switch (mapA, mapB) {
         case (nil, nil):
@@ -162,7 +195,7 @@ extension CompositePlanner {
             let offsetB = b.offsetSeconds
             let endA = offsetA + mapA.editedDuration.seconds
             let endB = offsetB + mapB.editedDuration.seconds
-            let overlapStart = max(offsetA, offsetB)
+            let overlapStart = max(overlapOnly ? 0 : -Double.infinity, offsetA, offsetB)
             let overlapEnd = min(endA, endB)
             if overlapEnd > overlapStart + 1e-4 {
                 var boundaries: [Double] = [overlapStart, overlapEnd]
@@ -208,6 +241,7 @@ extension CompositePlanner {
                     }
                 }
             }
+            if overlapOnly { return true }
             if endA < endB - 0.01, !reachesSourceEnd(mapA) { return false }
             if endB < endA - 0.01, !reachesSourceEnd(mapB) { return false }
             return true

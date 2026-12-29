@@ -71,7 +71,15 @@ struct SceneReviewTests {
         }
         #expect(!FileManager.default.fileExists(atPath: output.path))
         try await SceneReview.handoff(session, selected: [selected.id], consent: true, to: output)
+        let displayed = try #require(SceneReview.image(selected))
+        let snapshot = folder.appendingPathComponent("snapshot.json")
+        try FileManager.default.moveItem(at: source, to: other.url)
+        try await SceneReview.handoff(session, selected: [selected.id], consent: true,
+                                      displayedPreview: displayed, to: snapshot)
+        let approved = try Data(contentsOf: snapshot)
+        try FileManager.default.moveItem(at: other.url, to: source)
         let data = try Data(contentsOf: output)
+        #expect(approved == data)
         let payload = try JSONDecoder().decode([String: [Data]].self, from: data)
         #expect(Array(payload.keys) == ["jpegBase64"])
         let previews = try #require(payload["jpegBase64"])

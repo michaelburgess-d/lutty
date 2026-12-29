@@ -1,0 +1,71 @@
+{
+  "about": "Unmodified Google HDR+ Burst Photography Dataset DNG frames, Hasinoff, Sharlet, Geiss, Adams, Barron, Kainz, Chen and Levoy. Opt-in developer tests only. Keep out of the installer and sample ZIP.",
+  "license": "CC BY-SA 4.0 https://creativecommons.org/licenses/by-sa/4.0/",
+  "source": "https://storage.googleapis.com/hdrplusdata/README.html",
+  "fixtures": [
+    {
+      "file": "../.build/burst-fixtures/0006_20160727_200154_366/payload_N000.dng",
+      "sha256": "b54eac7b178a282a9fb814338db0d299aea6510186c71e838209cea255514eb2",
+      "download": {
+        "size": 9991272,
+        "url": "https://storage.googleapis.com/hdrplusdata/20171106_subset/bursts/0006_20160727_200154_366/payload_N000.dng"
+      }
+    },
+    {
+      "file": "../.build/burst-fixtures/0006_20160727_200154_366/payload_N001.dng",
+      "sha256": "eecc0e5d2c73a9ddd9b768bb67bd5f0d79a72b58ee8fecec93587a96917c17fd",
+      "download": {
+        "size": 9994832,
+        "url": "https://storage.googleapis.com/hdrplusdata/20171106_subset/bursts/0006_20160727_200154_366/payload_N001.dng"
+      }
+    },
+    {
+      "file": "../.build/burst-fixtures/0006_20160727_200154_366/payload_N002.dng",
+      "sha256": "371b8f66039cf8d2348bb213498525986f5ea5d09843a4c3c8cdc5a50f6b1cca",
+      "download": {
+        "size": 9993382,
+        "url": "https://storage.googleapis.com/hdrplusdata/20171106_subset/bursts/0006_20160727_200154_366/payload_N002.dng"
+      }
+    },
+    {
+      "file": "../.build/burst-fixtures/0006_20160727_200154_366/payload_N003.dng",
+      "sha256": "50f519d579911761980c5ed94d06feebcc8331aec7457568c8e20101d6e3c9cd",
+      "download": {
+        "size": 9990222,
+        "url": "https://storage.googleapis.com/hdrplusdata/20171106_subset/bursts/0006_20160727_200154_366/payload_N003.dng"
+      }
+    },
+    {
+      "file": "../.build/burst-fixtures/33TJ_20150606_224837_294/payload_N000.dng",
+      "sha256": "83f4bdee37093266ea34f1fbbd80f69f0d2a87d99561b108d0c514c0acd6417c",
+      "download": {
+        "size": 26284016,
+        "url": "https://storage.googleapis.com/hdrplusdata/20171106_subset/bursts/33TJ_20150606_224837_294/payload_N000.dng"
+      }
+    },
+    {
+      "file": "../.build/burst-fixtures/33TJ_20150606_224837_294/payload_N001.dng",
+      "sha256": "2d2cfda94a0ca3d1003c506b7f436576d4966b29cb14008fd851d1188f3fd4a1",
+      "download": {
+        "size": 26284016,
+        "url": "https://storage.googleapis.com/hdrplusdata/20171106_subset/bursts/33TJ_20150606_224837_294/payload_N001.dng"
+      }
+    },
+    {
+      "file": "../.build/burst-fixtures/33TJ_20150606_224837_294/payload_N002.dng",
+      "sha256": "4d1a34138fe2462e5d83fca7b300987f40203d2311ab55abba7dd923b371cbac",
+      "download": {
+        "size": 26284016,
+        "url": "https://storage.googleapis.com/hdrplusdata/20171106_subset/bursts/33TJ_20150606_224837_294/payload_N002.dng"
+      }
+    },
+    {
+      "file": "../.build/burst-fixtures/33TJ_20150606_224837_294/payload_N003.dng",
+      "sha256": "a196d709f75c34371809198d5fdc287b4e557fd9dcb9f02b871a1b5e808fded2",
+      "download": {
+        "size": 26284016,
+        "url": "https://storage.googleapis.com/hdrplusdata/20171106_subset/bursts/33TJ_20150606_224837_294/payload_N003.dng"
+      }
+    }
+  ]
+}

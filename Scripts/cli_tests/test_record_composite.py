@@ -1533,7 +1533,20 @@ def composite_cli(cli, root):
     assert mismatch_plan["warnings"] == [
         "Camera and Screen were cut differently in Video, so they may be out of step. Undo those cuts, then use Remove Passage here."
     ], mismatch_plan
+    # Imported takes share a clock. A leading trim in Video must not silently
+    # pair later camera frames with earlier screen frames on delivery.
+    recorded_take = root / "recorded-take.composite.json"
+    recorded_take.write_text(json.dumps({**json.loads(take_proj.read_text()), "sourceSessionDirectory": str(root)}))
+    recorded_bytes = recorded_take.read_bytes()
+    shifted = root / "shifted.mp4"
+    cli.call("composite", "run", shifted, recorded_take, expected=("E_COMPOSITE", 1))
+    assert not shifted.exists()
+    cli.call("composite", "scene", recorded_take, "--action", "remove-range", "--start", "0.4", "--end", "0.8",
+             expected=("E_COMPOSITE", 1))
+    assert recorded_take.read_bytes() == recorded_bytes
     cli.call("history", "undo")
+    cli.call("composite", "run", shifted, recorded_take)
+    assert shifted.stat().st_size > 0
     cleared_plan = cli.call("composite", "plan", take_proj)
     assert cleared_plan["warnings"] == [], cleared_plan
 

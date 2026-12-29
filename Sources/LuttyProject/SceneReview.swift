@@ -40,6 +40,20 @@ public struct SceneReview: Codable, Sendable {
     public let sessionID: UUID
     public let views: [View]
     public let textures: [Evidence]
+    public let modelNameSuggestion: String?
+
+    // A frame label can describe the background or even an occasion. Only
+    // offer a rename when independent included views strongly agree.
+    static func agreedName(_ views: [View]) -> String? {
+        let included = views.filter { $0.included && $0.registered != false }
+        let votes = included.compactMap { view -> String? in
+            guard let score = view.evidence.nameConfidence, score >= 0.7 else { return nil }
+            return view.evidence.suggestedName
+        }
+        let counts = Dictionary(grouping: votes, by: { $0 })
+        return counts.first { $0.value.count >= 3 && $0.value.count * 3 >= included.count * 2 }?.key
+    }
+
     public let measuredGaps: [Gap]?
     public let notes: [String]
     public let seconds: Double
@@ -91,7 +105,7 @@ public struct SceneReview: Codable, Sendable {
             catch { try Task.checkCancellation(); notes.append("Model textures could not be checked.") }
         } else { notes.append("No model. Privacy checks cover source images only.") }
         try Task.checkCancellation()
-        return Self(sessionID: session.id, views: views, textures: textures, measuredGaps: gaps,
+        return Self(sessionID: session.id, views: views, textures: textures, modelNameSuggestion: agreedName(views), measuredGaps: gaps,
                     notes: notes, seconds: ProcessInfo.processInfo.systemUptime - start)
     }
 

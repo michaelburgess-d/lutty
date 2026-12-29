@@ -2,6 +2,17 @@
 
 Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet uses `- **Feature** — One-sentence plain-English description.`
 
+## v2.4.0 — Release candidate
+
+- **Develop a burst** — Compare a single exposure with HDR, Clean or Night, choose a reference and save the original frame choices for another edit.
+- **Prepare a shoot** — Review related pictures, keep RAW companions and return to your picks through a saved draft.
+- **Motion photos** — Keep paired motion, choose a key frame and try a loop, bounce or long exposure.
+- **Teaching recordings** — Add chapters, export captions and cover selected areas for part of a recording.
+- **3D in Photo & Video** — Build a textured object from overlapping photographs or video on a supported Mac and review coverage locally.
+- **Models and surveys** — Convert static meshes, check delivery sizes and measure saved point clouds in their source coordinates.
+- **Offline websites** — Preview a model locally, assemble a guided gallery and reopen exported sites from Websites.
+- **Scene experiment** — Edit the furnished study and try a game, a walkthrough or separate assets in Three.js.
+
 ## v2.3.0 — 2026-12-26
 
 - **Copy for WhatsApp** — Press ⇧⌘E to export a photo or clip and copy it in one step, then paste it into a chat; Lutty warns you when a clip is over WhatsApp’s 16 MB limit.

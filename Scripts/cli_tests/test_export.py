@@ -2404,6 +2404,19 @@ def instagram_grid_cover_notes(cli, root):
     sidecar_text = sidecar_path.read_text(encoding="utf-8")
     assert "Golden hour reel #sunset #city" in sidecar_text and "Alt text: Vertical street view at dusk" in sidecar_text
 
+    # A stalled cover must leave the already published Reel available to the caller.
+    stalled_dir = root / "cover-stalled"
+    stalled = cli.call(
+        "export", "run", stalled_dir, "--preset", "instagram-reel", "--export-cover",
+        env_overrides={"LUTTY_TEST_EXPORT_STALL_MODE": "cover-hang"},
+        expected=("E_EXPORT", 1), return_envelope=True,
+    )
+    assert "tried twice" in stalled["error"]["message"], stalled
+    assert len(stalled["result"]["outputs"]) == 1, stalled
+    assert Path(stalled["result"]["outputs"][0]).stat().st_size > 0, stalled
+    assert not list(stalled_dir.glob("*__cover.jpg")) and not list(stalled_dir.glob(".lutty-*")), stalled
+    assert cover_path.is_file(), "An unrelated cover was removed"
+
     # Reject --export-cover / --write-caption with --enqueue, and --export-cover on still photos
     cli.call("export", "run", root / "bad-enqueue", "--preset", "instagram-reel", "--export-cover", "--enqueue", expected=("E_USAGE", 2))
     cli.call("export", "run", root / "bad-caption-enqueue", "--preset", "instagram-reel", "--write-caption", "--enqueue", expected=("E_USAGE", 2))

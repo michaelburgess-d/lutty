@@ -14,7 +14,7 @@ struct ReviewStudioView: View {
         @Published var job: Task<Void, Never>?
         @Published var message = ""
         @Published var selected: UUID?
-        @Published var preview: CGImage?
+        @Published var preview: (id: UUID, image: CGImage)?
     }
     @StateObject private var ui = ReviewState()
 
@@ -49,6 +49,13 @@ struct ReviewStudioView: View {
                         VStack(alignment: .leading, spacing: 8) {
                             Text("\(report.views.count) views · \(report.textures.count) textures · \(report.seconds, specifier: "%.1f") s · US$0")
                                 .font(.headline)
+                            if let label = report.modelNameSuggestion {
+                                Button("Rename model to “\(label)”") { controller.edit(session) { $0.name = label } }
+                                    .disabled(controller.busy || label == session.name || ui.job != nil)
+                            } else {
+                                Text("No consistent subject name across views. Keep the current name or rename in Models.")
+                                    .foregroundStyle(.secondary)
+                            }
                             ForEach(report.notes, id: \.self) { Text($0).font(.callout) }
                             ForEach((report.measuredGaps ?? []).indices, id: \.self) { i in
                                 if let gap = report.measuredGaps?[i] {
@@ -78,7 +85,7 @@ struct ReviewStudioView: View {
             ui.preview = nil
             guard let view = session.views.first(where: { $0.id == ui.selected }) else { return }
             let image = await Task.detached { SceneReview.image(view) }.value
-            if !Task.isCancelled { ui.preview = image }
+            if !Task.isCancelled { ui.preview = image.map { (view.id, $0) } }
         }
     }
 
@@ -88,8 +95,8 @@ struct ReviewStudioView: View {
 
     @ViewBuilder private func details(_ view: SceneReview.View) -> some View {
         Text(name(view.id)).font(.headline)
-        if let preview = ui.preview {
-            Image(decorative: preview, scale: 1).resizable().scaledToFit()
+        if let preview = ui.preview, preview.id == view.id {
+            Image(decorative: preview.image, scale: 1).resizable().scaledToFit()
                 .overlay {
                     GeometryReader { proxy in
                         ForEach(view.evidence.privacy.indices, id: \.self) { i in
@@ -114,8 +121,8 @@ struct ReviewStudioView: View {
                     }
                 }
             }.disabled(view.included && session.inputs.count <= 3)
-            if view.included {
-                Button("Export this preview…") { exportPreview(view.id) }
+            if view.included, let preview = ui.preview, preview.id == view.id {
+                Button("Export this preview…") { exportPreview(view.id, image: preview.image) }
             }
         }.disabled(controller.busy || ui.job != nil)
         Text("Changing the views requires rebuilding the model. Undo is available in Models.")
@@ -124,11 +131,6 @@ struct ReviewStudioView: View {
         if let overlap = view.estimatedOverlap { Text("Estimated overlap \(overlap, format: .percent.precision(.fractionLength(0)))") }
         if let similarity = view.similarity { Text("Image correlation \(similarity, specifier: "%.3f")") }
         ForEach(view.advice, id: \.self) { Text($0) }
-        if let label = view.evidence.suggestedName, let confidence = view.evidence.nameConfidence {
-            Text("Suggested name · \(label) (\(confidence, format: .percent.precision(.fractionLength(0))))")
-            Button("Use as model name") { controller.edit(session) { $0.name = label } }
-                .disabled(controller.busy || label == session.name || ui.job != nil)
-        }
         ForEach(view.evidence.subjects, id: \.instance) { subject in
             Text("Hotspot \(subject.instance) · Foreground covers \(subject.areaFraction, format: .percent.precision(.fractionLength(0))) of the image")
         }
@@ -164,7 +166,7 @@ struct ReviewStudioView: View {
         }
     }
 
-    private func exportPreview(_ id: UUID) {
+    private func exportPreview(_ id: UUID, image: CGImage) {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.json]
         panel.nameFieldStringValue = "Review preview.json"
@@ -173,7 +175,7 @@ struct ReviewStudioView: View {
         ui.job = Task {
             defer { ui.job = nil }
             do {
-                try await SceneReview.handoff(session, selected: [id], consent: true, to: url)
+                try await SceneReview.handoff(session, selected: [id], consent: true, displayedPreview: image, to: url)
                 ui.message = "Saved " + url.lastPathComponent
             } catch is CancellationError { ui.message = "Export stopped." }
             catch { ui.message = FailureText.plainReason(for: error) }

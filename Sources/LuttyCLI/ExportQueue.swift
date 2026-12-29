@@ -390,14 +390,14 @@ enum ExportQueue {
 
     private static func runObservedAttempt<T: Sendable>(
         jobID: String,
-        store: ExportQueueStore,
+        store: ExportQueueStore?,
         stallLimits: StallLimits,
         watchedDirectories: [WatchedDirectory],
         work: @escaping @Sendable (@escaping @Sendable (String) -> Void) async -> Result<T, Error>
     ) async -> AttemptOutcome<T> {
-        let workspace = store.workspace
+        let workspace = store?.workspace
         // The claim saved this revision, with the job rendering.
-        let claimed = store.revision
+        let claimed = store?.revision
         let tracker = ExportProgressTracker()
         let coordinator = AttemptCoordinator<T>()
         let pollInterval = min(Duration.milliseconds(200),
@@ -408,6 +408,8 @@ enum ExportQueue {
             coordinator.completeWork(result)
         }
         let cancelTask = Task.detached(priority: .utility) {
+            // Cover work runs after its video job has already finished.
+            guard let workspace else { return }
             var observer = WorkspaceObserver(after: claimed)
             while !Task.isCancelled {
                 do {
@@ -479,6 +481,48 @@ enum ExportQueue {
             return AttemptOutcome(result: .failure(error), abandonedWork: false)
         }
         return AttemptOutcome(result: first, abandonedWork: !coordinator.isWorkDone)
+    }
+
+    /// Only the winning attempt can publish. A decoder that ignores cancellation
+    /// can never write to the final destination, even if it eventually returns.
+    static func exportCover(for job: WorkspaceState.Job, grade: Grade, to destination: URL) async throws -> [String] {
+        let env = ProcessInfo.processInfo.environment
+        let mode = env["LUTTY_TEST_EXPORT_STALL_MODE"]
+        let limit = mode == "cover-hang" ? 0.2 : stallLimits.active
+        let limits = StallLimits(active: limit, silent: limit)
+        for attempt in 1...maxStallAttempts {
+            try Task.checkCancellation()
+            let staging = try ExportStaging(beside: destination, prefix: ".lutty-reel-")
+            defer { staging.finish() }
+            let staged = staging.url.appending(path: destination.lastPathComponent)
+            let outcome: AttemptOutcome<[String]> = await runObservedAttempt(
+                jobID: job.id, store: nil, stallLimits: limits, watchedDirectories: watchedDirectories(for: staging)
+            ) { activity in
+                do {
+                    activity("Reel cover")
+                    if mode == "cover-hang" { try await Task.sleep(for: .seconds(60)) }
+                    let recipe = job.recipe
+                    let cover = try await ReelCover.exportCover(
+                        from: URL(fileURLWithPath: job.file), grade: grade, to: staged,
+                        preset: recipe?.preset ?? "instagram-reel", aspect: recipe?.aspect ?? "keep",
+                        includeLocation: (recipe?.location ?? "omit") == "include",
+                        settings: recipe?.settings ?? [:]
+                    )
+                    try staging.recordWritten(staged)
+                    return .success(cover.warnings)
+                } catch { return .failure(error) }
+            }
+            if outcome.abandonedWork { staging.discardAbandoned() }
+            if case let .failure(error) = outcome.result, let stall = error as? ExportStallError {
+                if attempt < maxStallAttempts { continue }
+                let failure = stallFailureError(for: job, stage: stall.stage, seconds: stall.limitSeconds)
+                throw CLIError.failed("E_EXPORT", failure.localizedDescription + " The video was saved.")
+            }
+            let warnings = try outcome.result.get()
+            try staging.publish(staged, to: destination)
+            return warnings
+        }
+        throw CancellationError()
     }
 
     private static func encode(_ job: WorkspaceState.Job, at staged: URL, in staging: ExportStaging,
@@ -706,6 +750,8 @@ enum ExportQueue {
         let clock = ContinuousClock()
         let deadline = seconds.map { clock.now.advanced(by: .seconds($0)) }
         var idleSince: ContinuousClock.Instant?
+        var publication: (id: String, started: SuspendingClock.Instant)?
+        let publishLimit = stallLimits.silent
         let requested = Set(ids)
         var restarted = false
         // Watch before the first read, so that a save after it is never missed.
@@ -727,6 +773,12 @@ enum ExportQueue {
                 if latest.isEmpty { _ = try WorkspaceLock.decodeSnapshot(data) }
                 latest = data
                 let state = try ExportQueueSnapshot.decode(data)
+                // The worker publishes serially. A blocked move can also stall later jobs.
+                if let active = state.jobs.first(where: { $0.status == "publishing" }) {
+                    if publication?.id != active.id { publication = (active.id, .now) }
+                } else {
+                    publication = nil
+                }
                 var jobsByID: [String: ExportQueueSnapshot.Job] = [:]
                 for job in state.jobs where requested.contains(job.id) {
                     jobsByID[job.id] = job
@@ -753,6 +805,14 @@ enum ExportQueue {
                 }) {
                     return try requestedJobs()
                 }
+            }
+            // Never retry or cancel an exclusive move. The disk may still complete it.
+            // Explicit export wait calls already have their own caller-specified deadline.
+            if deadline == nil, let publication, SuspendingClock.now - publication.started >= .seconds(publishLimit) {
+                let payload = try JSONSerialization.data(withJSONObject: ["jobs": try json(requestedJobs())])
+                throw CLIError.partialFailure("E_EXPORT",
+                    "Stopped waiting after \(formattedDuration(publishLimit)) for export \(publication.id) to finish writing. "
+                    + "The queue may still finish. Check export queue before retrying.", payload)
             }
             if wakeOnFirstRead {
                 try kick(workspace)

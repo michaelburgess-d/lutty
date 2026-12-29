@@ -22,3 +22,10 @@ ffmpeg -n -framerate 6 -start_number 1 -i dice/%02d.JPG -frames:v 33 -vf scale=9
 ```
 
 For [24.13–24.18](../Plans/roadmaps/v2.4.0.md#lutty-3d-on-mac), add generated camera paths and a room with known measurements. Reserve independent lengths and angles. Real phone scans and the physical Sony checks remain separate.
+
+## Optional indoor depth and motion trial
+
+Use the [TUM RGB-D benchmark](https://cvg.cit.tum.de/data/datasets/rgbd-dataset/download) Freiburg 1 XYZ sequence for local evaluation. Keep the [original archive](https://webshare.cvg.cit.tum.de/g/rgbd/dataset/freiburg1/rgbd_dataset_freiburg1_xyz.tgz) and all derivatives outside the example pack. The 448,204,271-byte archive used for the trial had SHA-256 `a0236d97b8c30cd93b653656d2b6c293ff7c982a4130ef2a1a8beecdb124ef98`.
+
+- Use the [benchmark projection example](https://cvg.cit.tum.de/data/datasets/rgbd-dataset/file_formats) with frame `depth/1305031108.835163.png`. Skip zero values. For each remaining pixel in row order, write XYZ with six decimal places using depth divided by 5000, focal lengths 525 and centre (319.5, 239.5). Inspect the 237,695 points and measure indices 0 and 237694. Expect 1.432469 in the source metre coordinates, within 0.000002. This checks projection and file handling, not independent physical accuracy.
+- Encode the ordered RGB frames as silent H.264 at 30 fps. Use `spatial video` with 48 samples. Save a recipe, move the movie and verify the missing-source warning, relink and replay. This re-encodes real camera motion at a fixed cadence. The camera translates across a desk, so use the dice set for full orbit reconstruction.

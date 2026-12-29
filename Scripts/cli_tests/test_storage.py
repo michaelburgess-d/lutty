@@ -436,6 +436,24 @@ def queue_wait_during_write(cli, root):
     assert missing_env["result"]["status"] == "failed", missing_env
     assert "exported file is missing" in missing_env["result"]["error"], missing_env
 
+    # An older, blocked publication also prevents a newly queued export from running.
+    source = root / "input.png"
+    fixture(source)
+    cli.call("media", "add", source)
+    blocked = state(cli)
+    blocked["state"]["jobs"][0]["status"] = "publishing"
+    cli.workspace.write_text(json.dumps(blocked))
+    with hold_lock(cli.workspace, ".export-worker.lock"):
+        result = subprocess.run(
+            [cli.binary, "--json", "--workspace", cli.workspace, "export", "run", root / "waiting"],
+            env=cli.env({"LUTTY_TEST_EXPORT_STALL_SECONDS": "0.03"}), capture_output=True, timeout=4,
+        )
+        assert result.returncode == 1, result
+        response = json.loads(result.stdout)
+        assert response["error"]["code"] == "E_EXPORT" and "observed" in response["error"]["message"], response
+        assert response["result"]["jobs"][0]["status"] == "waiting", response
+        assert state(cli)["state"]["jobs"][0]["status"] == "publishing"
+
 
 @scenario(name="auxiliary-publications", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("storage",), legacy_suite="extension")
 def auxiliary_publications(cli, root):

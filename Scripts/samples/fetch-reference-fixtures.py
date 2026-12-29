@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fetch opt-in viewer parity or spatial development fixtures."""
+"""Fetch opt-in viewer parity, spatial or RAW burst development fixtures."""
 
 import argparse
 import hashlib
@@ -57,9 +57,14 @@ def download_original(download):
 def main():
     root = Path(__file__).resolve().parents[2]
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--spatial", action="store_true", help="Fetch only the open spatial set (about 87 MB)")
+    group = parser.add_mutually_exclusive_group()
+    parser.set_defaults(dataset="reference")
+    group.add_argument("--spatial", dest="dataset", action="store_const", const="spatial",
+                       help="Fetch only the open spatial set (about 87 MB)")
+    group.add_argument("--bursts", dest="dataset", action="store_const", const="burst",
+                       help="Fetch only the HDR+ DNG test bursts (145 MB)")
     args = parser.parse_args()
-    manifest = root / "Samples" / ("spatial-fixtures.json" if args.spatial else "reference-fixtures.json")
+    manifest = root / "Samples" / f"{args.dataset}-fixtures.json"
     fixtures = json.loads(manifest.read_text(encoding="utf-8"))["fixtures"]
     for fixture in fixtures:
         if "download" not in fixture:

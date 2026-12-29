@@ -4,7 +4,7 @@ This file lists what is still open. Delivered work is in [CHANGELOG.md](CHANGELO
 
 ## v2.4 trials · 29 December 2026
 
-- [Mac studio trials](../Plans/roadmaps/v2.4.0.md#mac-studio-trials--29-december-2026) still need a real handheld video, a dimensioned indoor scan and larger asset trials. Review visible content before sharing. LAZ requires local LASzip or PDAL. The scene editor uses the study and supplied props. Splats remain experimental.
+- [Mac studio trials](../Plans/roadmaps/v2.4.0.md#mac-studio-trials--29-december-2026) still need a handheld orbit around an object, independently measured room dimensions and larger asset trials. Review visible content before sharing. LAZ requires local LASzip or PDAL. The scene editor uses the study and supplied props. Splats remain experimental.
 
 - [3D acceptance checks](../Plans/roadmaps/v2.4.0.md#lutty-3d-on-mac) cover the sample object and generated room. Verify physical dimensions separately. Object Capture needs supported hardware. GLB includes the base colour texture.
 
@@ -16,8 +16,8 @@ This file lists what is still open. Delivered work is in [CHANGELOG.md](CHANGELO
 
 All are described in [what to fix first](../Plans/scenarios/investigation.md), with the evidence. Each line goes when its fix reaches `main`.
 
-- **Cutting one file of a take** still puts camera and screen out of step, now with a warning. Use Remove Passage, which cuts every file of the take.
-- **Stalled exports that still wait:** `--export-cover`, or a network disk that hangs while the finished file is moved. A stuck analysis can hold up later analysis in the same worker.
+- **Recording sync** — Preview can show a take with mismatched timing. Undo individual timing edits in Video and use Remove Passage in Composite. Imported Record takes block export and passage removal when overlapping streams drift apart. Independently assembled composites keep their warning.
+- **Stalled storage** — A blocked filesystem call can outlive the CLI wait. Check the queue before retrying a publication. A stuck analysis can hold up later analysis in the same worker.
 - **Drone clips:** Originals dragged out of Media still hold the location and serial number. Lutty now says so when you drag one out or show it in Finder.
 
 ## Hiding learners in a class recording · 25 December 2026

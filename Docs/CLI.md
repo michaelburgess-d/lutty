@@ -306,6 +306,9 @@ lutty-cli --project Lesson.luttyproj clips export Lesson.mp4 ./clips --name "{in
 
 ## Export, batch, carousels, and post notes
 
+If `--export-cover` makes no progress for a minute, Lutty retries the cover once. A second stall returns `E_EXPORT` and leaves the video in place. If publication stalls for ten minutes, a synchronous export stops waiting and reports the job. Check `export queue` before retrying. The worker can still finish moving the file.
+
+
 `export run --copy` puts the finished files on the clipboard and returns `copied` and `copiedFiles`. It can't be used with `--enqueue`, and copies nothing if any export failed. Instagram photo presets fill the frame (`--aspect set`) unless `--aspect`, `fill` or `fillColor` is given. The `whatsapp` preset accepts 24, 25 or 30 fps, and a clip over 16 MB comes with a warning.
 
 `--enqueue` returns at once with no outputs. `export quick` uses an export's settings only once a file has been written.
