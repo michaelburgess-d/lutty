@@ -303,6 +303,15 @@ struct CompositePlannerTests {
         #expect(nonTimingOverride.timeMap != nil)
         #expect(CompositePlanner.videoTimingMismatchWarning(for: take, sourceEdits: ["cam": nonTimingOverride]) == nil)
 
+        // During an opening card the screen has yet to start. Never fall
+        // back to the original first frame after trimming sensitive material.
+        let delayed = try CompositePlanner.plan(take, sourceEdits: [
+            "scr": try cutEdit(keeping: [3..<19], duration: dur19)
+        ])
+        let firstKept = delayed.blurredCardSample(forSourceID: "scr", at: .zero)
+        #expect(firstKept.sourceTime == TimelineEdits.roundedTime(3))
+        #expect(firstKept.localEditedTime == .zero)
+
         // Music or background cuts alone do not trigger a take mismatch.
         let musicCut = try cutEdit(keeping: [2..<18], duration: dur20)
         #expect(CompositePlanner.videoTimingMismatchWarning(for: take, sourceEdits: ["music": musicCut, "bg": musicCut]) == nil)

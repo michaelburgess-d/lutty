@@ -38,7 +38,6 @@ All are described in [what to fix first](../Plans/scenarios/investigation.md), w
 - **A screen of only code** may not be recognised. Add it with Add Section or `--add-section`. Films and moving teachers give more questions, and the teacher's picture can be cropped loosely.
 - **Changing the project's type** to Reel or Photo & Video stops covering people.
 - **Every video in Media is refused** while Hide Participants is on in a Composite project, even one the Composite doesn't use. On the command line, one covered file refuses these commands for the whole project.
-- **A blurred title card** can still use a part of the recording that was taken out with Remove Passage or trimmed in Video.
 - **Not seen in the open app yet:** the Privacy Check list with Show Screen and Me.
 
 ## Lutty Snap for iPhone (Plan 190) · 25 December 2026

@@ -390,8 +390,18 @@ public struct CompositePlan: Equatable, Sendable {
         let slotID = SourceSlotID(id)
         if let sample = clock.sampleTime(for: slotID, at: masterTime) { return sample }
         let sourceTime = CompositeProject.blurredSourceFallbackTime(for: project.source(forID: id))
-        let editedTime = clock.source(for: slotID)?.timeMap.editedTimes(forSourceTime: sourceTime).first
-        return SourceSampleTime(sourceTime: sourceTime, localEditedTime: editedTime ?? .zero)
+        if let timeline = clock.source(for: slotID) {
+            if let local = timeline.timeMap.editedTimes(forSourceTime: sourceTime).first {
+                return SourceSampleTime(sourceTime: sourceTime, localEditedTime: local)
+            }
+            // The original opening may have been cut in Video or Remove Passage.
+            // Sample the retained timeline so the grade and picture stay paired.
+            if let first = timeline.timeMap.segments.first(where: { $0.kind != .gap }) {
+                return SourceSampleTime(sourceTime: first.sourceStartTime, localEditedTime: first.startTime,
+                                        segmentID: first.id, isFrozen: first.kind == .freeze)
+            }
+        }
+        return SourceSampleTime(sourceTime: sourceTime, localEditedTime: .zero)
     }
 
     public init(
@@ -689,6 +699,14 @@ public enum CompositePlanner {
             ))
         }
         let clock = MultiSourceTimelineClock(sources: allTimelines)
+        for scene in project.scenes {
+            guard case let .blurredSource(id) = scene.titleCard?.background,
+                  sourceEdits[id]?.timeMap != nil || project.source(forID: id)?.removedRanges.isEmpty == false
+            else { continue }
+            guard clock.source(for: SourceSlotID(id))?.timeMap.segments.contains(where: { $0.kind != .gap }) == true else {
+                throw CompositeProjectError.validationFailed("The blurred title has no remaining picture. Choose a different background.")
+            }
+        }
 
         // 4. Plan non-overlapping scenes with bound slots, pixel frames (both origins), and focus regions.
         let effectiveScenes: [CompositeScene]
