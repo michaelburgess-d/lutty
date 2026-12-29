@@ -1,3 +1,4 @@
+import LuttyProject
 import AppKit
 import LuttyCore
 import SwiftUI
@@ -1206,7 +1207,20 @@ struct AutomationPanel: View {
     private func importWorkflow() {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.json]
-        if panel.runModal() == .OK, let url = panel.url { automation.importWorkflow(from: url) }
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        if let recipe = try? SpatialRecipe.read(url) {
+            guard workspace.activeProject?.kind == .mediaEdit, workspace.activeProject?.isReadOnly == false,
+                  !workspace.isCaptureSession, !workspace.projectSession.isTransitioning else {
+                let alert = NSAlert()
+                alert.messageText = "Open an editable Photo & Video project to replay this 3D recipe."
+                alert.runModal()
+                return
+            }
+            workspace.showProject3D([])
+            workspace.spatial.replay(recipe)
+        } else {
+            automation.importWorkflow(from: url)
+        }
     }
 
     private func exportWorkflow() {

@@ -1193,3 +1193,34 @@ def spatial_sample_room(cli, root):
         _pcall(cli, project, *args, expected=("E_EXISTS", 1))
         assert all(path.stat().st_size == size for path, size in files.items())
     assert not _pcall(cli, project, "spatial", "list")["sessions"]
+
+
+@scenario(name="spatial_video_replay", tags=("project", "spatial", "automation"), needs_ffmpeg=True, needs_samples=False)
+def spatial_video_replay(cli, root):
+    from .fixtures import make_video
+
+    project = root / "Video.luttyproj"
+    cli.call("project", "init", project, "--kind", "edit", without_workspace=True)
+    movie = root / "Private-name.mp4"
+    make_video(movie, "0x425691", duration=1.0, fps=10)
+    original = movie.read_bytes()
+    result = _pcall(cli, project, "spatial", "video", movie, "--samples", "6")
+    session = result["session"]
+    sid = session["id"]
+    assert result["included"] == 0  # Solid colour has no usable features.
+    times = [float(v["metadata"]["Movie time (seconds)"]) for v in session["views"]]
+    assert len(times) == 6 and times == sorted(set(times))
+    _pcall(cli, project, "spatial", "select", sid, "include", session["views"][1]["id"])
+    recipe = root / "views.json"
+    _pcall(cli, project, "spatial", "recipe", sid, recipe)
+    assert str(root) not in recipe.read_text().replace("\\/", "/")
+    assert _pcall(cli, project, "automation", "validate", recipe)["views"] == 6
+    copy = root / "Moved.mp4"
+    movie.rename(copy)
+    assert _pcall(cli, project, "spatial", "inspect", sid)["movieMissing"]
+    _pcall(cli, project, "spatial", "relink-video", sid, copy)
+    replay = _pcall(cli, project, "automation", "apply", recipe, "--file", copy)
+    assert replay["included"] == 1 and replay["session"]["id"] != sid
+    _pcall(cli, project, "history", "undo")
+    assert len(_pcall(cli, project, "spatial", "list")["sessions"]) == 1
+    assert copy.read_bytes() == original

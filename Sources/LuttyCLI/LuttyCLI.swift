@@ -243,6 +243,25 @@ struct LuttyCLI {
     }
 
     static func run(_ command: Invocation, workspace: String?, project: String? = nil) async throws -> Any {
+        let action = command.command.id
+        if ["automation validate", "automation apply", "automation run", "automation dry-run"].contains(action),
+           command["saved"] == nil, let path = command.arguments.first,
+           let recipe = try? SpatialRecipe.read(URL(fileURLWithPath: WorkspaceState.path(path))) {
+            guard Set(command.options.keys).isSubset(of: ["file", "dry-run"]) else {
+                throw CLIError.usage("A 3D recipe takes only --file FOLDER_OR_MOVIE and optional --dry-run.")
+            }
+            if action == "automation validate" || action == "automation dry-run" || command["dry-run"] != nil {
+                return ["kind": "3D", "name": recipe.name, "views": recipe.count,
+                        "input": recipe.needsMovie ? "movie" : "folder", "changes": "New 3D session"]
+            }
+            guard let project, let input = command["file"] ?? command.arguments.dropFirst().first,
+                  command.arguments.count == 1 || command["file"] == nil,
+                  let spec = Command.byID["spatial replay"] else {
+                throw CLIError.usage("Use --project PATH and automation apply RECIPE --file FOLDER_OR_MOVIE.")
+            }
+            let replay = try Invocation(spec, tokens: [path, input][...])
+            return try await ProjectWorkspaceBridge.run(replay, projectPath: project)
+        }
         if command.command.id.hasPrefix("spatial "), project == nil {
             throw CLIError.usage("Provide --project PATH.luttyproj for 3D work.")
         }

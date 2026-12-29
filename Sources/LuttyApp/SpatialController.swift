@@ -163,6 +163,60 @@ final class SpatialController: ObservableObject {
         }
     }
 
+    func chooseMovie(relinking existing: SpatialSession? = nil) {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.movie]
+        panel.prompt = existing == nil ? "Extract Views" : "Relink Movie"
+        guard panel.runModal() == .OK, let movie = panel.url else { return }
+        run(existing == nil ? "Extracting video frames" : "Checking original video") { [self] root, _ in
+            let result: SpatialSession
+            if let existing {
+                result = try await SpatialVideo.relink(existing, to: movie)
+            } else {
+                result = try await SpatialVideo.prepare(movie, project: root, name: movie.deletingPathExtension().lastPathComponent)
+            }
+            try Task.checkCancellation()
+            try commit(result, replacing: existing, in: root)
+            return existing == nil ? "Review the extracted views" : "Original video verified"
+        }
+    }
+
+    func saveRecipe(_ session: SpatialSession) {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.json]
+        panel.nameFieldStringValue = session.name + ".spatial.json"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try SpatialRecipe(session).write(to: url)
+            status = "Recipe saved. Replay it from Automation or 3D."
+        } catch { problem = FailureText.plainReason(for: error) }
+    }
+
+    func chooseRecipe() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.json]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do { replay(try SpatialRecipe.read(url)) }
+        catch { problem = FailureText.plainReason(for: error) }
+    }
+
+    func replay(_ recipe: SpatialRecipe) {
+        guard !busy else { problem = "Finish the running 3D job before replaying a recipe."; return }
+        let panel = NSOpenPanel()
+        panel.title = recipe.needsMovie ? "Choose the original movie" : "Choose the source photo folder"
+        panel.canChooseDirectories = !recipe.needsMovie
+        panel.canChooseFiles = recipe.needsMovie
+        if recipe.needsMovie { panel.allowedContentTypes = [.movie] }
+        panel.prompt = "Replay \(recipe.count) views"
+        guard panel.runModal() == .OK, let input = panel.url else { return }
+        run("Replaying 3D recipe") { [self] root, _ in
+            let result = try await recipe.replay(source: input, project: root)
+            try Task.checkCancellation()
+            try commit(result, replacing: nil, in: root)
+            return "Recipe applied to a new session"
+        }
+    }
+
     func choosePhotos(addingTo session: SpatialSession?) {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.image]

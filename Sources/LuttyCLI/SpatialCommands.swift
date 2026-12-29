@@ -48,6 +48,8 @@ enum SpatialCommands {
 
     static let commands: [Command] = [
         .init("spatial prepare [PHOTO|FOLDER...] [--name NAME]", 0...5_000, values: ["name"]),
+        .init("spatial video MOVIE [--samples COUNT] [--name NAME] [--reconstruct]", 1...1, values: ["samples", "name"], flags: ["reconstruct"]),
+        .init("spatial relink-video SESSION MOVIE", 2...2),
         .init("spatial list"),
         .init("spatial inspect SESSION", 1...1),
         .init("spatial select SESSION include|exclude VIEW...", 3...5_002),
@@ -58,23 +60,10 @@ enum SpatialCommands {
         .init("spatial reconstruct SESSION [--resume]", 1...1, flags: ["resume"]),
         .init("spatial export SESSION OUTPUT --preset glb|html|website", 2...2, values: ["preset"]),
         .init("spatial recipe SESSION OUTPUT.json", 2...2),
-        .init("spatial replay RECIPE.json FOLDER [--name NAME] [--reconstruct]", 2...2, values: ["name"], flags: ["reconstruct"]),
+        .init("spatial replay RECIPE.json FOLDER_OR_MOVIE [--name NAME] [--reconstruct]", 2...2, values: ["name"], flags: ["reconstruct"]),
         .init("spatial remove SESSION", 1...1),
         .init("spatial room OUTPUT --preset game|exploration|assets", 1...1, values: ["preset"]),
     ]
-
-    /// No source paths, inferred metadata, model references or executable commands in a recipe.
-    private struct Recipe: Codable {
-        struct Choice: Codable {
-            let file: String
-            let included: Bool
-            let group: UUID?
-        }
-        let name: String
-        let views: [Choice]
-        let mask: Bool
-        let widthMetres: Double?
-    }
 
     private static func url(_ path: String) -> URL { URL(fileURLWithPath: WorkspaceState.path(path)) }
 
@@ -106,56 +95,34 @@ enum SpatialCommands {
         }
     }
 
-    private static func prepare(_ command: Invocation, selection: [String]) async throws -> SpatialSession {
-        let recipe: Recipe?
-        let urls: [URL]
+    private static func prepare(_ command: Invocation, selection: [String], project: URL) async throws -> SpatialSession {
+        let name = command["name"]
+        if command.command.id == "spatial video" {
+            let movie = url(command.arguments[0])
+            guard let samples = Int(command["samples"] ?? "90") else { throw CLIError.usage(command.command.usage) }
+            return try await cancellable {
+                try await SpatialVideo.prepare(movie, project: project, name: name ?? movie.deletingPathExtension().lastPathComponent, samples: samples)
+            }
+        }
         if command.command.id == "spatial replay" {
-            let input = url(command.arguments[0])
-            guard try input.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
-                throw CLIError.usage("Choose a local 3D recipe.")
+            let recipe = try SpatialRecipe.read(url(command.arguments[0]))
+            let source = url(command.arguments[1])
+            return try await cancellable { try await recipe.replay(source: source, project: project, name: name) }
+        }
+        let paths = command.arguments.isEmpty ? selection : command.arguments
+        let urls = try paths.flatMap { path -> [URL] in
+            let input = url(path)
+            if try input.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true {
+                return try FileManager.default.contentsOfDirectory(at: input, includingPropertiesForKeys: nil,
+                                                                  options: .skipsHiddenFiles)
+                    .filter { MediaFormats.isStill($0) }.sorted { $0.path < $1.path }
             }
-            let handle = try FileHandle(forReadingFrom: input)
-            defer { try? handle.close() }
-            let limit = 8 * 1024 * 1024
-            let data = try handle.read(upToCount: limit + 1) ?? Data()
-            guard data.count <= limit, let saved = try? JSONDecoder().decode(Recipe.self, from: data),
-                  saved.widthMetres.map({ $0 > 0 && $0.isFinite }) ?? true else {
-                throw CLIError.usage("Invalid 3D recipe.")
-            }
-            recipe = saved
-            urls = try sources(saved.views.map(\.file), in: url(command.arguments[1]))
-        } else {
-            recipe = nil
-            let paths = command.arguments.isEmpty ? selection : command.arguments
-            urls = try paths.flatMap { path -> [URL] in
-                let input = url(path)
-                if try input.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true {
-                    return try FileManager.default.contentsOfDirectory(at: input, includingPropertiesForKeys: nil,
-                                                                      options: .skipsHiddenFiles)
-                        .filter { MediaFormats.isStill($0) }.sorted { $0.path < $1.path }
-                }
-                return [input]
-            }
+            return [input]
         }
         guard !urls.isEmpty, Set(urls).count == urls.count, urls.allSatisfy({ MediaFormats.isStill($0) }) else {
             throw CLIError.failed("E_MEDIA", "Select distinct photos or supply a folder of photos.")
         }
-        let name = command["name"] ?? recipe?.name ?? "3D Object"
-        var session = try await cancellable { try await SpatialAnalysis.prepare(urls, name: name) }
-        if let recipe {
-            let choices = Dictionary(uniqueKeysWithValues: recipe.views.map { ($0.file, $0) })
-            guard session.views.count == choices.count else { throw CLIError.failed("E_MEDIA", "Incomplete photo set.") }
-            for i in session.views.indices {
-                guard let choice = choices[session.views[i].url.lastPathComponent] else {
-                    throw CLIError.failed("E_MEDIA", "Photo missing from recipe.")
-                }
-                session.views[i].included = choice.included
-                session.views[i].group = choice.group
-            }
-            session.mask = recipe.mask
-            session.widthMetres = recipe.widthMetres
-        }
-        return session
+        return try await cancellable { try await SpatialAnalysis.prepare(urls, name: name ?? "3D Object") }
     }
 
     static func run(_ command: Invocation, state: WorkspaceState, project: URL) async throws -> (Any, WorkspaceState?) {
@@ -170,8 +137,8 @@ enum SpatialCommands {
             return (try delivery(output, preset), nil)
         }
         var updated = state
-        if action == "spatial prepare" || action == "spatial replay" {
-            var session = try await prepare(command, selection: state.selected)
+        if ["spatial prepare", "spatial replay", "spatial video"].contains(action) {
+            var session = try await prepare(command, selection: state.selected, project: project)
             if command["reconstruct"] != nil {
                 let model = try await reconstruct(session, in: project)
                 session.artifactID = model
@@ -220,6 +187,8 @@ enum SpatialCommands {
                 else if let width = Double(raw), width.isFinite, width > 0 { session.widthMetres = width }
                 else { throw CLIError.usage("Supply a positive width in metres or unknown.") }
             }
+        case "spatial relink-video":
+            session = try await SpatialVideo.relink(original, to: url(args[1]))
         case "spatial relink":
             let paths = try sources(session.views.map { $0.url.lastPathComponent }, in: url(args[1]))
             for i in paths.indices { session.views[i].url = paths[i] }
@@ -231,12 +200,7 @@ enum SpatialCommands {
         case "spatial recipe":
             let output = url(args[1])
             try Render.requireNewFile(output)
-            let views = session.views.map { Recipe.Choice(file: $0.url.lastPathComponent, included: $0.included, group: $0.group) }
-            guard Set(views.map(\.file)).count == views.count else { throw CLIError.failed("E_MEDIA", "Use unique filenames.") }
-            let recipe = Recipe(name: session.name, views: views, mask: session.mask, widthMetres: session.widthMetres)
-            let data = try JSONEncoder().encode(recipe)
-            guard data.count <= 8 * 1024 * 1024 else { throw CLIError.failed("E_AUTOMATION", "Recipe exceeds 8 MiB.") }
-            try data.write(to: output, options: .withoutOverwriting)
+            try SpatialRecipe(session).write(to: output)
             return (["output": output.path], nil)
         case "spatial export":
             guard let preset, [.glb, .html, .website].contains(preset) else { throw CLIError.usage(command.command.usage) }
@@ -283,6 +247,9 @@ enum SpatialCommands {
             "missing": session.views.filter { !FileManager.default.isReadableFile(atPath: $0.url.path) }.map { $0.id.uuidString },
             "scaleKnown": session.widthMetres != nil, "local": true,
         ]
+        if let movie = session.movie {
+            result["movieMissing"] = !FileManager.default.isReadableFile(atPath: movie.url.path)
+        }
         if let model = try modelURL(session, project) {
             result["model"] = model.path
             result["cameraPoses"] = try json(SpatialCameraPose.read(for: model))

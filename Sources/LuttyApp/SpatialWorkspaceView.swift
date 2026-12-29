@@ -94,6 +94,12 @@ struct SpatialWorkspaceView: View {
                 room = false
                 controller.select(nil)
             }
+            Menu("Recipe") {
+                if let session = controller.current {
+                    Button("Save Recipe…") { controller.saveRecipe(session) }
+                }
+                Button("Replay Recipe…", action: controller.chooseRecipe)
+            }.fixedSize().disabled(controller.busy)
             Menu("Guides") {
                 Button("Sample room · Experimental") { room = true }
             }.fixedSize()
@@ -136,6 +142,7 @@ struct SpatialWorkspaceView: View {
                 Spacer()
                 Button("Preview Website…", systemImage: "safari", action: controller.choosePreview)
                     .disabled(controller.busy)
+                Button("From Video…", systemImage: "film") { controller.chooseMovie() }.disabled(controller.busy)
                 Button("New Model…", systemImage: "plus") { controller.choosePhotos(addingTo: nil) }
                     .buttonStyle(.borderedProminent).disabled(controller.busy)
             }
@@ -237,11 +244,17 @@ struct SpatialWorkspaceView: View {
                 }
             }
         }
-        Button("Add Views…", systemImage: "plus") { controller.choosePhotos(addingTo: session) }
-            .disabled(controller.busy)
+        if let movie = session.movie {
+            Text(movie.url.lastPathComponent).font(.headline).lineLimit(1)
+            Button("Relink Movie…") { controller.chooseMovie(relinking: session) }.disabled(controller.busy)
+        } else {
+            Button("Add Views…", systemImage: "plus") { controller.choosePhotos(addingTo: session) }
+                .disabled(controller.busy)
+        }
         Divider()
         if let source = session.views.first(where: { $0.id == focus }) ?? session.views.first {
             Text(source.url.lastPathComponent).font(.headline).textSelection(.enabled)
+            if let time = source.metadata["Movie time (seconds)"] { Text("Video frame at \(time) s") }
             if let reason = source.reason { Text(reason).foregroundStyle(LuttyTheme.warning) }
             Toggle("Use this view", isOn: Binding(get: { source.included }, set: { value in
                 controller.edit(session, rebuild: true) { updated in

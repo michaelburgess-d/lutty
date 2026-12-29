@@ -76,6 +76,7 @@ public enum SpatialStore {
         try update(project) { records in
             for index in records.indices {
                 var session = records[index].session
+                if let url = session.movie?.url { session.movie?.url = moves.newURL(for: url) }
                 for i in session.views.indices {
                     session.views[i].url = moves.newURL(for: session.views[i].url)
                 }
@@ -83,6 +84,13 @@ public enum SpatialStore {
                     records[index] = Record(session, in: project, previous: records[index])
                 }
             }
+        }
+    }
+
+    static func newFrameDirectory(in project: URL) throws -> URL {
+        try locked(project) { folder in
+            let frames = try privateDirectory("Frames", in: folder)
+            return try privateDirectory(UUID().uuidString, in: frames)
         }
     }
 
