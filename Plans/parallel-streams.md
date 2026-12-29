@@ -17,6 +17,10 @@ Use the [release demonstrations](roadmaps/v2.4.0.md) in place of the December wo
 
 Include the [v2.4 preservation checks](roadmaps/v2.4.0.md#preserve-inputs-for-v250) in these assignments. [Live spatial capture and Lutty Snap](roadmaps/v2.5.0.md) follow the Mac foundations.
 
+## [M10–M16](roadmaps/v2.4.0-mac-studio.md)
+
+Photographic quality owns M10 alignment and model quality. Capture and Mac import owns video, meshes and surveys. Shoot and delivery owns optimisation and publishing. Recording and protection owns scene interaction, privacy and replay. Coordinate shared workspace and release checks centrally.
+
 ## Earlier assignments · December backlog only
 
 | Stream | Branch | Work, in order | Owns |
