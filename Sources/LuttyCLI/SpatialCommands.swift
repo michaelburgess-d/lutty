@@ -263,15 +263,10 @@ enum SpatialCommands {
         let artifact = UUID()
         let output = try SpatialStore.artifact(artifact, in: project)
         try Render.requireNewFile(output)
-        do {
-            try await cancellable {
-                try await SpatialReconstruction.build(session, to: output) { fraction, message in
-                    FileHandle.standardError.write(Data("\(fraction) \(message)\n".utf8))
-                }
+        try await cancellable {
+            try await SpatialReconstruction.build(session, to: output) { fraction, message in
+                FileHandle.standardError.write(Data("\(fraction) \(message)\n".utf8))
             }
-        } catch {
-            try? FileManager.default.removeItem(at: output)
-            throw error
         }
         return artifact
     }
@@ -288,7 +283,10 @@ enum SpatialCommands {
             "missing": session.views.filter { !FileManager.default.isReadableFile(atPath: $0.url.path) }.map { $0.id.uuidString },
             "scaleKnown": session.widthMetres != nil, "local": true,
         ]
-        result["model"] = try modelURL(session, project)?.path
+        if let model = try modelURL(session, project) {
+            result["model"] = model.path
+            result["cameraPoses"] = try json(SpatialCameraPose.read(for: model))
+        }
         return result
     }
 

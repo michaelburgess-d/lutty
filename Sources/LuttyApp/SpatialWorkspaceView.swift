@@ -6,22 +6,27 @@ import SwiftUI
 struct SpatialWorkspaceView: View {
     @ObservedObject var controller: SpatialController
     @EnvironmentObject private var workspace: Workspace
-    @State private var room = false
-    @State private var exporting = false
-    @State private var focus: UUID?
-    @State private var photo = true
-    @State private var preset = SpatialPreset.glb
-    @State private var roomPreset = SpatialPreset.game
-    @State private var width = ""
-    @State private var rename = ""
-    @State private var reviewing = false
+    @SpatialState private var room = false
+    @SpatialState private var exporting = false
+    @SpatialState private var focus: UUID? = nil
+    @SpatialState private var photo = true
+    @SpatialState private var preset = SpatialPreset.glb
+    @SpatialState private var roomPreset = SpatialPreset.game
+    @SpatialState private var width = ""
+    @SpatialState private var rename = ""
+    @SpatialState private var reviewing = false
+    @SpatialState private var showWarnings = false
 
     var body: some View {
         VStack(spacing: 0) {
             header
             Divider()
             if room {
-                roomGuide
+                HStack(spacing: 0) {
+                    roomGuide
+                    Divider()
+                    SpatialRoomPreview(preset: roomPreset).id(roomPreset)
+                }
             } else if let session = controller.current {
                 HStack(spacing: 0) {
                     ScrollView {
@@ -103,7 +108,7 @@ struct SpatialWorkspaceView: View {
                 } else { ProgressView().controlSize(.small) }
                 Text(controller.status).lineLimit(1)
                 Spacer()
-                Text("Continue in Activity").foregroundStyle(.secondary)
+                Button("Continue in Activity", action: controller.close)
                 Button("Cancel", action: controller.cancel)
             } else {
                 Label("On this Mac", systemImage: "desktopcomputer").foregroundStyle(.secondary)
@@ -142,8 +147,8 @@ struct SpatialWorkspaceView: View {
                                             .foregroundStyle(.secondary)
                                     }.padding(12)
                                 }.frame(maxWidth: .infinity, alignment: .leading)
-                                    .background(LuttyTheme.elevated, in: RoundedRectangle(cornerRadius: 10))
-                                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                                    .background(LuttyTheme.elevated, in: RoundedRectangle(cornerRadius: LuttyTheme.cardCornerRadius))
+                                    .clipShape(RoundedRectangle(cornerRadius: LuttyTheme.cardCornerRadius))
                             }.buttonStyle(.plain)
                         }
                     }
@@ -155,7 +160,7 @@ struct SpatialWorkspaceView: View {
     @ViewBuilder private func inspector(_ session: SpatialSession) -> some View {
         Picker("Inspect", selection: $photo) {
             Text("Source Photos").tag(true)
-            Text("Reconstruction").tag(false)
+            Text("Reconstruction").tag(false).disabled(session.artifactID == nil)
         }.labelsHidden().pickerStyle(.segmented)
         HStack {
             TextField("Model name", text: $rename).textFieldStyle(.plain).font(LuttyTheme.titleFont)
@@ -166,9 +171,15 @@ struct SpatialWorkspaceView: View {
         }
         LabeledContent("Views in use", value: "\(session.inputs.count) / \(session.views.count)")
         ProgressView(value: Double(session.inputs.count), total: Double(max(1, session.views.count)))
+        if let model = controller.model(session) {
+            SpatialViewpoints(model: model, session: session, focus: $focus, photo: $photo)
+        }
         if photo {
             sources(session)
         } else {
+            ForEach(session.warnings.filter { $0.hasPrefix("Warning:") }.prefix(3), id: \.self) { message in
+                Text(message).foregroundStyle(LuttyTheme.warning)
+            }
             Text("Orbit the model to check seams, holes and hidden surfaces. Compare it with an excluded photo.")
                 .foregroundStyle(.secondary)
             scale(session)
@@ -198,7 +209,9 @@ struct SpatialWorkspaceView: View {
         Button(session.artifactID == nil ? "Build Model" : "Rebuild Model", systemImage: "cube") {
             controller.rebuild(session)
         }.buttonStyle(.borderedProminent).keyboardShortcut(.return, modifiers: .command)
-            .disabled(controller.busy || session.inputs.isEmpty)
+            .disabled(controller.busy || session.inputs.count < 3)
+            .accessibilityIdentifier("lutty.spatial.build")
+        if session.inputs.count < 3 { Text("Include at least three views to build.").foregroundStyle(.secondary) }
         if session.artifactID != nil {
             Text("Changing inputs or masking requires a rebuild. Undo restores the previous model.")
                 .font(.callout).foregroundStyle(.secondary)
@@ -206,16 +219,20 @@ struct SpatialWorkspaceView: View {
     }
 
     @ViewBuilder private func sources(_ session: SpatialSession) -> some View {
-        ForEach(session.warnings.indices, id: \.self) { index in
-            Label(session.warnings[index], systemImage: "exclamationmark.triangle")
-                .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+        if !session.warnings.isEmpty {
+            DisclosureGroup("Review notes (\(session.warnings.count))", isExpanded: $showWarnings) {
+                ForEach(session.warnings.indices, id: \.self) { index in
+                    Label(session.warnings[index], systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(LuttyTheme.warning).fixedSize(horizontal: false, vertical: true)
+                }
+            }
         }
         Button("Add Views…", systemImage: "plus") { controller.choosePhotos(addingTo: session) }
             .disabled(controller.busy)
         Divider()
         if let source = session.views.first(where: { $0.id == focus }) ?? session.views.first {
             Text(source.url.lastPathComponent).font(.headline).textSelection(.enabled)
-            if let reason = source.reason { Text(reason).foregroundStyle(.orange) }
+            if let reason = source.reason { Text(reason).foregroundStyle(LuttyTheme.warning) }
             Toggle("Use this view", isOn: Binding(get: { source.included }, set: { value in
                 controller.edit(session, rebuild: true) { updated in
                     if let index = updated.views.firstIndex(where: { $0.id == source.id }) {
@@ -257,7 +274,7 @@ struct SpatialWorkspaceView: View {
         }
         if width != savedWidth(session) {
             HStack {
-                Text("Width not applied").foregroundStyle(.orange)
+                Text("Width not applied").foregroundStyle(LuttyTheme.warning)
                 Button("Revert") { width = savedWidth(session) }
             }
         }
@@ -279,7 +296,7 @@ struct SpatialWorkspaceView: View {
 
     private var roomGuide: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Label("Experimental", systemImage: "flask").foregroundStyle(.orange)
+            Label("Experimental", systemImage: "flask").foregroundStyle(LuttyTheme.warning)
             Text("Sample room").font(LuttyTheme.titleFont)
             Text("Explore a generated scene. This export uses no photos from your project.")
                 .foregroundStyle(.secondary)
@@ -288,7 +305,9 @@ struct SpatialWorkspaceView: View {
             choice(.assets, "Editable Assets", "Separate models and pivots", $roomPreset)
             Button("Export Sample Room…") { controller.export(roomPreset) }
                 .buttonStyle(.borderedProminent).disabled(controller.busy)
-        }.frame(width: 420).frame(maxWidth: .infinity, maxHeight: .infinity)
+            Text("Drag to orbit the cutaway. Export to test the full scene.")
+                .font(.callout).foregroundStyle(.secondary)
+        }.padding(16).frame(width: 320)
     }
 
     private func choice(_ value: SpatialPreset, _ title: String, _ detail: String,
@@ -303,7 +322,7 @@ struct SpatialWorkspaceView: View {
                     Text(detail).foregroundStyle(.secondary)
                 }
                 Spacer()
-            }.padding(12).background(LuttyTheme.elevated, in: RoundedRectangle(cornerRadius: 9))
+            }.padding(12).background(LuttyTheme.elevated, in: RoundedRectangle(cornerRadius: LuttyTheme.cardCornerRadius))
         }.buttonStyle(.plain)
     }
 }

@@ -21,4 +21,4 @@ cd .build/spatial-fixtures
 ffmpeg -n -framerate 6 -start_number 1 -i dice/%02d.JPG -frames:v 33 -vf scale=960:-2 -an -c:v libx264 -pix_fmt yuv420p -map_metadata -1 dice.mp4
 ```
 
-For [24.13–24.18](../Plans/roadmaps/v2.4.0.md#lutty-3d-on-mac--planned), add generated camera paths and a room with known measurements. Reserve independent lengths and angles. Real phone scans and the physical Sony checks remain separate.
+For [24.13–24.18](../Plans/roadmaps/v2.4.0.md#lutty-3d-on-mac), add generated camera paths and a room with known measurements. Reserve independent lengths and angles. Real phone scans and the physical Sony checks remain separate.

@@ -190,6 +190,7 @@ package struct BackgroundJob: Identifiable, Equatable, Sendable, RecordedFailure
         case batchApply
         case mediaMoments
         case mediaCull
+        case spatial(UUID)
         case media
         case exportQueue
         case picture(file: URL?, section: String?)
@@ -207,6 +208,7 @@ package struct BackgroundJob: Identifiable, Equatable, Sendable, RecordedFailure
             case .batchApply: return "Batch › Apply"
             case .mediaMoments: return "Media › Moments"
             case .mediaCull: return "Media › Cull"
+            case .spatial: return "Media › 3D"
             case .media: return "Media"
             case .exportQueue: return "Export › Queue"
             case .picture(_, let section):
@@ -232,7 +234,7 @@ package struct BackgroundJob: Identifiable, Equatable, Sendable, RecordedFailure
             switch self {
             case .models: nil
             case .workflowLastRun, .batchApply: .automation
-            case .mediaMoments, .mediaCull, .media: .media
+            case .mediaMoments, .mediaCull, .spatial, .media: .media
             case .exportQueue: .export
             case .picture: .media
             case .unify: .unify
@@ -251,6 +253,7 @@ package struct BackgroundJob: Identifiable, Equatable, Sendable, RecordedFailure
             case .batchApply: "batch.apply"
             case .mediaMoments: "media.moments"
             case .mediaCull: "media.cull"
+            case .spatial: "media.3d"
             case .media: "media"
             case .exportQueue: "export.queue"
             case .picture(_, let section):

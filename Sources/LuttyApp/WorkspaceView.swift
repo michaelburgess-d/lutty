@@ -338,6 +338,12 @@ struct WorkspaceView: View {
             } else {
                 workspace.openInspectorSection("media.library")
             }
+        case .spatial(let projectID):
+            guard workspace.activeProject?.id == projectID else { return }
+            let selected = workspace.spatial.project == workspace.activeProject?.packageURL
+                ? workspace.spatial.selected : nil
+            workspace.showProject3D([])
+            if let selected { workspace.spatial.select(selected) }
         case .mediaCull:
             workspace.setCullMode(true)
             workspace.openInspectorSection("media.cull")
@@ -700,6 +706,7 @@ private struct WorkspaceLifecycleModifier: ViewModifier {
             } isTargeted: { targeted in
                 workspace.originalLocationNotices.handleWindowDragTargeting(targeted)
             }
+            .background { Project3DHost(workspace: workspace, controller: workspace.spatial) }
             .sheet(item: pasteSpecialRequest) { request in
                 PasteSpecialSheet(workspace: workspace, request: request)
             }

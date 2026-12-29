@@ -4,7 +4,7 @@ import CoreGraphics
 import ImageIO
 
 extension SpatialRoom {
-    static func materialMaps() throws -> [String: Data] {
+    package static func materialMaps() throws -> [String: Data] {
         let palette = ["oak": [188,132,81], "sage": [81,128,115], "ink": [45,52,59], "plaster": [236,226,208]]
         return try palette.mapValues { color in
             var pixels = Data()

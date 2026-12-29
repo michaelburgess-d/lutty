@@ -119,6 +119,8 @@ struct MediaPanel: View {
 
     var body: some View {
         if workspace.collectionsActive {
+            // section-inventory: header. Project-wide 3D work is available even without an active collection.
+            Project3DButton(workspace: workspace, browsing: true)
             CollectionsInspector(collections: workspace.collections)
         } else if workspace.clipsActive {
             ClipSequenceInspector(clips: workspace.clips)
@@ -700,6 +702,7 @@ struct MediaPanel: View {
                 )
                 .fixedSize()
             }
+            Project3DButton(workspace: workspace, browsing: false)
             let removable = workspace.editPasteTargets
             let removeProblem = workspace.removeFromProjectProblem(removable)
             LuttyIconButton(

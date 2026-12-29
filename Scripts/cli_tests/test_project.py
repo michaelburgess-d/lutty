@@ -1151,7 +1151,10 @@ def spatial_session_replay(cli, root):
     assert spatial("inspect", session)["session"] == adjusted
     spatial("export", session, root / "cup.glb", "--preset", "glb", expected=("E_EXPORT", 1))
 
-    moved = photos.rename(root / "moved")
+    # Same-volume renames can be followed by a bookmark. Simulate an offline
+    # original drive and a separate backup with different file identities.
+    moved = shutil.copytree(photos, root / "moved")
+    shutil.rmtree(photos)
     assert set(spatial("inspect", session)["missing"]) == set(views)
     spatial("reconstruct", session, "--resume", expected=("E_MEDIA", 1))
     spatial("relink", session, root, expected=("E_MEDIA", 1))

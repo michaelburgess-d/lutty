@@ -103,6 +103,7 @@ struct SearchFocusRequest: Equatable {
 @MainActor
 final class Workspace: ObservableObject {
     let jobs = BackgroundJobs()
+    let spatial = SpatialController()
     /// Failures and results for the status bar. Report failures through `report(_:doing:)` (WorkspaceNotices.swift).
     let notices = WorkspaceNotices()
     /// Privacy notice shown when original files holding a location leave Lutty (OriginalLocationNotice.swift).

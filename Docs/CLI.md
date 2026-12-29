@@ -118,6 +118,27 @@ lutty-cli --project Book.luttyproj collection export "Autumn Book" ./book --cont
 - `collection page` saves how the PDF proof is laid out (paper, orientation, one picture, pairs or a contact sheet, whole or filled, margin, captions, credits). `collection proof` writes that review PDF (not print-ready; at first A4 landscape, 15 mm margins, one whole picture per page); the same options change one run only. `lowResolution` flags pages with a picture under 150 ppi, and `lowResolutionPictures` names them.
 - `collection style` keeps named page styles outside any project, with page setup and credit type but never file names, titles, dialogue, or notes. `style apply` is one undo step; a missing font stops it unless `--font` names an installed one. `LUTTY_PAGE_STYLES_PATH` or `LUTTY_PAGE_STYLES_DIR` moves the styles.
 
+## 3D objects in Photo & Video
+
+Use a local project and a fresh output path. The example assumes the [spatial fixtures](../Samples/Spatial.md) are present. Read the session UUID from the first response. Inspect before committing to reconstruction.
+
+```sh
+lutty-cli project init Dice.luttyproj --kind edit --folder .build/spatial-fixtures/dice
+lutty-cli --project Dice.luttyproj spatial prepare .build/spatial-fixtures/dice --name Dice
+lutty-cli --project Dice.luttyproj spatial inspect "$SESSION"
+lutty-cli --project Dice.luttyproj spatial recipe "$SESSION" choices.json
+lutty-cli --project Dice.luttyproj spatial reconstruct "$SESSION"
+lutty-cli --project Dice.luttyproj spatial export "$SESSION" Dice.glb --preset glb
+lutty-cli --project Dice.luttyproj spatial export "$SESSION" Website --preset website
+lutty-cli --project Dice.luttyproj spatial room Study --preset game
+```
+
+- If photos are omitted, prepare uses the selection. Use view UUIDs with `spatial select` and `spatial group`. Inspect reports missing files, included views and linked camera positions after reconstruction. Input analysis estimates overlap from thumbnails. Check uncertain views by hand.
+- `spatial set SESSION --width-metres NUMBER` sets export scale along X. Use `unknown` to clear it. `--mask on|off` changes the next reconstruction. Edits support `history undo` and `history redo`. Exported files remain on disk.
+- Use `spatial replay choices.json FOLDER` to analyse matching filenames in a new session. Add `--reconstruct` to build it. Recipes and explicit relinking require unique basenames. Review that the files are the intended originals. These JSON recipes are specific to 3D.
+- Reconstruction uses Apple Object Capture. Progress goes to stderr. Ctrl-C cancels. `--resume` reuses a completed artifact or rebuilds from saved views. Inspect surfaces and scale before delivery.
+- Use `lutty-cli help spatial` for the full inventory. Room presets are `game`, `exploration` and `assets`. The [app guide](README.md#make-a-3d-object-from-photographs) covers viewer controls and network requirements.
+
 ## Clip sequences
 
 A clip sequence turns one long video in a Photo & Video or Reel project into numbered short clips. It is saved in the project and never changes the video. Every command requires `--project`.

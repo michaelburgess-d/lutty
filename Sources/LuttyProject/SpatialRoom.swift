@@ -3,9 +3,9 @@ import Foundation
 
 /// The Study is synthetic. No project inputs or source paths enter its package.
 public enum SpatialRoom {
-    struct Box: Encodable {
-        let center, size: [Double]
-        let finish: String
+    public struct Box: Encodable, Sendable {
+        public let center, size: [Double]
+        public let finish: String
         let walkable: Bool
 
         init(_ x: Double, _ y: Double, _ z: Double, _ w: Double, _ h: Double, _ d: Double,
@@ -17,10 +17,10 @@ public enum SpatialRoom {
         }
     }
 
-    struct Item {
-        let id: String
-        let position: [Double]
-        let parts, simple, collision: [Box]
+    public struct Item: Sendable {
+        public let id: String
+        public let position: [Double]
+        public let parts, simple, collision: [Box]
 
         var bounds: [[Double]] {
             let low = (0..<3).map { axis in
@@ -36,7 +36,7 @@ public enum SpatialRoom {
     static let floor = Box(0, -0.05, 0, 6, 0.1, 8, "oak", walkable: true)
     static let sill = Box(0, 0.015, 0, 1.4, 0.03, 0.24, "oak", walkable: true)
 
-    static var study: [Item] {
+    public static var study: [Item] {
         let walls = [
             Box(-3.05, 1.5, 0, 0.1, 3, 8), Box(3.05, 1.5, 0, 0.1, 3, 8),
             Box(0, 1.5, -4.05, 6, 3, 0.1, "sage"), Box(0, 1.5, 4.05, 6, 3, 0.1),

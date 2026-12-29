@@ -58,7 +58,7 @@ struct SpatialReconstructionTests {
     }
 
     @Test func cancellationPrecedesHardwareAndInputChecks() async throws {
-        try await TempDirectory.withTemporaryDirectory { root in
+        try await TempDirectory.withTemporaryDirectory { (root: URL) async throws -> Void in
             let output = root.appending(path: "cancelled.usdz")
             let task = Task {
                 withUnsafeCurrentTask { $0?.cancel() }

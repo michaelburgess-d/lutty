@@ -94,6 +94,8 @@ FAST_SERIAL_PATTERNS: tuple[str, ...] = (
     "CameraSessionTests",
     "CameraCaptureTests",
     "CardPullTests",
+    # Growing-file retries and mid-copy cancellation depend on observing short worker deadlines.
+    "ArrivalDraftTests",
 )
 
 FAST_SERIAL_FILTER = "(" + "|".join(FAST_SERIAL_PATTERNS) + ")"

@@ -394,6 +394,7 @@ struct DeliveryReportView: View {
     private var showDestinationTitle: String {
         switch entry.resolvedSourceDestination {
         case .unify: "Show in Reel"
+        case .spatial: "Show in 3D"
         case .recordComposite: "Show in Composite"
         case .exportQueue: "Show in Export"
         case .media, .mediaMoments, .mediaCull, .photos: "Show in Media"

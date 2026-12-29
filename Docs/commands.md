@@ -491,6 +491,22 @@ Generated from `Command.all` in the `lutty-cli` contract. Run `Scripts/dev docs`
 - `shots grade show ID|INDEX [--file PATH]`
 - `shots split PATH [--at SECONDS,... | --from-detect] [--engine auto|heuristic] [--sensitivity low|balanced|high] [--min-shot-seconds N] [--no-cache]`
 
+## spatial
+
+- `spatial export SESSION OUTPUT --preset glb|website`
+- `spatial group SESSION group|ungroup VIEW...`
+- `spatial inspect SESSION`
+- `spatial list`
+- `spatial prepare [PHOTO|FOLDER...] [--name NAME]`
+- `spatial recipe SESSION OUTPUT.json`
+- `spatial reconstruct SESSION [--resume]`
+- `spatial relink SESSION FOLDER`
+- `spatial remove SESSION`
+- `spatial replay RECIPE.json FOLDER [--name NAME] [--reconstruct]`
+- `spatial room OUTPUT --preset game|exploration|assets`
+- `spatial select SESSION include|exclude VIEW...`
+- `spatial set SESSION [--name NAME] [--mask on|off] [--width-metres NUMBER|unknown]`
+
 ## stream
 
 - `stream help APP`

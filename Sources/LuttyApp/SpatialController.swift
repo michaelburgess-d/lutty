@@ -1,3 +1,4 @@
+import LuttyCore
 import AppKit
 import Combine
 import LuttyProject
@@ -14,6 +15,8 @@ final class SpatialController: ObservableObject {
     @Published private(set) var output: URL?
     @Published var problem: String?
     private(set) var project: URL?
+    @Published private(set) var revision = 0
+    private(set) var cancelled = false
     private var job: Task<Void, Never>?
     private var token: UUID?
 
@@ -53,7 +56,7 @@ final class SpatialController: ObservableObject {
                 }
                 prepare(urls, addingTo: nil)
             }
-        } catch { problem = error.localizedDescription }
+        } catch { problem = FailureText.plainReason(for: error) }
     }
 
     func close() { presented = false }
@@ -84,6 +87,7 @@ final class SpatialController: ObservableObject {
         }
         guard project == root else { return }
         sessions = saved
+        revision += 1
         selected = value?.id
         output = nil
     }
@@ -102,7 +106,7 @@ final class SpatialController: ObservableObject {
         change(&updated)
         if rebuild { updated.artifactID = nil }
         do { try commit(updated, replacing: session, in: project) }
-        catch { problem = error.localizedDescription }
+        catch { problem = FailureText.plainReason(for: error) }
     }
 
     func undo() {
@@ -111,7 +115,7 @@ final class SpatialController: ObservableObject {
             try write(change.before, replacing: change.after, in: project)
             past.removeLast()
             future.append(change)
-        } catch { problem = error.localizedDescription }
+        } catch { problem = FailureText.plainReason(for: error) }
     }
 
     func redo() {
@@ -120,13 +124,15 @@ final class SpatialController: ObservableObject {
             try write(change.after, replacing: change.before, in: project)
             future.removeLast()
             past.append(change)
-        } catch { problem = error.localizedDescription }
+        } catch { problem = FailureText.plainReason(for: error) }
     }
 
     private func run(_ label: String, operation: @escaping @MainActor (URL, UUID) async throws -> String) {
         guard !busy, let root = project else { return }
         let id = UUID()
         token = id
+        cancelled = false
+        problem = nil
         status = label
         progress = nil
         output = nil
@@ -144,8 +150,9 @@ final class SpatialController: ObservableObject {
                 status = project == root ? message : "3D job finished in another project"
             }
             catch {
+                cancelled = Task.isCancelled
                 status = Task.isCancelled ? "3D job cancelled" : (project == root
-                    ? error.localizedDescription : "3D job failed in another project")
+                    ? FailureText.plainReason(for: error) : "3D job failed in another project")
                 if !Task.isCancelled && project == root { problem = status }
             }
         }
@@ -187,8 +194,10 @@ final class SpatialController: ObservableObject {
     func rebuild(_ session: SpatialSession) {
         run("Reconstructing \(session.name)") { [self] root, id in
             let artifact = UUID()
+            let notices = SpatialNotices()
             let url = try SpatialStore.artifact(artifact, in: root)
             try await SpatialReconstruction.build(session, to: url) { [weak self] fraction, step in
+                if step.hasPrefix("Warning:") { notices.add(step) }
                 Task { @MainActor in
                     guard let self, self.token == id else { return }
                     self.progress = min(1, max(0, fraction))
@@ -198,6 +207,8 @@ final class SpatialController: ObservableObject {
             try Task.checkCancellation()
             var updated = session
             updated.artifactID = artifact
+            updated.warnings.removeAll { $0.hasPrefix("Warning:") }
+            updated.warnings.append(contentsOf: notices.all)
             try commit(updated, replacing: session, in: root)
             return "Model ready for review"
         }
@@ -230,4 +241,11 @@ final class SpatialController: ObservableObject {
             return "Exported \(url.lastPathComponent)"
         }
     }
+}
+
+private final class SpatialNotices: @unchecked Sendable {
+    private let lock = NSLock()
+    private var messages: [String] = []
+    func add(_ message: String) { lock.withLock { messages.append(message) } }
+    var all: [String] { lock.withLock { messages } }
 }

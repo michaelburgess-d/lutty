@@ -2,7 +2,9 @@
 
 This file lists what is still open. Delivered work is in [CHANGELOG.md](CHANGELOG.md).
 
-## v2.4 trials · 28 December 2026
+## v2.4 trials · 29 December 2026
+
+- [3D acceptance checks](../Plans/roadmaps/v2.4.0.md#lutty-3d-on-mac) cover the sample object and generated room. Verify physical dimensions separately. Object Capture needs supported hardware. GLB includes the base colour texture. The website viewer loads Three.js over the internet.
 
 - [The ten scenario checks](../Plans/roadmaps/v2.4.0.md#implementation-checks--28-december-2026) distinguish generated trials from real camera, display and player checks. Keep the originals until you have reviewed the result.
 - **RAW comparisons** use a reduced SDR preview. At 100% each preview pixel occupies one display pixel. Inspect the exported file for fine detail.

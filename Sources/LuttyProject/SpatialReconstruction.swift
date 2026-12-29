@@ -48,9 +48,10 @@ public enum SpatialReconstruction {
         try Task.checkCancellation()
         try capture.process(requests: [.poses, request])
         let cancellation = Cancellation(session: capture)
+        let poses: [SpatialCameraPose]
         do {
-            try await withTaskCancellationHandler {
-                try await monitor(capture, request: request, count: inputs.count, progress: progress)
+            poses = try await withTaskCancellationHandler {
+                try await monitor(capture, request: request, views: session.views.filter(\.included), progress: progress)
             } onCancel: {
                 cancellation.session.cancel()
             }
@@ -60,7 +61,19 @@ public enum SpatialReconstruction {
             throw error
         }
         try Task.checkCancellation()
-        try publish(model, to: output)
+        // Camera observations stay private alongside the artifact. Only attach a
+        // pose when Apple supplies a mapping back to an exact staged filename.
+        let observations = output.deletingPathExtension().appendingPathExtension("poses.json")
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        try encoder.encode(poses).write(to: observations, options: .withoutOverwriting)
+        do {
+            try Task.checkCancellation()
+            try publish(model, to: output)
+        } catch {
+            try? files.removeItem(at: observations)
+            throw error
+        }
         progress(1, "Object Capture complete")
     }
 
@@ -108,9 +121,11 @@ public enum SpatialReconstruction {
     }
 
     private static func monitor(
-        _ capture: PhotogrammetrySession, request: PhotogrammetrySession.Request, count: Int,
+        _ capture: PhotogrammetrySession, request: PhotogrammetrySession.Request, views: [SpatialView],
         progress: (Double, String) -> Void
-    ) async throws {
+    ) async throws -> [SpatialCameraPose] {
+        let count = views.count
+        var results: [SpatialCameraPose] = []
         var fraction = 0.1
         var finished = false
         var aligned: Int?
@@ -124,6 +139,18 @@ public enum SpatialReconstruction {
                 progress(fraction, "Reconstructing object")
             case let .requestComplete(_, .poses(poses)):
                 aligned = poses.posesBySample.count
+                let urls = poses.urlsBySample
+                results = poses.posesBySample.keys.sorted().compactMap { sample in
+                    guard let pose = poses.posesBySample[sample], let url = urls[sample],
+                          let n = Int(url.deletingPathExtension().lastPathComponent),
+                          n > 0, n <= count else { return nil }
+                    let t = pose.translation, r = pose.rotation.vector
+                    return SpatialCameraPose(viewID: views[n - 1].id, translation: [t.x, t.y, t.z],
+                                             quaternionXYZW: [r.x, r.y, r.z, r.w])
+                }
+                if results.count < count {
+                    progress(fraction, "Warning: Some views have no linked camera position.")
+                }
             case let .requestComplete(current, .modelFile(_)) where current == request:
                 finished = true
             case .requestError(.poses, _):
@@ -149,12 +176,29 @@ public enum SpatialReconstruction {
                     progress(fraction, "Warning: Object Capture could not report camera poses.")
                 }
                 progress(fraction, "Warning: Scale is unverified. Unseen surfaces may be missing or inferred.")
-                return
+                return results
             default:
                 break
             }
         }
         throw ProjectError.ioFailed("Object Capture stopped before completing the model.")
+    }
+}
+
+/// Original Object Capture coordinates, before export scaling or recentering.
+public struct SpatialCameraPose: Codable, Sendable {
+    public let viewID: UUID
+    public let translation: [Float]
+    public let quaternionXYZW: [Float]
+
+    public static func read(for model: URL) throws -> [Self] {
+        let file = model.deletingPathExtension().appendingPathExtension("poses.json")
+        var info = stat()
+        guard lstat(file.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+              info.st_nlink == 1, info.st_size < 8_000_000 else { return [] }
+        return try JSONDecoder().decode([Self].self, from: Data(contentsOf: file)).filter {
+            $0.translation.count == 3 && $0.quaternionXYZW.count == 4
+        }
     }
 }
 #endif

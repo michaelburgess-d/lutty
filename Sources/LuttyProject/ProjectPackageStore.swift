@@ -502,6 +502,9 @@ public enum ProjectPackageStore: Sendable {
             await libraryStore.readFollowing(remap)
         } else {
             if !remap.isEmpty {
+                #if os(macOS)
+                try SpatialStore.relink(remap, in: standardizedPackage)
+                #endif
                 // Its steps name files where they used to be.
                 try? removeRegularFileNoFollowIfPresent(
                     at: standardizedPackage.appending(path: ProjectPackageLayout.cliHistoryFileName))
@@ -2174,6 +2177,9 @@ public enum ProjectPackageStore: Sendable {
 
     /// Updates paths in the project files written beside the manifest.
     private static func remapSidecars(in packageURL: URL, using remap: ProjectPathRemap) throws {
+        #if os(macOS)
+        try SpatialStore.relink(remap, in: packageURL)
+        #endif
         if let state: ProjectUnifyState = try readOptionalJSON(
             ProjectUnifyState.self,
             from: packageURL.appending(path: ProjectPackageLayout.unifyStateFileName),
