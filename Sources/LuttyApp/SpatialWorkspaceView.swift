@@ -7,6 +7,7 @@ struct SpatialWorkspaceView: View {
     @ObservedObject var controller: SpatialController
     @EnvironmentObject private var workspace: Workspace
     @SpatialState private var room = false
+    @SpatialState private var tool = SpatialTool.models
     @SpatialState private var previewAfter = true
     @SpatialState private var exporting = false
     @SpatialState private var focus: UUID? = nil
@@ -22,12 +23,25 @@ struct SpatialWorkspaceView: View {
         VStack(spacing: 0) {
             header
             Divider()
+            if !room {
+                Picker("3D tools", selection: $tool) {
+                    ForEach(SpatialTool.allCases) { item in
+                        Text(item.rawValue).tag(item).help(item.detail)
+                            .disabled(item == .review && controller.current == nil)
+                    }
+                }.labelsHidden().pickerStyle(.segmented).padding(.horizontal, 18).padding(.vertical, 10)
+                Divider()
+            }
             if room {
                 HStack(spacing: 0) {
                     roomGuide
                     Divider()
                     SpatialRoomPreview(preset: roomPreset).id(roomPreset)
                 }
+            } else if tool != .models {
+                tools
+                    .environmentObject(controller)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let session = controller.current {
                 HStack(spacing: 0) {
                     ScrollView {
@@ -50,7 +64,7 @@ struct SpatialWorkspaceView: View {
         .background(LuttyTheme.panel)
         .preferredColorScheme(.dark)
         .tint(LuttyTheme.accent)
-        .frame(minWidth: 820, idealWidth: 1050, minHeight: 565, idealHeight: 680)
+        .frame(minWidth: 920, idealWidth: 1100, minHeight: 650, idealHeight: 760)
         .onChange(of: controller.current, initial: true) { previous, next in
             if previous?.id != next?.id || previous?.artifactID != next?.artifactID {
                 photo = next?.artifactID == nil
@@ -60,6 +74,7 @@ struct SpatialWorkspaceView: View {
             if previous?.id != next?.id || !(next?.views.contains { $0.id == focus } ?? false) {
                 focus = nil
             }
+            if previous?.id != next?.id { tool = .models }
             width = savedWidth(next)
             rename = next?.name ?? ""
         }
@@ -69,6 +84,24 @@ struct SpatialWorkspaceView: View {
         })) { Button("OK") { controller.problem = nil } } message: { Text(controller.problem ?? "") }
     }
 
+    @ViewBuilder private var tools: some View {
+        switch tool {
+        case .models: EmptyView()
+        case .mesh: MeshStudioView()
+        case .survey: SurveyStudioView()
+        case .level: LevelStudioView()
+        case .gallery: GalleryStudioView()
+        case .sites: SpatialWebsites(controller: controller)
+        case .splat: SplatStudioView()
+        case .review:
+            if let session = controller.current {
+                ReviewStudioView(session: session, model: controller.model(session))
+            } else {
+                ContentUnavailableView("Select a model first", systemImage: "cube")
+            }
+        }
+    }
+
     private var header: some View {
         HStack(spacing: 16) {
             Button("Media", systemImage: "chevron.left") { controller.close() }
@@ -76,15 +109,16 @@ struct SpatialWorkspaceView: View {
             Divider().frame(height: 18)
             Button("3D", systemImage: "cube") {
                 room = false
+                tool = .models
                 exporting = false
             }.foregroundStyle(room || exporting ? Color.secondary : LuttyTheme.accent)
-            if controller.current != nil && !room {
+            if controller.current != nil && !room && tool == .models {
                 Button("Export", systemImage: "square.and.arrow.up") { exporting = true }
                     .disabled(controller.current?.artifactID == nil)
                     .foregroundStyle(exporting ? LuttyTheme.accent : Color.secondary)
             }
             Spacer()
-            if !room {
+            if !room && tool == .models {
                 Button("Undo", systemImage: "arrow.uturn.backward", action: controller.undo)
                     .keyboardShortcut("z").disabled(!controller.canUndo)
                 Button("Redo", systemImage: "arrow.uturn.forward", action: controller.redo)
@@ -92,14 +126,17 @@ struct SpatialWorkspaceView: View {
             }
             Button("Collections", systemImage: "square.stack") {
                 room = false
+                tool = .models
                 controller.select(nil)
             }
-            Menu("Recipe") {
+            if tool == .models && !room {
+                Menu("Recipe") {
                 if let session = controller.current {
                     Button("Save Recipe…") { controller.saveRecipe(session) }
                 }
                 Button("Replay Recipe…", action: controller.chooseRecipe)
-            }.fixedSize().disabled(controller.busy)
+                }.fixedSize().disabled(controller.busy)
+            }
             Menu("Guides") {
                 Button("Sample room · Experimental") { room = true }
             }.fixedSize()

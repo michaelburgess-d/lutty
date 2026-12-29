@@ -7,7 +7,7 @@ struct GalleryStudioView: View {
     @SpatialState private var models: [URL] = []
     @SpatialState private var guide: URL? = nil
     @SpatialState private var source: URL? = nil
-    @SpatialState private var server: SitePreview? = nil
+    @EnvironmentObject private var controller: SpatialController
     @SpatialState private var job: Task<Void, Never>? = nil
     @SpatialState private var message = ""
     @SpatialState private var result: URL? = nil
@@ -31,13 +31,10 @@ struct GalleryStudioView: View {
                 if let result {
                     Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([result]) }
                 }
-                if let server {
-                    Button("Stop Preview") { server.stop(); self.server = nil }
-                }
             }.frame(minHeight: 34)
         }
         .padding(20)
-        .onDisappear { job?.cancel(); server?.stop(); server = nil }
+        .onDisappear { job?.cancel() }
     }
 
     private var collection: some View {
@@ -93,11 +90,7 @@ struct GalleryStudioView: View {
                         let site = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
                         try await GalleryExport.save(models: models, guide: guide, to: site)
                         defer { try? FileManager.default.removeItem(at: site) }
-                        let next = try await SitePreview.start(site)
-                        try Task.checkCancellation()
-                        server?.stop()
-                        server = next
-                        NSWorkspace.shared.open(next.url)
+                        try await controller.previewTemporary(site)
                         message = "Preview running on this Mac."
                     }
                 }.buttonStyle(.borderedProminent)
@@ -140,6 +133,7 @@ struct GalleryStudioView: View {
             } else {
                 try await GalleryExport.save(models: models, guide: guide, to: url, zip: name.hasSuffix(".zip"))
             }
+            if !render && !name.hasSuffix(".zip") { controller.remember(url) }
             result = url
             message = "Saved \(url.lastPathComponent)"
         }

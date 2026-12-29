@@ -8,7 +8,7 @@ struct SplatStudioView: View {
     @SpatialState private var mesh: URL? = nil
     @SpatialState private var cloud: URL? = nil
     @SpatialState private var site: URL? = nil
-    @SpatialState private var server: SitePreview? = nil
+    @EnvironmentObject private var controller: SpatialController
     @SpatialState private var busy = false
     @SpatialState private var result = ""
 
@@ -33,11 +33,7 @@ struct SplatStudioView: View {
                                 .buttonStyle(.borderedProminent)
                             if let site {
                                 Button("Preview on this Mac") {
-                                    perform {
-                                        let preview = try await SitePreview.start(site)
-                                        server = preview
-                                        NSWorkspace.shared.open(preview.url)
-                                    }
+                                    controller.previewSaved(site)
                                 }
                                 Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([site]) }
                             }
@@ -57,12 +53,10 @@ struct SplatStudioView: View {
                 if busy { ProgressView().controlSize(.small) }
                 Text(result).textSelection(.enabled)
             }.disabled(busy).padding(24)
-        }.onDisappear { server?.stop(); server = nil }
+        }
     }
 
     private func reset() {
-        server?.stop()
-        server = nil
         site = nil
         result = ""
     }
@@ -92,6 +86,7 @@ struct SplatStudioView: View {
             let cost = try await Task.detached {
                 try SplatExperiment.export(mesh: mesh, splats: cloud, to: output)
             }.value
+            controller.remember(output)
             site = output
             result = String(format: "%d splats · %.2f MB website · %.2f MB estimated splat buffers · %.1f ms export",
                             cost.count, Double(cost.websiteBytes)/1e6, Double(cost.estimatedBufferBytes)/1e6, cost.exportMilliseconds)

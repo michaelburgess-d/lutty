@@ -14,6 +14,20 @@ final class SpatialController: ObservableObject {
     @Published private(set) var selected: UUID?
     @Published private(set) var output: URL?
     @Published private(set) var preview: SitePreview?
+    private static let siteHistoryKey = "Lutty3DRecentWebsites"
+    @Published private(set) var sites = (UserDefaults.standard.stringArray(forKey: SpatialController.siteHistoryKey) ?? [])
+        .map { URL(fileURLWithPath: $0) }
+
+    func remember(_ url: URL) {
+        sites = Array(([url] + sites.filter { $0.path != url.path }).prefix(40))
+        UserDefaults.standard.set(sites.map(\.path), forKey: Self.siteHistoryKey)
+    }
+
+    func forget(_ url: URL) {
+        sites.removeAll { $0 == url }
+        UserDefaults.standard.set(sites.map(\.path), forKey: Self.siteHistoryKey)
+    }
+
     private var outputIsSite = false
     var exportedSite: URL? { outputIsSite ? output : nil }
     @Published var problem: String?
@@ -294,6 +308,11 @@ final class SpatialController: ObservableObject {
         NSPasteboard.general.setString(preview.url.absoluteString, forType: .string)
     }
 
+    func previewTemporary(_ url: URL) async throws {
+        guard let project else { return }
+        try await serve(url, root: project)
+    }
+
     private func serve(_ url: URL, root: URL) async throws {
         let next = try await SitePreview.start(url)
         try Task.checkCancellation()
@@ -310,6 +329,11 @@ final class SpatialController: ObservableObject {
         panel.canChooseDirectories = true
         panel.allowedContentTypes = [.html]
         guard panel.runModal() == .OK, let site = panel.url else { return }
+        previewSaved(site)
+    }
+
+    func previewSaved(_ site: URL) {
+        guard !busy else { return }
         outputIsSite = true
         output = site
         previewExport()
@@ -320,6 +344,7 @@ final class SpatialController: ObservableObject {
         run("Opening local preview") { [self] root, _ in
             defer { if root == project { output = site } }
             try await serve(site, root: root)
+            if root == project { remember(site) }
             return "Preview running in Activity"
         }
     }
@@ -365,6 +390,7 @@ final class SpatialController: ObservableObject {
                 stopPreview()
                 outputIsSite = ![.glb, .assets].contains(preset)
                 output = url
+                if outputIsSite { remember(url) }
                 if previewAfter && outputIsSite {
                     do { try await serve(url, root: root) }
                     catch {
