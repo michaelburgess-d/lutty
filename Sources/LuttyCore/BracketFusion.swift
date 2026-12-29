@@ -92,7 +92,9 @@ public enum BracketFusion {
         // Compare only the range measurable in both frames. A saturated
         // brighter sample is a lower bound, so only a deficit contradicts it.
         for c in 0..<3 {
-            let a = min(darker[c], white * scale)
+            // A near-white but unsaturated surface still constrains the
+            // short frame. Capping both would hide a displaced bright edge.
+            let a = brighter[c] >= white ? min(darker[c], white * scale) : darker[c]
             let b = min(brighter[c], white) * scale
             if abs(a - b) > 0.012 + 0.08 * max(a, b) { return true }
         }

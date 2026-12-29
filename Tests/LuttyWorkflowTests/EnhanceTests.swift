@@ -170,6 +170,22 @@ struct EnhanceTests {
         #expect(rerun.after.picture.noiseReduction == 0.6)
     }
 
+    @Test func measuredRAWHighlightFixTravelsWithReversibleTone() async throws {
+        var analyzers = Self.analyzers()
+        analyzers.rawExposureCheck = { _, _ in
+            var check = ExposureCheck()
+            check.side = .bright
+            check.fix = .init(control: .highlights, value: -0.5)
+            return check
+        }
+        let result = try await Enhance.run(Grade(), source: URL(fileURLWithPath: "/sky.ARW"),
+                                           options: .init(steps: [.tone]), analyzers: analyzers)
+        #expect(result.after.picture.highlights == -0.5)
+        #expect(result.unbiasedPicture?.highlights == -0.5)
+        #expect(result.applying(to: Grade()).grade.picture.highlights == -0.5)
+        #expect(result.reverting(.tone, in: result.after)?.picture == Grade().picture)
+    }
+
     @Test func combinesAllDisjointStepsInOrderWithSingleStyleEstimatePass() async throws {
         var grade = Grade()
         grade.crop = .custom

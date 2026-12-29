@@ -10,6 +10,7 @@ package enum BurstDelivery {
         package let reference: URL
         package let inputs: [URL]
         package let offsets: [SIMD2<Float>]
+        package let angles: [Float]
         package let shutterSeconds: [Double]
         package let orientation: UInt32
         package let width, height: Int
@@ -38,7 +39,7 @@ package enum BurstDelivery {
             }
         }
         return Receipt(mode: development.mode, reference: development.reference, inputs: inputs,
-                       offsets: development.offsets, shutterSeconds: development.shutterSeconds,
+                       offsets: development.offsets, angles: development.angles, shutterSeconds: development.shutterSeconds,
                        orientation: development.orientation, width: Int(extent.width), height: Int(extent.height))
     }
 

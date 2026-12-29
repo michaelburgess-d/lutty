@@ -6,8 +6,8 @@ extension RawBurstDevelopment {
     /// Top-first strips share a motion halo on each side. Only the interior
     /// reaches the bitmap, so a motion guard can cross a strip boundary.
     static func render(_ buffers: [[Pixel]], width: Int, height: Int, plan: Plan,
-                       stripRows: Int? = nil) throws -> (CIImage, [SIMD2<Float>]) {
-        let (offsets, limits) = try refine(buffers, width: width, height: height, plan: plan)
+                       stripRows: Int? = nil) throws -> (CIImage, [SIMD2<Float>], [Float]) {
+        let (offsets, limits, angles) = try refine(buffers, width: width, height: height, plan: plan)
         guard let space = CGColorSpace(name: CGColorSpace.extendedLinearSRGB) else {
             throw LuttyError.message("Linear sRGB is unavailable.")
         }
@@ -27,13 +27,13 @@ extension RawBurstDevelopment {
                 let rows = bottom - top
                 func strip(_ index: Int) throws -> [RGB] {
                     let frame = buffers[index], shift = offsets[index]
-                    let sampler = BracketAlignment.Sampler(offset: shift, width: width, height: height)
+                    let sampler = BracketAlignment.Sampler(offset: shift, width: width, height: height, angle: angles[index])
                     var pixels = [RGB](repeating: RGB(repeating: .nan), count: width * rows)
                     for y in top..<bottom {
                         try Task.checkCancellation()
                         guard sampler.rows.contains(y) else { continue }
                         for x in sampler.columns {
-                            let value = sampler.sample(y * width + x) { rgb(frame[$0]) }
+                            guard let value = sampler.coveredSample(y * width + x, source: { rgb(frame[$0]) }) else { continue }
                             guard value.x.isFinite, value.y.isFinite, value.z.isFinite else {
                                 throw BracketFusion.Failure.invalidSample
                             }
@@ -100,6 +100,6 @@ extension RawBurstDevelopment {
             throw LuttyError.message("No clear improvement in still areas. Use the single RAW.")
         }
         return (CIImage(bitmapData: data, bytesPerRow: width * 8, size: CGSize(width: width, height: height),
-                        format: .RGBAh, colorSpace: space), offsets)
+                        format: .RGBAh, colorSpace: space), offsets, angles)
     }
 }

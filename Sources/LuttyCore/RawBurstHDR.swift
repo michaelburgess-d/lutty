@@ -23,7 +23,7 @@ enum RawBurstHDR {
             }
             let measured = try BracketProof.measuredRatio(match.pixels, reference: images[index], expected: ratios[i])
             aligned[i] = match.pixels
-            registrations.append(.init(dx: match.dx, dy: match.dy, confidence: match.confidence, measuredRatio: measured))
+            registrations.append(.init(dx: match.dx, dy: match.dy, confidence: match.confidence, measuredRatio: measured, angle: match.angle))
         }
         let merged = try merge(aligned, index: index, ratios: ratios, width: width, height: height)
         let comparison = try BracketProof.comparisonImage(reference: images[index].map { $0 * ratios[0] },
@@ -48,7 +48,8 @@ enum RawBurstHDR {
         var protect = [Bool](repeating: false, count: middle.count)
         func differs(_ a: RGB, _ b: RGB, _ scale: Float) -> Bool {
             for c in 0..<3 {
-                let x = min(a[c], 0.99 * scale), y = min(b[c], 0.99) * scale
+                let x = b[c] >= 0.99 ? min(a[c], 0.99 * scale) : a[c]
+                let y = min(b[c], 0.99) * scale
                 if abs(x - y) > 0.01 + 0.07 * max(0, x, y) { return true }
             }
             return false

@@ -49,6 +49,15 @@ struct BracketFusionTests {
         #expect(result.recovered == 6)
     }
 
+    @Test func displacedLightCannotReplaceANearWhiteSurface() throws {
+        let surface = RGB(repeating: 0.94)
+        let result = try BracketFusion.merge(
+            short: [RGB(0.65, 0.235, 0.235)], reference: [surface], long: [RGB(repeating: 1)],
+            width: 1, height: 1, shortRatio: 0.25, longRatio: 4)
+        #expect(result.pixels == [surface])
+        #expect(result.motion == 1)
+    }
+
     @Test func missingBordersKeepReference() throws {
         let missing = RGB(repeating: .nan)
         let reference = [RGB(repeating: 1), RGB(repeating: 1)]

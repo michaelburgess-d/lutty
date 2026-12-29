@@ -160,13 +160,13 @@ struct CleanBurstTests {
             }
             let protected = Burst.Plan(reference: 0, ratios: ratios, offsets: [.zero, .zero, SIMD2(1, 1)],
                                        width: width / 2, height: height / 2, portrait: true)
-            let (master, _) = try Burst.render(frames, width: width, height: height, plan: protected, stripRows: 6)
+            let (master, _, _) = try Burst.render(frames, width: width, height: height, plan: protected, stripRows: 6)
             let samples = try BracketDecoder.Renderer().native(master, width: width, height: height)
             #expect(samples[9 * width + 10] == frames[0][9 * width + 10])
         }
         let plan = Burst.Plan(reference: 0, ratios: ratios, offsets: [.zero, .zero, SIMD2(1, 1)],
                               width: width / 2, height: height / 2)
-        let (image, offsets) = try Burst.render(frames, width: width, height: height, plan: plan, stripRows: 6)
+        let (image, offsets, _) = try Burst.render(frames, width: width, height: height, plan: plan, stripRows: 6)
         #expect(offsets == [.zero, SIMD2(1, 1), SIMD2(2, 2)])
         let pixels = try BracketDecoder.Renderer().native(image, width: width, height: height)
         #expect(pixels[11 * width + 10] == frames[0][11 * width + 10])
@@ -188,6 +188,22 @@ struct CleanBurstTests {
                              plan: Burst.Plan(reference: 0, ratios: ratios, offsets: [.zero, .zero, .zero],
                                               width: width, height: height))
         }
+    }
+
+    @Test func coherentForegroundShiftBelowNoiseLimitKeepsReference() throws {
+        let reference = Array(repeating: RGB(repeating: 0.08), count: width * height)
+        var source = reference
+        for y in 10...18 {
+            for x in 12...20 { source[y * width + x].x += 0.016 }
+        }
+        source[5 * width + 5].x += 0.016
+        var delta = Array(repeating: RGB.zero, count: source.count)
+        var moving = Array(repeating: false, count: source.count)
+        try CleanBurst.accumulate(source, reference: reference, width: width, height: height,
+                                  rows: 0..<height, columns: 0..<width, limit: 0.025,
+                                  delta: &delta, moving: &moving)
+        #expect(moving[14 * width + 16])
+        #expect(!moving[5 * width + 5])
     }
 
     @Test func keepsSharpReferenceAtBothPositionsOfAColourEdge() throws {
