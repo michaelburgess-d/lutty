@@ -60,6 +60,12 @@ struct LuttyCLI {
                 print(help())
                 return
             }
+            if args == ["help", "spatial"] || args == ["spatial", "--help"] {
+                let usage = SpatialCommands.commands.map(\.usage)
+                if forceJSON { try emit(["ok": true, "result": ["guide": SpatialCommands.help, "commands": usage]]) }
+                else { print(SpatialCommands.help + "\n\n" + usage.joined(separator: "\n")) }
+                return
+            }
             if args == ["help", "frames"] || args == ["frames"] ||
                 args == ["frames", "--help"] || args == ["frames", "help"] {
                 if forceJSON { try emit(["ok": true, "result": FrameCommands.guide]) }
@@ -154,6 +160,7 @@ struct LuttyCLI {
         let commands = Command.all.map { "  \($0.usage)  [\($0.status)]" }.joined(separator: "\n")
         return """
         Usage: lutty-cli [--json] [--project PATH.luttyproj | --workspace FILE] COMMAND
+        3D — run lutty-cli help spatial for project sessions, reconstruction and export.
         Find Frames — run lutty-cli help frames for subtitle search, smart picks, still extraction, styles and LUTs.
         Worked examples — run lutty-cli help examples, or lutty-cli help \(ScenarioHelp.topicList).
         Use capabilities for the versioned command and preset inventory.
@@ -222,6 +229,9 @@ struct LuttyCLI {
     }
 
     static func run(_ command: Invocation, workspace: String?, project: String? = nil) async throws -> Any {
+        if command.command.id.hasPrefix("spatial "), project == nil {
+            throw CLIError.usage("Provide --project PATH.luttyproj for 3D work.")
+        }
         if command.command.id.hasPrefix("frames ") {
             return try await FrameCommands.run(command, workspace: workspace, project: project)
         }
@@ -535,6 +545,7 @@ struct LuttyCLI {
     private static let readOnlySnapshotCommands: Set<String> = [
         "media list",
         "media clock list",
+        "spatial list", "spatial inspect", "spatial recipe", "spatial export", "spatial room",
         "media index",
         "media moments analyze",
         "media moments list",

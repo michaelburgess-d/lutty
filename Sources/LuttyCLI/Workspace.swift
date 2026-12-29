@@ -143,6 +143,8 @@ struct WorkspaceState: Codable {
     var looks: [Look] = []
     var decisions: [String: Decision] = [:]
     var history: WorkspaceHistory?
+    // Staged under the project lock. Only the history entries go into the journal.
+    var spatialChanges: [SpatialChange] = []
     var momentsByFile: [String: ClipMoments]?
     var enhanceByFile: [String: EnhanceRecord]?
     var marks: [String: MediaMark]?

@@ -16,6 +16,9 @@ struct WorkspaceOperation {
     var args: [String] { command.arguments }
 
     func run() async throws -> (Any, WorkspaceState?) {
+        if id.hasPrefix("spatial "), let projectPackageURL {
+            return try await SpatialCommands.run(command, state: state, project: projectPackageURL)
+        }
         if id.hasPrefix("history ") { return try await WorkspaceHistory.run(command, state: state) }
         if id == "picture show" || id == "picture colour list"
             || (["picture set", "picture reset", "picture curve"].contains(id) && command["dry-run"] != nil)

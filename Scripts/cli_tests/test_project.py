@@ -1114,3 +1114,79 @@ def draft_shoot_replay(cli, root):
     assert merged.name in error and "do not match the recipe" in error, error
     assert list(output.iterdir()) == [sentinel] and sentinel.read_bytes() == b"existing"
     assert not merged.exists() and frames[0].read_bytes() == originals[photos[4]]
+
+
+@scenario(name="spatial_session_replay", tags=("project", "spatial", "automation"))
+def spatial_session_replay(cli, root):
+    project = root / "Object.luttyproj"
+    cli.call("project", "init", project, "--kind", "edit", without_workspace=True)
+    reel = root / "Reel.luttyproj"
+    cli.call("project", "init", reel, "--kind", "reel", without_workspace=True)
+    _pcall(cli, reel, "spatial", "list", expected=("E_PROJECT_KIND_MISMATCH", 1))
+    cli.call("spatial", "list", without_workspace=True, expected=("E_USAGE", 2))
+
+    def spatial(*args, expected=None):
+        return _pcall(cli, project, "spatial", *args, expected=expected)
+
+    photos = root / "photos"
+    photos.mkdir()
+    for i in range(6):
+        tiny_png(photos / f"view-{i}.png", rgb=(30 * i, 120, 200 - 20 * i))
+    initial = spatial("prepare", photos, "--name", "Cup")["session"]
+    session = initial["id"]
+    assert [item["id"] for item in spatial("list")["sessions"]] == [session]
+    views = [view["id"] for view in initial["views"]]
+    assert len(views) == 6
+    spatial("group", session, "group", *views[:2])
+    spatial("group", session, "group", *views[2:4])
+    spatial("select", session, "include", *views)
+    spatial("select", session, "exclude", views[-1])
+    adjusted = spatial("set", session, "--width-metres", "0.12", "--mask", "off")["session"]
+    assert adjusted["views"][0]["group"] == adjusted["views"][1]["group"]
+    assert adjusted["views"][2]["group"] == adjusted["views"][3]["group"] != adjusted["views"][0]["group"]
+    assert not adjusted["mask"] and adjusted["widthMetres"] == 0.12
+    _pcall(cli, project, "history", "undo")
+    assert "widthMetres" not in spatial("inspect", session)["session"]
+    _pcall(cli, project, "history", "redo")
+    assert spatial("inspect", session)["session"] == adjusted
+    spatial("export", session, root / "cup.glb", "--preset", "glb", expected=("E_EXPORT", 1))
+
+    moved = photos.rename(root / "moved")
+    assert set(spatial("inspect", session)["missing"]) == set(views)
+    spatial("reconstruct", session, "--resume", expected=("E_MEDIA", 1))
+    spatial("relink", session, root, expected=("E_MEDIA", 1))
+    assert spatial("inspect", session)["session"] == adjusted
+    fixed = spatial("relink", session, moved)
+    assert not fixed["missing"] and fixed["included"] == 5
+    assert [view["id"] for view in fixed["session"]["views"]] == views
+    recipe = root / "cup.json"
+    spatial("recipe", session, recipe)
+    assert str(root) not in recipe.read_text().replace("\\/", "/")
+    replay = spatial("replay", recipe, moved, "--name", "Second cup")["session"]
+    assert replay["id"] != session and replay["name"] == "Second cup"
+    assert replay["widthMetres"] == 0.12 and not replay["mask"]
+    assert [v["included"] for v in replay["views"]] == [True] * 5 + [False]
+    assert replay["views"][0]["group"] == replay["views"][1]["group"]
+    _pcall(cli, project, "history", "undo")
+    assert len(spatial("list")["sessions"]) == 1
+    spatial("remove", session)
+    assert not spatial("list")["sessions"]
+    _pcall(cli, project, "history", "undo")
+    assert spatial("inspect", session)["session"] == fixed["session"]
+
+
+@scenario(name="spatial_sample_room", tags=("project", "spatial", "export"))
+def spatial_sample_room(cli, root):
+    project = root / "Room.luttyproj"
+    cli.call("project", "init", project, "--kind", "edit", without_workspace=True)
+    for preset in ("game", "exploration", "assets"):
+        folder = root / preset
+        args = ("spatial", "room", folder, "--preset", preset)
+        result = _pcall(cli, project, *args)
+        assert result["preset"] == preset and result["bytes"] > 0
+        files = {path: path.stat().st_size for path in folder.rglob("*") if path.is_file()}
+        assert result["bytes"] == sum(files.values())
+        assert any(path.suffix == ".glb" and path.read_bytes()[:4] == b"glTF" for path in files)
+        _pcall(cli, project, *args, expected=("E_EXISTS", 1))
+        assert all(path.stat().st_size == size for path, size in files.items())
+    assert not _pcall(cli, project, "spatial", "list")["sessions"]

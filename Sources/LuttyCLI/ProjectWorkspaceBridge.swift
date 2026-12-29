@@ -124,6 +124,9 @@ enum ProjectWorkspaceBridge {
     /// Enforces per-kind project guardrails identically to the app, throwing `E_PROJECT_KIND_MISMATCH`
     /// when a command targets a deliverable domain that does not belong to `manifest.kind`.
     static func validateCommandKind(_ commandID: String, for manifest: ProjectManifest) throws {
+        if commandID.hasPrefix("spatial "), manifest.kind != .mediaEdit {
+            throw CLIError.failed("E_PROJECT_KIND_MISMATCH", "3D needs a Photo & Video project.")
+        }
         if catalogOnlyCommands.contains(commandID) {
             return
         }
@@ -1108,7 +1111,8 @@ enum ProjectWorkspaceBridge {
                     command: command,
                     state: state,
                     manifestFiles: manifest,
-                    mediaFingerprints: mediaFingerprints(in: opened)
+                    mediaFingerprints: mediaFingerprints(in: opened),
+                    projectPackageURL: id.hasPrefix("spatial ") ? opened.packageURL : nil
                 ).run().0
             }
         }
@@ -1172,8 +1176,23 @@ enum ProjectWorkspaceBridge {
                     }
                     try WorkspaceHistory.recording(command: command, output: output, before: state, after: &update)
                 }
-                let didPersist = try await persistWorkspaceState(
-                    update, previous: before.state, previousSnapshot: before.snapshot, into: &opened)
+                if !update.spatialChanges.isEmpty {
+                    try validateCommandKind("spatial edit", for: opened.manifest)
+                    if id.hasPrefix("spatial ") {
+                        guard let history = update.history?.preparedForProject(listedFiles: Set(update.files)),
+                              try encodeProjectHistoryFitting(history, for: opened) != nil else {
+                            throw CLIError.failed("E_HISTORY", "This 3D edit is too large for Undo. Use fewer views.")
+                        }
+                    }
+                    try SpatialChange.apply(update.spatialChanges, in: opened.packageURL)
+                }
+                let didPersist: Bool
+                if id.hasPrefix("spatial ") {
+                    didPersist = !update.spatialChanges.isEmpty
+                } else {
+                    didPersist = try await persistWorkspaceState(
+                        update, previous: before.state, previousSnapshot: before.snapshot, into: &opened)
+                }
                 // An undo can find its change already made, and still has to move to redo.
                 if command["dry-run"] == nil, didPersist || !moves.isEmpty || id == "history undo" || id == "history redo" {
                     await persistProjectHistory(
