@@ -103,6 +103,29 @@ public enum SpatialStore {
         }
     }
 
+    public static func loadLevel(in project: URL) throws -> LevelHistory {
+        try locked(project) { folder in
+            let url = folder.appendingPathComponent("LevelHistory.json")
+            guard try kind(url) != nil else { return LevelHistory() }
+            try requireRegularOrMissing(url)
+            let value = try JSONDecoder().decode(LevelHistory.self, from: Data(contentsOf: url))
+            try value.scene.validate()
+            return value
+        }
+    }
+
+    public static func saveLevel(_ level: LevelHistory, replacing old: LevelHistory, in project: URL) throws {
+        try level.scene.validate()
+        try locked(project) { folder in
+            let url = folder.appendingPathComponent("LevelHistory.json")
+            try requireRegularOrMissing(url)
+            let saved = try kind(url) == nil ? LevelHistory()
+                : JSONDecoder().decode(LevelHistory.self, from: Data(contentsOf: url))
+            guard saved == old else { throw LuttyError.message("Scene edited elsewhere. Reopen the scene first.") }
+            try JSONEncoder().encode(level).write(to: url, options: .atomic)
+        }
+    }
+
     private static func update(_ project: URL, edit: (inout [Record]) -> Void) throws {
         try locked(project) { folder in
             let file = folder.appendingPathComponent("sessions.json")

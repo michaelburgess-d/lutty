@@ -18,11 +18,8 @@ enum LevelCommands {
     ]
 
     static func run(_ command: Invocation, project: URL) async throws -> Any {
-        let file = project.appendingPathComponent("LevelHistory.json")
-        var history = LevelHistory()
-        if FileManager.default.fileExists(atPath: file.path) {
-            history = try JSONDecoder().decode(LevelHistory.self, from: Data(contentsOf: file))
-        }
+        let original = try SpatialStore.loadLevel(in: project)
+        var history = original
         var scene = history.scene
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -101,7 +98,7 @@ enum LevelCommands {
         try scene.validate()
         if command.command.id != "spatial level-show" {
             history.apply(scene)
-            try encoder.encode(history).write(to: file, options: .atomic)
+            try SpatialStore.saveLevel(history, replacing: original, in: project)
         }
         return try JSONSerialization.jsonObject(with: encoder.encode(scene))
     }

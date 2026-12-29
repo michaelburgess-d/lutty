@@ -7,6 +7,7 @@ public struct SurveyError: LocalizedError, Sendable {
 
 extension SurveyCloud {
     public static func load(_ url: URL) throws -> Self {
+        guard url.isFileURL else { throw SurveyError("Choose a local survey file.") }
         let data = try Data(contentsOf: url, options: .mappedIfSafe)
         switch url.pathExtension.lowercased() {
         case "las", "laz":
@@ -37,8 +38,8 @@ extension SurveyCloud {
     }
 
     public static var decoder: URL? {
-        ["/opt/homebrew/bin/pdal", "/usr/local/bin/pdal", "/opt/homebrew/bin/laszip", "/usr/local/bin/laszip"]
-            .first { FileManager.default.isExecutableFile(atPath: $0) }.map { URL(fileURLWithPath: $0) }
+        (["/opt/homebrew/bin/pdal", "/usr/local/bin/pdal", "/opt/homebrew/bin/laszip", "/usr/local/bin/laszip"] + SurveyLASzip.paths)
+            .first { FileManager.default.isReadableFile(atPath: $0) }.map { URL(fileURLWithPath: $0) }
     }
 
     private static func decompress(_ url: URL) throws -> Self {
@@ -51,6 +52,10 @@ extension SurveyCloud {
         try fm.createDirectory(at: folder, withIntermediateDirectories: false)
         defer { try? fm.removeItem(at: folder) }
         let output = folder.appendingPathComponent("points.las")
+        if decoder.pathExtension == "dylib" {
+            try SurveyLASzip.expand(url, to: output, library: decoder)
+            return try las(Data(contentsOf: output, options: .mappedIfSafe))
+        }
         let process = Process()
         process.executableURL = decoder
         process.arguments = decoder.lastPathComponent == "pdal"

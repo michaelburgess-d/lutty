@@ -40,13 +40,26 @@ enum SpatialCommands {
     inclusion, evidence, warnings and missing originals. Group exposures by view ID.
     Set width in metres if known. Reconstruct writes progress to stderr. Ctrl-C stops
     the job. --resume reuses a finished model or starts again from the saved views.
-    Export to a new GLB or website. Room makes a separate experimental sample.
+    Video samples a local movie into private project frames. Relink-video checks the recording.
+    Export to a new GLB, portable HTML or offline website. Room makes a separate experimental sample.
+    Mesh, survey, level, gallery, review and splat commands inspect or export local files.
     Recipe saves the choices for replay against unique photo names in one folder.
     Replay analyses those files into a new session. Add --reconstruct to build it.
     Use history undo or history redo for project edits. Exports remain on disk. Nothing is published.
     """
 
-    static let commands: [Command] = [
+    static let tools: [Command] = {
+        var result: [Command] = []
+        result += MeshCommands.commands
+        result += SurveyCommands.commands
+        result += LevelCommands.commands
+        result += GalleryCommands.commands
+        result += ReviewCommands.commands
+        result += SplatCommands.commands
+        return result
+    }()
+
+    static let commands: [Command] = tools + [
         .init("spatial prepare [PHOTO|FOLDER...] [--name NAME]", 0...5_000, values: ["name"]),
         .init("spatial video MOVIE [--samples COUNT] [--name NAME] [--reconstruct]", 1...1, values: ["samples", "name"], flags: ["reconstruct"]),
         .init("spatial relink-video SESSION MOVIE", 2...2),
@@ -127,6 +140,12 @@ enum SpatialCommands {
 
     static func run(_ command: Invocation, state: WorkspaceState, project: URL) async throws -> (Any, WorkspaceState?) {
         let action = command.command.id
+        if action.hasPrefix("spatial mesh-") { return (try await MeshCommands.run(command, project: project), nil) }
+        if action.hasPrefix("spatial survey-") { return (try await SurveyCommands.run(command, project: project), nil) }
+        if action.hasPrefix("spatial level-") { return (try await LevelCommands.run(command, project: project), nil) }
+        if action.hasPrefix("spatial gallery-") { return (try await GalleryCommands.run(command, project: project), nil) }
+        if action.hasPrefix("spatial review-") { return (try await ReviewCommands.run(command, project: project), nil) }
+        if action.hasPrefix("spatial splat-") { return (try await SplatCommands.run(command, project: project), nil) }
         let args = command.arguments
         let preset = SpatialPreset(rawValue: command["preset"] ?? "")
         if action == "spatial room" {

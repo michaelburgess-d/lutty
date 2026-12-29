@@ -6,6 +6,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct ReviewStudioView: View {
+    @ObservedObject var controller: SpatialController
     let session: SpatialSession
     let model: URL?
     @MainActor private final class ReviewState: ObservableObject {
@@ -30,7 +31,7 @@ struct ReviewStudioView: View {
                     if let report = ui.report { Button("Save suggestions…") { save(report) } }
                 }
             }
-            Text("No uploads or edits. Check suggestions against the originals before changing your selection.")
+            Text("Review runs locally. Check suggestions against the originals before applying changes.")
                 .foregroundStyle(.secondary)
             if !ui.message.isEmpty { Text(ui.message) }
             if let report = ui.report {
@@ -39,7 +40,7 @@ struct ReviewStudioView: View {
                         ForEach(report.views.sorted { ($0.sharpness ?? .infinity) < ($1.sharpness ?? .infinity) }) { view in
                             VStack(alignment: .leading) {
                                 Text(name(view.id)).lineLimit(1).truncationMode(.middle)
-                                Text("\(view.included ? "Included" : "Excluded") · \(view.evidence.privacy.count) privacy flags")
+                                Text("\(view.included ? "Included" : "Excluded") · Privacy flags \(view.evidence.privacy.count)")
                                     .font(.caption).foregroundStyle(.secondary)
                             }.tag(view.id)
                         }
@@ -105,15 +106,31 @@ struct ReviewStudioView: View {
                 }
                 .frame(maxHeight: 200)
         }
+        HStack {
+            Button(view.included ? "Exclude view" : "Include view") {
+                controller.edit(session, rebuild: true) { updated in
+                    if let index = updated.views.firstIndex(where: { $0.id == view.id }) {
+                        updated.views[index].included.toggle()
+                    }
+                }
+            }.disabled(view.included && session.inputs.count <= 3)
+            if view.included {
+                Button("Export this preview…") { exportPreview(view.id) }
+            }
+        }.disabled(controller.busy || ui.job != nil)
+        Text("Changing the views requires rebuilding the model. Undo is available in Models.")
+            .font(.caption).foregroundStyle(.secondary)
         if let score = view.sharpness { Text("Sharpness \(score, specifier: "%.1f") · Softest views listed first") }
-        if let overlap = view.estimatedOverlap { Text("Estimated overlap \(overlap, format: .percent)") }
+        if let overlap = view.estimatedOverlap { Text("Estimated overlap \(overlap, format: .percent.precision(.fractionLength(0)))") }
         if let similarity = view.similarity { Text("Image correlation \(similarity, specifier: "%.3f")") }
         ForEach(view.advice, id: \.self) { Text($0) }
         if let label = view.evidence.suggestedName, let confidence = view.evidence.nameConfidence {
-            Text("Suggested name · \(label) (\(confidence, format: .percent))")
+            Text("Suggested name · \(label) (\(confidence, format: .percent.precision(.fractionLength(0))))")
+            Button("Use as model name") { controller.edit(session) { $0.name = label } }
+                .disabled(controller.busy || label == session.name || ui.job != nil)
         }
         ForEach(view.evidence.subjects, id: \.instance) { subject in
-            Text("Hotspot \(subject.instance) · Foreground covers \(subject.areaFraction, format: .percent) of the image")
+            Text("Hotspot \(subject.instance) · Foreground covers \(subject.areaFraction, format: .percent.precision(.fractionLength(0))) of the image")
         }
         evidence(view.evidence, title: "Source")
     }
@@ -122,7 +139,7 @@ struct ReviewStudioView: View {
         ForEach(item.failures, id: \.self) { Text("\(title) · \($0)").foregroundStyle(LuttyTheme.warning) }
         ForEach(item.privacy.indices, id: \.self) { i in
             let flag = item.privacy[i]
-            Text("\(title) · \(flag.kind) near \(Double(flag.bounds.midX), format: .percent), \(Double(flag.bounds.midY), format: .percent)")
+            Text("\(title) · \(flag.kind) near \(Double(flag.bounds.midX), format: .percent.precision(.fractionLength(0))), \(Double(flag.bounds.midY), format: .percent.precision(.fractionLength(0)))")
         }
     }
 
@@ -143,6 +160,22 @@ struct ReviewStudioView: View {
                 ui.report = result
                 ui.selected = result.views.min { ($0.sharpness ?? .infinity) < ($1.sharpness ?? .infinity) }?.id
             } catch is CancellationError { ui.message = "Review stopped." }
+            catch { ui.message = FailureText.plainReason(for: error) }
+        }
+    }
+
+    private func exportPreview(_ id: UUID) {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.json]
+        panel.nameFieldStringValue = "Review preview.json"
+        panel.message = "Save one JPEG inside a local JSON file for external review. Visible details remain, including faces and text. Nothing is uploaded."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        ui.job = Task {
+            defer { ui.job = nil }
+            do {
+                try await SceneReview.handoff(session, selected: [id], consent: true, to: url)
+                ui.message = "Saved " + url.lastPathComponent
+            } catch is CancellationError { ui.message = "Export stopped." }
             catch { ui.message = FailureText.plainReason(for: error) }
         }
     }

@@ -129,6 +129,18 @@ Choose **Preview in Browser** before saving a site, or leave **Preview after exp
 
 Reopen work through **Media → Collections → Open 3D**. Keep the original photographs available. The private project contains the reconstruction, camera observations and links to the photographs. Check visible texture content before sharing.
 
+### Choose a 3D tool
+
+Open **Media → Collections → Open 3D** in Photo & Video. Use the tools across the top.
+
+- **Models** also accepts **From Video**. Choose a steady orbit around a stationary object. Inspect frame times, rejected views and coverage before reconstructing. Keep the movie for relinking.
+- **Review** checks the selected model locally with Apple Vision. Inspect privacy flags, subject markers, naming suggestions and gaps. A missed face or readable label can still appear in the export. Excluding a view requires a rebuild. Use **Models → Undo** to restore the previous selection. **Export this preview** saves one included JPEG in a JSON file for manual review elsewhere. Visible details remain. Lutty does not upload it.
+- **Convert** inspects GLB, glTF, OBJ, PLY or USDZ. Check the axes and pivot, supply a known width if needed, then export GLB or portable HTML. Compare sizes at different levels of detail. Conversion preserves static geometry and opaque base colour. Keep the source for animation, other material channels and original textures. USDZ needs one layer and embedded PNG or JPEG textures.
+- **Points** opens PLY, XYZ, LAS and LAZ. For compressed LAZ install LASzip locally with `brew install laszip` or use PDAL. Check the survey coordinate system before interpreting distances. Cropping and filtering change point indices. Floor and wall suggestions and the provisional OBJ are estimates.
+- **Scene** opens a furnished study. Select an object, edit its placement, finish or collision, then **Play** to try the result. Save a recipe to reuse the layout. This editor works with the supplied room and props. It cannot yet divide a scanned room into editable furniture.
+- **Gallery** combines GLBs in an offline site. Annotate and measure in the viewer, save a guide and include it when exporting the tour. For a single USDZ, render a transparent PNG or a turntable movie. **Websites** reopens recent local exports. Keep the original folders in place.
+- **Splats** is experimental. Supply an aligned Gaussian overlay and a GLB. Turn off the overlay to inspect the underlying mesh.
+
 **Guides → Sample room** in 3D exports a generated study without using project photos. Try Interactive Game, Photorealistic Exploration or Editable Assets. Game and Exploration include a website. Editable Assets exports individual files. In the web viewer, drag to look, use WASD to walk and click objects. In Game, select the chair and move it with the arrow keys. Room scanning belongs to v2.5.
 
 ## Find frames in a video

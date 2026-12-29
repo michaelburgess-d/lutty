@@ -42,9 +42,8 @@ struct SplatExperimentTests {
     }
 
     @Test func photographicFitReducesError() throws {
-        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent()
-        let photo = root.appending(path: "Samples/Fixtures/Portrait-PD-Gardner-1863.jpg")
+        // Swift can remap #filePath to a virtual source root.
+        let photo = URL(fileURLWithPath: "Samples/Fixtures/Portrait-PD-Gardner-1863.jpg")
         try #require(FileManager.default.fileExists(atPath: photo.path))
         let fit = try SplatExperiment.trial(photo: photo)
         #expect(fit.finalRMSE < fit.initialRMSE)

@@ -140,6 +140,25 @@ lutty-cli --project Dice.luttyproj spatial room Study --preset game
 - Reconstruction uses Apple Object Capture. Progress goes to stderr. Ctrl-C cancels. `--resume` reuses a completed artifact or rebuilds from saved views. Inspect surfaces and scale before delivery.
 - Use `lutty-cli help spatial` for the full inventory. Room presets are `game`, `exploration` and `assets`. The [app guide](README.md#make-a-3d-object-from-photographs) covers viewer controls and network requirements.
 
+### Work with video, models and surveys
+
+Run these examples with a Photo & Video project. Choose new output paths. See [command options](commands.md) for transforms, lighting, crop and filter settings.
+
+```sh
+lutty-cli --project Shoot.luttyproj spatial video orbit.mov --samples 48
+lutty-cli --project Shoot.luttyproj spatial mesh-inspect object.glb
+lutty-cli --project Shoot.luttyproj spatial mesh-export object.glb mobile.glb --preset mobile --lod 1
+lutty-cli --project Shoot.luttyproj spatial survey-preview scan.laz depth.png --depth
+lutty-cli --project Shoot.luttyproj spatial survey-measure scan.laz 0 10
+lutty-cli --project Shoot.luttyproj spatial level-set chair --finish oak
+lutty-cli --project Shoot.luttyproj spatial level-export Study --preset game
+lutty-cli --project Shoot.luttyproj spatial gallery-zip Tour.zip object.glb mobile.glb --guide guide.json
+```
+
+Use identical filters for inspection and measurement. Point indices start at zero and distances use source coordinates. LAZ needs local LASzip or PDAL. Use `spatial level-undo`, `level-redo`, `level-recipe` and `level-replay` for scene edits. For model recipes, use `automation validate choices.json` and `automation apply choices.json --file MOVIE_OR_FOLDER` with the project. Validation alone does not check the media.
+
+Use `spatial review-local SESSION` for suggestions or `spatial review-export SESSION evidence.json` to keep the report. Only `spatial review-handoff SESSION previews.json VIEW... --consent` packages JPEGs for external review. Choose 1–16 included view IDs. Check visible information before sharing. No service receives the file automatically.
+
 ## Preview a website
 
 Double-click portable HTML to open it offline. For a Lutty website folder or a generated Game or Exploration site, run one of the following.

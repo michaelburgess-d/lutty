@@ -3076,7 +3076,11 @@ def composite_regions_cli(cli, root):
     }
     names_its_own_file = {"frames treat", "ui screenshot"}
     copies_the_project = {"project init", "project save-as", "project spawn", "project import"}
-    other_projects_or_sources = ("collection ", "clips ", "unify ", "camera ", "photos ", "draft ", "record ")
+    # 3D commands accept Photo & Video projects only, even for a generated room.
+    cli.call("--project", package, "spatial", "room", raw / "room", "--preset", "game",
+             expected=("E_PROJECT_KIND_MISMATCH", 1), without_workspace=True)
+    assert not list(raw.iterdir())
+    other_projects_or_sources = ("collection ", "clips ", "unify ", "camera ", "photos ", "draft ", "record ", "spatial ")
     writers = {
         item["id"] for item in cli.call("help", "--all", without_workspace=True)["commands"]
         if re.search(r"\b(OUTPUT|DIRECTORY|DIR|DEST|\w*FOLDER)\b", item["usage"])

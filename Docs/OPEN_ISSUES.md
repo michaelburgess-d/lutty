@@ -4,6 +4,8 @@ This file lists what is still open. Delivered work is in [CHANGELOG.md](CHANGELO
 
 ## v2.4 trials · 29 December 2026
 
+- [Mac studio trials](../Plans/roadmaps/v2.4.0.md#mac-studio-trials--29-december-2026) still need a real handheld video, a dimensioned indoor scan and larger asset trials. Review visible content before sharing. LAZ requires local LASzip or PDAL. The scene editor uses the study and supplied props. Splats remain experimental.
+
 - [3D acceptance checks](../Plans/roadmaps/v2.4.0.md#lutty-3d-on-mac) cover the sample object and generated room. Verify physical dimensions separately. Object Capture needs supported hardware. GLB includes the base colour texture.
 
 - [The ten scenario checks](../Plans/roadmaps/v2.4.0.md#implementation-checks--28-december-2026) distinguish generated trials from real camera, display and player checks. Keep the originals until you have reviewed the result.

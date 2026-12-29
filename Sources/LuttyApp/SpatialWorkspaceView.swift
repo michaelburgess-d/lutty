@@ -95,7 +95,7 @@ struct SpatialWorkspaceView: View {
         case .splat: SplatStudioView()
         case .review:
             if let session = controller.current {
-                ReviewStudioView(session: session, model: controller.model(session))
+                ReviewStudioView(controller: controller, session: session, model: controller.model(session))
             } else {
                 ContentUnavailableView("Select a model first", systemImage: "cube")
             }

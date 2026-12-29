@@ -678,7 +678,10 @@ struct LuttyCLI {
 
     static func isReadOnlySnapshot(_ command: Invocation) -> Bool {
         let id = command.command.id
-        if readOnlySnapshotCommands.contains(id) { return true }
+        if id.hasPrefix("spatial level-") {
+            return ["spatial level-show", "spatial level-recipe", "spatial level-export"].contains(id)
+        }
+        if readOnlySnapshotCommands.contains(id) || SpatialCommands.tools.contains(where: { $0.id == id }) { return true }
         if command["dry-run"] != nil, dryRunSnapshotCommands.contains(id) { return true }
         switch id {
         case "auto bias save-from":

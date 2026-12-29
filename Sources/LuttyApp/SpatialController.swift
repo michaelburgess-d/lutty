@@ -77,6 +77,7 @@ final class SpatialController: ObservableObject {
         } catch { problem = FailureText.plainReason(for: error) }
     }
 
+    func levelChanged() { revision += 1 }
     func close() { presented = false }
     func cancel() { job?.cancel() }
     func select(_ id: UUID?) { selected = id }

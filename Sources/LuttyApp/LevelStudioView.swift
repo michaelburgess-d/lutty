@@ -8,7 +8,8 @@ struct LevelStudioView: View {
     @SpatialState private var history = LevelHistory()
     @SpatialState private var selected: String? = "chair"
     @SpatialState private var preset = SpatialPreset.game
-    @SpatialState private var preview: SitePreview? = nil
+    @EnvironmentObject private var controller: SpatialController
+    @SpatialState private var loaded = false
     @SpatialState private var message = "Generated Study · Select an object and click the plan to place its pivot."
     @SpatialState private var busy = false
     @SpatialState private var collision = false
@@ -16,10 +17,23 @@ struct LevelStudioView: View {
     private var scene: LevelRecipe { history.scene }
     private var selection: LevelRecipe.Node? { scene.nodes.first { $0.id == selected } }
 
+    private func commit(_ change: (inout LevelHistory) -> Void) {
+        guard loaded, let project = controller.project else { return }
+        var candidate = history
+        change(&candidate)
+        guard candidate != history else { return }
+        do {
+            try SpatialStore.saveLevel(candidate, replacing: history, in: project)
+            history = candidate
+            controller.levelChanged()
+            message = "Saved to project · Play to check the current scene."
+        } catch { message = FailureText.plainReason(for: error) }
+    }
+
     private func edit(_ update: (inout LevelRecipe) -> Void) {
         var next = scene
         update(&next)
-        history.apply(next)
+        commit { $0.apply(next) }
     }
 
     private func field<T>(_ key: WritableKeyPath<LevelRecipe,T>) -> Binding<T> {
@@ -39,8 +53,8 @@ struct LevelStudioView: View {
             HStack {
                 Button("Open recipe", action: open)
                 Button("Save recipe", action: save)
-                Button("Undo") { history.undo() }.disabled(!history.canUndo)
-                Button("Redo") { history.redo() }.disabled(!history.canRedo)
+                Button("Undo") { commit { $0.undo() } }.disabled(!history.canUndo)
+                Button("Redo") { commit { $0.redo() } }.disabled(!history.canRedo)
                 Spacer()
                 Button("Play", systemImage: "play.fill") { deliver(nil) }
                     .buttonStyle(.borderedProminent)
@@ -103,7 +117,15 @@ struct LevelStudioView: View {
             }
             Divider()
             Text(message).frame(maxWidth: .infinity, alignment: .leading).lineLimit(2).textSelection(.enabled)
-        }.padding(14).onDisappear { preview?.stop(); preview = nil }
+        }.padding(14).disabled(!loaded)
+        .onAppear {
+            guard let project = controller.project else { return }
+            do {
+                history = try SpatialStore.loadLevel(in: project)
+                if selection == nil { selected = scene.nodes.first?.id }
+                loaded = true
+            } catch { message = FailureText.plainReason(for: error) }
+        }
     }
 
     private func rows(_ structure: Bool) -> some View {
@@ -160,7 +182,7 @@ struct LevelStudioView: View {
                     let model = node.model
                     var layer = context
                     layer.translateBy(x: node.x, y: node.z)
-                    layer.rotate(by: .radians(-model.yaw))
+                    layer.rotate(by: .degrees(-node.yaw))
                     for box in collision ? model.collision : model.parts {
                         let s = box.size, c = box.center
                         if (node.kind == .shell || node.kind == .frame) && c[1] > 2 * node.scale { continue }
@@ -197,7 +219,7 @@ struct LevelStudioView: View {
         do {
             let recipe = try JSONDecoder().decode(LevelRecipe.self, from: Data(contentsOf: url))
             try recipe.validate()
-            history.apply(recipe)
+            commit { $0.apply(recipe) }
             selected = recipe.nodes.first?.id ?? ""
             message = url.lastPathComponent
         } catch { message = FailureText.plainReason(for: error) }
@@ -222,15 +244,13 @@ struct LevelStudioView: View {
             do {
                 if let output {
                     try await snapshot.export(mode, to: output)
+                    if mode != .assets { controller.remember(output) }
                     message = "Exported " + output.path
                 } else {
                     let temp = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
                     try await snapshot.export(mode, to: temp)
                     defer { try? FileManager.default.removeItem(at: temp) }
-                    let site = try await SitePreview.start(temp)
-                    preview?.stop()
-                    preview = site
-                    NSWorkspace.shared.open(site.url)
+                    try await controller.previewTemporary(temp)
                     message = "Playing a snapshot locally. Play again after edits."
                 }
             } catch { message = FailureText.plainReason(for: error) }

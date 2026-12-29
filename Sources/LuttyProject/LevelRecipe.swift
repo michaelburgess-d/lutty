@@ -125,7 +125,7 @@ public enum LevelError: LocalizedError {
     }
 }
 
-public struct LevelHistory: Codable, Sendable {
+public struct LevelHistory: Codable, Sendable, Equatable {
     public private(set) var scene = LevelRecipe()
     private var past = [LevelRecipe]()
     private var future = [LevelRecipe]()

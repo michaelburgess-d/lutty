@@ -92,9 +92,7 @@ struct SurveyTests {
         }
     }
 
-    private static let brooks = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-        .deletingLastPathComponent().deletingLastPathComponent()
-        .appending(path: ".build/spatial-fixtures/brooks/ept-data/0-0-0-0.laz")
+    private static let brooks = URL(fileURLWithPath: ".build/spatial-fixtures/brooks/ept-data/0-0-0-0.laz")
 
     @Test(.enabled(if: SurveyCloud.decoder != nil && FileManager.default.fileExists(atPath: SurveyTests.brooks.path),
                    "Requires PDAL or LASzip and the USGS spatial fixtures"))

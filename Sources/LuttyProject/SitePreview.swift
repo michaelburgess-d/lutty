@@ -80,9 +80,13 @@ public final class SitePreview: Sendable {
         let folder = open(root.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard folder >= 0 else { throw invalid }
         defer { close(folder) }
-        let names = directory ? ["index.html", "three.js", "model.glb", "physics.js", "viewer.js",
+        var names = directory ? ["index.html", "three.js", "model.glb", "physics.js", "viewer.js",
                                  "scene.json", "scene.glb", "room.glb", "collision.glb", "hotspots.json"]
                               : [source.lastPathComponent]
+        if directory && faccessat(folder, "gallery.json", F_OK, 0) == 0 {
+            names += ["gallery.js", "gallery.json"]
+            names += (1...100).map { "model-\($0).glb" }
+        }
         var pages = [String: Data]()
         for name in names {
             try Task.checkCancellation()

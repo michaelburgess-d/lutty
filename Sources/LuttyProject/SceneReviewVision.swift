@@ -108,7 +108,7 @@ extension SceneReview {
             for surface in part.surfaces {
                 try Task.checkCancellation()
                 textures.append(autoreleasepool {
-                    guard let source = CGImageSourceCreateWithData(surface.jpeg as CFData, nil),
+                    guard let source = CGImageSourceCreateWithData(surface.image as CFData, nil),
                           let image = thumbnail(source) else { return Evidence(failures: ["Unreadable texture."]) }
                     return privacy(VNImageRequestHandler(cgImage: image, options: [:]))
                 })

@@ -5,12 +5,13 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct MeshStudioView: View {
-    @SwiftUI.State private var source: URL?
-    @SwiftUI.State private var options = MeshOptions()
-    @SwiftUI.State private var report: MeshReport?
-    @SwiftUI.State private var busy = false
-    @SwiftUI.State private var message = ""
-    @SwiftUI.State private var result: URL?
+    @EnvironmentObject private var controller: SpatialController
+    @SpatialState private var source: URL? = nil
+    @SpatialState private var options = MeshOptions()
+    @SpatialState private var report: MeshReport? = nil
+    @SpatialState private var busy = false
+    @SpatialState private var message = ""
+    @SpatialState private var result: URL? = nil
 
     var body: some View {
         ScrollView {
@@ -159,6 +160,7 @@ struct MeshStudioView: View {
                     try MeshStudio.process(file, options: settings, to: output)
                 }.value
                 result = output
+                if let output, output.pathExtension.lowercased() == "html" { controller.remember(output) }
             } catch { message = FailureText.plainReason(for: error) }
         }
     }

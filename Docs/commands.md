@@ -498,18 +498,45 @@ Generated from `Command.all` in the `lutty-cli` contract. Run `Scripts/dev docs`
 ## spatial
 
 - `spatial export SESSION OUTPUT --preset glb|html|website`
+- `spatial gallery-png MODEL.usdz OUTPUT.png`
+- `spatial gallery-site FOLDER MODEL.glb... [--guide GUIDE.json]`
+- `spatial gallery-turntable MODEL.usdz OUTPUT.mov`
+- `spatial gallery-zip OUTPUT.zip MODEL.glb... [--guide GUIDE.json]`
 - `spatial group SESSION group|ungroup VIEW...`
 - `spatial inspect SESSION`
+- `spatial level-add KIND ID`
+- `spatial level-export OUTPUT --preset game|exploration|assets`
+- `spatial level-recipe OUTPUT.json`
+- `spatial level-redo`
+- `spatial level-remove ID`
+- `spatial level-replay RECIPE.json`
+- `spatial level-set ID [--name NAME] [--x M] [--y M] [--z M] [--yaw DEG] [--scale N] [--finish original|oak|sage|ink|plaster] [--hotspot TEXT] [--movable on|off] [--walkable on|off] [--collider on|off] [--hinge left|right]`
+- `spatial level-show`
+- `spatial level-undo`
+- `spatial level-world [--spawn-x M] [--spawn-z M] [--lamp-x M] [--lamp-y M] [--lamp-z M] [--power N] [--entry-power N]`
 - `spatial list`
+- `spatial mesh-export MODEL OUTPUT.glb|OUTPUT.html [--preset mobile|web|desktop|archive] [--lod 0|1|2] [--pivot original|centre|floor] [--scale N | --width-metres N] [--x DEGREES] [--y DEGREES] [--z DEGREES]`
+- `spatial mesh-inspect MODEL`
 - `spatial prepare [PHOTO|FOLDER...] [--name NAME]`
 - `spatial recipe SESSION OUTPUT.json`
 - `spatial reconstruct SESSION [--resume]`
 - `spatial relink SESSION FOLDER`
+- `spatial relink-video SESSION MOVIE`
 - `spatial remove SESSION`
-- `spatial replay RECIPE.json FOLDER [--name NAME] [--reconstruct]`
+- `spatial replay RECIPE.json FOLDER_OR_MOVIE [--name NAME] [--reconstruct]`
+- `spatial review-export SESSION OUTPUT.json`
+- `spatial review-handoff SESSION OUTPUT.json VIEW... --consent`
+- `spatial review-local SESSION`
 - `spatial room OUTPUT --preset game|exploration|assets`
 - `spatial select SESSION include|exclude VIEW...`
 - `spatial set SESSION [--name NAME] [--mask on|off] [--width-metres NUMBER|unknown]`
+- `spatial splat-export MESH.glb CLOUD.splat OUTPUT`
+- `spatial splat-trial PHOTO`
+- `spatial survey-inspect FILE [--crop xmin,ymin,zmin,xmax,ymax,zmax] [--voxel SIZE]`
+- `spatial survey-measure FILE INDEX0 INDEX1 [--crop BOUNDS] [--voxel SIZE]`
+- `spatial survey-mesh FILE OUTPUT.obj [--view xy|yz|zx] [--crop BOUNDS] [--voxel SIZE]`
+- `spatial survey-preview FILE OUTPUT.png [--view xy|yz|zx] [--depth] [--crop BOUNDS] [--voxel SIZE]`
+- `spatial video MOVIE [--samples COUNT] [--name NAME] [--reconstruct]`
 
 ## stream
 
