@@ -1,0 +1,309 @@
+import AppKit
+import LuttyDesignSystem
+import LuttyProject
+import SwiftUI
+
+struct SpatialWorkspaceView: View {
+    @ObservedObject var controller: SpatialController
+    @EnvironmentObject private var workspace: Workspace
+    @State private var room = false
+    @State private var exporting = false
+    @State private var focus: UUID?
+    @State private var photo = true
+    @State private var preset = SpatialPreset.glb
+    @State private var roomPreset = SpatialPreset.game
+    @State private var width = ""
+    @State private var rename = ""
+    @State private var reviewing = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            Divider()
+            if room {
+                roomGuide
+            } else if let session = controller.current {
+                HStack(spacing: 0) {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 15) {
+                            if exporting { delivery(session) }
+                            else { inspector(session) }
+                        }.padding(18).frame(maxWidth: .infinity, alignment: .leading)
+                    }.frame(width: 296)
+                    Divider()
+                    SpatialPreview(session: session, model: controller.model(session),
+                                   focus: $focus, photo: $photo)
+                        .id(session.id)
+                }
+            } else {
+                library
+            }
+            Divider()
+            footer
+        }
+        .background(LuttyTheme.panel)
+        .preferredColorScheme(.dark)
+        .tint(LuttyTheme.accent)
+        .frame(minWidth: 820, idealWidth: 1050, minHeight: 565, idealHeight: 680)
+        .onChange(of: controller.current, initial: true) { previous, next in
+            if previous?.id != next?.id || previous?.artifactID != next?.artifactID {
+                photo = next?.artifactID == nil
+                exporting = false
+                reviewing = false
+            }
+            if previous?.id != next?.id || !(next?.views.contains { $0.id == focus } ?? false) {
+                focus = nil
+            }
+            width = savedWidth(next)
+            rename = next?.name ?? ""
+        }
+        .onChange(of: workspace.activeProject?.packageURL) { _, _ in controller.close() }
+        .alert("3D", isPresented: Binding(get: { controller.problem != nil }, set: {
+            if !$0 { controller.problem = nil }
+        })) { Button("OK") { controller.problem = nil } } message: { Text(controller.problem ?? "") }
+    }
+
+    private var header: some View {
+        HStack(spacing: 16) {
+            Button("Media", systemImage: "chevron.left") { controller.close() }
+                .keyboardShortcut(.cancelAction)
+            Divider().frame(height: 18)
+            Button("3D", systemImage: "cube") {
+                room = false
+                exporting = false
+            }.foregroundStyle(room || exporting ? Color.secondary : LuttyTheme.accent)
+            if controller.current != nil && !room {
+                Button("Export", systemImage: "square.and.arrow.up") { exporting = true }
+                    .disabled(controller.current?.artifactID == nil)
+                    .foregroundStyle(exporting ? LuttyTheme.accent : Color.secondary)
+            }
+            Spacer()
+            if !room {
+                Button("Undo", systemImage: "arrow.uturn.backward", action: controller.undo)
+                    .keyboardShortcut("z").disabled(!controller.canUndo)
+                Button("Redo", systemImage: "arrow.uturn.forward", action: controller.redo)
+                    .keyboardShortcut("z", modifiers: [.command, .shift]).disabled(!controller.canRedo)
+            }
+            Button("Collections", systemImage: "square.stack") {
+                room = false
+                controller.select(nil)
+            }
+            Menu("Guides") {
+                Button("Sample room · Experimental") { room = true }
+            }.fixedSize()
+        }.buttonStyle(.plain).padding(16)
+    }
+
+    private var footer: some View {
+        HStack {
+            if controller.busy {
+                if let progress = controller.progress {
+                    ProgressView(value: progress).frame(width: 100)
+                    Text(progress, format: .percent.precision(.fractionLength(0))).monospacedDigit()
+                } else { ProgressView().controlSize(.small) }
+                Text(controller.status).lineLimit(1)
+                Spacer()
+                Text("Continue in Activity").foregroundStyle(.secondary)
+                Button("Cancel", action: controller.cancel)
+            } else {
+                Label("On this Mac", systemImage: "desktopcomputer").foregroundStyle(.secondary)
+                Spacer()
+                Text(controller.status).lineLimit(1)
+                if let url = controller.output {
+                    Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                }
+            }
+        }.font(.callout).padding(.horizontal, 16).frame(height: 44)
+    }
+
+    private var library: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack {
+                Text("3D Models").font(LuttyTheme.titleFont)
+                Spacer()
+                Button("New Model…", systemImage: "plus") { controller.choosePhotos(addingTo: nil) }
+                    .buttonStyle(.borderedProminent).disabled(controller.busy)
+            }
+            if controller.sessions.isEmpty {
+                ContentUnavailableView("Start with overlapping photos", systemImage: "cube.transparent",
+                    description: Text("Select photos in Media or choose New Model to review a set of views."))
+            } else {
+                ScrollView {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 205), spacing: 16)], spacing: 16) {
+                        ForEach(controller.sessions) { session in
+                            Button { controller.select(session.id) } label: {
+                                VStack(alignment: .leading, spacing: 0) {
+                                    if let url = session.inputs.first ?? session.views.first?.url {
+                                        SpatialPhoto(url: url, tile: true).frame(height: 132).clipped()
+                                    }
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(session.name).font(.headline).lineLimit(1)
+                                        Text("\(session.inputs.count) views · \(session.artifactID == nil ? "Sources" : "Model ready")")
+                                            .foregroundStyle(.secondary)
+                                    }.padding(12)
+                                }.frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(LuttyTheme.elevated, in: RoundedRectangle(cornerRadius: 10))
+                                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                            }.buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+        }.padding(24).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    @ViewBuilder private func inspector(_ session: SpatialSession) -> some View {
+        Picker("Inspect", selection: $photo) {
+            Text("Source Photos").tag(true)
+            Text("Reconstruction").tag(false)
+        }.labelsHidden().pickerStyle(.segmented)
+        HStack {
+            TextField("Model name", text: $rename).textFieldStyle(.plain).font(LuttyTheme.titleFont)
+            if rename != session.name {
+                Button("Save") { controller.edit(session) { $0.name = rename } }
+                    .disabled(rename.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || controller.busy)
+            }
+        }
+        LabeledContent("Views in use", value: "\(session.inputs.count) / \(session.views.count)")
+        ProgressView(value: Double(session.inputs.count), total: Double(max(1, session.views.count)))
+        if photo {
+            sources(session)
+        } else {
+            Text("Orbit the model to check seams, holes and hidden surfaces. Compare it with an excluded photo.")
+                .foregroundStyle(.secondary)
+            scale(session)
+            Button("Review source views") { photo = true }
+            if session.artifactID != nil {
+                Button("Export Model…", systemImage: "square.and.arrow.up") { exporting = true }
+                    .buttonStyle(.borderedProminent)
+            }
+        }
+        Divider()
+        DisclosureGroup("Local review", isExpanded: $reviewing) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("\(session.views.count - session.inputs.count) excluded · \(session.views.filter { $0.reason != nil }.count) flagged")
+                ForEach(session.views.filter { $0.reason != nil }) { view in
+                    Button(view.url.lastPathComponent + " · " + (view.reason ?? "")) {
+                        focus = view.id
+                        photo = true
+                    }.buttonStyle(.link)
+                }
+                Text("Coverage is unverified. Check the top, base and back for missing angles.")
+                    .foregroundStyle(.secondary)
+            }.padding(.top, 6)
+        }
+        Toggle("Mask background", isOn: Binding(get: { session.mask }, set: { value in
+            controller.edit(session, rebuild: true) { $0.mask = value }
+        })).disabled(controller.busy)
+        Button(session.artifactID == nil ? "Build Model" : "Rebuild Model", systemImage: "cube") {
+            controller.rebuild(session)
+        }.buttonStyle(.borderedProminent).keyboardShortcut(.return, modifiers: .command)
+            .disabled(controller.busy || session.inputs.isEmpty)
+        if session.artifactID != nil {
+            Text("Changing inputs or masking requires a rebuild. Undo restores the previous model.")
+                .font(.callout).foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder private func sources(_ session: SpatialSession) -> some View {
+        ForEach(session.warnings.indices, id: \.self) { index in
+            Label(session.warnings[index], systemImage: "exclamationmark.triangle")
+                .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+        }
+        Button("Add Views…", systemImage: "plus") { controller.choosePhotos(addingTo: session) }
+            .disabled(controller.busy)
+        Divider()
+        if let source = session.views.first(where: { $0.id == focus }) ?? session.views.first {
+            Text(source.url.lastPathComponent).font(.headline).textSelection(.enabled)
+            if let reason = source.reason { Text(reason).foregroundStyle(.orange) }
+            Toggle("Use this view", isOn: Binding(get: { source.included }, set: { value in
+                controller.edit(session, rebuild: true) { updated in
+                    if let index = updated.views.firstIndex(where: { $0.id == source.id }) {
+                        updated.views[index].included = value
+                    }
+                }
+            })).disabled(controller.busy)
+            DisclosureGroup("Photo details") {
+                if let score = source.sharpness { LabeledContent("Sharpness", value: score.formatted()) }
+                if let group = source.group {
+                    LabeledContent("In exposure group", value: String(session.views.filter { $0.group == group }.count))
+                }
+                ForEach(source.metadata.keys.sorted(), id: \.self) { key in
+                    LabeledContent(key, value: source.metadata[key] ?? "")
+                }
+                Button("Show Original") { NSWorkspace.shared.activateFileViewerSelecting([source.url]) }
+            }
+        }
+    }
+
+    private func savedWidth(_ session: SpatialSession?) -> String {
+        session?.widthMetres.map {
+            ($0 * 100).formatted(.number.grouping(.never).precision(.fractionLength(0...8)))
+        } ?? ""
+    }
+
+    @ViewBuilder private func scale(_ session: SpatialSession) -> some View {
+        LabeledContent("Scale", value: session.widthMetres.map { "\(($0 * 100).formatted()) cm" } ?? "Unknown")
+        HStack {
+            TextField("Full width", text: $width)
+            Text("cm")
+            let cm = try? Double(width, format: .number)
+            Button("Set") {
+                if let cm { controller.edit(session) { $0.widthMetres = cm / 100 } }
+            }.disabled(controller.busy || cm?.isFinite != true || (cm ?? 0) <= 0)
+            if session.widthMetres != nil {
+                Button("Clear") { controller.edit(session) { $0.widthMetres = nil } }.disabled(controller.busy)
+            }
+        }
+        if width != savedWidth(session) {
+            HStack {
+                Text("Width not applied").foregroundStyle(.orange)
+                Button("Revert") { width = savedWidth(session) }
+            }
+        }
+        Text("Use the full model width along its X axis. Scale applies to the exported model.")
+            .font(.callout).foregroundStyle(.secondary)
+    }
+
+    @ViewBuilder private func delivery(_ session: SpatialSession) -> some View {
+        Button("Back to model", systemImage: "chevron.left") { exporting = false }
+        Text("Export model").font(LuttyTheme.titleFont)
+        choice(.glb, "3D Model · GLB", "One file for other apps", $preset)
+        choice(.website, "Website · Three.js", "Model and orbit viewer", $preset)
+        Divider()
+        scale(session)
+        LabeledContent("Original photos", value: "Excluded")
+        Button("Export…") { controller.export(preset, session: session) }
+            .buttonStyle(.borderedProminent).disabled(controller.busy || width != savedWidth(session))
+    }
+
+    private var roomGuide: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Label("Experimental", systemImage: "flask").foregroundStyle(.orange)
+            Text("Sample room").font(LuttyTheme.titleFont)
+            Text("Explore a generated scene. This export uses no photos from your project.")
+                .foregroundStyle(.secondary)
+            choice(.game, "Interactive Game", "Spawn, controls and collision", $roomPreset)
+            choice(.exploration, "Photorealistic Exploration", "Static mesh and hotspots", $roomPreset)
+            choice(.assets, "Editable Assets", "Separate models and pivots", $roomPreset)
+            Button("Export Sample Room…") { controller.export(roomPreset) }
+                .buttonStyle(.borderedProminent).disabled(controller.busy)
+        }.frame(width: 420).frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func choice(_ value: SpatialPreset, _ title: String, _ detail: String,
+                        _ selection: Binding<SpatialPreset>) -> some View {
+        let active = selection.wrappedValue == value
+        return Button { selection.wrappedValue = value } label: {
+            HStack(spacing: 12) {
+                Image(systemName: active ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(active ? LuttyTheme.accent : .secondary)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title).font(.headline)
+                    Text(detail).foregroundStyle(.secondary)
+                }
+                Spacer()
+            }.padding(12).background(LuttyTheme.elevated, in: RoundedRectangle(cornerRadius: 9))
+        }.buttonStyle(.plain)
+    }
+}
