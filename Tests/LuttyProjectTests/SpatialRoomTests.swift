@@ -55,6 +55,71 @@ struct SpatialRoomTests {
         #expect(try number("partition") < 0.7)
     }
 
+    @Test(arguments: [false, true])
+    func editedDoor(_ right: Bool) async throws {
+        let folder = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var history = LevelHistory()
+        var scene = history.scene
+        let door = try #require(scene.nodes.firstIndex { $0.kind == .door })
+        scene.nodes[door].rightHinge = right
+        scene.nodes[door].name = "Reading room"
+        let chair = try #require(scene.nodes.firstIndex { $0.kind == .chair })
+        scene.nodes[chair].yaw = 45
+        scene.nodes[chair].scale = 1.2
+        history.apply(scene)
+        history.undo()
+        #expect(history.scene == LevelRecipe())
+        history.redo()
+        try await history.scene.export(.game, to: folder)
+        for file in ["scene.glb", "collision.glb"] {
+            let bytes = try Data(contentsOf: folder.appendingPathComponent(file))
+            try #require(bytes.count >= 20)
+            let length = bytes.withUnsafeBytes { Int($0.loadUnaligned(fromByteOffset: 12, as: UInt32.self)) }
+            try #require(length <= bytes.count - 20)
+            let doc = try JSONSerialization.jsonObject(with: bytes[20..<(20 + length)])
+            let glb = try #require(doc as? [String: Any])
+            let roots = try #require(glb["nodes"] as? [[String: Any]])
+            let hinge = try #require(roots.first { $0["name"] as? String == "door" })
+            #expect(hinge["translation"] as? [Double] == [right ? 0.66 : -0.66, 0, 1])
+            let seat = try #require(roots.first { $0["name"] as? String == "chair" })
+            let rotation = try #require(seat["rotation"] as? [Double])
+            #expect(rotation == [0, sin(Double.pi/8), 0, cos(Double.pi/8)])
+        }
+        let context = try #require(JSContext())
+        context.evaluateScript(try String(contentsOf: folder.appendingPathComponent("physics.js"), encoding: .utf8))
+        let json = try String(contentsOf: folder.appendingPathComponent("scene.json"), encoding: .utf8)
+        context.evaluateScript("""
+        const scene = \(json);
+        const {feet,step,toggle} = studyPhysics(scene);
+        const door = scene.objects.find(o=>o.id==='door');
+        const chair = scene.objects.find(o=>o.id==='chair');
+        function walk() { for(let i=0;i<40;i++) step(0,-0.05); }
+        walk();
+        const blocked = feet[2];
+        const opened = toggle(door);
+        walk();
+        const through = feet[2];
+        const moved = chair.position[0];
+        step(0.05,0,true);
+        """)
+        #expect(context.exception == nil)
+        #expect(context.evaluateScript("blocked > 1.24 && opened && through < 0")?.toBool() == true)
+        #expect(context.evaluateScript("chair.position[0] > moved")?.toBool() == true)
+        #expect(context.evaluateScript("door.name")?.toString() == "Reading room")
+        #expect(context.evaluateScript("door.position[0]")?.toDouble() == (right ? 0.66 : -0.66))
+        #expect(context.evaluateScript("door.yaw")?.toDouble() == (right ? -Double.pi/2 : Double.pi/2))
+    }
+
+    @Test func blockedSpawnLeavesNoPackage() async throws {
+        let folder = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var scene = LevelRecipe()
+        scene.spawnZ = 1
+        await #expect(throws: LevelError.self) { try await scene.export(.game, to: folder) }
+        #expect(!FileManager.default.fileExists(atPath: folder.path))
+    }
+
     @Test func standaloneGeometry() async throws {
         let folder = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }

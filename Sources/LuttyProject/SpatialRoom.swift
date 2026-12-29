@@ -1,12 +1,13 @@
 #if os(macOS)
 import Foundation
+import JavaScriptCore
 
 /// The Study is synthetic. No project inputs or source paths enter its package.
 public enum SpatialRoom {
     public struct Box: Encodable, Sendable {
         public let center, size: [Double]
         public let finish: String
-        let walkable: Bool
+        public let walkable: Bool
 
         init(_ x: Double, _ y: Double, _ z: Double, _ w: Double, _ h: Double, _ d: Double,
              _ finish: String = "plaster", walkable: Bool = false) {
@@ -22,7 +23,9 @@ public enum SpatialRoom {
         public let position: [Double]
         public let parts, simple, collision: [Box]
 
-        var bounds: [[Double]] {
+        var yaw = 0.0
+
+        public var bounds: [[Double]] {
             let low = (0..<3).map { axis in
                 parts.map { $0.center[axis] - $0.size[axis] / 2 }.min() ?? 0
             }
@@ -78,6 +81,10 @@ public enum SpatialRoom {
     }
 
     public static func save(preset: SpatialPreset, to output: URL) async throws {
+        try await save(preset: preset, to: output, level: nil)
+    }
+
+    static func save(preset: SpatialPreset, to output: URL, level: LevelRecipe?) async throws {
         guard [.game, .exploration, .assets].contains(preset) else { throw CocoaError(.featureUnsupported) }
         let files = FileManager.default
         let stage = output.deletingLastPathComponent().appendingPathComponent(".study-\(UUID())")
@@ -89,21 +96,35 @@ public enum SpatialRoom {
         func json(_ value: Any, _ name: String) throws {
             try write(JSONSerialization.data(withJSONObject: value, options: [.prettyPrinted, .sortedKeys]), name)
         }
-        let items = study
+        let items = level?.nodes.map { node in
+            var item = node.model
+            // Fixed exploration packages leave interactive doors open for the tour.
+            if preset == .exploration, node.kind == .door, node.movable {
+                item.yaw += node.rightHinge ? -.pi / 2 : .pi / 2
+            }
+            return item
+        } ?? study
+        if let level { try write(JSONEncoder().encode(level), "level.json") }
         let maps = try materialMaps()
         var objects = [[String: Any]]()
-        var surfaces = [[String: [Double]]]()
+        var surfaces = [[String: Any]]()
         for item in items {
             try Task.checkCancellation()
             let bounds = item.bounds
+            let node = level?.nodes.first { $0.id == item.id }
             for box in item.collision where box.walkable {
-                let center = zip(box.center, item.position).map { $0.0 + $0.1 }
-                surfaces.append(["center": center, "size": box.size])
+                var center = zip(box.center, item.position).map { $0.0 + $0.1 }
+                let c = cos(item.yaw), s = sin(item.yaw)
+                center[0] = item.position[0] + c * box.center[0] + s * box.center[2]
+                center[2] = item.position[2] - s * box.center[0] + c * box.center[2]
+                surfaces.append(["yaw": item.yaw, "center": center, "size": box.size])
             }
             var object: [String: Any] = [
                 "id": item.id, "position": item.position, "pivot": [0,0,0], "localBounds": bounds,
                 "dimensions": zip(bounds[1], bounds[0]).map { $0.0 - $0.1 },
-                "movable": preset == .game && item.id == "chair",
+                "name": node?.name ?? item.id, "yaw": item.yaw,
+                "hinge": node?.kind == .door ? (node?.rightHinge == true ? -1 : 1) : 0,
+                "movable": preset == .game && (node?.movable ?? (item.id == "chair")),
                 "colliders": try JSONSerialization.jsonObject(with: JSONEncoder().encode(item.collision))
             ]
             if preset == .assets {
@@ -119,6 +140,12 @@ public enum SpatialRoom {
             "preset": preset.rawValue, "units": "metres", "axes": "right-handed Y up, forward -Z",
             "objects": objects, "generated": true, "splats": false, "bakedLighting": false
         ]
+        if let level {
+            manifest["recipe"] = "level.json"
+            manifest["lamp"] = [level.lampX,level.lampY,level.lampZ]
+            manifest["power"] = level.power
+            manifest["entryPower"] = level.entryPower
+        }
         if preset == .assets {
             manifest["baseColorMaps"] = maps.keys.sorted().map { $0 + ".png" }
             for (name, data) in maps { try write(data, name + ".png") }
@@ -127,10 +154,15 @@ public enum SpatialRoom {
             let mesh = preset == .game ? "scene.glb" : "room.glb"
             manifest["mesh"] = mesh
             manifest["collision"] = "collision.glb"
-            manifest["spawn"] = [0,0,3]
+            manifest["spawn"] = [level?.spawnX ?? 0, 0, level?.spawnZ ?? 3]
             manifest["player"] = ["radius": 0.24, "height": 1.8, "eye": 1.58]
             manifest["walkable"] = surfaces
-            if preset == .exploration {
+            if let level {
+                let spots = level.nodes.filter { !$0.hotspot.isEmpty }.map { ($0.id, $0.hotspot) }
+                try json(Dictionary(uniqueKeysWithValues: spots), "hotspots.json")
+                manifest["hotspots"] = "hotspots.json"
+                manifest["spawn"] = try checkedSpawn(manifest)
+            } else if preset == .exploration {
                 manifest["hotspots"] = "hotspots.json"
                 try json(["door": "Study entrance · 1.4 m wide", "desk": "Writing desk · oak and steel",
                           "chair": "Oak chair · slatted back"], "hotspots.json")
@@ -146,14 +178,23 @@ public enum SpatialRoom {
             Generated Study · mesh only, no scan or splats. Preview offline with lutty-cli preview . or serve this folder with
             python3 -m http.server 8000 --bind 127.0.0.1
             Open http://127.0.0.1:8000/ in a WebGL 2 browser. Three.js is included.
-            Walk forward through the 1.4 × 2.2 m opening over the 3 cm sill to the desk.
+            WASD walks. Drag to look. In Game click hinged doors or select movable props and use arrows.
             The upright capsule (radius 24 cm, height 1.8 m) stands on the highest walkable
             top underfoot. Subtract solid colliders with capsule clearance from these surfaces.
-            Positions are floor pivots. Bounds and collider centres are local to each pivot.
+            Positions are floor or hinge pivots. Yaw is in radians. Bounds and collider centres are local to each pivot.
             """.utf8), "README.txt")
         }
         try Task.checkCancellation()
         try files.moveItem(at: stage, to: output)
+    }
+    private static func checkedSpawn(_ manifest: [String: Any]) throws -> [Double] {
+        guard let context = JSContext() else { throw LevelError.spawn }
+        let data = try JSONSerialization.data(withJSONObject: manifest)
+        context.setObject(String(decoding: data, as: UTF8.self), forKeyedSubscript: "payload" as NSString)
+        context.evaluateScript(physics)
+        guard let feet = context.evaluateScript("studyPhysics(JSON.parse(payload)).start()")?.toArray() as? [Double],
+              feet.count == 3 else { throw LevelError.spawn }
+        return feet
     }
 }
 #endif

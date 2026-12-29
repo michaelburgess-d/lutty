@@ -84,9 +84,11 @@ extension SpatialRoom {
                 children.append(nodes.count)
                 nodes.append(["mesh": indices[name]!, "translation": box.center, "scale": box.size])
             }
+            if children.isEmpty { continue }
+            let angle = local ? 0 : item.yaw / 2
             roots.append(nodes.count)
             nodes.append(["name": item.id, "extras": ["id": item.id], "children": children,
-                          "translation": local ? [0,0,0] : item.position])
+                          "rotation": [0, sin(angle), 0, cos(angle)], "translation": local ? [0,0,0] : item.position])
         }
         var document: JSON = [
             "asset": ["version": "2.0", "generator": "Lutty Study"], "scene": 0,
