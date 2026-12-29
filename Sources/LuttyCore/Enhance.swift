@@ -508,16 +508,32 @@ public enum Enhance {
         if source.pathExtension.lowercased() == "arw", estimatedSteps.contains(.tone),
            let index = outcomes.firstIndex(where: { $0.step == .tone }) {
             let tone = outcomes[index]
+            var updated = tone
             let note: String
             do {
                 let check = try await analyzers.rawExposureCheck(source, after)
-                note = check.side == nil ? "" : " In the SDR preview, " + check.summary.prefix(1).lowercased() + String(check.summary.dropFirst())
+                // ExposureCheck has rendered this exact slider value and found
+                // texture without losing shadows. Preserve Personal Auto and
+                // never darken the entire frame to rescue a bright patch.
+                if check.side == .bright, let fix = check.fix, fix.control == .highlights,
+                   estimatedControls.contains(.highlights), effectiveOptions.autoBias?.filtered(to: [.highlights]) == nil,
+                   after.autoBias?.filtered(to: [.highlights]) == nil, fix.value < after.picture.highlights,
+                   let slot = unbiasedSteps.firstIndex(where: { $0.0 == .tone }) {
+                    after.picture.highlights = fix.value
+                    unbiasedSteps[slot].1.highlights = fix.value
+                    let fields = EnhanceStep.tone.transferringChanges(from: grade, to: after, into: grade)?.fields ?? []
+                    updated = .init(.tone, fields.isEmpty ? .ok : .applied,
+                                    "Recovered bright detail in the SDR preview with \(fix.title).", changed: fields)
+                    note = ""
+                } else {
+                    note = check.side == nil ? "" : " In the SDR preview, " + check.summary.prefix(1).lowercased() + String(check.summary.dropFirst())
+                }
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
                 note = " Couldn’t check for lost detail."
             }
-            outcomes[index] = .init(.tone, tone.state, tone.summary + note, changed: tone.changed)
+            outcomes[index] = .init(.tone, updated.state, updated.summary + note, changed: updated.changed)
         }
         try Task.checkCancellation()
         let finalUnbiased: PictureAdjustments?

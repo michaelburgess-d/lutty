@@ -8,6 +8,7 @@ package struct BracketProof {
         package let dx, dy: Float
         package let confidence: Float
         package let measuredRatio: Float
+        package var angle: Float = 0
     }
 
     package let comparison: CIImage
@@ -32,7 +33,7 @@ package struct BracketProof {
             }
             let measured = try measuredRatio(match.pixels, reference: reference, expected: ratio)
             return (match.pixels, Registration(dx: match.dx, dy: match.dy, confidence: match.confidence,
-                                               measuredRatio: measured))
+                                               measuredRatio: measured, angle: match.angle))
         }
         let (dark, a) = try register(short, ratio: shortRatio)
         let (bright, b) = try register(long, ratio: longRatio)

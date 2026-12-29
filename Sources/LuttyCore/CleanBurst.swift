@@ -48,7 +48,7 @@ package enum CleanBurst {
             ) else {
                 throw LuttyError.message("Could not align frame \(i + 1). Use the single RAW.")
             }
-            let sampler = BracketAlignment.Sampler(offset: SIMD2(match.dx, match.dy), width: width, height: height)
+            let sampler = BracketAlignment.Sampler(offset: SIMD2(match.dx, match.dy), width: width, height: height, angle: match.angle)
             left = max(left, sampler.columns.lowerBound)
             right = min(right, sampler.columns.upperBound)
             top = max(top, sampler.rows.lowerBound)
@@ -102,7 +102,23 @@ package enum CleanBurst {
             for x in columns {
                 let p = y * width + x
                 let difference = pixels[p] - reference[p]
-                if magnitude(difference) <= limit {
+                let error = magnitude(difference)
+                if difference.x.isFinite && error <= limit {
+                    // Low-contrast parallax can fall inside the single-pixel
+                    // noise allowance. A persistent signed residual across a
+                    // patch is stronger evidence than one noisy sample.
+                    if error > limit * 0.5, x > 0, x + 1 < width, y > 0, y + 1 < height {
+                        var residual = RGB.zero
+                        for row in (y - 1)...(y + 1) {
+                            for q in (row * width + x - 1)...(row * width + x + 1) {
+                                residual += pixels[q] - reference[q]
+                            }
+                        }
+                        if magnitude(residual) > 9 * limit * 0.5 {
+                            moving[p] = true
+                            continue
+                        }
+                    }
                     delta[p] += difference
                 } else {
                     // Protect the entire colour sample and a wider portrait

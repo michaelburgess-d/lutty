@@ -62,6 +62,52 @@ struct BracketDecoderTests {
         #expect(proof.long.dx == 0 && proof.long.dy == 0)
     }
 
+    @Test(.fastTest, arguments: [Float(-0.018), Float(0.014)])
+    func handheldWindowWithForegroundParallax(angle: Float) throws {
+        typealias Burst = RawBurstDevelopment
+        let w = 160, h = 112
+        // Analytic scene, sampled independently at each camera pose. The
+        // foreground moves across a strip boundary, outside the fitted plane.
+        func frame(_ ratio: Float, roll: Float) -> [Burst.Pixel] {
+            var pixels: [Burst.Pixel] = []
+            for y in 0..<h {
+                for x in 0..<w {
+                    let u = Float(x) - 79.5, v = Float(y) - 55.5
+                    let a = cos(roll) * u + sin(roll) * v
+                    let b = cos(roll) * v - sin(roll) * u
+                    var light = 0.13 + 0.04 * sin(0.19 * a + 0.002 * b * b)
+                    light += 0.045 * cos(0.26 * b - 0.001 * a * a)
+                    if b < -32 { light = 2 + 0.6 * sin(0.25 * a) }
+                    if abs(a - (roll == 0 ? 10 : 17)) < 5 && abs(b) < 14 { light = 0.7 }
+                    let value = Float16(min(1, light * ratio))
+                    pixels.append(Burst.Pixel(value, value, value, 1))
+                }
+            }
+            return pixels
+        }
+        let frames = [frame(1, roll: 0), frame(0.25, roll: angle), frame(4, roll: 0)]
+        let decoded = frames.map { $0.map(Burst.rgb) }
+        let proof = try BracketProof.compare(short: decoded[1], reference: decoded[0], long: decoded[2],
+                                             width: w, height: h, shortRatio: 0.25, longRatio: 4)
+        #expect(abs(proof.short.angle - angle) < 0.002)
+        let plan = Burst.Plan(reference: 0, ratios: [1, 0.25, 4], offsets: [.zero, .zero, .zero],
+                              width: w, height: h, angles: [0, proof.short.angle, 0])
+        let (master, _, angles) = try Burst.render(frames, width: w, height: h, plan: plan, stripRows: 8)
+        #expect(abs(angles[1] - angle) < 0.002)
+        let renderer = try BracketDecoder.Renderer()
+        let result = try renderer.native(master, width: w, height: h)
+        let display = try renderer.native(proof.comparison, width: 2 * w, height: h)
+        for x in [87, 99] {
+            #expect(result[56 * w + x] == frames[0][56 * w + x])
+        }
+        for x in stride(from: 8, to: w - 8, by: 7) {
+            let expected = 2 + 0.6 * sin(0.25 * (Float(x) - 79.5))
+            let value = Float(result[10 * w + x].x)
+            #expect(abs(value - expected) < 0.05)
+            #expect(abs(Float(display[21 * w + x].x) - (1 - 0.25 / value)) < 0.005)
+        }
+    }
+
     @Test(.fastTest)
     func fractionalShiftRecoversWindowDetailAcrossStrips() throws {
         typealias Burst = RawBurstDevelopment
@@ -89,7 +135,7 @@ struct BracketDecoderTests {
         #expect(abs(proof.short.dy + 0.25) <= 0.0625)
         let plan = Burst.Plan(reference: 0, ratios: [1, 0.25, 4], offsets: [.zero, SIMD2(0.75, -0.125), .zero],
                               width: w / 2, height: h / 2)
-        let (master, offsets) = try Burst.render(frames, width: w, height: h, plan: plan, stripRows: 3)
+        let (master, offsets, _) = try Burst.render(frames, width: w, height: h, plan: plan, stripRows: 3)
         let renderer = try BracketDecoder.Renderer()
         let pixels = try renderer.native(master, width: w, height: h)
         let comparison = try renderer.native(proof.comparison, width: w * 2, height: h)
@@ -132,7 +178,7 @@ struct BracketDecoderTests {
         native[1][6 * w + 10] = Burst.Pixel(0.8, 0.8, 0.8, 1)
         let plan = Burst.Plan(reference: 0, ratios: [1, 0.25, 4], offsets: [.zero, .zero, .zero],
                               width: w, height: h)
-        let (master, _) = try Burst.render(native, width: w, height: h, plan: plan, stripRows: 6)
+        let (master, _, _) = try Burst.render(native, width: w, height: h, plan: plan, stripRows: 6)
         let renderer = try BracketDecoder.Renderer()
         let pixels = try renderer.native(master, width: w, height: h)
         #expect(pixels[0].x == 2)
