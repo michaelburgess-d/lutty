@@ -7,6 +7,7 @@ struct SpatialWorkspaceView: View {
     @ObservedObject var controller: SpatialController
     @EnvironmentObject private var workspace: Workspace
     @SpatialState private var room = false
+    @SpatialState private var previewAfter = true
     @SpatialState private var exporting = false
     @SpatialState private var focus: UUID? = nil
     @SpatialState private var photo = true
@@ -114,6 +115,13 @@ struct SpatialWorkspaceView: View {
                 Label("On this Mac", systemImage: "desktopcomputer").foregroundStyle(.secondary)
                 Spacer()
                 Text(controller.status).lineLimit(1)
+                if controller.preview != nil {
+                    Button("Open Browser", action: controller.openPreview)
+                    Button("Copy URL", action: controller.copyPreviewURL)
+                    Button("Stop", action: controller.stopPreview)
+                } else if controller.exportedSite != nil {
+                    Button("Preview in Browser", action: controller.previewExport)
+                }
                 if let url = controller.output {
                     Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
                 }
@@ -126,6 +134,8 @@ struct SpatialWorkspaceView: View {
             HStack {
                 Text("3D Models").font(LuttyTheme.titleFont)
                 Spacer()
+                Button("Preview Website…", systemImage: "safari", action: controller.choosePreview)
+                    .disabled(controller.busy)
                 Button("New Model…", systemImage: "plus") { controller.choosePhotos(addingTo: nil) }
                     .buttonStyle(.borderedProminent).disabled(controller.busy)
             }
@@ -286,12 +296,21 @@ struct SpatialWorkspaceView: View {
         Button("Back to model", systemImage: "chevron.left") { exporting = false }
         Text("Export model").font(LuttyTheme.titleFont)
         choice(.glb, "3D Model · GLB", "One file for other apps", $preset)
-        choice(.website, "Website · Three.js", "Model and orbit viewer", $preset)
+        choice(.html, "Portable HTML", "One file · Double-click to open offline", $preset)
+        choice(.website, "Website Folder", "Editable Three.js site · Works offline", $preset)
         Divider()
         scale(session)
         LabeledContent("Original photos", value: "Excluded")
-        Button("Export…") { controller.export(preset, session: session) }
-            .buttonStyle(.borderedProminent).disabled(controller.busy || width != savedWidth(session))
+        if preset != .glb {
+            Toggle("Preview after export", isOn: $previewAfter)
+        }
+        HStack {
+            if preset != .glb {
+                Button("Preview in Browser") { controller.previewSite(preset, session: session) }
+            }
+            Button("Export…") { controller.export(preset, session: session, previewAfter: previewAfter) }
+                .buttonStyle(.borderedProminent)
+        }.disabled(controller.busy || width != savedWidth(session))
     }
 
     private var roomGuide: some View {
@@ -303,9 +322,13 @@ struct SpatialWorkspaceView: View {
             choice(.game, "Interactive Game", "Spawn, controls and collision", $roomPreset)
             choice(.exploration, "Photorealistic Exploration", "Static mesh and hotspots", $roomPreset)
             choice(.assets, "Editable Assets", "Separate models and pivots", $roomPreset)
-            Button("Export Sample Room…") { controller.export(roomPreset) }
+            if roomPreset != .assets {
+                Toggle("Preview after export", isOn: $previewAfter)
+                Button("Preview in Browser") { controller.previewSite(roomPreset) }.disabled(controller.busy)
+            }
+            Button("Export Sample Room…") { controller.export(roomPreset, previewAfter: previewAfter) }
                 .buttonStyle(.borderedProminent).disabled(controller.busy)
-            Text("Drag to orbit the cutaway. Export to test the full scene.")
+            Text("Drag to orbit the cutaway. Preview a site to walk through it.")
                 .font(.callout).foregroundStyle(.secondary)
         }.padding(16).frame(width: 320)
     }

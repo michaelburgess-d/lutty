@@ -13,6 +13,9 @@ final class SpatialController: ObservableObject {
     @Published private(set) var sessions: [SpatialSession] = []
     @Published private(set) var selected: UUID?
     @Published private(set) var output: URL?
+    @Published private(set) var preview: SitePreview?
+    private var outputIsSite = false
+    var exportedSite: URL? { outputIsSite ? output : nil }
     @Published var problem: String?
     private(set) var project: URL?
     @Published private(set) var revision = 0
@@ -33,6 +36,7 @@ final class SpatialController: ObservableObject {
     func open(project url: URL, urls: [URL]) {
         let root = url.standardizedFileURL
         if project != root {
+            stopPreview()
             project = root
             sessions = []
             selected = nil
@@ -146,6 +150,7 @@ final class SpatialController: ObservableObject {
             }
             do {
                 try Task.checkCancellation()
+                guard project == root else { throw CancellationError() }
                 let message = try await operation(root, id)
                 status = project == root ? message : "3D job finished in another project"
             }
@@ -219,25 +224,100 @@ final class SpatialController: ObservableObject {
         return try? SpatialStore.artifact(id, in: project)
     }
 
-    func export(_ preset: SpatialPreset, session: SpatialSession? = nil) {
+    func stopPreview() {
+        preview?.stop()
+        preview = nil
+        if status == "Preview running in Activity" { status = "" }
+    }
+
+    func openPreview() {
+        if let preview { NSWorkspace.shared.open(preview.url) }
+    }
+
+    func copyPreviewURL() {
+        guard let preview else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(preview.url.absoluteString, forType: .string)
+    }
+
+    private func serve(_ url: URL, root: URL) async throws {
+        let next = try await SitePreview.start(url)
+        try Task.checkCancellation()
+        guard project == root else { return next.stop() }
+        preview?.stop()
+        preview = next
+        openPreview()
+    }
+
+    func choosePreview() {
+        let panel = NSOpenPanel()
+        panel.title = "Preview a Lutty website folder or portable HTML"
+        panel.prompt = "Preview"
+        panel.canChooseDirectories = true
+        panel.allowedContentTypes = [.html]
+        guard panel.runModal() == .OK, let site = panel.url else { return }
+        outputIsSite = true
+        output = site
+        previewExport()
+    }
+
+    func previewExport() {
+        guard let site = exportedSite else { return }
+        run("Opening local preview") { [self] root, _ in
+            defer { if root == project { output = site } }
+            try await serve(site, root: root)
+            return "Preview running in Activity"
+        }
+    }
+
+    private func saveSite(_ preset: SpatialPreset, session: SpatialSession?, to url: URL) async throws {
+        if let session {
+            guard let model = model(session) else { throw CocoaError(.fileNoSuchFile) }
+            try await SpatialExport.save(model: model, widthMetres: session.widthMetres, preset: preset, to: url)
+        } else {
+            try await SpatialRoom.save(preset: preset, to: url)
+        }
+    }
+
+    func previewSite(_ preset: SpatialPreset, session: SpatialSession? = nil) {
+        let previous = output
+        run("Preparing local preview") { [self] root, _ in
+            defer { if root == project { output = previous } }
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
+                                                    attributes: [.posixPermissions: 0o700])
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let url = directory.appendingPathComponent(preset == .html ? "model.html" : "site")
+            try await saveSite(preset, session: session, to: url)
+            try await serve(url, root: root)
+            return "Preview running in Activity"
+        }
+    }
+
+    func export(_ preset: SpatialPreset, session: SpatialSession? = nil, previewAfter: Bool = false) {
         let panel = NSSavePanel()
-        panel.title = preset == .glb ? "Save 3D Model" : "Create Export Folder"
-        panel.nameFieldStringValue = (session?.name ?? "Sample room") + (preset == .glb ? ".glb" : "")
+        panel.title = [.glb, .html].contains(preset) ? "Save 3D Model" : "Create Export Folder"
+        panel.nameFieldStringValue = (session?.name ?? "Sample room") + (preset == .glb ? ".glb" : preset == .html ? ".html" : "")
+        if preset == .html { panel.allowedContentTypes = [.html] }
         if preset == .glb, let type = UTType(filenameExtension: "glb") { panel.allowedContentTypes = [type] }
         guard panel.runModal() == .OK, let url = panel.url else { return }
         guard !FileManager.default.fileExists(atPath: url.path) else {
             problem = "Choose a new name. Existing exports are kept."
             return
         }
-        let source = session.flatMap { model($0) }
         run("Exporting locally") { [self] root, _ in
-            if let session {
-                guard let model = source else { throw CocoaError(.fileNoSuchFile) }
-                try await SpatialExport.save(model: model, widthMetres: session.widthMetres, preset: preset, to: url)
-            } else {
-                try await SpatialRoom.save(preset: preset, to: url)
+            try await saveSite(preset, session: session, to: url)
+            if root == project {
+                stopPreview()
+                outputIsSite = ![.glb, .assets].contains(preset)
+                output = url
+                if previewAfter && outputIsSite {
+                    do { try await serve(url, root: root) }
+                    catch {
+                        problem = "Export saved. Could not start preview. " + FailureText.plainReason(for: error)
+                    }
+                }
             }
-            if root == project { output = url }
             return "Exported \(url.lastPathComponent)"
         }
     }

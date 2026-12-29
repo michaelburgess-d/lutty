@@ -123,11 +123,13 @@ In **Export**, pick a preset and optionally fit the file to a target size. Dedic
 2. In **3D**, check the review notes. Click a thumbnail and toggle **Use this view** to include or exclude it. Keep at least three. A useful set usually needs many more. Add low, high and rear views where possible. The initial comparison estimates overlap in file order. Similar backgrounds can mislead it.
 3. Choose **Build Model** on a Mac that supports Apple Object Capture. Mask the background for a turntable. Return to Media while processing and reopen through Activity. Cancelling keeps the photos. Start again to retry.
 4. Compare **Texture**, **Mesh** and **Photo**. Where camera positions are available, select a point to see its source. Look under and behind the object for holes and inferred surfaces. Changing inputs or masking requires rebuilding. Undo can restore an earlier result.
-5. For known scale, apply the full X-axis width in centimetres. Leave it unset if unsure. Choose **Export** and a new name for a standalone GLB or a website folder. The pivot sits at bottom centre. The standalone GLB includes its textures. The website uses Three.js from jsDelivr and needs HTTP and internet access. Follow the exported instructions.
+5. For known scale, apply the full X-axis width in centimetres. Leave it unset if unsure. Choose **Export**. GLB includes the base colour texture with a pivot at bottom centre. To share an interactive model, choose **Portable HTML** and double-click the saved file in a WebGL 2 browser. Choose **Website Folder** for an editable site. Keep the folder together when publishing. Both include Three.js and work offline.
+
+Choose **Preview in Browser** before saving a site, or leave **Preview after export** enabled. Use **Activity → Local Preview** to reopen the browser, copy the local URL or stop serving. The link works only on this Mac while the preview runs. Starting another preview replaces it. To reopen an export, use **Media → Collections → Open 3D → Preview Website…** or [lutty-cli preview](CLI.md#preview-a-website). Select the folder for a multi-file website, or the HTML file for a portable export.
 
 Reopen work through **Media → Collections → Open 3D**. Keep the original photographs available. The private project contains the reconstruction, camera observations and links to the photographs. Check visible texture content before sharing.
 
-**Guides → Sample room** in 3D exports a generated study without using project photos. Try Interactive Game, Photorealistic Exploration or Editable Assets. In the web viewer, drag to look, use WASD to walk and click objects. In Game, select the chair and move it with the arrow keys. Room scanning belongs to v2.5.
+**Guides → Sample room** in 3D exports a generated study without using project photos. Try Interactive Game, Photorealistic Exploration or Editable Assets. Game and Exploration include a website. Editable Assets exports individual files. In the web viewer, drag to look, use WASD to walk and click objects. In Game, select the chair and move it with the arrow keys. Room scanning belongs to v2.5.
 
 ## Find frames in a video
 

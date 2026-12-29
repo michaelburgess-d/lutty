@@ -421,6 +421,10 @@ Generated from `Command.all` in the `lutty-cli` contract. Run `Scripts/dev docs`
 - `picture swap-orientation [--scope SCOPE]`
 - `picture variant save|select|delete|list [ASPECT]`
 
+## preview
+
+- `preview SITE [--port PORT] [--no-open]`
+
 ## project
 
 - `project consolidate [--include-styles] [--dry-run]`
@@ -493,7 +497,7 @@ Generated from `Command.all` in the `lutty-cli` contract. Run `Scripts/dev docs`
 
 ## spatial
 
-- `spatial export SESSION OUTPUT --preset glb|website`
+- `spatial export SESSION OUTPUT --preset glb|html|website`
 - `spatial group SESSION group|ungroup VIEW...`
 - `spatial inspect SESSION`
 - `spatial list`

@@ -44,6 +44,7 @@ struct Command {
 
     static let all: [Command] = SpatialCommands.commands + FrameCommands.commands + CollectionCommands.commands + ClipCommands.commands + CameraCommands.commands
         + PhotosCommands.commands + DraftCommands.commands + DraftPrepareCommands.commands + [
+        .init("preview SITE [--port PORT] [--no-open]", 1...1, values: ["port"], flags: ["no-open"], nameWords: 1),
         .init("workspace init"),
         .init("workspace status"),
         .init("workspace defaults [--input PROFILE] [--auto MODE] [--enhance on|off] [--analyze on|off]",

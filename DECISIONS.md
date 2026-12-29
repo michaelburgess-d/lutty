@@ -17,6 +17,7 @@ Standing decisions for Lutty. Read this before planning, coordinating or releasi
 - **Undo, Automation and the command line (2026-12-25)** are required for edits to media, timelines and projects, not for settings, camera control, live streaming or exports.
 - **The repository and [release roadmaps](Plans/roadmaps/README.md) are public.** Pushing finished work to `main` is approved (2026-12-25). Keep out names, places, serial numbers and the owner's own media.
 
+- **Offline website delivery (2026-12-29).** Offer portable HTML for objects and editable website folders with a local copy of Three.js. Preview before or after export on this Mac. Use the same loopback-only server in Lutty and the CLI. Keep phone and network sharing separate.
 - **3D workspace (2026-12-29).** Keep 3D work inside Photo & Video projects. Start from Media selection and reopen from Collections. Use a contextual **3D** tab, keep processing in Activity and deliver through Export. Keep the experimental room separate. See the [interaction study](Plans/mockups/v2.4-lutty-3d.html).
 
 ## 2. Releases

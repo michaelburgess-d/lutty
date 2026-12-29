@@ -8,7 +8,31 @@ import Testing
 
 @Suite(.fastTest, .timeLimit(.minutes(1)))
 struct SpatialExportTests {
-    @Test(arguments: [SpatialPreset.glb, .website])
+    @Test func previewOnlyServesTheExport() async throws {
+        try await TempDirectory.withTemporaryDirectory { folder in
+            let page = folder.appending(path: "index.html")
+            let other = folder.appending(path: "private.json")
+            let bytes = Data("<html>Test site</html>".utf8)
+            try bytes.write(to: page)
+            try Data("private".utf8).write(to: other)
+            let server = try await SitePreview.start(folder)
+            defer { server.stop() }
+            #expect(server.url.host == "127.0.0.1")
+            try FileManager.default.removeItem(at: page)
+            let (html, _) = try await URLSession.shared.data(from: server.url)
+            #expect(html == bytes)
+            for path in ["private.json", "../private.json", "missing.js"] {
+                let url = try #require(URL(string: path, relativeTo: server.url))
+                let (data, response) = try await URLSession.shared.data(from: url)
+                #expect((response as? HTTPURLResponse)?.statusCode == 404 && data.isEmpty)
+            }
+            try bytes.write(to: page)
+            try FileManager.default.createSymbolicLink(at: folder.appending(path: "model.glb"), withDestinationURL: other)
+            await #expect(throws: (any Error).self) { _ = try await SitePreview.start(folder) }
+        }
+    }
+
+    @Test(arguments: [SpatialPreset.glb, .website, .html])
     func texturedObject(_ preset: SpatialPreset) async throws {
         try await TempDirectory.withTemporaryDirectory { folder in
             let model = folder.appending(path: "PrivateMarker.usdz")
@@ -16,8 +40,17 @@ struct SpatialExportTests {
             let output = folder.appending(path: preset == .glb ? "shared.glb" : "site")
             let measured = preset == .glb
             try await SpatialExport.save(model: model, widthMetres: measured ? 1 : nil, preset: preset, to: output)
-            let file = measured ? output : output.appending(path: "model.glb")
-            let bytes = try Data(contentsOf: file)
+            let file = preset == .website ? output.appending(path: "model.glb") : output
+            let bytes: Data
+            if preset == .html {
+                let page = try String(contentsOf: file, encoding: .utf8)
+                #expect(!page.contains("<script src=") && !page.contains("cdn.jsdelivr.net"))
+                #expect(page.contains("three.js authors"))
+                let payload = try #require(page.components(separatedBy: "atob('").last?.split(separator: "'").first)
+                bytes = try #require(Data(base64Encoded: String(payload)))
+            } else {
+                bytes = try Data(contentsOf: file)
+            }
             #expect(bytes.range(of: Data("PrivateMarker".utf8)) == nil)
             func word(_ offset: Int) -> Int {
                 bytes.withUnsafeBytes { Int($0.loadUnaligned(fromByteOffset: offset, as: UInt32.self)) }
@@ -62,9 +95,9 @@ struct SpatialExportTests {
             pixel.draw(image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
             let rgb = try #require(pixel.data).assumingMemoryBound(to: UInt8.self)
             #expect(rgb[0] > 240 && rgb[1] < 15 && rgb[2] < 15)
-            if !measured {
+            if preset == .website {
                 let names = try FileManager.default.contentsOfDirectory(atPath: output.path)
-                #expect(Set(names) == ["README.txt", "index.html", "model.glb"])
+                #expect(Set(names) == ["README.txt", "index.html", "model.glb", "three.js"])
             }
             let sentinel = Data("Keep existing work".utf8)
             try sentinel.write(to: file)

@@ -26,6 +26,6 @@ public struct SpatialSession: Codable, Sendable, Equatable, Identifiable {
 }
 
 public enum SpatialPreset: String, CaseIterable, Codable, Sendable {
-    case glb, website, game, exploration, assets
+    case glb, html, website, game, exploration, assets
 }
 #endif

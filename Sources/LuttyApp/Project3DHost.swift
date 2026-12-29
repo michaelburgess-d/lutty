@@ -46,6 +46,7 @@ struct Project3DButton: View {
 struct Project3DHost: View {
     let workspace: Workspace
     @ObservedObject var controller: SpatialController
+    @SpatialState private var previewJob: UUID? = nil
     @SpatialState private var job: UUID? = nil
 
     var body: some View {
@@ -63,6 +64,21 @@ struct Project3DHost: View {
                 } else if !busy, let id = job {
                     workspace.jobs.finish(id, state: controller.cancelled ? .cancelled : controller.problem == nil ? .completed : .failed, detail: controller.status)
                     job = nil
+                }
+            }
+            .onChange(of: controller.preview?.url, initial: true) { _, url in
+                if let id = previewJob {
+                    workspace.jobs.setActivityActions(id, nil)
+                    workspace.jobs.finish(id, detail: "Preview stopped")
+                    previewJob = nil
+                }
+                if let url, let project = workspace.activeProject {
+                    let id = workspace.jobs.start("Local Preview", kind: .media, detail: url.absoluteString,
+                        scope: project.displayName, sourceDestination: .spatial(project.id))
+                    workspace.jobs.setActivityActions(id, .init(onCopyPath: controller.copyPreviewURL,
+                                                                onPreview: controller.openPreview))
+                    workspace.jobs.setCancellation(id, label: "Stop", controller.stopPreview)
+                    previewJob = id
                 }
             }
             .onChange(of: controller.progress) { _, progress in

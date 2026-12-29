@@ -129,6 +129,7 @@ lutty-cli --project Dice.luttyproj spatial inspect "$SESSION"
 lutty-cli --project Dice.luttyproj spatial recipe "$SESSION" choices.json
 lutty-cli --project Dice.luttyproj spatial reconstruct "$SESSION"
 lutty-cli --project Dice.luttyproj spatial export "$SESSION" Dice.glb --preset glb
+lutty-cli --project Dice.luttyproj spatial export "$SESSION" Dice.html --preset html
 lutty-cli --project Dice.luttyproj spatial export "$SESSION" Website --preset website
 lutty-cli --project Dice.luttyproj spatial room Study --preset game
 ```
@@ -138,6 +139,17 @@ lutty-cli --project Dice.luttyproj spatial room Study --preset game
 - Use `spatial replay choices.json FOLDER` to analyse matching filenames in a new session. Add `--reconstruct` to build it. Recipes and explicit relinking require unique basenames. Review that the files are the intended originals. These JSON recipes are specific to 3D.
 - Reconstruction uses Apple Object Capture. Progress goes to stderr. Ctrl-C cancels. `--resume` reuses a completed artifact or rebuilds from saved views. Inspect surfaces and scale before delivery.
 - Use `lutty-cli help spatial` for the full inventory. Room presets are `game`, `exploration` and `assets`. The [app guide](README.md#make-a-3d-object-from-photographs) covers viewer controls and network requirements.
+
+## Preview a website
+
+Double-click portable HTML to open it offline. For a Lutty website folder or a generated Game or Exploration site, run one of the following.
+
+```sh
+lutty-cli preview ./Website
+lutty-cli preview ./Website --port 8080 --no-open
+```
+
+The command opens the default browser unless you pass `--no-open`. Read `result.url` from the JSON response for the full local address. Use Control-C to stop. The server binds only to 127.0.0.1, chooses an available port by default and serves a snapshot of the known Lutty site files. Restart after editing. The CLI also accepts a portable HTML file. No project or internet connection is required.
 
 ## Clip sequences
 

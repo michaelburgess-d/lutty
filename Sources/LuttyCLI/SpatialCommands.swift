@@ -56,7 +56,7 @@ enum SpatialCommands {
               1...1, values: ["name", "mask", "width-metres"]),
         .init("spatial relink SESSION FOLDER", 2...2),
         .init("spatial reconstruct SESSION [--resume]", 1...1, flags: ["resume"]),
-        .init("spatial export SESSION OUTPUT --preset glb|website", 2...2, values: ["preset"]),
+        .init("spatial export SESSION OUTPUT --preset glb|html|website", 2...2, values: ["preset"]),
         .init("spatial recipe SESSION OUTPUT.json", 2...2),
         .init("spatial replay RECIPE.json FOLDER [--name NAME] [--reconstruct]", 2...2, values: ["name"], flags: ["reconstruct"]),
         .init("spatial remove SESSION", 1...1),
@@ -239,7 +239,7 @@ enum SpatialCommands {
             try data.write(to: output, options: .withoutOverwriting)
             return (["output": output.path], nil)
         case "spatial export":
-            guard let preset, [.glb, .website].contains(preset) else { throw CLIError.usage(command.command.usage) }
+            guard let preset, [.glb, .html, .website].contains(preset) else { throw CLIError.usage(command.command.usage) }
             guard let model = try modelURL(session, project) else {
                 throw CLIError.failed("E_EXPORT", "Reconstruct this session first.")
             }
@@ -291,7 +291,7 @@ enum SpatialCommands {
     }
 
     private static func delivery(_ output: URL, _ preset: SpatialPreset) throws -> [String: Any] {
-        let files = preset == .glb ? [output] : try FileManager.default.subpathsOfDirectory(atPath: output.path)
+        let files = preset == .glb || preset == .html ? [output] : try FileManager.default.subpathsOfDirectory(atPath: output.path)
             .map { output.appendingPathComponent($0) }
         var bytes = 0
         for file in files {

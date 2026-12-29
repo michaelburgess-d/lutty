@@ -2062,6 +2062,7 @@ extension Workspace {
         missingReconcileTask = nil
         cancelFolderEnhance()
         cancelFolderAnalyze(stopWatcher: true)
+        spatial.stopPreview()
         spatial.cancel()
         spatial.close()
         resetPersonalAutoForProjectSwitch()

@@ -1,6 +1,18 @@
 #if os(macOS)
+import Foundation
+
 extension SpatialExport {
-    static let viewer = """
+    static func viewer(embedding glb: Data? = nil) -> String {
+        let runtime: String
+        let load: String
+        if let glb {
+            runtime = "<script>\(ThreeRuntime.script)</script>"
+            load = "parseAsync(Uint8Array.from(atob('\(glb.base64EncodedString())'), c => c.charCodeAt(0)).buffer, '')"
+        } else {
+            runtime = #"<script src="three.js"></script>"#
+            load = "loadAsync('./model.glb')"
+        }
+        return """
     <!doctype html>
     <html lang="en">
     <meta charset="utf-8">
@@ -16,21 +28,18 @@ extension SpatialExport {
       button { font:inherit; padding:.3rem .8rem; border-radius:.5rem; border:none }
     </style>
     <aside>
-      <output>Loading… Serve this folder over HTTP with internet access.</output>
+      <output>Loading model…</output>
       <label>Light <input id="light" type="range" min="0" max="6" step=".1" value="2"></label>
       <label>Direction <input id="angle" type="range" min="-180" max="180" value="35"></label>
       <button>Reset view</button>
+      <label>Background <input type="color" value="#202327" id="backdrop"></label>
+      <button id="full">Fullscreen</button>
     </aside>
-    <script type="importmap">
-    {"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
-                "three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}
-    </script>
+    \(runtime)
     <script type="module">
     const status = document.querySelector('output');
     try {
-      const THREE = await import('three');
-      const {GLTFLoader} = await import('three/addons/loaders/GLTFLoader.js');
-      const {OrbitControls} = await import('three/addons/controls/OrbitControls.js');
+      const {GLTFLoader, OrbitControls} = THREE;
       const renderer = new THREE.WebGLRenderer({antialias:true, alpha:true});
       renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
       document.body.append(renderer.domElement);
@@ -39,7 +48,7 @@ extension SpatialExport {
       const controls = new OrbitControls(camera, renderer.domElement);
       const key = new THREE.DirectionalLight();
       scene.add(new THREE.HemisphereLight(0xffffff, 0xdde5ff, 1.6), key);
-      const model = await new GLTFLoader().loadAsync('./model.glb');
+      const model = await new GLTFLoader().\(load);
       scene.add(model.scene);
       const box = new THREE.Box3().setFromObject(model.scene);
       const {center, radius} = box.getBoundingSphere(new THREE.Sphere());
@@ -72,14 +81,20 @@ extension SpatialExport {
       controls.addEventListener('change', draw);
       light.oninput = angle.oninput = illuminate;
       document.querySelector('button').onclick = fit;
+      document.querySelector('#backdrop').oninput = e => document.body.style.background = e.target.value;
+      const full = document.querySelector('#full');
+      full.hidden = !document.fullscreenEnabled;
+      full.onclick = () => document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen();
+      document.onfullscreenchange = () => full.textContent = document.fullscreenElement ? 'Exit fullscreen' : 'Fullscreen';
       window.addEventListener('resize', fit);
       fit();
       illuminate();
     } catch (error) {
-      status.textContent = 'Could not display model. Check HTTP serving, WebGL 2 and internet access. ' + error.message;
+      status.textContent = 'Could not display model. Check WebGL 2. For a website folder, use lutty-cli preview. ' + error.message;
     }
     </script>
     </html>
     """
+    }
 }
 #endif

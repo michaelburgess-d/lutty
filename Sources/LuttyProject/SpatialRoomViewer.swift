@@ -9,13 +9,10 @@ extension SpatialRoom {
     strong{color:#b8e5cf} p{margin:8px 0} canvas{touch-action:none;cursor:grab}
     </style>
     <aside><strong>Study · Generated mesh</strong>
-    <p id="help">Loading… Serve over HTTP with internet access for Three.js.</p>
+    <p id="help">Loading… Open the folder with lutty-cli preview or serve it over HTTP.</p>
     <p id="info" role="status"></p><label>Light <input id="power" type="range" min="0" max="30" value="14"></label>
     <label><input type="checkbox" id="overlay"> Collision</label></aside>
-    <script type="importmap">
-    {"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
-    "three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}
-    </script>
+    <script src="three.js"></script>
     <script src="physics.js"></script><script type="module" src="viewer.js"></script></html>
     """#
 
@@ -68,8 +65,7 @@ extension SpatialRoom {
     """#
 
     static let viewer = #"""
-    import * as THREE from 'three';
-    import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+    const {GLTFLoader} = THREE;
     const ui = id => document.getElementById(id);
     async function start() {
       const config = await (await fetch('scene.json')).json();

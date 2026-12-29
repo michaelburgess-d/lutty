@@ -1087,6 +1087,11 @@ private struct JobRow: View {
             }
             if entry.isProblem {
                 dismissButton
+            } else if case .spatial = entry.sourceDestination, let open = actions?.onPreview {
+                LuttyIconButton(title: "Open Browser", systemImage: "safari", showsTitle: true, action: open)
+                if let copy = actions?.onCopyPath {
+                    LuttyIconButton(title: "Copy URL", systemImage: "doc.on.doc", action: copy)
+                }
             } else {
                 showButton
             }

@@ -138,13 +138,14 @@ public enum SpatialRoom {
             try json(manifest, "scene.json")
             try write(glb(items.map { ($0, $0.parts) }, maps: maps), mesh)
             try write(glb(items.map { ($0, $0.collision) }, maps: [:]), "collision.glb")
+            try write(Data(ThreeRuntime.script.utf8), "three.js")
             try write(Data(index.utf8), "index.html")
             try write(Data(physics.utf8), "physics.js")
             try write(Data(viewer.utf8), "viewer.js")
             try write(Data("""
-            Generated Study · mesh only, no scan or splats. Serve this folder with
+            Generated Study · mesh only, no scan or splats. Preview offline with lutty-cli preview . or serve this folder with
             python3 -m http.server 8000 --bind 127.0.0.1
-            Open http://127.0.0.1:8000/ with internet access for pinned Three.js from jsDelivr.
+            Open http://127.0.0.1:8000/ in a WebGL 2 browser. Three.js is included.
             Walk forward through the 1.4 × 2.2 m opening over the 3 cm sill to the desk.
             The upright capsule (radius 24 cm, height 1.8 m) stands on the highest walkable
             top underfoot. Subtract solid colliders with capsule clearance from these surfaces.

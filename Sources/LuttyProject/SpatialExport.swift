@@ -11,7 +11,7 @@ import simd
 public enum SpatialExport {
     /// Static, opaque Apple Object Capture models. Width is the world X extent after axis conversion.
     public static func save(model: URL, widthMetres: Double?, preset: SpatialPreset, to output: URL) async throws {
-        guard preset == .glb || preset == .website else {
+        guard [.glb, .html, .website].contains(preset) else {
             throw LuttyError.message("Choose GLB or Website for an object.")
         }
         guard model.isFileURL, model.pathExtension.lowercased() == "usdz", output.isFileURL else {
@@ -39,15 +39,21 @@ public enum SpatialExport {
         try files.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         var publishedFolder = false
         defer { if !publishedFolder { try? files.removeItem(at: folder) } }
-        let file = folder.appendingPathComponent("model.glb")
-        try glb.write(to: file, options: .withoutOverwriting)
+        let file = folder.appendingPathComponent(preset == .html ? "index.html" : "model.glb")
+        if preset == .html {
+            let page = viewer(embedding: glb)
+            try Data(page.utf8).write(to: file, options: .withoutOverwriting)
+        } else {
+            try glb.write(to: file, options: .withoutOverwriting)
+        }
         if preset == .website {
-            try Data(viewer.utf8).write(to: folder.appendingPathComponent("index.html"), options: .withoutOverwriting)
+            try Data(ThreeRuntime.script.utf8).write(to: folder.appendingPathComponent("three.js"), options: .withoutOverwriting)
+            try Data(viewer().utf8).write(to: folder.appendingPathComponent("index.html"), options: .withoutOverwriting)
             let instructions = """
-            Serve this folder over HTTP or HTTPS. For a local preview with Python 3, run
+            Preview offline with Lutty or run lutty-cli preview . in this folder. Alternatively run
             python3 -m http.server 8000 --bind 127.0.0.1
             here and open http://127.0.0.1:8000/ with WebGL 2 enabled.
-            The viewer needs internet access for Three.js from jsDelivr.
+            Three.js is included locally. Keep the files together.
             model.glb (\(glb.count) bytes) embeds its textures and can also be used offline.
             Right-handed, +Y up, +Z toward the initial view, origin at bottom centre.
             \(widthMetres.map { "Width in metres: \($0)" } ?? "Physical scale unknown. Source dimensions retained.")

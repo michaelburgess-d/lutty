@@ -1,3 +1,4 @@
+import LuttyProject
 import AppKit
 import CoreImage
 import Foundation
@@ -107,6 +108,19 @@ struct LuttyCLI {
                 let operands = args.dropFirst(spec.nameWords)
                 if operands == ["--help"] { print(spec.usage); return }
                 let invocation = try Invocation(spec, tokens: operands)
+                if spec.id == "preview" {
+                    guard let port = UInt16(invocation["port"] ?? "0"), port != 0 || invocation["port"] == nil else {
+                        throw CLIError.usage(spec.usage)
+                    }
+                    let site = URL(fileURLWithPath: WorkspaceState.path(invocation.arguments[0]))
+                    let server = try await SitePreview.start(site, port: port)
+                    defer { server.stop() }
+                    if invocation["no-open"] == nil { NSWorkspace.shared.open(server.url) }
+                    try emit(["ok": true, "result": ["url": server.url.absoluteString]])
+                    if !forceJSON { FileHandle.standardError.write(Data("Press Control-C to stop the preview.\n".utf8)) }
+                    await server.waitUntilStopped()
+                    return
+                }
                 if spec.status == "planned" { throw CLIError.pending(spec.id.replacingOccurrences(of: " ", with: ".")) }
                 let result = try await run(invocation, workspace: workspace, project: project)
                 var response: [String: Any] = ["ok": true, "result": result]
