@@ -5,21 +5,22 @@ Use an Apple silicon Mac. Allow room for Git, LFS, downloaded models, the build 
 ## Clone and verify
 
 ```sh
-brew install git-lfs librsvg ffmpeg gh
 git clone https://github.com/michaelburgess-d/lutty.git
 cd lutty
-git lfs install --local
-git lfs pull
-git lfs fsck
-git lfs ls-files
-Scripts/dev doctor
-Scripts/dev check
-Scripts/dev build --profile complete
+Scripts/dev setup --build
 Scripts/dev test
 Scripts/dev test cli
 ```
 
-In the LFS listing a star means the file is present. A dash means a pointer remains. The complete profile packages the app, CLI, models and example pack. Allow internet access for external dependencies and model downloads. Keep the generated sample bundle beside the app. For LAZ surveys install LASzip or PDAL. Additional [burst](../Samples/Bursts.md) and [spatial](../Samples/Spatial.md) fixtures are optional.
+`Scripts/dev setup` installs missing Git LFS, librsvg, FFmpeg and GitHub CLI tools with Homebrew. It enables LFS for this repository, pulls media, verifies the working files against the committed hashes and runs `doctor` and `check`. You can rerun it after an interrupted download. If you edited a sample, preserve your work before restoring the original.
+
+- Use `--dry-run` to see the steps first.
+- Add `--build` to run the complete build profile. This packages the app, CLI, models and example pack. Allow internet access for dependencies and model downloads. Keep the sample bundle beside the app.
+- Add `--with-laz` for LASzip support. All three options can be combined.
+
+If Apple Command Line Tools are missing, run `xcode-select --install` before cloning. If needed, install [Homebrew](https://brew.sh/) and follow its shell setup instructions. GitHub sign-in is separate and optional for public clones.
+
+Additional [burst](../Samples/Bursts.md) and [spatial](../Samples/Spatial.md) fixtures are optional.
 
 ## Maintain and release
 

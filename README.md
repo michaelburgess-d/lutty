@@ -30,16 +30,15 @@ Releases with a separate [sample pack](Samples/README.md) download `Lutty-Sample
 
 ## Build from Source
 
-See [Start on another Mac](Docs/Development.md) for setup, verification and release management.
-
-Requires macOS 14+, Swift 6 (Command Line Tools — no Xcode required), Git LFS and `rsvg-convert` (`brew install git-lfs librsvg`).
+On an Apple silicon Mac running macOS 14 or later, install Apple Command Line Tools and Homebrew. Then run the following in Terminal.
 
 ```sh
-git lfs install --local
-git lfs pull
-./Scripts/dev build --profile dev    # Compile the debug app target
-./Scripts/dev build                  # Package dist/Lutty.app and the samples
+git clone https://github.com/michaelburgess-d/lutty.git
+cd lutty
+Scripts/dev setup --build
 ```
+
+Run `Scripts/dev setup` without `--build` to prepare the checkout only. It installs missing tools with Homebrew, downloads and verifies Git LFS media, and runs diagnostics and static checks. See [Start on another Mac](Docs/Development.md) for options and release management.
 
 Keep `dist/Lutty_Samples.bundle` beside `dist/Lutty.app` for the examples. A source ZIP containing LFS pointers cannot supply the media. Use a Git clone with LFS enabled.
 

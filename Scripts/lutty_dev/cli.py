@@ -530,7 +530,7 @@ def _cmd_probe_or_bench(args: argparse.Namespace, repo_root: Path, kind: str) ->
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="Scripts/dev",
-        description="Unified Lutty developer CLI (build, check, test, docs, release, models, clean, doctor, bench, probe).",
+        description="Unified Lutty developer CLI (setup, build, check, test, docs, release, models, clean, doctor, bench, probe).",
     )
     parser.add_argument("--repo-root", type=Path, help="Override detected repository root.")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -700,6 +700,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_docs.add_argument("--cli", type=Path, help="Prebuilt lutty-cli binary path.")
     p_docs.add_argument("--dry-run", action="store_true", help="Print command without building or writing.")
 
+    p_setup = sub.add_parser("setup", help="Install missing developer tools, fetch media and check this Mac.")
+    p_setup.add_argument("--build", action="store_true", help="Also build the app, CLI and models.")
+    p_setup.add_argument("--with-laz", action="store_true", help="Also install LASzip for compressed point clouds.")
+    p_setup.add_argument("--dry-run", action="store_true", help="Show the steps without installing or building.")
+
     # --- doctor ---
     p_doc = sub.add_parser("doctor", help="Check toolchain, required tools, gh auth, Samples, and .build state.")
     p_doc.add_argument("--json", action="store_true", help="Emit JSON report.")
@@ -751,6 +756,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _cmd_clean(args, repo_root, config)
         if args.command == "docs":
             return _cmd_docs(args, repo_root, config)
+        if args.command == "setup":
+            from .setup import setup
+            return setup(repo_root, build=args.build, dry_run=args.dry_run, with_laz=args.with_laz)
         if args.command == "doctor":
             return _cmd_doctor(args, repo_root, config)
         if args.command in {"probe", "bench"}:
