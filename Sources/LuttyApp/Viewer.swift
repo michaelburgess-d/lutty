@@ -687,21 +687,12 @@ final class Renderer: NSObject, MTKViewDelegate {
         // changing its settings can change EDR headroom. Each of these chooses the surface and redraws.
         // The value at creation is the baseline, so the first real change reconfigures the viewer and
         // notifications for unrelated defaults do not redraw.
-        let viewerSettings = {
-            ViewingTransform.viewerSetting().rawValue + "|"
-                + (ViewerSurface.preference() ?? "")
-        }
-        let settings = NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)
-            .map { _ in viewerSettings() }
-            .prepend(viewerSettings())
-            .removeDuplicates()
-            .dropFirst()
-            .map { _ in () }
+        let settings = ViewerSurface.settingsChanges()
         let screens = NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)
             .merge(with: NotificationCenter.default.publisher(for: NSWindow.didChangeScreenNotification))
+            .receive(on: DispatchQueue.main)
             .map { _ in () }
         displaySettingsChange = settings.merge(with: screens)
-            .receive(on: DispatchQueue.main)
             .sink { [weak self] in
                 guard let self, let view = self.view else { return }
                 self.updateDrawing(in: view)

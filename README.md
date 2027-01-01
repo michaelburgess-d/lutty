@@ -30,6 +30,8 @@ Releases with a separate [sample pack](Samples/README.md) download `Lutty-Sample
 
 ## Build from Source
 
+See [Start on another Mac](Docs/Development.md) for setup, verification and release management.
+
 Requires macOS 14+, Swift 6 (Command Line Tools — no Xcode required), Git LFS and `rsvg-convert` (`brew install git-lfs librsvg`).
 
 ```sh

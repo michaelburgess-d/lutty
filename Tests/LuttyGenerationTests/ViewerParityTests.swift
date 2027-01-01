@@ -1,4 +1,5 @@
 import AVFoundation
+import Combine
 import CoreImage
 import CoreMedia
 import CoreVideo
@@ -16,6 +17,27 @@ import simd
 
 @Suite(.timeLimit(.minutes(2)))
 struct ViewerParityTests {
+    @Test(.fastTest) @MainActor
+    func viewerHandlesBackgroundDefaultsNotifications() async throws {
+        let suite = "ViewerNotifications-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let center = NotificationCenter()
+        var redraws = 0
+        let subscription = ViewerSurface.settingsChanges(defaults: defaults, center: center)
+            .sink { redraws += 1 }
+        defer { subscription.cancel() }
+        defaults.set("8bit", forKey: ViewerSurface.preferenceKey)
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global().async {
+                // Core ML registers defaults on its model loading queue.
+                for _ in 0..<2 { center.post(name: UserDefaults.didChangeNotification, object: nil) }
+                DispatchQueue.main.async { continuation.resume() }
+            }
+        }
+        #expect(redraws == 1)
+    }
+
     // MARK: Stills
 
     @Test(.fastTest) func viewerAndExportRenderTheSameStillAtOutputSize() {

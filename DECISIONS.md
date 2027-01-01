@@ -23,6 +23,8 @@ Standing decisions for Lutty. Read this before planning, coordinating or releasi
 
 ## 2. Releases
 
+- **v2.4.0 GitHub release (2027-01-01).** The owner approved publication after automated and app checks. Keep hardware and display trials as documented follow-up. Preserve unfinished work privately during the move to another Mac.
+
 - **Samples (2026-12-27).** Store redistributable binary examples and test fixtures in Git LFS. Ship only the [example pack](Samples/README.md) and its credits in a separate verified ZIP. The installer reuses unchanged samples across versions. Keep test-only files, local downloads and personal media out of the pack.
 - **Releases go to the network share, and to GitHub when the owner asks (2026-12-22).** Use `Scripts/dev release shared --version vX.Y.Z`, which publishes to `~/Shared/lutty` (the SMB share named `Shared`). Never publish to `/Users/Shared/Lutty` or another user’s Public folder. GitHub uses `Scripts/dev release github`. A release runs every command-line scenario.
 - **v2.3.0 GitHub release (2026-12-27).** The owner approved publication after the automated and running-app checks. Defer WhatsApp paste, iPhone and drone imports and a real-microphone Replace Voice take to [owner follow-up](OPEN_ACTIONS.md#v230-mac-release). The [Mac release](Plans/roadmaps/v2.3.0.md) ends the feature freeze.

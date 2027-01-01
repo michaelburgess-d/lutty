@@ -2,7 +2,7 @@
 
 Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet uses `- **Feature** — One-sentence plain-English description.`
 
-## v2.4.0 — Release candidate
+## v2.4.0 — 2027-01-01
 
 - **Develop a burst** — Compare a single exposure with HDR, Clean or Night, choose a reference and save the original frame choices for another edit.
 - **Prepare a shoot** — Review related pictures, keep RAW companions and return to your picks through a saved draft.

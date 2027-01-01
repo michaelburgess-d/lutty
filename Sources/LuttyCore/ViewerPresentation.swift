@@ -1,4 +1,5 @@
 import AVFoundation
+import Combine
 import CoreGraphics
 import CoreImage
 import CoreMedia
@@ -72,6 +73,25 @@ public struct ViewerSurface: Sendable, Equatable {
             return activeStore.string(for: "appearance.viewer.surface")
         }
         return defaults.string(forKey: preferenceKey)
+    }
+
+    @MainActor
+    package static func settingsChanges(
+        defaults: UserDefaults = .standard, center: NotificationCenter = .default
+    ) -> AnyPublisher<Void, Never> {
+        let viewerSettings = {
+            ViewingTransform.viewerSetting(defaults).rawValue + "|"
+                + (ViewerSurface.preference(defaults: defaults) ?? "")
+        }
+        return center.publisher(for: UserDefaults.didChangeNotification)
+            // Core ML registers defaults on its loading queue. Hop before the first main-actor closure.
+            .receive(on: DispatchQueue.main)
+            .map { _ in viewerSettings() }
+            .prepend(viewerSettings())
+            .removeDuplicates()
+            .dropFirst()
+            .map { _ in () }
+            .eraseToAnyPublisher()
     }
 
     public let depth: Depth

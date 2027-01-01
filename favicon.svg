@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48">
+  <title>Lutty</title>
+  <defs>
+    <linearGradient id="graphite" x2=".65" y2="1">
+      <stop stop-color="#292c40"/>
+      <stop offset="1" stop-color="#0b0c12"/>
+    </linearGradient>
+    <linearGradient id="silver" x2="0" y2="1">
+      <stop stop-color="#fff"/>
+      <stop offset="1" stop-color="#dde0ee"/>
+    </linearGradient>
+  </defs>
+  <rect width="48" height="48" rx="12" fill="url(#graphite)"/>
+  <!-- The wordmark's looped L, with thicker hairlines and a shorter exit. -->
+  <path fill="url(#silver)" fill-rule="evenodd" d="
+    M6 25 C8 26 11 26 14 25
+    C18 14 25 6 32 6 C42 6 34 21 18 27
+    Q16 31 13 34 C22 35 29 40 38 32
+    Q40 31 40 33 C32 45 21 40 11 37
+    C3 43 1 33 10 33 L12 29 Q6 30 5 27 Q4 25 6 25 Z
+    M20 23 C28 19 35 9 31 10 Q26 11 20 23 Z"/>
+  <path fill="#fff" d="M37 15 Q38 22 44 23 Q38 24 37 31 Q36 24 30 23 Q36 22 37 15Z"/>
+</svg>
